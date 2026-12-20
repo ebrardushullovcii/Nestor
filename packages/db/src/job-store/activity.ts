@@ -36,9 +36,9 @@ const CHECK_RUNNING = `(${RECEIPT_CHECK_PENDING} AND a.id IN (SELECT value FROM 
 // still belong to the queue, even beyond the last day of finished work.
 const APPLY_WAITING = `((a.state = 'queued' AND NOT (${APPLICATION_AWAITS_APPROVAL}))
   OR ${RECEIPT_CHECK_PENDING} OR ${APPLICATION_AWAITS_AI})`;
-const RESUME_WAITING = `(r.state = 'queued' OR (r.state = 'failed' AND r.recoverable_read = 0
+const RESUME_WAITING = `(j.stage = 'shortlisted' AND (r.state = 'queued' OR (r.state = 'failed' AND r.recoverable_read = 0
   AND CASE WHEN json_valid(r.posting_result_json)
-    THEN json_extract(r.posting_result_json, '$.failure.kind') IS 'ai_access' ELSE 0 END))`;
+    THEN json_extract(r.posting_result_json, '$.failure.kind') IS 'ai_access' ELSE 0 END)))`;
 
 export function createActivityStore(store: JobStore): ActivityStore {
   let activity = stores.get(store);
@@ -98,9 +98,10 @@ function openActivityStore(store: JobStore) {
       const since = now - FINISHED_FOR_MS;
       const searches = (
         sql(
-          `SELECT id, state, started_at, finished_at, sources_done, sources_total, added, error
-           FROM searches WHERE state = 'running' OR finished_at >= ?
-           ORDER BY state = 'running' DESC, started_at DESC LIMIT 3`,
+          `SELECT s.id, s.state, s.started_at, s.finished_at, s.sources_done, s.sources_total, s.added, s.error,
+                  (SELECT COUNT(*) FROM search_sources ss WHERE ss.search_id = s.id AND ss.state = 'failed') AS sources_failed
+           FROM searches s WHERE s.state = 'running' OR s.finished_at >= ?
+           ORDER BY s.state = 'running' DESC, s.started_at DESC LIMIT 3`,
         ).all(since) as {
           id: string;
           state: ActivitySearch["state"];
@@ -108,6 +109,7 @@ function openActivityStore(store: JobStore) {
           finished_at: number | null;
           sources_done: number;
           sources_total: number;
+          sources_failed: number;
           added: number;
           error: string | null;
         }[]
@@ -119,6 +121,9 @@ function openActivityStore(store: JobStore) {
           finishedAt: row.finished_at === null ? null : toIso(row.finished_at),
           sourcesDone: row.sources_done,
           sourcesTotal: row.sources_total,
+          ...(row.sources_failed > 0
+            ? { sourcesFailed: row.sources_failed }
+            : {}),
           added: row.added,
           error: row.error,
         }),
@@ -129,7 +134,8 @@ function openActivityStore(store: JobStore) {
       const activity = sql(
         `WITH work AS (
           SELECT 'resume' AS kind, r.state = 'writing' AS active, r.error, 0 AS checking
-          FROM resumes r WHERE r.state = 'writing' OR ${RESUME_WAITING}
+          FROM resumes r JOIN jobs j ON j.id = r.job_id
+          WHERE r.state = 'writing' OR ${RESUME_WAITING}
           UNION ALL
           SELECT 'application', a.state IN ('running', 'submitting'), a.error, ${CHECK_RUNNING}
           FROM applications a JOIN jobs j ON j.id=a.job_id

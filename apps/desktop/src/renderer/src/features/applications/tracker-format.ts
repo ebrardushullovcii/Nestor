@@ -43,27 +43,29 @@ export const STAGE_GROUPS: readonly {
   /** Shown only while it has applications (a chip, an option, a column). */
   onlyWhenAny?: boolean;
   /** What its count counts, where a nearby number could read as the same. */
-  hint?: string;
+  hint: string;
 }[] = [
-  { id: "applying", label: "Applying", statuses: ["applying"] },
+  { id: "applying", label: "Applying", statuses: ["applying"], hint: "Applications queued or in progress, including forms being filled in." },
   {
     id: "ready",
-    label: "Ready to send",
+    label: "Ready",
     statuses: ["ready"],
     onlyWhenAny: true,
+    hint: "Filled-in applications ready for you to send",
   },
   {
     id: "needs_you",
-    label: "Needs you",
+    label: "Waiting",
     statuses: ["needs_you"],
     onlyWhenAny: true,
-    hint: "Applications waiting on your answer or step in Needs you, and sends to check on the employer’s site",
+    hint: "Applications waiting for an answer, a browser step or a receipt check. Includes unconfirmed sends.",
   },
   // Terminal attempts have their own place, separate from active work.
   {
     id: "not_sent",
     label: TRACKER_STATUS_LABEL.not_sent,
     statuses: ["not_sent"],
+    hint: "Applications that stopped before sending, including skipped jobs and failed attempts.",
     onlyWhenAny: true,
   },
   {
@@ -72,11 +74,11 @@ export const STAGE_GROUPS: readonly {
     statuses: ["applied"],
     hint: "Sent applications still awaiting a reply, interview, or decision. Sidebar counts all recorded applications.",
   },
-  { id: "replied", label: "Heard back", statuses: ["replied"] },
-  { id: "assessment", label: "Assessment", statuses: ["assessment"] },
-  { id: "interview", label: "Interview", statuses: ["interview"] },
-  { id: "offer", label: "Offer", statuses: ["offer"] },
-  { id: "closed", label: "Closed", statuses: CLOSED_TRACKER_STATUSES },
+  { id: "replied", label: "Heard back", statuses: ["replied"], hint: "Applications with an employer reply and no later stage recorded." },
+  { id: "assessment", label: "Assessment", statuses: ["assessment"], hint: "Applications at the test or assessment stage." },
+  { id: "interview", label: "Interview", statuses: ["interview"], hint: "Applications at the interview stage." },
+  { id: "offer", label: "Offer", statuses: ["offer"], hint: "Applications with an offer." },
+  { id: "closed", label: "Closed", statuses: CLOSED_TRACKER_STATUSES, hint: "Applications marked rejected, withdrawn or no reply." },
 ];
 
 /**
@@ -156,7 +158,8 @@ export function isQuietAppliedRow(
 
 /**
  * The date line under a row's status: "Applying since Nov 2" while Apply
- * actively works on it, accurate terminal wording once work ended (such as
+ * actively works on it, "Filled in Nov 2" / "Waiting on you since Nov 2"
+ * while it waits on the person, accurate terminal wording once work ended (such as
  * "Tried Nov 2", "Checked Nov 2", "Closed Nov 2", "Blocked Nov 2"), else
  * "Since Nov 2".
  */
@@ -164,7 +167,11 @@ export function describeSince(
   row: Pick<TrackerRow, "status" | "work" | "statusAt" | "statusAtPrecision"> &
     Partial<Pick<TrackerRow, "attemptedAt" | "workError" | "resumeApprovalRequired">>,
 ): string {
-  const day = formatDate(row.statusAt);
+  // Keep month + day together ("Dec 20") so the Status · Since column never
+  // orphans a bare day number on a second line.
+  const nbDate = (iso: string | null | undefined) =>
+    formatDate(iso).replace(/ /gu, "\u00A0");
+  const day = nbDate(row.statusAt);
   if (row.status !== "applying" && row.status !== "not_sent")
     return row.statusAtPrecision === "unknown" ? `Recorded ${day}` : `Since ${day}`;
   const work = effectiveApplicationWorkState({
@@ -174,7 +181,7 @@ export function describeSince(
   switch (work) {
     case "failed":
     case "uncertain":
-      if (row.attemptedAt) return `Tried ${formatDate(row.attemptedAt)}`;
+      if (row.attemptedAt) return `Tried ${nbDate(row.attemptedAt)}`;
       if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) return `Marked not sent ${day}`;
       if (work === "uncertain") return `Since ${day}`;
       return `Tried ${day}`;
@@ -186,12 +193,25 @@ export function describeSince(
       return `Blocked ${day}`;
     case "stopped":
       if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) {
-        if (row.attemptedAt) return `Tried ${formatDate(row.attemptedAt)}`;
+        if (row.attemptedAt) return `Tried ${nbDate(row.attemptedAt)}`;
         return `Marked not sent ${day}`;
       }
       return `Stopped ${day}`;
     case "submitted":
       return `Applied ${day}`;
+    // Every in-flight Apply row keeps tracker status "applying", but the
+    // Applying chip counts only rows Apply is working on: Ready, Needs you
+    // (including queued rows held up there) and Not sent have their own
+    // chips. The date line follows the work, so a row never says "Applying
+    // since" beside "Applying 0".
+    case "ready":
+      return `Filled in ${day}`;
+    case "needs_you":
+      return `Waiting since ${day}`;
+    case "queued":
+      return row.resumeApprovalRequired
+        ? `Awaiting approval ${day}`
+        : `Queued ${day}`;
     default:
       return row.status === "not_sent"
         ? `Not sent ${day}`
@@ -199,7 +219,7 @@ export function describeSince(
   }
 }
 
-const WORK_LABEL: Record<ApplicationWorkState, string> = {
+export const WORK_LABEL: Record<ApplicationWorkState, string> = {
   queued: "Waiting to apply",
   running: "Filling in the form",
   needs_you: "Needs you",

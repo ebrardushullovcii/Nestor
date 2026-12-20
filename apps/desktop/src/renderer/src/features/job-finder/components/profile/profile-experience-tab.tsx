@@ -204,7 +204,7 @@ export function ProfileExperienceTab({
         .join(" to "),
     ]
       .filter(Boolean)
-      .join(" | ");
+      .join(" · ");
 
     if (primaryLine && detailLine) {
       // A middle dot, not a full stop: "DataHub. Remote, CA | Dec 2021 to
@@ -230,9 +230,9 @@ export function ProfileExperienceTab({
               disabled={isProfileSetupPending}
               pending={isProfileSetupPending}
               onClick={handleAddExperience}
-              size="field"
+              size="compact"
               type="button"
-              variant="secondary"
+              variant="outline"
             >
               Add experience
             </Button>
@@ -574,9 +574,9 @@ export function ProfileExperienceTab({
                 disabled={isProfileSetupPending}
                 pending={isProfileSetupPending}
                 onClick={handleAddExperience}
-                size="field"
+                size="compact"
                 type="button"
-                variant="secondary"
+                variant="outline"
               >
                 Add experience
               </Button>
@@ -584,7 +584,7 @@ export function ProfileExperienceTab({
                 <Button
                   disabled={isProfileSetupPending}
                   onClick={onContinueWithoutWorkHistory}
-                  size="field"
+                  size="compact"
                   type="button"
                   variant="ghost"
                 >

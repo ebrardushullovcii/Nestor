@@ -34,6 +34,35 @@ export const KEPT_ROUTE_PATHS: readonly string[] = [
   "/job-finder/settings",
 ];
 
+/**
+ * High-frequency virtualized screens stay painted off-layer while hidden
+ * (`visibility: hidden; opacity: 0; z-index: -1; pointer-events: none`) so
+ * Blink never evicts their compositor tiles and switching back lands on
+ * Frame 0 without re-rasterizing the list or resume iframe. Settings keeps
+ * `content-visibility: hidden` since its tall form tree stays idle off-screen.
+ */
+const KEEP_PAINTED_ROUTE_PATHS: readonly string[] = [
+  "/job-finder/home",
+  "/job-finder/discovery",
+  "/job-finder/review-queue",
+  "/job-finder/applications",
+];
+
+/**
+ * Locked-layout kept screens always occupy `[data-shell-screen-slot]` at
+ * `position: absolute; inset: 0` whether shown or hidden — switching between
+ * Find jobs, Shortlisted, and Applications flips only composited visibility,
+ * opacity, stacking, pointer-events, and `inert`, eliminating Blink layout and
+ * compositor layer teardown. Scrolling kept screens (Home, Settings) remain
+ * in-flow when shown and `position: fixed` when hidden so they never clip or
+ * add to `<main>`'s scrollHeight.
+ */
+const LOCKED_KEEP_PAINTED_ROUTE_PATHS: readonly string[] = [
+  "/job-finder/discovery",
+  "/job-finder/review-queue",
+  "/job-finder/applications",
+];
+
 type LocationContextValue = ContextType<typeof LocationContext>;
 
 export const RetryKeptRoute = createContext<(() => void) | null>(null);
@@ -89,6 +118,7 @@ function measureKeptRouteBox(node: HTMLDivElement) {
 function KeptRouteFrame(props: {
   hidden: boolean;
   keepPainted: boolean;
+  lockedOverlay: boolean;
   visibility: KeptRoute["visibility"];
   children: ReactNode;
 }) {
@@ -99,16 +129,19 @@ function KeptRouteFrame(props: {
     top: number;
     left: number;
   } | null>(null);
-  const { hidden, visibility } = props;
+  const { hidden, lockedOverlay, visibility } = props;
   // A cached outlet includes the router's error boundary. Remount only that
   // failed screen, without changing the URL or evicting the other list.
   const [attempt, retry] = useReducer((n: number) => n + 1, 0);
-  useLayoutEffect(() => {
+  // Notify kept-route visibility subscribers right after Frame 0 paints so
+  // outgoing/incoming `useEffectWhileKeptRouteShown` hooks (IPC refreshes,
+  // scroll reveals, focus) never block the route-switch frame.
+  useEffect(() => {
     visibility.setHidden(hidden);
   }, [hidden, visibility]);
   useLayoutEffect(() => {
     const node = ref.current;
-    if (!node || props.hidden) return undefined;
+    if (!node || props.hidden || lockedOverlay) return undefined;
     // Where and how big the shown screen is, so hidden it keeps exactly
     // that box: shown again, nothing in it moves (a hidden screen pinned to
     // the corner of the scroll area measured as a layout shift on arrival).
@@ -124,46 +157,62 @@ function KeptRouteFrame(props: {
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [props.hidden]);
+  }, [props.hidden, lockedOverlay]);
   // Fallback for environments where ResizeObserver does not fire on observe
   // (e.g. jsdom mocks): capture the box post-paint if still unmeasured.
   useEffect(() => {
     const node = ref.current;
-    if (!node || props.hidden || box.current !== null) return;
+    if (!node || props.hidden || lockedOverlay || box.current !== null) return;
     box.current = measureKeptRouteBox(node);
-  }, [props.hidden]);
+  }, [props.hidden, lockedOverlay]);
   const hiddenBox = box.current;
   return (
     <div
       aria-hidden={props.hidden || undefined}
-      className={props.hidden ? undefined : "h-full min-h-0"}
+      className={
+        lockedOverlay ? "min-h-0" : props.hidden ? undefined : "h-full min-h-0"
+      }
       data-kept-route={props.hidden ? "hidden" : "shown"}
       inert={props.hidden}
       ref={ref}
       style={
-        props.hidden
+        lockedOverlay
           ? {
-              // Fixed, so it sits outside the shared scroll area entirely and
-              // adds 0px to its scrollHeight/scrollWidth.
-              position: "fixed",
-              top: hiddenBox ? `${hiddenBox.top}px` : 0,
-              left: hiddenBox ? `${hiddenBox.left}px` : 0,
-              width: hiddenBox ? `${hiddenBox.width}px` : "100%",
-              // Never wider than the window: after it narrows, a box kept at
-              // its old width must not reach past the edge.
-              maxWidth: hiddenBox ? `calc(100vw - ${hiddenBox.left}px)` : "100vw",
-              height: hiddenBox ? `${hiddenBox.height}px` : "100%",
-              ...(props.keepPainted
-                ? {
-                    opacity: 0,
-                    zIndex: -1,
-                    willChange: "opacity",
-                  }
-                : { contentVisibility: "hidden" as const }),
-              visibility: "hidden",
-              pointerEvents: "none",
+              // Always identical positioning inside the `relative` locked slot
+              // so warm switches flip only composited layer visibility/opacity.
+              position: "absolute",
+              inset: 0,
+              opacity: props.hidden ? 0 : 1,
+              visibility: props.hidden ? "hidden" : "visible",
+              zIndex: props.hidden ? -1 : 0,
+              pointerEvents: props.hidden ? "none" : "auto",
+              willChange: "opacity",
             }
-          : undefined
+          : props.hidden
+            ? {
+                // Fixed, so it sits outside the shared scroll area entirely and
+                // adds 0px to its scrollHeight/scrollWidth.
+                position: "fixed",
+                top: hiddenBox ? `${hiddenBox.top}px` : 0,
+                left: hiddenBox ? `${hiddenBox.left}px` : 0,
+                width: hiddenBox ? `${hiddenBox.width}px` : "100%",
+                // Never wider than the window: after it narrows, a box kept at
+                // its old width must not reach past the edge.
+                maxWidth: hiddenBox
+                  ? `calc(100vw - ${hiddenBox.left}px)`
+                  : "100vw",
+                height: hiddenBox ? `${hiddenBox.height}px` : "100%",
+                ...(props.keepPainted
+                  ? {
+                      opacity: 0,
+                      zIndex: -1,
+                      willChange: "opacity",
+                    }
+                  : { contentVisibility: "hidden" as const }),
+                visibility: "hidden",
+                pointerEvents: "none",
+              }
+            : undefined
       }
     >
       <RetryKeptRoute.Provider key={attempt} value={retry}>
@@ -219,8 +268,9 @@ export function JobFinderKeptRoutesOutlet(props: {
         return (
           <KeptRouteFrame
             hidden={hidden}
-            keepPainted={path === "/job-finder/review-queue"}
+            keepPainted={KEEP_PAINTED_ROUTE_PATHS.includes(path)}
             key={path}
+            lockedOverlay={LOCKED_KEEP_PAINTED_ROUTE_PATHS.includes(path)}
             visibility={route.visibility}
           >
             <Suspense fallback={props.fallback}>

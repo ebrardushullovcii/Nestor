@@ -68,10 +68,10 @@ function TabsTrigger({
       className={cn(
         "relative inline-flex h-full items-center justify-center gap-1.5 border border-transparent whitespace-nowrap outline-none transition-colors duration-(--duration-fast) focus-ring disabled:pointer-events-none disabled:border-(--disabled-border) disabled:bg-(--disabled-surface) disabled:text-(--disabled-foreground) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         "group-data-[orientation=vertical]/tabs:w-full group-data-[orientation=vertical]/tabs:justify-start",
-        "rounded-none px-3 py-2 text-sm font-normal text-foreground-soft hover:text-foreground",
+        "rounded-none px-3 py-2 text-sm font-medium text-foreground-soft hover:text-foreground",
         "group-data-[orientation=horizontal]/tabs:px-3 group-data-[orientation=horizontal]/tabs:py-2.5 group-data-[orientation=horizontal]/tabs:text-center",
         "group-data-[orientation=vertical]/tabs:data-[state=active]:selected-bar group-data-[orientation=vertical]/tabs:data-[state=active]:bg-accent-tint",
-        "data-[state=active]:font-medium data-[state=active]:text-foreground",
+        "data-[state=active]:text-foreground",
         // The active tab is a 2 px accent underline sitting on the list's
         // hairline, plus a weight step, so the state never rests on colour.
         // It draws out from its centre as it fades in (160 ms, opacity and

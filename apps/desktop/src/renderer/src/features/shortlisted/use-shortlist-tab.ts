@@ -23,22 +23,31 @@ export function useShortlistTab(
   options: {
     tab: Tab;
     text: string;
+    company?: string | null;
     sort: ShortlistedSort;
     shortlistStatus: ShortlistStatus | undefined;
     linkedRow: { id: number; stage: Tab } | null;
+    /**
+     * A row just approved with Approve (A) that stays open and in place
+     * after the store drops it, until the person moves to another row.
+     */
+    settled?: { id: number; stage: Tab } | null;
     close: () => void;
   },
 ) {
-  const { text, sort, linkedRow, close } = options;
+  const { text, company, sort, linkedRow, close } = options;
+  const settledId =
+    options.settled?.stage === stage ? options.settled.id : null;
   const shown = stage === options.tab;
   const shortlistStatus = shown ? options.shortlistStatus : undefined;
   const filter = {
     stage,
     text,
+    ...(company ? { company } : {}),
     ...(shortlistStatus ? { shortlistStatus } : {}),
   };
   const firstJobId =
-    linkedRow?.stage === stage && !text && !shortlistStatus
+    linkedRow?.stage === stage && !text && !company && !shortlistStatus
       ? linkedRow.id
       : null;
   const key = JSON.stringify([filter, sort, firstJobId]);
@@ -91,7 +100,7 @@ export function useShortlistTab(
   }, [key]);
   useLayoutEffect(() => {
     setActiveId(firstJobId);
-  }, [text, shortlistStatus, firstJobId]);
+  }, [text, company, shortlistStatus, firstJobId]);
 
   // A job can leave through this screen, the Assistant, or Apply. Drop
   // departed ticks and exceptions together with the rows they belonged to.
@@ -126,7 +135,7 @@ export function useShortlistTab(
       setActiveId(rows[0]?.id ?? null);
       return;
     }
-    if (remaining.has(activeId)) return;
+    if (remaining.has(activeId) || activeId === settledId) return;
     const at = before.findIndex((row) => row.id === activeId);
     if (at < 0) return;
     const next =
@@ -143,6 +152,7 @@ export function useShortlistTab(
     list.totalCapped,
     shown,
     close,
+    settledId,
   ]);
 
   // Queuing one job leaves it in the list until it is sent.

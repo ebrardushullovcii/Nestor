@@ -30,6 +30,8 @@ export interface ActivitySearch {
   finishedAt: string | null;
   sourcesDone: number;
   sourcesTotal: number;
+  /** Sites that failed to read during this search (0 when all succeeded). */
+  sourcesFailed?: number;
   /** New jobs the search added. */
   added: number;
   error: string | null;

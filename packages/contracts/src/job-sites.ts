@@ -146,7 +146,7 @@ export const JobSiteListQuerySchema = z
   .object({
     text: z.string().trim().max(300).default(""),
     filter: z
-      .enum(["all", "enabled", "disabled", "needs_attention"])
+      .enum(["all", "enabled", "disabled", "needs_attention", "unchecked"])
       .default("all"),
     sort: JobSiteListSortSchema.default("label"),
     selection: JobSiteSelectionSchema.optional(),
@@ -161,6 +161,7 @@ export const JobSiteCountsSchema = z.object({
   enabled: z.number().int().nonnegative(),
   disabled: z.number().int().nonnegative(),
   needs_attention: z.number().int().nonnegative(),
+  unchecked: z.number().int().nonnegative().default(0),
 });
 export type JobSiteCounts = z.infer<typeof JobSiteCountsSchema>;
 export const JobSitePageSchema = z.object({

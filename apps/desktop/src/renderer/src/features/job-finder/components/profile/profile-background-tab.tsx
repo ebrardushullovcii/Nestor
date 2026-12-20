@@ -10,6 +10,7 @@ import {
   ProfileBackgroundProofBankSection,
   ProfileBackgroundSupportingDetailSection,
 } from "./profile-background-sections";
+import { formatRecordMonth } from "./profile-experience-tab";
 import {
   ProfileInput,
   ProfileMonthInput,
@@ -129,9 +130,9 @@ export function ProfileBackgroundTab({
                 disabled={isProfileSetupPending}
                 pending={isProfileSetupPending}
                 onClick={handleAddEducation}
-                size="field"
+                size="compact"
                 type="button"
-                variant="secondary"
+                variant="outline"
               >
                 Add education
               </Button>
@@ -139,9 +140,9 @@ export function ProfileBackgroundTab({
                 disabled={isProfileSetupPending}
                 pending={isProfileSetupPending}
                 onClick={handleAddCertification}
-                size="field"
+                size="compact"
                 type="button"
-                variant="secondary"
+                variant="outline"
               >
                 Add certification
               </Button>
@@ -173,10 +174,16 @@ export function ProfileBackgroundTab({
                   watch(`records.education.${index}.degree`)?.trim()
                     ? watch(`records.education.${index}.schoolName`)
                     : null,
-                  joinProfileSummaryParts([
-                    watch(`records.education.${index}.startDate`),
-                    watch(`records.education.${index}.endDate`),
-                  ]),
+                  [
+                    formatRecordMonth(
+                      watch(`records.education.${index}.startDate`),
+                    ),
+                    formatRecordMonth(
+                      watch(`records.education.${index}.endDate`),
+                    ),
+                  ]
+                    .filter(Boolean)
+                    .join(" – "),
                 ])}
                 title={
                   watch(`records.education.${index}.degree`)?.trim() ||

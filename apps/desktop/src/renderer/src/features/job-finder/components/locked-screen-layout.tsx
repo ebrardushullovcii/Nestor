@@ -825,7 +825,10 @@ export function LockedScreenLayout({
       </div>
       {bottomContent ? (
         <div
-          className="z-20 shrink-0 border-t border-(--surface-panel-border) bg-(--surface-fill-soft)/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm"
+          // Match the 8px stable scrollbar lane on data-locked-screen-scroll-area
+          // via right margin so the sticky footer's border and surface end flush
+          // with the content cards above instead of overhanging into the gutter.
+          className="z-20 mr-2 shrink-0 border-t border-(--surface-panel-border) bg-(--surface-fill-soft)/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm"
           data-locked-screen-bottom-content
         >
           {bottomContent}

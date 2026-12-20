@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
 import type {
   ApplicationAfterPressObservation,
@@ -151,7 +152,7 @@ function AttachmentEvidence({ file }: { file: ApplicationReviewAttachment }) {
       : "recorded";
   return (
     <span
-      className="block break-words text-xs text-foreground-soft"
+      className="block wrap-anywhere text-xs text-foreground-soft"
       data-attachment-status={status}
     >
       {status === "retained"
@@ -209,7 +210,7 @@ function AttachmentNote({
   }
   return (
     <p
-      className="break-words text-xs text-foreground-soft"
+      className="wrap-anywhere text-xs text-foreground-soft"
       data-attachment-receipt-mode={receipt.mode}
     >
       {note}
@@ -294,12 +295,12 @@ function ResumeFile(props: {
       <Subheading>Resume</Subheading>
       {sharedProfile ? (
         <div className="grid min-w-0 gap-1" data-shared-profile-resume>
-          <p className="min-w-0 break-words font-medium">
+          <p className="min-w-0 wrap-anywhere font-medium">
             {props.sent === false ? "Uses" : "Sent via"} your shared{" "}
             {props.host ? `${props.host} ` : "site "}profile résumé
           </p>
           <AttachmentNote receipt={attachmentReceipt} />
-          <p className="break-words text-xs text-foreground-soft">
+          <p className="wrap-anywhere text-xs text-foreground-soft">
             This form had no file upload control of its own. The site attaches
             the résumé saved on your profile there.
           </p>
@@ -380,7 +381,7 @@ function ResumeFile(props: {
               </p>
             ) : null}
             {props.earlierPdfUpload ? (
-              <p className="break-words text-xs text-foreground-soft">
+              <p className="wrap-anywhere text-xs text-foreground-soft">
                 {props.earlierPdfUpload.fileName} was recorded as a{" "}
                 {isDocxFileName(props.earlierPdfUpload.fileName)
                   ? "Word résumé"
@@ -439,7 +440,7 @@ function ResumeFile(props: {
           defaultOpen={!available}
           summary="Resume text"
           summaryClassName="-ml-2"
-          contentClassName="max-h-72 overflow-auto overscroll-contain rounded-(--radius-field) bg-(--surface-well) p-3 text-(length:--text-small) leading-5 whitespace-pre-wrap break-words text-foreground-soft"
+          contentClassName="max-h-72 overflow-auto overscroll-contain rounded-(--radius-field) bg-(--surface-well) p-3 text-(length:--text-small) leading-5 whitespace-pre-wrap wrap-anywhere text-foreground-soft"
         >
           {resume.textContent}
         </Disclosure>
@@ -456,7 +457,7 @@ function LetterText(props: { text: string; marker?: string }) {
     <>
       <p
         className={cn(
-          "max-w-prose whitespace-pre-wrap break-words text-foreground",
+          "max-w-prose whitespace-pre-wrap wrap-anywhere text-foreground",
           long && !full && "line-clamp-6",
         )}
         data-cover-letter={props.marker ?? ""}
@@ -845,7 +846,7 @@ function CoverLetter(props: {
         <Disclosure className="text-xs" summary="What the letter was written from">
           <ul className="grid gap-1" data-letter-grounding>
             {groundedIn.map((entry) => (
-              <li className="break-words" key={entry}>
+              <li className="wrap-anywhere" key={entry}>
                 {entry}
               </li>
             ))}
@@ -923,7 +924,7 @@ function AnswerRow(props: {
       data-profile-detail={props.profileOnly || undefined}
     >
       <dt className="pr-8 text-foreground-soft">{question}</dt>
-      <dd className="relative min-w-0 pr-8 whitespace-pre-wrap break-words text-foreground">
+      <dd className="relative min-w-0 pr-8 whitespace-pre-wrap wrap-anywhere text-foreground">
         {text}
         {/* Profile details to copy are introduced as coming from the profile.
             Real spaces keep the value and its source apart when read aloud. */}
@@ -1302,7 +1303,7 @@ function PostSendPageEvidence({ details }: { details: ApplicationDetails }) {
               key={`${item.observedAt ?? ""}:${index}`}
             >
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <span className="min-w-0 break-words text-xs text-foreground-muted">
+                <span className="min-w-0 wrap-anywhere text-xs text-foreground-muted">
                   {meta || "Saved employer page text"}
                 </span>
                 <CopyButton
@@ -1314,7 +1315,7 @@ function PostSendPageEvidence({ details }: { details: ApplicationDetails }) {
                 />
               </div>
               <div
-                className="max-h-64 overflow-auto overscroll-contain whitespace-pre-wrap break-words text-(length:--text-small) leading-5 text-foreground-soft"
+                className="max-h-64 overflow-auto overscroll-contain whitespace-pre-wrap wrap-anywhere text-(length:--text-small) leading-5 text-foreground-soft"
                 data-post-send-page-text
               >
                 {item.pageText}
@@ -1334,6 +1335,8 @@ function SendReceipt({
   record,
   omitTried = false,
   omitRequestLine = false,
+  omitOutcomeBadge = false,
+  emailConfirmed = false,
   position,
 }: {
   receipt: NonNullable<ApplicationDetails["receipt"]>;
@@ -1348,6 +1351,9 @@ function SendReceipt({
   omitTried?: boolean;
   /** An earlier revision of this send already showed the same request line. */
   omitRequestLine?: boolean;
+  /** EvidenceReview directly above already displays the delivery StatusBadge. */
+  omitOutcomeBadge?: boolean;
+  emailConfirmed?: boolean;
   /** In Send history: this record's place among its send's records. */
   position?: { index: number; count: number };
 }) {
@@ -1419,6 +1425,46 @@ function SendReceipt({
       notedAt: noted && !shownMoments.has(noted) ? noted : null,
     };
   });
+  const evidenceList = visibleEvidence.length > 0 ? (
+    <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 border-l-2 border-(--surface-panel-border) pl-3">
+      {visibleEvidence.map((entry) => (
+        <li
+          // Long confirmation quotes and URLs wrap inside the pane
+          // instead of pushing it wider than the detail (D1/D2).
+          className="min-w-0 wrap-anywhere text-xs text-foreground-soft"
+          key={entry.id}
+          data-evidence-kind={entry.kind}
+        >
+          {entry.check && <span className="block font-medium">{entry.check}</span>}
+          {entry.unavailable && <span className="block">{entry.unavailable}</span>}
+          <span className="text-foreground-muted">{entry.source}: </span>
+          <span data-evidence-note>{entry.text}</span>
+          {entry.pages.map((page) => (
+            <span
+              className="block truncate text-foreground-muted"
+              data-receipt-check-page
+              key={page}
+              title={page}
+            >
+              {`Page open during check: ${pageHost(page) ?? page}`}
+            </span>
+          ))}
+          {entry.destination && !entry.pages.includes(entry.destination) && (
+            <span
+              className="block truncate text-foreground-muted"
+              data-evidence-destination
+              title={entry.destination}
+            >
+              {`Recorded page: ${pageHost(entry.destination) ?? entry.destination}`}
+            </span>
+          )}
+          {entry.notedAt && (
+            <span className="block text-foreground-muted">{`Noted ${entry.notedAt}`}</span>
+          )}
+        </li>
+      ))}
+    </ul>
+  ) : null;
   // A record with no recorded checker is shown as recorded, not as a
   // confirmation: it carries no positive weight.
   const tone =
@@ -1455,9 +1501,11 @@ function SendReceipt({
             {record === "current" ? "In effect" : "Replaced"}
           </span>
         ) : null}
-        <StatusBadge tone={tone}>
-          {reopened ? "Reopened for checking" : OUTCOME_LABEL[receipt.outcome]}
-        </StatusBadge>
+        {omitOutcomeBadge ? null : (
+          <StatusBadge tone={tone}>
+            {reopened ? "Reopened for checking" : OUTCOME_LABEL[receipt.outcome]}
+          </StatusBadge>
+        )}
         {timingLine ? (
           <span className="text-xs text-foreground-soft">{timingLine}</span>
         ) : null}
@@ -1467,35 +1515,11 @@ function SendReceipt({
           The browser recorded a submission request. Receipt is unconfirmed.
         </p>
       ) : null}
-      {visibleEvidence.length > 0 ? (
-        <ul className="grid gap-0.5 border-l-2 border-(--surface-panel-border) pl-3">
-          {visibleEvidence.map((entry) => (
-            <li
-              className="break-words text-xs text-foreground-soft"
-              key={entry.id}
-              data-evidence-kind={entry.kind}
-            >
-              {entry.check && <span className="block font-medium">{entry.check}</span>}
-              {entry.unavailable && <span className="block">{entry.unavailable}</span>}
-              <span className="text-foreground-muted">{entry.source}: </span>
-              <span data-evidence-note>{entry.text}</span>
-              {entry.pages.map((page) => (
-                <span className="block text-foreground-muted" data-receipt-check-page key={page}>
-                  {`Page open during check: ${page}`}
-                </span>
-              ))}
-              {entry.destination && !entry.pages.includes(entry.destination) && (
-                <span className="block text-foreground-muted" data-evidence-destination>
-                  {`Recorded address: ${entry.destination}`}
-                </span>
-              )}
-              {entry.notedAt && (
-                <span className="block text-foreground-muted">{`Noted ${entry.notedAt}`}</span>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {emailConfirmed && basis === "model" && evidenceList ? (
+        <Disclosure summary="View AI receipt note" summaryClassName="-ml-2">
+          {evidenceList}
+        </Disclosure>
+      ) : evidenceList}
     </div>
   );
 }
@@ -1690,10 +1714,13 @@ export function EvidenceReview({
   details,
   job,
   hideFormLinks,
+  jumps,
 }: {
   details: ApplicationDetails;
   job: JobDetail;
   hideFormLinks: boolean;
+  /** The record's section links; Review side by side ends their row. */
+  jumps?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   useJobFinderOverlayOwnership({
@@ -1715,25 +1742,50 @@ export function EvidenceReview({
     receipt?.outcome === "submitted" &&
     receiptBasis(receipt) === "confirmation_artifact";
   const attachment = attachmentLabel(details);
-  return (
-    <div
-      className="flex min-w-0 flex-wrap items-center gap-2 text-xs"
-      data-send-evidence
+  const verifiedAttachment = verified || file?.provenance === "verified_sent_docx";
+  const deliveryHint = uncertain
+    ? "Apply couldn’t confirm delivery. Check the site or your email before sending again."
+    : delivery === "Send recorded by AI"
+      ? "The AI recorded a send. Employer confirmation, when available, appears in the submission record."
+      : null;
+  // What was sent, then one row of where to look: the section links and
+  // Review side by side together, never a lone right-aligned button line.
+  // Match the pill shape of the section jump links when rendered inline with
+  // them so the row keeps uniform control geometry (K1).
+  const review = (
+    <Button
+      aria-label="Review side by side"
+      title="Review resume, posting and answers side by side"
+      variant="outline"
+      size={jumps ? "xs" : "compact"}
+      onClick={() => setOpen(true)}
     >
-      <StatusBadge
-        tone={uncertain ? "warning" : confirmed ? "positive" : "neutral"}
-      >
-        {delivery}
-      </StatusBadge>
-      <Badge>{attachment}</Badge>
-      <Button
-        className="ml-auto"
-        variant="outline"
-        size="compact"
-        onClick={() => setOpen(true)}
-      >
-        Review side by side
-      </Button>
+      {jumps ? "Compare" : "Review side by side"}
+    </Button>
+  );
+  return (
+    <div className="grid min-w-0 gap-3" data-send-evidence>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+        <HintTip content={deliveryHint}>
+          <span className="inline-flex max-w-full rounded-(--radius-badge) focus-ring" tabIndex={deliveryHint ? 0 : undefined}>
+            <StatusBadge tone={uncertain ? "warning" : confirmed ? "positive" : "neutral"}>
+              {delivery}
+            </StatusBadge>
+          </span>
+        </HintTip>
+        <HintTip content={verifiedAttachment
+          ? "The archived file matches the résumé selected for this submission. Delivery is tracked separately."
+          : null}>
+          <Badge tabIndex={verifiedAttachment ? 0 : undefined}>{attachment}</Badge>
+        </HintTip>
+        {jumps ? null : review}
+      </div>
+      {jumps ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {jumps}
+          {review}
+        </div>
+      ) : null}
       <Dialog
         open={open}
         onClose={() => setOpen(false)}
@@ -1885,6 +1937,13 @@ export function SentReview(props: { details: ApplicationDetails }) {
             </span>
           ) : null}
           <SendReceipt
+            emailConfirmed={sent && mailboxReceipt?.result === "receipt_observed"}
+            omitOutcomeBadge={
+              sent &&
+              others.length === 0 &&
+              !isReopenedForCheck(entry) &&
+              entry.outcome === "submitted"
+            }
             originalSentAt={originalSentAtForReceipt(props.details, entry)}
             receipt={entry}
           />
@@ -1926,11 +1985,11 @@ export function SentReview(props: { details: ApplicationDetails }) {
               className="size-3.5 shrink-0 translate-y-0.5 text-foreground-muted"
             />
             <span className="grid min-w-0 gap-0.5">
-              <span className="min-w-0 break-words text-foreground">
+              <span className="min-w-0 wrap-anywhere text-foreground">
                 {file.fileName}
               </span>
               {file.label !== file.field ? (
-                <span className="break-words text-xs text-foreground-soft">
+                <span className="wrap-anywhere text-xs text-foreground-soft">
                   {file.label}
                 </span>
               ) : null}
@@ -2007,7 +2066,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
         {(!resume || resume.provenance === "unavailable") &&
         profileDetails.length &&
         props.details.resumeFileName ? (
-          <p className="break-words text-foreground-soft" data-selected-resume>
+          <p className="wrap-anywhere text-foreground-soft" data-selected-resume>
             Selected resume · {props.details.resumeFileName}
           </p>
         ) : null}
@@ -2073,17 +2132,25 @@ export function SentReview(props: { details: ApplicationDetails }) {
         >
           Submission record
         </h3>
+        {mailboxReceipt?.result === "receipt_observed" ? (
+          <p className="flex items-baseline gap-2 text-sm text-foreground" data-mailbox-receipt={mailboxReceipt.result}>
+            <span aria-hidden className="inline-flex h-lh items-center self-start">
+              <span className="size-1.5 rounded-full bg-(--success-text)" />
+            </span>
+            <span>
+              {mailboxReceipt.receivedAt
+                ? <>Email confirmed receipt on <time dateTime={mailboxReceipt.receivedAt}>{formatWhen(mailboxReceipt.receivedAt)}</time>.</>
+                : <>Email confirmed receipt. Checked <time dateTime={mailboxReceipt.checkedAt}>{formatWhen(mailboxReceipt.checkedAt)}</time>.</>}
+            </span>
+          </p>
+        ) : null}
         {receiptBlock}
         {choiceNote}
         <SendHistory details={props.details} />
         <PostSendPageEvidence details={props.details} />
-        {mailboxReceipt ? (
+        {mailboxReceipt && mailboxReceipt.result !== "receipt_observed" ? (
           <p className="text-sm text-foreground-muted" data-mailbox-receipt={mailboxReceipt.result}>
-            {mailboxReceipt.result === "receipt_observed"
-              ? mailboxReceipt.receivedAt
-                ? <>Email confirmed receipt on <time dateTime={mailboxReceipt.receivedAt}>{formatWhen(mailboxReceipt.receivedAt)}</time>.</>
-                : <>Email confirmed receipt. Checked <time dateTime={mailboxReceipt.checkedAt}>{formatWhen(mailboxReceipt.checkedAt)}</time>.</>
-              : <>No confirmation email found as of <time dateTime={mailboxReceipt.checkedAt}>{formatWhen(mailboxReceipt.checkedAt)}</time>. Some employers don’t send one.</>}
+            No confirmation email found as of <time dateTime={mailboxReceipt.checkedAt}>{formatWhen(mailboxReceipt.checkedAt)}</time>. Some employers don’t send one.
           </p>
         ) : null}
         {!receipt && mailboxReceipt?.result !== "receipt_observed" ? (
@@ -2093,7 +2160,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
         ) : null}
         {filledLine}
         {card?.intendedEmail ? (
-          <p className="min-w-0 break-words text-xs text-foreground-soft">
+          <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft">
             Intended email for this application · {card.intendedEmail}
           </p>
         ) : null}

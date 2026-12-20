@@ -215,6 +215,10 @@ function sharedFilterSql(filter: JobFilter) {
       WHERE source_id IN (SELECT value FROM json_each(?)))`);
     params.push(JSON.stringify(filter.sourceIds));
   }
+  if (filter.company?.trim()) {
+    clauses.push("lower(trim(j.company)) = lower(trim(?))");
+    params.push(filter.company);
+  }
   if (filter.review) {
     const review = reviewConditions(filter);
     clauses.push(...review.clauses);

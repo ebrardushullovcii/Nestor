@@ -5,7 +5,7 @@ import type { ResumePostingExclusionKind } from "./resumes";
 import type { TrackerReplyChange, TrackerStatus, TrackerStatusCounts } from "./tracker";
 
 /** How many days Home's activity chart covers, today included. */
-export const HOME_ACTIVITY_DAYS = 28;
+export const HOME_ACTIVITY_DAYS = 30;
 /** The window "sent recently" covers, for where those applications stand now. */
 export const HOME_RECENT_DAYS = 30;
 

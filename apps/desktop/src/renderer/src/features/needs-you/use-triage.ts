@@ -105,10 +105,15 @@ export function useTriage(progressOnly = false) {
   };
 }
 
-/** What the action's toast says; a warning when it did not do what was asked. */
+/**
+ * What the action's toast says; a warning when it did not do what was asked.
+ * `null` shows no toast: the caller shows the receipt and its Undo in place
+ * (a settled card), so the person never sees two competing Undo buttons.
+ */
 export type UndoableTitle =
   | string
-  | { title: string; description?: string; tone?: "warning" };
+  | { title: string; description?: string; tone?: "warning" }
+  | null;
 
 function undoMessage({
   changed,
@@ -201,9 +206,12 @@ export function useUndoableAction(
               tone: "warning" as const,
             }
           : receipt;
+        if (said === null) return result;
         report({
           title: typeof said === "string" ? said : said.title,
-          ...(typeof receipt !== "string" && receipt.description
+          ...(receipt !== null &&
+          typeof receipt !== "string" &&
+          receipt.description
             ? { description: receipt.description }
             : {}),
           tone: typeof said === "string" ? "success" : (said.tone ?? "success"),

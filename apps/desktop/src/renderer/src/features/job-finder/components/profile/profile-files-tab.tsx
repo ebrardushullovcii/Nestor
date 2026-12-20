@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { formatDate } from "@renderer/features/job-finder/lib/format-date";
 import type { CandidateAsset, CandidateAssetKind } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { FormSelect } from "../form-select";
 import { getJobFinderErrorDetail } from "../../lib/describe-failure";
 import { ProfileSectionHeader } from "./profile-section-header";
@@ -16,14 +17,78 @@ import { ProfileSectionHeader } from "./profile-section-header";
  * button, and a reversible Remove.
  */
 
-const kindOptions: readonly { value: CandidateAssetKind; label: string }[] = [
-  { value: "portfolio", label: "Portfolio" },
-  { value: "work_sample", label: "Work sample" },
-  { value: "cover_letter", label: "Cover letter" },
-  { value: "transcript", label: "Transcript" },
-  { value: "certificate", label: "Certificate" },
-  { value: "image", label: "Image" },
-  { value: "other", label: "Other file" },
+const kindOptions: readonly {
+  value: CandidateAssetKind;
+  label: string;
+  mimes: readonly string[];
+}[] = [
+  {
+    value: "portfolio",
+    label: "Portfolio",
+    mimes: [
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "text/plain",
+    ],
+  },
+  {
+    value: "work_sample",
+    label: "Work sample",
+    mimes: [
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "text/plain",
+    ],
+  },
+  {
+    value: "cover_letter",
+    label: "Cover letter",
+    mimes: [
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "text/plain",
+    ],
+  },
+  {
+    value: "transcript",
+    label: "Transcript",
+    mimes: [
+      "application/pdf",
+      "text/plain",
+      "text/vtt",
+      "application/x-subrip",
+    ],
+  },
+  {
+    value: "certificate",
+    label: "Certificate",
+    mimes: ["application/pdf", "image/jpeg", "image/png", "image/webp"],
+  },
+  {
+    value: "image",
+    label: "Image",
+    mimes: ["image/jpeg", "image/png", "image/webp"],
+  },
+  {
+    value: "other",
+    label: "Other file",
+    mimes: [
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "text/plain",
+      "text/vtt",
+      "application/x-subrip",
+    ],
+  },
 ];
 
 /** Fired by Applications when it approves a letter into the person's files. */
@@ -191,13 +256,117 @@ export function ProfileFilesTab({
     }
   }
 
+  async function changeFileKind(
+    asset: CandidateAsset,
+    nextKind: CandidateAssetKind,
+  ) {
+    if (pendingAction || nextKind === asset.kind) return;
+    setPendingAction(`kind:${asset.id}`);
+    setStatus(null);
+    try {
+      await window.nestor.jobFinder.updateCandidateAssetKind({
+        assetId: asset.id,
+        kind: nextKind,
+      });
+      await refreshAssets(
+        `Changed ${asset.originalName} to ${formatKind(nextKind)}.`,
+      );
+    } catch (error) {
+      setStatus(
+        getJobFinderErrorDetail(error) ??
+          `${asset.originalName} could not be updated.`,
+      );
+    } finally {
+      if (mountedRef.current) setPendingAction(null);
+    }
+  }
+
   const activeAssets = assets.filter((asset) => asset.deletedAt === null);
+  const reusableAssets = activeAssets.filter((asset) => !asset.forJob);
+  const jobSpecificAssets = activeAssets.filter((asset) =>
+    Boolean(asset.forJob),
+  );
   const removedAssets = assets.filter(
     (asset) =>
       asset.deletedAt !== null &&
       Date.parse(asset.deletedAt) > Date.now() - 7 * 24 * 60 * 60 * 1_000,
   );
   const controlsDisabled = pendingAction !== null || loadState === "loading";
+
+  const renderAssetRow = (asset: CandidateAsset) => {
+    const compatibleKinds = kindOptions.filter(
+      (option) =>
+        option.value === asset.kind || option.mimes.includes(asset.mime),
+    );
+    return (
+      <li
+        className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 px-3 py-3"
+        key={asset.id}
+      >
+        <div className="min-w-0 flex-1">
+          <p className="min-w-0 break-words text-sm font-semibold text-(--text-headline)">
+            {asset.originalName}
+          </p>
+          <p className="text-(length:--text-description) text-foreground-soft">
+            {formatKind(asset.kind)} · {formatByteSize(asset.byteSize)} · Added{" "}
+            {formatDate(asset.createdAt)}
+          </p>
+          {asset.forJob ? (
+            <p className="text-(length:--text-description) text-foreground-soft">
+              Written for {asset.forJob.title} at {asset.forJob.company}; only
+              attached to that application.
+            </p>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {!asset.forJob && compatibleKinds.length > 1 ? (
+            <select
+              aria-label={`Category for ${asset.originalName}`}
+              className="h-8 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small) text-foreground outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
+              disabled={controlsDisabled}
+              onChange={(event) =>
+                void changeFileKind(
+                  asset,
+                  event.target.value as CandidateAssetKind,
+                )
+              }
+              title="Change file category"
+              value={asset.kind}
+            >
+              {compatibleKinds.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <Button
+            aria-label={`Open ${asset.originalName}`}
+            disabled={controlsDisabled}
+            onClick={() => void openFile(asset)}
+            size="toolbar"
+            type="button"
+            variant="ghost"
+          >
+            Open
+          </Button>
+          <Button
+            aria-label={`Remove ${asset.originalName}`}
+            // The same quiet Remove as every other Profile tab.
+            className="text-foreground-soft hover:text-destructive"
+            disabled={controlsDisabled}
+            onClick={() => void removeFile(asset)}
+            pending={pendingAction === asset.id}
+            size="toolbar"
+            type="button"
+            variant="ghost"
+          >
+            Remove
+          </Button>
+        </div>
+      </li>
+    );
+  };
 
   return (
     <section className="grid grid-cols-[minmax(0,1fr)] content-start gap-(--gap-card)">
@@ -225,7 +394,7 @@ export function ProfileFilesTab({
           // Beside the 40px select: the field tier, so both match (K2).
           size="field"
           type="button"
-          variant="secondary"
+          variant="outline"
         >
           Add a file
         </Button>
@@ -259,56 +428,24 @@ export function ProfileFilesTab({
         </p>
       ) : null}
 
-      {activeAssets.length > 0 ? (
+      {reusableAssets.length > 0 ? (
         <ul aria-label="Your files" className="grid gap-2">
-          {activeAssets.map((asset) => (
-            <li
-              className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 px-3 py-3"
-              key={asset.id}
-            >
-              <div className="min-w-0">
-                <p className="min-w-0 break-words text-sm font-semibold text-(--text-headline)">
-                  {asset.originalName}
-                </p>
-                <p className="text-(length:--text-description) text-foreground-soft">
-                  {formatKind(asset.kind)} · {formatByteSize(asset.byteSize)} ·
-                  Added {formatDate(asset.createdAt)}
-                </p>
-                {asset.forJob ? (
-                  <p className="text-(length:--text-description) text-foreground-soft">
-                    Written for {asset.forJob.title} at {asset.forJob.company};
-                    only attached to that application.
-                  </p>
-                ) : null}
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <Button
-                  aria-label={`Open ${asset.originalName}`}
-                  disabled={controlsDisabled}
-                  onClick={() => void openFile(asset)}
-                  size="compact"
-                  type="button"
-                  variant="ghost"
-                >
-                  Open
-                </Button>
-                <Button
-                  aria-label={`Remove ${asset.originalName}`}
-                  // The same quiet Remove as every other Profile tab.
-                  className="text-foreground-soft hover:text-destructive"
-                  disabled={controlsDisabled}
-                  onClick={() => void removeFile(asset)}
-                  pending={pendingAction === asset.id}
-                  size="compact"
-                  type="button"
-                  variant="ghost"
-                >
-                  Remove
-                </Button>
-              </div>
-            </li>
-          ))}
+          {reusableAssets.map(renderAssetRow)}
         </ul>
+      ) : null}
+
+      {jobSpecificAssets.length > 0 ? (
+        <div className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-3">
+          <Disclosure
+            contentClassName="pt-2"
+            defaultOpen={reusableAssets.length === 0}
+            summary={`Per-job cover letters & drafts (${jobSpecificAssets.length})`}
+          >
+            <ul aria-label="Per-job files" className="grid gap-2">
+              {jobSpecificAssets.map(renderAssetRow)}
+            </ul>
+          </Disclosure>
+        </div>
       ) : null}
 
       {removedAssets.length > 0 ? (

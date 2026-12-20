@@ -208,9 +208,9 @@ export function ProfileBackgroundSupportingDetailSection(props: {
               disabled={props.isProfileSetupPending}
               pending={props.isProfileSetupPending}
               onClick={handleAddProject}
-              size="field"
+              size="compact"
               type="button"
-              variant="secondary"
+              variant="outline"
             >
               Add project
             </Button>
@@ -218,9 +218,9 @@ export function ProfileBackgroundSupportingDetailSection(props: {
               disabled={props.isProfileSetupPending}
               pending={props.isProfileSetupPending}
               onClick={handleAddLink}
-              size="field"
+              size="compact"
               type="button"
-              variant="secondary"
+              variant="outline"
             >
               Add link
             </Button>
@@ -228,9 +228,9 @@ export function ProfileBackgroundSupportingDetailSection(props: {
               disabled={props.isProfileSetupPending}
               pending={props.isProfileSetupPending}
               onClick={handleAddLanguage}
-              size="field"
+              size="compact"
               type="button"
-              variant="secondary"
+              variant="outline"
             >
               Add language
             </Button>
@@ -842,9 +842,9 @@ export function ProfileBackgroundProofBankSection(props: {
             disabled={props.isProfileSetupPending}
             pending={props.isProfileSetupPending}
             onClick={handleAddProof}
-            size="field"
+            size="compact"
             type="button"
-            variant="secondary"
+            variant="outline"
           >
             Add evidence
           </Button>

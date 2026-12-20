@@ -1,6 +1,7 @@
 import type { JobStage } from "@nestor/contracts";
 import { memo } from "react";
 
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 
 import { describeFit, type FitLevel } from "./job-format";
@@ -86,24 +87,29 @@ export const Fit = memo(function Fit(props: {
   labelClassName?: string;
 }) {
   const fit = describeFit(props.score, props.stage);
-  const label = props.stale ? "Earlier score" : fit.label;
   const detail = props.size === "detail";
+  const label = props.stale
+    ? detail
+      ? `${fit.label} · Earlier score`
+      : "Earlier score"
+    : fit.label;
   // A previous score must stay visibly qualified even where the row has
   // room for only two words. Drop the dots before losing that distinction.
   const earlierInRow = props.stale && !detail && props.labelClassName;
   if (props.score === null)
     return (
-      <span
-        className={
-          props.className
-            ? cn(FIT_UNSCORED_CLASS, props.className)
-            : FIT_UNSCORED_CLASS
-        }
-        data-fit="unscored"
-        title="Fit is checked in the background; this job has no score yet."
-      >
-        {fit.label}
-      </span>
+      <HintTip content="Fit is checked in the background; this job has no score yet.">
+        <span
+          className={
+            props.className
+              ? cn(FIT_UNSCORED_CLASS, props.className)
+              : FIT_UNSCORED_CLASS
+          }
+          data-fit="unscored"
+        >
+          {fit.label}
+        </span>
+      </HintTip>
     );
   const wrapBase = detail ? FIT_DETAIL_WRAP_CLASS : FIT_ROW_WRAP_CLASS;
   // In a list row (a row passes `labelClassName`) the score and the marks
@@ -119,35 +125,39 @@ export const Fit = memo(function Fit(props: {
       : detail
         ? FIT_LABEL_DETAIL_CLASS
         : FIT_LABEL_ROW_CLASS;
+  const tipText = props.stale
+    ? `Fit ${props.score} of 100 (${fit.label}) · Scored before your recent Profile or Preferences changes.`
+    : `Fit ${props.score} of 100 · ${fit.label}`;
   return (
-    <span
-      className={
-        props.className ? cn(wrapBase, props.className) : wrapBase
-      }
-      data-fit={fit.level}
-      title={`Fit ${props.score} of 100: ${label}`}
-    >
+    <HintTip content={tipText}>
       <span
-        className={detail ? FIT_SCORE_DETAIL_CLASS : FIT_SCORE_ROW_CLASS}
+        className={
+          props.className ? cn(wrapBase, props.className) : wrapBase
+        }
+        data-fit={fit.level}
       >
-        {props.score}
+        <span
+          className={detail ? FIT_SCORE_DETAIL_CLASS : FIT_SCORE_ROW_CLASS}
+        >
+          {props.score}
+        </span>
+        {/* Heard as "92, Strong fit", not "92Strong fit". */}
+        <span className="sr-only">, </span>
+        <FitMeter
+          className={earlierInRow ? "hidden @[22rem]/row:inline-flex" : undefined}
+          level={fit.level}
+          size={props.size ?? "row"}
+        />
+        <span className={labelClass}>
+          {earlierInRow ? (
+            <>
+              Earlier<span className={props.labelClassName}> score</span>
+            </>
+          ) : (
+            label
+          )}
+        </span>
       </span>
-      {/* Heard as "92, Strong fit", not "92Strong fit". */}
-      <span className="sr-only">, </span>
-      <FitMeter
-        className={earlierInRow ? "hidden @[22rem]/row:inline-flex" : undefined}
-        level={fit.level}
-        size={props.size ?? "row"}
-      />
-      <span className={labelClass}>
-        {earlierInRow ? (
-          <>
-            Earlier<span className={props.labelClassName}> score</span>
-          </>
-        ) : (
-          label
-        )}
-      </span>
-    </span>
+    </HintTip>
   );
 });

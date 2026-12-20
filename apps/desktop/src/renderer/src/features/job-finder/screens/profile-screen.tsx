@@ -665,10 +665,20 @@ export function ProfileScreen(props: {
     });
   }, [backgroundMergeNotice, hasBackgroundConflict, showToast]);
 
-  // F80/F17: the resume strip belongs to the tabs its resume fills, not to
-  // Job sources. One element: the strip (compact) or the full summary.
+  // F80/F17: the resume strip belongs to the tabs its resume fills (Basics,
+  // Work history, Background, Files), not to Job sites, Preferences, or Saved
+  // answers unless an import, error, or pending suggestion needs attention.
+  const hasResumeImportActivity =
+    importPending ||
+    Boolean(props.importError) ||
+    actionableReviewCandidateCount > 0 ||
+    resumeDetailsOpen;
+  const hideResumePanelForTab =
+    activeSection === "sources" ||
+    ((activeSection === "preferences" || activeSection === "answers") &&
+      !hasResumeImportActivity);
   const resumePanel =
-    activeSection === "sources" ? null : (
+    hideResumePanelForTab ? null : (
       <ProfileResumePanel
         {...(props.sourceInfo ? { sourceInfo: props.sourceInfo } : {})}
         // The resume is shown once: this strip, which swaps in

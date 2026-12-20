@@ -154,16 +154,24 @@ export function SettingsAiProviderForm({
             Primary provider &amp; model
           </h4>
           <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-            {state.effective.source === "in_app"
-              ? "Active configuration comes from your in-app settings."
-              : state.effective.source === "env"
-                ? "Active configuration currently uses your environment settings."
-                : "Using default OpenCode Go route."}
+            {!state.effective.hasApiKey
+              ? "Choose a provider and add an API key to turn on AI features."
+              : state.effective.source === "in_app"
+                ? "Active configuration comes from your in-app settings."
+                : state.effective.source === "env"
+                  ? "Active configuration currently uses your environment settings."
+                  : "Using default OpenCode Go route."}
           </p>
         </div>
-        <StatusBadge tone={activeKeyInfo.tone}>
-          {activeKeyInfo.text}
-        </StatusBadge>
+        {/* When no API key is configured at all, the section header above
+            already displays the calm "API key needed" badge, so omit a second
+            amber badge repeating the same message right below it. */}
+        {!state.effective.hasApiKey &&
+        activeKeyInfo.tone === "warning" ? null : (
+          <StatusBadge tone={activeKeyInfo.tone}>
+            {activeKeyInfo.text}
+          </StatusBadge>
+        )}
       </div>
 
       {showPaidSwitchCard && onQuickSwitchPaid ? (
@@ -216,7 +224,7 @@ export function SettingsAiProviderForm({
           </span>
           <select
             aria-label="AI provider"
-            className="h-9 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small)"
+            className="h-10 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small)"
             value={draft.providerId}
             onChange={(event) =>
               onProviderChange(event.target.value as AiProviderPresetId)
@@ -236,7 +244,7 @@ export function SettingsAiProviderForm({
           </span>
           <Input
             aria-label="AI model"
-            className="h-9 w-full min-w-0"
+            className="h-10 w-full min-w-0"
             list="ai-primary-model-suggestions"
             placeholder={activePreset.defaultModel || "Enter model ID"}
             value={draft.model}
@@ -266,7 +274,7 @@ export function SettingsAiProviderForm({
           </span>
           <select
             aria-label="API protocol"
-            className="h-9 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small)"
+            className="h-10 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small)"
             value={draft.apiMode}
             onChange={(event) =>
               onDraftChange({ apiMode: event.target.value as AiApiMode })
@@ -286,7 +294,7 @@ export function SettingsAiProviderForm({
           </span>
           <select
             aria-label="Default reasoning effort"
-            className="h-9 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small)"
+            className="h-10 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small)"
             value={draft.reasoningEffort}
             onChange={(event) =>
               onDraftChange({
@@ -308,7 +316,7 @@ export function SettingsAiProviderForm({
           </span>
           <Input
             aria-label="Endpoint base URL"
-            className="h-9 w-full min-w-0"
+            className="h-10 w-full min-w-0"
             placeholder="https://opencode.ai/zen/go/v1"
             value={draft.baseUrl}
             onChange={(event) => onDraftChange({ baseUrl: event.target.value })}
@@ -343,7 +351,7 @@ export function SettingsAiProviderForm({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Input
               autoComplete="off"
-              className="h-9 min-w-0 flex-1"
+              className="h-10 min-w-0 flex-1"
               id="settings-ai-api-key"
               placeholder={
                 activeKeyInfo.hasSavedKey
@@ -356,7 +364,7 @@ export function SettingsAiProviderForm({
               onChange={(event) => onApiKeyInputChange(event.target.value)}
             />
             <Button
-              size="default"
+              size="field"
               variant="outline"
               disabled={
                 savingKey || !apiKeyInput.trim() || !state.encryptionAvailable
@@ -368,7 +376,7 @@ export function SettingsAiProviderForm({
             </Button>
             {activeKeyInfo.hasSavedKey ? (
               <Button
-                size="default"
+                size="field"
                 variant="ghost"
                 disabled={savingKey}
                 onClick={onClearKey}

@@ -105,3 +105,46 @@ test.each([null, "a123b456c789"])(
     }
   },
 );
+
+test("unexpected main-process errors always append redacted lines to main-errors.log even without run trace", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nestor-main-errors-"));
+  const app = Object.assign(new EventEmitter(), {
+    getPath: () => dir,
+  });
+  const desktopProcess = Object.assign(new EventEmitter(), {
+    pid: process.pid,
+  });
+  try {
+    vi.stubEnv("NESTOR_RUN_TRACE_DIR", "");
+    registerDesktopProcessTrace(
+      app,
+      join(dir, ".verify-build.json"),
+      desktopProcess,
+    );
+    desktopProcess.emit(
+      "uncaughtExceptionMonitor",
+      new Error("Crash with Bearer secret-token-123"),
+      "uncaughtException",
+    );
+    desktopProcess.emit(
+      "unhandledRejection",
+      new Error("Rejected https://user:pass@example.test/job"),
+      Promise.resolve(),
+    );
+
+    expect(desktopProcess.listenerCount("uncaughtException")).toBe(0);
+    const lines = readFileSync(join(dir, "main-errors.log"), "utf8")
+      .trim()
+      .split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("[uncaughtException]");
+    expect(lines[0]).toContain("Bearer [secret omitted]");
+    expect(lines[0]).not.toContain("secret-token-123");
+    expect(lines[1]).toContain("[unhandledRejection]");
+    expect(lines[1]).toContain("https://[secret omitted]@example.test/job");
+    expect(lines[1]).not.toContain("user:pass");
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

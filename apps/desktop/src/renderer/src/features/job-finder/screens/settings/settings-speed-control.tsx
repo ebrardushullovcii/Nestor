@@ -63,16 +63,11 @@ function memoryText(megabytes: number): string {
 
 function waitingPagesPhrase(waitingPages: number): string {
   if (waitingPages === 0) {
-    return "with no waiting tabs: every form closes once saved and reopens from its saved state when you open it or answer its questions.";
+    return "no waiting browser tabs kept open";
   }
-  // Only Ready forms and forms paused on a step in the browser hold a slot;
-  // a form waiting only on Needs you answers closes once saved and refills
-  // when answered.
-  const kept =
-    waitingPages === 1
-      ? "the most recent form that is Ready or waiting on a browser step (like a CAPTCHA or sign-in)"
-      : `the ${waitingPages} most recent forms that are Ready or waiting on a browser step (like a CAPTCHA or sign-in)`;
-  return `keeping ${kept} open. Forms waiting only on your answers close once saved, then reopen and refill when you answer.`;
+  return waitingPages === 1
+    ? "keeps 1 active browser form open"
+    : `keeps up to ${waitingPages} active browser forms open`;
 }
 
 /** What a speed setting does, in the person's terms. */
@@ -82,7 +77,7 @@ export function describeSpeedLimits(
     "searchPages" | "applyAtOnce" | "waitingPages" | "fitRequests"
   >,
 ): string {
-  return `Up to ${limits.searchPages} ${limits.searchPages === 1 ? "page" : "pages"} for searching, ${limits.applyAtOnce} ${limits.applyAtOnce === 1 ? "application" : "applications"} and ${limits.fitRequests} fit checks at once, ${waitingPagesPhrase(limits.waitingPages)}`;
+  return `Up to ${limits.searchPages} ${limits.searchPages === 1 ? "search page" : "search pages"}, ${limits.applyAtOnce} ${limits.applyAtOnce === 1 ? "application" : "applications"}, and ${limits.fitRequests} fit checks at once (${waitingPagesPhrase(limits.waitingPages)}).`;
 }
 
 /** What a preset level does, in the person's terms. */
@@ -102,12 +97,12 @@ function memoryComparisonSentence(
   const deltaPages = pages - speedLevelPages("standard");
   const totalMemory = memoryText(pages * MEMORY_PER_PAGE_MB);
   if (deltaPages > 0) {
-    return `Uses up to about ${memoryText(deltaPages * MEMORY_PER_PAGE_MB)} more memory than Standard when it is busiest (~${totalMemory} across up to ${pages} browser pages).`;
+    return `Peak ~${totalMemory} across up to ${pages} browser pages (+${memoryText(deltaPages * MEMORY_PER_PAGE_MB)} vs. Standard).`;
   }
   if (deltaPages < 0) {
-    return `Uses up to about ${memoryText(-deltaPages * MEMORY_PER_PAGE_MB)} less memory than Standard when it is busiest (~${totalMemory} across up to ${pages} browser pages).`;
+    return `Peak ~${totalMemory} across up to ${pages} browser pages (−${memoryText(-deltaPages * MEMORY_PER_PAGE_MB)} vs. Standard).`;
   }
-  return `Uses about the same memory as Standard (~${totalMemory} across up to ${pages} browser pages).`;
+  return `Peak ~${totalMemory} across up to ${pages} browser pages.`;
 }
 
 function parseCountField(

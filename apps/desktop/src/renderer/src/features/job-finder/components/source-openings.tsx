@@ -260,10 +260,10 @@ export function OpeningAction({
   ) : null;
 }
 
-// Enabled reads as an outline button; disabled is a faint label with no
-// fill or edge, so a disabled pager button never looks like a filled pill.
-export const OPENINGS_PAGER_BUTTON_CLASS =
-  "disabled:border-transparent disabled:bg-transparent disabled:text-foreground-muted disabled:opacity-60";
+// Keep Button's standard muted disabled surface (`--disabled-surface-button`)
+// identically to Job sites pagination so disabled Next/Previous never look like
+// floating bare text beside their enabled sibling (K2).
+export const OPENINGS_PAGER_BUTTON_CLASS = "";
 
 export function SourceOpenings({
   site,

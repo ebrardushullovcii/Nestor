@@ -677,11 +677,12 @@ export function createResumeStore(store: JobStore): ResumeStore {
       const changesRefs =
         dataVersionChanged || existing.changesRev !== revs.changes_rev
           ? (sql(
-              `SELECT json_extract(before_json, '$.pdf_path') AS path,
-                      json_extract(before_json, '$.pdf_sha256') AS sha256
+              `SELECT CASE WHEN json_valid(before_json) THEN json_extract(before_json, '$.pdf_path') END AS path,
+                      CASE WHEN json_valid(before_json) THEN json_extract(before_json, '$.pdf_sha256') END AS sha256
                FROM resume_changes
                WHERE undone_at IS NULL
                  AND before_json IS NOT NULL
+                 AND json_valid(before_json)
                  AND json_extract(before_json, '$.pdf_path') IS NOT NULL`,
             ).all() as unknown as PdfPathRef[])
           : existing.changesRefs;

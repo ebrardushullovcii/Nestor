@@ -540,6 +540,7 @@ export function ProfileSetupScreen(props: {
           <ProfileSetupStepFooter
             canFinishSetup={canFinishSetup}
             currentStep={profileSetupState.currentStep}
+            hasImportedResume={hasImportedResume}
             hasUnsavedChanges={hasUnsavedSetupChanges}
             hasUserEdits={hasUserDraftChanges}
             isProfileSetupPending={setupMutationPending}

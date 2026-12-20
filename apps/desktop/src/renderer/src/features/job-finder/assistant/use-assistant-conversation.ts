@@ -470,6 +470,26 @@ export function useAssistantConversation(options: {
 
   const newChat = useCallback(async () => {
     if (!bridge) return;
+    // One empty chat at a time: "New chat" from an unused chat stays there,
+    // and an unused chat already in the history is reopened, instead of
+    // saving another identical "New chat · Empty" entry.
+    const now = stateRef.current;
+    const isEmpty = (entry: AssistantConversation) =>
+      entry.status === "active" && entry.messageCount === 0;
+    const current = now.conversations.find(
+      (entry) => entry.id === now.conversationId,
+    );
+    if (current && isEmpty(current) && now.messages.length === 0) return;
+    const unused = now.conversations.find(
+      (entry) => entry.id !== now.conversationId && isEmpty(entry),
+    );
+    if (unused) {
+      const request = ++selection.current;
+      selectedId.current = unused.id;
+      await bridge.selectConversation(unused.id).catch(() => undefined);
+      await loadConversation(unused.id, request);
+      return;
+    }
     const request = ++selection.current;
     selectedId.current = null;
     try {

@@ -1,10 +1,11 @@
 import type { JobSiteYieldMetrics } from "@nestor/contracts";
 import { Link } from "react-router-dom";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { sourceReviewHref } from "../../lib/job-finder-route-hrefs";
 
 function formatSpend(amount: number): string {
   if (!Number.isFinite(amount) || amount <= 0) return "$0.00";
-  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  if (amount < 0.01) return "<$0.01";
   return `$${amount.toFixed(2)}`;
 }
 
@@ -25,25 +26,37 @@ export function hasSiteYieldActivity(
   );
 }
 
+/**
+ * "45 applications sent out of 104 started on this site in the last 30
+ * days": the words behind the row's and the card's "45/104 sent".
+ */
+export function describeSiteYieldSentHint(
+  metrics: JobSiteYieldMetrics | undefined,
+): string | null {
+  if (!metrics || metrics.applicationsStarted <= 0) return null;
+  const sent = metrics.applicationsSubmitted;
+  return `${sent.toLocaleString()} ${sent === 1 ? "application" : "applications"} sent out of ${metrics.applicationsStarted.toLocaleString()} started on this site in the last ${metrics.windowDays} days`;
+}
+
 /** Progressive whole-chunk candidates for Job sites list rows so narrow widths drop complete metrics instead of clipping mid-number. */
 export function formatSiteYieldRowCandidates(
   metrics: JobSiteYieldMetrics | undefined,
 ): string[] {
   if (!metrics || !hasSiteYieldActivity(metrics)) return [];
-  const spend =
-    metrics.spendUsd > 0 || metrics.aiCalls > 0
-      ? formatSpend(metrics.spendUsd)
-      : null;
+  const spend = metrics.spendUsd > 0 ? formatSpend(metrics.spendUsd) : null;
+  const matchCountLabel = `${metrics.fit65Found.toLocaleString()} good ${metrics.fit65Found === 1 ? "match" : "matches"}`;
   const fitFull =
-    metrics.costPerFit65Usd !== null
-      ? `${metrics.fit65Found} fit ≥ 65 (${formatSpend(metrics.costPerFit65Usd)}/fit)`
+    metrics.fit65Found > 0
+      ? matchCountLabel
       : metrics.spendUsd > 0
-        ? "No matches ≥ 65 yet"
-        : `${metrics.fit65Found} fit ≥ 65`;
+        ? "No good matches yet"
+        : null;
   const fitCompact =
-    metrics.fit65Found > 0 || metrics.spendUsd === 0
-      ? `${metrics.fit65Found} fit ≥ 65`
-      : "No matches ≥ 65";
+    metrics.fit65Found > 0
+      ? matchCountLabel
+      : metrics.spendUsd > 0
+        ? "No good matches"
+        : null;
   const sentFull =
     metrics.applicationsStarted > 0
       ? `${metrics.applicationsSubmitted}/${metrics.applicationsStarted} sent (${formatSubmitRate(metrics.submitRate)})`
@@ -84,7 +97,7 @@ export function ProfileSiteYieldCard(props: {
     metrics.costPerFit65Usd !== null
       ? formatSpend(metrics.costPerFit65Usd)
       : metrics.spendUsd > 0
-        ? "No matches ≥ 65 yet"
+        ? "No matches yet"
         : "—";
 
   const applyLabel =
@@ -110,9 +123,9 @@ export function ProfileSiteYieldCard(props: {
         </span>
       </div>
 
-      <div className="grid min-w-0 grid-cols-2 gap-2 @md/site-detail:grid-cols-4">
+      <div className="grid min-w-0 grid-cols-2 items-stretch gap-2 @md/site-detail:grid-cols-4">
         <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
-          <span className="text-xs text-muted-foreground">Spend</span>
+          <span className="truncate text-xs text-muted-foreground">Spend</span>
           <strong
             className="text-sm font-semibold tabular-nums text-foreground"
             data-testid="site-yield-spend"
@@ -122,7 +135,11 @@ export function ProfileSiteYieldCard(props: {
         </div>
 
         <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
-          <span className="text-xs text-muted-foreground">Fit ≥ 65 found</span>
+          <HintTip content="Jobs from this site scored 65 or higher in the last 30 days">
+            <span className="truncate text-xs text-muted-foreground">
+              Matches
+            </span>
+          </HintTip>
           <strong
             className="text-sm font-semibold tabular-nums text-foreground"
             data-testid="site-yield-fit65"
@@ -132,7 +149,11 @@ export function ProfileSiteYieldCard(props: {
         </div>
 
         <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
-          <span className="text-xs text-muted-foreground">$/fit ≥ 65</span>
+          <HintTip content="Average AI spend on this site per good match">
+            <span className="truncate text-xs text-muted-foreground">
+              Cost / match
+            </span>
+          </HintTip>
           <strong
             className={
               metrics.spendUsd > 0 && metrics.fit65Found === 0
@@ -146,15 +167,24 @@ export function ProfileSiteYieldCard(props: {
         </div>
 
         <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
-          <span className="text-xs text-muted-foreground">
-            Applied / Submitted
-          </span>
-          <strong
-            className="text-sm font-semibold tabular-nums text-foreground"
-            data-testid="site-yield-submit-rate"
+          <HintTip
+            content={
+              describeSiteYieldSentHint(metrics) ??
+              "Applications sent out of those started on this site"
+            }
           >
-            {applyLabel}
-          </strong>
+            <span className="truncate text-xs text-muted-foreground">
+              Sent / applied
+            </span>
+          </HintTip>
+          <HintTip content={describeSiteYieldSentHint(metrics)}>
+            <strong
+              className="text-sm font-semibold tabular-nums text-foreground"
+              data-testid="site-yield-submit-rate"
+            >
+              {applyLabel}
+            </strong>
+          </HintTip>
         </div>
       </div>
       <Link

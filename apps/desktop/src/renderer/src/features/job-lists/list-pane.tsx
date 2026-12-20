@@ -13,6 +13,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -76,6 +77,7 @@ import {
 import { ListReadError } from "./list-read-error";
 import { ListRowMeta } from "./list-row-meta";
 import { ListScrollbar } from "./list-scrollbar";
+import { rowName } from "./row-name";
 import { DetailSheetForcedContext } from "./sheet-mode";
 import { modShortcut } from "./platform-keys";
 
@@ -643,16 +645,30 @@ export function useRowPress(
 export const LIST_ROW_SELECT_PAD_CLASS =
   "transition-[padding-left] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:pl-11";
 
+/**
+ * A compact pane (`ListPane compact`, Find jobs only): the same row box, type
+ * and controls, 6px above and below and 2px between the title and meta lines
+ * instead of 12px and 6px. Read from the pane's `data-density`, so no row
+ * re-renders for it and Shortlisted and Applications keep their rhythm.
+ */
+const LIST_ROW_COMPACT_PAD_CLASS = "group-data-[density=compact]/list:py-1.5";
+const LIST_ROW_COMPACT_LINES_CLASS =
+  "group-data-[density=compact]/list:gap-0.5";
+
 const LIST_ROW_CHECK_TOP_CLASS =
-  "invisible absolute inset-y-0 left-0 z-20 flex w-11 cursor-pointer justify-center opacity-0 transition-[opacity,visibility] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:visible group-data-[selecting=true]/list:opacity-100 items-start pt-4";
+  "invisible absolute inset-y-0 left-0 z-20 flex w-11 cursor-pointer justify-center opacity-0 transition-[opacity,visibility] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:visible group-data-[selecting=true]/list:opacity-100 items-start pt-4 group-data-[density=compact]/list:pt-2.5";
 const LIST_ROW_CHECK_CENTER_CLASS =
   "invisible absolute inset-y-0 left-0 z-20 flex w-11 cursor-pointer justify-center opacity-0 transition-[opacity,visibility] duration-(--duration-base) ease-(--ease-standard) group-data-[selecting=true]/list:visible group-data-[selecting=true]/list:opacity-100 items-center";
 
 const LIST_ROW_BUTTON_CLASS = cn(
   jobFinderListRowClassName,
   LIST_ROW_SELECT_PAD_CLASS,
+  LIST_ROW_COMPACT_PAD_CLASS,
 );
-const LIST_ROW_LINES_CLASS = jobFinderListRowLinesClassName;
+const LIST_ROW_LINES_CLASS = cn(
+  jobFinderListRowLinesClassName,
+  LIST_ROW_COMPACT_LINES_CLASS,
+);
 const LIST_ROW_META_FLEX_CLASS = cn(jobFinderListRowMetaClassName, "flex-1");
 const LIST_ROW_META_MIN_CLASS = cn(jobFinderListRowMetaClassName, "min-h-[1lh]");
 const LIST_ROW_STATUS_CLASS = cn(
@@ -876,9 +892,9 @@ const ListRowBody = memo(function ListRowBody(props: {
           <ListRowMeta className={LIST_ROW_META_FLEX_CLASS} meta={props.meta} />
           {props.metaTrailing}
         </div>
-      ) : (
+      ) : props.meta ? (
         <ListRowMeta className={LIST_ROW_META_MIN_CLASS} meta={props.meta} />
-      )}
+      ) : null}
       {props.status !== undefined || props.trailing !== undefined ? (
         <div className="flex min-h-6 min-w-0 items-center gap-3 leading-5">
           <span className={LIST_ROW_STATUS_CLASS}>{props.status}</span>
@@ -1063,36 +1079,6 @@ export const ListRowFrame = memo(function ListRowFrame(
   );
 });
 
-/**
- * A row's accessible name from its data, parts joined by ", ": "Senior
- * Frontend Engineer, 92, Strong fit, Pine Ledger Co, Berlin, Remote, Strong
- * React and TypeScript match, today". The meta's "·" separators become
- * commas; nothing drawn (a cut place, a hidden age) changes it.
- */
-export function rowName(parts: {
-  title: string;
-  badge?: string | null | undefined;
-  meta?: string | null | undefined;
-  reason?: string | null | undefined;
-  status?: string | null | undefined;
-  trailing?: string | null | undefined;
-}): string {
-  return (
-    [
-      parts.title,
-      parts.badge,
-      ...(parts.meta ?? "").split(/\s*·\s*/u),
-      parts.reason,
-      parts.status,
-      parts.trailing,
-    ]
-      // A part's own closing full stop would read ".," before the next one.
-      .map((part) => part?.trim().replace(/\.+$/u, ""))
-      .filter(Boolean)
-      .join(", ")
-  );
-}
-
 const SKELETON_WIDTHS = [
   ["w-3/5", "w-2/5", "w-3/4"],
   ["w-1/2", "w-1/3", "w-2/3"],
@@ -1114,10 +1100,11 @@ export function ListRowSkeleton(props: { index: number; lines?: 2 | 3 }) {
       <div
         className={cn(
           jobFinderListRowClassName,
+          LIST_ROW_COMPACT_PAD_CLASS,
           "border-solid group-data-[selecting=true]/list:pl-11",
         )}
       >
-        <div className={jobFinderListRowLinesClassName}>
+        <div className={LIST_ROW_LINES_CLASS}>
           <div className={jobFinderListRowTitleLineClassName}>
             <div className="flex min-h-[1lh] min-w-0 flex-1 items-center text-(length:--text-heading-3)">
               <span className={cn("skeleton block h-[0.75em]", title)} />
@@ -1556,6 +1543,15 @@ export function ListPane<Row extends { id: number }>(props: {
    * with 0px gap instead of padding shorter rows to the tallest row's height.
    */
   variableRowHeight?: boolean;
+  /** Imperative handle to scroll the active row back into view (e.g. "Show in list"). */
+  revealActiveRef?: Ref<() => void>;
+  /**
+   * Tighter vertical padding in the toolbar (6px), status bar (4px) and rows
+   * (6px, 2px between lines), with the same type sizes and controls. Find
+   * jobs only, so six whole rows show at 1280×720; every other list keeps
+   * the default rhythm.
+   */
+  compact?: boolean;
 }) {
   const noun = props.noun ?? "job";
   const initialRowHeight = props.estimatedRowHeight ?? ROW_HEIGHT;
@@ -1684,6 +1680,10 @@ export function ListPane<Row extends { id: number }>(props: {
       : rows.findIndex((row) => row.id === props.activeId);
   const activeIndexRef = useRef(activeIndex);
   activeIndexRef.current = activeIndex;
+  // Whether keyboard focus is on a row of this list (set by the list's own
+  // focus and blur handlers). The open row is kept drawn outside the window
+  // only while it is.
+  const rowFocused = useRef(false);
   const getScrollElement = useMemo(() => () => scrollRef.current, []);
   const estimateSize = useMemo(() => () => rowHeightRef.current, []);
   // Include `rows` in `getItemKey` so TanStack Virtual's `getMeasurements`
@@ -1710,6 +1710,12 @@ export function ListPane<Row extends { id: number }>(props: {
       const indexes = defaultRangeExtractor(range);
       const currentActive = activeIndexRef.current;
       if (currentActive < 0 || indexes.includes(currentActive)) return indexes;
+      // The open row stays drawn outside the window only while it holds
+      // keyboard focus (J/K, X and Tab carry on from it). Otherwise a row
+      // drawn far from the window left a blank stretch of unrendered list
+      // between it and the drawn rows (936px on a 5,400-job list), and kept
+      // an invisible row laid out on every scroll frame.
+      if (!rowFocused.current) return indexes;
       return [...indexes, currentActive].sort((a, b) => a - b);
     },
     [revealFirst],
@@ -1936,6 +1942,50 @@ export function ListPane<Row extends { id: number }>(props: {
     drawnTops.current = nextTops;
   }, [drawWindow, rows, visibleStart, visibleEnd, rowHeight, listKey, drawnWindowItems, overscanTick]);
 
+  // The open row kept drawn for keyboard focus outside the window is marked,
+  // so it never reads as a drawn neighbour of the window's rows. When the
+  // open row is not drawn at all, the first drawn row takes the list's one
+  // Tab stop, so Tab still reaches the list.
+  const tabStopFallback = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const windowStart = Math.max(0, visibleStart - OVERSCAN);
+    const windowEnd = visibleEnd + OVERSCAN;
+    for (const child of list.children) {
+      if (!(child instanceof HTMLElement)) continue;
+      const index = Number(child.getAttribute("data-index"));
+      const offWindow =
+        drawWindow &&
+        Number.isInteger(index) &&
+        child.hasAttribute("data-index") &&
+        (index < windowStart || index >= windowEnd);
+      if (offWindow) child.setAttribute("data-pinned-offscreen", "");
+      else if (child.hasAttribute("data-pinned-offscreen"))
+        child.removeAttribute("data-pinned-offscreen");
+    }
+    const fallback = tabStopFallback.current;
+    const stops = [
+      ...list.querySelectorAll<HTMLElement>(
+        "[data-list-row-id]:not([data-exiting]) [aria-controls][tabindex='0']",
+      ),
+    ];
+    if (stops.some((stop) => stop !== fallback)) {
+      // The open row is drawn again and owns the Tab stop.
+      if (fallback?.isConnected && fallback !== document.activeElement)
+        fallback.setAttribute("tabindex", "-1");
+      tabStopFallback.current = null;
+      return;
+    }
+    if (stops.length > 0) return;
+    const first = list.querySelector<HTMLElement>(
+      "[data-list-row-id]:not([data-exiting]):not([data-pinned-offscreen]) [aria-controls]",
+    );
+    if (!first) return;
+    first.setAttribute("tabindex", "0");
+    tabStopFallback.current = first;
+  }, [drawWindow, drawnWindowItems, visibleStart, visibleEnd, props.activeId]);
+
   useEffect(() => {
     if (!hasDeferredOverscan || visibility.isHidden()) return undefined;
     let timer: number | undefined;
@@ -1999,6 +2049,11 @@ export function ListPane<Row extends { id: number }>(props: {
     (index: number) => {
       if (index < 0) return;
       const scroller = scrollRef.current;
+      if (index === 0 && scroller) {
+        pendingScrollTopRef.current = 0;
+        if (scroller.scrollTop !== 0) scroller.scrollTop = 0;
+        return;
+      }
       const viewHeight = virtualizer.scrollRect?.height ?? 0;
       if (variableRowHeight || !scroller || viewHeight <= 0) {
         virtualizer.scrollToIndex(index, { align: "auto" });
@@ -2022,6 +2077,33 @@ export function ListPane<Row extends { id: number }>(props: {
       }
     },
     [variableRowHeight, virtualizer],
+  );
+
+  useImperativeHandle(
+    props.revealActiveRef,
+    () => () => {
+      const idx = activeIndexRef.current;
+      if (idx < 0) return;
+      if (drawWindowRef.current) {
+        revealWindowIndex(idx);
+        return;
+      }
+      const scroller = scrollRef.current;
+      const activeRowId = rowsRef.current[idx]?.id;
+      const row =
+        activeRowId !== undefined
+          ? listRef.current?.querySelector<HTMLElement>(
+              `[data-list-row-id="${activeRowId}"]`,
+            )
+          : null;
+      if (!scroller || !row) return;
+      const box = scroller.getBoundingClientRect();
+      const at = row.getBoundingClientRect();
+      if (at.top < box.top) scroller.scrollTop -= box.top - at.top;
+      else if (at.bottom > box.bottom)
+        scroller.scrollTop += Math.min(at.bottom - box.bottom, at.top - box.top);
+    },
+    [revealWindowIndex],
   );
 
   useEffect(() => {
@@ -2124,7 +2206,6 @@ export function ListPane<Row extends { id: number }>(props: {
   // toolbar) is left alone. Running in a passive effect avoids forcing a
   // synchronous full-document style/layout flush inside the keydown handler
   // when a cached detail pane commits in the same frame.
-  const rowFocused = useRef(false);
   useEffect(() => {
     const list = listRef.current;
     if (
@@ -2179,9 +2260,12 @@ export function ListPane<Row extends { id: number }>(props: {
   // it: the list scrolls by however far the row moved. A row already out of
   // view, a new list and the person's own scrolling are left alone. The order
   // itself stays live, so the list never shows a stale sort.
-  const anchor = useRef<{ id: number; offset: number; listKey: string } | null>(
-    null,
-  );
+  const anchor = useRef<{
+    id: number;
+    index: number;
+    offset: number;
+    listKey: string;
+  } | null>(null);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     const id = props.activeId;
@@ -2228,10 +2312,15 @@ export function ListPane<Row extends { id: number }>(props: {
       height = row.offsetHeight;
     }
     const before = anchor.current;
-    anchor.current = { id, offset, listKey };
+    anchor.current = { id, index: activeIndex, offset, listKey };
+    // Only adjust scrollTop when rows were actually inserted/removed/reordered
+    // above the open row (`before.index !== activeIndex`). Ignoring same-index
+    // offset updates prevents variable-row-height re-measurement of row 0 from
+    // yanking scrollTop > 0 and slicing the top row in half on job switches.
     if (
       !before ||
       before.id !== id ||
+      before.index === activeIndex ||
       before.listKey !== listKey ||
       before.offset === offset ||
       performance.now() - lastUserWheelAtRef.current < WHEEL_SUPPRESS_MS
@@ -2370,13 +2459,17 @@ export function ListPane<Row extends { id: number }>(props: {
           // While it loads it keeps the full height its skeleton draws.
           fitContent && "split:h-auto split:max-h-full split:self-start",
         )}
+        data-density={props.compact ? "compact" : undefined}
         data-fit-content={fitContent ? "" : undefined}
         data-selecting={selecting ? "true" : "false"}
         ref={sectionRef}
       >
         {props.toolbar ? (
           <div
-            className="flex min-h-12 shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3 py-2"
+            className={cn(
+              "flex shrink-0 items-center border-b border-(--surface-panel-border) px-3",
+              props.compact ? "min-h-11 gap-1.5 py-1.5" : "min-h-12 gap-2 py-2",
+            )}
             data-list-toolbar
           >
             {props.toolbar}
@@ -2396,8 +2489,14 @@ export function ListPane<Row extends { id: number }>(props: {
             "@container/listbar flex shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3",
             // A reserved bar holds two summary lines (16 + 2 × 20 and
             // the border), so a count that wraps to a second line and back
-            // never moves the rows.
-            props.reserveSummaryLine ? "min-h-14" : "min-h-10",
+            // never moves the rows. Compact, the bar's own 4px above and
+            // below replace its lines' 8px offsets (4 + 24 + 4 and the
+            // border for one line).
+            props.compact
+              ? cn("py-1", props.reserveSummaryLine ? "min-h-12" : "min-h-8")
+              : props.reserveSummaryLine
+                ? "min-h-14"
+                : "min-h-10",
             // A list that could not be read has no count to show and no
             // rows to select: no empty bar over its error.
             props.error && rows.length === 0 && !selecting && "hidden",
@@ -2416,7 +2515,11 @@ export function ListPane<Row extends { id: number }>(props: {
             <div
               // Keep the count and select-all together. On narrow lists the
               // actions start below them and wrap as whole buttons.
-              className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5 py-1.5"
+              className={cn(
+                "flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5",
+                // Compact, the bar's own 4px padding is the room around it.
+                !props.compact && "py-1.5",
+              )}
               data-selection-bar
             >
               <span className="flex w-6 shrink-0 justify-center">
@@ -2538,7 +2641,10 @@ export function ListPane<Row extends { id: number }>(props: {
                   use the 24px micro-control tier so rowmates match cleanly. */}
               <div
                 aria-busy={stale || undefined}
-                className="min-w-0 flex-1 self-start py-2 text-(length:--text-small) leading-5 text-foreground-soft"
+                className={cn(
+                  "min-w-0 flex-1 self-start text-(length:--text-small) leading-5 text-foreground-soft",
+                  !props.compact && "py-2",
+                )}
                 data-list-summary
                 ref={summaryRef}
               >
@@ -2546,7 +2652,8 @@ export function ListPane<Row extends { id: number }>(props: {
               </div>
               <Button
                 className={cn(
-                  "mt-2 shrink-0 self-start",
+                  "shrink-0 self-start",
+                  !props.compact && "mt-2",
                   rows.length === 0 && "invisible",
                 )}
                 disabled={rows.length === 0}

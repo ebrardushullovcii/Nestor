@@ -1,5 +1,6 @@
 import * as React from "react";
 
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { glideSegmentThumb } from "@renderer/lib/motion";
 import { cn } from "@renderer/lib/utils";
 
@@ -150,7 +151,7 @@ function SegmentedControl<TValue extends string>({
     >
       {options.map((option) => {
         const selected = option.value === value;
-        return (
+        const button = (
           <button
             aria-label={option.ariaLabel}
             aria-pressed={selected}
@@ -158,10 +159,10 @@ function SegmentedControl<TValue extends string>({
               "inline-flex h-full min-w-0 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap transition-[background-color,border-color,color,box-shadow] duration-(--duration-fast) outline-none focus-ring",
               isTabs
                 ? cn(
-                    "-mb-px rounded-none border-b-2 border-transparent px-2.5 text-sm",
+                    "-mb-px rounded-none border-b-2 border-transparent px-2.5 text-sm font-medium",
                     selected
-                      ? "border-b-primary font-medium text-foreground"
-                      : "font-normal text-foreground-soft hover:border-b-(--border-strong) hover:text-foreground",
+                      ? "border-b-primary text-foreground"
+                      : "text-foreground-soft hover:border-b-(--border-strong) hover:text-foreground",
                   )
                 : cn(
                     "rounded-(--radius-small) border border-transparent",
@@ -181,7 +182,6 @@ function SegmentedControl<TValue extends string>({
             data-state={selected ? "on" : "off"}
             data-value={option.value}
             disabled={option.disabled}
-            key={option.value}
             onClick={() => {
               if (option.disabled || selected) {
                 return;
@@ -189,11 +189,15 @@ function SegmentedControl<TValue extends string>({
 
               onValueChange(option.value);
             }}
-            title={option.title}
             type="button"
           >
             {option.label}
           </button>
+        );
+        return (
+          <HintTip content={option.title} key={option.value}>
+            {button}
+          </HintTip>
         );
       })}
     </div>

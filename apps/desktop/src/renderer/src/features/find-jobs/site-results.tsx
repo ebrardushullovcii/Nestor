@@ -294,13 +294,8 @@ export function SiteResults(props: {
         type="button"
         variant="ghost"
       >
-        {/* Sites with failures: a small warning dot, not amber text (C2). */}
-        {props.showFailures ? (
-          <span
-            aria-hidden="true"
-            className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
-          />
-        ) : null}
+        {/* The status line beside it carries the one warning dot for failed
+            sites (C3: one dot per bar, never a second on its button). */}
         What each site found
         <ChevronDown aria-hidden="true" />
       </Button>

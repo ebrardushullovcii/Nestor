@@ -336,12 +336,16 @@ export function TriageWorkbench(props: {
   };
   const skip = (ids: readonly number[], card?: string) =>
     act(async () => {
+      // A card that settles in place carries the receipt and its Undo; the
+      // toast is only for skips with no card to settle (bulk, older items).
+      const inPlace = card !== undefined && settled.canSettle(card);
       const result = await undoable(
         () => runTriage("skip_needs_you", { taskIds: [...ids] }),
         (result) => {
           const kept = result.kept
             ? ` ${plural(result.kept, "application was left as it is", "applications were left as they are")}: running or checking in the background, waiting for a sent form's proof, or closed.`
             : "";
+          if (inPlace && (result.skipped || result.closedItems)) return null;
           if (result.skipped)
             return `Skipped ${plural(result.skipped, "application", "applications")}.${kept}`;
           if (result.closedItems)
@@ -361,8 +365,12 @@ export function TriageWorkbench(props: {
         if (card)
           settled.settle(card, {
             label: result.skipped
-              ? `Skipped ${plural(result.skipped, "job", "jobs")}`
-              : "Closed",
+              ? `Skipped ${plural(result.skipped, "job", "jobs")}${
+                  result.kept
+                    ? ` · ${plural(result.kept, "application", "applications")} left as is (running, awaiting proof or closed)`
+                    : ""
+                }`
+              : "Closed. No application was waiting on it",
             undoId: result.undoId,
           });
       }
@@ -370,9 +378,10 @@ export function TriageWorkbench(props: {
     });
   const decline = (ids: readonly number[], card: string) =>
     act(async () => {
+      const inPlace = settled.canSettle(card);
       const done = await undoable(
         () => runTriage("decline_needs_you", { taskIds: [...ids] }),
-        (result) => ({
+        (result) => inPlace ? null : ({
           title: [
             "Won’t ask again.",
             result.queued
@@ -388,7 +397,14 @@ export function TriageWorkbench(props: {
       if (done) {
         toggle(ids, false);
         settled.settle(card, {
-          label: "Won’t be asked again",
+          label: [
+            "Won’t be asked again · kept in your Profile’s standing facts",
+            done.queued
+              ? `${plural(done.queued, "application continues", "applications continue")}`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
           undoId: done.undoId,
         });
         drop(ids);
@@ -710,6 +726,35 @@ export function TriageWorkbench(props: {
     triage.writeUpload.length === 0;
   const recentEmpty =
     !recentGroups.length && !recentWrites.length && !recentPages.length;
+  const sectionJumps = [
+    recentGroups.length > 0
+      ? { id: "answer-once", label: "Answer once", count: recentGroups.length }
+      : null,
+    employerChoices.length > 0
+      ? { id: "employer-choice", label: "For one employer", count: employerChoices.length }
+      : null,
+    eligibilityChoices.length > 0
+      ? { id: "eligibility", label: "Eligibility", count: eligibilityChoices.length }
+      : null,
+    recentPages.length > 0
+      ? {
+          id: "browser-steps",
+          label: "Browser steps",
+          count: recentPages.reduce((sum, g) => sum + g.items.length, 0),
+        }
+      : null,
+    writeItems.length > 0
+      ? { id: "write-upload", label: "Write or upload", count: writeItems.length }
+      : null,
+  ].filter((entry): entry is { id: string; label: string; count: number } =>
+    Boolean(entry),
+  );
+  const jumpToSection = (sectionId: string) => {
+    const target = document.querySelector<HTMLElement>(
+      `[data-needs-group="${CSS.escape(sectionId)}"]`,
+    );
+    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   return (
     <div className="grid gap-6 pb-16" data-needs-workbench>
@@ -728,7 +773,6 @@ export function TriageWorkbench(props: {
       )}
       <AnswerProgress
         recipients={recipients}
-        compact={!empty}
         onDismiss={() => props.followUp.dismiss(recipients)}
         retained={props.followUp.retained}
       />
@@ -785,6 +829,28 @@ export function TriageWorkbench(props: {
                 />
               ) : null}
             </div>
+          ) : null}
+          {sectionJumps.length >= 2 ? (
+            <nav
+              aria-label="Jump to section"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground-muted"
+              data-needs-workbench-jumps
+            >
+              <span>Jump to</span>
+              {sectionJumps.map((section) => (
+                <button
+                  className="inline-flex min-h-6 items-center gap-1 rounded-(--radius-small) text-foreground-soft underline-offset-2 transition-colors hover:text-foreground hover:underline focus-ring"
+                  key={section.id}
+                  onClick={() => jumpToSection(section.id)}
+                  type="button"
+                >
+                  <span>{section.label}</span>
+                  <span className="tabular-nums text-foreground-muted">
+                    {section.count.toLocaleString()}
+                  </span>
+                </button>
+              ))}
+            </nav>
           ) : null}
           {chosen.length || archivable.length ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -858,55 +924,89 @@ export function TriageWorkbench(props: {
         </div>
       ) : null}
 
-      {recentGroups.length ? (
-        <Bucket
-          count={recentGroups.length}
-          description="Save a reusable answer or choose which company or role gets it."
-          title="Answer once"
-        >
-          {withSettled("answer", recentGroups, (g) => g.key, answerCard)}
-        </Bucket>
-      ) : null}
+      {(() => {
+        const answerCards = withSettled(
+          "answer",
+          recentGroups,
+          (g) => g.key,
+          answerCard,
+        );
+        return answerCards.length ? (
+          <div className="scroll-mt-24" data-needs-group="answer-once">
+            <Bucket
+              count={recentGroups.length}
+              description="Save a reusable answer or choose which company or role gets it."
+              title="Answer once"
+            >
+              {answerCards}
+            </Bucket>
+          </div>
+        ) : null;
+      })()}
 
-      {employerChoices.length ? (
-        <Bucket
-          count={employerChoices.length}
-          description={EMPLOYER_ANSWER_SCOPE}
-          title="Answer for one employer"
-        >
-          {withSettled("employer", employerChoices, writeKey, writeCard)}
-        </Bucket>
-      ) : null}
+      {(() => {
+        const employerCards = withSettled(
+          "employer",
+          employerChoices,
+          writeKey,
+          writeCard,
+        );
+        return employerCards.length ? (
+          <div className="scroll-mt-24" data-needs-group="employer-choice">
+            <Bucket
+              count={employerChoices.length}
+              description={EMPLOYER_ANSWER_SCOPE}
+              title="Answer for one employer"
+            >
+              {employerCards}
+            </Bucket>
+          </div>
+        ) : null;
+      })()}
 
       {eligibilityChoices.length ? (
-        <Bucket
-          count={eligibilityChoices.length}
-          description="Choose whether to apply. Nestor will still answer each employer accurately."
-          title="Eligibility decisions"
-        >
-          {eligibilityChoices.map(writeCard)}
-        </Bucket>
+        <div className="scroll-mt-24" data-needs-group="eligibility">
+          <Bucket
+            count={eligibilityChoices.length}
+            description="Choose whether to apply. Nestor will still answer each employer accurately."
+            title="Eligibility decisions"
+          >
+            {eligibilityChoices.map(writeCard)}
+          </Bucket>
+        </div>
       ) : null}
 
       {recentPages.length ? (
-        <Bucket
-          count={recentPages.reduce((sum, g) => sum + g.items.length, 0)}
-          description={`After finishing the step in Nestor, select “${CONFIRM_STEP_DONE_ACTION}”. If you finish in your own browser, check the employer’s confirmation and record the result here.`}
-          title="Browser steps"
-        >
-          {recentPages.map(pageGroup)}
-        </Bucket>
+        <div className="scroll-mt-24" data-needs-group="browser-steps">
+          <Bucket
+            count={recentPages.reduce((sum, g) => sum + g.items.length, 0)}
+            description={`After finishing the step in Nestor, select “${CONFIRM_STEP_DONE_ACTION}”. If you finish in your own browser, check the employer’s confirmation and record the result here.`}
+            title="Browser steps"
+          >
+            {recentPages.map(pageGroup)}
+          </Bucket>
+        </div>
       ) : null}
 
-      {writeItems.length ? (
-        <Bucket
-          count={writeItems.length}
-          description="Answers and files for one employer."
-          title="Write or upload"
-        >
-          {withSettled("write", writeItems, writeKey, writeCard)}
-        </Bucket>
-      ) : null}
+      {(() => {
+        const writeCards = withSettled(
+          "write",
+          writeItems,
+          writeKey,
+          writeCard,
+        );
+        return writeCards.length ? (
+          <div className="scroll-mt-24" data-needs-group="write-upload">
+            <Bucket
+              count={writeItems.length}
+              description="Answers and files for one employer."
+              title="Write or upload"
+            >
+              {writeCards}
+            </Bucket>
+          </div>
+        ) : null;
+      })()}
 
       {olderIds.length || olderResult ? (
         <OlderWaiting

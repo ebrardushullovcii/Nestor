@@ -14,6 +14,8 @@ import {
   CandidateAssetOpenResultSchema,
   CandidateAssetRestoreInputSchema,
   CandidateAssetRestoreResultSchema,
+  CandidateAssetUpdateKindInputSchema,
+  CandidateAssetUpdateKindResultSchema,
   type ResumeSourceDocument,
 } from "@nestor/contracts";
 import { CandidateAssetLibraryError } from "../services/job-finder/candidate-asset-library";
@@ -193,6 +195,18 @@ export function createCandidateAssetOperations(
         ),
       );
       return result;
+    },
+  );
+
+  add(
+    "job-finder:candidate-assets:update-kind",
+    async (_event, payload) => {
+      const input = CandidateAssetUpdateKindInputSchema.parse(payload);
+      return runAssetOperation(async () =>
+        CandidateAssetUpdateKindResultSchema.parse(
+          await dependencies.library.updateKind(input),
+        ),
+      );
     },
   );
   return operations;

@@ -2,9 +2,11 @@ import type {
   AiProviderQuotaSnapshot,
   AiUsageStageBucket,
   AiUsageSummary,
+  AiUsageWindowTotals,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useEffect, useState } from "react";
 
 const MONTHLY_BUDGET_STORAGE_KEY =
@@ -36,6 +38,39 @@ function formatTokens(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
   if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
   return count.toLocaleString();
+}
+
+function formatCallCountSummary(
+  totals: Pick<AiUsageWindowTotals, "calls" | "errorCalls">,
+): string {
+  const base = `${totals.calls.toLocaleString()} ${totals.calls === 1 ? "call" : "calls"}`;
+  if (totals.errorCalls > 0) {
+    return `${base} · ${totals.errorCalls.toLocaleString()} failed`;
+  }
+  return base;
+}
+
+function formatCallBreakdown(
+  totals: Pick<
+    AiUsageWindowTotals,
+    "okCalls" | "errorCalls" | "cancelledCalls"
+  >,
+): string {
+  return `${totals.okCalls.toLocaleString()} completed · ${totals.errorCalls.toLocaleString()} failed · ${totals.cancelledCalls.toLocaleString()} cancelled`;
+}
+
+function formatCallBreakdownHint(
+  periodLabel: string,
+  totals: Pick<
+    AiUsageWindowTotals,
+    "calls" | "okCalls" | "errorCalls" | "cancelledCalls"
+  >,
+): string {
+  const breakdown = formatCallBreakdown(totals);
+  if (totals.calls === 0) {
+    return `${periodLabel}: no AI calls recorded yet (${breakdown}).`;
+  }
+  return `${periodLabel}: ${breakdown}. Failed and cancelled requests aren't billed by your provider.`;
 }
 
 function readStoredMonthlyBudget(): number | null {
@@ -205,69 +240,101 @@ export function SettingsAiSpendSummary(props: {
       {usage ? (
         <div className="grid min-w-0 gap-3">
           <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-            <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+            <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
               <span className="text-xs text-muted-foreground">Today</span>
               <strong
-                className="text-base font-semibold text-foreground"
+                className="text-base font-semibold tabular-nums text-foreground"
                 data-testid="ai-spend-today"
               >
                 {formatUsd(usage.today.estimatedCostUsd)}
               </strong>
-              <span className="text-xs text-foreground-soft">
-                {usage.today.calls.toLocaleString()}{" "}
-                {usage.today.calls === 1 ? "call" : "calls"}
-              </span>
+              <HintTip content={formatCallBreakdownHint("Today", usage.today)}>
+                <span
+                  className="justify-self-start text-xs tabular-nums text-foreground-soft"
+                  tabIndex={0}
+                >
+                  {formatCallCountSummary(usage.today)}
+                </span>
+              </HintTip>
             </div>
 
-            <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+            <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
               <span className="text-xs text-muted-foreground">Last 7 days</span>
               <strong
-                className="text-base font-semibold text-foreground"
+                className="text-base font-semibold tabular-nums text-foreground"
                 data-testid="ai-spend-7d"
               >
                 {formatUsd(usage.last7d.estimatedCostUsd)}
               </strong>
-              <span className="text-xs text-foreground-soft">
-                {usage.last7d.calls.toLocaleString()}{" "}
-                {usage.last7d.calls === 1 ? "call" : "calls"}
-              </span>
+              <HintTip
+                content={formatCallBreakdownHint("Last 7 days", usage.last7d)}
+              >
+                <span
+                  className="justify-self-start text-xs tabular-nums text-foreground-soft"
+                  tabIndex={0}
+                >
+                  {formatCallCountSummary(usage.last7d)}
+                </span>
+              </HintTip>
             </div>
 
-            <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+            <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
               <span className="text-xs text-muted-foreground">
                 Last 30 days
               </span>
               <strong
-                className="text-base font-semibold text-foreground"
+                className="text-base font-semibold tabular-nums text-foreground"
                 data-testid="ai-spend-30d"
               >
                 {formatUsd(usage.last30d.estimatedCostUsd)}
               </strong>
-              <span className="text-xs text-foreground-soft">
-                {formatTokens(usage.last30d.inputTokens)} in ·{" "}
-                {formatTokens(usage.last30d.outputTokens)} out
-              </span>
+              <HintTip
+                content={`Tokens over the last 30 days. In: what Nestor sent the AI (prompts, job pages, your profile). Out: what the AI wrote back, including its reasoning. Calls: ${formatCallBreakdown(usage.last30d)}.`}
+              >
+                <span
+                  className="justify-self-start text-xs tabular-nums text-foreground-soft"
+                  tabIndex={0}
+                >
+                  {formatTokens(usage.last30d.inputTokens)} in ·{" "}
+                  {formatTokens(usage.last30d.outputTokens)} out
+                </span>
+              </HintTip>
             </div>
 
-            <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
-              <span className="text-xs text-muted-foreground">
-                30d efficiency
-              </span>
+            <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+              <HintTip content="Share of input tokens served from the provider's prompt cache over the last 30 days. More cached input means cheaper repeat calls.">
+                <span className="justify-self-start text-xs text-muted-foreground">
+                  30d efficiency
+                </span>
+              </HintTip>
               <strong
                 className="text-base font-semibold text-foreground"
                 data-testid="ai-efficiency-30d"
               >
-                {formatPercent(usage.last30d.cacheHitRate)} cached
+                {usage.last30d.calls > 0
+                  ? `${formatPercent(usage.last30d.cacheHitRate)} cached`
+                  : "—"}
               </strong>
-              <span className="text-xs text-foreground-soft">
-                {formatPercent(usage.last30d.reasoningShare)} reasoning out
-              </span>
+              {usage.last30d.calls > 0 ? (
+                <HintTip content="Share of the AI's output tokens over the last 30 days spent on reasoning before it answered, rather than on the answer itself.">
+                  <span
+                    className="justify-self-start text-xs text-foreground-soft"
+                    tabIndex={0}
+                  >
+                    {`${formatPercent(usage.last30d.reasoningShare)} reasoning out`}
+                  </span>
+                </HintTip>
+              ) : (
+                <span className="text-xs text-foreground-soft">No calls yet</span>
+              )}
             </div>
 
-            <div className="grid min-w-0 gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
-              <span className="text-xs text-muted-foreground">
-                Cost / application
-              </span>
+            <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+              <HintTip content="Last 30 days of AI spend divided by the applications sent in those 30 days. It includes search, fit scoring and resume writing for jobs you didn’t apply to.">
+                <span className="justify-self-start text-xs text-muted-foreground">
+                  Cost / application
+                </span>
+              </HintTip>
               <strong
                 className="text-base font-semibold text-foreground"
                 data-testid="ai-cost-per-application"
@@ -403,7 +470,7 @@ export function SettingsAiSpendSummary(props: {
               </div>
             ) : null}
 
-            <p className="text-xs text-muted-foreground">
+            <p className="max-w-[70ch] text-xs text-muted-foreground">
               Informational target only — Nestor never blocks, pauses, or caps
               AI calls when reached.
             </p>
@@ -454,9 +521,9 @@ export function SettingsAiSpendSummary(props: {
                   ) : null}
                 </div>
               ) : (
-                <span className="text-xs text-muted-foreground">
+                <span className="max-w-[70ch] text-xs text-muted-foreground">
                   Not every API returns remaining credit balance on requests.
-                  Run Test connection to read live allowance or rate-limit
+                  Click Check live quota to read live allowance or rate-limit
                   headers from your endpoint.
                 </span>
               )}
@@ -500,7 +567,8 @@ export function SettingsAiSpendSummary(props: {
                 </span>
                 <span className="shrink-0 text-xs text-foreground-soft">
                   {formatUsd(entry.estimatedCostUsd)} ·{" "}
-                  {entry.calls.toLocaleString()}
+                  {entry.calls.toLocaleString()}{" "}
+                  {entry.calls === 1 ? "call" : "calls"}
                 </span>
               </div>
             ))}

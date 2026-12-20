@@ -359,12 +359,44 @@ export function sentStatus(details: ApplicationDetails): string {
   return "no application send recorded.";
 }
 
+/**
+ * Formats the delivery clause for a handoff line without printing a
+ * contradictory "Sent: no application send recorded." prefix when nothing was
+ * sent.
+ */
+export function formatSentClause(sent: string): {
+  label: string | null;
+  text: string;
+} {
+  if (/^no application send recorded\b/u.test(sent)) {
+    return {
+      label: null,
+      text: `No${sent.slice(2)}`,
+    };
+  }
+  if (/^no, the application was not sent\b/u.test(sent)) {
+    return {
+      label: null,
+      text: `Not sent${sent.slice("no, the application was not sent".length)}`,
+    };
+  }
+  if (/^yes,/u.test(sent)) {
+    return { label: "Sent:", text: sent };
+  }
+  return { label: "Send status:", text: sent };
+}
+
 /** The line as plain text, as it reads on screen. */
 export function actionNeededText(line: ActionNeeded): string {
+  const sentClause = line.sent === null ? null : formatSentClause(line.sent);
   return [
     `Action needed — ${line.site}: ${line.action}`,
     line.done === null ? null : `Done so far: ${line.done}`,
-    line.sent === null ? null : `Sent: ${line.sent}`,
+    sentClause === null
+      ? null
+      : sentClause.label
+        ? `${sentClause.label} ${sentClause.text}`
+        : sentClause.text,
   ]
     .filter(Boolean)
     .join(" ");

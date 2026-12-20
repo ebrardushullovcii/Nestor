@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   DAILY_RUN_MIN_FIT_OPTIONS,
   DAILY_RUN_POSTED_WITHIN_OPTIONS,
@@ -442,51 +443,52 @@ export function DailyRunControl() {
 
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-daily-run-control>
-      <Button
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        className={cn(
-          "gap-1.5 tabular-nums",
-          isActive &&
-            !isPaused &&
-            "border-(--primary-fill) bg-(--info-surface) text-(--headline-primary)",
-          schedule?.enabled &&
-            !isActive &&
-            "border-(--control-border) text-(--headline-primary)",
-        )}
-        data-daily-run-trigger
-        onClick={togglePopover}
-        ref={triggerRef}
-        size="sm"
-        title={inlineSummary ? `Daily run · ${inlineSummary}` : "Daily run"}
-        type="button"
-        variant="outline"
-      >
-        {isActive ? (
-          <span
-            aria-hidden="true"
-            className={cn(
-              "size-2 shrink-0 rounded-full",
-              isPaused
-                ? "bg-(--warning-text)"
-                : "animate-pulse bg-(--primary-fill)",
-            )}
-          />
-        ) : schedule?.enabled ? (
-          <span
-            aria-hidden="true"
-            className="size-2 shrink-0 rounded-full bg-(--primary-fill)"
-          />
-        ) : (
-          <Clock aria-hidden="true" className="size-3.5 text-foreground-soft" />
-        )}
-        <span>Daily run</span>
-        {inlineSummary ? (
-          <span className="hidden max-w-44 truncate font-normal text-foreground-soft xl:inline">
-            · {inlineSummary}
-          </span>
-        ) : null}
-      </Button>
+      <HintTip content={`${inlineSummary ? `${inlineSummary} · ` : ""}Schedule daily searches and choose which matches to shortlist or apply to.`}>
+        <Button
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          className={cn(
+            "gap-1.5 tabular-nums",
+            isActive &&
+              !isPaused &&
+              "border-(--primary-fill) bg-(--info-surface) text-(--headline-primary)",
+            schedule?.enabled &&
+              !isActive &&
+              "border-(--control-border) text-(--headline-primary)",
+          )}
+          data-daily-run-trigger
+          onClick={togglePopover}
+          ref={triggerRef}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {isActive ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                isPaused
+                  ? "bg-(--warning-text)"
+                  : "animate-pulse bg-(--primary-fill)",
+              )}
+            />
+          ) : schedule?.enabled ? (
+            <span
+              aria-hidden="true"
+              className="size-2 shrink-0 rounded-full bg-(--primary-fill)"
+            />
+          ) : (
+            <Clock aria-hidden="true" className="size-3.5 text-foreground-soft" />
+          )}
+          <span>Daily run</span>
+          {inlineSummary ? (
+            <span className="hidden max-w-44 truncate font-normal text-foreground-soft xl:inline">
+              · {inlineSummary}
+            </span>
+          ) : null}
+        </Button>
+      </HintTip>
 
       {isActive ? (
         <>

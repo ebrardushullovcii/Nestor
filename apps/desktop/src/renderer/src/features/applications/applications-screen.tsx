@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   TRACKER_QUIET_DAYS,
   TRACKER_STATUS_LABEL,
@@ -27,9 +28,9 @@ import {
   Loader2,
   MailCheck,
   Save,
+  X,
 } from "lucide-react";
 import {
-  Fragment,
   memo,
   type ReactNode,
   useCallback,
@@ -51,7 +52,7 @@ import { SelectableRow } from "@renderer/components/ui/selectable-row";
 import { useToast } from "@renderer/components/ui/toast";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
-import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
+import { TrackerBadge } from "./tracker-badge";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import {
   useDetailSheet,
@@ -165,6 +166,7 @@ type FilterState = TrackerFilter & { sort: TrackerSort };
 const NO_FILTER: FilterState = {
   statuses: [],
   tag: null,
+  company: null,
   text: "",
   due: false,
   quietForDays: null,
@@ -203,6 +205,13 @@ export function ApplicationsScreen() {
   const [tags, setTags] = useState<{ tag: string; count: number }[]>([]);
   const [naming, setNaming] = useState<string | null>(null);
   const [dueCount, setDueCount] = useState(0);
+  // The quick filters' own counts, read with the follow-ups count, so every
+  // chip in the bar says how many it holds (null until first read).
+  const [activityCounts, setActivityCounts] = useState<{
+    unconfirmed: number;
+    recentReplies: number;
+    quiet: number;
+  } | null>(null);
   const [moving, setMoving] = useState(false);
   const query = filter;
   const groupId =
@@ -251,7 +260,26 @@ export function ApplicationsScreen() {
       window.nestor.tracker.run("list_views", {}),
       window.nestor.tracker.run("list_tags", {}),
       window.nestor.tracker.run("list_applications", { due: true, limit: 1 }),
-    ]).then(([viewsResult, tagsResult, dueResult]) => {
+      window.nestor.tracker.run("list_applications", {
+        activity: "unconfirmed",
+        limit: 1,
+      }),
+      window.nestor.tracker.run("list_applications", {
+        activity: "recent_replies",
+        limit: 1,
+      }),
+      window.nestor.tracker.run("list_applications", {
+        quietForDays: QUIET_DAYS,
+        limit: 1,
+      }),
+    ]).then(([
+      viewsResult,
+      tagsResult,
+      dueResult,
+      unconfirmedResult,
+      repliesResult,
+      quietResult,
+    ]) => {
       if (seq !== sideSeqRef.current) return;
       if (viewsResult.status === "fulfilled") {
         const nextViews = viewsResult.value.views;
@@ -278,6 +306,25 @@ export function ApplicationsScreen() {
       }
       if (dueResult.status === "fulfilled") {
         setDueCount(dueResult.value.total);
+      }
+      if (
+        unconfirmedResult.status === "fulfilled" &&
+        repliesResult.status === "fulfilled" &&
+        quietResult.status === "fulfilled"
+      ) {
+        const next = {
+          unconfirmed: unconfirmedResult.value.total,
+          recentReplies: repliesResult.value.total,
+          quiet: quietResult.value.total,
+        };
+        setActivityCounts((prev) =>
+          prev &&
+          prev.unconfirmed === next.unconfirmed &&
+          prev.recentReplies === next.recentReplies &&
+          prev.quiet === next.quiet
+            ? prev
+            : next,
+        );
       }
     });
   }, []);
@@ -356,6 +403,7 @@ export function ApplicationsScreen() {
       const next = {
         statuses: view.statuses ?? query.statuses,
         tag: view.tag === undefined ? query.tag : view.tag,
+        company: view.company === undefined ? query.company : view.company,
         text: view.text ?? query.text,
         due: view.due ?? query.due,
         activity: view.activity ?? null,
@@ -423,6 +471,7 @@ export function ApplicationsScreen() {
       const filter = {
         statuses: query.statuses,
         tag: query.tag,
+        company: query.company,
         text: query.text,
         due: query.due,
         activity: query.activity,
@@ -634,17 +683,19 @@ export function ApplicationsScreen() {
     ],
   );
 
-  // Wraps cleanly instead of horizontally clipping Save view at 1440px / 125% zoom.
+  // Compact min-w + short "Filter…" placeholder keeps all 5 controls on a
+  // single row without mid-glyph placeholder clipping at 1050×760 or 1280×720.
   const searchInput = (
     <Input
       aria-label="Find an application"
-      className="min-w-32 flex-1"
+      className="min-w-20 flex-1"
       id={FILTER_ID}
       onChange={(event) =>
         setFilter((f) => ({ ...f, text: event.target.value }))
       }
-      placeholder="Company or role"
+      placeholder="Filter…"
       size="toolbar"
+      title="Filter by company or role"
       type="search"
       value={filter.text}
     />
@@ -662,6 +713,9 @@ export function ApplicationsScreen() {
   };
   const unconfirmedChip = (
     <FilterChip label="Unconfirmed" active={filter.activity === "unconfirmed"}
+      count={activityCounts?.unconfirmed ?? 0}
+      countKnown={activityCounts !== null}
+      title="Subset of Waiting — sends Apply couldn't confirm went through. Checking never resends."
       toolbar={prefs.layout === "board"}
       onClick={() => quickView({ activity: "unconfirmed" })} />
   );
@@ -675,128 +729,26 @@ export function ApplicationsScreen() {
     filter.quietForDays !== null,
     filter.archived,
     Boolean(filter.tag),
+    Boolean(filter.company),
   ].filter(Boolean).length;
-  const filters = (
-    <div
-      // Row one is the pipeline in order: All, every stage, then the
-      // Filters menu for everything else and Save view at the end.
-      className={cn(
-        "@container/filters flex min-w-0 flex-wrap items-center",
-        prefs.layout === "board" ? "gap-2" : "gap-1",
-      )}
-      data-application-filters
-    >
-      <div className="contents" role="group" aria-label="Quick filters">
-        <FilterChip
-          label="All"
-          toolbar={prefs.layout === "board"}
-          active={!filter.archived && !filter.statuses.length && !filter.activity && !filter.due && !filter.quietForDays && !filter.tag && !filter.text}
-          count={total}
-          countKnown={list.countsKnown}
-          onClick={() => setFilter(NO_FILTER)}
-        />
-      </div>
-      {prefs.layout === "board" ? (
-        <div className="min-w-40">{searchInput}</div>
-      ) : null}
-      {prefs.layout === "board" ? (
-        <select
-          aria-label="Stage"
-          // On the board the columns are the stages, so the stage filter is
-          // this one compact menu at every width, never a second row of the
-          // same stages as chips above the columns. The list shows every stage
-          // as a chip instead.
-          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
-          onChange={(event) => {
-            const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
-            setFilter((f) => ({
-              ...f,
-              archived: false,
-              activity: null,
-              due: false,
-              quietForDays: null,
-              statuses: group ? [...group.statuses] : [],
-            }));
-          }}
-          value={
-            filter.archived ? "" : (groupId ?? (customStages ? "custom" : ""))
-          }
-        >
-          <option value="">
-            All stages ({countText(total, list.countsKnown)})
-          </option>
-          {customStages ? (
-            <option disabled value="custom">
-              {customStages}
-            </option>
-          ) : null}
-          {visibleGroups.map((group) => (
-            <option key={group.id} value={group.id}>
-              {group.label} (
-              {countText(countGroup(counts, group.statuses), list.countsKnown)})
-            </option>
-          ))}
-        </select>
-      ) : null}
-      {prefs.layout !== "board" ? (
-        <div
-          aria-label="Which applications"
-          className="contents"
-          role="group"
-        >
-          {customStages && !rejectedOnly ? (
-            <FilterChip
-              active
-              label={customStages}
-              onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
-            />
-          ) : null}
-          {visibleGroups.map((group) => (
-            <Fragment key={group.id}>
-            <FilterChip
-              active={!filter.archived && groupId === group.id}
-              count={countGroup(counts, group.statuses)}
-              countKnown={list.countsKnown}
-              label={group.label}
-              {...(group.hint ? { title: group.hint } : {})}
-              onClick={() =>
-                setFilter((f) => {
-                  const leaving = !f.archived && groupId === group.id;
-                  return {
-                    ...f,
-                    archived: false,
-                    activity: null,
-                    due: false,
-                    quietForDays: null,
-                    statuses: leaving ? [] : [...group.statuses],
-                    // Interviews read best soonest first.
-                    ...(group.id === "interview" && !leaving
-                      ? { sort: "next" as const }
-                      : {}),
-                  };
-                })
-              }
-            />
-            {/* Unconfirmed sends sit right after the sent stage they qualify. */}
-            {group.id === "applied" ? unconfirmedChip : null}
-            </Fragment>
-          ))}
-          {visibleGroups.some((group) => group.id === "applied")
-            ? null
-            : unconfirmedChip}
-        </div>
-      ) : (
-        unconfirmedChip
-      )}
+
+  // The Filters menu and Save view sit in the list's own tool row beside
+  // search, sort and columns, so the stage chips above keep a single row at
+  // 1280×720 instead of spilling these two onto a mostly-empty second row.
+  // The board has no list bar: there they end its one filter row.
+  const filterTools = (
+    <>
       <ApplicationFiltersMenu
         activeCount={secondaryActiveCount}
-        toolbar={prefs.layout === "board"}
+        toolbar
       >
         <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="More filters">
         <FilterChip label="Needs follow-up" active={filter.due}
           count={dueCount} countKnown={list.countsKnown}
           onClick={() => quickView({ due: true, sort: "next" })} />
         <FilterChip label="Recent replies" active={filter.activity === "recent_replies"}
+          count={activityCounts?.recentReplies ?? 0}
+          countKnown={activityCounts !== null}
           title="Applications with replies in the last 7 days"
           onClick={() => quickView({ activity: "recent_replies" })} />
         <FilterChip label="Rejected" active={rejectedOnly}
@@ -804,6 +756,14 @@ export function ApplicationsScreen() {
           onClick={() => quickView({ statuses: ["rejected"] })} />
         <FilterChip
           active={filter.quietForDays !== null}
+          // The count is for the default window; a saved view's own window
+          // shows its count in the list summary instead.
+          {...(filter.quietForDays === null || filter.quietForDays === QUIET_DAYS
+            ? {
+                count: activityCounts?.quiet ?? 0,
+                countKnown: activityCounts !== null,
+              }
+            : {})}
           label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
           onClick={() =>
             setFilter((f) => ({
@@ -822,6 +782,7 @@ export function ApplicationsScreen() {
             count={archivedCount}
             countKnown={list.countsKnown}
             label="Archived"
+            title={`${archivedCount.toLocaleString()} archived applications (kept separate from the ${total.toLocaleString()} active ones — receipts, answers and timeline stay saved).`}
             onClick={() => {
               if (!filter.archived && prefs.layout === "board") {
                 setPrefs((p) => ({ ...p, layout: "list" }));
@@ -891,16 +852,25 @@ export function ApplicationsScreen() {
           className="ml-auto shrink-0"
           data-save-view
           onClick={() => setNaming("")}
-          size="xs"
+          size="toolbar"
           title="Save these filters as a view"
           variant="ghost"
         >
           <Save aria-hidden />
-          <span>Save view</span>
+          {/* A narrow list bar keeps the icon (named by its label). */}
+          <span
+            className={
+              prefs.layout === "board"
+                ? undefined
+                : "hidden @[34rem]/apptools:inline"
+            }
+          >
+            Save view
+          </span>
         </Button>
       ) : (
         <form
-          className="ml-auto flex basis-full min-w-0 max-w-full flex-wrap items-center justify-end gap-1"
+          className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1"
           onSubmit={(event) => {
             event.preventDefault();
             if (naming.trim()) void saveView(naming.trim());
@@ -931,14 +901,155 @@ export function ApplicationsScreen() {
           </Button>
         </form>
       )}
+    </>
+  );
+  const filters = (
+    <div
+      // One row: the pipeline in order, All then every stage. In the list,
+      // Filters and Save view live in the list's tool row; on the board they
+      // end this row.
+      className={cn(
+        "@container/filters flex min-w-0 flex-wrap items-center",
+        prefs.layout === "board" ? "gap-2" : "gap-1",
+      )}
+      data-application-filters
+    >
+      <div className="contents" role="group" aria-label="Quick filters">
+        <FilterChip
+          label="All"
+          title={
+            archivedCount > 0
+              ? `${total.toLocaleString()} in this view · ${archivedCount.toLocaleString()} archived`
+              : "Show applications across all stages and clear filters."
+          }
+          toolbar={prefs.layout === "board"}
+          active={!filter.archived && !filter.statuses.length && !filter.activity && !filter.due && !filter.quietForDays && !filter.tag && !filter.company && !filter.text}
+          count={total}
+          countKnown={list.countsKnown}
+          onClick={() => setFilter(NO_FILTER)}
+        />
+      </div>
+      {prefs.layout === "board" ? (
+        <div className="min-w-40">{searchInput}</div>
+      ) : null}
+      {prefs.layout === "board" ? (
+        <select
+          aria-label="Stage"
+          // On the board the columns are the stages, so the stage filter is
+          // this one compact menu at every width, never a second row of the
+          // same stages as chips above the columns. The list shows every stage
+          // as a chip instead.
+          className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
+          onChange={(event) => {
+            const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
+            setFilter((f) => ({
+              ...f,
+              archived: false,
+              activity: null,
+              due: false,
+              quietForDays: null,
+              statuses: group ? [...group.statuses] : [],
+            }));
+          }}
+          value={
+            filter.archived ? "" : (groupId ?? (customStages ? "custom" : ""))
+          }
+        >
+          <option value="">All stages</option>
+          {customStages ? (
+            <option disabled value="custom">
+              {customStages}
+            </option>
+          ) : null}
+          {visibleGroups.map((group) => (
+            <option key={group.id} value={group.id}>
+              {group.label} (
+              {countText(countGroup(counts, group.statuses), list.countsKnown)})
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {prefs.layout !== "board" ? (
+        <div
+          aria-label="Which applications"
+          className="contents"
+          role="group"
+        >
+          {customStages && !rejectedOnly ? (
+            <FilterChip
+              active
+              label={customStages}
+              title="Clear the selected stage filters."
+              onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
+            />
+          ) : null}
+          {visibleGroups
+            .filter((group) => {
+              const groupCount = countGroup(counts, group.statuses);
+              return (
+                !list.countsKnown ||
+                group.id === "applied" ||
+                groupCount > 0 ||
+                groupId === group.id
+              );
+            })
+            .map((group) => (
+            <FilterChip
+              key={group.id}
+              active={!filter.archived && groupId === group.id}
+              count={countGroup(counts, group.statuses)}
+              countKnown={list.countsKnown}
+              label={group.label}
+              title={group.hint}
+              onClick={() =>
+                setFilter((f) => {
+                  const leaving = !f.archived && groupId === group.id;
+                  return {
+                    ...f,
+                    archived: false,
+                    activity: null,
+                    due: false,
+                    quietForDays: null,
+                    statuses: leaving ? [] : [...group.statuses],
+                    // Interviews read best soonest first.
+                    ...(group.id === "interview" && !leaving
+                      ? { sort: "next" as const }
+                      : {}),
+                  };
+                })
+              }
+            />
+          ))}
+          {/* Unconfirmed is a subset of Waiting, separate from additive stages. */}
+          <span className="inline-flex shrink-0 items-center gap-1">
+            <span
+              aria-hidden="true"
+              className="mx-1 hidden h-3.5 w-px shrink-0 bg-(--surface-panel-border) @min-[44rem]/filters:inline-block"
+            />
+            {unconfirmedChip}
+          </span>
+        </div>
+      ) : (
+        unconfirmedChip
+      )}
+      {prefs.layout === "board" ? filterTools : null}
     </div>
   );
 
+  const handleFilterCompany = useCallback((company: string) => {
+    const trimmed = company.trim();
+    if (!trimmed) return;
+    setFilter((f) => ({ ...f, company: trimmed }));
+  }, []);
   const detail = (
     <ApplicationDetail
       framed={false}
       id="applications-board-detail"
       jobId={activeId}
+      onFilterCompany={(company) => {
+        handleFilterCompany(company);
+        setSheetOpen(false);
+      }}
       rows={list.rows}
     />
   );
@@ -958,6 +1069,7 @@ export function ApplicationsScreen() {
       jobId={activeId}
       list={besideList(list)}
       onBack={listSheet.close}
+      onFilterCompany={handleFilterCompany}
       rows={list.rows}
     />
   );
@@ -997,28 +1109,30 @@ export function ApplicationsScreen() {
                 ) : null}
                 <div className="inline-flex items-center">
                 {hasSentApplications ? (
-                  <Button
-                    className="rounded-r-none"
-                    aria-busy={replyCheck.isRunning || undefined}
-                    data-check-replies
-                    disabled={replyCheck.isRunning}
-                    onClick={() => void replyCheck.checkReplies()}
-                    size="toolbar"
-                    title="Check your signed-in mailbox for employer replies, interviews and rejections"
-                    variant="outline"
-                  >
-                    {replyCheck.isRunning ? (
-                      <Loader2 aria-hidden className="animate-spin" />
-                    ) : (
-                      <MailCheck aria-hidden />
-                    )}
-                    {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
-                  </Button>
+                  <HintTip content="Check mailbox for employer replies">
+                    <Button
+                      className="rounded-r-none"
+                      aria-busy={replyCheck.isRunning || undefined}
+                      data-check-replies
+                      disabled={replyCheck.isRunning}
+                      onClick={() => void replyCheck.checkReplies()}
+                      size="toolbar"
+                      variant="outline"
+                    >
+                      {replyCheck.isRunning ? (
+                        <Loader2 aria-hidden className="animate-spin" />
+                      ) : (
+                        <MailCheck aria-hidden />
+                      )}
+                      {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
+                    </Button>
+                  </HintTip>
                 ) : null}
                 <ReplyTracking
                   adjacent={hasSentApplications}
                   possibleMatches={replyCheck.state.possibleMatches}
                   mailboxAvailability={replyCheck.state.availability}
+                  mailboxStatus={replyCheck.state.status}
                   updates={replyCheck.state.changesToReview?.count ?? 0}
                   open={replyTracking !== null}
                   scope={replyScope}
@@ -1044,7 +1158,8 @@ export function ApplicationsScreen() {
                   variant="outline"
                 >
                   <Download aria-hidden />
-                  <span className="sr-only xl:not-sr-only">Export</span>
+                  {/* Labeled at every width, like its neighbours. */}
+                  Export
                 </Button>
                 {prefs.layout === "board" ? (
                   // Bulk work across stages happens in the list: Select on
@@ -1251,6 +1366,132 @@ export function ApplicationsScreen() {
                   ) : null}
                 </>
               }
+              notice={
+                filter.company ||
+                (groupId === "not_sent" &&
+                  !filter.archived &&
+                  !selecting &&
+                  list.total > 0) ||
+                (filter.quietForDays !== null &&
+                  !filter.archived &&
+                  !selecting &&
+                  list.total > 0) ? (
+                  <div className="grid min-w-0 gap-2">
+                    {filter.company ? (
+                      <div
+                        className="flex min-w-0 items-center justify-between gap-2 text-(length:--text-small) text-foreground-soft"
+                        data-company-filter-bar
+                      >
+                        <span className="min-w-0 truncate">
+                          Employer:{" "}
+                          <strong className="font-medium text-foreground">
+                            {filter.company}
+                          </strong>
+                        </span>
+                        <Button
+                          aria-label={`Clear employer filter ${filter.company}`}
+                          onClick={() =>
+                            setFilter((f) => ({ ...f, company: null }))
+                          }
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                        >
+                          <X aria-hidden="true" />
+                          All employers
+                        </Button>
+                      </div>
+                    ) : null}
+                    {groupId === "not_sent" &&
+                    !filter.archived &&
+                    !selecting &&
+                    list.total > 0 ? (
+                      <div
+                        className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-(length:--text-small) text-foreground-soft"
+                        data-not-sent-archive
+                      >
+                        <span className="min-w-0">
+                          These weren’t sent. Archive them to clear the list;
+                          receipts and history are kept.
+                        </span>
+                        <Button
+                          disabled={moving}
+                          onClick={() => {
+                            setMoving(true);
+                            void setArchived(
+                              {
+                                filter: {
+                                  statuses: filter.statuses,
+                                  tag: filter.tag,
+                                  company: filter.company,
+                                  text: filter.text,
+                                  due: filter.due,
+                                  activity: filter.activity,
+                                  quietForDays: filter.quietForDays,
+                                  archived: false,
+                                },
+                                except: [],
+                              },
+                              true,
+                            ).finally(() => setMoving(false));
+                          }}
+                          size="toolbar"
+                          title="Archive every Not sent application shown (receipts and history are kept)"
+                          variant="outline"
+                        >
+                          <Archive aria-hidden />
+                          {list.totalCapped
+                            ? "Archive all"
+                            : `Archive all ${list.total.toLocaleString()}`}
+                        </Button>
+                      </div>
+                    ) : null}
+                    {filter.quietForDays !== null &&
+                    !filter.archived &&
+                    !selecting &&
+                    list.total > 0 ? (
+                      <div
+                        className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-(length:--text-small) text-foreground-soft"
+                        data-quiet-mark-no-reply
+                      >
+                        <span className="min-w-0">
+                          No news for {filter.quietForDays}+ days. Follow up, or
+                          close them all as No reply (Undo available).
+                        </span>
+                        <Button
+                          disabled={moving}
+                          onClick={() => {
+                            setMoving(true);
+                            void setStatus(
+                              {
+                                filter: {
+                                  statuses: filter.statuses,
+                                  tag: filter.tag,
+                                  company: filter.company,
+                                  text: filter.text,
+                                  due: filter.due,
+                                  activity: filter.activity,
+                                  quietForDays: filter.quietForDays,
+                                  archived: false,
+                                },
+                                except: [],
+                              },
+                              "no_reply",
+                            ).finally(() => setMoving(false));
+                          }}
+                          size="toolbar"
+                          title="Close every quiet application shown as No reply (receipts kept, Undo available)"
+                          variant="outline"
+                        >
+                          {list.totalCapped
+                            ? "Mark all as No reply"
+                            : `Mark all ${list.total.toLocaleString()} as No reply`}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null
+              }
               columnHeaders={
                 <ApplicationColumnHeaders
                   columns={showColumns}
@@ -1260,6 +1501,7 @@ export function ApplicationsScreen() {
               endNote={
                 filter.statuses.length > 0 ||
                 filter.tag ||
+                filter.company ||
                 filter.activity ||
                 filter.text.trim() ||
                 filter.due ||
@@ -1316,13 +1558,38 @@ export function ApplicationsScreen() {
               rows={list.rows}
               selectedCount={selectedCount}
               selection={selection}
+              summary={
+                !filter.archived &&
+                filter.statuses.length === 0 &&
+                !filter.activity &&
+                !filter.due &&
+                filter.quietForDays === null &&
+                !filter.tag &&
+                !filter.company &&
+                !filter.text.trim() &&
+                list.countsKnown &&
+                sentTrackedCount > 0 &&
+                sentTrackedCount !== list.total ? (
+                  <span className="tabular-nums">
+                    {list.total.toLocaleString()}
+                    {list.totalCapped ? "+" : ""}{" "}
+                    {list.total === 1 ? "application" : "applications"} ·{" "}
+                    {sentTrackedCount.toLocaleString()} sent
+                  </span>
+                ) : undefined
+              }
               toolbar={
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <div
+                  className={cn(
+                    "@container/apptools flex min-w-0 flex-1 items-center gap-1.5",
+                    naming === null ? "flex-nowrap" : "flex-wrap",
+                  )}
+                >
                   {searchInput}
                   <ViewOptions prefs={prefs} setPrefs={setPrefs} />
                   <select
                     aria-label="Sort"
-                    className="h-8 shrink-0 rounded-(--radius-field) border border-(--control-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
+                    className="h-8 shrink-0 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
                     onChange={(event) =>
                       setFilter((f) => ({
                         ...f,
@@ -1335,6 +1602,7 @@ export function ApplicationsScreen() {
                     <option value="applied">Newest applied</option>
                     <option value="next">Next up</option>
                   </select>
+                  {filterTools}
                 </div>
               }
               total={list.total}
@@ -1366,26 +1634,28 @@ function FilterChip(props: {
   toolbar?: boolean;
 }) {
   return (
-    <button
-      aria-pressed={props.active}
-      title={props.title}
-      className={cn(
-        props.toolbar ? FILTER_CHIP_CLASS : FILTER_CHIP_XS_CLASS,
-        props.active && FILTER_CHIP_ACTIVE_CLASS,
-      )}
-      onClick={props.onClick}
-      type="button"
-    >
-      {props.label}
-      {props.count !== undefined ? (
-        <CountFigure
-          className="text-muted-foreground"
-          count={props.count}
-          known={props.countKnown ?? true}
-          slot={`applications:${props.label}`}
-        />
-      ) : null}
-    </button>
+    <HintTip content={props.title}>
+      <button
+        aria-pressed={props.active}
+        className={cn(
+          props.toolbar ? FILTER_CHIP_CLASS : FILTER_CHIP_XS_CLASS,
+          !props.toolbar && "@max-[62rem]/filters:gap-0.5 @max-[62rem]/filters:px-1",
+          props.active && FILTER_CHIP_ACTIVE_CLASS,
+        )}
+        onClick={props.onClick}
+        type="button"
+      >
+        {props.label}
+        {props.count !== undefined ? (
+          <CountFigure
+            className="text-muted-foreground"
+            count={props.count}
+            known={props.countKnown ?? true}
+            slot={`applications:${props.label}`}
+          />
+        ) : null}
+      </button>
+    </HintTip>
   );
 }
 
@@ -1738,9 +2008,7 @@ const ApplicationRow = memo(function ApplicationRow(
         {stage ? (
           <span className="grid min-w-0 justify-items-start gap-0.5 text-xs">
             {shows("status") ? (
-              <StatusBadge className="whitespace-nowrap" tone={status.tone}>
-                {status.label}
-              </StatusBadge>
+              <TrackerBadge className="whitespace-nowrap" status={status} />
             ) : null}
             {narrowNext ? (
               <span

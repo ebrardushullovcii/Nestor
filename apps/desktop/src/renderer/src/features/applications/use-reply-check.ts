@@ -31,15 +31,53 @@ const IDLE_STATE: ReplyCheckState = {
  * signed-in embedded mailbox. Keeps Home and Applications in sync over
  * `jobs.onChange` without polling or background timers.
  */
+const DISMISSED_NOTICE_STORAGE_KEY = "nestor.reply-check-dismissed-v1";
+const dismissedNoticeListeners = new Set<() => void>();
+
+function readDismissedReplyNotice(): string | null {
+  try {
+    return window.sessionStorage.getItem(DISMISSED_NOTICE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeDismissedReplyNotice(key: string | null): void {
+  try {
+    if (key === null) {
+      window.sessionStorage.removeItem(DISMISSED_NOTICE_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(DISMISSED_NOTICE_STORAGE_KEY, key);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+  for (const listener of dismissedNoticeListeners) listener();
+}
+
 export function useReplyCheck(enabled: boolean) {
   const { showToast } = useToast();
   const showChange = useTrackerChangeToast();
   const [state, setState] = useState<ReplyCheckState>(IDLE_STATE);
   const [checking, setChecking] = useState(false);
   const [ambiguous, setAmbiguous] = useState<ReplyCheckAmbiguous[]>([]);
-  const [dismissedAt, setDismissedAt] = useState<string | null>(null);
+  const [dismissedAt, setDismissedAtState] = useState<string | null>(() =>
+    readDismissedReplyNotice(),
+  );
+  const setDismissedAt = useCallback((next: string | null) => {
+    setDismissedAtState(next);
+    writeDismissedReplyNotice(next);
+  }, []);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+
+  useEffect(() => {
+    const sync = () => setDismissedAtState(readDismissedReplyNotice());
+    dismissedNoticeListeners.add(sync);
+    return () => {
+      dismissedNoticeListeners.delete(sync);
+    };
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;

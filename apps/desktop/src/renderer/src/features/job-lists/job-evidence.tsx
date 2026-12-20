@@ -1,6 +1,7 @@
 import type { JobDetail } from "@nestor/contracts";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { Button } from "@renderer/components/ui/button";
 import { AskAssistantButton } from "@renderer/features/job-finder/assistant/ask-assistant-button";
 import { savedJobHref } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { STAGE_LABEL } from "./job-format";
@@ -36,7 +37,10 @@ export function JobFitEvidence({ job }: { job: JobDetail }) {
         </p>
       ) : null}
       {job.fit.eligibility?.assessment === "compatible" && (
-        <p className="max-w-prose text-(length:--text-small) leading-5 text-foreground-soft" data-fit-location>
+        <p
+          className="max-w-prose text-(length:--text-small) leading-5 text-foreground-soft"
+          data-fit-location
+        >
           {job.fit.eligibility.explanation}
         </p>
       )}
@@ -85,9 +89,13 @@ export function JobRequirements({ job }: { job: JobDetail }) {
 export function RelatedPostings({
   job,
   onLeave,
+  onFilterCompany,
+  onHideCompany,
 }: {
   job: JobDetail;
   onLeave?: () => void;
+  onFilterCompany?: (company: string) => void;
+  onHideCompany?: (company: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const postings = job.relatedPostings;
@@ -122,16 +130,39 @@ export function RelatedPostings({
               ? "These saved jobs share a title or a board posting number. The employer may list one opening in several places or retitle it."
               : "These saved jobs share a title. The employer may list one opening in several places."}
           </p>
-          <AskAssistantButton
-            label="Compare openings"
-            mention={{
-              kind: "job",
-              id: String(job.id),
-              label: job.title.slice(0, 300),
-            }}
-            {...(onLeave ? { onOpen: onLeave } : {})}
-            prompt="Compare this job with the similar saved postings at this employer. Check the employer’s pages, requisition IDs, locations and my application history, including uncertain sends. Which are distinct, which might be the same opening, and where can I work? Link the evidence and flag anything unresolved. Don’t apply or change anything."
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <AskAssistantButton
+              label="Compare openings"
+              mention={{
+                kind: "job",
+                id: String(job.id),
+                label: job.title.slice(0, 300),
+              }}
+              {...(onLeave ? { onOpen: onLeave } : {})}
+              prompt="Compare this job with the similar saved postings at this employer. Check the employer’s pages, requisition IDs, locations and my application history, including uncertain sends. Which are distinct, which might be the same opening, and where can I work? Link the evidence and flag anything unresolved. Don’t apply or change anything."
+            />
+            {job.company && onFilterCompany ? (
+              <Button
+                onClick={() => onFilterCompany(job.company)}
+                size="compact"
+                type="button"
+                variant="outline"
+              >
+                Show all from {job.company}
+              </Button>
+            ) : null}
+            {job.company && onHideCompany ? (
+              <Button
+                onClick={() => onHideCompany(job.company)}
+                size="compact"
+                title={`Hide every Found job from ${job.company} (Undo available)`}
+                type="button"
+                variant="outline"
+              >
+                Hide all from {job.company}
+              </Button>
+            ) : null}
+          </div>
           <ul className="grid max-h-56 w-full divide-y divide-(--surface-panel-border) overflow-y-auto">
             {postings.map((posting) => (
               <li key={posting.id}>
@@ -172,11 +203,20 @@ const observedDate = new Intl.DateTimeFormat(undefined, {
 function formatDay(day: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(day);
   if (!match) return day;
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const date = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+  );
   return Number.isFinite(date.getTime()) ? observedDate.format(date) : day;
 }
 
-/** Keep “yesterday” attached to the day the page was actually read. */
+/**
+ * Where a job's dates come from, folded away under the details: the header
+ * says the one date that matters ("Posted Dec 17"). Each page's own words
+ * stay attached to the day the page was read, so "yesterday" is never
+ * mistaken for today's yesterday.
+ */
 export function PostingDates({
   job,
   showPublished = false,
@@ -199,38 +239,52 @@ export function PostingDates({
     observedDate.format(new Date(card.observedAt)) ===
       observedDate.format(new Date(detail.observedAt));
   const quotes = shared
-    ? ([["Board and listing", detail]] as const)
+    ? ([["The board and the listing", detail]] as const)
     : ([
-        ["Board", card],
-        ["Listing", detail],
+        ["The board", card],
+        ["The listing", detail],
       ] as const);
+  const postedLine = showDate ? (
+    <p>
+      Posted <time dateTime={published}>{formatDay(published)}</time>
+    </p>
+  ) : null;
+  if (!card && !detail && !showEmployer)
+    return (
+      <section
+        aria-label="Posting dates"
+        className="text-(length:--text-small) text-foreground-soft"
+      >
+        {postedLine}
+      </section>
+    );
   return (
-    <section
-      aria-label="Posting dates"
-      className="grid gap-1 text-(length:--text-small) text-foreground-soft"
-    >
-      {showDate && (
-        <p>
-          Posted <time dateTime={published}>{formatDay(published)}</time>
-        </p>
-      )}
-      {showEmployer && (
-        <p>
-          Employer posting{" "}
-          <time dateTime={employer}>{formatDay(employer)}</time>
-        </p>
-      )}
-      {quotes.map(([label, quote]) =>
-        quote ? (
-          <p className="wrap-anywhere" key={label}>
-            {label} · “{quote.text}” · Seen{" "}
-            <time dateTime={quote.observedAt}>
-              {observedDate.format(new Date(quote.observedAt))}
-            </time>
-          </p>
-        ) : null,
-      )}
-    </section>
+    <div className="grid min-w-0 gap-1 text-(length:--text-small) text-foreground-soft">
+      {postedLine}
+      <details className="min-w-0" data-posting-dates>
+        <summary className="focus-ring w-fit cursor-pointer font-semibold text-foreground">
+          Where these dates come from
+        </summary>
+        <section aria-label="Posting dates" className="mt-1.5 grid gap-1">
+          {showEmployer && (
+            <p>
+              The employer’s page says it was posted{" "}
+              <time dateTime={employer}>{formatDay(employer)}</time>
+            </p>
+          )}
+          {quotes.map(([label, quote]) =>
+            quote ? (
+              <p className="wrap-anywhere" key={label}>
+                {label} said “{quote.text}” when read on{" "}
+                <time dateTime={quote.observedAt}>
+                  {observedDate.format(new Date(quote.observedAt))}
+                </time>
+              </p>
+            ) : null,
+          )}
+        </section>
+      </details>
+    </div>
   );
 }
 
@@ -259,7 +313,10 @@ export function JobEligibilityNotice({
             : "Eligibility concern"}
         </h3>
         {explanation && (
-          <p className="my-1 max-w-prose break-words text-foreground" data-fit-location>
+          <p
+            className="my-1 max-w-prose break-words text-foreground"
+            data-fit-location
+          >
             {explanation}
           </p>
         )}
@@ -273,11 +330,13 @@ export function JobEligibilityNotice({
             The employer says “{employer.quote}”
           </p>
         )}
-        {location && location !== employer?.location && location !== workplace && (
-          <p className="break-words text-foreground-soft">
-            {listing ? "Listing location" : "Saved location"} · {location}
-          </p>
-        )}
+        {location &&
+          location !== employer?.location &&
+          location !== workplace && (
+            <p className="break-words text-foreground-soft">
+              {listing ? "Listing location" : "Saved location"} · {location}
+            </p>
+          )}
         {card && card !== location && (
           <details className="mt-1 text-foreground-soft">
             <summary className="focus-ring w-fit cursor-pointer text-foreground">

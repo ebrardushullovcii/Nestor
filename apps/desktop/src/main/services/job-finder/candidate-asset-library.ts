@@ -17,6 +17,8 @@ import {
   CandidateAssetRestoreInputSchema,
   CandidateAssetRestoreResultSchema,
   CandidateAssetSchema,
+  CandidateAssetUpdateKindInputSchema,
+  CandidateAssetUpdateKindResultSchema,
   type CandidateAsset,
   type CandidateAssetDeleteResult,
   type CandidateAssetImportInput,
@@ -28,6 +30,8 @@ import {
   type CandidateAssetRestoreInput,
   type CandidateAssetRestoreResult,
   type CandidateAssetRetention,
+  type CandidateAssetUpdateKindInput,
+  type CandidateAssetUpdateKindResult,
 } from "@nestor/contracts";
 
 const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1_000;
@@ -407,6 +411,36 @@ export class CandidateAssetLibrary {
       });
       await this.writeIndex(index);
       return CandidateAssetRestoreResultSchema.parse({ asset: record.asset });
+    });
+  }
+
+  updateKind(
+    rawInput: CandidateAssetUpdateKindInput,
+  ): Promise<CandidateAssetUpdateKindResult> {
+    const input = CandidateAssetUpdateKindInputSchema.parse(rawInput);
+    return this.runExclusive(async () => {
+      const index = await this.enforceLifecycleUnsafe(this.now());
+      const record = index.assets.find(
+        (candidate) => candidate.asset.id === input.assetId,
+      );
+      if (!record || record.asset.deletedAt !== null) {
+        throw new CandidateAssetLibraryError(
+          "This file is no longer saved in Job Finder.",
+        );
+      }
+      if (!supportedMimeByKind[input.kind].has(record.asset.mime)) {
+        throw new CandidateAssetLibraryError(
+          `This file cannot be saved under ${input.kind.replaceAll("_", " ")}. This category accepts ${describeAcceptedFileTypes(input.kind)}.`,
+        );
+      }
+      if (record.asset.kind !== input.kind) {
+        record.asset = CandidateAssetSchema.parse({
+          ...record.asset,
+          kind: input.kind,
+        });
+        await this.writeIndex(index);
+      }
+      return CandidateAssetUpdateKindResultSchema.parse({ asset: record.asset });
     });
   }
 

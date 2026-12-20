@@ -48,7 +48,7 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
-import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
+import { TrackerBadge } from "./tracker-badge";
 import { useDeviceOffline } from "@renderer/features/job-finder/lib/use-device-offline";
 import {
   effectiveApplicationWorkState,
@@ -102,7 +102,7 @@ const JUMP_LABEL = {
   resume: "Resume",
   letter: "Cover letter",
   answers: "Answers",
-  job: "Job posting",
+  job: "Posting",
   timeline: "Timeline",
 } as const;
 
@@ -149,12 +149,12 @@ function RecordJumps(props: { letter: boolean; answers: number }) {
   return (
     <nav
       aria-label="Sections"
-      className="-mb-1 flex min-w-0 flex-wrap items-center gap-1.5"
+      className="contents"
       data-record-jumps
     >
       {sections.map((section) => (
         <button
-          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-(--control-border) px-2.5 text-(length:--text-small) font-medium text-foreground-soft transition-[background-color,color,border-color] duration-(--duration-fast) outline-none hover:border-(--control-border-hover) hover:bg-accent hover:text-foreground focus-ring"
+          className="inline-flex h-6 items-center gap-1 rounded-(--radius-small) border border-(--control-border) px-2 text-xs font-medium text-foreground-soft transition-[background-color,color,border-color] duration-(--duration-fast) outline-none hover:border-(--control-border-hover) hover:bg-accent hover:text-foreground focus-ring"
           key={section}
           onClick={(event) => jump(event.currentTarget, section)}
           type="button"
@@ -345,34 +345,56 @@ export function useSetArchived() {
 
 function ApplicationTitle({
   job,
+  onFilterCompany,
 }: {
   job: Pick<TrackerRow, "title" | "company" | "location" | "appliedAt">;
+  onFilterCompany?: ((company: string) => void) | undefined;
 }) {
+  const metaItems: Array<{ key: string; node: ReactNode }> = [];
+  if (job.company) {
+    metaItems.push({
+      key: `company:${job.company}`,
+      node: onFilterCompany ? (
+        <button
+          className="-my-0.5 inline-flex min-h-6 min-w-6 items-center rounded-(--radius-small) font-medium text-foreground underline-offset-2 hover:underline focus-ring"
+          data-filter-company-trigger
+          onClick={() => onFilterCompany(job.company)}
+          title={`Show all applications to ${job.company}`}
+          type="button"
+        >
+          {job.company}
+        </button>
+      ) : (
+        job.company
+      ),
+    });
+  }
+  if (job.location) {
+    metaItems.push({ key: `location:${job.location}`, node: job.location });
+  }
+  if (job.appliedAt) {
+    const applied = `Applied ${formatDay(job.appliedAt)}`;
+    metaItems.push({ key: `applied:${applied}`, node: applied });
+  }
   return (
     <div className="min-w-0 flex-1">
-      <h2 className="min-w-0 break-words font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
+      <h2 className="min-w-0 wrap-anywhere font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
         {job.title}
       </h2>
       <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-(length:--text-description) text-foreground-soft">
-        {[
-          job.company,
-          job.location,
-          job.appliedAt ? `Applied ${formatDay(job.appliedAt)}` : null,
-        ]
-          .filter((item): item is string => Boolean(item))
-          .map((item, index) => (
-            <span
-              className="min-w-0 whitespace-normal break-words"
-              key={`${index}:${item}`}
-            >
-              {index > 0 ? (
-                <span aria-hidden="true" className="mr-1.5">
-                  ·
-                </span>
-              ) : null}
-              {item}
-            </span>
-          ))}
+        {metaItems.map((item, index) => (
+          <span
+            className="min-w-0 whitespace-normal wrap-anywhere"
+            key={`${index}:${item.key}`}
+          >
+            {index > 0 ? (
+              <span aria-hidden="true" className="mr-1.5">
+                ·
+              </span>
+            ) : null}
+            {item.node}
+          </span>
+        ))}
       </p>
     </div>
   );
@@ -420,7 +442,7 @@ function UnconfirmedSendNote(props: {
   const { application } = props.details;
   return (
     <div className="grid min-w-0 gap-1.5" data-unconfirmed-send>
-      <p className="min-w-0 break-words text-sm text-foreground" data-unconfirmed-why>
+      <p className="min-w-0 wrap-anywhere text-sm text-foreground" data-unconfirmed-why>
         <span className="font-medium">Why unconfirmed: </span>
         {unconfirmedSendReason(props.details)}
       </p>
@@ -430,11 +452,11 @@ function UnconfirmedSendNote(props: {
           offline={props.offline}
         />
       ) : application.receiptCheckInterruption ? null : (
-        <p className="min-w-0 break-words text-sm text-foreground-soft" data-receipt-check-none>
+        <p className="min-w-0 wrap-anywhere text-sm text-foreground-soft" data-receipt-check-none>
           No automatic receipt check is scheduled.
         </p>
       )}
-      <p className="min-w-0 break-words text-xs text-foreground-soft" data-no-blind-resend>
+      <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft" data-no-blind-resend>
         Don’t apply again until you’ve checked the employer’s site or your
         email: it may already have your application.
       </p>
@@ -504,7 +526,7 @@ function HandoffText(props: { text: string }) {
   return (
     <span className="grid min-w-0 gap-2" data-handoff-text>
       {lead ? (
-        <span className="min-w-0 break-words">
+        <span className="min-w-0 wrap-anywhere">
           <TextWithLinks text={lead} />
         </span>
       ) : null}
@@ -543,15 +565,15 @@ function HandoffText(props: { text: string }) {
                 key={`${index}:${item}`}
               >
                 {row.answer === null ? (
-                  <dd className="col-span-full min-w-0 break-words text-foreground-soft">
+                  <dd className="col-span-full min-w-0 wrap-anywhere text-foreground-soft">
                     <TextWithLinks text={row.question} />
                   </dd>
                 ) : (
                   <>
-                    <dt className="min-w-0 break-words text-foreground-soft">
+                    <dt className="min-w-0 wrap-anywhere text-foreground-soft">
                       <TextWithLinks text={row.question} />
                     </dt>
-                    <dd className="min-w-0 max-w-64 break-words text-right font-medium text-foreground">
+                    <dd className="min-w-0 max-w-64 wrap-anywhere text-right font-medium text-foreground">
                       <TextWithLinks text={row.answer} />
                     </dd>
                   </>
@@ -562,7 +584,7 @@ function HandoffText(props: { text: string }) {
         </dl>
       </span>
       {after ? (
-        <span className="min-w-0 break-words text-foreground-soft">
+        <span className="min-w-0 wrap-anywhere text-foreground-soft">
           <TextWithLinks text={after} />
         </span>
       ) : null}
@@ -677,7 +699,7 @@ function UnconfirmedSendFallback(props: {
   };
   return (
     <div className="grid min-w-0 gap-2" data-unconfirmed-send-fallback>
-      <p className="min-w-0 break-words text-sm text-foreground-soft">
+      <p className="min-w-0 wrap-anywhere text-sm text-foreground-soft">
         {canCheck
           ? "Use “Check with AI” to check without resending, or check the employer’s site and your email, then mark what you find."
           : WORK_HINT.uncertain}
@@ -758,7 +780,7 @@ function PendingReceiptCheck({
       : null;
   return (
     <div className="grid gap-2">
-      <p role="status" className="min-w-0 break-words text-sm text-foreground-soft">
+      <p role="status" className="min-w-0 wrap-anywhere text-sm text-foreground-soft">
         {offline
           ? scheduled
             ? `The connection dropped. When you reconnect after ${scheduled}, Nestor will check the employer’s site for a receipt.`
@@ -802,6 +824,8 @@ export function ApplicationDetail(props: {
   framed?: boolean;
   /** The list beside it: with nothing in it, there is nothing to pick. */
   list?: BesideList;
+  /** Filters Applications to every record for this employer. */
+  onFilterCompany?: ((company: string) => void) | undefined;
 }) {
   const regionId = useListDetailRegionId();
   const detailId = props.id ?? regionId;
@@ -930,7 +954,7 @@ export function ApplicationDetail(props: {
         id={detailId}
       >
         {props.onBack ? <DetailSheetBack onBack={props.onBack} /> : null}
-        <header className={headerClass}>
+        <header className={headerClass} data-detail-header-job-id={opening?.id}>
           {opening ? (
             <div className="flex min-w-0 items-start gap-3">
               <ApplicationTitle job={opening} />
@@ -1087,6 +1111,9 @@ export function ApplicationDetail(props: {
     if (ok) editDraft({ tag: "" });
   };
 
+  // A sent record's section links already offer Resume and Job posting
+  // (with its link) a few lines below: the header pair would repeat them.
+  const recordJumpsShown = Boolean(work && record?.sent);
   const composerDraft = Boolean(title || body || due || place);
   const composerOpen = composer || composerDraft;
   const identityActions = (
@@ -1143,13 +1170,13 @@ export function ApplicationDetail(props: {
       ) : null}
       {/* Keep the pinned header compact (identity + single-line status/actions)
           so multi-paragraph status or handoff narratives scroll cleanly below. */}
-      <header className={headerClass}>
-        <ApplicationTitle job={row} />
+      <header className={headerClass} data-detail-header-job-id={job.id}>
+        <ApplicationTitle job={row} onFilterCompany={props.onFilterCompany} />
         {applyOwned ? (
           <div className="flex min-h-8 min-w-0 flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-              {identityActions}
+              <TrackerBadge detail status={status} />
+              {recordJumpsShown ? null : identityActions}
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {!row.archivedAt && row.status === "not_sent" ? (
@@ -1176,9 +1203,11 @@ export function ApplicationDetail(props: {
           </div>
         ) : (
           <>
-            <div className="-ml-2.5 flex flex-wrap items-center gap-1">
-              {identityActions}
-            </div>
+            {recordJumpsShown ? null : (
+              <div className="-ml-2.5 flex flex-wrap items-center gap-1">
+                {identityActions}
+              </div>
+            )}
             <StageStatus
               archived={Boolean(row.archivedAt)}
               archiving={archiving}
@@ -1207,9 +1236,13 @@ export function ApplicationDetail(props: {
 
       <div
         className={cn(
-          "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4",
+          // Inherited: notes, quotes and long URLs anywhere in the body
+          // wrap inside the pane rather than clip at its right edge.
+          "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4 wrap-anywhere",
           framed && "min-h-0 flex-1 overflow-y-auto px-6 py-5",
         )}
+        data-detail-body-job-id={job.id}
+        data-detail-body-state="loaded"
         data-locked-pane-scroll-region={framed ? true : undefined}
       >
         {row.archivedAt ? (
@@ -1259,7 +1292,7 @@ export function ApplicationDetail(props: {
                 data-outcome-kind={structuredOutcome?.kind}
               >
                 <p
-                  className="min-w-0 break-words text-sm text-foreground"
+                  className="min-w-0 wrap-anywhere text-sm text-foreground"
                   data-apply-failed
                 >
                   {structuredOutcome?.cause ??
@@ -1271,11 +1304,11 @@ export function ApplicationDetail(props: {
                     )}
                 </p>
                 {structuredOutcome?.recovery ? (
-                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                  <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft">
                     {structuredOutcome.recovery}
                   </p>
                 ) : canRetryOutcome ? (
-                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                  <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft">
                     Use Apply again, or Apply by hand.
                   </p>
                 ) : null}
@@ -1288,24 +1321,25 @@ export function ApplicationDetail(props: {
                 className="grid gap-0.5"
                 data-outcome-kind={structuredOutcome.kind}
               >
-                <p className="min-w-0 break-words text-sm text-foreground">
+                <p className="min-w-0 wrap-anywhere text-sm text-foreground">
                   {structuredOutcome.cause}
                 </p>
                 {structuredOutcome.recovery ? (
-                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                  <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft">
                     {structuredOutcome.recovery}
                   </p>
                 ) : null}
               </div>
             ) : (
               <div className="grid gap-0.5 empty:hidden">
-                {effectiveWork === "blocked" &&
-                work &&
-                row.workError?.trim() &&
+                {((effectiveWork === "blocked" &&
+                  work &&
+                  row.workError?.trim()) ||
+                  (effectiveWork === "needs_you" && work)) &&
                 !stopCopy ? null : (
                 <p
                   className={cn(
-                    "min-w-0 whitespace-pre-line break-words text-sm",
+                    "min-w-0 whitespace-pre-line wrap-anywhere text-sm",
                     stopCopy ? "text-foreground" : "text-foreground-soft",
                   )}
                   data-stop-reason={stopCopy ? true : undefined}
@@ -1326,13 +1360,13 @@ export function ApplicationDetail(props: {
                 </p>
                 )}
                 {stopCopy?.recovery ? (
-                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                  <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft">
                     {stopCopy.recovery}
                   </p>
                 ) : effectiveWork === "stopped" &&
                   canRetryOutcome &&
                   !unfilledDeclined ? (
-                  <p className="min-w-0 break-words text-xs text-foreground-soft">
+                  <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft">
                     Use Apply again to start a new attempt, or Apply by hand.
                   </p>
                 ) : null}
@@ -1349,7 +1383,7 @@ export function ApplicationDetail(props: {
                   aria-hidden="true"
                   className="size-1.5 shrink-0 -translate-y-0.5 rounded-full bg-(--warning-text)"
                 />
-                <div className="min-w-0 flex-1 break-words">
+                <div className="min-w-0 flex-1 wrap-anywhere">
                   <HandoffText text={plainApplyReason(row.workError)} />
                 </div>
               </div>
@@ -1360,23 +1394,30 @@ export function ApplicationDetail(props: {
         !(applyOwned && stopCopy) &&
         structuredOutcome?.kind !== "person_not_sent" &&
         stopReason !== structuredOutcome?.cause ? (
-          <p className="min-w-0 whitespace-pre-line break-words text-sm text-foreground">
+          <p className="min-w-0 whitespace-pre-line wrap-anywhere text-sm text-foreground">
             {stopCopy?.cause ?? plainApplyReason(stopReason)}
           </p>
         ) : null}
         {row.nextAt ? (
-          <p className="min-w-0 break-words text-sm">
+          <p className="min-w-0 wrap-anywhere text-sm">
             <span className="font-semibold">{describeDue(row.nextAt)}:</span>{" "}
             {row.nextTitle} · {formatWhen(row.nextAt)}
           </p>
         ) : null}
         {work && (record?.sent || hideFormLinks) ? (
-          <EvidenceReview key={work.application.id} details={work} job={job} hideFormLinks={hideFormLinks} />
-        ) : null}
-        {record?.sent ? (
-          <RecordJumps
-            answers={record.card?.answers.length ?? 0}
-            letter={Boolean(record.card?.letter)}
+          <EvidenceReview
+            key={work.application.id}
+            details={work}
+            job={job}
+            hideFormLinks={hideFormLinks}
+            jumps={
+              record?.sent ? (
+                <RecordJumps
+                  answers={record.card?.answers.length ?? 0}
+                  letter={Boolean(record.card?.letter)}
+                />
+              ) : undefined
+            }
           />
         ) : null}
         <ApplicationWork
@@ -1388,6 +1429,7 @@ export function ApplicationDetail(props: {
             Boolean(row.workError?.trim())
           }
           showStop={!applyOwned}
+          trackerStatus={row.status}
         />
 
         <div className={SECTION_RULE_CLASS}>
@@ -1593,8 +1635,9 @@ function StageStatus(props: {
         </label>
         <select
           // Matches the 32px toolbar rowmates ("Mark no reply", "Archive")
-          // beside it (K1/K2) with the shared inset chevron (globals.css).
-          className="h-8 w-48 max-w-full rounded-(--radius-control) border border-(--field-border) bg-(--field) px-2.5 text-(length:--text-small) font-medium text-foreground transition-[border-color] duration-(--duration-fast) outline-none hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow) disabled:cursor-not-allowed disabled:opacity-60"
+          // beside it (K1/K2) in both height and corner radius, with the shared
+          // inset chevron (globals.css).
+          className="h-8 w-48 max-w-full rounded-(--radius-button) border border-(--field-border) bg-(--field) px-2.5 text-(length:--text-small) font-medium text-foreground transition-[border-color] duration-(--duration-fast) outline-none hover:border-(--field-border-hover) focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow) disabled:cursor-not-allowed disabled:opacity-60"
           disabled={props.archived}
           id={id}
           onChange={(event) =>
@@ -1651,29 +1694,27 @@ function StageStatus(props: {
         ) : null}
       </div>
       <div className="grid gap-1">
-        <ol
-          aria-label={
-            closed
-              ? `Closed: ${TRACKER_STATUS_LABEL[props.status]}`
-              : `Stage ${at + 1} of ${OPEN_STATUSES.length}: ${TRACKER_STATUS_LABEL[props.status]}`
-          }
-          className="m-0 flex list-none gap-1 p-0"
-          data-stage-progress
-        >
-          {OPEN_STATUSES.map((value, index) => (
-            <li
-              className={cn(
-                "h-1.5 flex-1 rounded-full",
-                !closed && index <= at
-                  ? "bg-primary"
-                  : "bg-(--surface-progress-track)",
-              )}
-              data-reached={!closed && index <= at ? "" : undefined}
-              key={value}
-              title={TRACKER_STATUS_LABEL[value]}
-            />
-          ))}
-        </ol>
+        {closed ? null : (
+          <ol
+            aria-label={`Stage ${at + 1} of ${OPEN_STATUSES.length}: ${TRACKER_STATUS_LABEL[props.status]}`}
+            className="m-0 flex list-none gap-1 p-0"
+            data-stage-progress
+          >
+            {OPEN_STATUSES.map((value, index) => (
+              <li
+                className={cn(
+                  "h-1.5 flex-1 rounded-full",
+                  index <= at
+                    ? "bg-primary"
+                    : "bg-(--surface-progress-track)",
+                )}
+                data-reached={index <= at ? "" : undefined}
+                key={value}
+                title={TRACKER_STATUS_LABEL[value]}
+              />
+            ))}
+          </ol>
+        )}
         <p className="text-xs text-foreground-muted">
           {closed
             ? `Closed · ${TRACKER_STATUS_LABEL[props.status]}`
@@ -1933,7 +1974,7 @@ function TimelineItem(props: {
           )}
         </p>
         {event.dueAt ? (
-          <p className="text-xs break-words text-foreground-soft">
+          <p className="text-xs wrap-anywhere text-foreground-soft">
             {formatWhen(event.dueAt)}
             {event.place ? ` · ${event.place}` : ""}
           </p>

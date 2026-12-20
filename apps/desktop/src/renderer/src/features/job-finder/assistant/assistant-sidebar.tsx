@@ -45,7 +45,10 @@ import {
 
 import { cn } from "@renderer/lib/cn";
 import { isImeComposingEvent } from "../lib/job-finder-shortcuts";
-import { useJobFinderOverlayOwnership } from "../lib/job-finder-overlay-ownership";
+import {
+  hasOpenJobFinderOverlays,
+  useJobFinderOverlayOwnership,
+} from "../lib/job-finder-overlay-ownership";
 import { describeScreen, screenForPathname } from "./assistant-context-capture";
 import {
   AssistantMessageParts,
@@ -305,8 +308,12 @@ function HistoryMenu(props: {
       document.removeEventListener("keydown", escape);
     };
   }, [onClose, triggerRef, isTopmost]);
+  // Unused chats other than the open one are not history: an older
+  // build saved one per "New chat" press, listed as "Empty" rows.
   const active = props.conversations.filter(
-    (entry) => entry.status === "active",
+    (entry) =>
+      entry.status === "active" &&
+      (entry.messageCount > 0 || entry.id === props.currentId),
   );
   const archived = props.conversations.filter(
     (entry) => entry.status === "archived",
@@ -1071,7 +1078,7 @@ function AssistantSidebarPanel() {
         return;
       }
     }
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && mentionQuery !== null) {
       // Escape here closes a mention list, never the browser behind.
       event.preventDefault();
       setMentionQuery(null);
@@ -1085,6 +1092,27 @@ function AssistantSidebarPanel() {
 
   // ⌘F searches the thread while focus is in the sidebar.
   const onSidebarKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    // Escape closes the panel when nothing inside it claims the key first:
+    // not a mention list or Find (they prevent it), not the history menu or
+    // any other open overlay, not a popup opened from inside the panel, and
+    // not a key pressed in portalled content (a select's list) that only
+    // bubbles here through React.
+    if (
+      event.key === "Escape" &&
+      !event.defaultPrevented &&
+      !isImeComposingEvent(event.nativeEvent) &&
+      !historyOpen &&
+      !hasOpenJobFinderOverlays() &&
+      event.target instanceof Node &&
+      asideRef.current?.contains(event.target) &&
+      !asideRef.current.querySelector(
+        '[aria-haspopup][aria-expanded="true"]',
+      )
+    ) {
+      event.preventDefault();
+      assistant?.setOpen(false);
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
       setHistoryOpen(false);
@@ -1482,10 +1510,12 @@ function AssistantSidebarPanel() {
                 your profile, work on a resume, find and shortlist jobs, apply,
                 or update your tracking.
               </p>
-              <div className="flex flex-wrap gap-1.5" data-assistant-starters>
+              <div className="grid gap-1.5" data-assistant-starters>
                 {starters.map((starter) => (
                   <button
-                    className="rounded-full border border-(--control-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) hover:bg-accent focus-ring disabled:cursor-not-allowed disabled:text-foreground-soft disabled:hover:border-(--control-border) disabled:hover:bg-(--surface-panel)"
+                    // A field-radius chip: a starter that wraps to two lines
+                    // stays a calm box, never a stretched capsule.
+                    className="w-full rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) hover:bg-accent focus-ring disabled:cursor-not-allowed disabled:text-foreground-soft disabled:hover:border-(--control-border) disabled:hover:bg-(--surface-panel)"
                     // While the AI service is unreachable (the banner above
                     // says so) a starter could only fail; it comes back
                     // when the service does.
@@ -1665,7 +1695,7 @@ function AssistantSidebarPanel() {
           className={cn(
             // One column the panel's width: a long context chip truncates
             // instead of widening the form and pushing Send off the panel.
-            "relative grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-2 border-t border-(--surface-panel-shell-border) p-2",
+            "relative grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-2 border-t border-(--surface-panel-shell-border) p-3",
             dragging && "bg-(--nav-active-surface)",
           )}
           onSubmit={(event) => {

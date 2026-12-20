@@ -5,7 +5,8 @@ import type { Statements } from "./statements";
 
 interface FitCompanyHistoryCache {
   revision: string;
-  byCompany: Map<string, FitCompanyApplicationHistory>;
+  /** `null` records a verified empty company lookup for this revision. */
+  byCompany: Map<string, FitCompanyApplicationHistory | null>;
 }
 
 const fitCompanyHistoryCaches = new WeakMap<
@@ -156,9 +157,19 @@ export function readCachedFitCompanyApplicationHistory(
   if (!cached || cached.revision !== revision) {
     cached = {
       revision,
-      byCompany: buildMap(store),
+      byCompany: new Map(),
     };
     fitCompanyHistoryCaches.set(store.sql, cached);
+  }
+  const missing = new Set<string>();
+  for (const name of names) {
+    if (!cached.byCompany.has(name)) missing.add(name);
+  }
+  if (missing.size > 0) {
+    const fetched = buildMap(store, missing);
+    for (const name of missing) {
+      cached.byCompany.set(name, fetched.get(name) ?? null);
+    }
   }
   const result = new Map<string, FitCompanyApplicationHistory>();
   for (const name of names) {

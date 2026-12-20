@@ -34,7 +34,16 @@ export const LEVEL_HINT: Record<ResumeLevel, string> = {
   light: "Your resume with light edits: wording and order for this job.",
   tailored: "Rewritten for this job from your real experience.",
   aggressive:
-    "Bold, job-specific proposals marked as assumptions. Requires your approval before applying.",
+    "Bold, job-specific proposals marked as assumptions. Never written back to your Profile; requires your approval before applying.",
+};
+
+/** What switching the open job to each level changes, for its level switcher. */
+export const LEVEL_CHOICE_HINT: Record<ResumeLevel, string> = {
+  original: "Original: sends your imported resume file exactly as it is.",
+  light: "Light: keeps your resume and adjusts wording and order for this job.",
+  tailored: "Tailored: rewrites the resume for this job from your real experience.",
+  aggressive:
+    "Aggressive: bold job-specific proposals marked as assumptions. Never written back to your Profile; needs your individual approval before applying.",
 };
 
 /** Single-job retries can be available even when bulk Apply skips this job. */

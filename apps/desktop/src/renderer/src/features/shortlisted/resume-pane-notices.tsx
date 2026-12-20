@@ -178,16 +178,16 @@ export function buildResumeNoticeItems(
   }
 
   if (employerNeedsYou && !isDismissed(employerNoticeKey)) {
-    const employerDetail = `already has ${employerNeedsYou.openTaskCount.toLocaleString()} unresolved Needs you ${
-      employerNeedsYou.openTaskCount === 1 ? "item" : "items"
-    } blocking ${employerNeedsYou.waitingApplicationCount.toLocaleString()} sibling ${
+    const taskWord = employerNeedsYou.openTaskCount === 1 ? "item" : "items";
+    const appWord =
       employerNeedsYou.waitingApplicationCount === 1
         ? "application"
-        : "applications"
-    }. Answering once in Needs you reuses across sibling postings.`;
+        : "applications";
+    const employerLabel = `${employerNeedsYou.company} has ${employerNeedsYou.openTaskCount.toLocaleString()} Needs you ${taskWord}`;
+    const employerDetail = `Blocking ${employerNeedsYou.waitingApplicationCount.toLocaleString()} sibling ${appWord}. Answering once in Needs you reuses across sibling postings.`;
     items.push({
       id: `employer:${job.id}`,
-      label: employerNeedsYou.company,
+      label: employerLabel,
       text: employerDetail,
       tone: "warning",
       role: "status",
@@ -408,7 +408,7 @@ function buildCompactFailureNotice(props: {
         size="xs"
         variant="outline"
       >
-        Open Settings &gt; AI
+        Open Settings › AI behavior
       </Button>
     ) : needsYouFailure ? (
       <Button

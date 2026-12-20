@@ -55,6 +55,8 @@ import type {
   CandidateAssetOpenResult,
   CandidateAssetRestoreInput,
   CandidateAssetRestoreResult,
+  CandidateAssetUpdateKindInput,
+  CandidateAssetUpdateKindResult,
   CandidateProfile,
   DesktopAssistantBridge,
   DesktopBrowserBridge,
@@ -198,6 +200,9 @@ declare global {
         restoreCandidateAsset: (
           input: CandidateAssetRestoreInput,
         ) => Promise<CandidateAssetRestoreResult>;
+        updateCandidateAssetKind: (
+          input: CandidateAssetUpdateKindInput,
+        ) => Promise<CandidateAssetUpdateKindResult>;
         exportDiagnostics: () => Promise<JobFinderDiagnosticExportResult>;
         resetWorkspace: () => Promise<void>;
         getStartupResetRecovery: () => Promise<JobFinderStartupResetRecoveryFact>;

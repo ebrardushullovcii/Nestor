@@ -58,6 +58,8 @@ const NEEDS_ATTENTION = `(attention = 1 OR (site_profile_json IS NOT NULL AND (
       AND NOT coalesce(json_extract(site_profile_json, '$.reviewedAt')
         >= json_extract(site_profile_json, '$.reportedAt'), 0)))))))`;
 
+const UNCHECKED_ENABLED = `(enabled = 1 AND instruction_status <> 'validated')`;
+
 export function readSiteProfileSteps(store: JobStore) {
   return store.sql(`SELECT id AS siteId, label,
       CASE WHEN json_extract(site_profile_json, '$.report.account') = 'sign_in_needed'
@@ -303,7 +305,8 @@ export function createJobSitesStore(store: JobStore) {
       }
       const counts =
         sql(`SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled,
-        coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(${NEEDS_ATTENTION}), 0) AS needs_attention
+        coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(${NEEDS_ATTENTION}), 0) AS needs_attention,
+        coalesce(sum(${UNCHECKED_ENABLED}), 0) AS unchecked
         FROM job_sites s WHERE ${match}`).get(
           ...values,
         ) as JobSitePage["counts"];
@@ -314,7 +317,9 @@ export function createJobSitesStore(store: JobStore) {
             ? "s.enabled = 0"
             : query.filter === "needs_attention"
               ? NEEDS_ATTENTION
-              : "1";
+              : query.filter === "unchecked"
+                ? UNCHECKED_ENABLED
+                : "1";
       let cursor = "1";
       const sort = query.sort;
       const cutoffMs = scope?.cutoffMs ?? Date.now() - 30 * 86_400_000;
@@ -560,7 +565,7 @@ export function createJobSitesStore(store: JobStore) {
     },
     counts(): JobSitePage["counts"] {
       return sql(
-        `SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled, coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(${NEEDS_ATTENTION}), 0) AS needs_attention FROM job_sites`,
+        `SELECT count(*) AS "all", coalesce(sum(enabled), 0) AS enabled, coalesce(sum(NOT enabled), 0) AS disabled, coalesce(sum(${NEEDS_ATTENTION}), 0) AS needs_attention, coalesce(sum(${UNCHECKED_ENABLED}), 0) AS unchecked FROM job_sites`,
       ).get() as JobSitePage["counts"];
     },
     healthCounts() {
@@ -631,7 +636,9 @@ export function createJobSitesStore(store: JobStore) {
               ? "enabled = 0"
               : value.filter === "needs_attention"
                 ? NEEDS_ATTENTION
-                : "1";
+                : value.filter === "unchecked"
+                  ? UNCHECKED_ENABLED
+                  : "1";
         const change = undo.begin();
         const selected =
           sql(`SELECT id FROM job_sites WHERE enabled <> ? AND ${selection} AND ${filter}

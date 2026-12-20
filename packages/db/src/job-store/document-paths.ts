@@ -603,6 +603,35 @@ export function rebaseProfileRevisionJson(
   }
 }
 
+const REBASED_DATA_DIR_META_KEY = "rebased_data_dir";
+
+function readRebasedDataDir(store: JobStore): string | null {
+  try {
+    const row = store
+      .sql(
+        "SELECT value FROM job_store_maintenance_meta WHERE key = ?",
+      )
+      .get(REBASED_DATA_DIR_META_KEY) as { value: string } | undefined;
+    return row?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRebasedDataDir(store: JobStore, dataDir: string): void {
+  try {
+    store.transaction(() => {
+      store
+        .sql(
+          "INSERT OR REPLACE INTO job_store_maintenance_meta (key, value) VALUES (?, ?)",
+        )
+        .run(REBASED_DATA_DIR_META_KEY, dataDir);
+    });
+  } catch {
+    // Non-fatal if metadata table is unavailable in an isolated unit fixture.
+  }
+}
+
 /**
  * Re-homes relocated paths in `resumes` (`pdf_path`, `previous_json`),
  * `resume_pdf_assets` (`path`), and `resume_changes` (`before_json`).
@@ -610,6 +639,10 @@ export function rebaseProfileRevisionJson(
 export function rebaseResumeTablePaths(store: JobStore): void {
   const dataDir = profileDataDirectory(store);
   if (!dataDir || rebasedResumeStores.has(store)) return;
+  if (readRebasedDataDir(store) === dataDir) {
+    rebasedResumeStores.add(store);
+    return;
+  }
   rebasedResumeStores.add(store);
   const { sql } = store;
 
@@ -998,14 +1031,25 @@ export function rebaseProfileHistoryPaths(store: JobStore): void {
 
 /**
  * Re-homes every stored document path across all Job Finder SQLite tables into
- * the active profile folder. Idempotent and guarded per `JobStore` instance.
+ * the active profile folder. Idempotent and guarded per `JobStore` instance
+ * and persisted `userDataDir` stamp so unchanged launches skip full-table JSON
+ * scans while relocated profiles rebase automatically.
  */
 export function rebaseStoredDocumentPaths(store: JobStore): void {
-  if (!profileDataDirectory(store)) return;
+  const dataDir = profileDataDirectory(store);
+  if (!dataDir) return;
+  if (readRebasedDataDir(store) === dataDir) {
+    rebasedResumeStores.add(store);
+    rebasedArtifactStores.add(store);
+    rebasedProfileStores.add(store);
+    rebasedProfileHistoryStores.add(store);
+    return;
+  }
   // Each helper opens a write transaction only when it actually has rows to
   // update, avoiding unnecessary write locks/fsyncs on steady-state opens.
   rebaseResumeTablePaths(store);
   rebaseApplicationResumeArtifacts(store);
   rebaseProfileResumeSource(store);
   rebaseProfileHistoryPaths(store);
+  writeRebasedDataDir(store, dataDir);
 }

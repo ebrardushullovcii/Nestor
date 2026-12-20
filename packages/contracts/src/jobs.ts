@@ -115,6 +115,8 @@ export const JobFilterSchema = z
     review: SavedJobReviewSchema.optional(),
     /** Current Shortlisted work, shared by the list and actions across pages. */
     shortlistStatus: ShortlistStatusSchema.optional(),
+    /** Exact case-insensitive employer filter, shared by pages, counts and bulk actions. */
+    company: z.string().max(200).nullable().optional(),
     text: z.string().max(200).default(""),
     /** Any of these work modes; empty means all. */
     workModes: z.array(WorkModeSchema).max(4).default([]),

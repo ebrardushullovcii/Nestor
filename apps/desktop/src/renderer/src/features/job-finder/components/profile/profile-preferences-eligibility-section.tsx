@@ -230,9 +230,11 @@ export function ProfilePreferencesEligibilitySection(props: {
             </div>
           ))}
           <Button
+            className="justify-self-start"
             disabled={props.busy}
+            size="compact"
             type="button"
-            variant="secondary"
+            variant="outline"
             onClick={() =>
               props.limitedPermissionArray.append({
                 country: "",

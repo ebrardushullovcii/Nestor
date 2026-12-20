@@ -7,7 +7,7 @@ const EMPTY: JobSitePage = {
   selected: 0,
   enabledTotal: 0,
   nextCursor: null,
-  counts: { all: 0, enabled: 0, disabled: 0, needs_attention: 0 },
+  counts: { all: 0, enabled: 0, disabled: 0, needs_attention: 0, unchecked: 0 },
 };
 
 /** A fixed-size page, shared by Profile, setup and the search picker. */

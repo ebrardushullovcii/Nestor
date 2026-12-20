@@ -3,12 +3,46 @@ import { Tooltip as TooltipPrimitive } from "radix-ui";
 
 import { cn } from "@renderer/lib/utils";
 
+const TooltipProviderPresent = React.createContext(false);
+
+/**
+ * Shared app-level tooltip provider so scanning across adjacent toolbar
+ * controls opens subsequent hints smoothly without waiting the full initial
+ * delay on every button.
+ */
+function TooltipProvider({
+  delayDuration = 300,
+  skipDelayDuration = 120,
+  children,
+  ...props
+}: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
+  return (
+    <TooltipProviderPresent.Provider value={true}>
+      <TooltipPrimitive.Provider
+        data-slot="tooltip-provider"
+        delayDuration={delayDuration}
+        skipDelayDuration={skipDelayDuration}
+        {...props}
+      >
+        {children}
+      </TooltipPrimitive.Provider>
+    </TooltipProviderPresent.Provider>
+  );
+}
+
 function Tooltip({
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
+  const hasProvider = React.useContext(TooltipProviderPresent);
+  const root = <TooltipPrimitive.Root data-slot="tooltip" {...props} />;
+  if (hasProvider) return root;
   return (
-    <TooltipPrimitive.Provider data-slot="tooltip-provider">
-      <TooltipPrimitive.Root data-slot="tooltip" {...props} />
+    <TooltipPrimitive.Provider
+      data-slot="tooltip-provider"
+      delayDuration={300}
+      skipDelayDuration={120}
+    >
+      {root}
     </TooltipPrimitive.Provider>
   );
 }
@@ -22,16 +56,18 @@ function TooltipTrigger({
 function TooltipContent({
   children,
   className,
-  sideOffset = 4,
+  collisionPadding = 8,
+  sideOffset = 6,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content>) {
   return (
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Content
         className={cn(
-          "z-[70] w-fit origin-(--radix-tooltip-content-transform-origin) rounded-(--radius-field) border border-(--surface-panel-border) bg-popover px-3 py-1.5 text-xs text-popover-foreground shadow-(--select-shadow) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
+          "z-[70] w-fit max-w-72 origin-(--radix-tooltip-content-transform-origin) rounded-(--radius-field) border border-(--surface-panel-border) bg-popover px-3 py-1.5 text-xs leading-4 text-popover-foreground shadow-(--select-shadow) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
           className,
         )}
+        collisionPadding={collisionPadding}
         data-slot="tooltip-content"
         sideOffset={sideOffset}
         {...props}
@@ -43,4 +79,59 @@ function TooltipContent({
   );
 }
 
-export { Tooltip, TooltipContent, TooltipTrigger };
+/**
+ * Themed hover + keyboard-focus explanation tooltip.
+ * Use instead of raw browser `title="..."` attributes so explanations match
+ * light/dark mode, respect S4 clearance, and appear smoothly on hover or focus.
+ * Never pair `HintTip` with a `title` attribute on its child element.
+ */
+function HintTip(props: {
+  content: React.ReactNode;
+  shortcut?: string | undefined;
+  side?: "top" | "right" | "bottom" | "left";
+  align?: "start" | "center" | "end";
+  delayDuration?: number;
+  disabled?: boolean;
+  children: React.ReactElement;
+}) {
+  const {
+    content,
+    shortcut,
+    side = "bottom",
+    align = "center",
+    delayDuration,
+    disabled = false,
+    children,
+  } = props;
+  if (disabled || content === null || content === undefined || content === "") {
+    return children;
+  }
+  const childProps = children.props as { disabled?: boolean } | null;
+  const triggerNode = childProps?.disabled ? (
+    <span className="inline-flex max-w-full" data-hint-trigger="true" tabIndex={0}>
+      {children}
+    </span>
+  ) : (
+    React.cloneElement(
+      children as React.ReactElement<Record<string, unknown>>,
+      { "data-hint-trigger": "true" },
+    )
+  );
+  return (
+    <Tooltip {...(delayDuration !== undefined ? { delayDuration } : {})}>
+      <TooltipTrigger asChild>{triggerNode}</TooltipTrigger>
+      <TooltipContent align={align} side={side}>
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-balance">
+          <span>{content}</span>
+          {shortcut ? (
+            <kbd className="rounded-(--radius-small) border border-(--border-subtle) px-1 text-xs leading-4 font-normal text-muted-foreground">
+              {shortcut}
+            </kbd>
+          ) : null}
+        </span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+export { HintTip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };

@@ -159,7 +159,7 @@ export function ProfileMonthInput(
           setText(event.target.value);
           onChange?.(event);
         }}
-        placeholder="2024-03"
+        placeholder="YYYY-MM"
         ref={(node: HTMLInputElement | null) => {
           local.current = node;
           if (typeof ref === "function") ref(node);

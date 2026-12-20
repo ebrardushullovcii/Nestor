@@ -48,7 +48,12 @@ export type AnswerFollowUp = {
 
 type Props = {
   recipients: readonly AnswerRecipient[];
-  compact?: boolean;
+  /**
+   * Open the rows at first. Needs you never does: its finished applications
+   * start folded so the items still waiting lead. The Assistant's answer
+   * card opens them once nothing else is left to do there.
+   */
+  defaultExpanded?: boolean;
   onDismiss?: () => void;
   onLeave?: () => void;
   retained?: RetainedAnswer | null | undefined;
@@ -141,12 +146,12 @@ export function AnswerProgressRows({
   retry,
   onLeave,
   onDismiss,
-  compact,
   retained,
+  defaultExpanded,
 }: Props & ReturnType<typeof useAnswerProgress>) {
   const navigate = useNavigate();
   const [error, setError] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(Boolean(defaultExpanded));
   const navigation = useRef(0);
   useEffect(() => {
     setError(false);
@@ -198,13 +203,30 @@ export function AnswerProgressRows({
   });
   const keptApplications = applications.filter((item) => item.kept);
   const keptValue = retained ? answerValueText(retained.value) : "";
-  const awaitingApproval = applications.filter(
-    ({ row }) => row?.state === "queued" && row.resumeApprovalRequired,
-  ).length;
-  const queued = applications.filter(
-    ({ row }) => row?.state === "queued" && !row.resumeApprovalRequired,
-  ).length;
-  const resumedCount = applications.filter((item) => item.resumed).length;
+  // Count each recipient once. A resumed attempt can still be in the queue.
+  const progressCounts = new Map<string, number>();
+  for (const { row, resumed } of applications) {
+    const label = !row
+      ? "unavailable"
+      : row.state === "queued"
+        ? row.resumeApprovalRequired ? "awaiting resume approval" : "queued"
+        : resumed
+          ? "resumed automatically"
+          : {
+              running: "in progress",
+              submitting: "sending",
+              ready: "ready to review",
+              submitted: "submitted",
+              uncertain: "unconfirmed",
+              needs_you: "waiting for you",
+              blocked: "blocked",
+              failed: "failed",
+              closed: "closed",
+              skipped: "skipped",
+              stopped: "stopped",
+            }[row.state];
+    progressCounts.set(label, (progressCounts.get(label) ?? 0) + 1);
+  }
   const describeRowStatus = (row: ApplicationRow | undefined) => {
     const status = row && applicationOutcome(row);
     const review = row?.state === "queued" && row.resumeApprovalRequired;
@@ -218,10 +240,10 @@ export function AnswerProgressRows({
             : "Filling in application…"
           : (status?.text ?? "Application no longer available.");
   };
-  // Leave room above the fold for open Needs you questions: collapse to a
-  // single summary bar with counts and 1-click expand while open work waits,
-  // and open by default once the inbox is clear.
-  const summaryOnly = Boolean(compact && rows !== null && !expanded);
+  // Finished work is history: it always starts as one summary bar with counts
+  // and a 1-click expand, so the items still waiting on the person are the
+  // first thing they see (real profiles carry many continued applications).
+  const summaryOnly = rows !== null && !expanded;
   const rowLimit = summaryOnly ? 0 : PROGRESS_ROWS_SHOWN;
   const hidden = expanded
     ? 0
@@ -231,14 +253,8 @@ export function AnswerProgressRows({
     rows && recipients.length > 1
       ? [
           `${recipients.length.toLocaleString()} applications`,
-          queued ? `${queued.toLocaleString()} queued` : null,
-          awaitingApproval
-            ? `${awaitingApproval.toLocaleString()} awaiting resume approval`
-            : null,
-          resumedCount
-            ? `${resumedCount.toLocaleString()} resumed automatically`
-            : null,
-        ].filter(Boolean)
+          ...Array.from(progressCounts, ([label, count]) => `${count.toLocaleString()} ${label}`),
+        ]
       : [];
   const singleCompact =
     summaryOnly && rows && applications.length === 1
@@ -341,8 +357,8 @@ export function AnswerProgressRows({
             <p
               className={
                 summaryOnly
-                  ? "text-xs text-foreground-muted"
-                  : "text-foreground-muted"
+                  ? "text-xs text-foreground-muted tabular-nums"
+                  : "text-foreground-muted tabular-nums"
               }
               data-answer-progress-summary
             >
@@ -444,7 +460,7 @@ export function AnswerProgressRows({
           })}
         </ul>
       )}
-      {!summaryOnly && rows && (compact || applications.length > rowLimit) ? (
+      {!summaryOnly && rows ? (
         <Button
           aria-expanded={expanded}
           className="justify-self-start"

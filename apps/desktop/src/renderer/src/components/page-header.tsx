@@ -13,6 +13,8 @@ export interface PageHeaderProps {
    * belong where they apply.
    */
   description: string;
+  /** Optional rich inline rendering for `description` (plain `description` stays tooltip & fallback). */
+  descriptionNode?: ReactNode;
   title: string;
 }
 
@@ -22,7 +24,12 @@ export interface PageHeaderProps {
  * or larger text) the description drops under the title and wraps there,
  * never cut with "…".
  */
-export function PageHeader({ actions, description, title }: PageHeaderProps) {
+export function PageHeader({
+  actions,
+  description,
+  descriptionNode,
+  title,
+}: PageHeaderProps) {
   const descriptionId = useId();
 
   return (
@@ -47,7 +54,7 @@ export function PageHeader({ actions, description, title }: PageHeaderProps) {
           id={descriptionId}
           title={description}
         >
-          {description}
+          {descriptionNode ?? description}
         </p>
       </div>
       {actions ? (

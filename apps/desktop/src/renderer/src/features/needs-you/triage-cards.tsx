@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowRight, Check } from "lucide-react";
@@ -115,28 +116,30 @@ function CardExits(props: {
       role="group"
     >
       {props.onDecline ? (
+        <HintTip content="Keep applying without this answer. Nestor won’t ask again. You can change this in Profile.">
+          <Button
+            data-decline
+            disabled={props.disabled}
+            onClick={props.onDecline}
+            size="sm"
+            variant="ghost"
+          >
+            Don’t ask again
+          </Button>
+        </HintTip>
+      ) : null}
+      <HintTip content={props.waiting > 1 ? "Skips these jobs without sending applications" : "Skips this job without sending an application"}>
         <Button
-          data-decline
           disabled={props.disabled}
-          onClick={props.onDecline}
+          onClick={props.onSkip}
           size="sm"
-          title="Keep applying without this answer. Nestor won’t ask it again; it’s kept in Profile, where you can change it."
           variant="ghost"
         >
-          Don’t ask again
+          {props.waiting > 1
+            ? `Skip ${props.waiting.toLocaleString()} jobs`
+            : "Skip job"}
         </Button>
-      ) : null}
-      <Button
-        disabled={props.disabled}
-        onClick={props.onSkip}
-        size="sm"
-        title="Stop the waiting applications. Nothing is sent."
-        variant="ghost"
-      >
-        {props.waiting > 1
-          ? `Skip ${props.waiting.toLocaleString()} jobs`
-          : "Skip job"}
-      </Button>
+      </HintTip>
     </div>
   );
 }
@@ -186,7 +189,7 @@ export function Bucket(props: {
       <header className="grid gap-1">
         <h2 className="text-lg font-medium">
           {props.title}{" "}
-          <span className="text-foreground-muted">
+          <span className="text-foreground-muted tabular-nums">
             {props.count.toLocaleString()}
           </span>
         </h2>
@@ -561,23 +564,32 @@ export function AnswerCard(props: {
               ["employer", "Company or role only"],
             ] as const
           ).map(([option, label]) => (
-            <button
-              aria-pressed={scope === option}
-              className={cn(
-                "rounded-full px-2.5 py-0.5 text-foreground-soft outline-none focus-ring",
-                scope === option &&
-                  "bg-accent-tint font-medium text-foreground",
-              )}
-              disabled={busy}
-              key={option}
-              onClick={() => {
-                setScope(option);
-                draft.change(value, option === "global", roles.ids, target);
-              }}
-              type="button"
-            >
-              {label}
-            </button>
+            <HintTip content={
+              option === "employer"
+                ? "Use this answer only for the company or roles you choose."
+                : country === null
+                  ? "Use this answer for the applications waiting now."
+                  : country
+                    ? `Reuse this answer for matching questions on any site in ${country}.`
+                    : "Reuse this answer for matching questions across job sites."
+            } key={option}>
+              <button
+                aria-pressed={scope === option}
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 text-foreground-soft outline-none focus-ring",
+                  scope === option &&
+                    "bg-accent-tint font-medium text-foreground",
+                )}
+                disabled={busy}
+                onClick={() => {
+                  setScope(option);
+                  draft.change(value, option === "global", roles.ids, target);
+                }}
+                type="button"
+              >
+                {label}
+              </button>
+            </HintTip>
           ))}
         </div>
         <CardExits

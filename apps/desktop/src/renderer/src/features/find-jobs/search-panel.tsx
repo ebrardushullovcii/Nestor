@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   AI_MODEL_NOT_CONFIGURED_MESSAGE,
   NESTOR_REQUEST_REJECTED_MESSAGE,
@@ -47,12 +48,12 @@ const DEPTH: readonly SegmentedControlOption<JobSearchSettings["depth"]>[] = [
     value: "quick",
     label: "Quick",
     title:
-      "Quick: reads the newest listings on each site. Fast; Keep reading gets the rest later.",
+      "Reads the newest listings first. Use Continue reading to check the rest later.",
   },
   {
     value: "thorough",
     label: "Thorough",
-    title: "Thorough: reads every listing on each site. Slower.",
+    title: "Reads all available listings on each site. This can take longer.",
   },
 ];
 const POSTED: readonly SegmentedControlOption<
@@ -194,13 +195,26 @@ export function lastSearchLines(status: JobSearchStatus): string[] {
       ? `Could not read ${plural(failed, "site")}.`
       : needsYou
         ? `${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you.`
-        : `${plural(partial!, "site")} more to read.`;
+        : `${partial!.toLocaleString()} more ${partial === 1 ? "site" : "sites"} to read.`;
     const ultraShort = failed
+      ? `${plural(failed, "site")} failed`
+      : needsYou
+        ? `${needsYou.toLocaleString()} need you`
+        : `${partial!.toLocaleString()} left`;
+    // Never drop the numeric count to a bare word like "Incomplete": keep the
+    // compact count even on narrow toolbars (T4, C3).
+    const minimal = failed
       ? `${failed.toLocaleString()} failed`
       : needsYou
         ? `${needsYou.toLocaleString()} need you`
         : `${partial!.toLocaleString()} left`;
-    return [...new Set([full, short, ultraShort, "Incomplete"])];
+    return [
+      ...new Set(
+        [full, short, ultraShort, minimal].filter(
+          (value): value is string => Boolean(value),
+        ),
+      ),
+    ];
   }
   const when = describeAge(search.finishedAt ?? search.startedAt) ?? "";
   const short = `Last search ${when}: ${compactSearchCounts(search)}.`;
@@ -237,7 +251,7 @@ export function lastSearchLine(status: JobSearchStatus): string | null {
   if (problems) facts.push(problems);
   if (pending) facts.push(`${plural(pending.unfinished, "site")} unfinished`);
   if (partial && facts.length > 0)
-    facts.push(`${plural(partialCount, "site")} more to read`);
+    facts.push(`${partialCount.toLocaleString()} more ${partialCount === 1 ? "site" : "sites"} to read`);
   if (search.state === "failed" && !problems) {
     facts.push(
       `stopped with a problem${search.error ? `: ${search.error}` : ""}`,
@@ -347,8 +361,10 @@ export const SearchPanel = memo(function SearchPanel(props: {
         // shrink-0: the page column is a flex column; a card that clips
         // (overflow-hidden) could otherwise be squeezed to a sliver when
         // larger text or zoom leaves the column short of height.
-        "@container/search surface-panel-shell relative shrink-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 pt-3",
-        props.statusApart ? "pb-3" : "pb-2",
+        "@container/search surface-panel-shell relative shrink-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3",
+        // One row of choices (the status line sits beside the tabs): an even
+        // 6px around it, so the list below gets the height back.
+        props.statusApart ? "py-1.5" : "pt-3 pb-2",
       )}
       data-search-running={running || undefined}
     >
@@ -454,6 +470,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
               </Button>
             ) : null}
             <Button
+              className="min-w-32"
               onClick={props.onStop}
               size="toolbar"
               title="Stop this search. Jobs found so far stay."
@@ -478,7 +495,7 @@ export const SearchPanel = memo(function SearchPanel(props: {
           </Button>
         ) : (
           <Button
-            className="order-7 ml-auto @4xl/search:order-4"
+            className="order-7 ml-auto min-w-32 @4xl/search:order-4"
             disabled={
               "ids" in settings.sites && settings.sites.ids.length === 0
             }
@@ -580,6 +597,13 @@ export function continueReadingTooltip(
  * runs, or the last search's outcome; then Keep reading and "What each site
  * found". Each line is shown whole or in shorter words, never cut mid-word.
  */
+/**
+ * The status line's one fit action (Score, Re-score, Retry scoring, Stop
+ * scoring) keeps one width, so a fit pass flipping between running and idle
+ * never shifts the line beside it.
+ */
+const FIT_ACTION_CLASS = "shrink-0 min-w-32";
+
 export function SearchStatus(props: {
   status: JobSearchStatus;
   error: string | null;
@@ -690,7 +714,7 @@ export function SearchStatus(props: {
   const fitNote = needsSetup
     ? ` Set up AI to score ${plural(remaining, "saved job")}.`
     : scoreRetry
-    ? ` Fit scoring did not finish. ${plural(remaining, "saved job")} ${remaining === 1 ? "needs" : "need"} a fit score. Retry fit continues from saved listings.`
+    ? ` Fit scoring did not finish. ${plural(remaining, "saved job")} ${remaining === 1 ? "needs" : "need"} a fit score. Retry scoring continues from saved listings.`
     : !running && !fitting && remaining > 0 && waitingOnApply
       ? ` ${plural(remaining, "saved job")} waiting for fit while Apply finishes.`
       : scorePending
@@ -700,7 +724,7 @@ export function SearchStatus(props: {
               : ` ${plural(remaining, "saved job")} ${remaining === 1 ? "still needs" : "still need"} a fit score`
           }${deferred > 0 ? ` (${deferred.toLocaleString()} more with an earlier score)` : ""}.`
         : scoreDeferred
-          ? ` ${plural(deferred, "saved job")} ${deferred === 1 ? "has" : "have"} an earlier fit score.`
+          ? ` ${plural(deferred, "total saved job")} ${deferred === 1 ? "has" : "have"} an earlier fit score.`
           : "";
   const extra = `${fitNote}${
     partial > 0
@@ -726,6 +750,9 @@ export function SearchStatus(props: {
               "No search yet. Choose your sites and press Search.",
               "No search yet.",
             ];
+  const summaryHint = deferred > 0 && props.status.search?.alreadySaved
+    ? `${idle[0]} “Already saved” counts jobs seen again in this search. Earlier scores cover open jobs in Found across all searches.`
+    : idle[0];
   const progressParts = progress?.text.split(" · ") ?? [];
   const standaloneStatus = props.status.progress?.providerWaiting
     ? "Waiting for the AI provider"
@@ -736,6 +763,23 @@ export function SearchStatus(props: {
           ? `Checking fit for ${plural(remaining, "saved job")} (${fitActive.toLocaleString()} in progress)…`
           : `Checking fit for ${plural(remaining, "saved job")}…`
       : "Updating saved matches…";
+  // One line in shorter words, never wrapped: beside the tabs this line
+  // wrapped to two in a narrow room, so the status grew 7px and every row
+  // below it moved down 5px and back as scoring started and stopped.
+  const standaloneCandidates = [
+    ...new Set(
+      props.status.progress?.providerWaiting
+        ? [standaloneStatus, "Waiting for AI"]
+        : remaining > 0
+          ? [
+              standaloneStatus,
+              `Checking fit for ${plural(remaining, "saved job")}…`,
+              `Checking fit for ${plural(remaining, "job")}…`,
+              "Checking fit…",
+            ]
+          : [standaloneStatus, "Updating matches…"],
+    ),
+  ];
   const restoreStatusFocus = useCallback(() => {
     const container = statusRef.current;
     if (!container) return;
@@ -834,9 +878,12 @@ export function SearchStatus(props: {
           ) : null}
         </div>
       ) : !running && fitting ? (
-        <p role="status" className="min-w-0 flex-[1_1_10rem] text-(length:--text-small)">
-          {standaloneStatus}
-        </p>
+        <FitText
+          boxClassName="min-w-0 flex-[1_1_10rem]"
+          candidates={standaloneCandidates}
+          className="text-(length:--text-small)"
+          lineProps={{ role: "status" }}
+        />
       ) : progress ? (
         <FitText
           boxClassName="min-w-0 flex-1"
@@ -862,17 +909,21 @@ export function SearchStatus(props: {
           {failed ? (
             <span
               aria-hidden="true"
-              className="size-1.5 shrink-0 rounded-full bg-(--warning-text) [&:has(+[data-fit-none])]:hidden"
+              className="size-1.5 shrink-0 rounded-full bg-(--warning-text) [&:has(+span_[data-fit-none])]:hidden"
             />
           ) : null}
-          <FitText
-            boxClassName="min-w-0 flex-1"
-            candidates={[...new Set(idle)]}
-            className={cn(
-              "text-(length:--text-small)",
-              failed ? "text-foreground" : "text-foreground-muted",
-            )}
-          />
+          <HintTip content={summaryHint}>
+            <span className="min-w-0 flex-1 rounded-(--radius-small) focus-ring" tabIndex={0}>
+              <FitText
+                candidates={[...new Set(idle)]}
+                className={cn(
+                  "text-(length:--text-small)",
+                  failed ? "text-foreground" : "text-foreground-muted",
+                )}
+                title={null}
+              />
+            </span>
+          </HintTip>
         </>
       )}
       {needsSetup ? (
@@ -887,9 +938,16 @@ export function SearchStatus(props: {
           Set up AI
         </Button>
       ) : null}
+      {scoreRetry || scorePending || (!running && fitting) ? (
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center",
+            failed && "border-l border-(--surface-panel-border) pl-2.5",
+          )}
+        >
       {scoreRetry ? (
         <Button
-          className="shrink-0"
+          className={FIT_ACTION_CLASS}
           disabled={fitPending}
           size="toolbar"
           type="button"
@@ -900,11 +958,12 @@ export function SearchStatus(props: {
             "Continue scoring saved listings without reading sites again"
           }
         >
-          Retry fit
+          {`Retry scoring (${remaining.toLocaleString()})`}
         </Button>
       ) : scorePending ? (
         <Button
-          className="shrink-0"
+          aria-label={`Score ${plural(remaining, "saved job")}`}
+          className={FIT_ACTION_CLASS}
           disabled={fitPending}
           size="toolbar"
           type="button"
@@ -912,30 +971,21 @@ export function SearchStatus(props: {
           onClick={() => fitAction("retry_fit")}
           title="Score pending saved listings without reading job sites again"
         >
-          Judge fit ({remaining.toLocaleString()})
-        </Button>
-      ) : scoreDeferred && props.onRescoreMissingStale ? (
-        <Button
-          className="shrink-0"
-          size="toolbar"
-          type="button"
-          variant="outline"
-          onClick={props.onRescoreMissingStale}
-          title="Preview and update only open Found jobs with missing or earlier scores"
-        >
-          Update {deferred.toLocaleString()} stale
+          Score {plural(remaining, "job")}
         </Button>
       ) : !running && fitting ? (
         <Button
-          className="shrink-0"
+          className={FIT_ACTION_CLASS}
           disabled={fitPending}
           size="toolbar"
           type="button"
           variant="outline"
           onClick={() => fitAction("stop_search")}
         >
-          Stop fit
+          Stop scoring
         </Button>
+      ) : null}
+        </span>
       ) : null}
       {canContinue ? (
         <Button
@@ -949,7 +999,7 @@ export function SearchStatus(props: {
           title={continueReadingTooltip(props.status, dailyRunActive)}
         >
           {running || failed || stoppedWithSites
-            ? "Continue unfinished sites"
+            ? "Continue search"
             : `Continue reading ${plural(partial, "site")}`}
         </Button>
       ) : null}

@@ -1,7 +1,8 @@
 import { Check } from "lucide-react";
 import { useCallback, useRef } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
-import { cn } from "@renderer/lib/cn";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/utils";
 
 export interface ChoiceCardOption<Id extends string> {
   id: Id;
@@ -11,6 +12,8 @@ export interface ChoiceCardOption<Id extends string> {
   disabled?: boolean;
   /** Small trailing note, e.g. why the option is unavailable. */
   note?: ReactNode;
+  /** Optional themed hover/focus explanation for the card. */
+  hint?: ReactNode;
 }
 
 /**
@@ -81,7 +84,7 @@ export function ChoiceCards<Id extends string>(props: {
       {props.options.map((option) => {
         const selected = option.id === props.value;
         const disabled = Boolean(props.disabled || option.disabled);
-        return (
+        const button = (
           <button
             aria-checked={selected}
             className={cn(
@@ -104,7 +107,6 @@ export function ChoiceCards<Id extends string>(props: {
             )}
             data-choice-id={option.id}
             disabled={disabled}
-            key={option.id}
             onClick={() => props.onChange(option.id)}
             role="radio"
             tabIndex={0}
@@ -137,6 +139,11 @@ export function ChoiceCards<Id extends string>(props: {
               </span>
             ) : null}
           </button>
+        );
+        return (
+          <HintTip content={option.hint} key={option.id}>
+            {button}
+          </HintTip>
         );
       })}
     </div>
