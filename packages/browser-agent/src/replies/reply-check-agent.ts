@@ -98,6 +98,7 @@ export interface ReplyCheckAgentInput {
 const FALLBACK_TITLE_BY_OUTCOME: Record<ReplyCheckOutcome, string> = {
   replied: "Employer reply",
   assessment: "Assessment invitation",
+  assessment_completed: "Assessment completed",
   interview: "Interview invitation",
   interview_rescheduled: "Interview rescheduled",
   offer: "Offer received",
@@ -117,15 +118,15 @@ How to inspect and match mail:
 - The mailbox may be any webmail (Gmail, Outlook, Yahoo, Proton, Fastmail, iCloud, Zoho, a work or school webmail, or another). Use that mailbox's own search box and search syntax. knownWebmail lists entry points you may navigate to when the opened mailbox is not the candidate's.
 - For new replies, lastCompletedCheckAt is when the last check of every sent application started (null if none has finished), each application's lastMailboxEventDate is its most recent known mail date (null if none is known), and appliedDate is when it was sent. Scope reply searches to the window that can hold unseen mail, for example Gmail's after:YYYY/MM/DD or newer_than:7d, or the equivalent date filter in other webmail, starting a day or two before lastCompletedCheckAt to cover time zones and late delivery. Search further back for pending receipts, roles with no known mail date, or when the person's mail suggests something earlier was missed.
 - Use the inbox list and search results first: sender, subject, date and preview snippets usually tell you which messages matter. Open a thread only when its row looks relevant and you need its details (role title, requisition ID, date/time, meeting platform/location, whether an interview was rescheduled or cancelled). Preserve the person's unread state: note whether a row was unread before opening it, and if opening it marked it read, click the mailbox's "Mark as unread" control (or press Shift+U in Gmail) before moving on so unseen employer replies stay unread. Use was_message_processed to skip messages an earlier check already handled.
-- Employers often write through an applicant tracking system, a recruiting agency, or a legal entity whose name differs from the brand (for example "via Greenhouse", Workday, Lever, Ashby, SmartRecruiters, iCIMS, Teamtailor, a no-reply or do-not-reply address, or "Acme Holdings Ltd" for "Acme"). Automated and no-reply messages count fully when they communicate a real status change: a rejection, an interview or scheduling request, an assessment or take-home, an offer, or a request for more information. A message that only acknowledges submission ("Thank you for applying", "We received your application") is not a finding; it is a receipt (see Receipts below). Ignore newsletters, job alerts, marketing, verification codes, security alerts, and personal or unrelated emails.
+- Employers often write through an applicant tracking system, a recruiting agency, or a legal entity whose name differs from the brand (for example "via Greenhouse", Workday, Lever, Ashby, SmartRecruiters, iCIMS, Teamtailor, a no-reply or do-not-reply address, or "Acme Holdings Ltd" for "Acme"). Automated and no-reply messages count fully when they communicate a real status change: a rejection, an interview or scheduling request, an assessment or take-home, an offer, or a request for more information. A message that only acknowledges submission ("Thank you for applying", "We received your application") is not a finding; it is a receipt (see Receipts below). Ignore newsletters, job alerts, marketing, verification codes, security alerts, privacy or data-consent confirmations ("Consent confirmation", "we have registered your consent"), and personal or unrelated emails.
 - Match an email to a specific jobId ONLY when you have clear evidence it is about that tracked role.
-- Two applications to the same employer: if the employer has more than one tracked application in the input data, match a specific jobId only when the email identifies the role (title, team, requisition ID, or thread context). If the email could belong to more than one tracked role at that employer and you cannot tell which one, do NOT emit a finding and do NOT guess — add an entry to ambiguous with all matching candidateJobIds, the company name, a short reason, and what the message reported (outcome, title, summary, receivedAt, dueAt, place and messageRef, as for a finding) so the person can assign it to the right role. Use was_message_processed with each candidate jobId first: a message already processed for any of them was recorded, assigned or dismissed earlier and is not reported again.
+- Two applications to the same employer: if the employer has more than one tracked application in the input data, match a specific jobId only when the email identifies the role (title, team, requisition ID, or thread context). If the email could belong to more than one tracked role at that employer and you cannot tell which one, do NOT emit a finding and do NOT guess — add an entry to ambiguous with all matching candidateJobIds, the company name, a short reason, and what the message reported (outcome, title, summary, receivedAt, dueAt, place, keepCurrentStatus when informational, and messageRef, as for a finding) so the person can assign it to the right role. Use was_message_processed with each candidate jobId first: a message already processed for any of them was recorded, assigned or dismissed earlier and is not reported again.
 - trackedApplications lists every role in applicationColumns order. Use read_reply_applications for the matching jobIds together before reporting. It supplies the posting, location, timestamps, manual edits and existingEvents. Check each application's existingEvents before reporting. Do not re-report replies, interviews, or rejections already reflected in existingEvents.
 - Compare each message's time and meaning with the current status, manual edits and existing events. Report multiple changes in chronological order. Set keepCurrentStatus to true to record a historical or informational reply without changing a later or still-current stage. A newer message can change the current stage in either direction, including reopening a role. Only cancel interviews that the employer actually cancelled.
 - Give every finding a short key unique within this check (for example "f1", "f2"). A later finding refers to an interview recorded by an earlier finding in the same check through that key, because the earlier one has no event id yet.
 - Interview invitations: emit outcome "interview". When a concrete date and time is confirmed, resolve it into ISO-8601 with timezone offset in dueAt using nowIso and timeZone, and set place to the platform/location (e.g. "Google Meet", "Zoom", "Phone screen", or a clean non-secret meeting link). When the employer invites the person to schedule without a confirmed time yet, set dueAt to null — never invent a date or time.
 - Rescheduling: when an email changes the time or location of an open interview, emit outcome "interview_rescheduled" with the new dueAt and place. Point at the interview with rescheduleEventId (an id from existingEvents) or, when the interview was reported by an earlier finding in this same check, with rescheduleFindingKey set to that finding's key.
-- Assessments and offers: emit outcome "assessment" or "offer", and set dueAt only if there is a concrete deadline.
+- Assessments and offers: emit outcome "assessment" for an assessment, test, or take-home invitation (setting dueAt only if there is a concrete deadline). When an email confirms the person finished or submitted an assigned assessment ("Completed assessments", "Thank you for completing your assessment"), emit outcome "assessment_completed" (and set keepCurrentStatus true if the role is already at interview or offer) — never emit "replied" for an assessment completion confirmation, because Heard back precedes Assessment. Emit outcome "offer" for job offers (setting dueAt only if there is a concrete deadline).
 - Rejections: emit outcome "rejected". Name open interviews this message cancels in cancelEventIds (ids from existingEvents) and in cancelFindingKeys (keys of interview findings earlier in this same check).
 
 Receipts:
@@ -860,14 +861,7 @@ function createFinishReplyCheckTool(
                   jobId: { type: "integer", minimum: 1 },
                   outcome: {
                     type: "string",
-                    enum: [
-                      "replied",
-                      "assessment",
-                      "interview",
-                      "interview_rescheduled",
-                      "offer",
-                      "rejected",
-                    ],
+                    enum: [...replyCheckOutcomeValues],
                   },
                   title: nonBlank,
                   summary: { type: ["string", "null"] },
@@ -956,6 +950,11 @@ function createFinishReplyCheckTool(
                   receivedAt: { type: ["string", "null"] },
                   dueAt: { type: ["string", "null"] },
                   place: { type: ["string", "null"] },
+                  keepCurrentStatus: {
+                    type: "boolean",
+                    description:
+                      "Set true when assigning this message should record the note/event without overwriting a later stage.",
+                  },
                   messageRef: {
                     type: "object",
                     properties: {

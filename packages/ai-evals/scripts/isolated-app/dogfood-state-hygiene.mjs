@@ -6,6 +6,80 @@ import { DatabaseSync } from "node:sqlite";
 export const COLD_PREVIEW_ERROR_PATTERN =
   /\b(resume preview was superseded|try again|preview failed|could not render)\b/i;
 
+const EMPLOYER_SUFFIXES = new Set([
+  "inc",
+  "incorporated",
+  "llc",
+  "llp",
+  "ltd",
+  "limited",
+  "gmbh",
+  "ag",
+  "ug",
+  "kg",
+  "se",
+  "bv",
+  "nv",
+  "ab",
+  "as",
+  "asa",
+  "aps",
+  "oy",
+  "oyj",
+  "pty",
+  "sa",
+  "sas",
+  "sarl",
+  "sl",
+  "spa",
+  "srl",
+  "plc",
+  "corp",
+  "corporation",
+  "co",
+  "company",
+  "group",
+  "holding",
+  "holdings",
+  "services",
+  "labs",
+  "technologies",
+  "technology",
+  "software",
+  "solutions",
+  "systems",
+  "international",
+  "global",
+  "deutschland",
+  "germany",
+  "europe",
+  "uk",
+  "us",
+  "usa",
+]);
+
+function normalizeEmployerKey(value) {
+  const normalized = String(value ?? "")
+    .normalize("NFKC")
+    .replace(
+      /(?<![\p{L}\p{N}])[a-z](?:\s*\.\s*[a-z])+\.?(?![\p{L}\p{N}])/giu,
+      (abbreviation) => {
+        const suffix = abbreviation.replace(/[.\s]/gu, "").toLowerCase();
+        return EMPLOYER_SUFFIXES.has(suffix) ? suffix : abbreviation;
+      },
+    )
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  if (!normalized) return "";
+  const tokens = normalized.split(" ").filter(Boolean);
+  while (tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens.at(-1))) {
+    tokens.pop();
+  }
+  const key = tokens.join(" ");
+  return [...tokens.join("")].length < 3 ? "" : key;
+}
+
 /**
  * Inspects a Nestor `job-finder.sqlite` database read-only for durable lifecycle
  * state-hygiene regressions (Bugs #1, #3, #4, #5, and #6 from the Dec 2026 audit).
@@ -17,6 +91,7 @@ export function inspectDbStateHygiene(sqlitePath) {
       available: false,
       ok: true,
       falseFitStaleMatches: 0,
+      employerHistoryFitStaleMatches: 0,
       appliedWithHideOwner: 0,
       appliedWithActiveResume: 0,
       strandedActiveResumes: 0,
@@ -38,25 +113,58 @@ export function inspectDbStateHygiene(sqlitePath) {
           .get(name),
       );
 
-    // Bug #1: found rows marked fit_stale = 4 whose fit_json already matches fit_context.fingerprint
-    const falseFitStaleMatches =
-      tableExists("fit_context") && tableExists("job_details")
-        ? Number(
-            db
-              .prepare(
-                `SELECT COUNT(*) AS n
-                 FROM jobs j
-                 JOIN job_details jd ON jd.job_id = j.id
-                 JOIN fit_context fc ON fc.id = 1
-                 WHERE j.stage = 'found'
-                   AND j.fit_stale = 4
-                   AND jd.fit_json IS NOT NULL
-                   AND json_valid(jd.fit_json)
-                   AND json_extract(jd.fit_json, '$.contextFingerprint') = fc.fingerprint`,
-              )
-              .get()?.n ?? 0,
+    // Bug #1: found rows marked fit_stale = 4 whose fit_json already matches fit_context.fingerprint.
+    // Exclude employers that have application/tracker history because invalidateEmployerFits()
+    // legitimately sets fit_stale = 4 when per-employer history changes (affecting inputFingerprint)
+    // without changing the global fit_context.fingerprint.
+    let falseFitStaleMatches = 0;
+    let employerHistoryFitStaleMatches = 0;
+    if (tableExists("fit_context") && tableExists("job_details")) {
+      const historyChecks = [];
+      if (tableExists("applications")) {
+        historyChecks.push(
+          "EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)",
+        );
+      }
+      if (tableExists("tracker")) {
+        historyChecks.push(
+          "EXISTS (SELECT 1 FROM tracker t WHERE t.job_id = j.id)",
+        );
+      }
+      const employersWithHistory = new Set();
+      if (historyChecks.length > 0) {
+        const companyRows = db
+          .prepare(
+            `SELECT DISTINCT j.company FROM jobs j WHERE ${historyChecks.join(" OR ")}`,
           )
-        : 0;
+          .all();
+        for (const row of companyRows) {
+          const key = normalizeEmployerKey(row.company);
+          if (key) employersWithHistory.add(key);
+        }
+      }
+      const staleCandidates = db
+        .prepare(
+          `SELECT j.company
+           FROM jobs j
+           JOIN job_details jd ON jd.job_id = j.id
+           JOIN fit_context fc ON fc.id = 1
+           WHERE j.stage = 'found'
+             AND j.fit_stale = 4
+             AND jd.fit_json IS NOT NULL
+             AND json_valid(jd.fit_json)
+             AND json_extract(jd.fit_json, '$.contextFingerprint') = fc.fingerprint`,
+        )
+        .all();
+      for (const row of staleCandidates) {
+        const key = normalizeEmployerKey(row.company);
+        if (key && employersWithHistory.has(key)) {
+          employerHistoryFitStaleMatches += 1;
+        } else {
+          falseFitStaleMatches += 1;
+        }
+      }
+    }
 
     // Bug #3: applied rows still carrying hide_owner or queued/writing resumes
     const appliedWithHideOwner = Number(
@@ -182,6 +290,7 @@ export function inspectDbStateHygiene(sqlitePath) {
       available: true,
       ok: issues.length === 0,
       falseFitStaleMatches,
+      employerHistoryFitStaleMatches,
       appliedWithHideOwner,
       appliedWithActiveResume,
       strandedActiveResumes,

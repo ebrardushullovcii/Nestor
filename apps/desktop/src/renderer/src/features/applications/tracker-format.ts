@@ -28,6 +28,10 @@ import {
   toTimeInput,
   weekdayShortName,
 } from "@renderer/features/schedule/schedule-model";
+import {
+  eventStatusLabel,
+  isTrackedRoundKind,
+} from "./event-outcome";
 import { aiAccessWait } from "./ai-access-wait";
 
 /** The tracker includes queued/unsent applications as well as sent ones. */
@@ -287,6 +291,7 @@ export function describeStatus(
     Partial<
       Pick<
         TrackerRow,
+        | "stageEventStatus"
         | "workError"
         | "resumeApprovalRequired"
         | "receiptCheckPending"
@@ -337,7 +342,18 @@ export function describeStatus(
         : CLOSED_TRACKER_STATUSES.includes(row.status)
           ? "muted"
           : "neutral";
-  return { label: TRACKER_STATUS_LABEL[row.status], tone };
+  const stageSubStatus =
+    isTrackedRoundKind(row.status) &&
+    row.stageEventStatus &&
+    row.stageEventStatus !== "open"
+      ? eventStatusLabel(row.status, row.stageEventStatus)
+      : null;
+  return {
+    label: stageSubStatus
+      ? `${TRACKER_STATUS_LABEL[row.status]} · ${stageSubStatus}`
+      : TRACKER_STATUS_LABEL[row.status],
+    tone,
+  };
 }
 
 /** "Nov 2": the shared date wording (`formatDate`). */

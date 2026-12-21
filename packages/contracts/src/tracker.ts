@@ -164,12 +164,45 @@ export const trackerEventAtPrecisionValues = ["day", "unknown"] as const;
 export const TrackerEventAtPrecisionSchema = z.enum(trackerEventAtPrecisionValues);
 export type TrackerEventAtPrecision = z.infer<typeof TrackerEventAtPrecisionSchema>;
 
+export const trackerEventStatusValues = [
+  "open",
+  "in_progress",
+  "submitted",
+  "completed",
+  "passed",
+  "failed",
+  "cancelled",
+] as const;
+export const TrackerEventStatusSchema = z.enum(trackerEventStatusValues);
+export type TrackerEventStatus = z.infer<typeof TrackerEventStatusSchema>;
+
+/** Event statuses that settle an interview, assessment or reminder (sets doneAt). */
+export const SETTLED_TRACKER_EVENT_STATUSES: readonly TrackerEventStatus[] = [
+  "submitted",
+  "completed",
+  "passed",
+  "failed",
+  "cancelled",
+];
+
+export function isSettledTrackerEventStatus(
+  status: TrackerEventStatus | null | undefined,
+): boolean {
+  return (
+    status !== null &&
+    status !== undefined &&
+    SETTLED_TRACKER_EVENT_STATUSES.includes(status)
+  );
+}
+
 export const TrackerRowSchema = z.object({
   id: JobIdSchema,
   title: z.string(),
   company: z.string(),
   location: z.string(),
   status: TrackerStatusSchema,
+  /** Latest assessment/interview event status for the row's current stage, when set. */
+  stageEventStatus: TrackerEventStatusSchema.nullable().optional(),
   statusAt: z.string(),
   /** For automatic statuses, "day" gives the known day and "unknown" only the recording time. */
   statusAtPrecision: TrackerEventAtPrecisionSchema.optional(),
@@ -242,6 +275,8 @@ export const TrackerEventSchema = z.object({
   dueAt: z.string().nullable(),
   /** Interviews, assessments and reminders: when it was done or dropped. */
   doneAt: z.string().nullable(),
+  /** Interviews and assessments: structured progress/outcome status. */
+  eventStatus: TrackerEventStatusSchema.optional(),
   /** Interviews and assessments: where, or the meeting/submission link. */
   place: z.string().nullable(),
   /** Honest attribution: entered manually, detected from the signed-in mailbox, or shown by a signed-in job board. */
@@ -293,6 +328,7 @@ export const AddTrackerEventInputSchema = z
     dueAt: z.string().datetime({ offset: true }).nullable().default(null),
     dueAtPrecision: TrackerEventDuePrecisionSchema.nullable().optional(),
     place: z.string().max(500).nullable().default(null),
+    eventStatus: TrackerEventStatusSchema.optional(),
   })
   .strict();
 export type AddTrackerEventInput = z.input<typeof AddTrackerEventInputSchema>;
@@ -306,6 +342,7 @@ export const UpdateTrackerEventInputSchema = z
     dueAtPrecision: TrackerEventDuePrecisionSchema.nullable().optional(),
     place: z.string().max(500).nullable().optional(),
     done: z.boolean().optional(),
+    eventStatus: TrackerEventStatusSchema.optional(),
   })
   .strict();
 export type UpdateTrackerEventInput = z.input<
@@ -415,6 +452,7 @@ export type TrackerExportInput = z.input<typeof TrackerExportInputSchema>;
 export const replyCheckOutcomeValues = [
   "replied",
   "assessment",
+  "assessment_completed",
   "interview",
   "interview_rescheduled",
   "offer",
@@ -481,6 +519,7 @@ export const ReplyCheckAmbiguousSchema = z
     receivedAt: z.string().datetime({ offset: true }).nullable().optional(),
     dueAt: z.string().datetime({ offset: true }).nullable().optional(),
     place: z.string().trim().max(500).nullable().optional(),
+    keepCurrentStatus: z.boolean().optional(),
     messageRef: ReplyCheckMessageRefSchema.optional(),
   })
   .strict();
@@ -573,6 +612,8 @@ export const ReplyCheckPossibleMatchSchema = z.object({
   dueAt: z.string().nullable().optional(),
   /** Interview location or meeting link when present. */
   place: z.string().nullable().optional(),
+  /** True when assigning this reply should record the note/event without changing stage. */
+  keepCurrentStatus: z.boolean().optional(),
   foundAt: z.string(),
   roles: z.array(z.object({
     jobId: JobIdSchema,
@@ -627,7 +668,7 @@ export const TRACKER_COMMANDS = {
   check_replies: {
     effect: "local_write",
     description:
-      "Checks the already signed-in mailbox in Nestor's browser for real employer replies, interview invites, reschedules, assessments, offers and rejections for tracked applications, updating statuses and next dates with Undo. Read-only in the mailbox; never sends mail or RSVPs.",
+      "Read-only check of the signed-in mailbox for employer replies, interviews, assessments, offers, and rejections; updates tracker with Undo. Never sends mail.",
     input: CheckRepliesInputSchema,
   },
   get_reply_check_status: {
@@ -650,16 +691,17 @@ export const TRACKER_COMMANDS = {
   resolve_possible_match: {
     effect: "local_write",
     description:
-      "Assigns a get_reply_check_status possibleMatches reply to one of its roles (jobId; undoable) or dismisses it (jobId null).",
+      "Assigns a possibleMatches reply to jobId (undoable) or dismisses it (jobId: null). Set keepCurrentStatus: true to log without changing stage.",
     input: z.object({
       id: z.number().int().nonnegative(),
       jobId: JobIdSchema.nullable(),
+      keepCurrentStatus: z.boolean().optional(),
     }).strict(),
   },
   list_tracker_agenda: {
     effect: "read",
     description:
-      "Open interviews, assessments and reminders on active applications due by the next days, earliest first, including overdue entries (archived applications excluded). Each entry has its jobId and an ISO date with timezone; display dates in the person's timezone.",
+      "Open interviews, assessments, and reminders on active applications due within days (incl. overdue), earliest first. Display ISO dates in local timezone.",
     input: z
       .object({
         days: z.number().int().min(1).max(60).default(14),
@@ -676,7 +718,7 @@ export const TRACKER_COMMANDS = {
   list_applications: {
     effect: "read",
     description:
-      "One page of applications with their status (applying, ready, needs_you, not_sent, applied, replied, assessment, interview, offer, rejected, withdrawn, no_reply), Apply's step while applying or not_sent, tags and the next interview or reminder. Filter by statuses, tag, text, due follow-ups, quiet applications, or archived: true for archived records.",
+      "One page of applications with status, Apply step, tags, and next event. Filter by statuses, tag, text, due follow-ups, quiet applications, or archived.",
     input: TrackerListQuerySchema,
   },
   get_application: {
@@ -688,7 +730,7 @@ export const TRACKER_COMMANDS = {
   set_status: {
     effect: "local_write",
     description:
-      "Moves applications by IDs or the whole filtered selection (except some) to a status after they were sent: replied, assessment, interview, offer, rejected, withdrawn, no_reply or back to applied. Returns an undoId for undo_tracker_change.",
+      "Moves sent applications (by IDs or filtered selection) to a post-send status. Returns undoId for undo_tracker_change.",
     input: z
       .object({
         selection: TrackerSelectionSchema,
@@ -699,7 +741,7 @@ export const TRACKER_COMMANDS = {
   set_archived: {
     effect: "local_write",
     description:
-      "Archives inactive applications (Not sent or Closed, including rejected, withdrawn and no_reply) out of the active view while preserving receipts, history and artifacts, or restores archived records (archived: false). Returns an undoId for undo_tracker_change.",
+      "Archives inactive (not_sent/closed) applications while keeping receipts and history, or restores archived ones (archived: false). Returns undoId.",
     input: z
       .object({
         selection: TrackerSelectionSchema,
@@ -725,7 +767,7 @@ export const TRACKER_COMMANDS = {
   update_event: {
     effect: "local_write",
     description:
-      "Edits a reply, interview, reminder or note, or marks an interview or reminder done (done: true) or open again.",
+      "Edits a timeline event, sets assessment/interview eventStatus and notes, or toggles done.",
     input: UpdateTrackerEventInputSchema,
   },
   delete_event: {

@@ -7,6 +7,7 @@ import {
   TrackerListQuerySchema,
   TrackerSelectionSchema,
   UpdateTrackerEventInputSchema,
+  isSettledTrackerEventStatus,
   normalizeEmployerKey,
   trackerFilterStatusValues,
   type AddTrackerEventInput,
@@ -19,6 +20,7 @@ import {
   type ScheduleUndatedItem,
   type TrackerEvent,
   type TrackerEventAtPrecision,
+  type TrackerEventStatus,
   type TrackerReplyChange,
   type TrackerReplySource,
   type TrackerFilter,
@@ -80,6 +82,7 @@ type RowRecord = {
   company: string;
   location: string;
   status: TrackerStatus;
+  stage_event_status: TrackerEventStatus | null;
   status_at: number;
   status_at_precision: TrackerEventAtPrecision | null;
   status_source: "apply" | "manual" | "mailbox";
@@ -126,6 +129,21 @@ export const SCHEDULE_NEEDS_A_DATE = `t.archived_at IS NULL
       AND e.kind IN ('interview', 'assessment', 'reminder')
       AND e.due_at IS NOT NULL
       AND e.done_at IS NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM tracker_events e
+    WHERE e.job_id = t.job_id
+      AND e.kind = t.status
+      AND (e.done_at IS NOT NULL OR e.event_status IN ('submitted', 'completed', 'passed', 'failed', 'cancelled'))
+      AND e.at >= t.status_at
+      AND NOT EXISTS (
+        SELECT 1 FROM tracker_events newer
+        WHERE newer.job_id = t.job_id
+          AND newer.kind = t.status
+          AND newer.done_at IS NULL
+          AND (newer.event_status IS NULL OR newer.event_status IN ('open', 'in_progress'))
+          AND newer.id > e.id
+      )
   )`;
 
 /** Held up by Needs you while its stored state still reads failed or in flight. */
@@ -134,6 +152,15 @@ const HELD_UP_ELSEWHERE = `(a.disposition IS NULL AND a.state IN ('failed', 'que
 
 const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, a.submission_outcome_id, t.job_id, j.title, j.company, j.location,
   CASE WHEN t.status = 'not_sent' AND (${APPLICATION_AWAITS_AI} OR ${HELD_UP_ELSEWHERE}) THEN 'applying' ELSE t.status END AS status,
+  CASE WHEN t.status IN ('assessment', 'interview') THEN (
+    SELECT COALESCE(
+      e.event_status,
+      CASE WHEN e.done_at IS NOT NULL THEN CASE WHEN e.kind = 'assessment' THEN 'submitted' ELSE 'completed' END END
+    )
+    FROM tracker_events e
+    WHERE e.job_id = t.job_id AND e.kind = t.status
+    ORDER BY e.at DESC, e.id DESC LIMIT 1
+  ) END AS stage_event_status,
   t.status_at, t.status_source, t.status_reply_source, ${TRACKER_STATUS_PRECISION},
   t.applied_at, t.next_at, t.next_title, t.archived_at,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' WHEN ${HELD_UP_ELSEWHERE} THEN 'needs_you' ELSE COALESCE(a.disposition,a.state) END END AS work,
@@ -347,6 +374,7 @@ export function createTrackerStore(store: JobStore) {
         company: row.company,
         location: row.location,
         status: uncertain ? "applying" : settled ? "not_sent" : row.status,
+        ...(row.stage_event_status ? { stageEventStatus: row.stage_event_status } : {}),
         statusAt: toIso(row.status_at),
         ...(row.status_at_precision ? { statusAtPrecision: row.status_at_precision } : {}),
         ...(row.status_source === "mailbox"
@@ -911,6 +939,14 @@ export function createTrackerStore(store: JobStore) {
             at,
             row.job_id,
           );
+          if (archived) {
+            sql(
+              `UPDATE application_answer_runs SET dismissed = 1
+               WHERE dismissed = 0 AND application_id IN (
+                 SELECT id FROM applications WHERE job_id = ?
+               )`,
+            ).run(row.job_id);
+          }
         }
         const receipt = change.finish();
         if (current.length) {
@@ -937,10 +973,14 @@ export function createTrackerStore(store: JobStore) {
           isDatedKind && dueAtMs !== null
             ? (event.dueAtPrecision ?? null)
             : null;
+        const eventStatus: TrackerEventStatus | null = isDatedKind
+          ? (event.eventStatus ?? null)
+          : null;
+        const doneAtMs = isSettledTrackerEventStatus(eventStatus) ? now : null;
         const id = Number(
           sql(
-            `INSERT INTO tracker_events (job_id, kind, at, title, body, due_at, due_at_precision, place)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO tracker_events (job_id, kind, at, title, body, due_at, due_at_precision, done_at, place, event_status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).run(
             event.jobId,
             event.kind,
@@ -949,7 +989,9 @@ export function createTrackerStore(store: JobStore) {
             event.body,
             dueAtMs,
             dueAtPrecision,
+            doneAtMs,
             event.place,
+            eventStatus,
           ).lastInsertRowid,
         );
         change.capture({ table: "tracker_events", id }, null);
@@ -1017,12 +1059,32 @@ export function createTrackerStore(store: JobStore) {
           patch.body !== undefined ||
           patch.dueAt !== undefined ||
           patch.dueAtPrecision !== undefined ||
-          patch.place !== undefined;
+          patch.place !== undefined ||
+          patch.eventStatus !== undefined;
         const nextEditedAt = contentEdited ? Date.now() : event.edited_at;
+        let nextEventStatus: TrackerEventStatus | null = event.event_status;
+        let nextDoneAt: number | null = event.done_at;
+        if (isDatedKind && patch.eventStatus !== undefined) {
+          nextEventStatus = patch.eventStatus;
+          nextDoneAt = isSettledTrackerEventStatus(patch.eventStatus)
+            ? (event.done_at ?? Date.now())
+            : null;
+        } else if (patch.done !== undefined) {
+          if (patch.done) {
+            nextDoneAt = event.done_at ?? Date.now();
+            if (isDatedKind && !isSettledTrackerEventStatus(nextEventStatus)) {
+              nextEventStatus =
+                event.kind === "assessment" ? "submitted" : "completed";
+            }
+          } else {
+            nextDoneAt = null;
+            if (isDatedKind) nextEventStatus = "open";
+          }
+        }
         sql(
           `UPDATE tracker_events
            SET title = ?, body = ?, due_at = ?, due_at_precision = ?, place = ?,
-               done_at = ?, edited_at = ?, previous_due_at = ?, rescheduled_at = ?
+               done_at = ?, event_status = ?, edited_at = ?, previous_due_at = ?, rescheduled_at = ?
            WHERE id = ?`,
         ).run(
           patch.title ?? event.title,
@@ -1030,11 +1092,8 @@ export function createTrackerStore(store: JobStore) {
           nextDueAt,
           nextDueAtPrecision,
           patch.place === undefined ? event.place : patch.place,
-          patch.done === undefined
-            ? event.done_at
-            : patch.done
-              ? (event.done_at ?? Date.now())
-              : null,
+          nextDoneAt,
+          nextEventStatus,
           nextEditedAt,
           nextPreviousDueAt,
           nextRescheduledAt,
@@ -1203,12 +1262,25 @@ export function createTrackerStore(store: JobStore) {
     },
 
     /** Assigns an unattributed reply to one of its roles (with Undo), or dismisses it (jobId null). */
-    resolvePossibleMatch(id: number, jobId: number | null, now?: number) {
+    resolvePossibleMatch(
+      id: number,
+      jobId: number | null,
+      options?: number | { now?: number; keepCurrentStatus?: boolean },
+    ) {
+      const normalized =
+        typeof options === "number" ? { now: options } : (options ?? {});
       return resolvePossibleMatch(
         store,
         undo,
         { invalidateEmployerFitsForJobs, changed },
-        { id, jobId, ...(now === undefined ? {} : { now }) },
+        {
+          id,
+          jobId,
+          ...(normalized.now === undefined ? {} : { now: normalized.now }),
+          ...(normalized.keepCurrentStatus === undefined
+            ? {}
+            : { keepCurrentStatus: normalized.keepCurrentStatus }),
+        },
       );
     },
 

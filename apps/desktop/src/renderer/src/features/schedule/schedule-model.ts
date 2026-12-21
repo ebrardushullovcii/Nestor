@@ -5,6 +5,11 @@ import type {
 } from "@nestor/contracts";
 
 import {
+  effectiveEventStatus,
+  eventStatusLabel,
+  isTrackedRoundKind,
+} from "@renderer/features/applications/event-outcome";
+import {
   formatDate,
   formatTime,
 } from "@renderer/features/job-finder/lib/format-date";
@@ -453,6 +458,7 @@ function dueDayName(due: Date, now: Date): string {
 /** The one quiet cue on a row's second line, if any. */
 export type RowCue =
   | { kind: "imminent"; text: string }
+  | { kind: "status"; text: string }
   | { kind: "moved"; text: string }
   | { kind: "email"; text: string }
   | { kind: "place"; text: string };
@@ -467,6 +473,12 @@ export function rowCue(
   const event = item.event;
   if (imminent)
     return { kind: "imminent", text: `in ${minutesUntil(event, now)} min` };
+  if (isTrackedRoundKind(event.kind)) {
+    const status = effectiveEventStatus(event);
+    if (status !== "open") {
+      return { kind: "status", text: eventStatusLabel(event.kind, status) };
+    }
+  }
   if (
     event.previousDueAt &&
     event.rescheduledAt &&

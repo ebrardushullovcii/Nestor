@@ -1,6 +1,9 @@
 import { JobFilterSchema } from "@nestor/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { createApplicationStore } from "./applications";
+import { createHomeStore } from "./home";
 import { openJobStore, type JobStore } from "./job-store";
+import { createNeedsYouStore } from "./needs-you";
 import { createProfileStore } from "./profile-store";
 import { createResumeStore } from "./resumes";
 import { createTrackerStore } from "./tracker";
@@ -332,5 +335,276 @@ describe("profile-audit persistence & integrity fixes", () => {
     expect(counts.needs_approval).toBe(2);
     expect(counts.stopped).toBe(1);
     expect(counts.not_sent ?? 0).toBe(0);
+  });
+
+  it("keeps legitimate empty-form ready applications (e.g. Gmail drafts) actionable across Needs you, Applications, and Home while excluding legacy declined and archived ready rows", () => {
+    const store = makeStore();
+    const applications = createApplicationStore(store);
+    const needsYou = createNeedsYouStore(store, () => {});
+    const home = createHomeStore(store);
+
+    store
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,fit_score,fit_stale,found_at,seen_at,source_label,url)
+         VALUES
+           (1,'applied',1,'Electron Engineer','Northwind Labs','Remote',85,0,1,1,'Board','https://synthetic.test/northwind'),
+           (2,'applied',1,'Declined Role','LegacyCo','Remote',70,0,1,1,'Board','https://synthetic.test/legacy'),
+           (3,'applied',1,'Archived Ready','OldCo','Remote',75,0,1,1,'Board','https://synthetic.test/old')`,
+      )
+      .run();
+
+    store
+      .sql(
+        `INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at,error)
+         VALUES
+           (10,1,'confirm_before_submit','ready',4,1000,4000,NULL),
+           (11,2,'confirm_before_submit','ready',1,1000,3000,'Did not apply: Canadian residence required.'),
+           (12,3,'confirm_before_submit','ready',1,1000,2000,NULL)`,
+      )
+      .run();
+
+    const emptyReview = JSON.stringify({
+      siteLabel: "JobBoard",
+      pageUrl: "https://synthetic.test/northwind",
+      answers: [],
+      observedFieldKeys: [],
+      intermediateSaved: false,
+      attachments: [],
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: "2026-12-21T14:44:36.000Z",
+    });
+    const filledReview = JSON.stringify({
+      siteLabel: "Board",
+      pageUrl: "https://synthetic.test/old",
+      answers: [{ question: "Name", answer: "Test", source: "profile" }],
+      observedFieldKeys: [],
+      intermediateSaved: false,
+      attachments: [],
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: "2026-12-21T14:00:00.000Z",
+    });
+
+    store
+      .sql(
+        `INSERT INTO application_details(application_id,attempt,resume_artifact_json,execution_json,review_json,profile_digest)
+         VALUES
+           (10,4,'{}',?,?,'d1'),
+           (11,1,'{}',?,?,'d1'),
+           (12,1,'{}',?,?,'d1')`,
+      )
+      .run(
+        JSON.stringify({
+          state: "ready",
+          summary: "Verified prepared Gmail draft with resume attached.",
+          detail: "Verified prepared Gmail draft with resume attached.",
+        }),
+        emptyReview,
+        JSON.stringify({
+          state: "ready",
+          summary: "Did not apply: Canadian residence required.",
+          detail: "Did not apply: Canadian residence required.",
+        }),
+        emptyReview,
+        JSON.stringify({ state: "ready", summary: "Ready on site." }),
+        filledReview,
+      );
+
+    // Archive Job 3
+    store
+      .sql(
+        `INSERT OR REPLACE INTO tracker(job_id,status,status_at,archived_at)
+         VALUES (3,'not_sent',1000,5000)`,
+      )
+      .run();
+
+    expect(needsYou.counts().applicationActions).toBe(1);
+    const readyPage = applications.listApplications({ state: "ready" });
+    expect(readyPage.rows.map((r) => r.jobId)).toEqual([1]);
+    expect(readyPage.rows[0]?.unfilledReady).toBeUndefined();
+    expect(home.summary({ utcOffsetMinutes: 0 }).applyWaiting.ready).toBe(1);
+  });
+
+  it("refreshes application mode on explicit manual retryPreparation while preserving mode on automatic retries", () => {
+    const store = makeStore();
+    const applications = createApplicationStore(store);
+
+    store
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES (1,'applied',1,'Electron Engineer','Northwind Labs','Remote',1,1,'Board','https://synthetic.test/northwind')`,
+      )
+      .run();
+    store
+      .sql(
+        `INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+         VALUES (10,1,'confirm_before_submit','ready',4,1000,2000)`,
+      )
+      .run();
+    store
+      .sql(
+        `INSERT INTO application_instructions(application_id,conversation_id,mode)
+         VALUES (10,'conv-1','confirm_before_submit')`,
+      )
+      .run();
+
+    // Automatic retry preserves existing mode
+    expect(
+      applications.retryPreparation(10, 4, {
+        automatic: true,
+        mode: "autonomous_submit",
+      }),
+    ).toBe(true);
+    expect(applications.getApplication(10)?.mode).toBe("confirm_before_submit");
+
+    // Put back to ready, then explicit person retry switches to current mode and clears stale instruction
+    store.sql("UPDATE applications SET state='ready' WHERE id=10").run();
+    expect(
+      applications.retryPreparation(10, 4, { mode: "autonomous_submit" }),
+    ).toBe(true);
+    expect(applications.getApplication(10)?.mode).toBe("autonomous_submit");
+    expect(applications.instructionFor(10)).toBeNull();
+  });
+
+  it("excludes archived applications from Needs you answerProgress and dismisses their answer runs on archive", () => {
+    const store = makeStore();
+    const tracker = createTrackerStore(store);
+    const needsYou = createNeedsYouStore(store, () => {});
+
+    store
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES
+           (1,'applied',1,'Role A','Harbor Cloud','Remote',1,1,'Board','https://synthetic.test/a'),
+           (2,'applied',1,'Role B','ArchiveNext','Remote',1,1,'Board','https://synthetic.test/b'),
+           (3,'applied',1,'Role C','ActiveCo','Remote',1,1,'Board','https://synthetic.test/c')`,
+      )
+      .run();
+    store
+      .sql(
+        `INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+         VALUES
+           (10,1,'autonomous_submit','stopped',1,1000,1000),
+           (11,2,'autonomous_submit','stopped',1,1000,1000),
+           (12,3,'autonomous_submit','submitted',1,1000,1000)`,
+      )
+      .run();
+    store
+      .sql(
+        `INSERT OR REPLACE INTO tracker(job_id,status,status_at,archived_at)
+         VALUES
+           (1,'not_sent',1000,2000),
+           (2,'not_sent',1000,NULL),
+           (3,'applied',1000,NULL)`,
+      )
+      .run();
+    store
+      .sql(
+        `INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,prompt_key,input,options_json,opened_at,resolved_at)
+         VALUES (1,'question','q1','','','Prompt','pk','text','[]',1000,1500)`,
+      )
+      .run();
+    store
+      .sql(
+        `INSERT INTO application_answer_runs(id,application_id,task_id,origin,answered_attempt,queued_at,started_at,dismissed)
+         VALUES
+           (1,10,1,'reply',1,1000,1200,0),
+           (2,11,1,'reply',1,1000,1200,0),
+           (3,12,1,'reply',1,1000,1200,0)`,
+      )
+      .run();
+
+    // Job 1 is already archived: excluded immediately at read time
+    expect(needsYou.answerProgress().map((r) => r.jobId)).toEqual([3, 2]);
+
+    // Archiving Job 2 dismisses its answer run too
+    expect(tracker.setArchived([2], true).changed).toBe(1);
+    expect(needsYou.answerProgress().map((r) => r.jobId)).toEqual([3]);
+    expect(
+      (
+        store
+          .sql("SELECT dismissed FROM application_answer_runs WHERE id = 2")
+          .get() as { dismissed: number }
+      ).dismissed,
+    ).toBe(1);
+  });
+
+  it("tracks assessment/interview event statuses and optional notes without downgrading assessment stage on completion", () => {
+    const store = makeStore();
+    const tracker = createTrackerStore(store);
+    const now = Date.UTC(2026, 11, 21, 14, 0, 0);
+
+    store
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES (1,'applied',1,'Backend Engineer','Boreal Systems','Remote',1,1,'Board','https://synthetic.test/boreal')`,
+      )
+      .run();
+    store
+      .sql(
+        `INSERT INTO tracker(job_id,status,status_at,applied_at)
+         VALUES (1,'assessment',?,?)`,
+      )
+      .run(now - 3600_000, now - 86_400_000);
+
+    const added = tracker.addEvent({
+      jobId: 1,
+      kind: "assessment",
+      title: "Personality assessment",
+      body: "Assessment portal link received",
+      dueAt: null,
+      place: null,
+      eventStatus: "open",
+    });
+    expect(added.eventStatus).toBe("open");
+    expect(added.doneAt).toBeNull();
+    expect(tracker.schedule().undated.map((item) => item.jobId)).toContain(1);
+
+    const updated = tracker.updateEvent({
+      id: added.id,
+      eventStatus: "submitted",
+      body: "Finished assessment, felt strong.",
+    });
+    expect(updated.eventStatus).toBe("submitted");
+    expect(updated.doneAt).not.toBeNull();
+    expect(updated.body).toBe("Finished assessment, felt strong.");
+
+    // Stage stays Assessment with quiet sub-status 'submitted' and leaves Needs a date
+    const row = tracker.getRow(1);
+    expect(row?.status).toBe("assessment");
+    expect(row?.stageEventStatus).toBe("submitted");
+    expect(tracker.schedule().undated.map((item) => item.jobId)).not.toContain(
+      1,
+    );
+
+    // Assessment completion reply keeps stage at Assessment (never moves back to replied)
+    const replyResult = tracker.applyReplyFindings({
+      findings: [
+        {
+          jobId: 1,
+          outcome: "assessment_completed",
+          title: "Completed assessments for your application at Boreal Systems",
+          summary: "Assessment completion confirmation received.",
+          receivedAt: new Date(now).toISOString(),
+          dueAt: null,
+          place: null,
+          rescheduleEventId: null,
+          cancelEventIds: [],
+          messageRef: {
+            messageDate: "2026-12-21",
+            subjectKey: "completed assessments for your application at boreal systems",
+          },
+        },
+      ],
+      now,
+      source: "mailbox",
+    });
+    expect(replyResult.updatedApplications).toBe(1);
+    expect(tracker.getRow(1)?.status).toBe("assessment");
+    expect(tracker.getRow(1)?.stageEventStatus).toBe("submitted");
+    expect(tracker.schedule().undated.map((item) => item.jobId)).not.toContain(
+      1,
+    );
   });
 });

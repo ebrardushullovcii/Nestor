@@ -1575,3 +1575,99 @@ it("redacts observed mailbox headers, URLs, and body excerpts in place across al
   expect(confirmedEvidence).toContain("@lemon.io");
   expect(confirmedEvidence).toContain("[mailbox text omitted]");
 });
+
+it("checkUncertainSend falls back to a fresh read-only check tab when the retained tab is detached or person-held", async () => {
+  const aiClient = scriptedAiClient([
+    {
+      id: "inv_mail",
+      name: "record_send_investigation",
+      args: {
+        channel: "mailbox",
+        result: "receipt_observed",
+      },
+    },
+    {
+      id: "rec_confirmed",
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "person_application_1_attempt_1_pressed",
+        outcome: "confirmed",
+        evidence:
+          "Mailbox confirmation confirms the Quarry Tech application was received.",
+      },
+    },
+    {
+      id: "fin",
+      name: "finish",
+      args: {
+        reason: "Confirmed received via mailbox.",
+      },
+    },
+  ]);
+
+  const env = await setupUnmockedEnv({
+    rawPage: makeRawPage(),
+    aiClient,
+  });
+
+  // Seed an uncertain person-pressed send on attempt 1
+  env.jobs
+    .sql(
+      `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submission_outcome_id, submission_outcome_json)
+       VALUES (1, ?, 'confirm_before_submit', 'uncertain', 1, 1000, 1000, 'person_application_1_attempt_1_pressed', ?)`,
+    )
+    .run(
+      env.ids[0]!,
+      JSON.stringify({
+        id: "person_application_1_attempt_1_pressed",
+        preflightId: "person_application_1_attempt_1",
+        idempotencyKey: "person_application_1_attempt_1_pressed",
+        authorityEnvelopeId: "person_application_1_attempt_1",
+        authorityRevision: 1,
+        runId: "application_run_1",
+        jobId: String(env.ids[0]!),
+        resultId: "application_1_attempt_1",
+        applicationRecordId: "application_1",
+        outcome: "outcome_uncertain",
+        attemptedAt: "2026-12-21T14:43:39.410Z",
+        verifiedAt: null,
+        evidence: [
+          {
+            id: "person_ev_1",
+            kind: "employer_site_state",
+            observedAt: "2026-12-21T14:43:39.410Z",
+            destination: { origin: "https://replica.test", safePath: "/apply" },
+            artifactRefId: null,
+            summary:
+              "You pressed send on the site; it has not confirmed the application yet.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      }),
+    );
+
+  // Simulate a person-held native tab: hasApplicationPageBinding is true,
+  // but readApplicationPageBinding throws because the automation Page detached.
+  env.browser.hasApplicationPageBinding = vi.fn(() => Promise.resolve(true));
+  env.browser.readApplicationPageBinding = vi.fn(() =>
+    Promise.reject(
+      new Error("The exact prepared application page is no longer open."),
+    ),
+  );
+  const seenBindingKeys: string[] = [];
+  const origExec = env.browser.executeApplicationFlow.bind(env.browser);
+  env.browser.executeApplicationFlow = vi.fn<
+    NonNullable<BrowserSessionRuntime["executeApplicationFlow"]>
+  >(async (source, flowInput, opts) => {
+    seenBindingKeys.push(flowInput.applicationPageBindingKey ?? "");
+    return await origExec(source, flowInput, opts);
+  });
+
+  const result = await env.service.checkUncertainSend(1);
+  expect(result.checked).toBe(true);
+  expect(result.outcome).toBe("submitted");
+  expect(result.state).toBe("submitted");
+  // Must use a fresh read-only check key rather than the detached retained key
+  expect(seenBindingKeys).toHaveLength(1);
+  expect(seenBindingKeys[0]).toContain("application_1_attempt_1_check_");
+});
