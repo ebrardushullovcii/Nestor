@@ -75,6 +75,7 @@ interface PresetConfig {
   extraUncertain: number;
   partialSearchSites: number;
   seedDailyRun: boolean;
+  seedSchedule?: boolean;
   freshStart?: boolean;
   deferredFitStaleCount?: number;
 }
@@ -103,6 +104,7 @@ const PRESET_CONFIGS: Record<DogfoodPreset, PresetConfig> = {
     extraUncertain: 6,
     partialSearchSites: 6,
     seedDailyRun: false,
+    seedSchedule: true,
     deferredFitStaleCount: 400,
   },
   "needs-you-storm": {
@@ -484,6 +486,8 @@ export interface DogfoodSeedResult {
   shortlistedJobs: number;
   applications: number;
   openNeedsYouTasks: number;
+  scheduleEvents: number;
+  scheduleUndated: number;
   partialSearchSites: number;
   dailyRunEnabled: boolean;
   kitchenSinkJobId: number;
@@ -596,6 +600,8 @@ export async function seedDogfoodWorkspace(input: {
         shortlistedJobs: 0,
         applications: 0,
         openNeedsYouTasks: 0,
+        scheduleEvents: 0,
+        scheduleUndated: 0,
         partialSearchSites: 0,
         dailyRunEnabled: false,
         kitchenSinkJobId: 0,
@@ -1845,6 +1851,8 @@ export async function seedDogfoodWorkspace(input: {
     const uncertainAppIds: number[] = [];
     const needsYouTaskIds: number[] = [];
     let totalApplicationsInserted = 1; // already inserted kitchenSink failed app
+    let seededScheduleEvents = 0;
+    let seededScheduleUndated = 0;
 
     const insertAppStmt = store.sql(
       `INSERT INTO applications
@@ -2184,22 +2192,50 @@ export async function seedDogfoodWorkspace(input: {
       uncertainAppIds.push(u1, u2);
 
       // 5) Extra bulk Applications across EVERY pipeline stage (for `scale`, `needs-you-storm`, `daily-run`)
-      const trackerDistribution = [
-        "applied",
-        "applied",
-        "applied",
-        "replied",
-        "replied",
-        "assessment",
-        "assessment",
-        "interview",
-        "interview",
-        "offer",
-        "rejected",
-        "rejected",
-        "no_reply",
-        "withdrawn",
+      // When `seedSchedule` is active (`scale`), reserve 8 active submitted applications for realistic
+      // dated Schedule items (past due assessment, awaiting outcome interview, imminent & later today
+      // interviews, tomorrow date-only assessment, mailbox-rescheduled interview, follow-up reminder,
+      // future 18d interview + 2 completed past items) and keep the 3 core `assessment`/`interview`/`offer`
+      // scenario roles undated so `Needs a date (3)` is crisp and realistic!
+      const scheduleSlotStatuses: readonly string[] = [
+        "assessment", // 0: past due assessment
+        "interview", // 1: awaiting outcome past interview
+        "interview", // 2: imminent today interview (+ completed past interview)
+        "interview", // 3: later today interview (+ completed past assessment)
+        "assessment", // 4: tomorrow date-only assessment
+        "interview", // 5: mailbox-rescheduled interview (+3d)
+        "replied", // 6: follow-up reminder (+4d, date-only)
+        "interview", // 7: future interview (+18d)
       ];
+      const scheduleSlotJobIds: number[] = [];
+      const trackerDistribution = cfg.seedSchedule
+        ? [
+            "applied",
+            "applied",
+            "applied",
+            "replied",
+            "replied",
+            "rejected",
+            "rejected",
+            "no_reply",
+            "withdrawn",
+          ]
+        : [
+            "applied",
+            "applied",
+            "applied",
+            "replied",
+            "replied",
+            "assessment",
+            "assessment",
+            "interview",
+            "interview",
+            "offer",
+            "rejected",
+            "rejected",
+            "no_reply",
+            "withdrawn",
+          ];
       for (let i = 0; i < extraApplicationIds.length; i += 1) {
         const jobId = extraApplicationIds[i]!;
         const ts = BASE_MS - (i + 1) * 1_800_000;
@@ -2221,6 +2257,22 @@ export async function seedDogfoodWorkspace(input: {
             error: `Application form required manual verification on attempt 1 (role ${jobId}).`,
           });
           insertTrackerStmt.run(jobId, "not_sent", ts, null);
+        } else if (
+          cfg.seedSchedule &&
+          scheduleSlotJobIds.length < scheduleSlotStatuses.length
+        ) {
+          const slotIdx = scheduleSlotJobIds.length;
+          const slotStatus = scheduleSlotStatuses[slotIdx]!;
+          const appliedAt = nowMs - (slotIdx + 2) * 86_400_000;
+          const appId = insertApp(jobId, "submitted", {
+            queuedAt: appliedAt - 600_000,
+            updatedAt: appliedAt,
+            submittedAt: appliedAt,
+          });
+          insertTrackerStmt.run(jobId, slotStatus, appliedAt, appliedAt);
+          updateJobAppliedStmt.run(appliedAt, jobId);
+          scheduleSlotJobIds.push(jobId);
+          if (i < 16) dailyRunAppIds.push(appId);
         } else {
           // Submitted tracker stage (Applied, Heard back, Assessment, Interview, Offer, Rejected, No reply, Withdrawn)
           const trackerStatus =
@@ -2235,6 +2287,235 @@ export async function seedDogfoodWorkspace(input: {
           if (i < 16) dailyRunAppIds.push(appId);
         }
       }
+
+      // 5b) Realistic relative-time Schedule events (`scale` preset):
+      // Every timestamp is anchored to `nowMs` at seed time so items never expire!
+      if (cfg.seedSchedule && scheduleSlotJobIds.length === scheduleSlotStatuses.length) {
+        const MINUTE_MS = 60_000;
+        const HOUR_MS = 3_600_000;
+        const DAY_MS = 86_400_000;
+        const localMiddayOffsetDays = (offsetDays: number): number => {
+          const d = new Date(nowMs);
+          d.setDate(d.getDate() + offsetDays);
+          d.setHours(12, 0, 0, 0);
+          return d.getTime();
+        };
+        const tomorrowMidday = localMiddayOffsetDays(1);
+        const in4DaysMidday = localMiddayOffsetDays(4);
+        const threeDaysAgoMidday = localMiddayOffsetDays(-3);
+
+        const insertTrackerEventStmt = store.sql(
+          `INSERT INTO tracker_events
+             (job_id, kind, at, title, body, due_at, done_at, place, source, reply_source, due_at_precision, previous_due_at, rescheduled_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+
+        const scheduleItems: Array<{
+          jobId: number;
+          kind: "interview" | "assessment" | "reminder";
+          at: number;
+          title: string;
+          body: string | null;
+          dueAt: number;
+          doneAt: number | null;
+          place: string | null;
+          source: "manual" | "mailbox";
+          dueAtPrecision: "day" | null;
+          previousDueAt: number | null;
+          rescheduledAt: number | null;
+        }> = [
+          // 1. Past due assessment
+          {
+            jobId: scheduleSlotJobIds[0]!,
+            kind: "assessment",
+            at: nowMs - 3 * DAY_MS,
+            title: "Frontend take-home challenge",
+            body: "Build a keyboard-accessible data grid and share the workspace link.",
+            dueAt: nowMs - 18 * HOUR_MS,
+            doneAt: null,
+            place: "https://codesandbox.io/s/example-takehome",
+            source: "mailbox",
+            dueAtPrecision: null,
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+          // 2. Awaiting outcome past interview
+          {
+            jobId: scheduleSlotJobIds[1]!,
+            kind: "interview",
+            at: nowMs - 4 * DAY_MS,
+            title: "Hiring manager conversation",
+            body: "Discussed Electron runtime architecture and team roadmap.",
+            dueAt: nowMs - 22 * HOUR_MS,
+            doneAt: null,
+            place: "https://meet.example.test/hm-chat",
+            source: "manual",
+            dueAtPrecision: null,
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+          // 3. Imminent today interview (+35m: exercises accented Join ↗ + in ~35 min cue)
+          {
+            jobId: scheduleSlotJobIds[2]!,
+            kind: "interview",
+            at: nowMs - 2 * DAY_MS,
+            title: "Technical pairing session",
+            body: "Live TypeScript and desktop performance debugging session.",
+            dueAt: nowMs + 35 * MINUTE_MS,
+            doneAt: null,
+            place: "https://zoom.example.test/j/123456",
+            source: "manual",
+            dueAtPrecision: null,
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+          // 4. Later today interview (+4h, mailbox)
+          {
+            jobId: scheduleSlotJobIds[3]!,
+            kind: "interview",
+            at: nowMs - 2 * DAY_MS,
+            title: "System design interview",
+            body: "Local-first storage architecture and SQLite query design.",
+            dueAt: nowMs + 4 * HOUR_MS,
+            doneAt: null,
+            place: "https://meet.example.test/sys-design",
+            source: "mailbox",
+            dueAtPrecision: null,
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+          // 5. Date-only assessment tomorrow (exercises Due {Day} with zero fake clock time)
+          {
+            jobId: scheduleSlotJobIds[4]!,
+            kind: "assessment",
+            at: nowMs - 2 * DAY_MS,
+            title: "Architecture design brief",
+            body: "Submit written architecture trade-off memo.",
+            dueAt: tomorrowMidday,
+            doneAt: null,
+            place: "https://docs.example.test/brief",
+            source: "manual",
+            dueAtPrecision: "day",
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+          // 6. Mailbox-rescheduled interview in 3 days (exercises Moved from ...)
+          {
+            jobId: scheduleSlotJobIds[5]!,
+            kind: "interview",
+            at: nowMs - 5 * DAY_MS,
+            title: "Staff engineering panel",
+            body: "Moved by recruiting team to fit panel availability.",
+            dueAt: nowMs + 3 * DAY_MS,
+            doneAt: null,
+            place: "https://zoom.example.test/j/rescheduled",
+            source: "mailbox",
+            dueAtPrecision: null,
+            previousDueAt: nowMs + 2 * DAY_MS,
+            rescheduledAt: nowMs - 2 * HOUR_MS,
+          },
+          // 7. Follow-up reminder in 4 days (date-only)
+          {
+            jobId: scheduleSlotJobIds[6]!,
+            kind: "reminder",
+            at: nowMs - DAY_MS,
+            title: "Follow up on next-round timing",
+            body: "Check in with the recruiter if interview dates have not arrived.",
+            dueAt: in4DaysMidday,
+            doneAt: null,
+            place: null,
+            source: "manual",
+            dueAtPrecision: "day",
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+          // 8. Future interview in 18 days (>2-week visibility & month navigation)
+          {
+            jobId: scheduleSlotJobIds[7]!,
+            kind: "interview",
+            at: nowMs - DAY_MS,
+            title: "Founder culture & vision chat",
+            body: "Final conversation with co-founders on product roadmap.",
+            dueAt: nowMs + 18 * DAY_MS,
+            doneAt: null,
+            place: "https://meet.example.test/founder",
+            source: "manual",
+            dueAtPrecision: null,
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+          // 9a. Completed past interview (Past tab)
+          {
+            jobId: scheduleSlotJobIds[2]!,
+            kind: "interview",
+            at: nowMs - 6 * DAY_MS,
+            title: "Initial recruiter screen",
+            body: "Aligned on staff frontend scope, remote location, and timeline.",
+            dueAt: nowMs - 3 * DAY_MS - 2 * HOUR_MS,
+            doneAt: nowMs - 3 * DAY_MS,
+            place: "https://meet.example.test/recruiter-screen",
+            source: "mailbox",
+            dueAtPrecision: null,
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+          // 9b. Completed past assessment (Past tab)
+          {
+            jobId: scheduleSlotJobIds[3]!,
+            kind: "assessment",
+            at: nowMs - 7 * DAY_MS,
+            title: "Code review exercise",
+            body: "Completed asynchronous pull request review ahead of panel.",
+            dueAt: threeDaysAgoMidday,
+            doneAt: nowMs - 3 * DAY_MS,
+            place: "https://docs.example.test/code-review",
+            source: "manual",
+            dueAtPrecision: "day",
+            previousDueAt: null,
+            rescheduledAt: null,
+          },
+        ];
+
+        for (const item of scheduleItems) {
+          insertTrackerEventStmt.run(
+            item.jobId,
+            item.kind,
+            item.at,
+            item.title,
+            item.body,
+            item.dueAt,
+            item.doneAt,
+            item.place,
+            item.source,
+            item.source === "mailbox" ? "mailbox" : null,
+            item.dueAtPrecision,
+            item.previousDueAt,
+            item.rescheduledAt,
+          );
+          seededScheduleEvents += 1;
+        }
+      }
+
+      // Count active undated interview/assessment/offer roles (exact 3 on `scale` & `quick`)
+      seededScheduleUndated = Number(
+        (
+          store
+            .sql(
+              `SELECT COUNT(*) AS n
+               FROM tracker t
+               WHERE t.archived_at IS NULL
+                 AND t.status IN ('interview', 'assessment', 'offer')
+                 AND NOT EXISTS (
+                   SELECT 1 FROM tracker_events e
+                   WHERE e.job_id = t.job_id
+                     AND e.kind IN ('interview', 'assessment', 'reminder')
+                     AND e.due_at IS NOT NULL
+                     AND e.done_at IS NULL
+                 )`,
+            )
+            .get() as { n: number }
+        ).n,
+      );
 
       // 6) Extra bulk Needs you items (multi-job sibling blockers, YES/NO, multi-choice, text, number, sign-in, captcha, mfa)
       const sharedEmployerTaskMap = new Map<string, number>();
@@ -2774,6 +3055,8 @@ export async function seedDogfoodWorkspace(input: {
         specialShortlisted.ids.length + extraShortlistedIds.length,
       applications: totalApplicationsInserted,
       openNeedsYouTasks: needsYouTaskIds.length,
+      scheduleEvents: seededScheduleEvents,
+      scheduleUndated: seededScheduleUndated,
       partialSearchSites: seededPartialSites,
       dailyRunEnabled: cfg.seedDailyRun,
       kitchenSinkJobId,

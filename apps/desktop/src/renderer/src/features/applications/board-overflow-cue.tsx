@@ -55,7 +55,7 @@ export function BoardOverflowCue() {
       data-board-overflow-cue={more || undefined}
       ref={ref}
     >
-      <span className="inline-flex size-7 items-center justify-center rounded-full border border-(--surface-panel-border) bg-(--surface-panel)/95 shadow-xs">
+      <span className="inline-flex size-8 items-center justify-center rounded-full border border-(--control-border) bg-(--surface-panel)/95 text-foreground shadow-xs">
         <ChevronRight className="size-4" />
       </span>
     </div>

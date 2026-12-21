@@ -1024,7 +1024,7 @@ export function ResumeDiffPanel(props: {
 
       <div
         ref={scrollContainerRef}
-        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 py-2 text-xs [overflow-wrap:anywhere]"
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pt-2 pb-6 text-xs [overflow-wrap:anywhere] [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
         data-review-changes
       >
         {/* One flat section in ordinary ink: the header's amber dot and each
@@ -2012,7 +2012,7 @@ export function ResumeDiffPanel(props: {
       </div>
 
       <form
-        className="grid gap-1.5 border-t border-(--surface-panel-border) bg-background/60 px-2.5 py-2"
+        className="grid gap-2 border-t border-(--surface-panel-border) bg-background/60 px-3 pt-2 pb-3"
         data-rewrite-note-form
         onSubmit={submitNote}
       >

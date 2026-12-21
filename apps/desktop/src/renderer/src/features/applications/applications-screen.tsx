@@ -711,6 +711,12 @@ export function ApplicationsScreen() {
   const quickView = (next: Partial<FilterState>) => {
     setFilter({ ...NO_FILTER, ...next });
   };
+  const stageDivider = (
+    <span
+      aria-hidden="true"
+      className="mx-1.5 hidden h-3.5 w-px shrink-0 bg-(--surface-panel-border) @min-[44rem]/filters:inline-block"
+    />
+  );
   const unconfirmedChip = (
     <FilterChip label="Unconfirmed" active={filter.activity === "unconfirmed"}
       count={activityCounts?.unconfirmed ?? 0}
@@ -993,39 +999,40 @@ export function ApplicationsScreen() {
                 groupId === group.id
               );
             })
-            .map((group) => (
-            <FilterChip
-              key={group.id}
-              active={!filter.archived && groupId === group.id}
-              count={countGroup(counts, group.statuses)}
-              countKnown={list.countsKnown}
-              label={group.label}
-              title={group.hint}
-              onClick={() =>
-                setFilter((f) => {
-                  const leaving = !f.archived && groupId === group.id;
-                  return {
-                    ...f,
-                    archived: false,
-                    activity: null,
-                    due: false,
-                    quietForDays: null,
-                    statuses: leaving ? [] : [...group.statuses],
-                    // Interviews read best soonest first.
-                    ...(group.id === "interview" && !leaving
-                      ? { sort: "next" as const }
-                      : {}),
-                  };
-                })
-              }
-            />
-          ))}
+            .map((group, index) => (
+              <span key={group.id} className="inline-flex shrink-0 items-center gap-1">
+                {/* Awaiting reply always starts the sent stages. Only a visible
+                    pre-send chip can precede it in this filtered list. */}
+                {group.id === "applied" && index > 0 ? stageDivider : null}
+                <FilterChip
+                  active={!filter.archived && groupId === group.id}
+                  count={countGroup(counts, group.statuses)}
+                  countKnown={list.countsKnown}
+                  label={group.label}
+                  title={group.hint}
+                  onClick={() =>
+                    setFilter((f) => {
+                      const leaving = !f.archived && groupId === group.id;
+                      return {
+                        ...f,
+                        archived: false,
+                        activity: null,
+                        due: false,
+                        quietForDays: null,
+                        statuses: leaving ? [] : [...group.statuses],
+                        // Interviews read best soonest first.
+                        ...(group.id === "interview" && !leaving
+                          ? { sort: "next" as const }
+                          : {}),
+                      };
+                    })
+                  }
+                />
+              </span>
+            ))}
           {/* Unconfirmed is a subset of Waiting, separate from additive stages. */}
           <span className="inline-flex shrink-0 items-center gap-1">
-            <span
-              aria-hidden="true"
-              className="mx-1 hidden h-3.5 w-px shrink-0 bg-(--surface-panel-border) @min-[44rem]/filters:inline-block"
-            />
+            {stageDivider}
             {unconfirmedChip}
           </span>
         </div>
@@ -1998,7 +2005,7 @@ const ApplicationRow = memo(function ApplicationRow(
             {row.company}
           </span>
           <span
-            className="line-clamp-2 text-xs text-foreground-soft"
+            className="line-clamp-2 text-(length:--text-small) leading-5 text-foreground-soft"
             title={tags ? `${row.title} · ${tags}` : row.title}
           >
             {row.title}
@@ -2006,7 +2013,7 @@ const ApplicationRow = memo(function ApplicationRow(
           </span>
         </span>
         {stage ? (
-          <span className="grid min-w-0 justify-items-start gap-0.5 text-xs">
+          <span className="grid min-w-0 justify-items-start gap-0.5 text-(length:--text-small) leading-5">
             {shows("status") ? (
               <TrackerBadge className="whitespace-nowrap" status={status} />
             ) : null}
@@ -2036,7 +2043,7 @@ const ApplicationRow = memo(function ApplicationRow(
           // mostly empty third column took the company's and title's width.
           <span
             className={cn(
-              "min-w-0 gap-0.5 text-xs",
+              "min-w-0 gap-0.5 text-(length:--text-small) leading-5",
               stage ? "hidden @2xl/approw:grid" : "grid",
             )}
           >

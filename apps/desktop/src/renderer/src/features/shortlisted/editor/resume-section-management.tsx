@@ -198,7 +198,7 @@ export function ResumeAddSectionControl(props: {
 
   if (!open) {
     return (
-      <div className="px-1 pt-3 pb-4" data-resume-add-section>
+      <div className="flex shrink-0 px-1 pt-2 pb-4" data-resume-add-section>
         <Button
           disabled={props.disabled}
           onClick={() => setOpen(true)}

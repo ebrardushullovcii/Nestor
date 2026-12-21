@@ -13,6 +13,7 @@ import {
 import { RouteSkeleton } from "@renderer/features/job-finder/components/route-skeleton";
 import { ThemeProvider } from "@renderer/app/theme-provider";
 import {
+  CalendarDays,
   ClipboardCheck,
   Compass,
   FileText,
@@ -102,6 +103,7 @@ const openingShellPrimaryDestinations: readonly {
     label: "Applications",
     path: "/job-finder/applications",
   },
+  { icon: CalendarDays, label: "Schedule", path: "/job-finder/schedule" },
 ];
 const openingShellFooterDestinations: readonly {
   icon: LucideIcon;

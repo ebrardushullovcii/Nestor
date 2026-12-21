@@ -31,6 +31,7 @@ export const KEPT_ROUTE_PATHS: readonly string[] = [
   "/job-finder/discovery",
   "/job-finder/review-queue",
   "/job-finder/applications",
+  "/job-finder/schedule",
   "/job-finder/settings",
 ];
 
@@ -46,6 +47,7 @@ const KEEP_PAINTED_ROUTE_PATHS: readonly string[] = [
   "/job-finder/discovery",
   "/job-finder/review-queue",
   "/job-finder/applications",
+  "/job-finder/schedule",
 ];
 
 /**
@@ -53,7 +55,7 @@ const KEEP_PAINTED_ROUTE_PATHS: readonly string[] = [
  * `position: absolute; inset: 0` whether shown or hidden — switching between
  * Find jobs, Shortlisted, and Applications flips only composited visibility,
  * opacity, stacking, pointer-events, and `inert`, eliminating Blink layout and
- * compositor layer teardown. Scrolling kept screens (Home, Settings) remain
+ * compositor layer teardown. Other screens (Home, Schedule, Settings) remain
  * in-flow when shown and `position: fixed` when hidden so they never clip or
  * add to `<main>`'s scrollHeight.
  */

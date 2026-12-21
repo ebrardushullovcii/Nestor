@@ -407,6 +407,45 @@ function readCursor(
   return null;
 }
 
+/** An interview is likely still going on for an hour after it starts. */
+export const SCHEDULE_INTERVIEW_RUNNING_MS = 60 * 60_000;
+
+/**
+ * An open dated entry (alias `e`) that has not passed yet, as Schedule's
+ * agenda reads it: a deadline or reminder until its time (a date-only one is
+ * kept at the end of its local day, so it stays current all day), and a timed
+ * interview until an hour after it started. Binds `now`, then
+ * `now - SCHEDULE_INTERVIEW_RUNNING_MS`.
+ */
+export const SCHEDULE_NOT_PASSED_SQL = `(e.due_at >= ? OR (e.kind = 'interview' AND e.due_at_precision IS NULL AND e.due_at > ?))`;
+
+export function scheduleNotPassedParams(now: number): [number, number] {
+  return [now, now - SCHEDULE_INTERVIEW_RUNNING_MS];
+}
+
+/**
+ * Open interviews, assessments and reminders on active applications that are
+ * still ahead (or, for an interview, still going on): the Schedule's upcoming
+ * day rows, never an entry that already passed. Read as `scheduleThisWeek` /
+ * `thisWeekCount`, names kept from before it covered every day ahead.
+ */
+export function countScheduleUpcoming(
+  sql: Statements,
+  now = Date.now(),
+): number {
+  return (
+    sql(
+      `SELECT COUNT(*) AS n
+       FROM tracker_events e
+       JOIN tracker t ON t.job_id = e.job_id AND t.archived_at IS NULL
+       WHERE e.kind IN ('interview', 'assessment', 'reminder')
+         AND e.due_at IS NOT NULL
+         AND e.done_at IS NULL
+         AND ${SCHEDULE_NOT_PASSED_SQL}`,
+    ).get(...scheduleNotPassedParams(now)) as { n: number }
+  ).n;
+}
+
 export function readStageCounts(sql: Statements): JobStageCounts {
   const counts: JobStageCounts = {
     found: 0,
@@ -433,6 +472,10 @@ export function readStageCounts(sql: Statements): JobStageCounts {
     if (toReview !== counts.shortlisted) {
       counts.shortlistedToReview = toReview;
     }
+  }
+  const scheduleThisWeek = countScheduleUpcoming(sql);
+  if (scheduleThisWeek > 0) {
+    counts.scheduleThisWeek = scheduleThisWeek;
   }
   return counts;
 }

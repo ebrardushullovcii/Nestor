@@ -43,7 +43,12 @@ import {
   savedRequisitionsConflict,
 } from "./found-jobs";
 import { createStatements } from "./statements";
-import { TRACKER_SCHEMA, TRACKER_TABLE } from "./tracker-schema";
+import {
+  migrateTrackerEventsForAssessments,
+  TRACKER_SCHEMA,
+  TRACKER_TABLE,
+} from "./tracker-schema";
+export { migrateTrackerEventsForAssessments };
 import {
   APPLICATION_SCHEMA,
   STOPPED_WITHOUT_RECORDED_REASON,
@@ -533,6 +538,22 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   {
     table: "profile_settings",
     column: "convert_salary_currency",
+    definition: "INTEGER",
+  },
+  // Schedule screen: date-only due precision and mailbox reschedule history on tracker_events.
+  {
+    table: "tracker_events",
+    column: "due_at_precision",
+    definition: "TEXT CHECK (due_at_precision IN ('day'))",
+  },
+  {
+    table: "tracker_events",
+    column: "previous_due_at",
+    definition: "INTEGER",
+  },
+  {
+    table: "tracker_events",
+    column: "rescheduled_at",
     definition: "INTEGER",
   },
 ];

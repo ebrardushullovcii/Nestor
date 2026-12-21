@@ -1,4 +1,4 @@
-import type { FoundJob } from "@nestor/contracts";
+import { ReplyCheckFindingSchema, type FoundJob } from "@nestor/contracts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,9 +7,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { addMissingColumns, openJobStore } from "./job-store";
 import { invalidateEmployerFits } from "./applications";
+import { createHomeStore } from "./home";
 import { createPreferencesStore } from "./preferences-store";
 import { createReplyScheduleStore } from "./reply-schedule";
 import { JOB_STORE_ADDED_COLUMNS, JOB_STORE_SCHEMA } from "./schema";
+import { createTrackerStore } from "./tracker";
 
 /**
  * Every column a store file people use can have: the layout their files were
@@ -3313,6 +3315,383 @@ describe("legacy state startup reconciliation", () => {
         } finally {
           reopened.close();
         }
+      }
+    });
+  });
+
+  it("migrates legacy 5-kind tracker_events preserving IDs/sequence, supports assessment triggers, schedule queries, stage counts and mailbox findings", () => {
+    withFile((file) => {
+      const DAY_MS = 86_400_000;
+      const now = Date.now();
+      const store = openJobStore(file);
+      const [jobA, jobB, jobC, jobD, jobE, jobArchived] = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          foundJob(201),
+          foundJob(202),
+          foundJob(203),
+          foundJob(204),
+          foundJob(205),
+          foundJob(206),
+        ],
+      }).added as [number, number, number, number, number, number];
+      store.setStage(
+        [jobA, jobB, jobC, jobD, jobE, jobArchived],
+        "applied",
+      );
+      for (const id of [jobA, jobB, jobC, jobD, jobE, jobArchived]) {
+        store
+          .sql(
+            `INSERT INTO tracker (job_id, status, status_at, status_source, applied_at)
+             VALUES (?, 'applied', ?, 'apply', ?)`,
+          )
+          .run(id, now - 5 * DAY_MS, now - 5 * DAY_MS);
+      }
+
+      // Simulate a legacy DB with the old 5-value tracker_events CHECK constraint
+      // and without due_at_precision / previous_due_at / rescheduled_at.
+      store.db.exec(`
+        PRAGMA foreign_keys = OFF;
+        CREATE TABLE tracker_events_legacy (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN ('status', 'reply', 'interview', 'reminder', 'note')),
+          at INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          body TEXT,
+          due_at INTEGER,
+          done_at INTEGER,
+          place TEXT,
+          source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox')),
+          edited_at INTEGER,
+          message_fingerprint TEXT,
+          at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+          reply_source TEXT CHECK (reply_source IN ('mailbox', 'board'))
+        );
+        INSERT INTO tracker_events_legacy (id, job_id, kind, at, title, body, source)
+        VALUES (10, ${jobA}, 'reply', ${now - 4 * DAY_MS}, 'Initial recruiter reply', 'Hello', 'manual'),
+               (20, ${jobA}, 'note', ${now - 3 * DAY_MS}, 'Deleted note', NULL, 'manual');
+        DELETE FROM tracker_events_legacy WHERE id = 20;
+        PRAGMA legacy_alter_table = ON;
+        DROP TABLE tracker_events;
+        ALTER TABLE tracker_events_legacy RENAME TO tracker_events;
+        PRAGMA legacy_alter_table = OFF;
+        DELETE FROM sqlite_sequence WHERE name = 'tracker_events_legacy';
+        INSERT OR REPLACE INTO sqlite_sequence (name, seq) VALUES ('tracker_events', 20);
+        PRAGMA foreign_keys = ON;
+      `);
+      expect(() =>
+        store.db
+          .prepare(
+            "INSERT INTO tracker_events (job_id, kind, at, title) VALUES (?, 'assessment', ?, 'Blocked')",
+          )
+          .run(jobA, now),
+      ).toThrow(/CHECK constraint failed/u);
+      store.close();
+
+      // Reopen twice to confirm idempotent migration and index recreation.
+      openJobStore(file).close();
+      const reopened = openJobStore(file);
+      try {
+        const indexes = (
+          reopened
+            .sql(
+              "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tracker_events' ORDER BY name",
+            )
+            .all() as { name: string }[]
+        ).map((row) => row.name);
+        expect(indexes).toEqual([
+          "tracker_agenda",
+          "tracker_events_by_job",
+          "tracker_events_by_kind",
+          "tracker_events_due",
+          "tracker_events_open",
+        ]);
+        expect(reopened.sql("PRAGMA foreign_key_check").all()).toEqual([]);
+
+        const tracker = createTrackerStore(reopened);
+        const home = createHomeStore(reopened);
+
+        // Existing row preserved verbatim.
+        expect(tracker.events(jobA)).toMatchObject([
+          { id: 10, kind: "reply", title: "Initial recruiter reply", body: "Hello" },
+        ]);
+
+        // No open dated events yet -> scheduleThisWeek omitted from stageCounts.
+        expect("scheduleThisWeek" in reopened.stageCounts()).toBe(false);
+
+        // Manual assessment event preserves sqlite_sequence (id = 21), stores dueAtPrecision: "day",
+        // advances status to assessment, and updates tracker.next_at via triggers.
+        const assessmentDueIso = new Date(now + 2 * DAY_MS).toISOString();
+        const addedAssessment = tracker.addEvent({
+          jobId: jobA,
+          kind: "assessment",
+          title: "Take-home exercise",
+          dueAt: assessmentDueIso,
+          dueAtPrecision: "day",
+          place: "https://assess.example.test/task",
+        });
+        expect(addedAssessment).toMatchObject({
+          id: 21,
+          kind: "assessment",
+          dueAt: assessmentDueIso,
+          dueAtPrecision: "day",
+          place: "https://assess.example.test/task",
+        });
+        expect(tracker.getRow(jobA)).toMatchObject({
+          status: "assessment",
+          nextAt: assessmentDueIso,
+          nextTitle: "Take-home exercise",
+        });
+
+        // Home upcoming includes assessments with dueAtPrecision.
+        expect(
+          home.summary({ utcOffsetMinutes: 0 }, now).upcoming,
+        ).toContainEqual(
+          expect.objectContaining({
+            jobId: jobA,
+            kind: "assessment",
+            what: "Take-home exercise",
+            dueAtPrecision: "day",
+          }),
+        );
+
+        // Completing and reopening assessment updates tracker.next_at via tracker_next_update.
+        tracker.updateEvent({ id: addedAssessment.id, done: true });
+        expect(tracker.getRow(jobA)?.nextAt).toBeNull();
+        tracker.updateEvent({ id: addedAssessment.id, done: false });
+        expect(tracker.getRow(jobA)?.nextAt).toBe(assessmentDueIso);
+
+        // Deleting assessment clears tracker.next_at via tracker_next_delete and settles status.
+        tracker.deleteEvent(addedAssessment.id);
+        expect(tracker.getRow(jobA)).toMatchObject({
+          status: "applied",
+          nextAt: null,
+          nextTitle: null,
+        });
+
+        // Mailbox assessment finding creates kind: "assessment" (not "reminder").
+        const mailboxAssessmentDue = new Date(now + 2 * DAY_MS).toISOString();
+        tracker.applyReplyFindings({
+          now,
+          findings: [
+            ReplyCheckFindingSchema.parse({
+              jobId: jobA,
+              outcome: "assessment",
+              title: "CodeSignal assessment",
+              dueAt: mailboxAssessmentDue,
+              place: "https://codesignal.example.test/abc",
+              receivedAt: new Date(now - 3_600_000).toISOString(),
+              messageRef: {
+                subjectKey: "Coding assessment",
+                messageDate: new Date(now - 3_600_000).toISOString(),
+              },
+            }),
+          ],
+        });
+        const assessmentEvent = tracker
+          .events(jobA)
+          .find((e) => e.kind === "assessment");
+        expect(assessmentEvent).toMatchObject({
+          kind: "assessment",
+          title: "CodeSignal assessment",
+          dueAt: mailboxAssessmentDue,
+          place: "https://codesignal.example.test/abc",
+          source: "mailbox",
+        });
+        expect(tracker.getRow(jobA)).toMatchObject({
+          status: "assessment",
+          nextAt: mailboxAssessmentDue,
+          nextTitle: "CodeSignal assessment",
+        });
+
+        // Mailbox interview + interview_rescheduled records previousDueAt & rescheduledAt.
+        const originalInterviewDue = new Date(now + 3 * DAY_MS).toISOString();
+        const movedInterviewDue = new Date(now + 4 * DAY_MS).toISOString();
+        const rescheduleReceived = new Date(now - 1_800_000).toISOString();
+        tracker.applyReplyFindings({
+          now,
+          findings: [
+            ReplyCheckFindingSchema.parse({
+              jobId: jobB,
+              outcome: "interview",
+              title: "System design interview",
+              dueAt: originalInterviewDue,
+              place: "https://meet.example.test/1",
+              receivedAt: new Date(now - 7_200_000).toISOString(),
+              messageRef: {
+                subjectKey: "Interview invite",
+                messageDate: new Date(now - 7_200_000).toISOString(),
+              },
+            }),
+          ],
+        });
+        const interviewId = tracker
+          .events(jobB)
+          .find((e) => e.kind === "interview")!.id;
+        tracker.applyReplyFindings({
+          now,
+          findings: [
+            ReplyCheckFindingSchema.parse({
+              jobId: jobB,
+              outcome: "interview_rescheduled",
+              title: "System design interview",
+              dueAt: movedInterviewDue,
+              place: "https://meet.example.test/2",
+              rescheduleEventId: interviewId,
+              receivedAt: rescheduleReceived,
+              messageRef: {
+                subjectKey: "Interview moved",
+                messageDate: rescheduleReceived,
+              },
+            }),
+          ],
+        });
+        const movedInterview = tracker
+          .events(jobB)
+          .find((e) => e.id === interviewId)!;
+        expect(movedInterview).toMatchObject({
+          dueAt: movedInterviewDue,
+          previousDueAt: originalInterviewDue,
+          rescheduledAt: rescheduleReceived,
+          place: "https://meet.example.test/2",
+        });
+
+        // Past completed reminder & far-future open interview (beyond 60 days) on jobC.
+        const pastReminder = tracker.addEvent({
+          jobId: jobC,
+          kind: "reminder",
+          title: "Send thank-you note",
+          dueAt: new Date(now - 2 * DAY_MS).toISOString(),
+        });
+        tracker.updateEvent({ id: pastReminder.id, done: true });
+        tracker.addEvent({
+          jobId: jobC,
+          kind: "interview",
+          title: "Final onsite loop",
+          dueAt: new Date(now + 90 * DAY_MS).toISOString(),
+        });
+
+        // Undated active interview & offer roles (no open dated events).
+        tracker.setStatus([jobD], "interview");
+        tracker.setStatus([jobE], "offer");
+
+        // Archived application with an open interview must be excluded from schedule and counts.
+        tracker.addEvent({
+          jobId: jobArchived,
+          kind: "interview",
+          title: "Archived interview",
+          dueAt: new Date(now + DAY_MS).toISOString(),
+        });
+        reopened
+          .sql("UPDATE tracker SET archived_at = ? WHERE job_id = ?")
+          .run(now, jobArchived);
+
+        // Verify schedule() across scopes, kind filter, undated list, and stageCounts parity.
+        const allSchedule = tracker.schedule({ scope: "all" }, now);
+        expect(allSchedule.events.map((item) => item.event.title)).toEqual([
+          "Send thank-you note",
+          "CodeSignal assessment",
+          "System design interview",
+          "Final onsite loop",
+        ]);
+        expect(
+          allSchedule.undated.map((item) => ({
+            jobId: item.jobId,
+            status: item.status,
+          })),
+        ).toEqual(
+          expect.arrayContaining([
+            { jobId: jobD, status: "interview" },
+            { jobId: jobE, status: "offer" },
+          ]),
+        );
+        expect(allSchedule.undated).toHaveLength(2);
+        // Every open entry still ahead counts, the far-future one included:
+        // CodeSignal assessment (+2d), System design interview (+4d) and
+        // Final onsite loop (+90d). Done and archived ones never do.
+        expect(allSchedule.thisWeekCount).toBe(3);
+        expect(reopened.stageCounts().scheduleThisWeek).toBe(3);
+
+        expect(
+          tracker.schedule({ scope: "upcoming" }, now).events.map((item) => item.event.title),
+        ).toEqual([
+          "CodeSignal assessment",
+          "System design interview",
+          "Final onsite loop",
+        ]);
+        expect(
+          tracker.schedule({ scope: "past" }, now).events.map((item) => item.event.title),
+        ).toEqual(["Send thank-you note"]);
+        expect(
+          tracker
+            .schedule({ scope: "all", kind: "assessment" }, now)
+            .events.map((item) => item.event.title),
+        ).toEqual(["CodeSignal assessment"]);
+
+        // Manual dueAt change clears previousDueAt and rescheduledAt.
+        const manualDue = new Date(now + 5 * DAY_MS).toISOString();
+        const manuallyMoved = tracker.updateEvent({
+          id: interviewId,
+          dueAt: manualDue,
+        });
+        expect(manuallyMoved.dueAt).toBe(manualDue);
+        expect(manuallyMoved.previousDueAt).toBeUndefined();
+        expect(manuallyMoved.rescheduledAt).toBeUndefined();
+
+        // Passed entries are never counted as upcoming: a reminder and an
+        // interview that ended two hours ago stay out, an interview that
+        // started 30 minutes ago (likely still going on) and a date-only
+        // deadline for today (kept at 23:59:59 local) stay in.
+        tracker.addEvent({
+          jobId: jobC,
+          kind: "reminder",
+          title: "Elapsed follow-up",
+          dueAt: new Date(now - 2 * 3_600_000).toISOString(),
+        });
+        tracker.addEvent({
+          jobId: jobC,
+          kind: "interview",
+          title: "Ended screen",
+          dueAt: new Date(now - 2 * 3_600_000).toISOString(),
+        });
+        tracker.addEvent({
+          jobId: jobC,
+          kind: "interview",
+          title: "Running screen",
+          dueAt: new Date(now - 30 * 60_000).toISOString(),
+        });
+        const endOfToday = new Date(now);
+        endOfToday.setHours(23, 59, 59, 0);
+        tracker.addEvent({
+          jobId: jobC,
+          kind: "assessment",
+          title: "Due-today take-home",
+          dueAt: endOfToday.toISOString(),
+          dueAtPrecision: "day",
+        });
+        expect(tracker.schedule({ scope: "upcoming" }, now).thisWeekCount).toBe(
+          5,
+        );
+        expect(reopened.stageCounts().scheduleThisWeek).toBe(5);
+
+        const summary = home.summary({ utcOffsetMinutes: 0 }, now);
+        // System design interview (+5d) and the running screen; the ended
+        // screen awaits its outcome and Final onsite loop is past 7 days.
+        expect(summary.interviewsThisWeek).toBe(2);
+        // Upcoming commitments stay strictly chronological (Running screen,
+        // Due-today take-home, CodeSignal assessment +2d, System design
+        // interview +5d) ahead of already-elapsed items.
+        expect(summary.upcoming.slice(0, 4).map((item) => item.what)).toEqual([
+          "Running screen",
+          "Due-today take-home",
+          "CodeSignal assessment",
+          "System design interview",
+        ]);
+        // jobD (interview) and jobE (offer) have nothing dated.
+        expect(summary.undatedScheduleCount).toBe(2);
+      } finally {
+        reopened.close();
       }
     });
   });
