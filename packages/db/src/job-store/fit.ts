@@ -150,14 +150,18 @@ export function syncFitContext(
       AND j.hide_owner IS NOT 'closed_listing'
       AND NOT ${ALWAYS_TERMINAL_FIT_OUTCOME}
       AND NOT ${ACTIVE_OR_OPEN_APPLICATION}
-      AND j.fit_stale <> 4 AND NOT ${READY_FOR_FIT}`).run();
+      AND coalesce((SELECT json_extract(d.fit_json, '$.contextFingerprint') FROM job_details d WHERE d.job_id = j.id), '') <> ?
+      AND j.fit_stale <> 4 AND NOT ${READY_FOR_FIT}`).run(fingerprint);
   } else {
     sql(`UPDATE jobs AS j SET fit_stale=4
       WHERE j.fit_score>=0 AND j.stage IN ('found','hidden')
       AND j.hide_owner IS NOT 'closed_listing'
       AND j.fit_stale NOT IN (1, 2, 4, 5)
       AND NOT ${ALWAYS_TERMINAL_FIT_OUTCOME}
-      AND NOT ${ACTIVE_OR_OPEN_APPLICATION}`).run();
+      AND NOT ${ACTIVE_OR_OPEN_APPLICATION}
+      AND coalesce((SELECT json_extract(d.fit_json, '$.contextFingerprint') FROM job_details d WHERE d.job_id = j.id), '') <> ?`).run(
+      fingerprint,
+    );
   }
   return true;
 }

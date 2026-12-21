@@ -1045,7 +1045,7 @@ export async function seedDogfoodWorkspace(input: {
           );
           const backdateFitJson = store.sql(
             `UPDATE job_details
-             SET fit_json = json_set(fit_json, '$.scoredAt', ?)
+             SET fit_json = json_set(fit_json, '$.scoredAt', ?, '$.contextFingerprint', 'stale_seed_context_fp')
              WHERE job_id = ? AND fit_json IS NOT NULL`,
           );
           for (const id of remainingFoundIds) {
@@ -1415,6 +1415,12 @@ export async function seedDogfoodWorkspace(input: {
 
       // Bulk shortlisted mix (for `scale`, `needs-you-storm`, `daily-run`):
       // Mix of ready/tailored, approved, aggressive, light, queued-writing, stale-queued, and failed reads!
+      let mixedHistoryAggressiveSeeded = 0;
+      const insertHistoricalStopStmt = store.sql(
+        `INSERT INTO applications
+           (job_id, mode, state, disposition, attempt, queued_at, updated_at, submitted_at, error)
+         VALUES (?, 'confirm_before_submit', 'stopped', ?, 1, ?, ?, NULL, ?)`,
+      );
       for (let i = 0; i < extraShortlistedIds.length; i += 1) {
         const jobId = extraShortlistedIds[i]!;
         const ts = BASE_MS - (i + 1) * 60_000;
@@ -1446,7 +1452,9 @@ export async function seedDogfoodWorkspace(input: {
             ts,
           );
         } else if (mod === 5 || mod === 6) {
-          // Aggressive unapproved draft
+          // Aggressive unapproved draft; seed 2 mixed-history re-shortlisted rows
+          // (older stopped/skipped + older not_sent) so SHORTLIST_STATUS / Home counts
+          // always cover Bug #6.
           updateStageAtStmt.run("shortlisted", ts, jobId);
           insertResumeStmt.run(
             jobId,
@@ -1458,6 +1466,27 @@ export async function seedDogfoodWorkspace(input: {
             sampleAggressiveDraftJson,
             null,
           );
+          if (mixedHistoryAggressiveSeeded < 2) {
+            const earlierAt = ts - 86_400_000;
+            if (mixedHistoryAggressiveSeeded === 0) {
+              insertHistoricalStopStmt.run(
+                jobId,
+                "skipped",
+                earlierAt,
+                earlierAt,
+                "Skipped in Needs you.",
+              );
+            } else {
+              insertHistoricalStopStmt.run(
+                jobId,
+                null,
+                earlierAt,
+                earlierAt,
+                "You reported that this application was not sent.",
+              );
+            }
+            mixedHistoryAggressiveSeeded += 1;
+          }
         } else if (mod === 7) {
           // Light ready draft
           updateStageAtStmt.run("shortlisted", ts, jobId);
@@ -1498,6 +1527,21 @@ export async function seedDogfoodWorkspace(input: {
             null,
           );
         }
+      }
+
+      // Seed 1 orphaned `writing` resume stub on a `hidden` job so startup
+      // `requeue()` (Bug #4) must prune it before Gate F verifies DB hygiene.
+      if (hiddenIds.length > 0) {
+        insertResumeStmt.run(
+          hiddenIds[0]!,
+          "tailored",
+          "writing",
+          BASE_MS - 3_600_000,
+          null,
+          0,
+          null,
+          null,
+        );
       }
     });
 

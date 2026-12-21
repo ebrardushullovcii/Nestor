@@ -3525,3 +3525,41 @@ test("evaluateScheduleAddDialogGeometry and evaluateScheduleUndatedCardGeometry 
   assert.ok(clippedKinds.has("schedule_undated_company_clipped"));
   assert.ok(clippedKinds.has("schedule_undated_card_clipped_by_viewport"));
 });
+
+test("cross-screen needs_approval count parity and cold Shortlisted first-paint guards catch Bugs #6 and #7", async () => {
+  const { evaluateColdShortlistedFirstPaint } = await import("./dogfood-state-hygiene.mjs");
+
+  const countIssues = evaluateCrossScreenCounts({
+    homeNeedsApprovalCount: 3,
+    shortlistedNeedsApprovalCount: 3,
+    sqlNeedsApprovalCount: 15,
+  });
+  const countKinds = new Set(countIssues.map((i) => i.kind));
+  assert.ok(countKinds.has("home_needs_approval_vs_sqlite_mismatch"));
+  assert.ok(countKinds.has("shortlisted_needs_approval_vs_sqlite_mismatch"));
+
+  const cleanCounts = evaluateCrossScreenCounts({
+    homeNeedsApprovalCount: 15,
+    shortlistedNeedsApprovalCount: 15,
+    sqlNeedsApprovalCount: 15,
+  });
+  assert.equal(cleanCounts.length, 0);
+
+  const supersededFail = evaluateColdShortlistedFirstPaint({
+    applicable: true,
+    firstRowHasReadyDraft: true,
+    hasIframe: false,
+    canvasText: "Resume preview was superseded. Try again",
+  });
+  assert.equal(supersededFail.ok, false);
+  assert.ok(supersededFail.issues.some((i) => i.kind === "cold_shortlisted_preview_error"));
+  assert.ok(supersededFail.issues.some((i) => i.kind === "cold_shortlisted_first_row_missing_iframe"));
+
+  const cleanPaint = evaluateColdShortlistedFirstPaint({
+    applicable: true,
+    firstRowHasReadyDraft: true,
+    hasIframe: true,
+    canvasText: "Page 1 of 2 Click any line to edit it",
+  });
+  assert.equal(cleanPaint.ok, true);
+});

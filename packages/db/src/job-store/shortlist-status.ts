@@ -140,7 +140,10 @@ export const SHORTLIST_STATUS = `CASE
   WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_receipt'
   WHEN a.state IN ('needs_you', 'ready', 'uncertain') THEN a.state
   WHEN ${APPLICATION_AWAITS_AI} THEN 'apply_paused'
-  WHEN a.state IN ('failed', 'stopped') AND a.error = '${APPLICATION_NOT_SENT_BY_PERSON}' THEN 'not_sent'
+  WHEN a.state IN ('failed', 'stopped') AND a.error = '${APPLICATION_NOT_SENT_BY_PERSON}'
+    AND NOT (r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL
+      AND (r.updated_at > a.updated_at OR j.stage_at > a.updated_at))
+    THEN 'not_sent'
   WHEN a.state = 'failed' AND a.disposition IS NULL AND a.submitted_at IS NULL THEN 'apply_failed'
   WHEN r.state = 'failed' AND r.recoverable_read = 1 THEN 'unverified'
   WHEN r.state = 'failed' AND json_extract(r.posting_result_json, '$.failure.kind') = 'ai_access' THEN 'ai_access'
@@ -148,8 +151,10 @@ export const SHORTLIST_STATUS = `CASE
     CASE WHEN r.posting_result_json IS NULL THEN _legacy_resume_category(r.error)
       ELSE json_extract(r.posting_result_json, '$.category') END, 'write_failed')
   WHEN r.state = 'writing' THEN 'writing'
-  WHEN a.disposition IS NOT NULL
-    OR (a.state = 'stopped' AND COALESCE(trim(a.error), '') <> '${AGGRESSIVE_APPROVAL_REQUIRED_ERROR}')
+  WHEN (a.disposition IS NOT NULL
+    OR (a.state = 'stopped' AND COALESCE(trim(a.error), '') <> '${AGGRESSIVE_APPROVAL_REQUIRED_ERROR}'))
+    AND NOT (r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL
+      AND (r.updated_at > a.updated_at OR j.stage_at > a.updated_at))
     THEN 'stopped'
   WHEN r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL THEN 'needs_approval'
   WHEN j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL AND a.id IS NULL THEN 'approved_ready'

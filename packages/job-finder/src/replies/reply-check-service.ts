@@ -367,6 +367,7 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         timeZone,
         now: now(),
       });
+      tracker.applyNoResponseAutomation(now());
       const waiting = tracker.replyCheckStatus().possibleMatches?.length ?? 0;
       const summary = summarizeCheckResult({
         updates: applied.updates,
