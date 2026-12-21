@@ -18576,8 +18576,8 @@ export async function captureFullVisualEvidence({
             const scrolledBrowser = await page
               .evaluate(() => {
                 const el =
-                  document.querySelector('[data-testid="settings-external-browser"]') ??
-                  [...document.querySelectorAll("main h2, main h3, main p, main span")].find(
+                  document.querySelector("[data-settings-external-browser]") ??
+                  [...document.querySelectorAll("main h2, main h3, main h4, main label, main p, main span")].find(
                     (n) => /^Your browser$/i.test((n.textContent || "").trim()),
                   );
                 if (!el) return false;
@@ -19384,8 +19384,8 @@ export async function captureFullVisualEvidence({
               const scrolledBrowser = await page
                 .evaluate(() => {
                   const el =
-                    document.querySelector('[data-testid="settings-external-browser"]') ??
-                    [...document.querySelectorAll("main h2, main h3, main p, main span")].find(
+                    document.querySelector("[data-settings-external-browser]") ??
+                    [...document.querySelectorAll("main h2, main h3, main h4, main label, main p, main span")].find(
                       (n) => /^Your browser$/i.test((n.textContent || "").trim()),
                     );
                   if (!el) return false;
