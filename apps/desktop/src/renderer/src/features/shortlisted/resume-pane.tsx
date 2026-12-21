@@ -235,7 +235,7 @@ export function ResumePane(props: {
   const approveAndApplyLabel = sendsAutomatically
     ? "Approve & apply"
     : "Approve & fill";
-  const approveShortcut = isMacPlatform() ? "⌘↵" : "Ctrl↵";
+  const approveShortcut = isMacPlatform() ? "⌘↵" : "Ctrl ↵";
   const approveShortcutHint = sendsAutomatically
     ? `${approveShortcut} approves & applies.`
     : `${approveShortcut} approves & fills for review.`;

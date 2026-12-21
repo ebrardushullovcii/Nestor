@@ -265,7 +265,9 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
       id: "shortlisted-ai-access",
       text: `Retry ${plural(aiAccess, "resume")} paused by AI access`,
       detail:
-        "Writing or verification stopped on an AI account or model error. Retry them in Shortlisted once AI access is working.",
+        aiAccess === 1
+          ? "Writing or verification stopped on an AI account or model error. Retry it in Shortlisted once AI access is working."
+          : "Writing or verification stopped on an AI account or model error. Retry them in Shortlisted once AI access is working.",
       action: "Open",
       to: shortlistedViewHref({ shortlistStatus: "ai_access" }),
     });
@@ -285,7 +287,9 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
       id: "shortlisted-unverified",
       text: `Recheck ${plural(unverified, "unverified posting")}`,
       detail:
-        "The live posting could not be read or verified. Recheck them in Shortlisted, or let Apply try on the site.",
+        unverified === 1
+          ? "The live posting could not be read or verified. Recheck it in Shortlisted, or let Apply try on the site."
+          : "The live postings could not be read or verified. Recheck them in Shortlisted, or let Apply try on the site.",
       action: "Recheck",
       to: shortlistedViewHref({ shortlistStatus: "unverified" }),
     });
@@ -318,8 +322,12 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
           : `Write ${plural(onDemand, "shortlisted resume")}`,
       detail:
         (statusCounts.can_apply ?? 0) > 0
-          ? "Write-on-shortlist is off. Apply can prepare these resumes on demand, or open Shortlisted to write them first."
-          : "Write-on-shortlist is off. Open Shortlisted to write and approve these drafts before applying.",
+          ? onDemand === 1
+            ? "Write-on-shortlist is off. Apply can prepare this resume on demand, or open Shortlisted to write it first."
+            : "Write-on-shortlist is off. Apply can prepare these resumes on demand, or open Shortlisted to write them first."
+          : onDemand === 1
+            ? "Write-on-shortlist is off. Open Shortlisted to write and approve this draft before applying."
+            : "Write-on-shortlist is off. Open Shortlisted to write and approve these drafts before applying.",
       action: "Open",
       to: shortlistedViewHref({ shortlistStatus: "on_demand" }),
     });
@@ -352,7 +360,9 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
       closed: {
         text: `Review ${plural(count, "closed posting")} in Shortlisted`,
         detail:
-          "The live posting check found these roles closed. Hide them or recheck if a listing reopened.",
+          count === 1
+            ? "The live posting check found this role closed. Hide it or recheck if the listing reopened."
+            : "The live posting check found these roles closed. Hide them or recheck if a listing reopened.",
       },
       place: {
         text: `Review ${plural(count, "shortlisted job")} with a location restriction`,
@@ -502,7 +512,7 @@ export function nextSteps(
     steps.push({
       id: "search-stopped",
       text: "Your search stopped early",
-      detail: `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} checked; ${plural(stopped.unfinished, "site")} left to check. Jobs found so far are kept.${pendingFit > 0 ? ` ${plural(pendingFit, "saved job")} also ${pendingFit === 1 ? "needs" : "need"} a fit score.` : ""} Open Find jobs to continue unfinished sites.`,
+      detail: `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} checked; ${plural(stopped.unfinished, "site")} left to check. Jobs found so far are kept.${pendingFit > 0 ? ` ${plural(pendingFit, "saved job")} also ${pendingFit === 1 ? "needs" : "need"} a fit score.` : ""} Open Find jobs to continue ${stopped.unfinished === 1 ? "the unfinished site" : "unfinished sites"}.`,
       action: "Open Find jobs",
       to: JOB_FINDER_ROUTE_PATHS.discovery,
     });

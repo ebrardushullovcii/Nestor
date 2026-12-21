@@ -122,8 +122,8 @@ const SHOW_FILE_LABEL =
 const RESUME_PROVENANCE_LABEL = {
   verified_sent_pdf: "Archived PDF matches the form attachment",
   verified_sent_docx: "Archived Word file matches the form attachment",
-  archived_attachment_unconfirmed: "Archived résumé — attachment unconfirmed",
-  archived_no_pdf_upload_recorded: "Archived résumé — no PDF upload recorded",
+  archived_attachment_unconfirmed: "Archived resume — attachment unconfirmed",
+  archived_no_pdf_upload_recorded: "Archived resume — no PDF upload recorded",
   unavailable: "Archived PDF unavailable on this computer",
 } satisfies Record<SentResume["provenance"], string>;
 
