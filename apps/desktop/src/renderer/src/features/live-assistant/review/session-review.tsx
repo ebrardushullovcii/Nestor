@@ -13,6 +13,7 @@ import { TranscriptList } from "../session/transcript-list";
 import { TurnCard } from "../session/turn-card";
 import { NoteForm } from "./note-form";
 import { CALL_TAB, CALL_TABS } from "../shell/call-styles";
+import { LoadingNote } from "../shell/loading-note";
 
 const Answer = memo(TurnCard);
 const Transcript = memo(TranscriptList);
@@ -160,15 +161,17 @@ function LoadingCall({
   error: string | null;
   reload: () => void;
 }) {
+  if (!error)
+    return (
+      <LoadingNote className="text-sm text-muted-foreground">
+        Loading call…
+      </LoadingNote>
+    );
   return (
     <p role="status" className="text-sm text-muted-foreground">
-      {error ? (
-        <Button variant="outline" onClick={reload}>
-          Retry loading call
-        </Button>
-      ) : (
-        "Loading call…"
-      )}
+      <Button variant="outline" onClick={reload}>
+        Retry loading call
+      </Button>
     </p>
   );
 }

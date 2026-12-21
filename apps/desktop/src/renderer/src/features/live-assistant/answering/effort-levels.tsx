@@ -1,8 +1,10 @@
 import type { AiReasoningEffort } from "@nestor/contracts";
 import { Check } from "lucide-react";
-import { cn } from "@renderer/lib/utils";
+import {
+  ToggleGroup,
+  ToggleGroupItem,
+} from "@renderer/components/ui/toggle-group";
 import { EFFORT_LEVELS } from "./model-choices";
-import { PICKER_ROW, paneNoteVariants } from "./model-styles";
 
 /**
  * How hard the chosen model thinks, beside the list as in T3 Code; in a
@@ -14,6 +16,10 @@ export function EffortLevels(props: {
   value: AiReasoningEffort;
   pick: (value: AiReasoningEffort) => void;
 }) {
+  const pick = (value: string) => {
+    const level = EFFORT_LEVELS.find((each) => each.value === value);
+    if (level) props.pick(level.value);
+  };
   return (
     <div className="flex min-h-0 min-w-0 flex-col border-t border-border/70 [grid-area:effort] @min-[28rem]:border-t-0 @min-[28rem]:border-l">
       <div className="flex shrink-0 items-center gap-2 px-3 pt-2 text-sm @min-[28rem]:h-12 @min-[28rem]:border-b @min-[28rem]:border-border/70 @min-[28rem]:pt-0">
@@ -26,22 +32,23 @@ export function EffortLevels(props: {
         </span>
       </div>
       {props.reasoning ? (
-        <div
+        <ToggleGroup
+          type="single"
+          variant="row"
+          size="row"
+          spacing={0.5}
           role="radiogroup"
           aria-label="Reasoning effort"
-          className="grid grid-cols-3 gap-0.5 overflow-y-auto overscroll-contain p-1 @min-[28rem]:flex @min-[28rem]:flex-col"
+          value={props.value}
+          onValueChange={pick}
+          className="grid w-full grid-cols-3 items-stretch overflow-y-auto overscroll-contain p-1 @min-[28rem]:flex @min-[28rem]:flex-col"
         >
           {EFFORT_LEVELS.map((level) => (
-            <button
+            <ToggleGroupItem
               key={level.value}
-              type="button"
-              role="radio"
-              aria-checked={level.value === props.value}
-              onClick={() => props.pick(level.value)}
-              className={cn(
-                PICKER_ROW,
-                "text-sm aria-checked:bg-accent/60 @min-[28rem]:aria-checked:bg-transparent",
-              )}
+              value={level.value}
+              // Wide, a check marks the level instead of a fill.
+              className="@min-[28rem]:aria-checked:bg-transparent @min-[28rem]:aria-checked:hover:bg-accent"
             >
               <span className="min-w-0 flex-1 truncate">{level.label}</span>
               {level.value === props.value ? (
@@ -50,11 +57,11 @@ export function EffortLevels(props: {
                   className="hidden size-3.5 shrink-0 @min-[28rem]:block"
                 />
               ) : null}
-            </button>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
       ) : (
-        <p className={paneNoteVariants()}>This model has no effort levels.</p>
+        <p className="px-3 py-2 text-xs text-muted-foreground">This model has no effort levels.</p>
       )}
     </div>
   );

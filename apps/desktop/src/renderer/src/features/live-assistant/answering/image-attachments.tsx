@@ -2,7 +2,15 @@ import { shortcutHint } from "../settings/shortcut-labels";
 import { LIVE_IMAGE_MAX_BYTES, type LiveImageInput } from "@nestor/contracts";
 import { ImageOff, ImagePlus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@renderer/components/ui/button";
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTrigger,
+} from "@renderer/components/ui/attachment";
+import { InputGroupButton } from "@renderer/components/ui/input-group";
 import { Dialog } from "@renderer/components/ui/dialog";
 
 type DraftImage = { id: number; file: File; input: LiveImageInput };
@@ -49,9 +57,10 @@ export function AttachedImages(props: {
 }) {
   if (props.images.length === 0) return null;
   return (
-    <ul
-      className="call-attachments flex min-w-0 gap-2 overflow-x-auto overscroll-contain px-1.5 pt-1.5 pb-0.5"
+    <AttachmentGroup
+      role="list"
       aria-label="Attached images"
+      className="gap-2 px-1.5 pt-1.5 pb-0.5"
     >
       {props.images.map((image, index) => (
         <ImageTile
@@ -60,7 +69,7 @@ export function AttachedImages(props: {
           remove={() => props.onRemove(index)}
         />
       ))}
-    </ul>
+    </AttachmentGroup>
   );
 }
 
@@ -82,21 +91,14 @@ function ImageTile({
     return () => URL.revokeObjectURL(source);
   }, [image.file]);
   return (
-    <li className="relative shrink-0">
-      <button
-        type="button"
-        className="grid size-16 place-items-center popup-compact:size-11 popup-small:size-8 overflow-hidden rounded-lg border border-(--control-border) bg-(--surface-muted) text-muted-foreground hover:border-primary focus-ring"
-        aria-label={failed ? "Cannot preview " + name : "Preview " + name}
-        title={failed ? "Cannot preview " + name : name}
-        disabled={!url || failed}
-        onClick={() => setOpen(true)}
-        onKeyDown={(event) => {
-          if (event.key !== "Delete" && event.key !== "Backspace") return;
-          event.preventDefault();
-          focusAfterRemoval(event.currentTarget);
-          remove();
-        }}
-      >
+    <Attachment
+      role="listitem"
+      orientation="tile"
+      state={failed ? "error" : url ? "done" : "processing"}
+      // Shrinks with the popup.
+      className="popup-compact:size-11 popup-small:size-8"
+    >
+      <AttachmentMedia variant="image">
         {failed ? (
           <ImageOff className="size-4" />
         ) : url ? (
@@ -110,22 +112,22 @@ function ImageTile({
             className="size-full min-h-0 object-cover"
           />
         ) : null}
-        <span className="sr-only">{name}</span>
-      </button>
-      <button
-        type="button"
-        className="group absolute -top-1.5 -right-1.5 grid size-6 place-items-center rounded-full focus-ring"
-        aria-label={"Remove " + name}
-        title={"Remove " + name}
-        onClick={(event) => {
-          if (event.detail === 0) focusAfterRemoval(event.currentTarget);
+      </AttachmentMedia>
+      <AttachmentTrigger
+        aria-label={failed ? "Cannot preview " + name : "Preview " + name}
+        title={failed ? "Cannot preview " + name : name}
+        disabled={!url || failed}
+        onClick={() => setOpen(true)}
+        onKeyDown={(event) => {
+          if (event.key !== "Delete" && event.key !== "Backspace") return;
+          event.preventDefault();
+          focusAfterRemoval(event.currentTarget);
           remove();
         }}
-      >
-        <span className="grid size-4 place-items-center rounded-full border border-(--control-border) bg-(--surface-panel) text-foreground shadow-sm group-hover:bg-accent">
-          <X className="size-2.5" strokeWidth={2.25} />
-        </span>
-      </button>
+      />
+      <AttachmentActions>
+        <RemoveImage name={name} remove={remove} />
+      </AttachmentActions>
       {open ? (
         <Dialog
           open
@@ -141,12 +143,30 @@ function ImageTile({
           />
         </Dialog>
       ) : null}
-    </li>
+    </Attachment>
+  );
+}
+
+/** A 16 px badge on the corner inside a 24 px target. */
+function RemoveImage({ name, remove }: { name: string; remove: () => void }) {
+  return (
+    <AttachmentAction
+      aria-label={"Remove " + name}
+      title={"Remove " + name}
+      onClick={(event) => {
+        if (event.detail === 0) focusAfterRemoval(event.currentTarget);
+        remove();
+      }}
+    >
+      <span className="grid size-4 place-items-center rounded-full border border-(--control-border) bg-(--surface-panel) shadow-sm group-hover/attachment-action:bg-accent">
+        <X className="size-2.5" strokeWidth={2.25} />
+      </span>
+    </AttachmentAction>
   );
 }
 
 function focusAfterRemoval(button: HTMLButtonElement) {
-  const tile = button.closest("li");
+  const tile = button.closest('[data-slot="attachment"]');
   const sibling = tile?.nextElementSibling ?? tile?.previousElementSibling;
   const next =
     sibling?.querySelector<HTMLButtonElement>("button:not(:disabled)") ??
@@ -172,8 +192,7 @@ export function AttachImageButton(props: {
           event.target.value = "";
         }}
       />
-      <Button
-        type="button"
+      <InputGroupButton
         variant="ghost"
         size="icon-sm"
         aria-label="Attach image"
@@ -185,7 +204,7 @@ export function AttachImageButton(props: {
         onClick={() => fileInput.current?.click()}
       >
         <ImagePlus />
-      </Button>
+      </InputGroupButton>
     </>
   );
 }

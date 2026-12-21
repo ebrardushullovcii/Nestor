@@ -3,6 +3,7 @@ import type {
   LiveAssistantStatus,
 } from "@nestor/contracts";
 import { QuestionMode } from "../session/question-mode";
+import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Check } from "lucide-react";
 import { cva } from "class-variance-authority";
 import { AudioSources } from "../settings/capture-settings";
@@ -135,9 +136,9 @@ export function SetupAnswers({
         </p>
       ) : null}
       {!status.answer.ready ? (
-        <p className="pb-3 text-sm text-(--warning-text)">
-          {status.answer.detail}
-        </p>
+        <Alert variant="warning" className="mb-3">
+          <AlertDescription>{status.answer.detail}</AlertDescription>
+        </Alert>
       ) : null}
       <ToggleSetting
         label="Show the popup when the call starts"

@@ -9,6 +9,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
+import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { useLiveValue } from "../state/live-store";
 import { EffortLevels } from "./effort-levels";
 import {
@@ -71,20 +72,21 @@ function RetiredNotice(props: {
 }) {
   const { note, instead } = props.notice;
   return (
-    <p className="mx-1 mb-1 flex flex-wrap items-center gap-x-1 rounded-md border-l-2 border-warning bg-muted/50 px-2 py-1.5 text-xs text-foreground">
-      {note}
-      {instead ? (
-        <Button
-          type="button"
-          size="xs"
-          variant="link"
-          className="h-auto p-0 text-xs"
-          onClick={() => props.pick(instead)}
-        >
-          Use {instead.label}
-        </Button>
-      ) : null}
-    </p>
+    <Alert variant="warning" size="compact">
+      <AlertDescription>
+        {note}
+        {instead ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="link"
+            onClick={() => props.pick(instead)}
+          >
+            Use {instead.label}
+          </Button>
+        ) : null}
+      </AlertDescription>
+    </Alert>
   );
 }
 

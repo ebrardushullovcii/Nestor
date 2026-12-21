@@ -2,6 +2,7 @@ import type { LiveSentApplication } from "@nestor/contracts";
 import { FileText, Send } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@renderer/components/ui/badge";
+import { LoadingNote } from "../shell/loading-note";
 
 type Loaded =
   | { jobId: number; sent: LiveSentApplication | null }
@@ -110,7 +111,9 @@ export function SentApplication({ jobId }: { jobId: number }) {
         What you sent
       </h2>
       {!loaded ? (
-        <p className="text-muted-foreground">Reading the application…</p>
+        <LoadingNote className="text-muted-foreground">
+          Reading the application…
+        </LoadingNote>
       ) : "failed" in loaded ? (
         <p role="alert">Couldn’t read what was sent. Open the tab again.</p>
       ) : !loaded.sent ? (

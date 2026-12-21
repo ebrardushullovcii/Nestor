@@ -7,6 +7,7 @@ import { EyeOff, Eye } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import type { LiveViewState } from "../state/apply-live-event";
+import { Kbd, KbdGroup } from "@renderer/components/ui/kbd";
 
 type VisibilityView = Pick<
   LiveViewState,
@@ -56,9 +57,11 @@ export function AssistantVisibility({
         {hidden ? <Eye /> : <EyeOff />}
         {label}
         {shortcut ? (
-          <kbd className="ml-auto truncate pl-1 font-sans text-xs text-muted-foreground">
-            {shortcutKeys(shortcut).join(" + ")}
-          </kbd>
+          <KbdGroup className="ml-auto min-w-0 overflow-hidden pl-1">
+            {shortcutKeys(shortcut).map((key) => (
+              <Kbd key={key}>{key}</Kbd>
+            ))}
+          </KbdGroup>
         ) : null}
       </Button>
       {!compact && !hidden ? (

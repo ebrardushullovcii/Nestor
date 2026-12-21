@@ -1,31 +1,17 @@
 import type { LiveModelChoice, LiveModelSettings } from "@nestor/contracts";
 import { Check } from "lucide-react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Badge } from "@renderer/components/ui/badge";
-import { Input } from "@renderer/components/ui/input";
-import { cn } from "@renderer/lib/utils";
+import {
+  Command,
+  CommandEmpty,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@renderer/components/ui/command";
+import { Spinner } from "@renderer/components/ui/spinner";
 import { MakerIcon } from "./maker-icon";
 import { filterChoices, isNew, tokenCount } from "./model-choices";
-import { PICKER_ROW, paneNoteVariants } from "./model-styles";
-
-/** Up and Down move between the search box and the rows; Enter in the box picks the first row. */
-function moveFocus(event: KeyboardEvent<HTMLElement>) {
-  if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
-  const area = event.currentTarget.closest("[data-slot=model-list]");
-  const stops = [
-    ...(area?.querySelectorAll<HTMLElement>("input, [role=list] button") ?? []),
-  ];
-  const at = stops.indexOf(document.activeElement as HTMLElement);
-  if (event.key === "Enter") {
-    if (at !== 0) return;
-    event.preventDefault();
-    stops[1]?.click();
-    return;
-  }
-  event.preventDefault();
-  const step = event.key === "ArrowDown" ? 1 : -1;
-  stops[Math.min(Math.max(at + step, 0), stops.length - 1)]?.focus();
-}
 
 function ChoiceRow(props: {
   item: LiveModelChoice;
@@ -35,18 +21,17 @@ function ChoiceRow(props: {
 }) {
   const { item } = props;
   return (
-    <button
-      type="button"
+    <CommandItem
+      value={`${item.providerId}:${item.model}`}
       aria-current={props.current || undefined}
-      onClick={() => props.choose(item)}
-      className={cn(PICKER_ROW, "w-full min-w-0")}
+      onSelect={() => props.choose(item)}
     >
       <MakerIcon maker={item.maker} />
-      <span className="min-w-0 truncate text-sm" title={item.model}>
+      <span className="min-w-0 truncate" title={item.model}>
         {item.label}
       </span>
       {props.current ? (
-        <Check aria-hidden className="size-3.5 shrink-0" />
+        <Check aria-hidden className="size-3.5 shrink-0 text-foreground" />
       ) : null}
       {props.provider ? (
         <span className="min-w-0 shrink truncate text-xs text-muted-foreground">
@@ -61,7 +46,7 @@ function ChoiceRow(props: {
       >
         {tokenCount(item.contextWindowTokens)}
       </span>
-    </button>
+    </CommandItem>
   );
 }
 
@@ -74,42 +59,53 @@ type ListProps = {
   choose: (item: LiveModelChoice) => void;
 };
 
-function note(text: string, tone?: "destructive") {
-  return <p className={paneNoteVariants({ tone })}>{text}</p>;
-}
-
-function Rows(props: ListProps) {
-  if (!props.choices)
-    return props.failed
-      ? note("Models could not load.", "destructive")
-      : note("Loading models…");
-  const list = filterChoices(props.choices, props.maker, props.query);
-  if (!list.length)
-    return note(
-      props.choices.length
-        ? "No model matches."
-        : "Use + to add a provider key and switch models.",
+/** Loading, failed, no match or nothing to pick: cmdk shows it only when no row is listed. */
+function Note(props: { choices: ListProps["choices"]; failed: boolean }) {
+  if (!props.choices && !props.failed)
+    return (
+      <CommandEmpty>
+        <Spinner aria-hidden />
+        Loading models…
+      </CommandEmpty>
     );
-  const providers = new Set(props.choices.map((item) => item.provider)).size;
+  if (!props.choices)
+    return (
+      <CommandEmpty className="text-destructive">
+        Models could not load.
+      </CommandEmpty>
+    );
   return (
-    <div role="list" className="flex flex-col gap-0.5">
-      {list.map((item) => (
-        <ChoiceRow
-          key={`${item.providerId}:${item.model}`}
-          item={item}
-          provider={providers > 1}
-          current={
-            item.providerId === props.current.providerId &&
-            item.model === props.current.model
-          }
-          choose={props.choose}
-        />
-      ))}
-    </div>
+    <CommandEmpty>
+      {props.choices.length
+        ? "No model matches."
+        : "Use + to add a provider key and switch models."}
+    </CommandEmpty>
   );
 }
 
-/** Search over the chosen maker's models (or all), newest first, retired ones left out. */
+function Rows(props: ListProps) {
+  if (!props.choices) return null;
+  const list = filterChoices(props.choices, props.maker, props.query);
+  const providers = new Set(props.choices.map((item) => item.provider)).size;
+  return list.map((item) => (
+    <ChoiceRow
+      key={`${item.providerId}:${item.model}`}
+      item={item}
+      provider={providers > 1}
+      current={
+        item.providerId === props.current.providerId &&
+        item.model === props.current.model
+      }
+      choose={props.choose}
+    />
+  ));
+}
+
+/**
+ * Search over the chosen maker's models (or all), newest first, retired ones
+ * left out. We filter ourselves; cmdk only moves the highlight (Up, Down,
+ * Enter picks).
+ */
 export function ModelList(
   props: ListProps & {
     setQuery: (query: string) => void;
@@ -117,24 +113,24 @@ export function ModelList(
   },
 ) {
   return (
-    <div
+    <Command
       data-slot="model-list"
-      onKeyDown={moveFocus}
-      className="flex min-h-0 min-w-0 flex-col [grid-area:list]"
+      label="Search models"
+      shouldFilter={false}
+      className="[grid-area:list]"
     >
-      <div className="flex h-12 shrink-0 items-center border-b border-border/70 px-2">
-        <Input
-          autoFocus
-          aria-label="Search models"
-          placeholder="Search models…"
-          value={props.query}
-          onChange={(event) => props.setQuery(event.target.value)}
-        />
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
-        {props.notice}
+      <CommandInput
+        autoFocus
+        aria-label="Search models"
+        placeholder="Search models…"
+        value={props.query}
+        onValueChange={props.setQuery}
+      />
+      {props.notice ? <div className="shrink-0 p-1">{props.notice}</div> : null}
+      <CommandList>
+        <Note choices={props.choices} failed={props.failed} />
         <Rows {...props} />
-      </div>
-    </div>
+      </CommandList>
+    </Command>
   );
 }

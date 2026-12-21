@@ -3,7 +3,11 @@ import type { LiveJobLink } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { Item } from "@renderer/components/ui/item";
 import { cva } from "class-variance-authority";
+import { LoadingNote } from "../shell/loading-note";
+
+const LOADING = "Loading jobs…";
 
 /** A linked job: a framed card in setup, one quiet line in a review header. */
 const linkedVariants = cva("", {
@@ -31,10 +35,10 @@ function useJobSearch() {
   const [rows, setRows] = useState<LiveJobLink[]>([]);
   const [cursor, setCursor] = useState<string>();
   const [next, setNext] = useState<string | null>(null);
-  const [status, setStatus] = useState("Loading jobs…");
+  const [status, setStatus] = useState<string>(LOADING);
   useEffect(() => {
     let current = true;
-    setStatus("Loading jobs…");
+    setStatus(LOADING);
     async function load() {
       try {
         const page = await window.nestor.liveAssistant.searchJobs({
@@ -84,19 +88,22 @@ function JobResults(props: { select: (job: LiveJobLink) => void }) {
         }}
         onChange={(event) => change(event.target.value)}
       />
-      <span className="text-xs text-muted-foreground">
-        {status || (text ? "Matching jobs" : "Recent applications")}
-      </span>
+      {status === LOADING ? (
+        <LoadingNote className="text-xs text-muted-foreground">
+          {status}
+        </LoadingNote>
+      ) : (
+        <span className="text-xs text-muted-foreground">
+          {status || (text ? "Matching jobs" : "Recent applications")}
+        </span>
+      )}
       <div className="grid max-h-44 overflow-y-auto">
         {rows.map((job) => (
-          <button
-            type="button"
-            className="rounded-(--radius-button) px-2 py-1.5 text-left text-sm hover:bg-accent focus-ring"
-            key={job.id}
-            onClick={() => props.select(job)}
-          >
-            {job.company} · {job.title}
-          </button>
+          <Item asChild size="sm" key={job.id}>
+            <button type="button" onClick={() => props.select(job)}>
+              {job.company} · {job.title}
+            </button>
+          </Item>
         ))}
         {next ? (
           <Button

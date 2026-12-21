@@ -33,6 +33,7 @@ import {
 } from "./state/use-call-workspace";
 import { useLiveStore } from "./state/live-store";
 import { useOpenRound } from "./state/use-open-round";
+import { LoadingNote } from "./shell/loading-note";
 
 type WorkspaceProps = {
   jobSettings: ReactNode;
@@ -157,9 +158,9 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
             className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
           >
             {snapshot.status === "loading" ? (
-              <p role="status" className="p-4 text-sm text-muted-foreground">
+              <LoadingNote className="p-4 text-sm text-muted-foreground">
                 Loading Live Assistant…
-              </p>
+              </LoadingNote>
             ) : null}
             {snapshot.status === "error" ? (
               <p role="alert" className="p-4 text-sm text-destructive">

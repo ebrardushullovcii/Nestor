@@ -1,6 +1,7 @@
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
 import { useState } from "react";
-import { Sparkles } from "lucide-react";
+import { CircleAlert, Sparkles } from "lucide-react";
+import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
@@ -54,18 +55,20 @@ export function CurrentQuestion() {
         </>
       ) : null}
       {failed ? (
-        <p role="alert" className="text-xs text-destructive">
-          Couldn’t answer.{" "}
-          <Button
-            type="button"
-            variant="link"
-            size="xs"
-            className="h-auto p-0 text-xs text-destructive"
-            onClick={() => setFailed(false)}
-          >
-            Dismiss
-          </Button>
-        </p>
+        <Alert variant="destructive" size="inline">
+          <CircleAlert aria-hidden />
+          <AlertDescription>
+            Couldn’t answer.
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              onClick={() => setFailed(false)}
+            >
+              Dismiss
+            </Button>
+          </AlertDescription>
+        </Alert>
       ) : null}
     </div>
   );

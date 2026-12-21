@@ -11,6 +11,7 @@ import {
   navRowVariants,
 } from "../shell/nav-row";
 import { useHistory } from "./use-history";
+import { LoadingNote } from "../shell/loading-note";
 
 export function SavedCall({
   call,
@@ -90,10 +91,15 @@ export function SavedCalls({
   const rows = history.sessions?.filter((call) => call.endedAt);
   return (
     <div className="grid min-w-0 gap-1">
-      {!history.failed && !rows?.length ? (
+      {!history.failed && rows && !rows.length ? (
         <p className="text-sm text-muted-foreground">
-          {rows ? "No saved calls for this job." : "Loading calls…"}
+          No saved calls for this job.
         </p>
+      ) : null}
+      {!history.failed && !rows ? (
+        <LoadingNote className="text-sm text-muted-foreground">
+          Loading calls…
+        </LoadingNote>
       ) : null}
       {rows?.map((call) => (
         <SavedCall key={call.id} call={call} nav={nav} />

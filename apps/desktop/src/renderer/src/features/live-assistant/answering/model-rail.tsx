@@ -1,5 +1,10 @@
 import { LayoutGrid, Plus } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "@renderer/components/ui/button";
+import {
+  ToggleGroup,
+  ToggleGroupItem,
+} from "@renderer/components/ui/toggle-group";
 import {
   Tooltip,
   TooltipContent,
@@ -7,28 +12,32 @@ import {
 } from "@renderer/components/ui/tooltip";
 import { MakerIcon } from "./maker-icon";
 
-/** A square logo button; the bar on its right marks the chosen maker, as in T3 Code. */
-function RailButton(props: {
+/** The rail's value for "every maker"; a maker name never starts with a space. */
+const ALL = " all";
+
+function Tip(props: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{props.children}</TooltipTrigger>
+      <TooltipContent side="left">{props.label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function RailItem(props: {
+  value: string;
   label: string;
-  pressed: boolean;
-  onClick: () => void;
   children: ReactNode;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={props.label}
-          aria-pressed={props.pressed}
-          onClick={props.onClick}
-          className="relative flex aspect-square w-full shrink-0 items-center justify-center rounded-md text-foreground-soft transition-colors after:absolute after:-right-1 after:h-5 after:w-0.75 after:rounded-full after:bg-primary after:opacity-0 hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs aria-pressed:after:opacity-100"
-        >
-          {props.children}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="left">{props.label}</TooltipContent>
-    </Tooltip>
+    <Tip label={props.label}>
+      <ToggleGroupItem
+        value={props.value}
+        aria-label={props.label}
+      >
+        {props.children}
+      </ToggleGroupItem>
+    </Tip>
   );
 }
 
@@ -41,38 +50,44 @@ export function ModelRail(props: {
 }) {
   return (
     <div className="flex w-11 flex-col border-r border-border/70 bg-muted/30 [grid-area:rail]">
-      <div
-        role="group"
+      <ToggleGroup
+        type="single"
+        orientation="vertical"
+        variant="rail"
+        size="square"
+        spacing={1}
+        role="radiogroup"
         aria-label="Model maker"
-        className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain p-1 [scrollbar-width:none]"
+        value={props.maker ?? ALL}
+        // Pressing the chosen logo again keeps it chosen.
+        onValueChange={(value) => {
+          if (value) props.pick(value === ALL ? null : value);
+        }}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1 [scrollbar-width:none]"
       >
-        <RailButton
-          label="All models"
-          pressed={props.maker === null}
-          onClick={() => props.pick(null)}
-        >
+        <RailItem value={ALL} label="All models">
           <LayoutGrid aria-hidden className="size-4" />
-        </RailButton>
+        </RailItem>
         <div aria-hidden className="mx-1 shrink-0 border-b border-border/70" />
         {props.makers.map((maker) => (
-          <RailButton
-            key={maker}
-            label={maker}
-            pressed={props.maker === maker}
-            onClick={() => props.pick(maker)}
-          >
+          <RailItem key={maker} value={maker} label={maker}>
             <MakerIcon maker={maker} className="size-5" />
-          </RailButton>
+          </RailItem>
         ))}
-      </div>
+      </ToggleGroup>
       <div className="shrink-0 border-t border-border/70 p-1">
-        <RailButton
-          label="Add a provider"
-          pressed={false}
-          onClick={props.addProvider}
-        >
-          <Plus aria-hidden className="size-4" />
-        </RailButton>
+        {/* An action, not a filter, so it stays a plain button. */}
+        <Tip label="Add a provider">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Add a provider"
+            onClick={props.addProvider}
+          >
+            <Plus aria-hidden />
+          </Button>
+        </Tip>
       </div>
     </div>
   );

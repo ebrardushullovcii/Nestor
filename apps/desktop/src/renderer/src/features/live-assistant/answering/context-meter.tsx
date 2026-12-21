@@ -1,6 +1,8 @@
 import type { LiveAnswerContext } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { Progress } from "@renderer/components/ui/progress";
+import { cn } from "@renderer/lib/utils";
 
 /** How much of the answer model's live window the last request used. */
 type Usage = { chars: number; limit: number };
@@ -61,27 +63,20 @@ export function WindowCount({ usage }: { usage: Usage }) {
       <div className="flex items-center justify-between gap-2">
         <span>Call history</span>
         <span
-          className={
-            "tabular-nums " +
-            (near ? "text-(--warning-text)" : "text-muted-foreground")
-          }
+          className={cn(
+            "tabular-nums",
+            near ? "text-(--warning-text)" : "text-muted-foreground",
+          )}
         >
           {thousands(usage.chars)} / {thousands(usage.limit)} characters ·{" "}
           {percent(usage)}
         </span>
       </div>
-      <div
+      <Progress
         aria-hidden
-        className="h-1 overflow-hidden rounded-full bg-(--border)"
-      >
-        <div
-          className={
-            "h-full rounded-full " +
-            (near ? "bg-(--warning-text)" : "bg-primary")
-          }
-          style={{ width: Math.min(windowShare(usage), 1) * 100 + "%" }}
-        />
-      </div>
+        value={Math.min(windowShare(usage), 1) * 100}
+        tone={near ? "warning" : "default"}
+      />
       {usage.chars > usage.limit ? (
         <p className="text-xs text-muted-foreground">
           Over the limit while the summary is written. Up to{" "}

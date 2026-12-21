@@ -5,6 +5,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@renderer/components/ui/tooltip";
+import { useMessageScroller } from "@renderer/components/ui/message-scroller";
 
 type Pane = RefObject<HTMLDivElement | null>;
 
@@ -42,11 +43,31 @@ function useActiveTurn(list: Pane, count: number) {
   return active;
 }
 
-function jump(list: Pane, id: string) {
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  list.current
-    ?.querySelector(`[data-turn-id="${CSS.escape(id)}"]`)
-    ?.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+/**
+ * Brings a question to the top. One the list cannot lift that far goes to the
+ * end instead, which resumes following and leaves no blank space below it.
+ */
+function useJump(list: Pane) {
+  const { scrollToEnd, scrollToMessage } = useMessageScroller();
+  return (id: string) => {
+    const pane = list.current;
+    const item = pane?.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(id)}"]`,
+    );
+    if (!pane || !item) return;
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior: ScrollBehavior = reduce ? "auto" : "smooth";
+    const options = { behavior, scrollMargin: 4 };
+    const content = getComputedStyle(item.parentElement ?? pane);
+    const top =
+      item.getBoundingClientRect().top -
+      pane.getBoundingClientRect().top +
+      pane.scrollTop -
+      (parseFloat(content.paddingTop) || 0) -
+      options.scrollMargin;
+    if (top >= pane.scrollHeight - pane.clientHeight - 1) scrollToEnd(options);
+    else scrollToMessage(id, { ...options, align: "start" });
+  };
 }
 
 const title = (turn: LiveTurn) =>
@@ -66,6 +87,7 @@ export function QuestionRail({
 }) {
   const asked = railTurns(turns);
   const active = useActiveTurn(list, asked.length);
+  const jump = useJump(list);
   if (asked.length < 2) return null;
   return (
     <nav
@@ -79,7 +101,7 @@ export function QuestionRail({
               type="button"
               aria-label={`Question ${index + 1}: ${title(turn)}`}
               aria-current={active === turn.id ? "location" : undefined}
-              onClick={() => jump(list, turn.id)}
+              onClick={() => jump(turn.id)}
               className="group/rail flex max-h-3 min-h-1 w-5 flex-1 items-center justify-end rounded-sm focus-ring"
             >
               <span className="h-0.5 w-2.5 rounded-full bg-muted-foreground/45 transition-[width,background-color] duration-150 group-hover/rail:w-4 group-hover/rail:bg-foreground-soft group-aria-[current]/rail:w-4 group-aria-[current]/rail:bg-primary" />

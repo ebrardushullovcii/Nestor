@@ -6,14 +6,6 @@ export const CALL_TABS =
 export const CALL_TAB =
   "px-0 text-(length:--text-small) font-medium text-muted-foreground hover:text-primary data-[state=on]:font-semibold data-[state=on]:text-primary";
 
-/** The question box: one rounded field holding attach, text and send. */
-export const CALL_COMPOSER =
-  "flex min-w-0 flex-none items-end gap-1.5 rounded-(--radius-panel) border border-(--call-field-border) bg-(--field) p-1.5 shadow-xs focus-within:border-(--field-focus-border) focus-within:shadow-(--field-focus-shadow) popup-short:p-0.75";
-export const COMPOSER_FIELD =
-  "h-auto min-w-0 flex-1 border-0 bg-transparent p-1.5 text-(length:--text-small) leading-5 shadow-none outline-none focus-visible:bg-transparent focus-visible:shadow-none disabled:bg-transparent";
-export const COMPOSER_SEND =
-  "rounded-(--radius-button) bg-(--primary-fill) text-(--primary-fill-foreground) enabled:hover:bg-(--primary-fill-hover) disabled:bg-(--primary-fill) disabled:text-(--primary-fill-foreground) disabled:opacity-65 aria-disabled:bg-(--primary-fill) aria-disabled:text-(--primary-fill-foreground)";
-
 /**
  * A native select inside the popup's quick settings. Radix `Select` would
  * portal its list outside the flyout and close the hover preview.

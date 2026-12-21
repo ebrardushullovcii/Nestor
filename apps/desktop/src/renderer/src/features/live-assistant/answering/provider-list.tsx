@@ -3,6 +3,17 @@ import { ExternalLink } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemMedia,
+  ItemTitle,
+} from "@renderer/components/ui/item";
+import { Spinner } from "@renderer/components/ui/spinner";
+import { LoadingNote } from "../shell/loading-note";
 import { ProviderIcon } from "./maker-icon";
 import { useProviders } from "./use-providers";
 
@@ -33,7 +44,10 @@ function KeyForm(props: {
       .then((connected) => connected && props.done());
   };
   return (
-    <form onSubmit={submit} className="flex flex-wrap items-center gap-2 pt-2">
+    <form
+      onSubmit={submit}
+      className="flex basis-full flex-wrap items-center gap-2"
+    >
       <Input
         autoFocus
         type="password"
@@ -45,7 +59,14 @@ function KeyForm(props: {
         className="min-w-0 flex-1 basis-48"
       />
       <Button type="submit" size="field" disabled={!key.trim() || busy}>
-        {busy ? "Checking…" : "Connect"}
+        {busy ? (
+          <>
+            <Spinner aria-hidden />
+            Checking…
+          </>
+        ) : (
+          "Connect"
+        )}
       </Button>
       <Button
         type="button"
@@ -71,15 +92,19 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
       : null;
   const removable = item.connected && !item.fromEnvironment;
   return (
-    <li className="py-3 first:pt-0 last:pb-0">
-      <div className="flex items-center gap-3">
+    <Item role="listitem" variant="list" size="flush">
+      <ItemMedia>
         <ProviderIcon providerId={item.providerId} className="size-5" />
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium">{item.label}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {statusLine(item)}
-          </p>
-        </div>
+      </ItemMedia>
+      <ItemContent>
+        <ItemTitle>
+          {item.label}
+        </ItemTitle>
+        <ItemDescription>
+          {statusLine(item)}
+        </ItemDescription>
+      </ItemContent>
+      <ItemActions>
         {removable ? (
           <Button
             type="button"
@@ -102,16 +127,16 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
             {adding ? "Cancel" : "Add key"}
           </Button>
         ) : null}
-      </div>
+      </ItemActions>
       {adding && !item.connected ? (
         <KeyForm item={item} state={state} done={() => setAdding(false)} />
       ) : null}
       {problem ? (
-        <p role="alert" className="pt-2 text-xs text-destructive">
+        <p role="alert" className="basis-full text-xs text-destructive">
           {problem}
         </p>
       ) : null}
-    </li>
+    </Item>
   );
 }
 
@@ -123,12 +148,16 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
 export function ProviderList() {
   const state = useProviders();
   if (!state.providers)
-    return <p className="text-xs text-muted-foreground">Loading providers…</p>;
+    return (
+      <LoadingNote className="text-xs text-muted-foreground">
+        Loading providers…
+      </LoadingNote>
+    );
   return (
-    <ul aria-label="AI providers" className="divide-y divide-border/70">
+    <ItemGroup aria-label="AI providers">
       {state.providers.map((item) => (
         <ProviderRow key={item.providerId} item={item} state={state} />
       ))}
-    </ul>
+    </ItemGroup>
   );
 }

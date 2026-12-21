@@ -1,6 +1,5 @@
 import { ArrowRightLeft, AudioLines } from "lucide-react";
 import type { ReactNode } from "react";
-import { cva } from "class-variance-authority";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { Bubble, BubbleContent } from "@renderer/components/ui/bubble";
 import {
@@ -9,6 +8,11 @@ import {
   MessageContent,
   MessageFooter,
 } from "@renderer/components/ui/message";
+import {
+  Marker,
+  MarkerContent,
+  MarkerIcon,
+} from "@renderer/components/ui/marker";
 import { CopyMessage } from "./copy-message";
 
 export function ChatQuestion({
@@ -71,19 +75,6 @@ export function ReplyFooter({
 }
 
 type Handoff = "pending" | "done" | "failed";
-const handoffVariants = cva(
-  "flex items-center gap-2 text-xs before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border",
-  {
-    variants: {
-      state: {
-        pending: "text-muted-foreground",
-        done: "text-muted-foreground",
-        failed: "text-destructive",
-      },
-    },
-    defaultVariants: { state: "done" },
-  },
-);
 const HANDOFF_NOTE: Record<Handoff, string> = {
   pending: " · handing over the call…",
   done: "",
@@ -100,18 +91,22 @@ export function ModelHandoff(props: {
   state: Handoff;
 }) {
   return (
-    <p
+    <Marker
+      variant="separator"
+      size="sm"
+      tone={props.state === "failed" ? "destructive" : "muted"}
       role="separator"
       data-handoff={props.state}
       title="The whole call so far went to the new model."
-      className={handoffVariants({ state: props.state })}
     >
-      <ArrowRightLeft aria-hidden className="size-3 shrink-0" />
-      <span className="min-w-0 truncate">
+      <MarkerIcon>
+        <ArrowRightLeft />
+      </MarkerIcon>
+      <MarkerContent>
         {props.from} → {props.to}
         {HANDOFF_NOTE[props.state]}
-      </span>
-    </p>
+      </MarkerContent>
+    </Marker>
   );
 }
 

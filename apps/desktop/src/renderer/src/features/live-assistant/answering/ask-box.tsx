@@ -15,14 +15,12 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { Button } from "@renderer/components/ui/button";
-import { Textarea } from "@renderer/components/ui/textarea";
-import { cn } from "@renderer/lib/utils";
 import {
-  CALL_COMPOSER,
-  COMPOSER_FIELD,
-  COMPOSER_SEND,
-} from "../shell/call-styles";
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@renderer/components/ui/input-group";
 
 /** Type a question, attach or paste images, or answer from a screenshot. */
 function useQuestion() {
@@ -97,17 +95,16 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
           {error}
         </p>
       ) : null}
-      <div className={CALL_COMPOSER}>
-        <AttachImageButton disabled={props.disabled} onFiles={draft.attach} />
-        <Textarea
+      <InputGroup size="composer">
+        <InputGroupAddon>
+          <AttachImageButton disabled={props.disabled} onFiles={draft.attach} />
+        </InputGroupAddon>
+        <InputGroupTextarea
           aria-label="Question"
           title={shortcutHint("New line", "Shift+Enter")}
           maxLength={16000}
           rows={1}
-          className={cn(
-            COMPOSER_FIELD,
-            "max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-short:max-h-11",
-          )}
+          className="max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-short:max-h-11"
           disabled={props.disabled}
           onChange={(event) => draft.setQuestion(event.target.value)}
           onKeyDown={draft.onKeyDown}
@@ -117,17 +114,19 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
           }
           value={draft.question}
         />
-        <Button
-          type="submit"
-          size="icon-sm"
-          aria-label="Ask"
-          className={COMPOSER_SEND}
-          title={shortcutHint("Send question", "Enter")}
-          disabled={props.disabled || empty}
-        >
-          <SendHorizontal />
-        </Button>
-      </div>
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton
+            type="submit"
+            variant="primary"
+            size="icon-sm"
+            aria-label="Ask"
+            title={shortcutHint("Send question", "Enter")}
+            disabled={props.disabled || empty}
+          >
+            <SendHorizontal />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
       <div className="flex min-w-0 items-center gap-1">
         <ModelSwitch />
         <SendNote />

@@ -7,6 +7,7 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
 import { InterviewSearch, type JobNavigation } from "../shell/job-list";
 import { CalendarPanel } from "./schedule-calendar";
+import { LoadingNote } from "../shell/loading-note";
 
 type OverviewProps = JobNavigation & {
   rail: boolean;
@@ -69,7 +70,7 @@ export function InterviewOverview(props: OverviewProps) {
                 </Button>
               </div>
             ) : schedule.status === "loading" ? (
-              <p role="status">Loading interviews…</p>
+              <LoadingNote>Loading interviews…</LoadingNote>
             ) : (
               <Agenda nav={props} day={day} />
             )}
