@@ -2,7 +2,6 @@ import {
   WorkspaceFrame,
   SHELL_CONTENT_CLASS,
 } from "@renderer/components/workspace/workspace-frame";
-import "@renderer/styles/live-assistant.css";
 import { useWorkspaceSidebar } from "@renderer/components/workspace/use-workspace-sidebar";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { ThemeProvider } from "@renderer/app/theme-provider";

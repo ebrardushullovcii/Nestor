@@ -51,4 +51,4 @@ export const briefSlots = {
 
 /** Suggestions in a short popup: text and actions share one row. */
 export const SUGGESTION =
-  "grid min-w-0 gap-0.5 rounded-(--radius-panel) border border-(--call-guide) bg-(--surface-panel-raised) px-2.5 py-2 popup-short:*:first:col-span-full popup-short:has-[[data-slot=suggestion-actions]]:grid-cols-[minmax(0,1fr)_auto] popup-short:has-[[data-slot=suggestion-actions]]:items-center popup-short:has-[[data-slot=suggestion-actions]]:gap-x-1 popup-short:has-[[data-slot=suggestion-actions]]:px-1.5 popup-short:has-[[data-slot=suggestion-actions]]:py-1";
+  "grid min-w-0 gap-0.5 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel-raised) px-2.5 py-2 popup-short:*:first:col-span-full popup-short:has-[[data-slot=suggestion-actions]]:grid-cols-[minmax(0,1fr)_auto] popup-short:has-[[data-slot=suggestion-actions]]:items-center popup-short:has-[[data-slot=suggestion-actions]]:gap-x-1 popup-short:has-[[data-slot=suggestion-actions]]:px-1.5 popup-short:has-[[data-slot=suggestion-actions]]:py-1";

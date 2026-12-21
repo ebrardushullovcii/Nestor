@@ -15,6 +15,34 @@ import {
   ItemTitle,
 } from "@renderer/components/ui/item";
 import { entryKey } from "./schedule";
+
+const NEAR_DAYS: Record<number, string> = {
+  [-1]: "Yesterday",
+  0: "Today",
+  1: "Tomorrow",
+};
+
+/**
+ * Worded as Job Finder's Schedule names its days: "Today" with "Mon Dec 21"
+ * muted beside it, otherwise "Thursday" with "Dec 24" ("Jan 8, 2027" outside
+ * this year). Both keys are local start-of-day timestamps.
+ */
+function dayHeading(key: number, today: number) {
+  const date = new Date(key);
+  const sameYear = date.getFullYear() === new Date(today).getFullYear();
+  const detail = date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: sameYear ? undefined : "numeric",
+  });
+  const near = NEAR_DAYS[Math.round((key - today) / 86_400_000)];
+  if (near) {
+    const weekday = date.toLocaleDateString(undefined, { weekday: "short" });
+    return { label: near, detail: `${weekday} ${detail}` };
+  }
+  const weekday = date.toLocaleDateString(undefined, { weekday: "long" });
+  return { label: weekday, detail };
+}
 function InterviewRow({
   entry,
   nav,
@@ -25,12 +53,17 @@ function InterviewRow({
   const { job, round, dueAt, place } = entry;
 
   return (
-    <Item asChild variant="list" size="lg">
+    // Job Finder's Schedule row: its inset, height, divider and time face.
+    <Item
+      asChild
+      variant="list"
+      className="min-h-14 gap-x-3 border-(--surface-panel-border)/60 px-3.5 py-2.5"
+    >
       <button type="button" onClick={() => nav.open(entry)}>
         {dueAt ? (
           <time
             dateTime={dueAt}
-            className="w-20 shrink-0 text-sm font-medium tabular-nums text-primary"
+            className="w-24 shrink-0 text-(length:--text-small) leading-5 font-medium tabular-nums text-foreground"
           >
             {new Date(dueAt).toLocaleTimeString(undefined, {
               hour: "numeric",
@@ -57,17 +90,27 @@ function InterviewRow({
 
 function RoundGroup({
   title,
+  detail,
   rows,
   nav,
 }: {
   title: string;
+  detail?: string;
   rows: LiveInterviewEntry[];
   nav: JobNavigation;
 }) {
   return (
     <section className="grid min-w-0 gap-2">
-      <h2 className="text-sm font-medium text-foreground-soft">{title}</h2>
-      <div className="grid min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel)">
+      {/* Job Finder's Schedule day heading: a name, then the date muted. */}
+      <h2 className="flex items-baseline gap-2 text-sm leading-5 font-semibold text-foreground">
+        {title}
+        {detail ? (
+          <span className="text-(length:--text-small) leading-5 font-normal text-foreground-soft tabular-nums">
+            {detail}
+          </span>
+        ) : null}
+      </h2>
+      <div className="surface-panel-shell grid min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">
         {rows.map((entry) => (
           <InterviewRow key={entryKey(entry)} entry={entry} nav={nav} />
         ))}
@@ -85,21 +128,13 @@ export function Agenda({
 }) {
   const { days, upcoming, past, waiting, today, query } = nav.schedule;
   const group = (key: number) => {
-    const date = new Date(key);
-    const label = date.toLocaleDateString(undefined, {
-      month: "long",
-      day: "numeric",
-      weekday: "long",
-      year:
-        date.getFullYear() === new Date(today).getFullYear()
-          ? undefined
-          : "numeric",
-    });
+    const heading = dayHeading(key, today);
     return (
       <RoundGroup
         key={key}
         nav={nav}
-        title={key === today ? "Today · " + label : label}
+        title={heading.label}
+        detail={heading.detail}
         rows={days.get(key) ?? []}
       />
     );
@@ -137,7 +172,7 @@ export function Agenda({
       ) : null}
       {past.length ? (
         <details open={!upcoming.length && !waiting.length}>
-          <summary className="cursor-pointer text-sm font-medium text-foreground-soft">
+          <summary className="cursor-pointer text-sm leading-5 font-semibold text-foreground-soft">
             Earlier interviews
           </summary>
           <div className="mt-3 grid gap-4">{past.map(group)}</div>

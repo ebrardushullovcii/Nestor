@@ -29,7 +29,7 @@ const inputGroupVariants = cva(
       size: {
         default: "h-10 has-[>textarea]:h-auto",
         composer:
-          "h-auto flex-none items-end gap-1.5 rounded-(--radius-panel) border-(--call-field-border) p-1.5 shadow-xs popup-short:p-0.75 has-[>[data-align=inline-end]]:[&>input]:pr-1.5",
+          "h-auto flex-none items-end gap-1.5 rounded-(--radius-panel) p-1.5 shadow-xs popup-short:p-0.75 has-[>[data-align=inline-end]]:[&>input]:pr-1.5",
       },
     },
     defaultVariants: { size: "default" },
@@ -154,10 +154,7 @@ function InputGroupInput({
   return (
     <Input
       data-slot="input-group-control"
-      className={cn(
-        CONTROL_CLASS,
-        className,
-      )}
+      className={cn(CONTROL_CLASS, className)}
       {...props}
     />
   );
@@ -170,11 +167,7 @@ function InputGroupTextarea({
   return (
     <Textarea
       data-slot="input-group-control"
-      className={cn(
-        "resize-none py-3",
-        CONTROL_CLASS,
-        className,
-      )}
+      className={cn("resize-none py-3", CONTROL_CLASS, className)}
       {...props}
     />
   );

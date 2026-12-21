@@ -93,7 +93,7 @@ export function JobRounds({
       (row) => "item" in row && entryKey(row.item) === nav.session?.roundKey,
     );
   return (
-    <div className="grid min-w-0 ml-3 gap-0.5 border-l border-(--call-guide) pl-2">
+    <div className="grid min-w-0 ml-3 gap-0.5 border-l border-(--surface-panel-border) pl-2">
       <MoreCalls history={history} />
       {rows.map((item) =>
         "call" in item ? (

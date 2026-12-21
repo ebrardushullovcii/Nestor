@@ -72,7 +72,7 @@ function CallView(props: {
       <div className="grid min-h-0 flex-1 min-[760px]:grid-cols-[minmax(17rem,43fr)_minmax(0,57fr)]">
         <section
           aria-label={view.brief ? "Call reference" : "Transcript"}
-          className="flex max-h-72 min-h-0 min-w-0 flex-col border-b border-(--border-subtle) bg-(--call-transcript) min-[760px]:max-h-none min-[760px]:border-r min-[760px]:border-b-0"
+          className="flex max-h-72 min-h-0 min-w-0 flex-col border-b border-(--border-subtle) bg-(--surface-muted) min-[760px]:max-h-none min-[760px]:border-r min-[760px]:border-b-0"
         >
           <CallReference
             brief={view.brief}
