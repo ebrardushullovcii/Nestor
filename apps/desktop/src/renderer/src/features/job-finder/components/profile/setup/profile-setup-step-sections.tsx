@@ -315,7 +315,8 @@ export function ProfileSetupImportStep(props: {
               No resume imported yet
             </p>
             <p className="mt-1 text-sm leading-6 text-foreground-soft">
-              Import a PDF or Word file below to pre-fill your profile, or continue to Basics to enter details yourself.
+              Import a PDF or Word file below to pre-fill your profile, or
+              continue to Basics to enter details yourself.
             </p>
           </div>
         )}
@@ -385,8 +386,8 @@ export function ProfileSetupImportStep(props: {
                 className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
               />
               <span>
-                The file was saved, but Job Finder could not read text from it, so
-                nothing was extracted into your profile yet.
+                The file was saved, but Job Finder could not read text from it,
+                so nothing was extracted into your profile yet.
               </span>
             </p>
             <p className="mt-1 text-foreground-soft">
@@ -512,10 +513,11 @@ export function ProfileSetupEssentialsStep(props: {
       <CardHeader className="gap-2 border-b border-border/30 pb-5">
         <CardTitle>Basics</CardTitle>
         <CardDescription>
-          Name, contact details, address, links, and summary. These go on every
-          resume and application, and they are the same fields you will find
-          later under Profile › Basics. Date of birth, citizenship, street and
-          postal code are optional and only fill application forms.
+          Name, contact details, links, summary, and your city, region and
+          country go on every resume and application. Street, postal code, date
+          of birth and citizenship are optional and only fill application forms
+          that ask for them; they never appear on a resume. These are the same
+          fields you will find later under Profile › Basics.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 pt-6">

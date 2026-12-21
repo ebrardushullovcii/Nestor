@@ -9,8 +9,7 @@ import { Input } from "@renderer/components/ui/input";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { useEffect, useState } from "react";
 
-const MONTHLY_BUDGET_STORAGE_KEY =
-  "nestor.job-finder.ai-monthly-budget-usd.v1";
+const MONTHLY_BUDGET_STORAGE_KEY = "nestor.job-finder.ai-monthly-budget-usd.v1";
 const BUDGET_PRESETS_USD = [10, 25, 50, 100] as const;
 
 const STAGE_LABELS: Record<AiUsageStageBucket, string> = {
@@ -295,7 +294,7 @@ export function SettingsAiSpendSummary(props: {
                   className="justify-self-start text-xs tabular-nums text-foreground-soft"
                   tabIndex={0}
                 >
-                  {formatTokens(usage.last30d.inputTokens)} in ·{" "}
+                  {formatTokens(usage.last30d.inputTokens)} tokens in ·{" "}
                   {formatTokens(usage.last30d.outputTokens)} out
                 </span>
               </HintTip>
@@ -321,11 +320,13 @@ export function SettingsAiSpendSummary(props: {
                     className="justify-self-start text-xs text-foreground-soft"
                     tabIndex={0}
                   >
-                    {`${formatPercent(usage.last30d.reasoningShare)} reasoning out`}
+                    {`${formatPercent(usage.last30d.reasoningShare)} of output was reasoning`}
                   </span>
                 </HintTip>
               ) : (
-                <span className="text-xs text-foreground-soft">No calls yet</span>
+                <span className="text-xs text-foreground-soft">
+                  No calls yet
+                </span>
               )}
             </div>
 
@@ -411,14 +412,20 @@ export function SettingsAiSpendSummary(props: {
                     }
                   }}
                 />
-                <Button size="sm" variant="outline" onClick={handleBudgetSubmit}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleBudgetSubmit}
+                >
                   Set
                 </Button>
                 {/* Always in the row and only hidden with no target, so
                     choosing one never shifts the presets beside it. */}
                 <Button
                   aria-hidden={monthlyBudgetUsd === null || undefined}
-                  className={monthlyBudgetUsd === null ? "invisible" : undefined}
+                  className={
+                    monthlyBudgetUsd === null ? "invisible" : undefined
+                  }
                   disabled={monthlyBudgetUsd === null}
                   size="sm"
                   tabIndex={monthlyBudgetUsd === null ? -1 : undefined}
@@ -456,8 +463,8 @@ export function SettingsAiSpendSummary(props: {
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-foreground-soft">
                   <span>
-                    {Math.round(budgetRatio * 100)}% used (
-                    {formatUsd(spent30d)} in last 30 days)
+                    {Math.round(budgetRatio * 100)}% used ({formatUsd(spent30d)}{" "}
+                    in last 30 days)
                   </span>
                   <span>
                     {dailyPace7d > 0.0001
