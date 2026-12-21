@@ -777,11 +777,13 @@ export function TriageWorkbench(props: {
         retained={props.followUp.retained}
       />
       {props.notices}
-      {empty ? (
+      {empty && (!props.notices || triage.parked.length > 0) ? (
         <p className="py-10 text-center text-foreground-soft" role="status">
           {triage.parked.length
-            ? "Nothing else needs you. Parked items wait below."
-            : props.notices || recipients.length
+            ? props.notices
+              ? "No open form questions. Parked items wait below."
+              : "Nothing else needs you. Parked items wait below."
+            : recipients.length
               ? "You’re all caught up — nothing else needs you right now."
               : "Nothing needs you."}
         </p>

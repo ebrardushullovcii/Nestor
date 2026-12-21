@@ -143,6 +143,7 @@ export class CompanionRelay {
       () => !!this.auth.pairing,
       (socket, endpoint) => this.accept(socket, endpoint),
     );
+    this.reconcilePinnedBrowser();
     const browserId = this.options.preference().pinnedBrowserId;
     this.reconnecting =
       browserId && this.store.get(browserId)
@@ -255,11 +256,43 @@ export class CompanionRelay {
               profileLabel: targetProfile.profileLabel,
             }
           : grant.browser;
+        const currentPref = this.options.preference();
+        const existingPinned = currentPref.pinnedBrowserId
+          ? (this.store.get(currentPref.pinnedBrowserId)?.browser ?? null)
+          : null;
         const firstPair = !!wrappedToken && !this.store.list().length;
+        const samePinnedProfile = Boolean(
+          existingPinned &&
+            existingPinned.browserFamily &&
+            browser.browserFamily &&
+            existingPinned.browserFamily === browser.browserFamily &&
+            existingPinned.profileDirectory &&
+            browser.profileDirectory &&
+            existingPinned.profileDirectory === browser.profileDirectory,
+        );
+        const shouldPin =
+          Boolean(wrappedToken) &&
+          (!existingPinned ||
+            !this.connections.has(existingPinned.id) ||
+            samePinnedProfile);
         this.store.save({ browser, token });
-        if (firstPair && !this.options.preference().pinnedBrowserId) {
+        if (wrappedToken && browser.browserFamily && browser.profileDirectory) {
+          for (const prior of this.store.list()) {
+            if (
+              prior.id !== browser.id &&
+              !this.connections.has(prior.id) &&
+              prior.browserFamily === browser.browserFamily &&
+              prior.profileDirectory === browser.profileDirectory
+            ) {
+              this.store.remove(prior.id);
+              this.unsupportedMethods.delete(prior.id);
+              this.launchCooldownUntil.delete(prior.id);
+            }
+          }
+        }
+        if (shouldPin) {
           try {
-            this.savePin(browser, true);
+            this.savePin(browser, firstPair);
           } catch (error) {
             this.store.remove(browser.id);
             throw error;
@@ -301,6 +334,46 @@ export class CompanionRelay {
       preferredProfileDirectory: browser?.profileDirectory ?? null,
       preferredProfileLabel: browser?.profileLabel ?? null,
     });
+  }
+  /**
+   * Heal an orphaned `pinnedBrowserId` (for example after moving a database
+   * across machines or regenerating `browser-companion-store.json`) so runtime
+   * actions and Settings never disagree over a UUID that no longer exists in
+   * `CompanionStore`.
+   */
+  private reconcilePinnedBrowser(): void {
+    const current = this.options.preference();
+    if (!current.pinnedBrowserId) return;
+    if (this.store.get(current.pinnedBrowserId)) return;
+    const paired = this.store.list();
+    let replacement: CompanionPairedBrowser | null = null;
+    if (paired.length === 1) {
+      replacement = paired[0] ?? null;
+    } else if (
+      paired.length > 1 &&
+      current.preferredFamily &&
+      current.preferredProfileDirectory
+    ) {
+      const matches = paired.filter(
+        (b) =>
+          b.browserFamily === current.preferredFamily &&
+          b.profileDirectory === current.preferredProfileDirectory,
+      );
+      if (matches.length === 1) replacement = matches[0] ?? null;
+    }
+    try {
+      if (replacement) {
+        this.savePin(replacement);
+      } else {
+        this.options.savePreference({
+          ...current,
+          pinnedBrowserId: null,
+        });
+      }
+      this.wakeStaleConnectionWaiters();
+    } catch {
+      /* Preference storage can be read-only during shutdown or tests. */
+    }
   }
   pinBrowser(id: string | null) {
     const browser = id ? this.store.get(id)?.browser : null;
@@ -618,6 +691,7 @@ export class CompanionRelay {
       this.notifyConnectionWaiters(id);
   }
   async getStatus() {
+    this.reconcilePinnedBrowser();
     await this.refreshProfiles();
     return this.status();
   }
@@ -659,6 +733,7 @@ export class CompanionRelay {
   }
   /** Open a personal handoff without attaching a debugger or replaying Apply. */
   async openPersonalHandoff(taskId: number, url: string): Promise<boolean> {
+    this.reconcilePinnedBrowser();
     const { pinnedBrowserId, mode } = this.options.preference();
     if (!pinnedBrowserId || mode === "built_in_only") return false;
     const pin = await this.ensurePinnedConnected();
@@ -704,8 +779,7 @@ export class CompanionRelay {
       await this.rpc(pinnedBrowserId, "tabs.focus", { tabId });
       return true;
     } catch (error) {
-      if (pages.get(taskId) === entry && entry.tabId === undefined)
-        pages.delete(taskId);
+      if (pages.get(taskId) === entry) pages.delete(taskId);
       throw error;
     }
   }
@@ -757,8 +831,14 @@ export class CompanionRelay {
       method === "tabs.remove" &&
       typeof params?.tabId === "number" &&
       conn.tabs.delete(params.tabId)
-    )
+    ) {
+      const pages = this.handoffs.get(conn);
+      if (pages) {
+        for (const [key, entry] of pages)
+          if (entry.tabId === params.tabId) pages.delete(key);
+      }
       this.notify();
+    }
     return result;
   }
   onEvent(id: string, listener: EventListener) {

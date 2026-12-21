@@ -1632,6 +1632,19 @@ export function ResumePane(props: {
               : undefined,
           onRefresh: () => void view.refresh(),
         });
+        const steadyText =
+          effectiveApplication?.status === "uncertain" ||
+          effectiveApplication?.status === "checking_receipt"
+            ? "Send unconfirmed — check the site or mailbox in Applications before applying again."
+            : effectiveApplication?.status === "ready"
+              ? "Application prepared and ready to review in Applications."
+              : effectiveApplication?.status === "needs_you"
+                ? "Application waiting on your answer in Needs you."
+                : effectiveApplication?.status === "applying"
+                  ? "Application in progress — follow it in Applications."
+                  : effectiveApplication?.status === "closed"
+                    ? "This posting is closed."
+                    : `${shownLevel ? LEVEL_LABEL[shownLevel] : "Resume"} draft ready to apply.`;
         const items =
           noticeItems.length > 0
             ? noticeItems
@@ -1639,7 +1652,7 @@ export function ResumePane(props: {
               ? [
                   {
                     id: `steady:${job.id}`,
-                    text: `${shownLevel ? LEVEL_LABEL[shownLevel] : "Resume"} draft ready to apply.`,
+                    text: steadyText,
                     tone: "neutral" as const,
                   },
                 ]
