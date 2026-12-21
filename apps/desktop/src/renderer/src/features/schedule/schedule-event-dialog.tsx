@@ -1,4 +1,4 @@
-import type { ScheduleEventItem } from "@nestor/contracts";
+import type { ScheduleEventItem, TrackerEventStatus } from "@nestor/contracts";
 import { useId, useState, type FormEvent } from "react";
 
 import { Button } from "@renderer/components/ui/button";
@@ -9,6 +9,12 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
 import { useTrackerChangeToast } from "@renderer/features/applications/application-detail";
+import {
+  effectiveEventStatus,
+  EventOutcomeDialog,
+  EventStatusSelect,
+  isTrackedRoundKind,
+} from "@renderer/features/applications/event-outcome";
 import { describeError } from "@renderer/features/applications/use-application";
 
 import {
@@ -43,7 +49,8 @@ export type ScheduleDialogRequest =
       eventTitle: string;
     }
   | { mode: "edit"; item: ScheduleEventItem }
-  | { mode: "reschedule"; item: ScheduleEventItem };
+  | { mode: "reschedule"; item: ScheduleEventItem }
+  | { mode: "outcome"; item: ScheduleEventItem };
 
 const TITLE_HINT: Record<ScheduleKind, string> = {
   interview: "Phone screen with the recruiter",
@@ -66,6 +73,7 @@ export function ScheduleEventDialog(props: {
   onClose: () => void;
   now: Date;
 }) {
+  const showChange = useTrackerChangeToast();
   if (props.request.mode === "reschedule")
     return (
       <RescheduleDialog
@@ -75,6 +83,29 @@ export function ScheduleEventDialog(props: {
         open={props.open}
       />
     );
+  if (props.request.mode === "outcome") {
+    const { item } = props.request;
+    const roundKind = isTrackedRoundKind(item.event.kind)
+      ? item.event.kind
+      : "interview";
+    return (
+      <EventOutcomeDialog
+        onClose={props.onClose}
+        onSaved={(summary, result) =>
+          showChange(summary, result, `${item.company} · ${item.event.title}`)
+        }
+        open={props.open}
+        target={{
+          jobId: item.jobId,
+          company: item.company,
+          jobTitle: item.title,
+          applicationStatus: item.status,
+          kind: roundKind,
+          event: item.event,
+        }}
+      />
+    );
+  }
   return (
     <EventFormDialog
       now={props.now}
@@ -94,10 +125,14 @@ interface FormState {
   dateOnly: boolean;
   place: string;
   body: string;
+  eventStatus: TrackerEventStatus;
 }
 
 function initialForm(
-  request: Exclude<ScheduleDialogRequest, { mode: "reschedule" }>,
+  request: Exclude<
+    ScheduleDialogRequest,
+    { mode: "reschedule" } | { mode: "outcome" }
+  >,
   now: Date,
 ): FormState {
   if (request.mode === "edit") {
@@ -119,6 +154,7 @@ function initialForm(
       dateOnly,
       place: event.place ?? "",
       body: event.body ?? "",
+      eventStatus: effectiveEventStatus(event),
     };
   }
   const kind = request.kind;
@@ -131,11 +167,15 @@ function initialForm(
     dateOnly: kind !== "interview",
     place: "",
     body: "",
+    eventStatus: "open",
   };
 }
 
 function EventFormDialog(props: {
-  request: Exclude<ScheduleDialogRequest, { mode: "reschedule" }>;
+  request: Exclude<
+    ScheduleDialogRequest,
+    { mode: "reschedule" } | { mode: "outcome" }
+  >;
   open: boolean;
   onClose: () => void;
   now: Date;
@@ -158,6 +198,7 @@ function EventFormDialog(props: {
     place: useId(),
     body: useId(),
     dateOnly: useId(),
+    status: useId(),
   };
   const edit = (patch: Partial<FormState>) =>
     setForm((current) => ({ ...current, ...patch }));
@@ -182,6 +223,9 @@ function EventFormDialog(props: {
           body: form.body.trim() || null,
           dueAt,
           dueAtPrecision: form.dateOnly ? "day" : null,
+          ...(isTrackedRoundKind(form.kind)
+            ? { eventStatus: form.eventStatus }
+            : {}),
           ...(placeHint ? { place } : {}),
         });
         showChange("Saved your change", result);
@@ -194,6 +238,9 @@ function EventFormDialog(props: {
           dueAt,
           dueAtPrecision: form.dateOnly ? "day" : null,
           place,
+          ...(isTrackedRoundKind(form.kind) && form.eventStatus !== "open"
+            ? { eventStatus: form.eventStatus }
+            : {}),
         });
         showChange(
           `${KIND_LABEL[form.kind]} added`,
@@ -319,9 +366,20 @@ function EventFormDialog(props: {
             />
           </div>
         ) : null}
+        {editing && isTrackedRoundKind(form.kind) ? (
+          <div className="grid gap-1">
+            <Label htmlFor={ids.status}>Status</Label>
+            <EventStatusSelect
+              id={ids.status}
+              kind={form.kind}
+              onChange={(eventStatus) => edit({ eventStatus })}
+              value={form.eventStatus}
+            />
+          </div>
+        ) : null}
         {showDetails ? (
           <div className="grid gap-1">
-            <Label htmlFor={ids.body}>Details (optional)</Label>
+            <Label htmlFor={ids.body}>Notes (optional)</Label>
             <Textarea
               className="min-h-16"
               id={ids.body}
@@ -339,7 +397,7 @@ function EventFormDialog(props: {
               type="button"
               variant="ghost"
             >
-              + Add details
+              + Add notes
             </Button>
           </div>
         )}

@@ -38,12 +38,18 @@ export function useScheduleRowActions(input: {
           .run("update_event", { id: item.event.id, done })
           .then((result) =>
             latest.current.showChange(
-              done ? "Marked done" : "Marked open",
+              done
+                ? item.event.kind === "assessment"
+                  ? "Marked submitted"
+                  : "Marked done"
+                : "Marked open",
               result,
               label(item),
             ),
           )
           .catch(fail),
+      onUpdateStatus: (item) =>
+        latest.current.openDialog({ mode: "outcome", item }),
       onReschedule: (item) =>
         latest.current.openDialog({ mode: "reschedule", item }),
       onEdit: (item) => latest.current.openDialog({ mode: "edit", item }),

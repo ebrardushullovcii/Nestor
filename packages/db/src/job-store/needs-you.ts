@@ -1,4 +1,8 @@
-import { IN_SEND_REVIEW, reviewQueue } from "./application-send-review";
+import {
+  ACTIONABLE_READY_APPLICATION,
+  IN_SEND_REVIEW,
+  reviewQueue,
+} from "./application-send-review";
 import { readSiteProfileSteps } from "./job-sites";
 import {
   sameSavedChoice,
@@ -801,7 +805,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       `SELECT (SELECT COUNT(*) FROM needs_you
                WHERE resolved_at IS NULL AND parked_at IS NOT NULL) AS parked,
               (SELECT COUNT(*) FROM applications a
-               WHERE (state='ready' AND posting_closed=0 AND disposition IS NULL)
+               WHERE (${ACTIONABLE_READY_APPLICATION})
                  OR (${IN_SEND_REVIEW})) AS applicationActions`,
     ).get(reviewQueue(sql)) as { parked: number; applicationActions: number };
     if (parked) value.parked = parked;

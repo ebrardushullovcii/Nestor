@@ -206,11 +206,13 @@ export async function executeApplicationStoreCommand(
     case "retry-application": {
       const { noteExplicitUserStart, startJobFinderRuntime } =
         await loadJobFinderRuntime();
-      await startJobFinderRuntime();
+      const { repository } = await startJobFinderRuntime();
+      const settings = await repository.getSettings();
       noteExplicitUserStart();
       return ApplicationCommandResultSchema.parse(
         (await loadApplicationService()).retryPreparation(
           ApplicationTargetSchema.parse(input).id,
+          settings.applicationAutomationMode ?? DEFAULT_APPLICATION_APPLY_MODE,
         ),
       );
     }

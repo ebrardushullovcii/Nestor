@@ -69,6 +69,7 @@ function describe(change: TrackerReplyChange) {
     return `${TRACKER_STATUS_LABEL[change.statusBefore]} → ${TRACKER_STATUS_LABEL[change.statusAfter]}`;
   if (change.outcome === "interview_rescheduled") return "Interview rescheduled";
   if (change.outcome === "interview") return "Interview invitation";
+  if (change.outcome === "assessment_completed") return "Assessment completed";
   if (change.outcome === "assessment") return "Assessment received";
   if (change.outcome === "rejected") return "Rejection received";
   if (change.outcome === "offer") return "Offer received";
@@ -558,6 +559,7 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
 const OUTCOME_LABEL: Record<ReplyCheckOutcome, string> = {
   replied: "Reply",
   assessment: "Assessment",
+  assessment_completed: "Assessment completed",
   interview: "Interview invitation",
   interview_rescheduled: "Interview rescheduled",
   offer: "Offer",
@@ -567,6 +569,7 @@ const OUTCOME_LABEL: Record<ReplyCheckOutcome, string> = {
 const OUTCOME_TARGET_STATUS: Record<ReplyCheckOutcome, TrackerStatus> = {
   replied: "replied",
   assessment: "assessment",
+  assessment_completed: "assessment",
   interview: "interview",
   interview_rescheduled: "interview",
   offer: "offer",
@@ -576,6 +579,7 @@ const OUTCOME_TARGET_STATUS: Record<ReplyCheckOutcome, TrackerStatus> = {
 const OUTCOME_BADGE_TONE: Record<ReplyCheckOutcome, BadgeTone> = {
   replied: "neutral",
   assessment: "active",
+  assessment_completed: "active",
   interview: "active",
   interview_rescheduled: "active",
   offer: "positive",
@@ -675,7 +679,9 @@ function PossibleMatches({ entries, busy, error, onRegisterCard, onSettle }: {
                         {OUTCOME_LABEL[entry.match.outcome]}
                       </StatusBadge>
                       <span className="text-xs text-foreground-muted">
-                        → {TRACKER_STATUS_LABEL[OUTCOME_TARGET_STATUS[entry.match.outcome]]}
+                        {entry.match.keepCurrentStatus
+                          ? "Logged · stage unchanged"
+                          : `→ ${TRACKER_STATUS_LABEL[OUTCOME_TARGET_STATUS[entry.match.outcome]]}`}
                       </span>
                     </div>
                   ) : null}
@@ -723,7 +729,9 @@ function PossibleMatches({ entries, busy, error, onRegisterCard, onSettle }: {
                     {OUTCOME_LABEL[match.outcome]}
                   </StatusBadge>
                   <span className="text-xs text-foreground-muted">
-                    → {TRACKER_STATUS_LABEL[OUTCOME_TARGET_STATUS[match.outcome]]}
+                    {match.keepCurrentStatus
+                      ? "Logs note · keeps current stage"
+                      : `→ ${TRACKER_STATUS_LABEL[OUTCOME_TARGET_STATUS[match.outcome]]}`}
                   </span>
                 </div>
               ) : (

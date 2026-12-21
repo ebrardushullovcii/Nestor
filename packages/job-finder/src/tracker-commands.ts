@@ -65,7 +65,12 @@ export function createTrackerCommandRunner(
     set_archived: ({ selection, archived }) =>
       tracker.setArchived(tracker.selectedIds(selection), archived),
     list_reply_changes: () => tracker.replyChanges(),
-    resolve_possible_match: ({ id, jobId }) => tracker.resolvePossibleMatch(id, jobId),
+    resolve_possible_match: ({ id, jobId, keepCurrentStatus }) =>
+      tracker.resolvePossibleMatch(
+        id,
+        jobId,
+        keepCurrentStatus === undefined ? undefined : { keepCurrentStatus },
+      ),
     undo_tracker_change: ({ undoId, jobId }) => tracker.undoChange(undoId, jobId),
     add_event: (input) => tracker.addEvent(input),
     update_event: (input) => tracker.updateEvent(input),

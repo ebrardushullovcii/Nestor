@@ -12,6 +12,7 @@ import {
   type TrackerEventAtPrecision,
   type TrackerEventDuePrecision,
   type TrackerEventSource,
+  type TrackerEventStatus,
   type TrackerReplySource,
   type TrackerStatus,
   type TrackerStatusSource,
@@ -73,6 +74,7 @@ const DEFAULT_REPLY_CHECK_STATE: ReplyCheckState = {
 const OUTCOME_TARGET_STATUS: Record<ReplyCheckOutcome, TrackerStatus> = {
   replied: "replied",
   assessment: "assessment",
+  assessment_completed: "assessment",
   interview: "interview",
   interview_rescheduled: "interview",
   offer: "offer",
@@ -387,7 +389,7 @@ const EVENT_PRECISION = `CASE
 
 export const TRACKER_EVENT_COLUMNS = `e.id, e.job_id, e.kind, e.at, e.title, e.body,
   e.due_at, e.done_at, e.place, e.source, e.edited_at, e.reply_source,
-  e.due_at_precision, e.previous_due_at, e.rescheduled_at,
+  e.due_at_precision, e.previous_due_at, e.rescheduled_at, e.event_status,
   ${EVENT_PRECISION} AS at_precision`;
 
 // A single check may have changed a job's stage more than once at the same
@@ -416,6 +418,7 @@ export type StoredEventRow = {
   due_at_precision: TrackerEventDuePrecision | null;
   previous_due_at: number | null;
   rescheduled_at: number | null;
+  event_status: TrackerEventStatus | null;
 };
 
 export function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
@@ -438,13 +441,14 @@ export function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
     ...(row.rescheduled_at !== null
       ? { rescheduledAt: toIso(row.rescheduled_at) }
       : {}),
+    ...(row.event_status ? { eventStatus: row.event_status } : {}),
   };
 }
 
 function possibleMatches(store: JobStore): ReplyCheckPossibleMatch[] {
   const rows = store.sql(
     `SELECT a.id, a.outcome, a.title AS reply_title, a.summary, a.at,
-            a.at_precision, a.due_at, a.place, a.recorded_at,
+            a.at_precision, a.due_at, a.place, a.keep_current_status, a.recorded_at,
             j.id AS jobId, j.title, j.company
      FROM tracker_reply_ambiguous a
      JOIN tracker_reply_candidates c ON c.message_index = a.id
@@ -459,6 +463,7 @@ function possibleMatches(store: JobStore): ReplyCheckPossibleMatch[] {
     at_precision: TrackerEventAtPrecision | null;
     due_at: number | null;
     place: string | null;
+    keep_current_status: number;
     recorded_at: number;
     jobId: number;
     title: string;
@@ -474,6 +479,7 @@ function possibleMatches(store: JobStore): ReplyCheckPossibleMatch[] {
     at_precision,
     due_at,
     place,
+    keep_current_status,
     recorded_at,
     ...role
   } of rows) {
@@ -488,6 +494,7 @@ function possibleMatches(store: JobStore): ReplyCheckPossibleMatch[] {
         : {}),
       dueAt: due_at === null ? null : toIso(due_at),
       place,
+      ...(keep_current_status === 1 ? { keepCurrentStatus: true } : {}),
       foundAt: toIso(recorded_at),
       roles: [],
     };
@@ -873,15 +880,17 @@ export function applyReplyFindings(
       title: string;
       body: string | null;
       dueAt: number | null;
+      doneAt?: number | null;
+      eventStatus?: TrackerEventStatus | null;
       place: string | null;
       fingerprint: string;
     }): number => {
       const id = Number(
         sql(
           `INSERT INTO tracker_events (
-             job_id, kind, at, at_precision, title, body, due_at, place, source,
-             reply_source, message_fingerprint
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'mailbox', ?, ?)`,
+             job_id, kind, at, at_precision, title, body, due_at, done_at,
+             event_status, place, source, reply_source, message_fingerprint
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'mailbox', ?, ?)`,
         ).run(
           params.jobId,
           params.kind,
@@ -890,6 +899,8 @@ export function applyReplyFindings(
           params.title,
           params.body,
           params.dueAt,
+          params.doneAt ?? null,
+          params.eventStatus ?? null,
           params.place,
           source,
           params.fingerprint,
@@ -1093,6 +1104,44 @@ export function applyReplyFindings(
         });
         createdTitles.push(finding.title);
         if (dueAtMs !== null) rememberKey(finding, insertedId);
+      } else if (finding.outcome === "assessment_completed") {
+        // Mark the latest open assessment submitted, or record a settled
+        // assessment entry when no dated invite existed yet (clearing
+        // Schedule > Needs a date while keeping the application in Assessment).
+        const openAssessment = sql(
+          `SELECT * FROM tracker_events
+           WHERE job_id = ? AND kind = 'assessment' AND done_at IS NULL
+           ORDER BY at DESC, id DESC LIMIT 1`,
+        ).get(finding.jobId) as StoredEventRow | undefined;
+        if (openAssessment) {
+          change.capture({ table: "tracker_events", id: openAssessment.id });
+          const nextBody =
+            openAssessment.body?.trim() || finding.summary?.trim() || null;
+          sql(
+            `UPDATE tracker_events
+             SET done_at = ?, event_status = 'submitted', body = ?
+             WHERE id = ?`,
+          ).run(eventAtMs, nextBody, openAssessment.id);
+          updatedEvents += 1;
+          recordDedupe(fingerprint, finding.jobId, openAssessment.id, finding.outcome);
+          createdTitles.push(finding.title);
+        } else {
+          const insertedId = insertEvent({
+            jobId: finding.jobId,
+            kind: "assessment",
+            at: eventAtMs,
+            atPrecision,
+            title: finding.title,
+            body: finding.summary,
+            dueAt: null,
+            doneAt: eventAtMs,
+            eventStatus: "submitted",
+            place: finding.place,
+            fingerprint,
+          });
+          recordDedupe(fingerprint, finding.jobId, insertedId, finding.outcome);
+          createdTitles.push(finding.title);
+        }
       } else {
         // replied | assessment | offer | rejected
         insertMailboxEvent(finding, fingerprint, {
@@ -1268,6 +1317,7 @@ export function applyReplyFindings(
 const ASSIGNED_TITLE: Record<ReplyCheckOutcome, string> = {
   replied: "Employer reply",
   assessment: "Assessment invitation",
+  assessment_completed: "Assessment completed",
   interview: "Interview invitation",
   interview_rescheduled: "Interview rescheduled",
   offer: "Offer received",
@@ -1285,6 +1335,7 @@ type StoredAmbiguousRow = {
   at_day: string | null;
   due_at: number | null;
   place: string | null;
+  keep_current_status: number;
 };
 
 export type StoredAssignedPossibleMatchUndo = {
@@ -1299,6 +1350,7 @@ export type StoredAssignedPossibleMatchUndo = {
   at_day: string | null;
   due_at: number | null;
   place: string | null;
+  keep_current_status: number;
   candidates_json: string;
 };
 
@@ -1364,8 +1416,8 @@ export function restoreAssignedPossibleMatch(
     ? Number(
         sql(
           `INSERT INTO tracker_reply_ambiguous
-             (recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place, keep_current_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           snapshot.recorded_at,
           snapshot.outcome,
@@ -1376,12 +1428,13 @@ export function restoreAssignedPossibleMatch(
           snapshot.at_day,
           snapshot.due_at,
           snapshot.place,
+          snapshot.keep_current_status ?? 0,
         ).lastInsertRowid,
       )
     : (sql(
         `INSERT INTO tracker_reply_ambiguous
-           (id, recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place, keep_current_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         snapshot.ambiguous_id,
         snapshot.recorded_at,
@@ -1393,6 +1446,7 @@ export function restoreAssignedPossibleMatch(
         snapshot.at_day,
         snapshot.due_at,
         snapshot.place,
+        snapshot.keep_current_status ?? 0,
       ),
       snapshot.ambiguous_id);
   const insertCandidate = sql(
@@ -1485,8 +1539,8 @@ export function recordAmbiguousReplies(
         );
         const id = Number(sql(
           `INSERT INTO tracker_reply_ambiguous
-             (recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (recorded_at, outcome, title, summary, at, at_precision, at_day, due_at, place, keep_current_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           now,
           facts.outcome,
@@ -1497,6 +1551,7 @@ export function recordAmbiguousReplies(
           arrival.day,
           parseTimestamp(item.dueAt),
           item.place ?? null,
+          item.keepCurrentStatus ? 1 : 0,
         ).lastInsertRowid);
         const insert = sql(
           "INSERT INTO tracker_reply_candidates (message_index, job_id, fingerprint) VALUES (?, ?, ?)",
@@ -1530,7 +1585,12 @@ export function resolvePossibleMatch(
   store: JobStore,
   undo: ReturnType<typeof createRowUndo>,
   deps: ReplyStoreDeps,
-  input: { id: number; jobId: number | null; now?: number },
+  input: {
+    id: number;
+    jobId: number | null;
+    now?: number;
+    keepCurrentStatus?: boolean;
+  },
 ): { resolved: boolean; update: ReplyCheckUpdateSummary | null; undoId: number | null; undoCount: number } {
   const { sql } = store;
   const now = input.now ?? Date.now();
@@ -1554,6 +1614,8 @@ export function resolvePossibleMatch(
           "Nestor didn't keep what this older reply said. Dismiss it, then log the reply on the right application.",
         );
       }
+      const keepCurrentStatus =
+        input.keepCurrentStatus ?? item.keep_current_status === 1;
       applied = applyReplyFindings(store, undo, deps, {
         now,
         findings: [{
@@ -1566,6 +1628,7 @@ export function resolvePossibleMatch(
           place: item.place,
           rescheduleEventId: null,
           cancelEventIds: [],
+          ...(keepCurrentStatus ? { keepCurrentStatus: true } : {}),
           assigned: {
             fingerprint: chosen.fingerprint,
             arrival: item.at === null
@@ -1578,8 +1641,8 @@ export function resolvePossibleMatch(
         sql(
           `INSERT INTO tracker_reply_assigned_undo (
              undo_id, ambiguous_id, recorded_at, outcome, title, summary,
-             at, at_precision, at_day, due_at, place, candidates_json
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             at, at_precision, at_day, due_at, place, keep_current_status, candidates_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           applied.undoId,
           item.id,
@@ -1592,6 +1655,7 @@ export function resolvePossibleMatch(
           item.at_day,
           item.due_at,
           item.place,
+          item.keep_current_status ?? 0,
           JSON.stringify(
             candidates.map((candidate) => ({
               jobId: candidate.job_id,

@@ -47,7 +47,9 @@ export function isUnfilledDeclinedApplication(
     if (hasFilledContent) return false;
     return Boolean(
       application.error?.trim() ||
-      (card != null && (input.detail?.trim() || input.summary?.trim())),
+      (card != null &&
+        (isDeclinedReadyError(input.detail) ||
+          isDeclinedReadyError(input.summary))),
     );
   }
   if (input.state !== "ready") return false;
