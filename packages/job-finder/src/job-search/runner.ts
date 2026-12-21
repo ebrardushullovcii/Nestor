@@ -1713,8 +1713,13 @@ export function createJobSearchRunner(
             ? `${needsYou} site${needsYou === 1 ? " needs" : "s need"} verification in Needs you. `
             : `${needsYou} site${needsYou === 1 ? " needs" : "s need"} sign-in or verification in Needs you. `
         : "";
+      const widespreadOutage =
+        run.record!.sourcesTotal >= 10 &&
+        failed / run.record!.sourcesTotal >= 0.8;
       const recovery = failed
-        ? "Check each site's results, fix the URL or try the board's main jobs URL, then search again."
+        ? widespreadOutage
+          ? "Check your internet connection, then search again."
+          : "Check each site's results, fix the URL or try the board's main jobs URL, then search again."
         : onlySignIn
           ? "Open Needs you to sign in, then retry."
           : onlyCaptcha

@@ -269,29 +269,34 @@ export function ResumePaper(
     ) : null);
   // The page at the middle of the desk, for "Page 2 of 3".
   const [page, setPage] = useState(1);
-  // Fallback measured from the rendered iframe's `.page` height whenever the
-  // main-process PDF page counter timed out (`props.pageCount === null`), so a
-  // multi-page resume never falsely displays "1 page" or clips Page 2.
-  const [measuredForHtml, setMeasuredForHtml] = useState<{
-    html: string;
-    pages: number;
-  } | null>(null);
+  // Measured directly from each rendered iframe's `.page` height in <1ms
+  // without spawning a hidden Chromium print window. Keyed per HTML string in
+  // a small bounded Map so measuring an off-screen `stagedHtml` never clobbers
+  // the outgoing frame's height during the atomic switch handoff.
+  const [measuredPagesByHtml, setMeasuredPagesByHtml] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
   const html = "html" in props ? props.html : null;
   const onMeasuredPages = useCallback(
     (measuredHtml: string, count: number) => {
-      setMeasuredForHtml((current) =>
-        current && current.html === measuredHtml && current.pages === count
-          ? current
-          : { html: measuredHtml, pages: count },
-      );
+      setMeasuredPagesByHtml((current) => {
+        if (current.get(measuredHtml) === count) return current;
+        const next = new Map(current);
+        next.delete(measuredHtml);
+        next.set(measuredHtml, count);
+        while (next.size > 24) {
+          const oldest = next.keys().next().value;
+          if (oldest === undefined) break;
+          next.delete(oldest);
+        }
+        return next;
+      });
     },
     [],
   );
 
   const measuredPages =
-    html !== null && measuredForHtml?.html === html
-      ? measuredForHtml.pages
-      : null;
+    html !== null ? (measuredPagesByHtml.get(html) ?? null) : null;
   const pages = Math.max(1, props.pageCount ?? measuredPages ?? 1);
   const height = PAGE_HEIGHT * pages;
   const percent = `${Math.round(scale * 100)}%`;
@@ -434,6 +439,9 @@ export function ResumePaper(
             the page never ends halfway down a blank well on one side. */}
         <div
           className="mx-auto overflow-hidden rounded-(--radius-small) bg-white transition-[filter] duration-(--duration-fast)"
+          data-resume-job-id={
+            props.scrollKey !== undefined ? String(props.scrollKey) : undefined
+          }
           data-resume-paper
           data-resume-paper-dimmed={dimPaper ? "true" : undefined}
           style={{

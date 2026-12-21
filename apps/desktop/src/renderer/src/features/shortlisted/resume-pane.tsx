@@ -137,15 +137,13 @@ function resolveVisibleDraft(
 }
 
 /**
- * Maximum time to hold the outgoing snapshot while a staged preview iframe
- * loads. Switch telemetry showed holds of 243–250ms on almost every click:
- * a fresh `srcDoc` frame rarely loads inside this cap, so the cap itself was
- * the freeze. Past it, the new job's header and actions arrive while the
- * previous page stays drawn until the new page has loaded (`PreviewFrames`
- * keeps the shown frame until its successor's `onLoad`), so a slower page
- * never blanks; it only arrives a moment after its header.
+ * Safety ceiling for holding the outgoing snapshot while a staged preview
+ * iframe loads off-screen. Under real-profile load, a cold `srcDoc` frame
+ * routinely finishes `onLoad` around 150–250ms; 450ms lets `onLoad` promote
+ * header, `Changes (N)`, scroll reset, and paper in one atomic frame (zero
+ * cross-job stale résumé flash) while still bounding pathological stalls.
  */
-const STAGE_PROMOTE_TIMEOUT_MS = 120;
+const STAGE_PROMOTE_TIMEOUT_MS = 450;
 
 /** Until a job has its own level, show the preference the writer will use.
  * Both Apply and rewrite_resume resolve it again in the service. */

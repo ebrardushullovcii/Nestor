@@ -63,7 +63,10 @@ import {
 } from "@renderer/features/find-jobs/paused-search";
 import { useSearchStatus } from "@renderer/features/find-jobs/use-search-status";
 import { useAiAccountNeeds } from "@renderer/features/needs-you/use-ai-account-needs";
-import { useNeedsYouCount } from "@renderer/features/needs-you/use-needs-you-count";
+import {
+  useNeedsYouCount,
+  useNeedsYouCounts,
+} from "@renderer/features/needs-you/use-needs-you-count";
 
 const HOME_SHOWN_MARK = "job-finder:home:numbers-shown";
 
@@ -696,11 +699,25 @@ export function nextSteps(
  */
 export function HomeScreen() {
   const { summary, error, retry } = useHomeSummary();
-  const needsYouBadge = useNeedsYouCount();
+  const needsYouCounts = useNeedsYouCounts();
+  const liveNeedsYouBadge = useNeedsYouCount();
   const setupStatus =
     useLaunchReads().context?.profileSetupState?.status ?? null;
   const searchStatus = useSearchStatus();
   const aiAccount = useAiAccountNeeds();
+  // On Frame 0 before `needs_you_counts` resolves, derive the same actionable
+  // count from `summary` so Home never briefly omits or undercounts Needs you.
+  const needsYouBadge =
+    needsYouCounts !== null || !summary
+      ? liveNeedsYouBadge
+      : summary.needsYou.questions +
+        (summary.needsYou.siteProfiles ?? 0) +
+        summary.needsYou.signInSites +
+        summary.needsYou.checks +
+        summary.needsYou.applicationHandoffs +
+        summary.applyWaiting.ready +
+        (summary.unconfirmed ?? 0) +
+        aiAccount.length;
   const navigate = useNavigate();
   const hasSentApplications = Boolean(
     summary &&
@@ -1240,7 +1257,13 @@ function HomeDashboard(props: {
               aria-labelledby="home-upcoming"
               className={PANEL}
             >
-              <UpcomingHeader interviews={summary.interviewsThisWeek} />
+              <UpcomingHeader
+                awaitingOutcome={
+                  summary.upcoming.filter((item) => Date.parse(item.at) < Date.now())
+                    .length
+                }
+                interviews={summary.interviewsThisWeek}
+              />
               {summary.upcoming.length === 0 ? (
                 <div className="grid gap-1 py-2">
                   <p className="text-sm text-foreground-soft">
@@ -1695,7 +1718,13 @@ function HomeSkeleton() {
   );
 }
 
-function UpcomingHeader({ interviews = 0 }: { interviews?: number }) {
+function UpcomingHeader({
+  interviews = 0,
+  awaitingOutcome = 0,
+}: {
+  interviews?: number;
+  awaitingOutcome?: number;
+}) {
   return (
     <div className="mb-2 flex items-start gap-2">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -1711,6 +1740,15 @@ function UpcomingHeader({ interviews = 0 }: { interviews?: number }) {
             to={JOB_FINDER_ROUTE_PATHS.schedule}
           >
             {plural(interviews, "interview")} in the next 7 days
+          </Link>
+        ) : null}
+        {awaitingOutcome > 0 ? (
+          <Link
+            className="inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) tabular-nums text-foreground-soft hover:underline focus-ring"
+            to={JOB_FINDER_ROUTE_PATHS.schedule}
+          >
+            {interviews > 0 ? "· " : ""}
+            {awaitingOutcome.toLocaleString()} awaiting outcome
           </Link>
         ) : null}
       </div>

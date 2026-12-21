@@ -3781,6 +3781,32 @@ test("Dec 21 escape guards catch contradictory Needs you caught-up copy, Shortli
     }).map((i) => i.kind),
     ["settings_stale_opening_feedback_while_connected"],
   );
+  assert.deepEqual(
+    evaluateExternalBrowserTruth({
+      status: {
+        pinnedBrowserId: "real-win-id",
+        pinnedBrowserOnline: false,
+        pairedBrowsers: [{ id: "real-win-id", connected: false }],
+      },
+      statusPillText: "Pinned browser closed",
+      inUseCount: 1,
+      feedbackText: "",
+    }).map((i) => i.kind),
+    ["settings_claims_in_use_while_pinned_offline"],
+  );
+  assert.equal(
+    evaluateExternalBrowserTruth({
+      status: {
+        pinnedBrowserId: "real-win-id",
+        pinnedBrowserOnline: false,
+        pairedBrowsers: [{ id: "real-win-id", connected: false }],
+      },
+      statusPillText: "Pinned browser closed",
+      inUseCount: 0,
+      feedbackText: "",
+    }).length,
+    0,
+  );
   assert.equal(
     evaluateExternalBrowserTruth({
       status: {

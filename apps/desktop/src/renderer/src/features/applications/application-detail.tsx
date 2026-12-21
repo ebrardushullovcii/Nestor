@@ -1962,10 +1962,10 @@ function StageStatus(props: {
           )}
           {props.statusSource === "mailbox" || props.statusSource === "board" ? (
             <span
-              className="whitespace-nowrap text-xs text-foreground-muted"
+              className="whitespace-nowrap rounded-(--radius-small) bg-(--surface-panel) px-1.5 py-0.5 text-xs text-foreground-muted"
               data-status-source={props.statusSource}
             >
-              · Updated from {props.statusSource === "board" ? "job board" : "mailbox"}
+              Updated from {props.statusSource === "board" ? "job board" : "mailbox"}
             </span>
           ) : null}
         </p>

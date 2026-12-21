@@ -626,6 +626,12 @@ export async function readApplicationRecord(
   const preparedResumeFileName =
     rejectedHandoff && !preparedResumeFilePath ? null : preparedName;
   const resumeAttachmentIndexes = preparedResumeFileName ? matchedIndexes : [];
+  // Only attach execution-derived blocker/quota metadata when `work` belongs
+  // to the current attempt; a later attempt paused before opening a browser
+  // (e.g. by per-employer pacing) must never inherit an older `browser_blocked`
+  // or `siteQuotaReached` verdict.
+  const workMatchesCurrentAttempt =
+    work !== null && work.attempt === application.attempt;
   return {
     filePath: sentResume?.file?.path ?? null,
     pdfBytes: sentResume?.file?.kind === "pdf" ? sentResume.file.bytes : null,
@@ -645,24 +651,27 @@ export async function readApplicationRecord(
       ...(review?.others.length ? { otherSendReceipts: review.others } : {}),
       ...(sendHistory ? { sendHistory } : {}),
       ...(sendHistoryInEffect?.length ? { sendHistoryInEffect } : {}),
-      summary: work?.execution.summary ?? null,
-      detail: work?.execution.detail ?? null,
+      summary: workMatchesCurrentAttempt ? (work.execution.summary ?? null) : null,
+      detail: workMatchesCurrentAttempt ? (work.execution.detail ?? null) : null,
       resumeFileName: preparedResumeFileName,
       resumeFilePath: preparedResumeFilePath,
       ...(resumeAttachmentIndexes.length ? { resumeAttachmentIndexes } : {}),
       sentResume: sentResume?.metadata ?? null,
       earlierPdfUpload,
-      ...(work?.execution.alreadyApplied
+      ...(workMatchesCurrentAttempt && work.execution.alreadyApplied
         ? { alreadyApplied: work.execution.alreadyApplied }
         : {}),
-      ...(work?.execution.blocker?.code &&
+      ...(workMatchesCurrentAttempt &&
+      work.execution.blocker?.code &&
       work.execution.blocker.code !== "unknown" &&
       ApplicationBlockerCodeSchema.safeParse(work.execution.blocker.code)
         .success
         ? { blockerCode: work.execution.blocker.code }
         : {}),
-      ...(work?.execution.requestRejected ? { requestRejected: true } : {}),
-      ...(work?.execution.siteQuotaReached
+      ...(workMatchesCurrentAttempt && work.execution.requestRejected
+        ? { requestRejected: true }
+        : {}),
+      ...(workMatchesCurrentAttempt && work.execution.siteQuotaReached
         ? { siteQuotaReached: work.execution.siteQuotaReached }
         : {}),
       ...(receipt?.outcome === "outcome_uncertain" &&
@@ -676,7 +685,8 @@ export async function readApplicationRecord(
           },
         }),
       accessDetail:
-        work?.execution.blocker?.code === "site_login_required"
+        workMatchesCurrentAttempt &&
+        work.execution.blocker?.code === "site_login_required"
           ? work.execution.blocker.detail
           : null,
     }),

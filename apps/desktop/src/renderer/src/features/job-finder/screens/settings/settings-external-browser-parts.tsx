@@ -245,7 +245,13 @@ export function PairedBrowserRow(props: {
           />
           {browser.connected ? "Open" : "Closed"}
         </span>
-        {props.isPinned ? <Pill tone="positive">In use</Pill> : null}
+        {props.isPinned ? (
+          browser.connected ? (
+            <Pill tone="positive">In use</Pill>
+          ) : (
+            <Pill tone="neutral">Selected</Pill>
+          )
+        ) : null}
         <span className="ml-auto flex flex-wrap gap-1.5">
           {props.isPinned ? null : (
             <Button

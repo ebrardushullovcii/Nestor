@@ -101,28 +101,28 @@ export function OriginalResumeFile(props: { state: OriginalResumeFileState }) {
       data-resume-original
     >
       <div
-        className="grid w-full max-w-md justify-items-center gap-3 rounded-(--radius-small) bg-white px-8 py-10 text-center text-stone-800"
+        className="grid w-full max-w-md justify-items-center gap-3 rounded-(--radius-small) border border-(--surface-panel-border) bg-card px-8 py-10 text-center text-foreground"
         style={{ boxShadow: "var(--resume-preview-shell-shadow)" }}
       >
-        <FileText aria-hidden className="size-8 text-stone-500" />
+        <FileText aria-hidden className="size-8 text-foreground-muted" />
         {file ? (
           <>
             <p className="max-w-full truncate text-(length:--text-item) font-semibold">
               {file.fileName}
             </p>
-            <p className="text-sm text-stone-600">
+            <p className="text-sm text-foreground-soft">
               {file.fileType} · {formatSize(file.byteSize)} · imported{" "}
               {formatDate(file.importedAt)}
             </p>
           </>
         ) : (
-          <p className="text-sm text-stone-600">
+          <p className="text-sm text-foreground-soft">
             {status === "loading"
               ? "Finding your imported resume…"
               : "Your imported resume file is not saved on this device."}
           </p>
         )}
-        <p className="max-w-prose text-sm leading-6 text-stone-600">
+        <p className="max-w-prose text-sm leading-6 text-foreground-soft">
           Original sends this file exactly as it is. Open file reads it in its
           own app; pick another level to have one written for this job.
         </p>

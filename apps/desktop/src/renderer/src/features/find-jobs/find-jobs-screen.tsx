@@ -1249,11 +1249,13 @@ export function FindJobsScreen() {
                           ]
               : filtered && list.total === 0
                 ? [
-                    companyFilter
-                      ? `No ${STAGE_LABEL[stage].toLowerCase()} jobs at ${companyFilter}`
-                      : text.trim() === "" && stage === "found" && floor !== null
-                        ? `No found jobs at ${describeFloor(floor).toLowerCase()} or better`
-                        : `No ${STAGE_LABEL[stage].toLowerCase()} jobs match “${text.trim()}”`,
+                    companyFilter && text.trim() !== ""
+                      ? `No ${STAGE_LABEL[stage].toLowerCase()} jobs at ${companyFilter} matching “${text.trim()}”`
+                      : companyFilter
+                        ? `No ${STAGE_LABEL[stage].toLowerCase()} jobs at ${companyFilter}`
+                        : text.trim() === "" && stage === "found" && floor !== null
+                          ? `No found jobs at ${describeFloor(floor).toLowerCase()} or better`
+                          : `No ${STAGE_LABEL[stage].toLowerCase()} jobs match “${text.trim()}”`,
                     emptyFit ? fitReason.detail : null,
                   ]
                 : [
@@ -1332,6 +1334,25 @@ export function FindJobsScreen() {
             >
               Clear date filters
             </Button>
+          ) : companyFilter && text.trim() !== "" && list.total === 0 ? (
+            <>
+              <Button
+                onClick={clearCompanyFilter}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                Show all employers
+              </Button>
+              <Button
+                onClick={() => setText("")}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                Clear filter
+              </Button>
+            </>
           ) : companyFilter && list.total === 0 ? (
             <Button
               onClick={clearCompanyFilter}

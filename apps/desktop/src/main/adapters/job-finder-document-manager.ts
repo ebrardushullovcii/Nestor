@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { BrowserWindow } from "electron";
 import type { ResumeDraftProcessor } from "@nestor/contracts";
@@ -258,83 +257,6 @@ async function renderPdfFromHtml(
   });
 }
 
-/** Best-effort measurements never hold the live preview for a slow print. */
-function createPreviewPageCounter(maxConcurrentPdfRenders: () => number) {
-  const counts = new Map<string, number>();
-  let queue: Promise<unknown> = Promise.resolve();
-
-  return async (html: string, signal?: AbortSignal): Promise<number | null> => {
-    throwIfPreviewAborted(signal);
-    const hash = createHash("sha256").update(html).digest("hex");
-    const cached = counts.get(hash);
-    if (cached !== undefined) return cached;
-
-    const controller = new AbortController();
-    const onAbort = () => controller.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    // Keep a generous ceiling on the background PDF measurement so a slow cold
-    // Chromium print finishes and warms `counts` instead of discarding 80% of
-    // its work, while bounding caller wait at 2.5s so live edits never stall.
-    const measureTimer = setTimeout(() => controller.abort(), 6000);
-    let waitTimer: ReturnType<typeof setTimeout> | undefined;
-    const waitExpired = new Promise<null>((resolve) => {
-      waitTimer = setTimeout(() => resolve(null), 2500);
-    });
-    let onCallerAbort: (() => void) | undefined;
-    const callerAborted = new Promise<never>((_, reject) => {
-      onCallerAbort = () =>
-        reject(
-          new DOMException("Page count measurement stopped.", "AbortError"),
-        );
-      signal?.addEventListener("abort", onCallerAbort, { once: true });
-    });
-    const measurement = queue.then(async () => {
-      throwIfPreviewAborted(controller.signal);
-      // A preceding preview may have measured the same HTML while we waited.
-      const queuedCount = counts.get(hash);
-      if (queuedCount !== undefined) return queuedCount;
-      const directory = path.join(
-        tmpdir(),
-        `nestor-preview-pages-${randomUUID()}`,
-      );
-      try {
-        throwIfPreviewAborted(controller.signal);
-        const pdfPath = path.join(directory, "resume.pdf");
-        await renderPdfFromHtml(
-          html,
-          path.join(directory, "resume.html"),
-          pdfPath,
-          maxConcurrentPdfRenders,
-          controller.signal,
-        );
-        const { getPdfPageCount } = await loadPdf();
-        throwIfPreviewAborted(controller.signal);
-        const pageCount = await getPdfPageCount(pdfPath);
-        throwIfPreviewAborted(controller.signal);
-        counts.set(hash, pageCount);
-        // Bound the in-memory cache while someone edits many drafts.
-        if (counts.size > 64) counts.delete(counts.keys().next().value!);
-        return pageCount;
-      } finally {
-        clearTimeout(measureTimer);
-        await rm(directory, { recursive: true, force: true });
-      }
-    });
-    // Keep all preview windows serial, including cleanup after cancellation.
-    queue = measurement.catch(() => {});
-    try {
-      return await Promise.race([measurement, waitExpired, callerAborted]);
-    } catch {
-      throwIfPreviewAborted(signal);
-      return null;
-    } finally {
-      if (waitTimer) clearTimeout(waitTimer);
-      signal?.removeEventListener("abort", onAbort);
-      if (onCallerAbort) signal?.removeEventListener("abort", onCallerAbort);
-    }
-  };
-}
-
 /** "Jane Doe" + "resume" -> "jane-doe-resume"; never a storage id. */
 function employerFacingFileBaseName(
   fullName: string | null | undefined,
@@ -373,7 +295,6 @@ export function createLocalJobFinderDocumentManager(
   const maxConcurrentPdfRenders =
     options.maxConcurrentPdfRenders ?? (() => DEFAULT_PDF_RENDER_CONCURRENCY);
   let shouldFailNextPreview = options.previewTestMode === "fail_once";
-  const countPreviewPages = createPreviewPageCounter(maxConcurrentPdfRenders);
   const cleanup = createGeneratedResumeCleanup({
     directory: options.outputDirectory,
     retainedPaths: options.retainedResumePaths ?? (() => Promise.resolve([])),
@@ -413,16 +334,12 @@ export function createLocalJobFinderDocumentManager(
             exportHtml: renderResumeTemplateHtml(input),
           };
       throwIfPreviewAborted(signal);
-      const html = rendered.previewHtml;
-      let pageCount: number | null = null;
-      try {
-        pageCount = await countPreviewPages(rendered.exportHtml, signal);
-      } catch {
-        throwIfPreviewAborted(signal);
-      }
-      throwIfPreviewAborted(signal);
-
-      return { html, warnings: [], pageCount };
+      // Do not spawn hidden Chromium BrowserWindow + printToPDF processes during
+      // interactive preview browsing or prefetch: on Windows that contends with
+      // the main window's GPU/compositor and stalls scrolling. The preview iframe
+      // (`measureFramePages`) measures exact page count directly on load in <1ms;
+      // real PDF write/export still runs `renderPdfFromHtml` + `inspectLocalPdf`.
+      return { html: rendered.previewHtml, warnings: [], pageCount: null };
     },
     /**
      * Renders the letter through the same window-and-print path the resume
