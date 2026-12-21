@@ -349,13 +349,51 @@ export function ApplicationsScreen() {
     };
   }, [loadSide, primarySettled]);
 
-  // `?jobId=` opens that application, for links from Home and the Assistant.
+  // `?jobId=` opens that application, for links from Home, Needs you, Schedule and the Assistant.
+  const hasAssistantView = Boolean(searchParams.get("applications"));
   useEffect(() => {
     if (!hasLinkedJob) return;
     setActiveId(linked);
     setSheetOpen(true);
     listSheet.openIfStacked();
-  }, [hasLinkedJob, linked, navigationKey, listSheet.openIfStacked]);
+    if (hasAssistantView) return;
+    let cancelled = false;
+    void window.nestor.tracker
+      .run("get_application", { jobId: linked })
+      .then((target) => {
+        if (cancelled || !target) return;
+        const current = latest.current.query;
+        const inLoadedList = latest.current.list.rows.some(
+          (row) => row.id === linked,
+        );
+        if (target.row.archivedAt !== null) {
+          const next: FilterState = { ...NO_FILTER, archived: true };
+          if (!matchesAssistantListView(current, next)) {
+            linkedFilter.current = next;
+            setFilter(next);
+          }
+          setPrefs((p) => (p.layout === "board" ? { ...p, layout: "list" } : p));
+          return;
+        }
+        const isNarrowed =
+          current.archived ||
+          current.statuses.length > 0 ||
+          Boolean(current.text.trim()) ||
+          current.tag !== null ||
+          current.company !== null ||
+          current.due ||
+          current.activity !== null ||
+          current.quietForDays !== null;
+        if (isNarrowed && !inLoadedList) {
+          linkedFilter.current = NO_FILTER;
+          setFilter(NO_FILTER);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [hasLinkedJob, hasAssistantView, linked, navigationKey, listSheet.openIfStacked]);
 
   // Commit the first rows with their active application so the cold visit
   // never paints an intermediate "Pick an application" frame or delays

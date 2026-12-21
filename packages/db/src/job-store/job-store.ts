@@ -64,6 +64,7 @@ import {
   JOB_STORE_SCHEMA,
   migrateJobHideOwners,
   migrateTrackerEventsForAssessments,
+  migrateTrackerReplyTablesForAssessmentCompleted,
   migrateTrackerStatuses,
   reconcileLegacyJobStore,
   type AddedColumn,
@@ -437,6 +438,7 @@ export function openJobStore(
     migrateJobHideOwners(db);
     migrateSiteQuotaCooldowns(db);
     migrateTrackerEventsForAssessments(db);
+    migrateTrackerReplyTablesForAssessmentCompleted(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (!found.empty) reconcileLegacyJobStore(db);
     if (

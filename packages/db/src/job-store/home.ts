@@ -16,6 +16,7 @@ import {
 } from "@nestor/contracts";
 
 import type { JobStore } from "./job-store";
+import { ACTIONABLE_READY_APPLICATION } from "./application-send-review";
 import {
   SCHEDULE_NOT_PASSED_SQL,
   scheduleNotPassedParams,
@@ -295,7 +296,7 @@ export function createHomeStore(store: JobStore) {
           // Parked applications are in it; Home names them apart.
           needsYou: waitingOnYou,
           ready: count(
-            `SELECT COUNT(*) AS n FROM applications WHERE state = 'ready'`,
+            `SELECT COUNT(*) AS n FROM applications a WHERE ${ACTIONABLE_READY_APPLICATION}`,
           ),
         },
         needsYou: {

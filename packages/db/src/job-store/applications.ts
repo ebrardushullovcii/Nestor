@@ -121,9 +121,11 @@ import {
   rebaseResumePdfPath,
 } from "./document-paths";
 import {
+  ACTIONABLE_READY_APPLICATION,
   applicationSendReviews,
   IN_SEND_REVIEW,
   REVIEWABLE_APPLICATION,
+  UNFILLED_DECLINED_READY_SQL,
   isOwnApplicationAttemptLineage,
   reviewQueue,
 } from "./application-send-review";
@@ -179,17 +181,10 @@ const COLUMNS = `a.id, a.job_id, a.mode, j.title, j.company, j.location, CASE WH
     WHERE application_id=a.id AND attempt=a.attempt) END AS receipt_check_interruption,
   ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
-// Match the detail view's empty-review evidence without loading a resume or
-// execution. getWork exposes a card only with an execution (which always has
-// a nonempty summary). A receipt takes precedence over an empty review.
-const READY_REVIEW = `CASE
-  WHEN a.submission_outcome_json IS NOT NULL THEN 'receipt'
-  WHEN d.execution_json IS NULL OR d.review_json IS NULL THEN 'none'
-  WHEN json_array_length(d.review_json, '$.answers') > 0
-    OR json_array_length(d.review_json, '$.attachments') > 0
-    OR json_extract(d.review_json, '$.letter') IS NOT NULL
-    OR json_extract(d.review_json, '$.intermediateSaved') THEN 'filled'
-  ELSE 'empty' END AS ready_review`;
+// Match the detail view's declined-blank detection without loading full resume
+// payloads. Legitimate ready preparations with no form answers on the listing
+// page (such as prepared email drafts) have no error and no decline narrative.
+const UNFILLED_READY_FLAG = `CASE WHEN ${UNFILLED_DECLINED_READY_SQL} THEN 1 ELSE 0 END AS unfilled_ready`;
 
 function toStoredRow(row: Row): ApplicationRow {
   return {
@@ -2057,8 +2052,12 @@ export function createApplicationStore(store: JobStore) {
     retryPreparation(
       id: number,
       attempt: number,
-      options?: { automatic?: boolean },
+      options?: { automatic?: boolean; mode?: ApplicationApplyMode },
     ): boolean {
+      const nextMode =
+        options?.automatic !== true && options?.mode !== undefined
+          ? ApplicationApplyModeSchema.parse(options.mode)
+          : null;
       return store.transaction(() => {
         const now = Date.now();
         const automatic = options?.automatic === true;
@@ -2081,6 +2080,7 @@ export function createApplicationStore(store: JobStore) {
             )
             ELSE prior_verdict_json
           END,
+          mode = COALESCE(?, mode),
           state='queued', review_refill=0,
           queued_in_bulk=CASE WHEN ? = 1 THEN queued_in_bulk ELSE 0 END,
           quiet_needs_you=CASE WHEN ? = 1 THEN quiet_needs_you ELSE 0 END,
@@ -2092,6 +2092,7 @@ export function createApplicationStore(store: JobStore) {
           AND submitted_at IS NULL
           AND COALESCE(json_extract(submission_outcome_json,'$.outcome'),'not_submitted')='not_submitted'
           RETURNING job_id`).get(
+          nextMode,
           automatic ? 1 : 0,
           automatic ? 1 : 0,
           automatic ? 1 : 0,
@@ -2102,6 +2103,11 @@ export function createApplicationStore(store: JobStore) {
         ) as { job_id: number } | undefined;
         if (row) {
           if (!automatic) {
+            if (nextMode !== null) {
+              sql(
+                "DELETE FROM application_instructions WHERE application_id = ?",
+              ).run(id);
+            }
             const job = sql(
               "SELECT company, url, apply_url FROM jobs WHERE id = ?",
             ).get(row.job_id) as
@@ -2140,8 +2146,8 @@ export function createApplicationStore(store: JobStore) {
             }
           }
           sql(
-            `UPDATE tracker SET status = 'applying', status_at = ?
-             WHERE job_id = ? AND status = 'withdrawn' AND applied_at IS NULL`,
+            `UPDATE tracker SET status = 'applying', status_at = ?, archived_at = NULL
+             WHERE job_id = ? AND status IN ('withdrawn', 'not_sent') AND applied_at IS NULL`,
           ).run(now, row.job_id);
           changed([row.job_id]);
         }
@@ -2697,10 +2703,7 @@ export function createApplicationStore(store: JobStore) {
         clauses.push(IN_SEND_REVIEW);
         params.push(reviewQueue(sql));
       } else if (ready) {
-        clauses.push(
-          "a.state = ? AND a.posting_closed = 0 AND a.disposition IS NULL",
-        );
-        params.push(query.state);
+        clauses.push(ACTIONABLE_READY_APPLICATION);
       } else if (query.state !== null) {
         clauses.push(
           "CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END = ?",
@@ -2729,13 +2732,12 @@ export function createApplicationStore(store: JobStore) {
         params.push(cursor[0] as number, cursor[1] as number);
       }
       const records = sql(
-        `SELECT ${COLUMNS}${ready ? `, ${READY_REVIEW}` : ""}
+        `SELECT ${COLUMNS}${ready ? `, ${UNFILLED_READY_FLAG}` : ""}
          FROM applications a JOIN jobs j ON j.id = a.job_id
-         ${ready ? "LEFT JOIN application_details d ON d.application_id = a.id" : ""}
          ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
          ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`,
       ).all(...params, query.limit + 1) as (Row & {
-        ready_review?: "receipt" | "none" | "filled" | "empty";
+        unfilled_ready?: number;
       })[];
       const page = records.slice(0, query.limit);
       const last = page.at(-1);
@@ -2752,8 +2754,7 @@ export function createApplicationStore(store: JobStore) {
               } : {}),
             };
           }
-          return row.ready_review === "empty" ||
-            (row.ready_review === "none" && row.error?.trim())
+          return row.unfilled_ready === 1
             ? { ...toRow(row), unfilledReady: true }
             : toRow(row);
         }),

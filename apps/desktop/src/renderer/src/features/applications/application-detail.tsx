@@ -1,11 +1,13 @@
 import {
   applicationPageUrl,
   CLOSED_TRACKER_STATUSES,
+  isSettledTrackerEventStatus,
   type AddTrackerEventInput,
   type ApplicationDetails,
   TRACKER_STATUS_LABEL,
   type TrackedApplication,
   type TrackerEvent,
+  type TrackerEventStatus,
   type TrackerRow,
   type TrackerChange,
   type TrackerSelectionInput,
@@ -101,6 +103,15 @@ import {
 } from "./apply-failure";
 import { splitAnswerSheetItems, splitAnswerSheetRow } from "./answer-sheet";
 import { isRecordedEmployerForm, JobPosting } from "./job-posting";
+import {
+  effectiveEventStatus,
+  EventOutcomeDialog,
+  EventStatusBadge,
+  EventStatusSelect,
+  eventStatusLabel,
+  isTrackedRoundKind,
+  type EventOutcomeTarget,
+} from "./event-outcome";
 import { evidenceSource, isReopenedForCheck } from "./receipt-basis";
 import { describeRecord, EvidenceReview } from "./sent-review";
 import { describeError, useApplication } from "./use-application";
@@ -193,6 +204,7 @@ interface ApplicationDraft extends DateTimeValue {
   title: string;
   body: string;
   place: string;
+  eventStatus: TrackerEventStatus;
   tag: string;
 }
 const EMPTY_DRAFT: ApplicationDraft = {
@@ -201,6 +213,7 @@ const EMPTY_DRAFT: ApplicationDraft = {
   body: "",
   ...eventDateFields(null),
   place: "",
+  eventStatus: "open",
   tag: "",
 };
 
@@ -944,6 +957,9 @@ export function ApplicationDetail(props: {
   const [composer, setComposer] = useState(false);
   // One timeline entry is edited at a time.
   const [editingEventId, setEditingEventId] = useState<number | null>(null);
+  const [outcomeTarget, setOutcomeTarget] = useState<EventOutcomeTarget | null>(
+    null,
+  );
   // An entry deleted with the keyboard (or pointer) on it takes the focus
   // with it; it goes to the entry now in its place, or the Timeline heading.
   const historyRef = useRef<HTMLOListElement>(null);
@@ -969,7 +985,8 @@ export function ApplicationDetail(props: {
   useDetailSwitchMotion(detailRef, shown?.job.id ?? null);
   const draftId = shown?.job.id ?? props.jobId;
   const draft = draftId === null ? EMPTY_DRAFT : (drafts[draftId] ?? EMPTY_DRAFT);
-  const { kind, title, body, date, time, dateOnly, place, tag } = draft;
+  const { kind, title, body, date, time, dateOnly, place, eventStatus, tag } =
+    draft;
   const editDraft = (patch: Partial<ApplicationDraft>) => {
     const id = draftId;
     if (id === null) return;
@@ -1147,8 +1164,16 @@ export function ApplicationDetail(props: {
     work !== null &&
     (work.receipt === null || work.receipt.outcome === "not_submitted");
   const dated = isScheduleKind(kind);
+  const trackedRound = isTrackedRoundKind(kind);
+  const settledDraft = trackedRound && isSettledTrackerEventStatus(eventStatus);
   const schedule = dated ? eventScheduleInput(draft) : null;
-  const canAdd = Boolean(title.trim() && (!dated || schedule));
+  const canAdd = Boolean(title.trim() && (!dated || settledDraft || schedule));
+  const stageRoundKind = isTrackedRoundKind(row.status) ? row.status : null;
+  const activeStageEvent = stageRoundKind
+    ? (events.find((e) => e.kind === stageRoundKind && e.doneAt === null) ??
+      events.find((e) => e.kind === stageRoundKind) ??
+      null)
+    : null;
   const formUrl = work?.reviewCard?.pageUrl ?? null;
   const hideFormLinks =
     row.work === "uncertain" ||
@@ -1179,14 +1204,21 @@ export function ApplicationDetail(props: {
           kind,
           title: title.trim(),
           body: body.trim() || null,
-          ...schedule,
+          ...(schedule ?? { dueAt: null, place: place.trim() || null }),
+          ...(trackedRound ? { eventStatus } : {}),
         }),
       `${ADD_LABEL[kind]} added`,
     );
     if (ok) {
       // Done: the form closes (keeping the kind for the next one), so the
       // new entry is the only thing that reads as open below.
-      editDraft({ title: "", body: "", ...eventDateFields(null), place: "" });
+      editDraft({
+        title: "",
+        body: "",
+        ...eventDateFields(null),
+        place: "",
+        eventStatus: "open",
+      });
       setComposer(false);
     }
   };
@@ -1310,6 +1342,20 @@ export function ApplicationDetail(props: {
               canMarkNoReply={isQuietAppliedRow(row)}
               markingNoReply={markingNoReply}
               statusSource={row.statusSource}
+              stageEventStatus={row.stageEventStatus}
+              onUpdateRoundStatus={
+                stageRoundKind && !row.archivedAt
+                  ? () =>
+                      setOutcomeTarget({
+                        jobId: job.id,
+                        company: row.company,
+                        jobTitle: row.title,
+                        applicationStatus: row.status,
+                        kind: stageRoundKind,
+                        event: activeStageEvent,
+                      })
+                  : undefined
+              }
               onArchive={() => {
                 setArchiving(true);
                 void setArchived({ ids: [job.id] }, true).finally(() =>
@@ -1620,8 +1666,12 @@ export function ApplicationDetail(props: {
                 className="min-w-0 self-start overflow-x-auto"
                 segmentClassName="px-1.5"
                 label="What to add"
-                onValueChange={(kind) =>
-                  editDraft({ kind, dateOnly: kind !== "interview" && dateOnly })
+                onValueChange={(nextKind) =>
+                  editDraft({
+                    kind: nextKind,
+                    dateOnly: nextKind !== "interview" && dateOnly,
+                    eventStatus: "open",
+                  })
                 }
                 options={(Object.keys(ADD_LABEL) as AddKind[]).map((value) => ({
                   value,
@@ -1635,6 +1685,21 @@ export function ApplicationDetail(props: {
                 placeholder={TITLE_HINT[kind]}
                 value={title}
               />
+              {trackedRound ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-(length:--text-small) text-foreground-soft">
+                    Status
+                  </span>
+                  <EventStatusSelect
+                    ariaLabel={`${ADD_LABEL[kind]} status`}
+                    kind={kind}
+                    onChange={(nextStatus) =>
+                      editDraft({ eventStatus: nextStatus })
+                    }
+                    value={eventStatus}
+                  />
+                </div>
+              ) : null}
               {dated ? (
                 <EventScheduleFields
                   draft={draft}
@@ -1642,15 +1707,15 @@ export function ApplicationDetail(props: {
                   onChange={editDraft}
                 />
               ) : null}
-              {kind === "reply" || kind === "note" ? (
-                <Textarea
-                  aria-label="Details"
-                  onChange={(event) => editDraft({ body: event.target.value })}
-                  placeholder="Details (optional)"
-                  rows={2}
-                  value={body}
-                />
-              ) : null}
+              <Textarea
+                aria-label="Notes"
+                onChange={(event) => editDraft({ body: event.target.value })}
+                placeholder={
+                  dated ? "Notes (optional)" : "Details (optional)"
+                }
+                rows={2}
+                value={body}
+              />
               {/* What each kind does to the status and Home's numbers, so an
                   automatic receipt is not counted as hearing back. */}
               <p className="text-xs text-foreground-soft" data-add-kind-hint>
@@ -1682,6 +1747,19 @@ export function ApplicationDetail(props: {
                     // An empty add form would read as a second editor.
                     if (open && !composerDraft) setComposer(false);
                   }}
+                  onUpdateStatus={
+                    isTrackedRoundKind(event.kind) && !row.archivedAt
+                      ? () =>
+                          setOutcomeTarget({
+                            jobId: job.id,
+                            company: row.company,
+                            jobTitle: row.title,
+                            applicationStatus: row.status,
+                            kind: event.kind as "assessment" | "interview",
+                            event,
+                          })
+                      : undefined
+                  }
                 />
               ))}
             </ol>
@@ -1690,6 +1768,14 @@ export function ApplicationDetail(props: {
           )}
         </section>
       </div>
+      <EventOutcomeDialog
+        onClose={() => setOutcomeTarget(null)}
+        onSaved={(summary, result) =>
+          showChange(summary, result, `${row.company} · ${row.title}`)
+        }
+        open={outcomeTarget !== null}
+        target={outcomeTarget}
+      />
     </section>
   );
 }
@@ -1702,6 +1788,8 @@ export function ApplicationDetail(props: {
 function StageStatus(props: {
   status: TrackerStatus;
   statusSource?: TrackerRow["statusSource"];
+  stageEventStatus?: TrackerRow["stageEventStatus"];
+  onUpdateRoundStatus?: (() => void) | undefined;
   onChange: (status: Exclude<TrackerStatus, "applying" | "not_sent">) => void;
   archived?: boolean;
   canArchive?: boolean;
@@ -1714,6 +1802,16 @@ function StageStatus(props: {
   const closed = CLOSED_TRACKER_STATUSES.includes(props.status);
   const at = OPEN_STATUSES.indexOf(props.status);
   const id = useId();
+  const roundKind = isTrackedRoundKind(props.status) ? props.status : null;
+  const roundSubLabel =
+    roundKind && props.stageEventStatus && props.stageEventStatus !== "open"
+      ? eventStatusLabel(roundKind, props.stageEventStatus)
+      : null;
+  const roundButtonLabel = roundSubLabel
+    ? "Update status"
+    : roundKind === "assessment"
+      ? "Mark submitted"
+      : "Log outcome";
   return (
     <div className="grid gap-2" data-application-stage>
       <div className="flex flex-wrap items-center gap-2">
@@ -1755,6 +1853,22 @@ function StageStatus(props: {
             ))}
           </optgroup>
         </select>
+        {roundKind && props.onUpdateRoundStatus ? (
+          <Button
+            data-update-round-status
+            onClick={props.onUpdateRoundStatus}
+            size="toolbar"
+            title={
+              roundKind === "assessment"
+                ? "Update assessment status and optional notes"
+                : "Log interview status and optional notes"
+            }
+            type="button"
+            variant="outline"
+          >
+            {roundButtonLabel}
+          </Button>
+        ) : null}
         {props.canMarkNoReply && props.onMarkNoReply ? (
           <Button
             data-mark-no-reply
@@ -1805,24 +1919,29 @@ function StageStatus(props: {
             ))}
           </ol>
         )}
-        <p className="text-xs text-foreground-muted">
-          {closed
-            ? `Closed · ${TRACKER_STATUS_LABEL[props.status]}`
-            : OPEN_STATUSES.map((value, index) => (
-                <span key={value}>
-                  {index > 0 ? " → " : ""}
+        <p className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-foreground-muted">
+          {closed ? (
+            <span>Closed · {TRACKER_STATUS_LABEL[props.status]}</span>
+          ) : (
+            <span className="inline-flex flex-wrap items-baseline gap-x-1">
+              {OPEN_STATUSES.map((value, index) => (
+                <span className="whitespace-nowrap" key={value}>
+                  {index > 0 ? "→ " : ""}
                   <span
                     className={cn(
                       index === at && "font-medium text-foreground",
                     )}
                   >
                     {TRACKER_STATUS_LABEL[value]}
+                    {index === at && roundSubLabel ? ` · ${roundSubLabel}` : ""}
                   </span>
                 </span>
               ))}
+            </span>
+          )}
           {props.statusSource === "mailbox" || props.statusSource === "board" ? (
             <span
-              className="ml-1.5 whitespace-nowrap text-xs text-foreground-muted"
+              className="whitespace-nowrap text-xs text-foreground-muted"
               data-status-source={props.statusSource}
             >
               · Updated from {props.statusSource === "board" ? "job board" : "mailbox"}
@@ -1838,6 +1957,7 @@ function TimelineItem(props: {
   event: TrackerEvent;
   editing: boolean;
   onEditingChange: (open: boolean) => void;
+  onUpdateStatus?: (() => void) | undefined;
   /** Gone (deleted) while focus was in it. */
   onLeaveWithFocus: () => void;
 }) {
@@ -1846,12 +1966,18 @@ function TimelineItem(props: {
   const showChange = useTrackerChangeToast();
   const { kind } = event;
   const dated = isScheduleKind(kind);
+  const trackedRound = isTrackedRoundKind(kind);
+  const currentEventStatus = trackedRound ? effectiveEventStatus(event) : null;
   const [draft, setDraft] = useState<Omit<ApplicationDraft, "kind" | "tag"> | null>(
     null,
   );
   const editing = props.editing && draft !== null ? draft : null;
   const schedule = editing && dated ? eventScheduleInput(editing, event) : null;
-  const canSave = Boolean(editing?.title.trim() && (!dated || schedule));
+  const allowUndatedEdit =
+    !dated ||
+    event.dueAt === null ||
+    (trackedRound && editing !== null && isSettledTrackerEventStatus(editing.eventStatus));
+  const canSave = Boolean(editing?.title.trim() && (allowUndatedEdit || schedule));
   const formRef = useRef<HTMLFormElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
@@ -1892,6 +2018,7 @@ function TimelineItem(props: {
       ...eventDateFields(event.dueAt, event.dueAtPrecision === "day"),
       place: event.place ?? "",
       body: event.body ?? "",
+      eventStatus: effectiveEventStatus(event),
     });
     onEditingChange(true);
   };
@@ -1906,12 +2033,21 @@ function TimelineItem(props: {
         id: event.id,
         done,
       });
-      showChange(done ? "Marked done" : "Reopened", result);
+      showChange(
+        done
+          ? event.kind === "assessment"
+            ? "Marked submitted"
+            : event.kind === "interview"
+              ? "Marked completed"
+              : "Marked done"
+          : "Reopened",
+        result,
+      );
     } catch (error) {
       showToast({ title: describeError(error), tone: "warning" });
     }
   };
-  // Corrects a title, date, place or details in place; Undo puts it back.
+  // Corrects a title, date, place, status or notes in place; Undo puts it back.
   const save = async (formEvent: FormEvent) => {
     formEvent.preventDefault();
     if (!editing || !canSave) return;
@@ -1919,7 +2055,14 @@ function TimelineItem(props: {
       const result = await window.nestor.tracker.run("update_event", {
         id: event.id,
         title: editing.title.trim(),
-        ...(schedule ?? { body: editing.body.trim() || null }),
+        body: editing.body.trim() || null,
+        ...(dated
+          ? (schedule ?? {
+              dueAt: null,
+              place: editing.place.trim() || null,
+            })
+          : {}),
+        ...(trackedRound ? { eventStatus: editing.eventStatus } : {}),
       });
       showChange("Saved your change", result);
       close();
@@ -1961,6 +2104,21 @@ function TimelineItem(props: {
             ref={titleRef}
             value={editing.title}
           />
+          {trackedRound ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-(length:--text-small) text-foreground-soft">
+                Status
+              </span>
+              <EventStatusSelect
+                ariaLabel={`${ADD_LABEL[kind]} status`}
+                kind={kind}
+                onChange={(nextStatus) =>
+                  setDraft({ ...editing, eventStatus: nextStatus })
+                }
+                value={editing.eventStatus}
+              />
+            </div>
+          ) : null}
           {dated ? (
             <EventScheduleFields
               draft={editing}
@@ -1968,15 +2126,14 @@ function TimelineItem(props: {
               original={event}
               onChange={(patch) => setDraft({ ...editing, ...patch })}
             />
-          ) : (
-            <Textarea
-              aria-label="Details"
-              onChange={(e) => setDraft({ ...editing, body: e.target.value })}
-              placeholder="Details (optional)"
-              rows={2}
-              value={editing.body}
-            />
-          )}
+          ) : null}
+          <Textarea
+            aria-label="Notes"
+            onChange={(e) => setDraft({ ...editing, body: e.target.value })}
+            placeholder={dated ? "Notes (optional)" : "Details (optional)"}
+            rows={2}
+            value={editing.body}
+          />
           <div className="flex gap-2">
             <Button
               disabled={!canSave}
@@ -1997,6 +2154,9 @@ function TimelineItem(props: {
         </form>
       </li>
     );
+  const strikeDone =
+    event.doneAt !== null &&
+    (!trackedRound || currentEventStatus === "cancelled");
   return (
     <li
       className={cn(
@@ -2014,7 +2174,7 @@ function TimelineItem(props: {
         />
       ) : null}
       <div className="min-w-0 flex-1">
-        <p className={cn(event.doneAt && "text-foreground-muted line-through")}>
+        <p className={cn(strikeDone && "text-foreground-muted line-through")}>
           {event.kind === "status" ? (
             <span className="text-foreground-soft">
               Moved to {event.title}
@@ -2037,6 +2197,9 @@ function TimelineItem(props: {
               ) : null}
               <span className="font-semibold">{ADD_LABEL[event.kind]}</span>{" "}
               {event.title}
+              {trackedRound && currentEventStatus ? (
+                <EventStatusBadge kind={kind} status={currentEventStatus} />
+              ) : null}
               {event.source === "mailbox" || event.source === "board" ? (
                 <span
                   className="ml-2 inline-flex items-center rounded-full border border-(--surface-panel-border) px-1.5 py-0.5 align-middle text-xs font-normal text-foreground-muted no-underline"
@@ -2069,8 +2232,19 @@ function TimelineItem(props: {
         {event.atPrecision === "unknown" ? "Recorded " : null}{formatDay(event.at)}
       </span>
       {event.kind !== "status" ? (
-        // Two 32px targets with room between them, on the app's focus ring.
-        <span className="-my-1 -mr-1 flex shrink-0 gap-1" data-timeline-actions>
+        // 32px targets with room between them, on the app's focus ring.
+        <span className="-my-1 -mr-1 flex shrink-0 items-center gap-1" data-timeline-actions>
+          {props.onUpdateStatus ? (
+            <Button
+              onClick={props.onUpdateStatus}
+              size="toolbar"
+              title="Update status and optional notes"
+              type="button"
+              variant="ghost"
+            >
+              Status
+            </Button>
+          ) : null}
           <Button
             aria-label={`Edit ${event.title}`}
             onClick={open}

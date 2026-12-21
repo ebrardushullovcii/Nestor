@@ -97,6 +97,7 @@ import {
   SubmissionOutcomeRecordSchema,
   UPLOAD_ATTACHED_ANSWER,
   writesResumesOnShortlist,
+  type ApplicationApplyMode,
   type ApplicationAttestationKind,
   type ApplicationAttemptProgress,
   type ApplicationAuthorityEnvelope,
@@ -6924,10 +6925,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ),
       });
     },
-    retryPreparation(id: number): boolean {
+    retryPreparation(id: number, mode?: ApplicationApplyMode): boolean {
       const row = applications.getApplication(id);
       if (!row || !isResumeApplyReady(row.jobId)) return false;
-      const queued = applications.retryPreparation(id, row.attempt);
+      const queued = applications.retryPreparation(
+        id,
+        row.attempt,
+        mode ? { mode } : undefined,
+      );
       if (queued) wake();
       return queued;
     },
@@ -7426,18 +7431,26 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         row.attempt - 1,
       );
     }
-    const hadRetainedPage = retainedAttempt !== null;
     const retainedKey =
       retainedAttempt !== null
         ? applicationIdentity(row.id, retainedAttempt).resultId
         : identity.resultId;
-    const retainedUrl = hadRetainedPage
-      ? (
-          await browser
-            .readApplicationPageBinding?.("target_site", retainedKey)
-            .catch(() => null)
-        )?.url
-      : undefined;
+    let usedRetainedPage = retainedAttempt !== null;
+    let retainedUrl: string | undefined;
+    if (usedRetainedPage && browser.readApplicationPageBinding) {
+      try {
+        retainedUrl =
+          (
+            await browser.readApplicationPageBinding("target_site", retainedKey)
+          )?.url ?? undefined;
+      } catch {
+        // A native tab held or parked by the person (or detached/closed right
+        // before the check) cannot be bound as an automation continuation page.
+        // Fall back to a fresh read-only check tab so the employer portal and
+        // signed-in mailbox can still be verified without touching the user's tab.
+        usedRetainedPage = false;
+      }
+    }
     const currentProgress = applications.getAttemptProgress(
       row.id,
       row.attempt,
@@ -7558,7 +7571,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       settings.aiBehavior ?? {},
     ).applying;
     const checkKey = `${identity.resultId}_check_${randomUUID()}`;
-    const facts: Omit<ExecuteApplicationFlowInput, "prepareApplicationForm"> = {
+    const buildFacts = (
+      useRetained: boolean,
+    ): Omit<ExecuteApplicationFlowInput, "prepareApplicationForm"> => ({
       instructions,
       job: {
         ...toResumeJob(job),
@@ -7572,12 +7587,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       mode: "prepare_only",
       applyAutomationMode: "confirm_before_submit",
       submitAuthorized: false,
-      applicationPageBindingKey: hadRetainedPage ? retainedKey : checkKey,
-      restorableByRefill: !hadRetainedPage,
-      ...(hadRetainedPage ? { canReclaimWaitingPage: () => false } : {}),
+      applicationPageBindingKey: useRetained ? retainedKey : checkKey,
+      restorableByRefill: !useRetained,
+      ...(useRetained ? { canReclaimWaitingPage: () => false } : {}),
       idempotencyKey: checkKey,
       // An explicit starting URL tells the runtime to resume the bound page.
-      ...(hadRetainedPage
+      ...(useRetained
         ? { startingUrl: retainedUrl ?? work?.reviewCard?.pageUrl ?? target }
         : {}),
       accountCreationAuthorized: false,
@@ -7594,7 +7609,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         applications.recordOrigin(row.id, nextOrigin);
         return Promise.resolve(true);
       },
-    };
+    });
     const checkedReceipts = new Map<string, SubmissionOutcomeRecord>();
     // The desktop may settle the ledger directly while a check is still
     // running. Continue from the revisions we read or wrote ourselves, never
@@ -7629,8 +7644,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     };
     signal.throwIfAborted();
     const usageRecorder = createModelUsageRecorder();
-    try {
-      const result = await withModelUsageContext(
+    const isDetachedPreparedPageError = (error: unknown) =>
+      error instanceof Error &&
+      /exact prepared application page is no longer open|prepared application page was closed/iu.test(
+        error.message,
+      );
+    const runCheckFlow = (useRetained: boolean) => {
+      const flowFacts = buildFacts(useRetained);
+      return withModelUsageContext(
         {
           applicationId: id,
           jobId: job.id,
@@ -7642,7 +7663,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               browser.executeApplicationFlow(
                 "target_site",
                 {
-                  ...facts,
+                  ...flowFacts,
                   activityLabel: "Checking for an application receipt",
                   onApplicationSiteKeyChange: (nextSiteKey) => {
                     updateUncertainCheckSiteKey(id, nextSiteKey);
@@ -7650,7 +7671,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   prepareApplicationForm: createApplyFormPreparer({
                     siteProfile: siteProfileFor(
                       accountSite,
-                      facts.resumeArtifact,
+                      flowFacts.resumeArtifact,
                       profile,
                       signal,
                     ),
@@ -7660,7 +7681,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       { includeOpenQuestions: false },
                     ),
                     relatedPostings: job.relatedPostings,
-                    executionInput: facts,
+                    executionInput: flowFacts,
                     applicationRecordId: identity.applicationRecordId,
                     searchPreferences,
                     aiClient: deps.aiClient,
@@ -8018,6 +8039,25 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ),
           ),
       );
+    };
+    try {
+      let result: ApplyExecutionResult;
+      try {
+        result = await runCheckFlow(usedRetainedPage);
+      } catch (error) {
+        if (
+          usedRetainedPage &&
+          isDetachedPreparedPageError(error) &&
+          !signal.aborted &&
+          !checkedReceipt &&
+          !superseded()
+        ) {
+          usedRetainedPage = false;
+          result = await runCheckFlow(false);
+        } else {
+          throw error;
+        }
+      }
       signal.throwIfAborted();
       const recordedSummary = checkedSummary as string | null;
       const summary =
@@ -8075,7 +8115,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const settled =
         receiptToRecord?.outcome === "submitted" ||
         receiptToRecord?.outcome === "not_submitted";
-      if (settled && hadRetainedPage && retainedAttempt !== null) {
+      if (settled && usedRetainedPage && retainedAttempt !== null) {
         await closePage(id, retainedAttempt).catch(onError);
       }
       return {
@@ -8091,7 +8131,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         summary,
       };
     } finally {
-      if (!hadRetainedPage) {
+      if (!usedRetainedPage) {
         await browser
           .releaseApplicationPageBinding?.("target_site", checkKey)
           .catch(onError);

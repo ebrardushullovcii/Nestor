@@ -45,10 +45,14 @@ import {
 import { createStatements } from "./statements";
 import {
   migrateTrackerEventsForAssessments,
+  migrateTrackerReplyTablesForAssessmentCompleted,
   TRACKER_SCHEMA,
   TRACKER_TABLE,
 } from "./tracker-schema";
-export { migrateTrackerEventsForAssessments };
+export {
+  migrateTrackerEventsForAssessments,
+  migrateTrackerReplyTablesForAssessmentCompleted,
+};
 import {
   APPLICATION_SCHEMA,
   STOPPED_WITHOUT_RECORDED_REASON,
@@ -555,6 +559,23 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     table: "tracker_events",
     column: "rescheduled_at",
     definition: "INTEGER",
+  },
+  // Structured status/outcome on interviews and assessments, plus keep_current_status on ambiguous replies.
+  {
+    table: "tracker_events",
+    column: "event_status",
+    definition:
+      "TEXT CHECK (event_status IN ('open', 'in_progress', 'submitted', 'completed', 'passed', 'failed', 'cancelled'))",
+  },
+  {
+    table: "tracker_reply_ambiguous",
+    column: "keep_current_status",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  {
+    table: "tracker_reply_assigned_undo",
+    column: "keep_current_status",
+    definition: "INTEGER NOT NULL DEFAULT 0",
   },
 ];
 

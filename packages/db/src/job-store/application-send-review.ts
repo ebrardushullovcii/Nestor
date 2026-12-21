@@ -194,3 +194,63 @@ export function reviewQueue(sql: Statements) {
 
 export const IN_SEND_REVIEW = `a.id IN (SELECT value FROM json_each(?))
   AND NOT EXISTS (SELECT 1 FROM tracker t WHERE t.job_id=a.job_id AND t.archived_at IS NOT NULL)`;
+
+const DECLINED_TEXT_SQL = (expr: string) =>
+  `(lower(trim(coalesce(${expr}, ''))) LIKE 'did not apply%' OR lower(trim(coalesce(${expr}, ''))) LIKE 'the model finished without sending%')`;
+
+const HAS_FILLED_REVIEW_SQL = `(
+  d.execution_json IS NOT NULL
+  AND d.review_json IS NOT NULL
+  AND (
+    json_array_length(d.review_json, '$.answers') > 0
+    OR json_array_length(d.review_json, '$.attachments') > 0
+    OR json_extract(d.review_json, '$.letter') IS NOT NULL
+    OR json_extract(d.review_json, '$.intermediateSaved')
+  )
+)`;
+
+/**
+ * Legacy blank runs that declined to apply before `state = 'stopped'` was
+ * saved directly. Legitimate ready preparations with no form answers on the
+ * listing page (such as an email-only application whose draft is ready in
+ * webmail) have no error and no decline narrative, so they stay actionable.
+ */
+export const UNFILLED_DECLINED_READY_SQL = `(
+  a.state = 'ready'
+  AND a.submission_outcome_json IS NULL
+  AND (
+    ${DECLINED_TEXT_SQL("a.error")}
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM application_details d
+        WHERE d.application_id = a.id AND ${HAS_FILLED_REVIEW_SQL}
+      )
+      AND (
+        trim(coalesce(a.error, '')) <> ''
+        OR EXISTS (
+          SELECT 1 FROM application_details d
+          WHERE d.application_id = a.id
+            AND d.review_json IS NOT NULL
+            AND d.execution_json IS NOT NULL
+            AND (
+              ${DECLINED_TEXT_SQL("json_extract(d.execution_json, '$.detail')")}
+              OR ${DECLINED_TEXT_SQL("json_extract(d.execution_json, '$.summary')")}
+            )
+        )
+      )
+    )
+  )
+)`;
+
+/**
+ * Ready applications that actually wait on the person to review or send:
+ * excludes closed, disposed, archived, and legacy declined blank runs so
+ * Needs you counts, Workbench lists, Home, and Applications always agree.
+ */
+export const ACTIONABLE_READY_APPLICATION = `(
+  a.state = 'ready'
+  AND a.posting_closed = 0
+  AND a.disposition IS NULL
+  AND NOT EXISTS (SELECT 1 FROM tracker t WHERE t.job_id = a.job_id AND t.archived_at IS NOT NULL)
+  AND NOT ${UNFILLED_DECLINED_READY_SQL}
+)`;

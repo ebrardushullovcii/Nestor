@@ -42,7 +42,9 @@ export const TRACKER_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_events (
   due_at_precision TEXT CHECK (due_at_precision IN ('day')),
   -- Prior due_at and timestamp when a mailbox reschedule updated this event in place.
   previous_due_at INTEGER,
-  rescheduled_at INTEGER
+  rescheduled_at INTEGER,
+  -- Structured status/outcome on interviews and assessments (NULL = open/legacy).
+  event_status TEXT CHECK (event_status IN ('open', 'in_progress', 'submitted', 'completed', 'passed', 'failed', 'cancelled'))
 );`;
 
 export const TRACKER_EVENTS_INDEXES = `
@@ -137,6 +139,108 @@ export function migrateTrackerEventsForAssessments(db: DatabaseSync): void {
   }
 }
 
+export const TRACKER_REPLY_AMBIGUOUS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_reply_ambiguous (
+  id INTEGER PRIMARY KEY,
+  recorded_at INTEGER NOT NULL,
+  outcome TEXT CHECK (outcome IN ('replied', 'assessment', 'assessment_completed', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
+  title TEXT,
+  summary TEXT,
+  at INTEGER,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  at_day TEXT,
+  due_at INTEGER,
+  place TEXT,
+  keep_current_status INTEGER NOT NULL DEFAULT 0
+);`;
+
+export const TRACKER_REPLY_ASSIGNED_UNDO_TABLE = `CREATE TABLE IF NOT EXISTS tracker_reply_assigned_undo (
+  undo_id INTEGER PRIMARY KEY REFERENCES tracker_undo (id) ON DELETE CASCADE,
+  ambiguous_id INTEGER NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('replied', 'assessment', 'assessment_completed', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
+  title TEXT,
+  summary TEXT,
+  at INTEGER,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  at_day TEXT,
+  due_at INTEGER,
+  place TEXT,
+  keep_current_status INTEGER NOT NULL DEFAULT 0,
+  candidates_json TEXT NOT NULL
+);`;
+
+function rebuildTablePreservingRows(
+  db: DatabaseSync,
+  tableName: string,
+  createSql: string,
+): void {
+  const tempName = `${tableName}_new`;
+  db.exec(createSql.replace(`IF NOT EXISTS ${tableName}`, tempName));
+  const targetColumns = new Set(
+    (
+      db
+        .prepare(`SELECT name FROM pragma_table_info('${tempName}')`)
+        .all() as { name: string }[]
+    ).map((col) => col.name),
+  );
+  const sharedColumns = (
+    db
+      .prepare(`SELECT name FROM pragma_table_info('${tableName}')`)
+      .all() as { name: string }[]
+  )
+    .map((col) => col.name)
+    .filter((name) => targetColumns.has(name));
+  const columnList = sharedColumns.join(", ");
+  db.exec(`
+    INSERT INTO ${tempName} (${columnList}) SELECT ${columnList} FROM ${tableName};
+    PRAGMA legacy_alter_table = ON;
+    DROP TABLE ${tableName};
+    ALTER TABLE ${tempName} RENAME TO ${tableName};
+    PRAGMA legacy_alter_table = OFF;
+  `);
+}
+
+/**
+ * Idempotently widens `tracker_reply_ambiguous.outcome` and
+ * `tracker_reply_assigned_undo.outcome` CHECK constraints on existing
+ * databases to include `'assessment_completed'` and adds `keep_current_status`.
+ */
+export function migrateTrackerReplyTablesForAssessmentCompleted(
+  db: DatabaseSync,
+): void {
+  const targets: readonly [string, string][] = [
+    ["tracker_reply_ambiguous", TRACKER_REPLY_AMBIGUOUS_TABLE],
+    ["tracker_reply_assigned_undo", TRACKER_REPLY_ASSIGNED_UNDO_TABLE],
+  ];
+  const pending = targets.filter(([name]) => {
+    const row = db
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+      )
+      .get(name) as { sql: string } | undefined;
+    return Boolean(row && !row.sql.includes("'assessment_completed'"));
+  });
+  if (pending.length === 0) return;
+  const ownTransaction = !db.isTransaction;
+  if (ownTransaction) {
+    db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+  }
+  try {
+    for (const [name, createSql] of pending) {
+      rebuildTablePreservingRows(db, name, createSql);
+    }
+    if (ownTransaction) {
+      db.exec("COMMIT; PRAGMA foreign_keys = ON");
+    }
+  } catch (error) {
+    if (ownTransaction) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+    throw error;
+  }
+}
+
 /**
  * The Applications tracker, beside Apply's `applications` table: where each
  * application stands after it is sent, its replies, interviews, reminders,
@@ -213,18 +317,7 @@ CREATE TABLE IF NOT EXISTS tracker_reply_checks (
 -- assigns or dismisses them. Only the paraphrased update Nestor records on
 -- assignment, as for any reply; never the subject, sender, date text or the
 -- reader's explanation.
-CREATE TABLE IF NOT EXISTS tracker_reply_ambiguous (
-  id INTEGER PRIMARY KEY,
-  recorded_at INTEGER NOT NULL,
-  outcome TEXT CHECK (outcome IN ('replied', 'assessment', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
-  title TEXT,
-  summary TEXT,
-  at INTEGER,
-  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
-  at_day TEXT,
-  due_at INTEGER,
-  place TEXT
-);
+${TRACKER_REPLY_AMBIGUOUS_TABLE}
 
 -- Only local job IDs and, per role, the one-way fingerprint the message
 -- would be recorded under; never the mailbox subject, sender or explanation.
@@ -247,20 +340,7 @@ INSERT OR IGNORE INTO tracker_reply_ambiguous (id, recorded_at)
 -- candidate dedupe fingerprints. Stores only the already-safe paraphrased
 -- fields and opaque candidate fingerprints; never raw email text, subjects,
 -- senders or the reader's explanation.
-CREATE TABLE IF NOT EXISTS tracker_reply_assigned_undo (
-  undo_id INTEGER PRIMARY KEY REFERENCES tracker_undo (id) ON DELETE CASCADE,
-  ambiguous_id INTEGER NOT NULL,
-  recorded_at INTEGER NOT NULL,
-  outcome TEXT NOT NULL CHECK (outcome IN ('replied', 'assessment', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
-  title TEXT,
-  summary TEXT,
-  at INTEGER,
-  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
-  at_day TEXT,
-  due_at INTEGER,
-  place TEXT,
-  candidates_json TEXT NOT NULL
-);
+${TRACKER_REPLY_ASSIGNED_UNDO_TABLE}
 
 -- Opaque SHA-256 fingerprints processed by reply checking so repeats and restarts never duplicate:
 -- mailbox messages, and job-board statuses (keyed apart, on the role and outcome only).

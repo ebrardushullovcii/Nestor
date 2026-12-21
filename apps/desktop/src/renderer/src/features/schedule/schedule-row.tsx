@@ -17,6 +17,7 @@ import { useBoundedFloatingSurface } from "@renderer/features/job-finder/compone
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
 import { useJobFinderOverlayOwnership } from "@renderer/features/job-finder/lib/job-finder-overlay-ownership";
 import { isImeComposingEvent } from "@renderer/features/job-finder/lib/job-finder-shortcuts";
+import { isTrackedRoundKind } from "@renderer/features/applications/event-outcome";
 import { cn } from "@renderer/lib/cn";
 
 import {
@@ -32,6 +33,7 @@ import {
 export interface ScheduleRowActions {
   onOpen: (item: ScheduleEventItem) => void;
   onToggleDone: (item: ScheduleEventItem, done: boolean) => void;
+  onUpdateStatus: (item: ScheduleEventItem) => void;
   onReschedule: (item: ScheduleEventItem) => void;
   onEdit: (item: ScheduleEventItem) => void;
   onDelete: (item: ScheduleEventItem) => void;
@@ -85,7 +87,7 @@ export const ScheduleRow = memo(function ScheduleRow(
 
   const action = done ? null : awaitingOutcome ? (
     <Button
-      onClick={() => props.onOpen(item)}
+      onClick={() => props.onUpdateStatus(item)}
       size="sm"
       type="button"
       variant="ghost"
@@ -343,6 +345,16 @@ function ScheduleRowMenu(
           ref={menuRef}
           role="menu"
         >
+          {isTrackedRoundKind(item.event.kind) ? (
+            <button
+              className={MENU_ITEM_CLASS}
+              onClick={() => choose(() => props.onUpdateStatus(item))}
+              role="menuitem"
+              type="button"
+            >
+              Update status &amp; notes…
+            </button>
+          ) : null}
           <button
             className={MENU_ITEM_CLASS}
             onClick={() =>
@@ -351,7 +363,13 @@ function ScheduleRowMenu(
             role="menuitem"
             type="button"
           >
-            {props.done ? "Mark open" : "Mark done"}
+            {props.done
+              ? "Mark open"
+              : item.event.kind === "assessment"
+                ? "Mark submitted"
+                : item.event.kind === "interview"
+                  ? "Mark completed"
+                  : "Mark done"}
           </button>
           <button
             className={MENU_ITEM_CLASS}
