@@ -93,7 +93,7 @@ export function JobRounds({
       (row) => "item" in row && entryKey(row.item) === nav.session?.roundKey,
     );
   return (
-    <div className="grid min-w-0 ml-3 gap-0.5 border-l border-(--call-guide) pl-2">
+    <div className="grid min-w-0 ml-3 gap-0.5 border-l border-(--surface-panel-border) pl-2">
       <MoreCalls history={history} />
       {rows.map((item) =>
         "call" in item ? (
@@ -143,12 +143,14 @@ function ScheduledRound({
         navRowVariants({
           selected: !nav.reviewId && nav.selectedKey === key,
         }),
-        row,
+        "flex items-start gap-1.5",
       )}
       onClick={() => nav.open(item)}
     >
-      <CalendarDays className="size-3.5 shrink-0" />
-      <span className="truncate flex-1">{item.round || "Interview"}</span>
+      <CalendarDays className="mt-0.5 size-3.5 shrink-0" />
+      <span className="line-clamp-2 min-w-0 flex-1">
+        {item.round || "Interview"}
+      </span>
       <span className="shrink-0 tabular-nums">{label}</span>
     </button>
   );

@@ -2,7 +2,7 @@ import { cva } from "class-variance-authority";
 
 /** Underline tabs in calls, prep and review: small, together at the start. */
 export const CALL_TABS =
-  "flex h-10 w-full max-w-none flex-none gap-4.5 overflow-x-auto px-5 [scrollbar-width:none]";
+  "flex h-10 w-full max-w-none flex-none gap-4.5 overflow-x-auto px-4 [scrollbar-width:none]";
 export const CALL_TAB =
   "px-0 text-(length:--text-small) font-medium text-muted-foreground hover:text-primary data-[state=on]:font-semibold data-[state=on]:text-primary";
 
@@ -42,7 +42,7 @@ export const briefSlots = {
       layout: {
         panel: "",
         workspace:
-          "flex min-h-0 flex-[1_1_0] flex-col overflow-y-auto px-5 pt-3 pb-4",
+          "flex min-h-0 flex-[1_1_0] flex-col overflow-y-auto pt-3 pr-2 pb-4 pl-4",
         inline: "",
       },
     },
@@ -51,4 +51,4 @@ export const briefSlots = {
 
 /** Suggestions in a short popup: text and actions share one row. */
 export const SUGGESTION =
-  "grid min-w-0 gap-0.5 rounded-(--radius-panel) border border-(--call-guide) bg-(--surface-panel-raised) px-2.5 py-2 popup-short:*:first:col-span-full popup-short:has-[[data-slot=suggestion-actions]]:grid-cols-[minmax(0,1fr)_auto] popup-short:has-[[data-slot=suggestion-actions]]:items-center popup-short:has-[[data-slot=suggestion-actions]]:gap-x-1 popup-short:has-[[data-slot=suggestion-actions]]:px-1.5 popup-short:has-[[data-slot=suggestion-actions]]:py-1";
+  "grid min-w-0 gap-0.5 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel-raised) px-2.5 py-2 popup-short:*:first:col-span-full popup-short:has-[[data-slot=suggestion-actions]]:grid-cols-[minmax(0,1fr)_auto] popup-short:has-[[data-slot=suggestion-actions]]:items-center popup-short:has-[[data-slot=suggestion-actions]]:gap-x-1 popup-short:has-[[data-slot=suggestion-actions]]:px-1.5 popup-short:has-[[data-slot=suggestion-actions]]:py-1";

@@ -7,7 +7,7 @@ import {
 import { getAiProviderControlState } from "../../services/ai-provider-control";
 import { modelCatalog } from "../../services/model-catalog";
 
-/** The custom endpoint saved in Settings → AI, or set for development. */
+/** The custom endpoint saved in Job Finder settings › AI behavior, or set for development. */
 export function customEndpoint(): string | null {
   const { settings } = getAiProviderControlState();
   if (settings.providerId === "custom" && settings.baseUrl)

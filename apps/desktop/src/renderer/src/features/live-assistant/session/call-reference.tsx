@@ -69,7 +69,7 @@ export function CallReference(props: {
         value={section}
         className={cn(
           CALL_TABS,
-          "gap-5 px-3",
+          popup ? "gap-5 px-3" : "gap-5 px-4",
           popup &&
             "-mx-2.5 -mt-2 w-[calc(100%+1.25rem)] popup-short:-mt-1 popup-short:h-8.5",
         )}

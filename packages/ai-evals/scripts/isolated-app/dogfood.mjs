@@ -32,6 +32,7 @@ import {
   git,
   loadAiEnv,
   requireDesktop,
+  staleBuildSource,
   tempRoot,
   workRoot,
 } from "./common.mjs";
@@ -495,6 +496,14 @@ function createIsolatedAppCopy(sourceOutDir) {
   if (!existsSync(path.join(resolvedOut, "main"))) {
     throw new Error(
       `No built desktop app at ${resolvedOut}. Run pnpm --filter @nestor/desktop build first (or pass --app-dir <path>).`,
+    );
+  }
+  // The verdict names the commit the run started on, so the app it launches
+  // must be built from that code: refuse a build older than its sources.
+  const stale = staleBuildSource(resolvedOut);
+  if (stale) {
+    throw new Error(
+      `The built app at ${resolvedOut} (${stale.builtAt}) is older than ${stale.file} (${stale.sourceAt}), so this run would grade old code under the current commit. Run pnpm --filter @nestor/desktop build first.`,
     );
   }
   const dir = mkdtempSync(path.join(tempRoot, "nestor-dogfood-app-"));

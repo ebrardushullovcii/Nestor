@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -108,5 +109,41 @@ test("tracked-only changes preserve the existing diff fingerprint", async (t) =>
   assert.equal(
     sourceFingerprint().dirty,
     createHash("sha256").update(diff).digest("hex").slice(0, 12),
+  );
+});
+
+test("staleBuildSource names a source edited after the build, and nothing when the build is newer", async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "nestor-stale-build-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (name, at) => {
+    const file = path.join(root, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "x");
+    utimesSync(file, at / 1000, at / 1000);
+  };
+  const { staleBuildSource } = await import(
+    pathToFileURL(path.join(import.meta.dirname, "common.mjs")).href
+  );
+  const out = path.join(root, "apps/desktop/out");
+  const built = Date.UTC(2026, 0, 1, 12);
+  for (const part of [
+    "main/index.cjs",
+    "preload/index.cjs",
+    "renderer/index.html",
+  ])
+    write(`apps/desktop/out/${part}`, built);
+  write("apps/desktop/src/app.tsx", built - 60_000);
+  write("packages/core/src/a.ts", built - 60_000);
+  assert.equal(staleBuildSource(out), null);
+
+  // Tests and the harness package never ship in the app.
+  write("packages/core/src/a.test.ts", built + 60_000);
+  write("packages/ai-evals/src/harness.ts", built + 60_000);
+  assert.equal(staleBuildSource(out), null);
+
+  write("packages/core/src/b.ts", built + 60_000);
+  assert.equal(
+    staleBuildSource(out)?.file,
+    path.join("packages/core/src/b.ts"),
   );
 });

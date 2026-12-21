@@ -66,7 +66,7 @@ export function CallControls({ view }: { view: LiveViewState }) {
       )}
       <Button
         size="icon-sm"
-        variant="ghost"
+        variant="outline"
         title="More call actions"
         aria-label="More call actions"
         onClick={() => setOpen(true)}

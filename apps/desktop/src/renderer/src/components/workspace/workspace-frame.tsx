@@ -41,6 +41,11 @@ export function WorkspaceFrame({
       className={cn(SHELL_ROOT_CLASS, "bg-background", "platform-" + platform)}
       style={
         {
+          // Live Assistant's list rows carry a date beside the company, so
+          // its expanded sidebar grows with the window, up to 17rem.
+          ...(job
+            ? {}
+            : { "--expanded-sidebar-width": "clamp(15rem, 27vw, 17rem)" }),
           "--workspace-side-width": rail
             ? SIDEBAR_RAIL_WIDTH
             : SIDEBAR_EXPANDED_WIDTH,

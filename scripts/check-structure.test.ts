@@ -476,11 +476,6 @@ describe("check-structure UI design rules & globals.css contract", () => {
         'export const cls = "text-[11px] text-[15px]";\n',
         "utf8",
       );
-      writeFileSync(
-        path.join(rendererSrc, "styles/live-assistant.css"),
-        ".chip { font-size: 11px; }\n",
-        "utf8",
-      );
 
       const res = checkRendererUiDesignLint(tempDir);
       expect(res.problems.some((p) => p.includes("text-[15px]"))).toBe(true);

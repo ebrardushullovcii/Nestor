@@ -6,6 +6,7 @@ import {
   type LiveAssistantStatus,
   type LiveReadiness,
 } from "@nestor/contracts";
+import { BookOpenText, ClipboardCheck, MessageSquareText } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { AudioTest } from "../settings/audio-test";
@@ -19,24 +20,33 @@ interface Props {
   status: LiveAssistantStatus;
 }
 const titles = ["Readiness check", "My examples", "Mock interview"] as const;
+const icons = {
+  "Readiness check": ClipboardCheck,
+  "My examples": BookOpenText,
+  "Mock interview": MessageSquareText,
+};
 export function PreparationTools({ workspace, settings, status }: Props) {
   const [active, choose] = useState<(typeof titles)[number]>();
   if (workspace.nav.active) return null;
   const { draft, change } = workspace;
   return (
-    <div className="flex flex-wrap gap-1">
-      {titles.map((label) => (
-        <Button
-          key={label}
-          variant="ghost"
-          size="xs"
-          type="button"
-          className="text-muted-foreground"
-          onClick={() => choose(label)}
-        >
-          {label}
-        </Button>
-      ))}
+    <div className="flex flex-wrap gap-2">
+      {titles.map((label) => {
+        const Icon = icons[label];
+        return (
+          <Button
+            key={label}
+            variant="ghost"
+            size="sm"
+            type="button"
+            className="text-xs"
+            onClick={() => choose(label)}
+          >
+            <Icon />
+            {label}
+          </Button>
+        );
+      })}
       {active ? (
         <Dialog open title={active} size="md" onClose={() => choose(undefined)}>
           {active === "Readiness check" ? (

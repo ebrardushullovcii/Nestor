@@ -37,7 +37,7 @@ export function QuestionSettings(props: {
       <QuestionMode mode={questions.mode} smart={questions.smart} showHint />
       <ToggleSetting
         label="Smart questions"
-        hint="Skips small talk and spots follow-ups by sending short speech excerpts to your Compaction model."
+        hint="Skips small talk and spots follow-ups by sending short speech excerpts to your Background model."
         tags={[AI_REQUESTS]}
         checked={questions.smart}
         onChange={(smart) => save({ smart })}

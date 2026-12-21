@@ -107,16 +107,18 @@
     0 0 0 2px var(--surface-panel);
 }
 .browser-peek-trigger.is-needs-you .browser-trigger-badge {
-  top: -3px;
-  right: -4px;
-  width: 15px;
-  height: 15px;
+  /* Inside the button's 16px end padding, so neither the badge nor its ring
+     reaches the next tool (the Needs you pill when that page is open). */
+  top: 1px;
+  right: 1px;
+  width: 14px;
+  height: 14px;
   margin: 0;
   background: var(--warning-text);
   color: #1a1408;
   font-size: var(--text-tiny);
   font-weight: 800;
-  line-height: 15px;
+  line-height: 14px;
   text-align: center;
   /* The same knock-out ring as the quiet dot: the header at rest, the hover
      wash on hover. A warm-tinted ring only blended into the amber fill the
@@ -256,8 +258,9 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
 .browser-nav > button,
 .browser-window-actions > button,
 .browser-menu > button {
-  width: 30px;
-  height: 30px;
+  /* Named 32px toolbar tier (K1), the address field's height. */
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
   border-radius: var(--radius-button);
@@ -370,7 +373,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  height: 32px;
   padding: 0 11px 0 9px;
   margin-right: 4px;
   border-radius: var(--radius-button);
@@ -390,7 +393,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 30px;
+  height: 32px;
   padding: 0 9px 0 7px;
   border-radius: var(--radius-button);
   border: 1px solid var(--control-border);
@@ -475,7 +478,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   /* Wide enough that two employers' tabs are told apart before the cut. */
   max-width: 240px;
   flex: 1;
-  height: 28px;
+  height: 32px;
   border-radius: var(--radius-button);
   color: var(--muted-foreground);
   background: color-mix(in srgb, var(--secondary) 55%, transparent);
@@ -505,8 +508,8 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   font-size: var(--text-tiny);
 }
 .browser-tab button:last-child {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   margin-right: 4px;
@@ -516,8 +519,8 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   background: var(--accent);
 }
 .browser-add-tab {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
   border-radius: var(--radius-button);
@@ -575,7 +578,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   justify-content: center;
   gap: 6px;
   width: auto !important;
-  height: 28px !important;
+  height: 32px !important;
   padding: 0 11px;
   border-radius: var(--radius-button) !important;
   background: var(--primary-fill) !important;
@@ -588,7 +591,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   color: var(--primary-fill-foreground) !important;
 }
 .browser-notice-action.is-primary-handback {
-  height: 30px !important;
+  height: 32px !important;
   padding: 0 13px;
   box-shadow: 0 1px 2px color-mix(in srgb, var(--primary-fill) 32%, transparent);
 }
@@ -846,8 +849,8 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
 .browser-import-head > button {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-button);
   color: var(--muted-foreground);
 }

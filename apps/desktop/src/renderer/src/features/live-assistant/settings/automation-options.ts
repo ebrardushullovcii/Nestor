@@ -4,7 +4,7 @@ export const automationOptions = {
     "Summarize older context during calls",
     "Update live summary",
     "",
-    "Live answers carry the whole call. When a long call nears the limit, your Compaction model summarizes the oldest part instead of leaving it out.",
+    "Live answers carry the whole call. When a long call nears the limit, your Background model summarizes the oldest part instead of leaving it out.",
     true,
     true,
   ],

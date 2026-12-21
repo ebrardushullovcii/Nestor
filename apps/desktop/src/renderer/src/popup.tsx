@@ -7,9 +7,6 @@ import {
 } from "./lib/theme";
 import { installResizeHandles } from "./features/live-assistant/popup/resize-handles";
 import "./styles/globals.css";
-import "./styles/live-assistant.css";
-
-document.documentElement.dataset.callWindow = "";
 
 installResizeHandles();
 

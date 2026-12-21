@@ -13,6 +13,7 @@ import { Textarea } from "@renderer/components/ui/textarea";
 import { Badge } from "@renderer/components/ui/badge";
 import { Download, Link2, ShieldCheck, Sparkles } from "lucide-react";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { cn } from "@renderer/lib/cn";
 
 import {
   SettingsRow,
@@ -84,11 +85,13 @@ export function SettingRow(
 ) {
   return (
     <SettingsRow
-      className={
+      className={cn(
         props.toggle
           ? "grid-cols-[minmax(0,1fr)_auto] items-center md:grid-cols-[minmax(0,1fr)_auto]"
-          : "md:grid-cols-[minmax(0,1fr)_16rem]"
-      }
+          : "md:grid-cols-[minmax(0,1fr)_16rem]",
+        // A bare label sits level with its field, not at the field's top edge.
+        !props.hint && "md:items-center",
+      )}
       label={
         <>
           {props.label}

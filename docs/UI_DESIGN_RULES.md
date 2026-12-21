@@ -56,7 +56,7 @@ Four named height tiers only: **`xs`** (`24px` / `12px`), **`toolbar` / `sm` / `
 | ID | Rule |
 | --- | --- |
 | **X1** | **Job Finder & shared shell:** strictly obey `Paper and pine` tokens (`globals.css` 7-step type scale, 4-step radius scale, WCAG contrast floors `>= 7:1` body, `>= 4.5:1` secondary, `>= 3:1` borders/controls; no raw hex/rgb or raw Tailwind palette colors in `.tsx`). |
-| **X2** | **Live Assistant (`features/live-assistant/`, `live-assistant.css`):** owned by Vigan. Automated checks exclude it from failing CI and log token drift as a non-blocking warning only; coordinate with Vigan before editing Live Assistant source files. |
+| **X2** | **Live Assistant (`features/live-assistant/`):** owned by Vigan. It uses the shared `Paper and pine` tokens in both themes, with no palette of its own. Automated checks exclude it from failing CI and log token drift as a non-blocking warning only; coordinate with Vigan before editing Live Assistant source files. |
 
 ## Enforcement & Opposing Guards
 

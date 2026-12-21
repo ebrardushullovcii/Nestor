@@ -1387,9 +1387,17 @@ async function findShortlistedReadyIframeTarget(
     page
       .evaluate((patternSource) => {
         const re = new RegExp(patternSource, "i");
-        const main = document.querySelector("main");
-        if (!main) return null;
-        const txt = (main.innerText || "").trim();
+        // Only the preview's own failed state: the action row's "Try again"
+        // (retry a failed apply) is not a preview error.
+        const txt = [...document.querySelectorAll("main [data-resume-preview-error]")]
+          .filter(
+            (el) =>
+              !el.closest('[data-kept-route="hidden"]') &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null),
+          )
+          .map((el) => el.innerText || "")
+          .join("\n")
+          .trim();
         const m = txt.match(re);
         return m ? m[0] : null;
       }, COLD_PREVIEW_ERROR_PATTERN.source)
@@ -4356,14 +4364,22 @@ export function evaluateApplicationsStageDivider({
   prevChipRect = null,
   nextChipRect = null,
   toolbarChipTops = [],
+  maxRows = 2,
 } = {}) {
   const violations = [];
   const toolbarRows = clusterVerticalRows(toolbarChipTops, 8).length;
-  if (toolbarRows > 2) {
+  if (toolbarRows > maxRows) {
     violations.push({
-      kind: "applications_toolbar_exceeds_two_rows",
+      // The list's stage chips are one designed row; at the narrow width the
+      // gate asks for exactly that, so a wrap (and a divider leading the
+      // wrapped line) fails instead of hiding under the two-row budget.
+      kind:
+        maxRows === 1
+          ? "applications_stage_chips_wrap"
+          : "applications_toolbar_exceeds_two_rows",
       rule: "C4",
       toolbarRows,
+      maxRows,
     });
   }
   if (hasPreSend && hasPostSend) {
@@ -9607,7 +9623,7 @@ export async function runGateB_ControlCrawler({
     await navTo(page, "Applications");
     await page.waitForTimeout(350);
     await ensureApplicationsAllFilter(page);
-    const dividerSnap = await page.evaluate(() => {
+    const snapApplicationsStageRow = () => page.evaluate(() => {
       const isVis = (el) =>
         Boolean(el) &&
         !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
@@ -9679,10 +9695,28 @@ export async function runGateB_ControlCrawler({
         toolbarChipTops,
       };
     });
+    const dividerSnap = await snapApplicationsStageRow();
     scheduleTelemetry.applicationsDivider = dividerSnap;
     const dividerViolations = evaluateApplicationsStageDivider(dividerSnap);
     for (const v of dividerViolations) {
       scheduleFailures.push(`applications:${v.kind}`);
+    }
+    // The same row at the narrowest common window (1050x760): the stages must
+    // still fit one row, with the divider clear of both neighbours.
+    try {
+      await setWindowContentSize(app, page, 1050, 760);
+      await page.waitForTimeout(350);
+      const narrowDividerSnap = await snapApplicationsStageRow();
+      scheduleTelemetry.applicationsDividerAt1050 = narrowDividerSnap;
+      for (const v of evaluateApplicationsStageDivider({
+        ...narrowDividerSnap,
+        maxRows: 1,
+      })) {
+        scheduleFailures.push(`applications@1050:${v.kind}`);
+      }
+    } finally {
+      await setWindowContentSize(app, page, 1280, 720).catch(() => {});
+      await page.waitForTimeout(250);
     }
 
     results.push(
@@ -9691,7 +9725,7 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: scheduleTelemetry,
         threshold:
-          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows)",
+          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows at 1280, stage chips one row at 1050)",
         detail:
           scheduleFailures.length === 0
             ? `Schedule (${isPopulated ? `${openScheduleEvents.length} open, ${pastScheduleEvents.length} past` : "calm empty"}, ${undatedItems.length} undated, badge=${expectedThisWeekCount} upcoming), Home View schedule + elapsed-event truth, Past-tab no-Join truth, Needs a date D2/S6, Find jobs Daily search + Manage sites, and Applications divider all verified`
@@ -18586,6 +18620,152 @@ export async function captureFullVisualEvidence({
       }
     }
 
+    // Every Live Assistant screen past the Interviews list, light and dark, so
+    // the council grades the whole module: calendar, round prep, each settings
+    // section, a live call with its popup window, and the review after it.
+    // Each step is optional; a missing control skips that screen only.
+    const captureLiveAssistantScreens = async () => {
+      const shell = page.locator("[data-live-assistant-shell]");
+      const both = async (slug, screen, state) => {
+        for (const theme of ["light", "dark"]) {
+          await setEvidenceTheme(app, page, theme);
+          await recordShot({
+            id: `live-assistant-${slug}-${theme}-1280x720`,
+            area: "live-assistant",
+            module: "live-assistant",
+            screen,
+            state,
+            theme,
+            viewport: "1280x720",
+            fileName: `evidence-live-assistant-${slug}${theme === "dark" ? "-dark" : ""}-1280x720.png`,
+            keepOverlay: true,
+          });
+        }
+        await setEvidenceTheme(app, page, "light");
+      };
+      const step = async (fn) => {
+        try {
+          await fn();
+        } catch {
+          await page.keyboard.press("Escape").catch(() => {});
+        }
+      };
+      await step(async () => {
+        const calendar = shell.getByRole("button", { name: "Calendar", exact: true }).first();
+        await calendar.click({ timeout: 4_000 });
+        await page.waitForTimeout(500);
+        await both("calendar", "Live Assistant › Calendar", "calendar-open");
+        await calendar.click({ timeout: 4_000 }).catch(() => {});
+      });
+      await step(async () => {
+        // The first interview row in the agenda opens that round's prep. The
+        // header's product switcher also carries aria-expanded, so match the
+        // agenda row itself, and wait for the round's title before capturing.
+        const row = shell.locator('main button[data-slot="item"]').first();
+        const company = (await row.locator("strong").first().innerText({ timeout: 4_000 })).trim();
+        await row.click({ timeout: 4_000 });
+        await shell
+          .locator("main h1[data-page-title]")
+          .filter({ hasText: company })
+          .first()
+          .waitFor({ state: "visible", timeout: 5_000 });
+        await page.waitForTimeout(600);
+        await both("prep", "Live Assistant › Prep", "round-prep");
+      });
+      await step(async () => {
+        await shell.getByRole("button", { name: "Settings", exact: true }).last().click({ timeout: 4_000 });
+        await page.waitForTimeout(700);
+        for (const section of ["Audio", "Questions", "Automation", "AI model", "Shortcuts", "Popup"]) {
+          await page
+            .getByRole("tab", { name: section })
+            .or(page.getByRole("button", { name: section, exact: true }))
+            .first()
+            .click({ timeout: 4_000 });
+          await page.waitForTimeout(450);
+          await both(
+            `settings-${section.toLowerCase().replace(/\s+/g, "-")}`,
+            `Live Assistant › Settings › ${section}`,
+            "settings-dialog",
+          );
+        }
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(300);
+      });
+      await step(async () => {
+        const jobId = await page.evaluate(() =>
+          window.nestor.liveAssistant
+            .listInterviews()
+            .then((entries) => entries[0]?.job.id ?? null)
+            .catch(() => null),
+        );
+        await page.evaluate(async (id) => {
+          const la = window.nestor.liveAssistant;
+          await la.updateSettings({ acknowledgedAt: new Date().toISOString() });
+          await la.startSession({
+            ...(id ? { jobId: id } : {}),
+            includeResume: true,
+            includePosting: true,
+            interview: "technical",
+            title: "Technical round",
+          });
+        }, jobId);
+        await page
+          .getByLabel("Question", { exact: true })
+          .first()
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page.waitForTimeout(800);
+        await both("call", "Live Assistant › Live call", "call-live");
+        await step(async () => {
+          await page.getByRole("button", { name: /Live popup/ }).first().click({ timeout: 4_000 });
+          const deadline = Date.now() + 10_000;
+          let popup = null;
+          while (!popup && Date.now() < deadline) {
+            popup = app.windows().find((w) => /popup/.test(w.url())) ?? null;
+            if (!popup) await page.waitForTimeout(250);
+          }
+          if (!popup) return;
+          await popup.waitForLoadState("domcontentloaded").catch(() => {});
+          await popup.waitForTimeout(1_500);
+          for (const theme of ["light", "dark"]) {
+            await popup.evaluate((t) => {
+              document.documentElement.dataset.theme = t;
+              document.documentElement.style.colorScheme = t;
+            }, theme);
+            await popup.waitForTimeout(250);
+            const fileName = `evidence-live-assistant-popup${theme === "dark" ? "-dark" : ""}.png`;
+            const absPath = path.join(screenshotsDir, fileName);
+            await popup.screenshot({ path: absPath });
+            const size = await popup.evaluate(() => `${innerWidth}x${innerHeight}`);
+            const bytes = readFileSync(absPath);
+            records.push({
+              id: `live-assistant-popup-${theme}`,
+              area: "live-assistant",
+              module: "live-assistant",
+              screen: "Live Assistant › Call popup",
+              state: "popup-window",
+              theme,
+              viewport: size,
+              relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
+              absolutePath: absPath,
+              bytes: bytes.length,
+              sha256: createHash("sha256").update(bytes).digest("hex"),
+            });
+          }
+        });
+        const sessionId = await page.evaluate(() =>
+          window.nestor.liveAssistant.getState().then((s) => s.session?.id ?? null),
+        );
+        if (sessionId)
+          await page.evaluate(
+            (id) => window.nestor.liveAssistant.endSession({ sessionId: id, closePins: true }),
+            sessionId,
+          );
+        for (const w of app.windows()) if (/popup/.test(w.url())) await w.close().catch(() => {});
+        await page.waitForTimeout(2_000);
+        await both("review", "Live Assistant › Review", "after-call-review");
+      });
+    };
+
     // 9) Live Assistant shell at 1280x720 Light & Dark
     if (hasArea("live-assistant")) {
       try {
@@ -18616,6 +18796,7 @@ export async function captureFullVisualEvidence({
           keepOverlay: true,
         });
         await setEvidenceTheme(app, page, "light");
+        await captureLiveAssistantScreens();
         await switchModuleViaTopBar(page, "job-finder");
       } catch {
         await setEvidenceTheme(app, page, "light").catch(() => {});
@@ -21776,15 +21957,17 @@ export async function runGateF_RestartPersistence({
             const hasExportOrApprove = /\b(Export|Approve|Click any line to edit)\b/i.test(
               fullText,
             );
-            const detailPane = [...document.querySelectorAll("main section, main article, main > div > div")]
+            // The preview's own failed state only, so the action row's "Try
+            // again" (retry a failed apply) never reads as a preview error.
+            const previewError = [...document.querySelectorAll("main [data-resume-preview-error]")]
               .filter(
                 (el) =>
                   !el.closest('[data-kept-route="hidden"]') &&
-                  !el.querySelector("[data-list-row-id]") &&
                   (el.checkVisibility?.() ?? el.offsetParent !== null),
               )
-              .sort((a, b) => (b.innerText?.length ?? 0) - (a.innerText?.length ?? 0))[0];
-            const canvasText = (detailPane?.innerText || fullText).slice(0, 1200);
+              .map((el) => el.innerText || "")
+              .join("\n");
+            const canvasText = previewError.slice(0, 1200);
             return {
               hasIframe: iframeVisible,
               firstRowHasReadyDraft: hasExportOrApprove,

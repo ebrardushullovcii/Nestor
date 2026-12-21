@@ -311,12 +311,20 @@ export function ProfilePickerRow(props: {
       description="The browser and profile Nestor should use when an application runs outside the built-in browser."
       footer={
         props.selected?.isDefaultSystemBrowser ? (
+          // A note, not a callout: body text beside a small info dot, as the
+          // AI status line does, never a full-width tinted box (C2).
           <p
-            className="rounded-(--radius-small) border border-(--info-border) bg-(--info-surface) px-2.5 py-1.5 text-(length:--text-small) leading-5 text-(--info-text)"
+            className="flex items-start gap-2 text-(length:--text-small) leading-5 text-foreground-soft"
             data-testid="external-browser-daily-hint"
           >
-            This is your daily default browser — Nestor tabs will open in the
-            background, or pick a separate Chrome profile instead.
+            <span
+              aria-hidden="true"
+              className="mt-2 size-1.5 shrink-0 rounded-full bg-(--info-text)"
+            />
+            <span>
+              This is your daily default browser — Nestor tabs will open in the
+              background, or pick a separate Chrome profile instead.
+            </span>
           </p>
         ) : null
       }

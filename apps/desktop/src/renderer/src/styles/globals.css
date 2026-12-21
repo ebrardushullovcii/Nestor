@@ -411,7 +411,7 @@
   --border: #2b2926;
   --border-subtle: #2b2926;
   /* The "more below" cue at a list's bottom edge (scroll-edge-shadow). */
-  --scroll-edge-shadow: rgb(0 0 0 / 0.45);
+  --scroll-edge-shadow: rgb(0 0 0 / 0.7);
   --surface-panel-border: #35322e;
   --surface-well-border: #2b2926;
   --border-strong: #7d776e;
@@ -606,7 +606,7 @@
   --border: #e4e0d9;
   --border-subtle: #e4e0d9;
   /* The "more below" cue at a list's bottom edge (scroll-edge-shadow). */
-  --scroll-edge-shadow: rgb(40 32 20 / 0.12);
+  --scroll-edge-shadow: rgb(40 32 20 / 0.24);
   --surface-panel-border: #d9d4cb;
   --surface-well-border: #e4e0d9;
   --border-strong: #857f75;
@@ -710,23 +710,6 @@
   --workspace-state-card-bg-default: #fbfaf7;
   --workspace-state-card-bg-error: #f8e4e1;
   --workspace-state-card-shadow: var(--elevation-overlay);
-}
-
-/*
- * Interview overlay scope.
- *
- * The Live Assistant answer/transcript popups fork the palette outside this
- * file, so their surfaces, boundaries and disabled states are unreachable from
- * the token contract every other surface is measured against. This scope is
- * the seam that ends that fork: the overlay package redeclares the same token
- * names here, so an overlay stays theme-aware and testable instead of shipping
- * literal colours in component source.
- *
- * Deliberately empty. It declares nothing today and therefore changes no
- * rendering; it is filled by the overlay package, not by this one.
- */
-:root[data-overlay="interview"] {
-  /* intentionally empty - see the note above */
 }
 
 /*
@@ -952,6 +935,18 @@
   background-color: var(--row-checked);
 }
 
+/* Menus, pickers and tips portal to the body beside an open dialog; they sit
+   above its scrim (z 140) so one opened from inside the dialog is never
+   hidden behind it. */
+body:has([data-slot="dialog"])
+  :is(
+    [data-slot="select-content"],
+    [data-slot="tooltip-content"],
+    [data-slot="popover"]
+  ) {
+  z-index: 150;
+}
+
 /*
  * The cue that a vertical list scrolls on: a soft shadow cast up from the
  * bottom edge while there is more below. It shades the line under it rather
@@ -972,7 +967,7 @@
     margin-inline: 0.5rem;
     pointer-events: none;
     opacity: 0;
-    box-shadow: 0 0 10px 5px var(--scroll-edge-shadow);
+    box-shadow: 0 0 14px 7px var(--scroll-edge-shadow);
     animation: scroll-edge-shadow-out linear both;
     animation-timeline: scroll(nearest block);
     animation-range: calc(100% - 24px) 100%;
@@ -1482,10 +1477,6 @@
   border-color: transparent;
   border-top-color: var(--border-subtle);
   border-radius: 0;
-  box-shadow: none;
-}
-
-[data-live-assistant-shell] .surface-card-tint {
   box-shadow: none;
 }
 

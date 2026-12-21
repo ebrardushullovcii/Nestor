@@ -5,8 +5,10 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -322,6 +324,67 @@ export function sourceFingerprint() {
     dirty = hash.digest("hex").slice(0, 12);
   }
   return { head, dirty };
+}
+
+/**
+ * The newest source file that is newer than the built app in `outDir`, or
+ * null when the build is at least as new as every source that goes into it.
+ * A run reports the commit it was started on; without this, a build left
+ * from older code was graded under that commit's SHA. Sources are the
+ * desktop app and every package's `src` (tests and this harness excluded);
+ * the build time is the oldest of the main, preload and renderer outputs.
+ */
+export function staleBuildSource(outDir) {
+  const root = path.resolve(outDir, "../../..");
+  const newest = (dir, skip) => {
+    let best = null;
+    const walk = (current) => {
+      let entries;
+      try {
+        entries = readdirSync(current, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const file = path.join(current, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "node_modules" && !entry.name.startsWith("."))
+            walk(file);
+        } else if (entry.isFile() && !skip?.(entry.name)) {
+          const at = statSync(file).mtimeMs;
+          if (!best || at > best.at) best = { file, at };
+        }
+      }
+    };
+    walk(dir);
+    return best;
+  };
+  const parts = ["main", "preload", "renderer"].map((part) =>
+    newest(path.join(outDir, part)),
+  );
+  if (parts.some((part) => !part)) return null;
+  const builtAt = Math.min(...parts.map((part) => part.at));
+  const isTest = (name) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(name);
+  const sourceDirs = [path.join(root, "apps/desktop/src")];
+  try {
+    for (const name of readdirSync(path.join(root, "packages")))
+      if (name !== "ai-evals")
+        sourceDirs.push(path.join(root, "packages", name, "src"));
+  } catch {
+    return null;
+  }
+  let latest = null;
+  for (const dir of sourceDirs) {
+    const found = newest(dir, isTest);
+    if (found && (!latest || found.at > latest.at)) latest = found;
+  }
+  return latest && latest.at > builtAt + 1000
+    ? {
+        file: path.relative(root, latest.file),
+        sourceAt: new Date(latest.at).toISOString(),
+        builtAt: new Date(builtAt).toISOString(),
+      }
+    : null;
 }
 
 export function readStamp(file = stampPath) {

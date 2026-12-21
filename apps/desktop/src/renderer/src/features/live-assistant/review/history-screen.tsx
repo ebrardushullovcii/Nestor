@@ -34,9 +34,9 @@ export function SavedCall({
       onClick={() => nav.review(call)}
       className={cn(navRowVariants({ selected }), "grid gap-0.5")}
     >
-      <span className="flex items-center gap-1.5 min-w-0">
-        <Check className="size-3.5 shrink-0" />
-        <span className="truncate flex-1">{call.title}</span>
+      <span className="flex items-start gap-1.5 min-w-0">
+        <Check className="mt-0.5 size-3.5 shrink-0" />
+        <span className="line-clamp-2 min-w-0 flex-1">{call.title}</span>
         <span className="shrink-0 text-muted-foreground">
           {dateLabel(call.startedAt)}
         </span>

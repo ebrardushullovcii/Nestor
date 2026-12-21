@@ -251,7 +251,7 @@ export function ProfileSetupStepFooter(props: {
     // first row, and the status text wraps inside its own column, so the
     // primary never jumps between consecutive steps.
     <div
-      className="flex flex-col gap-2 px-4 py-2 sm:flex-row sm:flex-nowrap sm:items-center sm:justify-between sm:px-5"
+      className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:flex-nowrap sm:items-center sm:justify-between sm:px-5"
       data-profile-workspace-actions
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">

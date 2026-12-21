@@ -1219,7 +1219,7 @@ const BLOCK_BANNER_LAYOUT_RE =
 
 /**
  * Static renderer UI design rules linter (T3, K1, C1/C2, X1/X2).
- * Excludes `features/live-assistant/` and `live-assistant.css` from failing CI
+ * Excludes `features/live-assistant/` from failing CI
  * (reports off-scale drift there as non-blocking warnings only).
  */
 export function checkRendererUiDesignLint(cwd = rootDir) {
@@ -1231,9 +1231,9 @@ export function checkRendererUiDesignLint(cwd = rootDir) {
 
   for (const { full, rel } of files) {
     const raw = readFileSync(full, "utf8").replace(/\r\n/g, "\n");
-    const isLiveAssistant =
-      rel.startsWith("apps/desktop/src/renderer/src/features/live-assistant/") ||
-      rel === "apps/desktop/src/renderer/src/styles/live-assistant.css";
+    const isLiveAssistant = rel.startsWith(
+      "apps/desktop/src/renderer/src/features/live-assistant/",
+    );
 
     if (isLiveAssistant) {
       const cleaned = rel.endsWith(".css")

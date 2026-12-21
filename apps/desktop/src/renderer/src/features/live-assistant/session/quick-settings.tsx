@@ -155,7 +155,7 @@ export function QuickSettings({ view }: Props) {
       <Button
         size="sm"
         variant="outline"
-        className="ml-auto border-destructive/20 bg-destructive/5 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+        className="ml-auto border-destructive/80 bg-destructive/5 px-2 text-xs text-destructive hover:border-destructive hover:bg-destructive/10 hover:text-destructive"
         title="End Live Assistant and save this interview for review"
         onClick={() => show("end")}
       >

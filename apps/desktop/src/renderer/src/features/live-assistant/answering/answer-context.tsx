@@ -73,7 +73,7 @@ function SummaryProgress({
     updating: "Updating in the background. You can keep asking questions.",
     ready: "Summary ready for live answers.",
     failed: "Update failed. The next update will retry after a short delay.",
-    unavailable: "Set up a model under AI model → Compaction.",
+    unavailable: "Set up a model under AI model › Background.",
   };
   return (
     <div className="grid gap-1 border-t border-(--border) pt-3">
