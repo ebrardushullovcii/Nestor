@@ -58,6 +58,7 @@ import {
   evaluateHeaderBadgeContrast,
   evaluateHeaderBadgeLabelOverlaps,
   evaluateHonestSiteStatusCopy,
+  summarizeRendererInteractions,
   evaluateScheduleAddDialogGeometry,
   evaluateNeedsYouFirstOpenTaskAboveFold,
   evaluatePaneTrailingClearance,
@@ -3570,4 +3571,69 @@ test("cross-screen needs_approval count parity and cold Shortlisted first-paint 
   assert.ok(leakHits.some((h) => h.rule === "internal_evidence_id"));
   const proseHits = scanForRawDevText("Profile: Senior Full-Stack Software Engineer");
   assert.equal(proseHits.length, 0);
+});
+
+test("cloneProfileDataDir strips main-window-state.json and per_host_zoom_levels so real-profile clones stay at 100% zoom", async () => {
+  const { existsSync } = await import("node:fs");
+  const { cloneProfileDataDir } = await import("./dogfood.mjs");
+  const root = mkdtempSync(path.join(os.tmpdir(), "nestor-clone-zoom-"));
+  try {
+    const src = path.join(root, "src");
+    const dst = path.join(root, "dst");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(
+      path.join(src, "main-window-state.json"),
+      JSON.stringify({ width: 1280, height: 720, zoomFactor: 1.1 }),
+    );
+    writeFileSync(
+      path.join(src, "Preferences"),
+      JSON.stringify({
+        per_host_zoom_levels: { "": { "127.0.0.1": 0.5 } },
+        partition: { per_host_zoom_levels: { "123": { localhost: 0.5 } }, other: true },
+        keepMe: 42,
+      }),
+    );
+    cloneProfileDataDir(src, dst);
+    assert.equal(existsSync(path.join(dst, "main-window-state.json")), false);
+    const clonedPrefs = JSON.parse(readFileSync(path.join(dst, "Preferences"), "utf8"));
+    assert.equal(clonedPrefs.per_host_zoom_levels, undefined);
+    assert.equal(clonedPrefs.partition.per_host_zoom_levels, undefined);
+    assert.equal(clonedPrefs.partition.other, true);
+    assert.equal(clonedPrefs.keepMe, 42);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("summarizeRendererInteractions preserves EventTiming primary metrics, falls back for sub-16ms fast clicks, and stays 0 when no clicks occurred", () => {
+  const empty = summarizeRendererInteractions([], []);
+  assert.equal(empty.count, 0);
+  assert.equal(empty.source, "none");
+
+  const fastOnly = summarizeRendererInteractions(
+    [],
+    [
+      { dur: 6, name: "click", target: "button(Find jobs)" },
+      { dur: 9, name: "click", target: "button(Settings)" },
+    ],
+  );
+  assert.equal(fastOnly.count, 2);
+  assert.equal(fastOnly.source, "raf-fast-fallback");
+  assert.deepEqual(fastOnly.durations, [6, 9]);
+  assert.equal(fastOnly.eventTimingCount, 0);
+  assert.equal(fastOnly.fastInteractionCount, 2);
+
+  const slowFastFallback = summarizeRendererInteractions(
+    [],
+    [{ dur: 260, name: "click", target: "button(Slow)" }],
+  );
+  assert.equal(slowFastFallback.durations[0], 260);
+
+  const eventTimingPreferred = summarizeRendererInteractions(
+    [{ dur: 24, name: "click", target: "button(Applications)" }],
+    [{ dur: 8, name: "click", target: "button(Applications)" }],
+  );
+  assert.equal(eventTimingPreferred.count, 1);
+  assert.equal(eventTimingPreferred.source, "event-timing");
+  assert.deepEqual(eventTimingPreferred.durations, [24]);
 });

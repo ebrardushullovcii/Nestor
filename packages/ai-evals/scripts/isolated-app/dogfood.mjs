@@ -345,7 +345,7 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
     filter: (source) => {
       const rel = source.slice(sourceDir.length);
       if (
-        /[\\/](?:Code Cache|Main Code Cache|GPUCache|Dawn\w*Cache|Cache|Crashpad|SingletonLock|SingletonCookie|SingletonSocket|lockfile)(?:$|[\\/])/iu.test(
+        /[\\/](?:Code Cache|Main Code Cache|GPUCache|Dawn\w*Cache|Cache|Crashpad|SingletonLock|SingletonCookie|SingletonSocket|lockfile|main-window-state\.json)(?:$|[\\/])/iu.test(
           rel,
         )
       ) {
@@ -357,6 +357,25 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
       return true;
     },
   });
+
+  // Strip saved per-origin Chromium zoom levels in the disposable clone so a
+  // user's personal monitor zoom (e.g. 110% in Windows Preferences) never
+  // distorts standard 1280x720 dogfood CSS viewports.
+  const clonedPrefsPath = path.join(targetDir, "Preferences");
+  if (existsSync(clonedPrefsPath)) {
+    try {
+      const prefs = JSON.parse(readFileSync(clonedPrefsPath, "utf8"));
+      if (prefs && typeof prefs === "object") {
+        delete prefs.per_host_zoom_levels;
+        if (prefs.partition && typeof prefs.partition === "object") {
+          delete prefs.partition.per_host_zoom_levels;
+        }
+        writeFileSync(clonedPrefsPath, JSON.stringify(prefs), "utf8");
+      }
+    } catch {
+      /* Ignore unreadable Preferences in clone */
+    }
+  }
 
   const srcSqlite = path.join(sourceDir, "job-finder.sqlite");
   const dstSqlite = path.join(targetDir, "job-finder.sqlite");
