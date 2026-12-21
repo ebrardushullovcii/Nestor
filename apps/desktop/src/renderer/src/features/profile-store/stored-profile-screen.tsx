@@ -484,7 +484,7 @@ export function StoredProfileScreen() {
                       className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
                     />
                     <span className="min-w-0 tabular-nums">
-                      {`Couldn't reach ${enabledSites.blocked.length} of ${enabledSites.total} sites. Check your connection before retrying.`}
+                      {`Couldn't reach ${enabledSites.blocked.length} of ${enabledSites.total} sites — check your connection`}
                     </span>
                   </span>
                 </HintTip>

@@ -324,7 +324,7 @@ export function WorkflowPresetPicker(props: {
                   </span>
                 </div>
                 {isActive ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/12 px-2 py-0.5 text-xs font-medium text-primary">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/30 bg-card px-2 py-0.5 text-xs font-medium text-primary">
                     <Check aria-hidden="true" className="size-3" />
                     Active
                   </span>

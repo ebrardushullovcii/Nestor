@@ -1181,10 +1181,13 @@ export function BrowserPeek(props: {
         ? "1 open tab kept — click to return without losing your form"
         : `${openPageCount} open tabs kept — click to return without losing your forms`
       : null;
+  // Page load / crash errors always stay visible even when Needs you has 0 items.
+  const hasPageError = !blank && state.attention?.kind === "error";
   // During a walk through sign-ins its own bar says what to do next.
   const canCheckNeedsYou =
     !blank &&
     !signingIn &&
+    !hasPageError &&
     (needsYou || (!!state.attention && props.hasUnresolvedAttention !== false));
   const progress = !addingJob && !message ? application : null;
   const notice = message ?? progress?.text ?? checkMessage;
@@ -1201,7 +1204,7 @@ export function BrowserPeek(props: {
       props.onOpenApplication?.(jobId);
     }
   };
-  const showNotice = addingJob || !!notice || canCheckNeedsYou;
+  const showNotice = addingJob || !!notice || canCheckNeedsYou || hasPageError;
   const isSecure = !!active?.url.startsWith("https://");
   const currentAddress = blank ? "" : (active?.url ?? "");
   const typing = address.trim() !== "" && address !== currentAddress;
@@ -1641,7 +1644,7 @@ export function BrowserPeek(props: {
               ) : null}
               {showNotice && (
                 <div
-                  className={`browser-notice ${showCheckButton && !message ? "is-needs-you" : ""}`}
+                  className={`browser-notice ${(showCheckButton || hasPageError) && !message ? "is-needs-you" : ""}`}
                   data-browser-application-check={progress?.applicationId}
                   role="status"
                 >
@@ -1698,6 +1701,17 @@ export function BrowserPeek(props: {
                         : progress.review
                           ? "Review application"
                           : "View application"}
+                    </button>
+                  ) : null}
+                  {hasPageError && !addingJob && !message ? (
+                    <button
+                      type="button"
+                      className="browser-notice-action"
+                      data-browser-error-reload
+                      onClick={() => void command({ type: "reload" })}
+                    >
+                      <RotateCw size={14} aria-hidden="true" />
+                      Reload
                     </button>
                   ) : null}
                   {showCheckButton && !addingJob && (!savedJob || handoff) ? (

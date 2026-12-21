@@ -124,7 +124,7 @@ export function ProfileSiteYieldCard(props: {
       </div>
 
       <div className="grid min-w-0 grid-cols-2 items-stretch gap-2 @md/site-detail:grid-cols-4">
-        <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
+        <div className="flex min-w-0 flex-col justify-start gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
           <span className="truncate text-xs text-muted-foreground">Spend</span>
           <strong
             className="text-sm font-semibold tabular-nums text-foreground"
@@ -134,7 +134,7 @@ export function ProfileSiteYieldCard(props: {
           </strong>
         </div>
 
-        <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
+        <div className="flex min-w-0 flex-col justify-start gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
           <HintTip content="Jobs from this site scored 65 or higher in the last 30 days">
             <span className="truncate text-xs text-muted-foreground">
               Matches
@@ -148,7 +148,7 @@ export function ProfileSiteYieldCard(props: {
           </strong>
         </div>
 
-        <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
+        <div className="flex min-w-0 flex-col justify-start gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
           <HintTip content="Average AI spend on this site per good match">
             <span className="truncate text-xs text-muted-foreground">
               Cost / match
@@ -166,7 +166,7 @@ export function ProfileSiteYieldCard(props: {
           </strong>
         </div>
 
-        <div className="flex min-w-0 flex-col justify-between gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
+        <div className="flex min-w-0 flex-col justify-start gap-1 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--card) px-2.5 py-2">
           <HintTip
             content={
               describeSiteYieldSentHint(metrics) ??
