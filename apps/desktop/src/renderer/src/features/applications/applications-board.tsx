@@ -385,7 +385,7 @@ function BoardCard(props: {
     <button
       aria-pressed={props.active}
       className={cn(
-        "grid w-full gap-1 rounded-(--radius-field) border border-(--control-border) bg-card px-3 py-2 text-left text-sm outline-none transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) focus-ring",
+        "grid w-full gap-1 rounded-(--radius-field) border border-(--control-border) bg-card px-3 pt-2 pb-3 text-left text-sm outline-none transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) focus-ring",
         props.active &&
           "border-(--row-selected-bar) ring-1 ring-(--row-selected-bar)",
       )}
