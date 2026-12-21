@@ -728,6 +728,7 @@ export function ResumePreview(props: {
       {props.error ? (
         <div
           className="grid justify-items-center gap-3 p-6 text-center text-sm text-foreground-soft"
+          data-resume-preview-error
           role="alert"
         >
           <p>{props.error}</p>

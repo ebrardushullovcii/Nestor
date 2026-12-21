@@ -356,7 +356,7 @@ export const DOGFOOD_AREAS = Object.freeze([
     id: "live-assistant",
     title: "Live Assistant Shell",
     description:
-      "/live-assistant module switch, interviews list & sub-views, dark mode, return to Job Finder. (Report issues only; coordinate before editing Vigan's module.)",
+      "/live-assistant module switch, interviews list, calendar, round prep, every settings section, a live call with its popup window, the after-call review, dark mode, return to Job Finder. (Report issues only; coordinate before editing Vigan's module.)",
     defaultPreset: "scale",
     populated: true,
     screens: ["Live Assistant"],
