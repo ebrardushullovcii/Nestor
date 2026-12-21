@@ -1024,7 +1024,7 @@ export function ResumeDiffPanel(props: {
 
       <div
         ref={scrollContainerRef}
-        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pt-2 pb-6 text-xs [overflow-wrap:anywhere] [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pt-2 pb-6 text-xs [overflow-wrap:anywhere] scroll-edge-shadow"
         data-review-changes
       >
         {/* One flat section in ordinary ink: the header's amber dot and each

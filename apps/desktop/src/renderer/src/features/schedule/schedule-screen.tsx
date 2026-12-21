@@ -282,10 +282,10 @@ export function ScheduleScreen() {
       <div className="relative flex min-h-0 min-w-0 flex-1">
         <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_18rem] min-[1400px]:grid-cols-[minmax(0,1fr)_19.5rem]">
           {/* pt-2 inside each scroller: rows scroll away right at the
-              header's hairline, 8px clear of it at rest (S3, S5), and fade
-              softly at the bottom scroll edge (S6). */}
+              header's hairline, 8px clear of it at rest (S3, S5), and a soft
+              shadow at the bottom edge while more is below. */}
           <div
-            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 pr-1 pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
+            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 pr-1 pb-6 scroll-edge-shadow"
             data-locked-pane-scroll-region
             data-schedule-agenda
             ref={agendaRef}
