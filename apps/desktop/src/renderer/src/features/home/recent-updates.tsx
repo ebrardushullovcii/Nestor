@@ -105,8 +105,9 @@ export function RecentUpdates({
               </span>
               <span className="min-w-0 break-words text-foreground-soft">
                 {change.source === "board" ? "Job board" : "Email"} ·{" "}
-                {TRACKER_STATUS_LABEL[change.statusBefore]} →{" "}
-                {TRACKER_STATUS_LABEL[change.statusAfter]}
+                {change.statusBefore === change.statusAfter
+                  ? `${TRACKER_STATUS_LABEL[change.statusAfter]} updated`
+                  : `${TRACKER_STATUS_LABEL[change.statusBefore]} → ${TRACKER_STATUS_LABEL[change.statusAfter]}`}
                 {" · "}
                 <time className="whitespace-nowrap" dateTime={change.at}>
                   {formatDateTime(change.at)}

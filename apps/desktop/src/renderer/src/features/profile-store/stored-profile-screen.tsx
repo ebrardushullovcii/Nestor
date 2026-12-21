@@ -467,18 +467,51 @@ export function StoredProfileScreen() {
     section === "sources" && (enabledSites.total > 0 || bulkCheck) ? (
       <section
         aria-label="Bulk site check"
-        className="mb-2.5 grid gap-1.5 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-1.5 text-(length:--text-small)"
+        className="mb-2.5 grid gap-1.5 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-(length:--text-small)"
         data-bulk-site-check
       >
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-foreground">
             {widespreadSiteOutage ? (
-              <HintTip content={widespreadOutageHint}>
-                <span className="min-w-0 text-foreground" tabIndex={0}>
-                  Couldn&apos;t reach most sites. Check your connection before
-                  retrying.
-                </span>
-              </HintTip>
+              <>
+                <HintTip content={widespreadOutageHint}>
+                  <span
+                    className="inline-flex min-w-0 items-center gap-1.5 text-foreground"
+                    tabIndex={0}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                    />
+                    <span className="min-w-0 tabular-nums">
+                      {`Couldn't reach ${enabledSites.blocked.length} of ${enabledSites.total} sites. Check your connection before retrying.`}
+                    </span>
+                  </span>
+                </HintTip>
+                {enabledSites.unguided.length > 0 ? (
+                  <>
+                    <span aria-hidden="true" className="text-foreground-muted">
+                      ·
+                    </span>
+                    <HintTip
+                      content={`Enabled sites without verified search rules yet (${enabledSites.unguided.length} of ${enabledSites.total}). Click to filter to these ${enabledSites.unguided.length}.`}
+                    >
+                      <button
+                        className="inline-flex min-h-6 max-w-full items-center truncate rounded-(--radius-small) text-foreground-soft underline decoration-foreground-muted/60 underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground focus-ring"
+                        data-filter-unchecked-sites
+                        onClick={() =>
+                          void navigate(
+                            "/job-finder/profile?section=sources&show=unchecked",
+                          )
+                        }
+                        type="button"
+                      >
+                        {`${enabledSites.unguided.length} ${enabledSites.unguided.length === 1 ? "needs" : "need"} search rules verified`}
+                      </button>
+                    </HintTip>
+                  </>
+                ) : null}
+              </>
             ) : (
               <>
                 {enabledSites.unguided.length > 0 ? (
