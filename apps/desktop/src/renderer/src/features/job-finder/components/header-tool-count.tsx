@@ -8,6 +8,14 @@ import {
   formatHeaderToolCount,
 } from "./header-tool";
 
+// The light warning ink alone falls just short of 6.2:1 even on white.
+// Use one token pair for both compact alerts and keep the dark fill intact.
+export const HEADER_ATTENTION_BADGE_STYLE = {
+  backgroundColor:
+    "light-dark(color-mix(in srgb, var(--warning-text) 94%, var(--foreground)), var(--warning-text))",
+  color: "light-dark(var(--primary-foreground), var(--background))",
+};
+
 /**
  * A header tool's count. Inline (Needs you) sits after the label; corner
  * (Activity) anchors at the top-right edge of the button so dynamic background
@@ -37,6 +45,9 @@ export function HeaderToolCount(props: {
       aria-hidden="true"
       className={cn(placementClass, toneClass)}
       data-header-tool-count={props.tone}
+      style={
+        props.tone === "attention" ? HEADER_ATTENTION_BADGE_STYLE : undefined
+      }
     >
       {figure}
     </span>

@@ -1715,6 +1715,52 @@ export function FindJobsScreen() {
         : null,
     [activeId, list.rows],
   );
+  // A rescore can push the open job past the loaded prefix, where the list
+  // has no index to reveal. Page only on request, keeping the current sort
+  // and selection, and abandon the request if the person changes jobs/views.
+  const [revealId, setRevealId] = useState<number | null>(null);
+  useEffect(() => {
+    if (revealId === null) return;
+    if (
+      revealId === activeId &&
+      !list.loading &&
+      !list.error &&
+      !visibility.isHidden()
+    ) {
+      if (!activeRow && list.nextCursor !== null) {
+        // The store publishes rows before releasing its in-flight page.
+        // Let that read settle so a second page request isn't ignored.
+        const frame = window.requestAnimationFrame(() => {
+          if (!visibility.isHidden()) void list.loadMore();
+        });
+        return () => window.cancelAnimationFrame(frame);
+      }
+      if (activeRow) revealActiveRef.current?.();
+      else showToast({ title: "This job is no longer in the filtered list." });
+    }
+    setRevealId(null);
+    return undefined;
+  }, [
+    activeId,
+    activeRow,
+    list.error,
+    list.loading,
+    list.loadMore,
+    list.nextCursor,
+    revealId,
+    showToast,
+    visibility,
+  ]);
+  const showInList =
+    !activeRowInView &&
+    activeId !== null &&
+    visualActiveId === activeId &&
+    (activeRow || (list.nextCursor !== null && !list.loading && !list.error))
+      ? () => {
+          if (activeRow) revealActiveRef.current?.();
+          else setRevealId(activeId);
+        }
+      : undefined;
   const [freshScores, setFreshScores] = useState<
     ReadonlyMap<
       number,
@@ -2167,11 +2213,7 @@ export function FindJobsScreen() {
                   ? (company) => void handleHideCompany(company)
                   : undefined
               }
-              onShowInList={
-                !activeRowInView && activeRow && visualActiveId === activeId
-                  ? () => revealActiveRef.current?.()
-                  : undefined
-              }
+              onShowInList={showInList}
               actions={actions}
               jobId={activeId}
               bulkActive={selectedCount > 0}

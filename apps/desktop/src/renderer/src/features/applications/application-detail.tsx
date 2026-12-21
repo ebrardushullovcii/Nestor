@@ -1,6 +1,7 @@
 import {
   applicationPageUrl,
   CLOSED_TRACKER_STATUSES,
+  type AddTrackerEventInput,
   type ApplicationDetails,
   TRACKER_STATUS_LABEL,
   type TrackedApplication,
@@ -15,6 +16,7 @@ import {
   Archive,
   ArchiveRestore,
   Check,
+  ClipboardList,
   ExternalLink,
   FileText,
   Pencil,
@@ -62,11 +64,24 @@ import {
   useListDetailRegionId,
 } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
+import {
+  DateTimeFields,
+  type DateTimeValue,
+} from "@renderer/features/schedule/schedule-event-fields";
+import {
+  isScheduleKind,
+  shortDayTime,
+  type ScheduleKind,
+} from "@renderer/features/schedule/schedule-model";
 
 import {
   describeDue,
+  describeDueDateOnly,
   describeStatus,
+  eventDateFields,
+  eventScheduleInput,
   formatDay,
+  formatEventDue,
   formatWhen,
   isQuietAppliedRow,
   OPEN_STATUSES,
@@ -171,13 +186,12 @@ function RecordJumps(props: { letter: boolean; answers: number }) {
   );
 }
 
-type AddKind = "reply" | "interview" | "reminder" | "note";
+type AddKind = AddTrackerEventInput["kind"];
 
-interface ApplicationDraft {
+interface ApplicationDraft extends DateTimeValue {
   kind: AddKind;
   title: string;
   body: string;
-  due: string;
   place: string;
   tag: string;
 }
@@ -185,15 +199,16 @@ const EMPTY_DRAFT: ApplicationDraft = {
   kind: "reply",
   title: "",
   body: "",
-  due: "",
+  ...eventDateFields(null),
   place: "",
   tag: "",
 };
 
 const ADD_LABEL: Record<AddKind, string> = {
-  reply: "Reply",
   interview: "Interview",
+  assessment: "Assessment",
   reminder: "Reminder",
+  reply: "Reply",
   note: "Note",
 };
 
@@ -201,9 +216,11 @@ const ADD_HINT: Record<AddKind, string> = {
   reply:
     "An answer from the employer. It moves an Applied application to Heard back and counts on Home. Log an automatic “we received your application” email as a note.",
   interview:
-    "Moves the application to Interview, and shows in Coming up on Home until you tick it done.",
+    "Adds the interview to Schedule and shows it on Home in the week before it starts.",
+  assessment:
+    "Adds the deadline to Schedule and shows it on Home in the week before it’s due.",
   reminder:
-    "Shows in Coming up on Home, then under Follow-ups due once its time comes, until you tick it done.",
+    "Shows in Schedule and on Home under Follow-ups due when the reminder is due.",
   note: "Kept on the timeline. A note never changes the status or Home's numbers.",
 };
 
@@ -236,17 +253,66 @@ function revealInDetail(node: HTMLElement) {
 const TITLE_HINT: Record<AddKind, string> = {
   reply: "Who wrote and what they said, in a line",
   interview: "Phone screen with the recruiter",
+  assessment: "Submit the take-home assignment",
   reminder: "Follow up if no news",
   note: "Anything worth remembering",
 };
 
-/** An ISO time as a `datetime-local` value in the person's own time. */
-export function toLocalInput(iso: string | null): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+export { toLocalInput } from "./tracker-format";
+
+type ScheduleFields = DateTimeValue & { place: string };
+
+function EventScheduleFields(props: {
+  kind: ScheduleKind;
+  draft: ScheduleFields;
+  original?: TrackerEvent;
+  onChange: (patch: Partial<ScheduleFields>) => void;
+}) {
+  const { kind, draft, onChange } = props;
+  const id = useId();
+  // Schedule can also supply a day-only interview. Preserve its date on edits.
+  const allowDateOnly =
+    kind !== "interview" || props.original?.dueAtPrecision === "day";
+  const where =
+    kind === "interview" ? "Where or meeting link" : "Location or link";
+  return (
+    <div
+      className={cn(
+        "min-w-0 gap-2 tabular-nums",
+        allowDateOnly ? "grid" : "flex flex-wrap",
+      )}
+    >
+      {allowDateOnly ? (
+        <DateTimeFields
+          dateId={`${id}-date`}
+          dateOnlyId={`${id}-date-only`}
+          onChange={onChange}
+          timeId={`${id}-time`}
+          value={draft}
+        />
+      ) : (
+        <Input
+          aria-label="When"
+          className="w-56 max-w-full"
+          onChange={({ target }) =>
+            onChange({
+              date: target.value.slice(0, 10),
+              time: target.value.slice(11),
+            })
+          }
+          type="datetime-local"
+          value={draft.date && draft.time ? `${draft.date}T${draft.time}` : ""}
+        />
+      )}
+      <Input
+        aria-label={where}
+        className={allowDateOnly ? undefined : PLACE_FIELD_CLASS}
+        onChange={({ target }) => onChange({ place: target.value })}
+        placeholder={where}
+        value={draft.place}
+      />
+    </div>
+  );
 }
 
 /** Every local tracker change offers the same guarded store Undo. */
@@ -902,8 +968,8 @@ export function ApplicationDetail(props: {
   const detailRef = useRef<HTMLElement>(null);
   useDetailSwitchMotion(detailRef, shown?.job.id ?? null);
   const draftId = shown?.job.id ?? props.jobId;
-  const { kind, title, body, due, place, tag } =
-    draftId === null ? EMPTY_DRAFT : (drafts[draftId] ?? EMPTY_DRAFT);
+  const draft = draftId === null ? EMPTY_DRAFT : (drafts[draftId] ?? EMPTY_DRAFT);
+  const { kind, title, body, date, time, dateOnly, place, tag } = draft;
   const editDraft = (patch: Partial<ApplicationDraft>) => {
     const id = draftId;
     if (id === null) return;
@@ -993,6 +1059,34 @@ export function ApplicationDetail(props: {
   }
 
   const { job, row, events } = shown;
+  // The open entry the row's next step comes from, for its kind and
+  // precision: an interview that already happened awaits its outcome and a
+  // passed deadline is past due, never "Due now" hours later.
+  const nextMatches = row.nextAt
+    ? events.filter(
+        (event) =>
+          !event.doneAt &&
+          event.dueAt === row.nextAt &&
+          event.title === row.nextTitle,
+      )
+    : [];
+  const nextEvent =
+    nextMatches.find((event) => event.dueAtPrecision === "day") ??
+    nextMatches[0];
+  const nextKind =
+    nextEvent && isScheduleKind(nextEvent.kind) ? nextEvent.kind : undefined;
+  const nextDay =
+    row.nextAt && nextEvent?.dueAtPrecision === "day"
+      ? describeDueDateOnly(row.nextAt, Date.now(), { kind: nextKind })
+      : null;
+  // The full date and time follow a timed label, so it never repeats the day.
+  const nextLabel = row.nextAt
+    ? (nextDay?.label ??
+      describeDue(row.nextAt, Date.now(), {
+        kind: nextKind,
+        passedDay: false,
+      }))
+    : "";
   const record = work ? describeRecord(work) : null;
   const unfilledDeclined = work
     ? isUnfilledDeclinedApplication(work)
@@ -1052,7 +1146,9 @@ export function ApplicationDetail(props: {
   const canRetryOutcome =
     work !== null &&
     (work.receipt === null || work.receipt.outcome === "not_submitted");
-  const dated = kind === "interview" || kind === "reminder";
+  const dated = isScheduleKind(kind);
+  const schedule = dated ? eventScheduleInput(draft) : null;
+  const canAdd = Boolean(title.trim() && (!dated || schedule));
   const formUrl = work?.reviewCard?.pageUrl ?? null;
   const hideFormLinks =
     row.work === "uncertain" ||
@@ -1075,7 +1171,7 @@ export function ApplicationDetail(props: {
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
-    if (!title.trim() || (dated && !due)) return;
+    if (!canAdd) return;
     const ok = await run(
       () =>
         window.nestor.tracker.run("add_event", {
@@ -1083,15 +1179,14 @@ export function ApplicationDetail(props: {
           kind,
           title: title.trim(),
           body: body.trim() || null,
-          dueAt: dated ? new Date(due).toISOString() : null,
-          place: kind === "interview" ? place.trim() || null : null,
+          ...schedule,
         }),
       `${ADD_LABEL[kind]} added`,
     );
     if (ok) {
       // Done: the form closes (keeping the kind for the next one), so the
       // new entry is the only thing that reads as open below.
-      editDraft({ title: "", body: "", due: "", place: "" });
+      editDraft({ title: "", body: "", ...eventDateFields(null), place: "" });
       setComposer(false);
     }
   };
@@ -1114,7 +1209,7 @@ export function ApplicationDetail(props: {
   // A sent record's section links already offer Resume and Job posting
   // (with its link) a few lines below: the header pair would repeat them.
   const recordJumpsShown = Boolean(work && record?.sent);
-  const composerDraft = Boolean(title || body || due || place);
+  const composerDraft = Boolean(title || body || date || time || place);
   const composerOpen = composer || composerDraft;
   const identityActions = (
     <>
@@ -1399,9 +1494,12 @@ export function ApplicationDetail(props: {
           </p>
         ) : null}
         {row.nextAt ? (
-          <p className="min-w-0 wrap-anywhere text-sm">
-            <span className="font-semibold">{describeDue(row.nextAt)}:</span>{" "}
-            {row.nextTitle} · {formatWhen(row.nextAt)}
+          <p className="min-w-0 wrap-anywhere text-sm tabular-nums">
+            <span className="font-semibold">
+              {nextLabel}:
+            </span>{" "}
+            {row.nextTitle}
+            {nextDay ? null : ` · ${formatWhen(row.nextAt)}`}
           </p>
         ) : null}
         {work && (record?.sent || hideFormLinks) ? (
@@ -1511,13 +1609,20 @@ export function ApplicationDetail(props: {
             contentClassName="pl-7.5"
             onOpenChange={setComposer}
             open={composerOpen}
-            summary="Log a reply, interview, reminder or note"
+            summary="Log an interview, assessment, reminder, reply or note"
+            summaryClassName="max-w-full whitespace-normal"
           >
-            <form className="grid gap-2" onSubmit={(event) => void add(event)}>
+            <form
+              className="grid min-w-0 gap-2"
+              onSubmit={(event) => void add(event)}
+            >
               <SegmentedControl<AddKind>
-                className="self-start"
+                className="min-w-0 self-start overflow-x-auto"
+                segmentClassName="px-1.5"
                 label="What to add"
-                onValueChange={(kind) => editDraft({ kind })}
+                onValueChange={(kind) =>
+                  editDraft({ kind, dateOnly: kind !== "interview" && dateOnly })
+                }
                 options={(Object.keys(ADD_LABEL) as AddKind[]).map((value) => ({
                   value,
                   label: ADD_LABEL[value],
@@ -1531,26 +1636,11 @@ export function ApplicationDetail(props: {
                 value={title}
               />
               {dated ? (
-                <div className="flex flex-wrap gap-2">
-                  <Input
-                    aria-label="When"
-                    className="w-56 max-w-full"
-                    onChange={(event) => editDraft({ due: event.target.value })}
-                    type="datetime-local"
-                    value={due}
-                  />
-                  {kind === "interview" ? (
-                    <Input
-                      aria-label="Where or meeting link"
-                      className={PLACE_FIELD_CLASS}
-                      onChange={(event) =>
-                        editDraft({ place: event.target.value })
-                      }
-                      placeholder="Where, or the meeting link"
-                      value={place}
-                    />
-                  ) : null}
-                </div>
+                <EventScheduleFields
+                  draft={draft}
+                  kind={kind}
+                  onChange={editDraft}
+                />
               ) : null}
               {kind === "reply" || kind === "note" ? (
                 <Textarea
@@ -1568,7 +1658,7 @@ export function ApplicationDetail(props: {
               </p>
               <Button
                 className="justify-self-start"
-                disabled={!title.trim() || (dated && !due)}
+                disabled={!canAdd}
                 size="toolbar"
                 type="submit"
               >
@@ -1754,14 +1844,14 @@ function TimelineItem(props: {
   const { event, onEditingChange } = props;
   const { showToast } = useToast();
   const showChange = useTrackerChangeToast();
-  const dated = event.kind === "interview" || event.kind === "reminder";
-  const [draft, setDraft] = useState<{
-    title: string;
-    due: string;
-    place: string;
-    body: string;
-  } | null>(null);
+  const { kind } = event;
+  const dated = isScheduleKind(kind);
+  const [draft, setDraft] = useState<Omit<ApplicationDraft, "kind" | "tag"> | null>(
+    null,
+  );
   const editing = props.editing && draft !== null ? draft : null;
+  const schedule = editing && dated ? eventScheduleInput(editing, event) : null;
+  const canSave = Boolean(editing?.title.trim() && (!dated || schedule));
   const formRef = useRef<HTMLFormElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
@@ -1799,7 +1889,7 @@ function TimelineItem(props: {
   const open = () => {
     setDraft({
       title: event.title,
-      due: toLocalInput(event.dueAt),
+      ...eventDateFields(event.dueAt, event.dueAtPrecision === "day"),
       place: event.place ?? "",
       body: event.body ?? "",
     });
@@ -1824,17 +1914,12 @@ function TimelineItem(props: {
   // Corrects a title, date, place or details in place; Undo puts it back.
   const save = async (formEvent: FormEvent) => {
     formEvent.preventDefault();
-    if (!editing || !editing.title.trim() || (dated && !editing.due)) return;
+    if (!editing || !canSave) return;
     try {
       const result = await window.nestor.tracker.run("update_event", {
         id: event.id,
         title: editing.title.trim(),
-        ...(dated
-          ? { dueAt: new Date(editing.due).toISOString() }
-          : { body: editing.body.trim() || null }),
-        ...(event.kind === "interview"
-          ? { place: editing.place.trim() || null }
-          : {}),
+        ...(schedule ?? { body: editing.body.trim() || null }),
       });
       showChange("Saved your change", result);
       close();
@@ -1877,28 +1962,12 @@ function TimelineItem(props: {
             value={editing.title}
           />
           {dated ? (
-            <div className="flex flex-wrap gap-2">
-              <Input
-                aria-label="When"
-                className="w-56 max-w-full"
-                onChange={(e) =>
-                  setDraft({ ...editing, due: e.target.value })
-                }
-                type="datetime-local"
-                value={editing.due}
-              />
-              {event.kind === "interview" ? (
-                <Input
-                  aria-label="Where or meeting link"
-                  className={PLACE_FIELD_CLASS}
-                  onChange={(e) =>
-                    setDraft({ ...editing, place: e.target.value })
-                  }
-                  placeholder="Where, or the meeting link"
-                  value={editing.place}
-                />
-              ) : null}
-            </div>
+            <EventScheduleFields
+              draft={editing}
+              kind={kind}
+              original={event}
+              onChange={(patch) => setDraft({ ...editing, ...patch })}
+            />
           ) : (
             <Textarea
               aria-label="Details"
@@ -1910,7 +1979,7 @@ function TimelineItem(props: {
           )}
           <div className="flex gap-2">
             <Button
-              disabled={!editing.title.trim() || (dated && !editing.due)}
+              disabled={!canSave}
               size="toolbar"
               type="submit"
             >
@@ -1960,7 +2029,13 @@ function TimelineItem(props: {
             </span>
           ) : (
             <>
-              <span className="font-semibold capitalize">{event.kind}</span>{" "}
+              {event.kind === "assessment" ? (
+                <ClipboardList
+                  aria-hidden
+                  className="mr-1 inline size-4 text-foreground-soft"
+                />
+              ) : null}
+              <span className="font-semibold">{ADD_LABEL[event.kind]}</span>{" "}
               {event.title}
               {event.source === "mailbox" || event.source === "board" ? (
                 <span
@@ -1974,9 +2049,14 @@ function TimelineItem(props: {
           )}
         </p>
         {event.dueAt ? (
-          <p className="text-xs wrap-anywhere text-foreground-soft">
-            {formatWhen(event.dueAt)}
+          <p className="wrap-anywhere text-(length:--text-small) tabular-nums text-foreground-soft">
+            {formatEventDue(event)}
             {event.place ? ` · ${event.place}` : ""}
+          </p>
+        ) : null}
+        {event.kind === "interview" && event.previousDueAt ? (
+          <p className="text-(length:--text-small) tabular-nums text-foreground-muted">
+            Moved from {shortDayTime(event.previousDueAt, new Date())}
           </p>
         ) : null}
         {event.body ? (

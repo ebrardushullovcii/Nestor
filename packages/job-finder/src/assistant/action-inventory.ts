@@ -432,6 +432,7 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "resolve_possible_match",
       "undo_tracker_change",
       "list_tracker_agenda",
+      "list_schedule",
     ),
   },
 

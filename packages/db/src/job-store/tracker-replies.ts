@@ -10,6 +10,7 @@ import {
   type ReplyCheckUpdateSummary,
   type TrackerEvent,
   type TrackerEventAtPrecision,
+  type TrackerEventDuePrecision,
   type TrackerEventSource,
   type TrackerReplySource,
   type TrackerStatus,
@@ -386,6 +387,7 @@ const EVENT_PRECISION = `CASE
 
 export const TRACKER_EVENT_COLUMNS = `e.id, e.job_id, e.kind, e.at, e.title, e.body,
   e.due_at, e.done_at, e.place, e.source, e.edited_at, e.reply_source,
+  e.due_at_precision, e.previous_due_at, e.rescheduled_at,
   ${EVENT_PRECISION} AS at_precision`;
 
 // A single check may have changed a job's stage more than once at the same
@@ -411,6 +413,9 @@ export type StoredEventRow = {
   edited_at: number | null;
   at_precision: TrackerEventAtPrecision | null;
   reply_source: TrackerReplySource | null;
+  due_at_precision: TrackerEventDuePrecision | null;
+  previous_due_at: number | null;
+  rescheduled_at: number | null;
 };
 
 export function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
@@ -426,6 +431,13 @@ export function toStoredTrackerEvent(row: StoredEventRow): TrackerEvent {
     source: trackerEventSource(row.source, row.reply_source),
     ...(row.edited_at !== null ? { editedAt: toIso(row.edited_at) } : {}),
     ...(row.at_precision ? { atPrecision: row.at_precision } : {}),
+    ...(row.due_at_precision ? { dueAtPrecision: row.due_at_precision } : {}),
+    ...(row.previous_due_at !== null
+      ? { previousDueAt: toIso(row.previous_due_at) }
+      : {}),
+    ...(row.rescheduled_at !== null
+      ? { rescheduledAt: toIso(row.rescheduled_at) }
+      : {}),
   };
 }
 
@@ -855,7 +867,7 @@ export function applyReplyFindings(
 
     const insertEvent = (params: {
       jobId: number;
-      kind: "reply" | "interview" | "reminder";
+      kind: "reply" | "interview" | "assessment" | "reminder";
       at: number;
       atPrecision: TrackerEventAtPrecision | null;
       title: string;
@@ -1000,10 +1012,18 @@ export function applyReplyFindings(
           dueAtMs !== null
         ) {
           // Update the unedited mailbox interview in place so Coming up shows only the new time.
+          const timeMoved = target.due_at !== null && target.due_at !== dueAtMs;
+          const nextPreviousDueAt = timeMoved
+            ? target.due_at
+            : target.previous_due_at;
+          const nextRescheduledAt = timeMoved
+            ? eventAtMs
+            : target.rescheduled_at;
           change.capture({ table: "tracker_events", id: target.id });
           sql(
             `UPDATE tracker_events
-             SET title = ?, body = ?, due_at = ?, place = ?, reply_source = ?
+             SET title = ?, body = ?, due_at = ?, place = ?, reply_source = ?,
+                 previous_due_at = ?, rescheduled_at = ?
              WHERE id = ?`,
           ).run(
             finding.title,
@@ -1011,6 +1031,8 @@ export function applyReplyFindings(
             dueAtMs,
             finding.place ?? target.place,
             source,
+            nextPreviousDueAt,
+            nextRescheduledAt,
             target.id,
           );
           updatedEvents += 1;
@@ -1090,7 +1112,7 @@ export function applyReplyFindings(
         ) {
           insertEvent({
             jobId: finding.jobId,
-            kind: "reminder",
+            kind: finding.outcome === "assessment" ? "assessment" : "reminder",
             at: eventAtMs,
             atPrecision,
             title: finding.title,

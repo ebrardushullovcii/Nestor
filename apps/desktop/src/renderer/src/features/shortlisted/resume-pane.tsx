@@ -1017,6 +1017,7 @@ export function ResumePane(props: {
               props.onFilterCompany ? (
                 <button
                   className="-my-0.5 inline-flex min-h-6 min-w-6 max-w-full shrink-0 items-center truncate rounded-(--radius-small) font-medium text-foreground underline-offset-2 hover:underline focus-ring"
+                  data-detail-company
                   data-filter-company-trigger
                   onClick={() => props.onFilterCompany?.(job.company)}
                   title={`Show all shortlisted jobs from ${job.company}`}
@@ -1026,7 +1027,10 @@ export function ResumePane(props: {
                 </button>
               ) : (
                 <HintTip content={whereText}>
-                  <span className="max-w-full shrink-0 truncate font-medium text-foreground">
+                  <span
+                    className="max-w-full shrink-0 truncate font-medium text-foreground"
+                    data-detail-company
+                  >
                     {job.company}
                   </span>
                 </HintTip>

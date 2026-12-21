@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@renderer/components/ui/select";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/cn";
 import {
   OPENINGS_PAGER_BUTTON_CLASS,
   openingKey,
@@ -137,8 +138,10 @@ function collectOpenings(sites: Props["sites"], results: Props["results"]) {
     sites.length !== 1 || notes.length || empty
       ? summary
       : unchecked
-        ? "Unchecked"
-        : checking ? "Checking…" : "Verified";
+        ? "Availability not checked"
+        : checking
+          ? "Checking…"
+          : "Verified";
   return { rows, notes, siteStatus, empty, seen, boards, repeated };
 }
 
@@ -345,31 +348,65 @@ export function CheckedOpenings({
       }
     });
 
+  const saveLabel =
+    progress ||
+    (selected && retry
+      ? `Retry ${selected} selected`
+      : selected
+        ? `Save ${selected} to Found`
+        : "Save to Found");
+  // Two title lines and one metadata line fit this minimum. A page with
+  // more wrapped titles must not push the footer out from under the pointer.
+  const pageRowClass = list.length > PAGE ? "min-h-17 py-1" : "py-2";
+
   return (
     <section
       aria-label="Openings across selected sites"
       data-checked-openings
-      className="grid min-w-0 gap-1 text-sm"
+      className="@container/openings grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 text-sm"
     >
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs text-foreground-muted tabular-nums">
-        {siteActions}
-        {notes.length ? (
-          <details className="min-w-0">
-            <summary className="min-h-6 cursor-pointer py-1">
-              {siteStatus} · Site details
-            </summary>
-            <ul className="mt-1 grid gap-1 wrap-anywhere">
-              {notes.map((note, index) => (
-                <li key={index}>{note}</li>
-              ))}
-            </ul>
-          </details>
-        ) : (
-          <span>{siteStatus}</span>
-        )}
-      </div>
+      {siteActions && (
+        <div className="col-span-full min-w-0 @min-[21rem]/openings:col-span-1 [&_button]:px-1.5">
+          {siteActions}
+        </div>
+      )}
+      {rows.length > 0 && (
+        // At the smallest sidebar width the selection actions share the
+        // footer instead of wrapping either toolbar above the openings.
+        <div className="order-last col-span-full flex items-center gap-1 @min-[21rem]/openings:order-none @min-[21rem]/openings:col-span-1">
+          <HintTip content="Save jobs to Found without adding sites to future searches.">
+            <Button
+              aria-label={saveLabel}
+              className="px-1.5 tabular-nums @min-[22rem]/openings:px-2"
+              size="xs"
+              pending={!!progress}
+              disabled={busy || checking || !selected}
+              onClick={save}
+            >
+              {progress
+                ? "Saving…"
+                : selected
+                  ? `${retry ? "Retry" : "Save"} ${selected}`
+                  : "Save"}
+            </Button>
+          </HintTip>
+          {selected > 0 && onAsk && (
+            <Button
+              aria-label="Ask about selected"
+              title="Ask about selected"
+              className="px-1.5 @min-[22rem]/openings:px-2"
+              size="xs"
+              variant="outline"
+              disabled={busy || checking}
+              onClick={() => onAsk(boards)}
+            >
+              Ask
+            </Button>
+          )}
+        </div>
+      )}
       {!rows.length ? (
-        <p role="status">
+        <p className="col-span-full" role="status">
           {!sites.length
             ? "Select sites to see their openings."
             : empty === sites.length
@@ -380,9 +417,24 @@ export function CheckedOpenings({
         </p>
       ) : (
         <>
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5">
+          <div className="col-span-full flex min-w-0 items-center gap-1">
+            {focus && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="All titles"
+                title="All titles"
+                disabled={busy}
+                onClick={() => {
+                  setPage(focus.page);
+                  setFocus(null);
+                }}
+              >
+                <ArrowLeft aria-hidden />
+              </Button>
+            )}
             <Input
-              className="min-w-0"
+              className="min-w-0 flex-1"
               size="toolbar"
               type="search"
               aria-label="Filter checked openings"
@@ -401,10 +453,12 @@ export function CheckedOpenings({
             >
               <SelectTrigger
                 aria-label="Show openings"
-                className="w-fit"
+                className="w-fit gap-1 data-[size=toolbar]:px-2"
                 size="toolbar"
               >
-                <SelectValue />
+                <SelectValue>
+                  {filter === "selected" ? "Selected" : undefined}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All</SelectItem>
@@ -425,10 +479,18 @@ export function CheckedOpenings({
             >
               <SelectTrigger
                 aria-label="Date posted"
-                className="w-fit"
+                className="w-fit gap-1 data-[size=toolbar]:px-2"
                 size="toolbar"
               >
-                <SelectValue />
+                <SelectValue>
+                  {period === "any"
+                    ? "All dates"
+                    : period === "day"
+                      ? "24 hours"
+                      : period === "week"
+                        ? "7 days"
+                        : "Undated"}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="any">All dates</SelectItem>
@@ -438,98 +500,13 @@ export function CheckedOpenings({
               </SelectContent>
             </Select>
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <HintTip content="Save jobs to Found without adding sites to future searches.">
-              <Button
-                size="xs"
-                pending={!!progress}
-                disabled={busy || checking || !selected}
-                onClick={save}
-              >
-                {progress ||
-                  (selected && retry
-                    ? `Retry ${selected} selected`
-                    : selected
-                      ? `Save ${selected} to Found`
-                      : "Save to Found")}
-              </Button>
-            </HintTip>
-            {selected > 0 && onAsk && (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={busy || checking}
-                onClick={() => onAsk(boards)}
-              >
-                Ask about selected
-              </Button>
-            )}
-          </div>
           {focus && (
-            <div className="flex items-center gap-2 text-xs text-foreground-muted">
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => {
-                  setPage(focus.page);
-                  setFocus(null);
-                }}
-              >
-                <ArrowLeft aria-hidden /> All titles
-              </Button>
-              <span className="wrap-anywhere">{focus.name}</span>
-            </div>
-          )}
-          {/* The pager sits above the rows: a short last page then leaves
-              no reserved blank below it, and Previous and Next never move. */}
-          {list.length > 0 && (
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
-              <span
-                className="grow text-xs text-foreground-muted tabular-nums"
-                role="status"
-              >
-                {/* The range never breaks across lines ("11–12 of 12"). */}
-                <span className="whitespace-nowrap">
-                  {start + 1}–{end} of {list.length.toLocaleString()}
-                </span>
-                {grouped
-                  ? ` ${list.length === 1 ? "title" : "titles"} · ${matches.length.toLocaleString()} postings`
-                  : ""}
-              </span>
-              {list.length > PAGE && (
-                // Never split: Previous and Next stay put from page to page.
-                <div className="flex shrink-0 items-center gap-1">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    className={OPENINGS_PAGER_BUTTON_CLASS}
-                    disabled={busy || !current}
-                    onClick={(event) => {
-                      pager.hold(event.currentTarget);
-                      setPage(current - 1);
-                    }}
-                  >
-                    Previous openings
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    className={OPENINGS_PAGER_BUTTON_CLASS}
-                    disabled={busy || end === list.length}
-                    onClick={(event) => {
-                      pager.hold(event.currentTarget);
-                      setPage(current + 1);
-                    }}
-                  >
-                    Next openings
-                  </Button>
-                </div>
-              )}
-            </div>
+            <p className="col-span-full wrap-anywhere text-xs text-foreground-muted">
+              {focus.name}
+            </p>
           )}
           {!list.length ? (
-            <p role="status">
+            <p className="col-span-full" role="status">
               {terms.length || period !== "any" || focus
                 ? "No openings match this filter."
                 : filter === "saved"
@@ -541,7 +518,7 @@ export function CheckedOpenings({
           ) : (
             <ul
               ref={pager.listRef}
-              className="content-start divide-y divide-(--surface-panel-border)"
+              className="col-span-full min-w-0 content-start divide-y divide-(--surface-panel-border)"
             >
               {list.slice(start, end).map((group) => {
                 const { row, id, pick } = group[0]!;
@@ -560,7 +537,10 @@ export function CheckedOpenings({
                       <Button
                         variant="ghost"
                         aria-label={`See ${count} postings for ${base}`}
-                        className="h-auto w-full justify-start gap-3 px-1 py-2 text-left whitespace-normal"
+                        className={cn(
+                          "h-auto w-full justify-start gap-3 border-0 px-1 text-left whitespace-normal",
+                          pageRowClass,
+                        )}
                         disabled={busy}
                         onClick={() => {
                           setFocus({
@@ -616,7 +596,9 @@ export function CheckedOpenings({
                   row.previous
                     ? "From an earlier check"
                     : row.unverified && "Unverified link",
-                  row.posted == null ? "Date unknown" : postedDate(row.postedAt),
+                  row.posted == null
+                    ? "Date unknown"
+                    : postedDate(row.postedAt),
                 ]
                   .filter(Boolean)
                   .join(" · ");
@@ -647,7 +629,10 @@ export function CheckedOpenings({
                   </span>
                 );
                 return (
-                  <li key={key} className="flex items-center gap-2 py-2">
+                  <li
+                    key={key}
+                    className={cn("flex items-center gap-2", pageRowClass)}
+                  >
                     {url && id == null ? (
                       <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                         <Checkbox
@@ -702,6 +687,64 @@ export function CheckedOpenings({
           )}
         </>
       )}
+      <footer className="col-span-full flex min-w-0 items-start justify-between gap-2 text-xs text-foreground-muted tabular-nums">
+        <div className="grid min-w-0 gap-1">
+          {list.length > 0 && (
+            <span role="status">
+              <span className="whitespace-nowrap">
+                {start + 1}–{end} of {list.length.toLocaleString()}
+              </span>
+              {grouped
+                ? ` ${list.length === 1 ? "title" : "titles"} · ${matches.length.toLocaleString()} postings`
+                : ""}
+            </span>
+          )}
+          {progress && <span role="status">{progress}</span>}
+          {notes.length ? (
+            <details className="min-w-0">
+              <summary className="min-h-6 cursor-pointer py-1">
+                {siteStatus} · Site details
+              </summary>
+              <ul className="mt-1 grid gap-1 wrap-anywhere">
+                {notes.map((note, index) => (
+                  <li key={index}>{note}</li>
+                ))}
+              </ul>
+            </details>
+          ) : (
+            <span>{siteStatus}</span>
+          )}
+        </div>
+        {list.length > PAGE && (
+          // Never split: Previous and Next stay put from page to page.
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              size="xs"
+              variant="outline"
+              className={OPENINGS_PAGER_BUTTON_CLASS}
+              disabled={busy || !current}
+              onClick={(event) => {
+                pager.hold(event.currentTarget);
+                setPage(current - 1);
+              }}
+            >
+              Previous<span className="sr-only"> openings</span>
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              className={OPENINGS_PAGER_BUTTON_CLASS}
+              disabled={busy || end === list.length}
+              onClick={(event) => {
+                pager.hold(event.currentTarget);
+                setPage(current + 1);
+              }}
+            >
+              Next<span className="sr-only"> openings</span>
+            </Button>
+          </div>
+        )}
+      </footer>
     </section>
   );
 }

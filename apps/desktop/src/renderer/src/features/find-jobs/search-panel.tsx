@@ -40,7 +40,7 @@ import {
   readStoredSearchSiteSelection,
   writeStoredSearchSiteSelection,
 } from "./search-site-selection";
-import { SitePicker } from "./site-picker";
+import { ManageSitesLink, SitePicker } from "./site-picker";
 import { SiteResults, useKeepReading } from "./site-results";
 
 const DEPTH: readonly SegmentedControlOption<JobSearchSettings["depth"]>[] = [
@@ -181,6 +181,16 @@ export function lastSearchLines(status: JobSearchStatus): string[] {
   const full = lastSearchLine(status);
   const search = status.search;
   if (!full || !search) return [];
+  const { failed, needsYou, partial } = status.progress ?? {};
+  if (failed) {
+    // A stopped or failed search can also have a specific unread-site count.
+    return [
+      full,
+      `Could not read ${plural(failed, "site")}.`,
+      `${plural(failed, "site")} failed`,
+      `${failed.toLocaleString()} failed`,
+    ];
+  }
   if (search.state === "stopped") {
     const pending = stoppedSearch(status);
     const short = pending
@@ -189,31 +199,18 @@ export function lastSearchLines(status: JobSearchStatus): string[] {
     return [...new Set([full, short, "Search stopped.", "Stopped"])];
   }
   if (search.state === "failed") return [full, "Search failed.", "Failed"];
-  const { failed, needsYou, partial } = status.progress ?? {};
-  if (failed || needsYou || partial) {
-    const short = failed
-      ? `Could not read ${plural(failed, "site")}.`
-      : needsYou
-        ? `${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you.`
-        : `${partial!.toLocaleString()} more ${partial === 1 ? "site" : "sites"} to read.`;
-    const ultraShort = failed
-      ? `${plural(failed, "site")} failed`
-      : needsYou
-        ? `${needsYou.toLocaleString()} need you`
-        : `${partial!.toLocaleString()} left`;
-    // Never drop the numeric count to a bare word like "Incomplete": keep the
-    // compact count even on narrow toolbars (T4, C3).
-    const minimal = failed
-      ? `${failed.toLocaleString()} failed`
-      : needsYou
-        ? `${needsYou.toLocaleString()} need you`
-        : `${partial!.toLocaleString()} left`;
+  if (needsYou) {
     return [
-      ...new Set(
-        [full, short, ultraShort, minimal].filter(
-          (value): value is string => Boolean(value),
-        ),
-      ),
+      full,
+      `${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you.`,
+      `${needsYou.toLocaleString()} need you`,
+    ];
+  }
+  if (partial) {
+    return [
+      full,
+      `${partial.toLocaleString()} more ${partial === 1 ? "site" : "sites"} to read.`,
+      `${partial.toLocaleString()} left`,
     ];
   }
   const when = describeAge(search.finishedAt ?? search.startedAt) ?? "";
@@ -693,12 +690,29 @@ export function SearchStatus(props: {
   useEffect(() => {
     if (running || fitting) setFitError(null);
   }, [running, fitting]);
-  const failed = (props.status.progress?.failed ?? 0) > 0;
+  const failedCount = props.status.progress?.failed ?? 0;
+  const failed = failedCount > 0;
+  const hasFitAction = scoreRetry || scorePending || (!running && fitting);
   // A settled site can still have unread postings. The same command queues
   // them on the running search while its saved jobs are being scored.
   const canContinue =
     (partial > 0 || failed || stoppedWithSites) &&
     (!running || (!props.status.parked && sitesSettled(props.status.search!)));
+  const crowded = hasFitAction && canContinue;
+  const recoveryPadding = cn(
+    crowded && "@max-[45rem]/search-status:px-2",
+    needsSetup && "@max-[42rem]/search-status:px-1.5",
+  );
+  // Keep "Retry scoring (N)" unambiguous beside failed-site counts (T4, D3):
+  // only trim "search" off "Continue search" when Set up AI also competes for space.
+  const continueDetail = cn(
+    needsSetup && "@max-[46rem]/search-status:sr-only",
+  );
+  const fitActionClass = cn(
+    FIT_ACTION_CLASS,
+    crowded && "@max-[45rem]/search-status:min-w-0",
+    recoveryPadding,
+  );
   const displayedError:
     | { source: "search"; message: string }
     | { source: "fit"; message: string }
@@ -711,6 +725,15 @@ export function SearchStatus(props: {
         ? { source: "more", message: more.error }
         : null;
   const actionError = displayedError?.message ?? null;
+  const errorMessage =
+    actionError ??
+    (!running && props.status.fitError === NESTOR_REQUEST_REJECTED_MESSAGE
+      ? NESTOR_REQUEST_REJECTED_MESSAGE
+      : null);
+  const errorSummary =
+    failed && !running && errorMessage
+      ? `${failedCount.toLocaleString()} failed · ${errorMessage}`
+      : errorMessage;
   const fitNote = needsSetup
     ? ` Set up AI to score ${plural(remaining, "saved job")}.`
     : scoreRetry
@@ -738,7 +761,7 @@ export function SearchStatus(props: {
     lines.length > 0
       ? [
           `${lines[0]}${extra}`,
-          ...(needsSetup ? [fitNote.trim()] : []),
+          ...(needsSetup && !failed ? [fitNote.trim()] : []),
           ...lines,
         ]
       : fitNote.trim()
@@ -842,16 +865,14 @@ export function SearchStatus(props: {
         // With nothing to say and no action (no sites yet: the card's Add a
         // job site and the list say it), the row folds away instead of
         // leaving a blank band under the card's choices.
-        "flex min-h-8 min-w-0 flex-wrap items-center gap-2 [&:has(>[data-status-spacer]:only-child)]:hidden",
+        "@container/search-status flex min-h-8 min-w-0 flex-wrap items-center gap-2 [&:has(>[data-status-spacer]:only-child)]:hidden",
         props.className,
       )}
       data-search-status
       ref={statusRef}
       tabIndex={-1}
     >
-      {actionError ||
-      (!running &&
-        props.status.fitError === NESTOR_REQUEST_REJECTED_MESSAGE) ? (
+      {errorSummary ? (
         <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5">
           <span
             aria-hidden="true"
@@ -860,9 +881,9 @@ export function SearchStatus(props: {
           <p
             className="min-w-0 flex-1 truncate text-(length:--text-small) text-foreground"
             role="alert"
-            title={actionError ?? props.status.fitError ?? undefined}
+            title={errorSummary}
           >
-            {actionError ?? props.status.fitError}
+            {errorSummary}
           </p>
           {actionError ? (
             <Button
@@ -877,7 +898,7 @@ export function SearchStatus(props: {
             </Button>
           ) : null}
         </div>
-      ) : !running && fitting ? (
+      ) : !running && fitting && !failed ? (
         <FitText
           boxClassName="min-w-0 flex-[1_1_10rem]"
           candidates={standaloneCandidates}
@@ -902,33 +923,44 @@ export function SearchStatus(props: {
       ) : idle.length === 0 ? (
         <span className="flex-1" data-status-spacer />
       ) : (
-        <>
-          {/* A stopped or failed search reads in neutral text with a small
-              warning dot, never a line of amber prose (C2). The dot hides
-              with its words when no line fits, never left on its own. */}
-          {failed ? (
-            <span
-              aria-hidden="true"
-              className="size-1.5 shrink-0 rounded-full bg-(--warning-text) [&:has(+span_[data-fit-none])]:hidden"
-            />
-          ) : null}
-          <HintTip content={summaryHint}>
-            <span className="min-w-0 flex-1 rounded-(--radius-small) focus-ring" tabIndex={0}>
-              <FitText
-                candidates={[...new Set(idle)]}
-                className={cn(
-                  "text-(length:--text-small)",
-                  failed ? "text-foreground" : "text-foreground-muted",
-                )}
-                title={null}
+        <HintTip
+          content={fitting ? `${standaloneStatus} ${summaryHint}` : summaryHint}
+        >
+          <span
+            className={cn(
+              "flex flex-1 items-center gap-1.5 rounded-(--radius-small) focus-ring",
+              failed ? "min-w-24" : "min-w-0",
+              failed && hasFitAction &&
+                "rounded-r-none border-r border-(--surface-panel-border) pr-2",
+            )}
+            tabIndex={0}
+          >
+            {failed ? (
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
               />
-            </span>
-          </HintTip>
-        </>
+            ) : null}
+            <FitText
+              candidates={
+                fitting
+                  ? [`${failedCount.toLocaleString()} failed · ${standaloneStatus}`, ...lines]
+                  : [...new Set(idle)]
+              }
+              className={cn(
+                "text-(length:--text-small) tabular-nums",
+                failed ? "text-foreground" : "text-foreground-muted",
+              )}
+              keepShortest={failed}
+              lineProps={fitting ? { role: "status" } : {}}
+              title={null}
+            />
+          </span>
+        </HintTip>
       )}
       {needsSetup ? (
         <Button
-          className="shrink-0"
+          className={cn("shrink-0", recoveryPadding)}
           type="button"
           size="toolbar"
           variant="outline"
@@ -938,16 +970,10 @@ export function SearchStatus(props: {
           Set up AI
         </Button>
       ) : null}
-      {scoreRetry || scorePending || (!running && fitting) ? (
-        <span
-          className={cn(
-            "inline-flex shrink-0 items-center",
-            failed && "border-l border-(--surface-panel-border) pl-2.5",
-          )}
-        >
       {scoreRetry ? (
         <Button
-          className={FIT_ACTION_CLASS}
+          aria-label={`Retry scoring (${remaining.toLocaleString()})`}
+          className={fitActionClass}
           disabled={fitPending}
           size="toolbar"
           type="button"
@@ -963,7 +989,7 @@ export function SearchStatus(props: {
       ) : scorePending ? (
         <Button
           aria-label={`Score ${plural(remaining, "saved job")}`}
-          className={FIT_ACTION_CLASS}
+          className={fitActionClass}
           disabled={fitPending}
           size="toolbar"
           type="button"
@@ -975,7 +1001,7 @@ export function SearchStatus(props: {
         </Button>
       ) : !running && fitting ? (
         <Button
-          className={FIT_ACTION_CLASS}
+          className={fitActionClass}
           disabled={fitPending}
           size="toolbar"
           type="button"
@@ -985,11 +1011,9 @@ export function SearchStatus(props: {
           Stop scoring
         </Button>
       ) : null}
-        </span>
-      ) : null}
       {canContinue ? (
         <Button
-          className="shrink-0"
+          className={cn("shrink-0", recoveryPadding)}
           disabled={dailyRunActive}
           pending={more.pending}
           size="toolbar"
@@ -998,18 +1022,26 @@ export function SearchStatus(props: {
           onClick={() => more.keepReading()}
           title={continueReadingTooltip(props.status, dailyRunActive)}
         >
-          {running || failed || stoppedWithSites
-            ? "Continue search"
-            : `Continue reading ${plural(partial, "site")}`}
+          {running || failed || stoppedWithSites ? (
+            <span>
+              Continue<span className={continueDetail}> search</span>
+            </span>
+          ) : (
+            `Continue reading ${plural(partial, "site")}`
+          )}
         </Button>
       ) : null}
       {props.status.search !== null ? (
         <SiteResults
+          compact={crowded}
           revision={props.status.sourceRevision}
           searchId={props.status.search.id}
           showFailures={failed}
         />
       ) : null}
+      {/* Always keep Manage sites visible so failed-site recovery stays one
+          click away at 1280×720 as well as 1050×760 and 1440px (D3, C4). */}
+      {!props.noSites ? <ManageSitesLink /> : null}
     </div>
   );
 }

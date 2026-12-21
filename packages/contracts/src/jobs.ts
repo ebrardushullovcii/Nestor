@@ -57,6 +57,13 @@ export const JobStageCountsSchema = z.object({
   shortlistedToReview: z.number().int().nonnegative().optional(),
   resume: z.number().int().nonnegative(),
   applied: z.number().int().nonnegative(),
+  /**
+   * Open dated interviews, assessments and reminders on active applications
+   * that have not passed yet (an interview counts while it is likely still
+   * going on, an hour after it starts): Schedule's upcoming dated rows.
+   * Named before it covered every day ahead. Omitted when 0.
+   */
+  scheduleThisWeek: z.number().int().nonnegative().optional(),
 });
 export type JobStageCounts = z.infer<typeof JobStageCountsSchema>;
 

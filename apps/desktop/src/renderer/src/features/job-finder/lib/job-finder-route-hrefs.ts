@@ -13,6 +13,7 @@ export const JOB_FINDER_ROUTE_PATHS = {
   discovery: "/job-finder/discovery",
   reviewQueue: "/job-finder/review-queue",
   applications: "/job-finder/applications",
+  schedule: "/job-finder/schedule",
   /** The person's extra application files: a Profile tab, not a destination. */
   profileFiles: "/job-finder/profile?section=files",
   settings: "/job-finder/settings",

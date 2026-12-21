@@ -469,7 +469,7 @@ function ReceiptNote({ note, basis }: { note: string; basis: string | null }) {
     return () => observer.disconnect();
   }, [note, expanded, basis]);
   return (
-    <div className="flex min-w-0 items-end gap-2 text-xs text-foreground-soft">
+    <div className="flex min-w-0 items-end gap-2 text-(length:--text-small) leading-5 text-foreground-soft">
       <HintTip content={basis}>
         <span
           className={cn("min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]", !expanded && "line-clamp-2")}
@@ -966,13 +966,13 @@ function UncertainSendsCard(props: {
               : null}
           </h2>
           {showList ? (
-            <p className="text-xs text-foreground-soft">
+            <p className="text-(length:--text-small) leading-5 text-foreground-soft">
               Ask AI to look for a receipt, or mark what you verified. Each
               answer covers all unconfirmed sends for that application. Checking
               won’t send it again.
             </p>
           ) : (
-            <p className="text-xs text-foreground-soft">
+            <p className="text-(length:--text-small) leading-5 text-foreground-soft">
               Checking won’t send again.
             </p>
           )}
@@ -1152,7 +1152,7 @@ function UncertainSendsCard(props: {
                 {note ? (
                   <ReceiptNote basis={checkDescription} note={note} />
                 ) : checkDescription ? (
-                  <span className="text-xs text-foreground-soft [overflow-wrap:anywhere]">
+                  <span className="text-(length:--text-small) leading-5 text-foreground-soft [overflow-wrap:anywhere]">
                     {checkDescription}
                   </span>
                 ) : null}

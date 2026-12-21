@@ -521,7 +521,7 @@ export function SettingsAiSpendSummary(props: {
                   ) : null}
                 </div>
               ) : (
-                <span className="max-w-[70ch] text-xs text-muted-foreground">
+                <span className="max-w-[70ch] text-(length:--text-small) leading-5 text-muted-foreground">
                   Not every API returns remaining credit balance on requests.
                   Click Check live quota to read live allowance or rate-limit
                   headers from your endpoint.

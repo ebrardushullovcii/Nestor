@@ -36,6 +36,9 @@ const loadApplicationsScreen = createSharedRouteLoader(async () => ({
   default: (await import("../features/applications/applications-screen"))
     .ApplicationsScreen,
 }));
+const loadScheduleScreen = createSharedRouteLoader(async () => ({
+  default: (await import("@renderer/features/schedule")).ScheduleScreen,
+}));
 
 function JobFinderWorkspace() {
   useEffect(
@@ -44,6 +47,7 @@ function JobFinderWorkspace() {
         loadFindJobsScreen,
         loadShortlistedScreen,
         loadApplicationsScreen,
+        loadScheduleScreen,
         loadNeedsYouScreen,
         ...profileScreenLoaders,
       ]),
@@ -56,6 +60,7 @@ const FindJobsScreen = lazyScreen(loadFindJobsScreen);
 const ShortlistedScreen = lazyScreen(loadShortlistedScreen);
 const NeedsYouScreen = lazyScreen(loadNeedsYouScreen);
 const ApplicationsScreen = lazyScreen(loadApplicationsScreen);
+const ScheduleScreen = lazyScreen(loadScheduleScreen);
 
 const loadLiveAssistantPage = () =>
   import("../features/live-assistant/live-assistant-page");
@@ -134,6 +139,11 @@ export const appRouter = createHashRouter([
         path: "applications",
         errorElement: <JobFinderRouteErrorBoundary scope="route" />,
         element: <ApplicationsScreen />,
+      },
+      {
+        path: "schedule",
+        errorElement: <JobFinderRouteErrorBoundary scope="route" />,
+        element: <ScheduleScreen />,
       },
       {
         // The former Documents destination. Its files live under Profile ›

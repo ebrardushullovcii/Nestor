@@ -49,8 +49,8 @@ export const VISUAL_CRAFT_RUBRIC = Object.freeze([
 ]);
 
 /**
- * 12 canonical dogfood areas covering the entire Nestor desktop application.
- * `POPULATED_AREA_IDS` (11 areas) execute inside the main populated Electron
+ * 13 canonical dogfood areas covering the entire Nestor desktop application.
+ * `POPULATED_AREA_IDS` (12 areas) execute inside the main populated Electron
  * session; `onboarding` runs against an isolated `fresh-start` empty DB.
  */
 export const DOGFOOD_AREAS = Object.freeze([
@@ -94,6 +94,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_a_interaction_p95",
       "gate_a_window_responding",
       "gate_a_cls_and_header_stability",
+      "gate_b_19_schedule_and_seams",
       "gate_c_no_raw_dev_text",
       "gate_c_count_agreement_and_banners",
       "gate_c_overflow_and_wheel_scroll",
@@ -123,6 +124,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_a_daily_run_honest_progress",
       "gate_a_no_focus_theft",
       "gate_a_cls_and_header_stability",
+      "gate_b_19_schedule_and_seams",
       "gate_b_transition_stability",
       "gate_c_no_raw_dev_text",
       "gate_c_count_agreement_and_banners",
@@ -212,6 +214,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_a_window_responding",
       "gate_a_dropdown_stability",
       "gate_b_01_applying_controls",
+      "gate_b_19_schedule_and_seams",
       "gate_b_transition_stability",
       "gate_c_11_applications_stage_pills",
       "gate_c_no_raw_dev_text",
@@ -222,6 +225,33 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_c_control_geometry_and_dividers",
       "gate_c_text_contrast",
       "gate_c_primary_title_truncation",
+      "gate_c_surface_calm_and_toolbar_budget",
+      "gate_d_smoothness_clip",
+    ],
+  },
+  {
+    id: "schedule",
+    title: "Schedule (Interviews, Assignments & Deadlines)",
+    description:
+      "Top-level Schedule agenda, Past due & Awaiting outcome sections, date-only deadlines, rescheduled badges, mini-month & Needs a date right rail, narrow Calendar toggle, BoardDetailSheet slide-over, Upcoming/Past tabs, type filter, + Add / menu (.ics & Reschedule), Home Coming up View schedule link, dark mode.",
+    defaultPreset: "scale",
+    populated: true,
+    screens: ["Schedule", "Home"],
+    smoothnessScreens: ["Schedule"],
+    invariants: [
+      "gate_a_main_event_loop_stalls",
+      "gate_a_interaction_p95",
+      "gate_a_window_responding",
+      "gate_a_cls_and_header_stability",
+      "gate_b_transition_stability",
+      "gate_b_19_schedule_and_seams",
+      "gate_c_no_raw_dev_text",
+      "gate_c_count_agreement_and_banners",
+      "gate_c_overflow_and_wheel_scroll",
+      "gate_c_control_occlusion",
+      "gate_c_scroll_void",
+      "gate_c_control_geometry_and_dividers",
+      "gate_c_text_contrast",
       "gate_c_surface_calm_and_toolbar_budget",
       "gate_d_smoothness_clip",
     ],
@@ -347,11 +377,11 @@ export const DOGFOOD_AREAS = Object.freeze([
     id: "onboarding",
     title: "Day-1 Onboarding (Fresh Start)",
     description:
-      "Forced fresh-start empty DB: Day-1 guided setup, unconfigured AI state, empty nav states, dark mode.",
+      "Forced fresh-start empty DB: Day-1 guided setup, unconfigured AI state, empty nav & calm empty Schedule states, dark mode.",
     defaultPreset: "fresh-start",
     forcedPreset: "fresh-start",
     populated: false,
-    screens: ["Home", "Find jobs", "Profile", "Settings"],
+    screens: ["Home", "Find jobs", "Schedule", "Profile", "Settings"],
     smoothnessScreens: [],
     invariants: [
       "gate_a_main_event_loop_stalls",
@@ -445,11 +475,11 @@ export function getInScopeInvariantIds(areaIds = []) {
 }
 
 /**
- * Formats the 12 canonical areas for `--list-areas`.
+ * Formats the 13 canonical areas for `--list-areas`.
  */
 export function formatDogfoodAreasList() {
   const lines = [
-    "Canonical `pnpm dogfood --area <id[,id...]>` areas (12 total):",
+    "Canonical `pnpm dogfood --area <id[,id...]>` areas (13 total):",
     "",
   ];
   for (const area of DOGFOOD_AREAS) {

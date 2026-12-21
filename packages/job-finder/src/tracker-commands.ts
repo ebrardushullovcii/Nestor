@@ -53,6 +53,7 @@ export function createTrackerCommandRunner(
       return options.exportApplications(input);
     },
     list_tracker_agenda: ({ days, limit }) => tracker.agenda(days, limit),
+    list_schedule: (input) => tracker.schedule(input),
     list_applications: (input) => tracker.list(input),
     get_application: ({ jobId }) => {
       const job = store.getJob(jobId);

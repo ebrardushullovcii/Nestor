@@ -60,6 +60,7 @@ import {
 } from "../../needs-you/work-through";
 import "./browser-peek.css";
 import { useBrowserApplicationCheck } from "./browser-peek-application";
+import { HEADER_ATTENTION_BADGE_STYLE } from "./header-tool-count";
 import { SiteIcon } from "./site-icon";
 import {
   BrowserPasswordOffer,
@@ -1247,6 +1248,9 @@ export function BrowserPeek(props: {
               header's other tools sideways. */}
           <span
             className={`browser-trigger-badge${quietTrigger ? " is-empty" : ""}`}
+            style={
+              triggerState === "needs-you" ? HEADER_ATTENTION_BADGE_STYLE : undefined
+            }
             aria-hidden="true"
             data-browser-trigger-slot
             data-browser-trigger-status={quietTrigger ? undefined : true}

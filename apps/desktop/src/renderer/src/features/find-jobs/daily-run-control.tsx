@@ -223,7 +223,7 @@ function formatLastCycleSummary(cycle: DailyRunCycle): string {
 }
 
 /**
- * Compact `Daily run` schedule toggle, status indicator, and Pause/Stop
+ * Compact `Daily search` toggle, status indicator, and Pause/Stop
  * controls living directly in `Find jobs` header (no extra tab or dashboard).
  */
 export function DailyRunControl() {
@@ -437,13 +437,17 @@ export function DailyRunControl() {
           isPaused,
           state?.scoringRemaining,
         )
-      : schedule?.enabled && schedule.nextRunAt
-        ? `Next ${formatDailyRunNextTime(schedule.nextRunAt)}`
+      : schedule?.enabled
+        ? schedule.timeLocal
         : null;
+  const nextRun = schedule?.enabled && schedule.nextRunAt
+    ? `Next run: ${formatDailyRunNextTime(schedule.nextRunAt)}`
+    : null;
+  const hint = isActive ? inlineSummary : nextRun ?? inlineSummary;
 
   return (
     <div className="flex shrink-0 items-center gap-1.5" data-daily-run-control>
-      <HintTip content={`${inlineSummary ? `${inlineSummary} · ` : ""}Schedule daily searches and choose which matches to shortlist or apply to.`}>
+      <HintTip content={`${hint ? `${hint} · ` : ""}Set a daily search time and choose which matches to shortlist or apply to.`}>
         <Button
           aria-expanded={open}
           aria-haspopup="dialog"
@@ -481,7 +485,7 @@ export function DailyRunControl() {
           ) : (
             <Clock aria-hidden="true" className="size-3.5 text-foreground-soft" />
           )}
-          <span>Daily run</span>
+          <span>Daily search</span>
           {inlineSummary ? (
             <span className="hidden max-w-44 truncate font-normal text-foreground-soft xl:inline">
               · {inlineSummary}
@@ -536,7 +540,7 @@ export function DailyRunControl() {
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-(length:--text-body) font-medium text-(--headline-primary)">
-              Daily run
+              Daily search
             </p>
             <p className="mt-0.5 text-(length:--text-small) leading-snug text-foreground-soft">
               Search enabled sites, shortlist matching jobs, and apply in the
@@ -693,7 +697,7 @@ export function DailyRunControl() {
               </p>
               {!schedule?.enabled ? (
                 <p className="mt-0.5 text-foreground-soft">
-                  Daily schedule is off. This run will keep going unless you
+                  Daily search is off. This run will keep going unless you
                   click Stop.
                 </p>
               ) : null}
@@ -769,10 +773,10 @@ export function DailyRunControl() {
         ) : (
           <div className="grid gap-2 border-t border-(--surface-panel-border) pt-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-(length:--text-small) text-foreground-soft">
-                {schedule?.enabled && schedule.nextRunAt
-                  ? `Next run: ${formatDailyRunNextTime(schedule.nextRunAt)}`
-                  : "Schedule is off"}
+              <span className="text-(length:--text-small) tabular-nums text-foreground-soft">
+                {schedule?.enabled
+                  ? nextRun ?? `Daily search at ${schedule.timeLocal}`
+                  : schedule ? "Daily search is off" : "Loading daily search…"}
               </span>
               <Button
                 disabled={busy}

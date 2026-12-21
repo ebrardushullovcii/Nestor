@@ -32,6 +32,7 @@ type RouteShape =
   | "find-jobs"
   | "shortlisted"
   | "applications"
+  | "schedule"
   | "needs-you"
   | "profile"
   | "settings"
@@ -59,6 +60,11 @@ const ROUTE_SHAPES: ReadonlyArray<{
     path: "/job-finder/applications",
     shape: "applications",
     description: "Every application, where it stands and what is next.",
+  },
+  {
+    path: "/job-finder/schedule",
+    shape: "schedule",
+    description: "Interviews, assignments and follow-ups",
   },
   {
     path: "/job-finder/actions",
@@ -297,6 +303,55 @@ export function RouteSkeleton({
       ) : null}
     </div>
   );
+
+  if (shape === "schedule") {
+    return (
+      <LockedScreenLayout
+        contentClassName={cn("overflow-hidden", className)}
+        lockContentHeight
+        lockStacked
+        topClassName="pb-3"
+        topContent={
+          <div className="grid min-w-0 gap-3">
+            {header}
+            <div aria-hidden="true" className="flex flex-wrap gap-2">
+              <Bar className="h-8 w-36" />
+              <Bar className="h-8 w-36" />
+              <Bar className="h-8 min-w-40 max-w-xs flex-1" />
+              <Bar className="ml-auto h-8 w-20" />
+            </div>
+          </div>
+        }
+      >
+        <div
+          aria-hidden="true"
+          className="grid min-w-0 items-start gap-4 @min-[80rem]/app:grid-cols-[minmax(0,1fr)_15rem]"
+          data-route-skeleton
+          data-route-skeleton-panes={2}
+        >
+          <div className="grid min-w-0 gap-5" data-route-skeleton-pane>
+            {[2, 3].map((rows) => (
+              <div className={cn(PANEL, "grid min-w-0 gap-2 p-3")} key={rows}>
+                <Bar className="h-4 w-24" />
+                <ul className="grid min-w-0">
+                  {Array.from({ length: rows }, (_, index) => (
+                    <ListRowSkeleton index={index} key={index} lines={2} />
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+          <div
+            className="hidden gap-4 @min-[80rem]/app:grid"
+            data-route-skeleton-pane
+          >
+            <Bar className="h-72 w-full" />
+            <Bar className="h-32 w-full" />
+          </div>
+        </div>
+      </LockedScreenLayout>
+    );
+  }
 
   if (shape === "find-jobs") {
     // Find jobs lays out as a column, not a locked two-row screen.
