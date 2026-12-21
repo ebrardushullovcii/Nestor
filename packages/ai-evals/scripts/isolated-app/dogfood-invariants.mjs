@@ -4277,14 +4277,22 @@ export function evaluateApplicationsStageDivider({
   prevChipRect = null,
   nextChipRect = null,
   toolbarChipTops = [],
+  maxRows = 2,
 } = {}) {
   const violations = [];
   const toolbarRows = clusterVerticalRows(toolbarChipTops, 8).length;
-  if (toolbarRows > 2) {
+  if (toolbarRows > maxRows) {
     violations.push({
-      kind: "applications_toolbar_exceeds_two_rows",
+      // The list's stage chips are one designed row; at the narrow width the
+      // gate asks for exactly that, so a wrap (and a divider leading the
+      // wrapped line) fails instead of hiding under the two-row budget.
+      kind:
+        maxRows === 1
+          ? "applications_stage_chips_wrap"
+          : "applications_toolbar_exceeds_two_rows",
       rule: "C4",
       toolbarRows,
+      maxRows,
     });
   }
   if (hasPreSend && hasPostSend) {
@@ -9478,7 +9486,7 @@ export async function runGateB_ControlCrawler({
     await navTo(page, "Applications");
     await page.waitForTimeout(350);
     await ensureApplicationsAllFilter(page);
-    const dividerSnap = await page.evaluate(() => {
+    const snapApplicationsStageRow = () => page.evaluate(() => {
       const isVis = (el) =>
         Boolean(el) &&
         !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
@@ -9550,10 +9558,28 @@ export async function runGateB_ControlCrawler({
         toolbarChipTops,
       };
     });
+    const dividerSnap = await snapApplicationsStageRow();
     scheduleTelemetry.applicationsDivider = dividerSnap;
     const dividerViolations = evaluateApplicationsStageDivider(dividerSnap);
     for (const v of dividerViolations) {
       scheduleFailures.push(`applications:${v.kind}`);
+    }
+    // The same row at the narrowest common window (1050x760): the stages must
+    // still fit one row, with the divider clear of both neighbours.
+    try {
+      await setWindowContentSize(app, page, 1050, 760);
+      await page.waitForTimeout(350);
+      const narrowDividerSnap = await snapApplicationsStageRow();
+      scheduleTelemetry.applicationsDividerAt1050 = narrowDividerSnap;
+      for (const v of evaluateApplicationsStageDivider({
+        ...narrowDividerSnap,
+        maxRows: 1,
+      })) {
+        scheduleFailures.push(`applications@1050:${v.kind}`);
+      }
+    } finally {
+      await setWindowContentSize(app, page, 1280, 720).catch(() => {});
+      await page.waitForTimeout(250);
     }
 
     results.push(
@@ -9562,7 +9588,7 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: scheduleTelemetry,
         threshold:
-          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows)",
+          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows at 1280, stage chips one row at 1050)",
         detail:
           scheduleFailures.length === 0
             ? `Schedule (${isPopulated ? `${openScheduleEvents.length} open, ${pastScheduleEvents.length} past` : "calm empty"}, ${undatedItems.length} undated, badge=${expectedThisWeekCount} upcoming), Home View schedule + elapsed-event truth, Past-tab no-Join truth, Needs a date D2/S6, Find jobs Daily search + Manage sites, and Applications divider all verified`
@@ -18354,8 +18380,18 @@ export async function captureFullVisualEvidence({
         await calendar.click({ timeout: 4_000 }).catch(() => {});
       });
       await step(async () => {
-        await shell.locator("button[aria-expanded]").first().click({ timeout: 4_000 });
-        await page.waitForTimeout(900);
+        // The first interview row in the agenda opens that round's prep. The
+        // header's product switcher also carries aria-expanded, so match the
+        // agenda row itself, and wait for the round's title before capturing.
+        const row = shell.locator('main button[data-slot="item"]').first();
+        const company = (await row.locator("strong").first().innerText({ timeout: 4_000 })).trim();
+        await row.click({ timeout: 4_000 });
+        await shell
+          .locator("main h1[data-page-title]")
+          .filter({ hasText: company })
+          .first()
+          .waitFor({ state: "visible", timeout: 5_000 });
+        await page.waitForTimeout(600);
         await both("prep", "Live Assistant › Prep", "round-prep");
       });
       await step(async () => {

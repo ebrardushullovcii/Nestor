@@ -5,6 +5,7 @@ import type {
 } from "@nestor/contracts";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { useEffect, useState } from "react";
+import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
 import { openMicrophone } from "../transcription/audio-recorder";
 import { ChoiceSetting, type SaveSettings } from "./setting-fields";
@@ -90,9 +91,11 @@ export function Microphones({ capture, save }: Props) {
         </Button>
       ) : null}
       {error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
+        // A list that didn't load is retried by reopening it: a calm
+        // notice beside the setting, not a sentence in the error colour (C2).
+        <Alert variant="warning" size="compact">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       ) : null}
     </>
   );
@@ -158,9 +161,11 @@ export function CallApplications({ capture, save }: Props) {
       />
       <AudioSuggestions apps={apps} selected={selected?.id} save={save} />
       {error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
+        // A list that didn't load is retried by reopening it: a calm
+        // notice beside the setting, not a sentence in the error colour (C2).
+        <Alert variant="warning" size="compact">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       ) : null}
     </>
   );

@@ -1,5 +1,8 @@
 import { AnswerContext } from "../answering/answer-context";
-import { memo } from "react";
+import { memo, useContext } from "react";
+import { Alert, AlertDescription } from "@renderer/components/ui/alert";
+import { Button } from "@renderer/components/ui/button";
+import { OpenSettings } from "../settings/open-settings";
 import { cn } from "@renderer/lib/utils";
 
 import { AudioLines, MessagesSquare } from "lucide-react";
@@ -40,6 +43,27 @@ function Problems(props: { view: LiveViewState; capture: CaptureProblems }) {
   );
 }
 
+/**
+ * Answers need setup (a key or a custom address): a calm notice with the way
+ * to fix it, as on the call setup screen, not a sentence in the error colour
+ * (C2). Typing and screenshots still work meanwhile.
+ */
+function RouteNotice(props: { detail: string }) {
+  const open = useContext(OpenSettings);
+  return (
+    <Alert variant="warning" className="mx-4 my-2 w-auto">
+      <AlertDescription>
+        {props.detail}
+        {open ? (
+          <Button variant="link" onClick={() => open("model")}>
+            Open AI model settings
+          </Button>
+        ) : null}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 /** The running call: transcript on one side, answers and the ask box on the other. */
 function CallView(props: {
   visible: boolean;
@@ -64,10 +88,8 @@ function CallView(props: {
         <CallControls view={view} />
       </header>
       <Problems view={view} capture={props.capture} />
-      {!route.ready ? (
-        <p role="alert" className="px-4 py-1 text-sm text-destructive">
-          {route.detail}
-        </p>
+      {!route.ready && route.detail ? (
+        <RouteNotice detail={route.detail} />
       ) : null}
       <div className="grid min-h-0 flex-1 min-[760px]:grid-cols-[minmax(17rem,43fr)_minmax(0,57fr)]">
         <section

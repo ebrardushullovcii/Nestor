@@ -24,7 +24,7 @@ export function buildAnswerRoute(
       ok: false,
       label,
       detail:
-        "Set the custom provider URL in Settings → AI before using this model.",
+        "Set the custom provider URL in Job Finder settings › AI behavior before using this model.",
     };
   const { baseUrl, apiKey } = resolveAiProviderCredential(
     answer.providerId,
@@ -34,7 +34,7 @@ export function buildAnswerRoute(
     return {
       ok: false,
       label,
-      detail: `No API key is saved for ${preset.label}. Add one in Settings → AI.`,
+      detail: `No API key is saved for ${preset.label}. Add one in Live Assistant settings › AI model.`,
     };
   return {
     ok: true,

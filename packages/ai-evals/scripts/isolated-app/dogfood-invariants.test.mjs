@@ -3066,6 +3066,21 @@ test("gate_b_19_schedule_and_seams evaluators enforce sidebar badge honesty, Sch
   assert.ok(dividerKinds.has("applications_toolbar_exceeds_two_rows"));
   assert.ok(dividerKinds.has("applications_stage_divider_tight_left"));
   assert.ok(dividerKinds.has("applications_stage_divider_tight_right"));
+  // At 1050 the stage chips must stay one row: a wrap that fits the two-row
+  // budget (Unconfirmed alone on a second line) still fails.
+  const wrappedAt1050 = evaluateApplicationsStageDivider({
+    hasPreSend: true,
+    hasPostSend: true,
+    dividerRect: { left: 310, right: 311, top: 104, bottom: 118 },
+    prevChipRect: { left: 220, right: 300, top: 96, bottom: 126 },
+    nextChipRect: { left: 321, right: 440, top: 96, bottom: 126 },
+    toolbarChipTops: [96, 96, 96, 124],
+    maxRows: 1,
+  });
+  assert.deepEqual(
+    wrappedAt1050.map((v) => v.kind),
+    ["applications_stage_chips_wrap"],
+  );
 
   // 3) Schedule screen snapshot evaluator (populated + calm empty + narrow collapse)
   assert.deepEqual(

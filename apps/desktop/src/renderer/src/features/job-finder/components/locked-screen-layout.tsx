@@ -786,7 +786,12 @@ export function LockedScreenLayout({
           // scrolling routes: every route's content ends 27px from the
           // window's right edge (16px page padding and the 11px lane).
           "screen-scroll-area overflow-x-hidden overflow-y-auto",
-          bottomContent ? "min-h-0 flex-1" : "h-full",
+          // Over a sticky footer, the "more below" shadow marks content that
+          // continues under it, so a heading cut by the footer's edge reads
+          // as scrolling on, not as a clipped sliver (S5, S6).
+          bottomContent
+            ? "min-h-0 flex-1 scroll-edge-shadow [--scroll-edge-inset:0px]"
+            : "h-full",
         )}
         data-locked-screen-scroll-area
         ref={scrollRef}

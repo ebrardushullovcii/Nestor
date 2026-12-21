@@ -12,6 +12,7 @@ import type { ReactNode } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
 import { callStatus } from "./session/call-status";
 import { OpenAutomation } from "./settings/automation";
+import { OpenSettings } from "./settings/open-settings";
 import type { AutomationKey } from "./settings/automation-options";
 import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
@@ -68,19 +69,21 @@ function Workspace(props: WorkspaceProps) {
   return (
     <>
       <div className="flex flex-1 min-h-0 flex-col">
-        <OpenAutomation.Provider value={(key) => settings("automation", key)}>
-          <CallLeaveGuard view={view} />
-          {tab === "interviews" ? (
-            <InterviewOverview {...nav} rail={rail} />
-          ) : null}
-          <CallScreens
-            rail={rail}
-            view={view}
-            workspace={workspace}
-            settings={settings}
-            capture={capture}
-          />
-        </OpenAutomation.Provider>
+        <OpenSettings.Provider value={settings}>
+          <OpenAutomation.Provider value={(key) => settings("automation", key)}>
+            <CallLeaveGuard view={view} />
+            {tab === "interviews" ? (
+              <InterviewOverview {...nav} rail={rail} />
+            ) : null}
+            <CallScreens
+              rail={rail}
+              view={view}
+              workspace={workspace}
+              settings={settings}
+              capture={capture}
+            />
+          </OpenAutomation.Provider>
+        </OpenSettings.Provider>
       </div>
       {workspace.settingsOpen ? (
         <WorkspaceSettings

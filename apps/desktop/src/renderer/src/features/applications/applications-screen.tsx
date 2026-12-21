@@ -700,6 +700,29 @@ export function ApplicationsScreen() {
       value={filter.text}
     />
   );
+  // Below 62rem the stage chips only fit one row without Unconfirmed, so it
+  // moves into the Filters menu beside Recent replies, the other filter that
+  // narrows by activity rather than stage. A hidden kept route measures 0 and
+  // keeps the last answer, so coming back never shifts the row a frame late.
+  // A callback ref, because the row first mounts after the list loads.
+  const [filtersNarrow, setFiltersNarrow] = useState(false);
+  const filtersObserver = useRef<ResizeObserver | null>(null);
+  const filtersRef = useCallback((el: HTMLDivElement | null) => {
+    filtersObserver.current?.disconnect();
+    filtersObserver.current = null;
+    if (!el) return;
+    const measure = () => {
+      const width = el.clientWidth;
+      if (width === 0) return;
+      const rem =
+        parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setFiltersNarrow(width < 62 * rem);
+    };
+    measure();
+    filtersObserver.current = new ResizeObserver(measure);
+    filtersObserver.current.observe(el);
+  }, []);
+  const unconfirmedInMenu = filtersNarrow && prefs.layout !== "board";
   // Saved views can select a single Closed outcome or span several stages.
   const rejectedOnly = !filter.archived && filter.statuses.length === 1 && filter.statuses[0] === "rejected";
   const customStages =
@@ -732,6 +755,7 @@ export function ApplicationsScreen() {
     filter.due,
     rejectedOnly,
     filter.activity === "recent_replies",
+    unconfirmedInMenu && filter.activity === "unconfirmed",
     filter.quietForDays !== null,
     filter.archived,
     Boolean(filter.tag),
@@ -749,6 +773,7 @@ export function ApplicationsScreen() {
         toolbar
       >
         <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="More filters">
+        {unconfirmedInMenu ? unconfirmedChip : null}
         <FilterChip label="Needs follow-up" active={filter.due}
           count={dueCount} countKnown={list.countsKnown}
           onClick={() => quickView({ due: true, sort: "next" })} />
@@ -919,6 +944,7 @@ export function ApplicationsScreen() {
         prefs.layout === "board" ? "gap-2" : "gap-1",
       )}
       data-application-filters
+      ref={filtersRef}
     >
       <div className="contents" role="group" aria-label="Quick filters">
         <FilterChip
@@ -1030,11 +1056,14 @@ export function ApplicationsScreen() {
                 />
               </span>
             ))}
-          {/* Unconfirmed is a subset of Waiting, separate from additive stages. */}
-          <span className="inline-flex shrink-0 items-center gap-1">
-            {stageDivider}
-            {unconfirmedChip}
-          </span>
+          {/* Unconfirmed is a subset of Waiting, separate from additive
+              stages. In a narrow row it lives in the Filters menu instead. */}
+          {unconfirmedInMenu ? null : (
+            <span className="inline-flex shrink-0 items-center gap-1">
+              {stageDivider}
+              {unconfirmedChip}
+            </span>
+          )}
         </div>
       ) : (
         unconfirmedChip

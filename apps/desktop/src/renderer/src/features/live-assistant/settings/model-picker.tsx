@@ -118,8 +118,8 @@ export function ModelPicker({
         label="Provider"
         hint={
           current.providerId === "custom"
-            ? "Uses your custom provider URL and key from Settings → AI."
-            : "Uses the key saved in Settings → AI."
+            ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
+            : "Uses the key you add under AI providers above."
         }
         value={current.providerId}
         options={providers}

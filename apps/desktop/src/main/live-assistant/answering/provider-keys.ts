@@ -15,7 +15,7 @@ import {
 import { modelCatalog } from "../../services/model-catalog";
 import { liveModelChoices } from "./model-choices";
 
-/** A custom endpoint also needs its address, so it is set up in Settings → AI. */
+/** A custom endpoint also needs its address, so it is set up in Job Finder settings › AI behavior. */
 const LISTED = AI_PROVIDER_PRESETS.filter((preset) => preset.id !== "custom");
 
 function liveProviders(): LiveProviderStatus[] {

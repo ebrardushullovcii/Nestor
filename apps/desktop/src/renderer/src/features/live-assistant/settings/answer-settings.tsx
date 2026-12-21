@@ -6,6 +6,7 @@ import {
   type LiveModelSettings,
 } from "@nestor/contracts";
 import { useState } from "react";
+import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import {
@@ -96,9 +97,10 @@ function ModelTest({
         may charge for this request.
       </p>
       {problem || (!result && route.detail) ? (
-        <p role="alert" className="text-sm break-words text-destructive">
-          {problem || route.detail}
-        </p>
+        // A failed test is an error; missing setup is a calm notice (C2).
+        <Alert variant={problem ? "destructive" : "warning"} size="compact">
+          <AlertDescription>{problem || route.detail}</AlertDescription>
+        </Alert>
       ) : null}
     </div>
   );
