@@ -63,6 +63,19 @@ function jpeg(
   return bytes;
 }
 
+type Kept = { id: string; bytes: Buffer };
+/** A still view answers "unchanged", so the frame kept for it is reused. */
+function readFrame(
+  data: Extract<LiveTabResponse, { type: "image" | "unchanged" | "failed" }>,
+  kept: Kept | undefined,
+  samples: WeakMap<Uint8Array, Uint8Array>,
+): { bytes?: Buffer | undefined; kept: Kept | undefined } {
+  if (data.type === "unchanged") return { bytes: kept?.bytes, kept };
+  if (data.type !== "image") return { kept };
+  const bytes = jpeg(data.jpeg, data.sample, samples);
+  return { bytes, kept: bytes && data.sample ? { id: data.id, bytes } : kept };
+}
+
 function readTrack(
   data: Extract<LiveTabResponse, { type: "participantAudio" }>,
   settings: LiveTabSettings,
@@ -100,6 +113,9 @@ export function meetingTab(
   const samples = new WeakMap<Uint8Array, Uint8Array>();
   let settings: LiveTabSettings | undefined;
   let request: { id: string; finish: (bytes?: Buffer) => void } | undefined;
+  // The last shared-view frame kept. The tab skips encoding a still slide
+  // again and answers "unchanged" for it.
+  let kept: Kept | undefined;
   client.listen((data) => {
     if (data.type === "closed") {
       request?.finish();
@@ -115,17 +131,20 @@ export function meetingTab(
     if (data.type === "signals") {
       readSignal(data, settings, events.read);
     } else if (request?.id === data.id) {
-      if (data.type !== "image") return request.finish();
-      request.finish(jpeg(data.jpeg, data.sample, samples));
+      const frame = readFrame(data, kept, samples);
+      kept = frame.kept;
+      request.finish(frame.bytes);
     }
   });
   return {
     close() {
       request?.finish();
+      kept = undefined;
       client.close();
     },
     configure(next: LiveTabSettings) {
       request?.finish();
+      kept = undefined;
 
       settings = next;
       client.send({ type: "settings", ...next });
@@ -145,7 +164,12 @@ export function meetingTab(
             reject(new Error("No image from the meeting tab. Nothing sent."));
         }
         request = { id, finish };
-        client.send({ type: "capture", id, sample });
+        client.send({
+          type: "capture",
+          id,
+          sample,
+          ...(sample && kept ? { since: kept.id } : {}),
+        });
       });
     },
   };

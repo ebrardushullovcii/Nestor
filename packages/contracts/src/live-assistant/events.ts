@@ -58,8 +58,30 @@ export interface LiveSuggestion {
   readonly heardAt: string;
 }
 
-/** Counts describe the rolling request, never the provider's token capacity. */
-export const LIVE_ANSWER_WINDOW = { lines: 60, turns: 3 } as const;
+/**
+ * Live answers carry the whole call, in the order it happened, until it
+ * reaches `chars`: half the answer model's window, at most 200k tokens, where
+ * long inputs start to lose accuracy. That is hours beyond a long interview on
+ * today's 1M-token models. Then the oldest part leaves in one step, keeping
+ * the newest `keep`, so requests between steps share a cacheable prefix. With
+ * the live summary on, it starts at `summarizeAt` in the background and
+ * replaces the part that leaves; while it is still being written, answers
+ * keep the whole call up to `hardCap` instead of dropping.
+ */
+export const LIVE_ANSWER_WINDOW = {
+  forModel(contextWindowTokens = 128_000) {
+    // About four characters per token in English; the half-window margin
+    // covers languages that use more.
+    const chars = Math.min(contextWindowTokens / 2, 200_000) * 4;
+    return {
+      chars,
+      keep: Math.round(chars * 0.4),
+      summarizeAt: Math.round(chars * 0.7),
+      hardCap: Math.round(chars * 1.3),
+    };
+  },
+};
+export type LiveAnswerWindow = ReturnType<typeof LIVE_ANSWER_WINDOW.forModel>;
 /** Only progress crosses IPC. The rolling summary is held in main for this call. */
 export interface LiveCompaction {
   readonly state: "waiting" | "updating" | "ready" | "failed" | "unavailable";
@@ -78,6 +100,10 @@ export interface LiveAnswerContext {
     readonly model: string;
     readonly lines: number;
     readonly turns: number;
+    /** Characters of call history sent. */
+    readonly chars: number;
+    /** The answer model's live window in characters (`LIVE_ANSWER_WINDOW.forModel`). */
+    readonly limit: number;
     readonly earlierLines: boolean;
     readonly earlierTurns: boolean;
     readonly prep: number;

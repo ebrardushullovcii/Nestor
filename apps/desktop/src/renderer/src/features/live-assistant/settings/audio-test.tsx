@@ -1,6 +1,7 @@
 import type { LiveAssistantSettings, LiveSpeaker } from "@nestor/contracts";
 import { useRef, useState, useEffect } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/utils";
 import {
   sampleAudio,
   type AudioTestProgress,
@@ -62,9 +63,10 @@ export function AudioTest({ settings }: { settings: LiveAssistantSettings }) {
       {state ? (
         <p
           role={state.error ? "alert" : "status"}
-          className={
-            state.error ? "text-sm text-destructive" : "text-sm break-words"
-          }
+          className={cn(
+            "text-sm",
+            state.error ? "text-destructive" : "break-words",
+          )}
         >
           {state.message}
         </p>

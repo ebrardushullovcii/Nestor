@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { RefreshCw, WandSparkles } from "lucide-react";
 import type { LiveAnswerAction, LiveTurn } from "@nestor/contracts";
 import { questionParts } from "@nestor/live-assistant";
 import { Button } from "@renderer/components/ui/button";
 import { useLiveValue } from "../state/live-store";
+import { ReplyFooter } from "./chat-parts";
 
 const revisions = [
   ["shorter", "Shorter"],
@@ -52,31 +53,49 @@ function useActions(turn: LiveTurn) {
   };
   return { parts, run, open, setOpen, busy, error, mark };
 }
-export function AnswerActions({ turn }: { turn: LiveTurn }) {
+/** Copy, pin and adjust on one row under the answer; panels open below it. */
+export function AnswerActions({
+  turn,
+  answer,
+  children,
+}: {
+  turn: LiveTurn;
+  answer?: string;
+  children?: ReactNode;
+}) {
   const { parts, run, open, setOpen, busy, error, mark } = useActions(turn);
+  const action =
+    turn.status === "failed" ? (
+      <Button
+        variant="outline"
+        size="xs"
+        pending={busy}
+        onClick={() => void run("retry")}
+      >
+        <RefreshCw />
+        Retry{turn.attachments.length ? " with original image" : ""}
+      </Button>
+    ) : (
+      <Button
+        variant="ghost"
+        size="xs"
+        pending={busy}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <WandSparkles />
+        Adjust answer
+      </Button>
+    );
   return (
     <div className="min-w-0 text-xs text-muted-foreground">
-      {turn.status === "failed" ? (
-        <Button
-          variant="outline"
-          size="xs"
-          pending={busy}
-          onClick={() => void run("retry")}
-        >
-          <RefreshCw />
-          Retry{turn.attachments.length ? " with original image" : ""}
-        </Button>
+      {answer ? (
+        <ReplyFooter answer={answer}>
+          {children}
+          {action}
+        </ReplyFooter>
       ) : (
-        <Button
-          variant="ghost"
-          size="xs"
-          pending={busy}
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          <WandSparkles />
-          Adjust answer
-        </Button>
+        action
       )}
       {open ? (
         <div className="flex flex-wrap gap-1 py-1">

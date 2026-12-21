@@ -192,7 +192,8 @@ function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
         onChange={(posting) => change({ posting })}
       />
       <ToggleSetting
-        label="Include my base résumé in live answers"
+        label="What I sent them"
+        hint="The résumé and form answers this employer received. Your base résumé when nothing was sent yet."
         checked={resume}
         onChange={(resume) => change({ resume })}
       />

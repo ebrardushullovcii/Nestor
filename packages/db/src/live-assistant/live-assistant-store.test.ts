@@ -120,7 +120,8 @@ describe("createLiveAssistantStore", () => {
     const filePath = path.join(tempFolder(), "live.sqlite");
     const first = createLiveAssistantStore({ filePath });
     const settings = first.readSettings();
-    expect(settings.autoCompact).toBe(false);
+    // Summarizing older context during calls is on by default.
+    expect(settings.autoCompact).toBe(true);
     first.writeSettings({
       ...settings,
       autoCompact: true,

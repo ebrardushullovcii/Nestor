@@ -20,7 +20,9 @@ import type { LiveHotkeyAction, LivePopupView } from "@nestor/contracts";
 import { useLiveValue } from "../state/live-store";
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
 import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/utils";
 import { PopupSettings, type PopupControls } from "./popup-settings";
+import { toolbarVariants } from "./popup-view";
 
 type Props = {
   toolOnly: boolean;
@@ -54,12 +56,7 @@ export function PopupToolbar({
       aria-label="Popup controls"
       role="toolbar"
       aria-orientation="vertical"
-      className={
-        "flex shrink-0 flex-col items-center gap-1 bg-secondary/50 py-2 " +
-        (toolOnly
-          ? "w-full [@media(max-height:380px)]:gap-0.5 [@media(max-height:380px)]:py-1 [@media(max-height:380px)]:[&>button]:h-[30px]"
-          : "w-11 border-l border-(--surface-panel-border) [@media(max-height:360px)]:gap-0.5")
-      }
+      className={toolbarVariants({ layout: toolOnly ? "floating" : "docked" })}
     >
       {toolOnly ? <ToolbarGrip /> : null}
       <Button
@@ -185,11 +182,9 @@ function LayoutButton({ action }: { action: keyof typeof layouts }) {
     <Button
       variant="ghost"
       size="icon-sm"
-      className={
-        action === "end"
-          ? "mt-auto text-destructive hover:text-destructive"
-          : ""
-      }
+      className={cn(
+        action === "end" && "mt-auto text-destructive hover:text-destructive",
+      )}
       title={description}
       aria-label={label}
       onClick={() =>

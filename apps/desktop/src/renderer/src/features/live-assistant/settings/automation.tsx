@@ -70,6 +70,12 @@ export function AutomationSettings({
       title="Automation"
       detail="What runs on its own. You can still run each one by hand from the call."
     >
+      <ToggleSetting
+        label="Interview reminders"
+        hint="A notification an hour and 15 minutes before each scheduled round. Clicking it opens that interview."
+        checked={settings.interviewTools.reminders}
+        onChange={(reminders) => save({ interviewTools: { reminders } })}
+      />
       {names.filter((name) => !options[name][5]).map(row)}
       <AdvancedSettings
         open={!!focus && advanced.includes(focus)}

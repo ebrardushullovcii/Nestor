@@ -3,14 +3,24 @@ import type {
   LivePrepare,
   LivePrepTurn,
 } from "@nestor/contracts";
-import { ChatQuestion, ChatReply, SendNote } from "../answering/chat-parts";
+import {
+  ChatQuestion,
+  ChatReply,
+  ReplyFooter,
+  SendNote,
+} from "../answering/chat-parts";
 import { SendHorizontal } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { PinButton } from "../popup/pin-button";
 
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { Input } from "@renderer/components/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@renderer/components/ui/input-group";
 
 export function PrepQuestions({
   brief,
@@ -23,47 +33,18 @@ export function PrepQuestions({
   ready: boolean;
   run: (input: LivePrepare) => void;
 }) {
-  const [question, setQuestion] = useState("");
-  const { generating, chat, error } = brief;
-  const response = chat?.at(-1);
-  useEffect(() => {
-    if (response)
-      setQuestion((value) => (value.trim() === response.question ? "" : value));
-  }, [response]);
-  const selection = {
-    context,
-    jobId: brief.facts.job.id,
-    interview: brief.interview,
-  };
+  const ask = (question: string) =>
+    run({
+      context,
+      jobId: brief.facts.job.id,
+      interview: brief.interview,
+      action: "ask",
+      question,
+    });
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-[13px] leading-5">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
       <PrepResults brief={brief} run={run} />
-      <form
-        className="call-composer mt-auto"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (ready && question.trim() && !generating)
-            run({ ...selection, action: "ask", question });
-        }}
-      >
-        <Input
-          aria-label="Ask about this job"
-          placeholder={"Ask about " + brief.facts.job.company}
-          value={question}
-          maxLength={2000}
-          onChange={(e) => setQuestion(e.target.value)}
-        />
-        <Button
-          type="submit"
-          size="icon-sm"
-          aria-label="Ask about the role"
-          title="Ask about the role"
-          pending={generating === "ask"}
-          disabled={!ready || !question.trim() || !!generating}
-        >
-          <SendHorizontal />
-        </Button>
-      </form>
+      <PrepAsk brief={brief} ready={ready} ask={ask} />
       {ready ? (
         <SendNote>
           Chat is saved locally. Your provider receives the posting, call
@@ -74,12 +55,60 @@ export function PrepQuestions({
           Set up an AI model in Settings to summarize or ask about the job.
         </p>
       )}
-      {error ? (
+      {brief.error ? (
         <p role="alert" className="text-destructive">
-          {error}
+          {brief.error}
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** One line to ask about the role, in the call's question box. */
+function PrepAsk(props: {
+  brief: LiveInterviewBrief;
+  ready: boolean;
+  ask: (question: string) => void;
+}) {
+  const { chat, generating, facts } = props.brief;
+  const [question, setQuestion] = useState("");
+  const response = chat?.at(-1);
+  useEffect(() => {
+    if (response)
+      setQuestion((value) => (value.trim() === response.question ? "" : value));
+  }, [response]);
+  const disabled = !props.ready || !question.trim() || !!generating;
+  return (
+    <form
+      className="mt-auto"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!disabled) props.ask(question);
+      }}
+    >
+      <InputGroup size="composer">
+        <InputGroupInput
+          aria-label="Ask about this job"
+          placeholder={"Ask about " + facts.job.company}
+          value={question}
+          maxLength={2000}
+          onChange={(event) => setQuestion(event.target.value)}
+        />
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton
+            type="submit"
+            variant="primary"
+            size="icon-sm"
+            aria-label="Ask about the role"
+            title="Ask about the role"
+            pending={generating === "ask"}
+            disabled={disabled}
+          >
+            <SendHorizontal />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+    </form>
   );
 }
 
@@ -176,10 +205,12 @@ const CompletedPrep = memo(function CompletedPrep({
     <div key={index} className="grid min-w-0 gap-2">
       <ChatQuestion text={question} />
       <ChatReply answer={answer}>
-        <PinButton
-          label="Pin prep answer"
-          snapshot={() => ({ kind: "prep", title: question, answer })}
-        />
+        <ReplyFooter answer={answer}>
+          <PinButton
+            label="Pin prep answer"
+            snapshot={() => ({ kind: "prep", title: question, answer })}
+          />
+        </ReplyFooter>
       </ChatReply>
     </div>
   ));

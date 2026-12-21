@@ -21,6 +21,12 @@ const channel = {
   updateDraft: "live-assistant:update-draft",
   ask: "live-assistant:ask",
   markPart: "live-assistant:mark-part",
+  compactContext: "live-assistant:compact-context",
+  listModels: "live-assistant:list-models",
+  listProviders: "live-assistant:list-providers",
+  connectProvider: "live-assistant:connect-provider",
+  disconnectProvider: "live-assistant:disconnect-provider",
+  openProviderKeyPage: "live-assistant:open-provider-key-page",
   editSpeaker: "live-assistant:edit-speaker",
   answerAction: "live-assistant:answer-action",
   prepare: "live-assistant:prepare",
@@ -52,6 +58,15 @@ const liveAssistant: PopupBridge = {
   updateDraft: (input) => ipcRenderer.invoke(channel.updateDraft, input),
   ask: (input) => ipcRenderer.invoke(channel.ask, input),
   markPart: (input) => ipcRenderer.invoke(channel.markPart, input),
+  compactContext: () => ipcRenderer.invoke(channel.compactContext),
+  listModels: () => ipcRenderer.invoke(channel.listModels),
+  listProviders: () => ipcRenderer.invoke(channel.listProviders),
+  connectProvider: (input) =>
+    ipcRenderer.invoke(channel.connectProvider, input),
+  disconnectProvider: (id) =>
+    ipcRenderer.invoke(channel.disconnectProvider, id),
+  openProviderKeyPage: (id) =>
+    ipcRenderer.invoke(channel.openProviderKeyPage, id),
   editSpeaker: (input) => ipcRenderer.invoke(channel.editSpeaker, input),
   answerAction: (input) => ipcRenderer.invoke(channel.answerAction, input),
   prepare: (input) => ipcRenderer.invoke(channel.prepare, input),

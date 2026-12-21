@@ -89,7 +89,7 @@ export function createCallAudio(
       return;
     }
     const { speaker, link } = speechLink(result, utterances.identify, services);
-    const line = storeLine(services, deps.session, { result, link, finishing });
+    const line = storeLine(services, deps.session, { result, link });
     if (!skipQuestion && result.recovered)
       recovered(line, services, { preview, onUtterance });
     else if (!skipQuestion) utterances.hear(chunk, text, speaker);
@@ -139,7 +139,6 @@ function storeLine(
   state: {
     result: TranscribedChunk;
     link: ReturnType<typeof speechLink>["link"];
-    finishing: boolean;
   },
 ) {
   const { result, link } = state;
@@ -158,7 +157,6 @@ function storeLine(
   };
   services.store.appendLine(line);
   services.emit({ type: "line", line });
-  if (!state.finishing) session.context.compaction?.line(line.speaker);
   return line;
 }
 

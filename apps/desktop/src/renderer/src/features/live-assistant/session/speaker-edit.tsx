@@ -5,6 +5,22 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Pencil } from "lucide-react";
 
+/** A 24px target that keeps the speaker line at its 20px height. */
+function EditButton(props: { label: string; onClick: () => void }) {
+  return (
+    <Button
+      size="icon-xs"
+      variant="ghost"
+      title="Correct speaker"
+      aria-label={props.label}
+      className="-my-0.5 text-muted-foreground"
+      onClick={props.onClick}
+    >
+      <Pencil />
+    </Button>
+  );
+}
+
 export function SpeakerEdit({ line }: { line: LiveTranscriptLine }) {
   const [name, change] = useState<string>();
   const [error, fail] = useState(false);
@@ -27,18 +43,13 @@ export function SpeakerEdit({ line }: { line: LiveTranscriptLine }) {
   }
   return (
     <>
-      <button
-        type="button"
-        title="Correct speaker"
-        aria-label={"Correct speaker for " + line.text.slice(0, 64)}
-        className="rounded p-1 text-muted-foreground hover:bg-accent focus-ring"
+      <EditButton
+        label={"Correct speaker for " + line.text.slice(0, 64)}
         onClick={() => {
           fail(false);
           change(line.speakerName ?? "");
         }}
-      >
-        <Pencil className="size-3" />
-      </button>
+      />
       {name !== undefined ? (
         <Dialog
           open

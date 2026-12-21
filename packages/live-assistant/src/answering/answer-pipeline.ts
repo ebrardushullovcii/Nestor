@@ -1,30 +1,18 @@
 import { answered, settled, answerTask, streamText } from "./stream-text";
 import type { LiveAnswerModel } from "@nestor/ai-providers";
-import {
-  LIVE_ANSWER_WINDOW,
-  type LiveModelTask,
-  type LiveAnswerAction,
-  type LiveImageInput,
-  type LiveSession,
-  type LiveTurn,
-  type LiveTurnTrigger,
-} from "@nestor/contracts";
+import type { LiveModelTask, LiveSession, LiveTurn } from "@nestor/contracts";
 import { isoAt, type LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import { failedRequests } from "./answer-actions";
-import { buildAnswerPrompt } from "./answer-prompt";
+import { createCallHistory } from "./call-history";
+import {
+  requestAnswer,
+  type AnswerAsk,
+  type CallHistory,
+  type TurnRun,
+} from "./turn-prompt";
 
-export interface AnswerAsk {
-  readonly revision?: LiveAnswerAction;
-  readonly reference?: string;
-  readonly windowImage?: boolean;
-  readonly utteranceId?: string | undefined;
-  readonly trigger: LiveTurnTrigger;
-  readonly question: string;
-  readonly images: readonly LiveImageInput[];
-  readonly heard?: string | null;
-  readonly sentAs?: LiveTurn["sentAs"];
-}
+export type { AnswerAsk } from "./turn-prompt";
 
 export interface AnswerPipeline {
   readonly retry: ReturnType<typeof failedRequests>;
@@ -33,6 +21,8 @@ export interface AnswerPipeline {
   /** Starts a turn, cancelling the one still streaming; resolves when it finishes. */
   readonly ask: (ask: AnswerAsk, accepted?: () => void) => Promise<LiveTurn>;
   readonly cancel: () => void;
+  /** What live answers send; also asked for a summary by hand. */
+  readonly history: CallHistory;
 }
 
 interface PipelineDeps {
@@ -76,66 +66,20 @@ function newTurn(
   };
 }
 
-interface TurnRun {
-  readonly turn: LiveTurn;
-  readonly ask: AnswerAsk;
-  readonly model: LiveAnswerModel;
-  readonly session: LiveSession;
-}
-
-function promptFor(
-  services: LiveServices,
-  run: TurnRun,
-  session: SessionController,
-) {
-  // Limit after filtering so a long microphone reply cannot displace the question.
-  const { lines, turns } = services.store.readTail(run.turn.sessionId, {
-    ...session.context.compaction?.scope,
-    lines: LIVE_ANSWER_WINDOW.lines + 1,
-    turns: LIVE_ANSWER_WINDOW.turns + 1,
-    completedOnly: true,
-  });
-  const recent = lines.slice(-LIVE_ANSWER_WINDOW.lines);
-  const earlierTurns = turns.slice(-LIVE_ANSWER_WINDOW.turns);
-  const instructions = services.settings().answer.instructions;
-  const jobContext = session.context.forRequest({
-    model: run.model.model,
-    lines: recent.length,
-    turns: earlierTurns.length,
-    earlierLines: lines.length > recent.length,
-    earlierTurns: turns.length > earlierTurns.length,
-    images: run.ask.images.length,
-    instructions: !!instructions.trim(),
-  });
-  return buildAnswerPrompt({
-    session: run.session,
-    jobContext,
-    revision: run.ask.reference,
-    singlePart: run.ask.revision?.action === "part",
-    tools: services.settings().interviewTools,
-    instructions,
-    lines: recent,
-    earlierTurns,
-    trigger: run.ask.trigger,
-    question: run.ask.question,
-    images: run.ask.images,
-  });
-}
-
 export function createAnswerPipeline(
   services: LiveServices,
   deps: PipelineDeps,
 ): AnswerPipeline {
   const retry = failedRequests();
+  const history = createCallHistory();
   let active: (() => void) | null = null;
 
   async function stream(run: TurnRun): Promise<LiveTurn> {
-    const { turn, model } = run;
+    const { turn } = run;
     const controller = new AbortController();
     active?.();
     const version = retry.generation();
     const started = services.clock();
-    const prompt = promptFor(services, run, deps.session);
     let current = turn;
     const onText = streamText(services, controller.signal, {
       started,
@@ -147,8 +91,6 @@ export function createAnswerPipeline(
     const persist = () => {
       current = { ...current, totalMs: services.clock() - started };
       services.store.finishTurn(current);
-      if (current.status === "done")
-        deps.session.context.compaction?.answered(current.seq);
       services.emit({ type: "turn", turn: current });
     };
     const cancel = () => {
@@ -159,9 +101,9 @@ export function createAnswerPipeline(
     };
     active = cancel;
     try {
-      const answer = await model.answer({
-        conversationKey: `live-assistant:${turn.sessionId}`,
-        ...prompt,
+      const answer = await requestAnswer(services, run, {
+        session: deps.session,
+        history,
         signal: controller.signal,
         onText,
       });
@@ -196,6 +138,7 @@ export function createAnswerPipeline(
       return stream({ turn, ask, model, session });
     },
     streaming: () => !!active,
+    history,
     cancel: () => {
       retry.reset();
       active?.();

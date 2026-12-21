@@ -14,9 +14,9 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { PageHeader } from "@renderer/components/page-header";
-import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { SpeechContext } from "./speech-options";
 import { AnswerSettings } from "./answer-settings";
+import { PROVIDER_NOTE, ProviderList } from "../answering/provider-list";
 import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
 import { PopupSettings } from "./popup-settings";
@@ -25,6 +25,7 @@ import { AutomationSettings } from "./automation";
 import type { AutomationKey } from "./automation-options";
 import { Settings2 } from "lucide-react";
 import { SettingsSection, type SaveSettings } from "./setting-fields";
+import { SettingsNavigation } from "./settings-navigation";
 
 const sections = [
   { value: "audio", label: "Audio", Icon: AudioLines },
@@ -82,6 +83,9 @@ function SettingsGroup({
     case "model":
       return (
         <>
+          <SettingsSection title="AI providers" detail={PROVIDER_NOTE}>
+            <ProviderList />
+          </SettingsSection>
           <AnswerSettings settings={settings} status={status} save={save} />
           <SpeechContext settings={settings} save={save} />
         </>
@@ -136,7 +140,14 @@ export function SettingsScreen(props: SettingsProps) {
         Saving…
       </span>
     ) : null;
-  const navigation = <SettingsNavigation {...props} />;
+  const navigation = (
+    <SettingsNavigation
+      options={groups}
+      section={props.section}
+      select={props.select}
+      modal={props.modal}
+    />
+  );
   const content = (
     <>
       {state === "error" ? (
@@ -150,7 +161,7 @@ export function SettingsScreen(props: SettingsProps) {
   const hint = "Choices save immediately. Text saves when you leave the field.";
   if (props.modal)
     return (
-      <div className="call-settings-layout">
+      <div className={MODAL_LAYOUT}>
         {navigation}
         <div className="flex min-h-0 min-w-0 flex-col">
           <div
@@ -178,28 +189,6 @@ export function SettingsScreen(props: SettingsProps) {
   );
 }
 
-function SettingsNavigation(
-  props: Pick<SettingsProps, "section" | "select" | "modal">,
-) {
-  return (
-    <nav
-      aria-label="Settings sections"
-      className={
-        props.modal
-          ? "call-settings-nav"
-          : "sticky top-0 z-20 overflow-x-auto border-b border-(--surface-panel-border) bg-background"
-      }
-    >
-      <SegmentedControl
-        label="Settings sections"
-        variant="tabs"
-        size="field"
-        options={groups}
-        value={props.section}
-        onValueChange={props.select}
-        className="min-w-max border-b-0"
-        segmentClassName="gap-1.5 [&_svg]:size-4"
-      />
-    </nav>
-  );
-}
+/* In the settings dialog: sections on the left, one column below 740px. */
+const MODAL_LAYOUT =
+  "grid h-full grid-cols-[10.5rem_minmax(0,1fr)] max-[740px]:grid-cols-[minmax(0,1fr)] max-[740px]:grid-rows-[auto_minmax(0,1fr)] [&_.screen-scroll-area>[data-slot=card]]:rounded-none [&_.screen-scroll-area>[data-slot=card]]:border-0 [&_[data-slot=card-header]]:border-b-0 [&_[data-slot=card-header]]:pb-0 [&_[data-slot=card-description]]:text-(length:--text-small)";

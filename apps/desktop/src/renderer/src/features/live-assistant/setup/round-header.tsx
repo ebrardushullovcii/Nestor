@@ -14,7 +14,7 @@ export function RoundHeader({
     <header className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) px-4 py-3">
       <h1
         data-page-title
-        className="flex min-w-0 items-center gap-2 text-[15px] font-semibold"
+        className="flex min-w-0 items-center gap-2 text-(length:--text-title) font-semibold"
       >
         <span
           className="max-w-[44%] truncate text-xs text-primary"

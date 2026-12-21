@@ -72,11 +72,10 @@ export function createAnswerContext(
         publish({ ...snapshot, includeMySpeech });
       compaction.configure(!includeMySpeech, nextTurn);
     },
-    forRequest(request: Request) {
+    /** `summary` covers what the request leaves out; empty when nothing is. */
+    forRequest(summary: string, request: Request) {
       if (!snapshot) throw new Error("Start a call first.");
       const source = jobMemory(services.store, linked, snapshot);
-      const summary =
-        request.earlierLines || request.earlierTurns ? compaction?.summary : "";
       const last = {
         ...request,
         usedSummary: !!summary,

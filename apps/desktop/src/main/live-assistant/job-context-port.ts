@@ -11,6 +11,7 @@ import {
 } from "@nestor/db/job-store";
 import { getJobStore } from "../services/job-store";
 import { companyOpenings, postingUrl } from "../services/company-openings";
+import { lastSentApplication, sentContext } from "./sent-application";
 
 export const listInterviews = () => readInterviews(getJobStore());
 
@@ -86,32 +87,39 @@ function preparation(posting: JobDetail) {
   return { facts, posting: text, openings };
 }
 
-/** The full posting stays in main. Live answers and mock interviews can include the optional résumé. */
+/**
+ * The full posting stays in main. Live answers and mock interviews can include
+ * what was sent: the résumé this employer got (the base résumé when nothing
+ * was sent) and the answers on their form.
+ */
 export function resolveJob(
   id: number,
   includeResume: boolean,
   includePosting = true,
 ) {
-  const store = getJobStore();
-  const posting = store.getJob(id);
+  const posting = getJobStore().getJob(id);
   if (!posting)
     throw new Error(
       "That job is no longer available. Choose another job or clear the link.",
     );
-  const resume = includeResume
-    ? readProfileWithRevision(store).profile.baseResume?.textContent
-    : "";
-  if (includeResume && !resume)
-    throw new Error(
-      "No base resume found. Uncheck the resume option to continue.",
-    );
   const prep = preparation(posting);
   const context = [
     includePosting && prep.posting,
-    resume && "My base resume",
-    resume,
+    ...(includeResume ? whatWasSent(id) : []),
   ]
     .filter(Boolean)
     .join("\n");
   return { job: prep.facts.job, context, prep };
+}
+
+function whatWasSent(id: number) {
+  const sent = sentContext(lastSentApplication(id));
+  if (sent.resume) return [sent.resume, sent.answers];
+  const base =
+    readProfileWithRevision(getJobStore()).profile.baseResume?.textContent;
+  if (!base)
+    throw new Error(
+      "No base resume found. Uncheck the resume option to continue.",
+    );
+  return ["My base resume", base, sent.answers];
 }

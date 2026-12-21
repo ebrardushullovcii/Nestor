@@ -32,6 +32,8 @@ import {
   type CallWorkspace,
 } from "./state/use-call-workspace";
 import { useLiveStore } from "./state/live-store";
+import { useOpenRound } from "./state/use-open-round";
+import { LoadingNote } from "./shell/loading-note";
 
 type WorkspaceProps = {
   jobSettings: ReactNode;
@@ -118,6 +120,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
     snapshot.status === "ready" ? snapshot.view.historyVersion : 0,
   );
   const { tab, select, nav } = workspace;
+  useOpenRound(nav);
   const sidebar = useWorkspaceSidebar(
     "nestor.live-assistant.sidebar-collapsed",
     899,
@@ -155,9 +158,9 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
             className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
           >
             {snapshot.status === "loading" ? (
-              <p role="status" className="p-4 text-sm text-muted-foreground">
+              <LoadingNote className="p-4 text-sm text-muted-foreground">
                 Loading Live Assistant…
-              </p>
+              </LoadingNote>
             ) : null}
             {snapshot.status === "error" ? (
               <p role="alert" className="p-4 text-sm text-destructive">

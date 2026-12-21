@@ -7,6 +7,7 @@ import {
 } from "./image-attachments";
 import { useAnswerDraft } from "./use-answer-draft";
 import { SendNote } from "./chat-parts";
+import { ModelSwitch } from "./model-switch";
 import { SendHorizontal } from "lucide-react";
 import {
   useState,
@@ -14,8 +15,12 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { Button } from "@renderer/components/ui/button";
-import { Textarea } from "@renderer/components/ui/textarea";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@renderer/components/ui/input-group";
 
 /** Type a question, attach or paste images, or answer from a screenshot. */
 function useQuestion() {
@@ -74,7 +79,7 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
   );
   return (
     <form
-      className="grid min-w-0 shrink-0 gap-1.5 [overflow-wrap:anywhere]"
+      className="grid min-w-0 shrink-0 gap-1.5 [overflow-wrap:anywhere] popup-short:gap-0.5"
       onSubmit={submit}
       aria-label="Ask"
     >
@@ -90,14 +95,16 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
           {error}
         </p>
       ) : null}
-      <div className="call-composer">
-        <AttachImageButton disabled={props.disabled} onFiles={draft.attach} />
-        <Textarea
+      <InputGroup size="composer">
+        <InputGroupAddon>
+          <AttachImageButton disabled={props.disabled} onFiles={draft.attach} />
+        </InputGroupAddon>
+        <InputGroupTextarea
           aria-label="Question"
           title={shortcutHint("New line", "Shift+Enter")}
           maxLength={16000}
           rows={1}
-          className="max-h-[min(8rem,22dvh)] min-h-8 min-w-0 flex-1 field-sizing-content"
+          className="max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-short:max-h-11"
           disabled={props.disabled}
           onChange={(event) => draft.setQuestion(event.target.value)}
           onKeyDown={draft.onKeyDown}
@@ -107,17 +114,23 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
           }
           value={draft.question}
         />
-        <Button
-          type="submit"
-          size="icon-sm"
-          aria-label="Ask"
-          title={shortcutHint("Send question", "Enter")}
-          disabled={props.disabled || empty}
-        >
-          <SendHorizontal />
-        </Button>
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton
+            type="submit"
+            variant="primary"
+            size="icon-sm"
+            aria-label="Ask"
+            title={shortcutHint("Send question", "Enter")}
+            disabled={props.disabled || empty}
+          >
+            <SendHorizontal />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+      <div className="flex min-w-0 items-center gap-1">
+        <ModelSwitch />
+        <SendNote />
       </div>
-      <SendNote />
     </form>
   );
 }

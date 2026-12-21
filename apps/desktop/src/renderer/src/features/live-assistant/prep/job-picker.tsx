@@ -3,16 +3,42 @@ import type { LiveJobLink } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { Item } from "@renderer/components/ui/item";
+import { cva } from "class-variance-authority";
+import { LoadingNote } from "../shell/loading-note";
+
+const LOADING = "Loading jobs…";
+
+/** A linked job: a framed card in setup, one quiet line in a review header. */
+const linkedVariants = cva("", {
+  variants: {
+    compact: {
+      true: "text-xs",
+      false:
+        "grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) p-3",
+    },
+  },
+  defaultVariants: { compact: false },
+});
+const linkedLabelVariants = cva("flex items-center gap-2", {
+  variants: {
+    compact: {
+      true: "text-muted-foreground",
+      false: "justify-between text-sm font-medium",
+    },
+  },
+  defaultVariants: { compact: false },
+});
 
 function useJobSearch() {
   const [text, setText] = useState("");
   const [rows, setRows] = useState<LiveJobLink[]>([]);
   const [cursor, setCursor] = useState<string>();
   const [next, setNext] = useState<string | null>(null);
-  const [status, setStatus] = useState("Loading jobs…");
+  const [status, setStatus] = useState<string>(LOADING);
   useEffect(() => {
     let current = true;
-    setStatus("Loading jobs…");
+    setStatus(LOADING);
     async function load() {
       try {
         const page = await window.nestor.liveAssistant.searchJobs({
@@ -62,19 +88,22 @@ function JobResults(props: { select: (job: LiveJobLink) => void }) {
         }}
         onChange={(event) => change(event.target.value)}
       />
-      <span className="text-xs text-muted-foreground">
-        {status || (text ? "Matching jobs" : "Recent applications")}
-      </span>
+      {status === LOADING ? (
+        <LoadingNote className="text-xs text-muted-foreground">
+          {status}
+        </LoadingNote>
+      ) : (
+        <span className="text-xs text-muted-foreground">
+          {status || (text ? "Matching jobs" : "Recent applications")}
+        </span>
+      )}
       <div className="grid max-h-44 overflow-y-auto">
         {rows.map((job) => (
-          <button
-            type="button"
-            className="rounded-(--radius-button) px-2 py-1.5 text-left text-sm hover:bg-accent focus-ring"
-            key={job.id}
-            onClick={() => props.select(job)}
-          >
-            {job.company} · {job.title}
-          </button>
+          <Item asChild size="sm" key={job.id}>
+            <button type="button" onClick={() => props.select(job)}>
+              {job.company} · {job.title}
+            </button>
+          </Item>
         ))}
         {next ? (
           <Button
@@ -124,20 +153,8 @@ export function JobPicker(props: {
       </div>
     );
   return (
-    <div
-      className={
-        props.compact
-          ? "text-xs"
-          : "grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) p-3"
-      }
-    >
-      <div
-        className={
-          props.compact
-            ? "flex items-center gap-2 text-muted-foreground"
-            : "flex items-center justify-between gap-2 text-sm font-medium"
-        }
-      >
+    <div className={linkedVariants({ compact: props.compact })}>
+      <div className={linkedLabelVariants({ compact: props.compact })}>
         {job.company} · {job.title}
         <Button
           size="sm"

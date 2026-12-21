@@ -1,18 +1,15 @@
 import { useState } from "react";
 import { useLiveStore } from "../state/live-store";
 import { SettingsScreen, type SettingsSectionId } from "./settings-screen";
+import { LoadingNote } from "../shell/loading-note";
 
 export function LiveDefaults() {
   const snapshot = useLiveStore();
   const [section, select] = useState<SettingsSectionId>("audio");
+  if (snapshot.status === "error")
+    return <p role="status">{snapshot.message}</p>;
   if (snapshot.status !== "ready")
-    return (
-      <p role="status">
-        {snapshot.status === "error"
-          ? snapshot.message
-          : "Loading Live Assistant settings…"}
-      </p>
-    );
+    return <LoadingNote>Loading Live Assistant settings…</LoadingNote>;
   const { view } = snapshot;
   return (
     <SettingsScreen

@@ -10,13 +10,10 @@ import { createParakeetDecoder } from "@nestor/os-integration";
 // The Parakeet binding owns process-wide native callbacks, so each call gets
 // its own Electron utility process.
 type Packet = Extract<LiveSpeechWorkerInput, { speaker: LiveSpeaker }>;
-const options = {
-  entry: __filename,
-  ...LiveSpeechWorkerOptionsSchema.parse({
-    folder: process.argv[2]!,
-    pauseMs: Number(process.argv[3]),
-  }),
-};
+const options = LiveSpeechWorkerOptionsSchema.parse({
+  folder: process.argv[2]!,
+  pauseMs: Number(process.argv[3]),
+});
 const parakeet = createParakeetDecoder(options);
 const create = parakeet.create;
 

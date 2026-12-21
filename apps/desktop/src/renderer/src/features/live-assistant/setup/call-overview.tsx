@@ -6,7 +6,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Card, CardHeader, CardContent } from "@renderer/components/ui/card";
+import {
+  Item,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
+} from "@renderer/components/ui/item";
 import { cn } from "@renderer/lib/cn";
+import { cva } from "class-variance-authority";
 import type { SetupProps, Step } from "./call-setup";
 
 export function audioLabel({
@@ -24,6 +32,14 @@ export function audioLabel({
   return systemAudio ? "System audio only" : "Audio off";
 }
 
+/** A setup row's icon and detail turn amber when something needs attention. */
+const overviewToneVariants = cva("", {
+  variants: {
+    warning: { true: "text-(--warning-text)", false: "text-foreground-soft" },
+  },
+  defaultVariants: { warning: false },
+});
+
 function OverviewRow(props: {
   icon: LucideIcon;
   label: string;
@@ -32,30 +48,30 @@ function OverviewRow(props: {
   onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      className="flex w-full min-w-0 items-center gap-3 rounded-(--radius-button) px-3 py-3 text-left hover:bg-accent focus-ring"
-      onClick={props.onClick}
-    >
-      <props.icon
-        className={cn(
-          "size-4 shrink-0",
-          props.warning ? "text-(--warning-text)" : "text-foreground-soft",
-        )}
-      />
-      <span className="grid min-w-0 flex-1 gap-0.5">
-        <span className="text-sm font-medium">{props.label}</span>
-        <span
-          className={cn(
-            "text-(length:--text-small) break-words",
-            props.warning ? "text-(--warning-text)" : "text-foreground-soft",
-          )}
-        >
-          {props.detail}
-        </span>
-      </span>
-      <ChevronRight className="size-4 shrink-0 text-foreground-muted" />
-    </button>
+    <Item asChild>
+      <button type="button" onClick={props.onClick}>
+        <ItemMedia>
+          <props.icon
+            className={cn(
+              "size-4 shrink-0",
+              overviewToneVariants({ warning: props.warning }),
+            )}
+          />
+        </ItemMedia>
+        <ItemContent>
+          <ItemTitle>{props.label}</ItemTitle>
+          <ItemDescription
+            className={cn(
+              "line-clamp-none text-(length:--text-small) break-words",
+              overviewToneVariants({ warning: props.warning }),
+            )}
+          >
+            {props.detail}
+          </ItemDescription>
+        </ItemContent>
+        <ChevronRight className="size-4 shrink-0 text-foreground-muted" />
+      </button>
+    </Item>
   );
 }
 

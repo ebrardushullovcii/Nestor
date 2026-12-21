@@ -77,12 +77,15 @@ function watch(root: Document, settings: TabSettings, revision: number) {
   const observer = new MutationObserver((records) => {
     if (settings.captionNames)
       for (const record of records) {
+        // Speaker animations send many attribute records. Only text and
+        // node changes mark a caption row.
+        if (record.type === "attributes") continue;
         const el =
           record.target.nodeType === 1
             ? (record.target as Element)
             : record.target.parentElement;
         const row = el?.closest('[data-caption-row],[role="listitem"]');
-        if (row && record.type !== "attributes") changed.add(row);
+        if (row) changed.add(row);
       }
     if (queued) return;
     queued = true;

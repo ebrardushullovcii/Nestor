@@ -27,6 +27,9 @@
       "@nestor/ai-providers/assistant-model-route": [
         "packages/ai-providers/src/assistant-model-route.ts"
       ],
+      "@nestor/ai-providers/model-catalog": [
+        "packages/ai-providers/src/model-catalog-entry.ts"
+      ],
       "@nestor/ai-providers/model-usage-scope": [
         "packages/ai-providers/src/model-usage-scope.ts"
       ],

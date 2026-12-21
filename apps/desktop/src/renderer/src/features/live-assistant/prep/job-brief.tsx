@@ -13,6 +13,8 @@ import { useState } from "react";
 import { PinButton, briefSnapshot, rolesSnapshot } from "../popup/pin-button";
 import { PrepQuestions } from "./prep-questions";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { SentApplication } from "./sent-application";
+import { CALL_TAB, briefSlots } from "../shell/call-styles";
 
 type BriefProps = {
   brief: LiveInterviewBrief;
@@ -23,9 +25,17 @@ type BriefProps = {
   panel?: "role" | "company" | "roles";
 };
 type Run = (input: LivePrepare) => void;
+type Tab = "prep" | "role" | "sent" | "company" | "roles";
+const TABS: { value: Tab; label: string }[] = [
+  { value: "prep", label: "Prep chat" },
+  { value: "role", label: "Job brief" },
+  { value: "sent", label: "What you sent" },
+  { value: "company", label: "Company" },
+  { value: "roles", label: "Other roles" },
+];
 function JobFacts({ facts }: { facts: LiveJobFacts }) {
   return (
-    <div className="grid gap-3 text-[13px] leading-5">
+    <div className="grid gap-3 text-(length:--text-small) leading-5">
       <div>
         <p className="text-xs font-medium text-foreground-soft">Role</p>
         <p className="font-medium">
@@ -74,9 +84,7 @@ export function InterviewBrief({
   browse,
   full,
 }: BriefProps) {
-  const [tab, setSection] = useState<"prep" | "role" | "company" | "roles">(
-    "prep",
-  );
+  const [tab, setSection] = useState<Tab>("prep");
   const [error, setError] = useState(false);
   const run: Run = (request) => {
     setError(false);
@@ -89,31 +97,31 @@ export function InterviewBrief({
       .catch(() => setError(true));
   };
   const section = panel ?? tab;
+  const layout = panel ? "panel" : full ? "workspace" : "inline";
   return (
     <section
       aria-label="Interview brief"
-      className="flex min-w-0 flex-col [overflow-wrap:anywhere]"
-      data-brief-layout={panel ? "panel" : full ? "workspace" : "inline"}
+      className={briefSlots.section({ layout })}
+      data-brief-layout={layout}
     >
       {!panel ? (
         <SegmentedControl
           label="Interview details"
           variant="tabs"
-          className="call-tabs"
+          className={briefSlots.tabs({ layout })}
+          segmentClassName={CALL_TAB}
           value={tab}
           onValueChange={setSection}
-          options={[
-            { value: "prep", label: "Prep chat" },
-            { value: "role", label: "Job brief" },
-            { value: "company", label: "Company" },
-            { value: "roles", label: "Other roles" },
-          ]}
+          options={TABS}
         />
       ) : null}
       {error ? <p role="alert">Couldn’t update the brief. Try again.</p> : null}
-      <div className="call-brief-body">
-        {section !== "prep" ? (
+      <div className={briefSlots.body({ layout })}>
+        {section !== "prep" && section !== "sent" ? (
           <BriefTitle brief={brief} section={section} />
+        ) : null}
+        {section === "sent" ? (
+          <SentApplication jobId={brief.facts.job.id} />
         ) : null}
         <div hidden={section !== "role"}>
           <div className="grid min-w-0 gap-3">

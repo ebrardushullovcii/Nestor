@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { Button } from "@renderer/components/ui/button";
 import { CopyMessage } from "../answering/copy-message";
+import { LoadingNote } from "../shell/loading-note";
 
 type Exchange = ReturnType<typeof interviewTimeline>[number];
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
@@ -132,7 +133,7 @@ export function InterviewTimeline({ record }: { record: LiveSessionRecord }) {
         Retry loading timeline
       </Button>
     ) : (
-      <p role="status">Loading timeline…</p>
+      <LoadingNote>Loading timeline…</LoadingNote>
     );
   if (!entries.length)
     return (

@@ -30,8 +30,7 @@ export function createDailyRunBridge(ipc: {
   }>();
 
   return {
-    getState: () =>
-      ipc.invoke(DAILY_RUN_GET_CHANNEL) as Promise<DailyRunState>,
+    getState: () => ipc.invoke(DAILY_RUN_GET_CHANNEL) as Promise<DailyRunState>,
     update: (input: UpdateDailyRunInput) =>
       ipc.invoke(DAILY_RUN_UPDATE_CHANNEL, input) as Promise<DailyRunState>,
     action: (input: DailyRunActionInput) =>

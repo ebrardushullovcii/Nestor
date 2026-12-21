@@ -1,4 +1,5 @@
 import { Switch } from "@renderer/components/ui/switch";
+import { INLINE_SELECT } from "../shell/call-styles";
 import {
   LIVE_DEFAULT_PAUSE_MS,
   type LiveAssistantSettings,
@@ -24,7 +25,7 @@ function QuestionPause({
       Question pause
       <select
         aria-label="Question pause"
-        className="min-w-0 rounded-md border border-(--surface-panel-border) bg-(--surface-panel) px-1 py-1"
+        className={INLINE_SELECT}
         value={value}
         onChange={(event) => onChange(Number(event.target.value))}
       >

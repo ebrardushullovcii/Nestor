@@ -10,7 +10,7 @@ import type {
   ToOffscreen,
 } from "./types";
 
-type Reply = Extract<ToDesktop, { type: "failed" | "image" }>;
+type Reply = Extract<ToDesktop, { type: "failed" | "image" | "unchanged" }>;
 
 let transport: (id: string, payload: ToDesktop) => boolean;
 let session: MeetingSession | undefined;
@@ -146,7 +146,10 @@ function reply(current: MeetingSession, message: Reply) {
   send(message);
 }
 
-async function capture(current: MeetingSession, { id, sample }: TabCapture) {
+async function capture(
+  current: MeetingSession,
+  { id, sample, since }: TabCapture,
+) {
   if (current.pending || current.settings?.paused !== false)
     return send({ type: "failed", id });
   current.pending = id;
@@ -166,7 +169,13 @@ async function capture(current: MeetingSession, { id, sample }: TabCapture) {
       return reply(current, { type: "failed", id });
     const crop = current.settings.cropPresentation ? box : undefined;
     current.frameView = JSON.stringify(view);
-    toMedia(current, { type: "capture", id, ...(sample && { sample }), crop });
+    toMedia(current, {
+      type: "capture",
+      id,
+      ...(sample && { sample }),
+      ...(since && { since }),
+      crop,
+    });
   } catch {
     if (current === session) stopMeeting();
   }
@@ -189,7 +198,7 @@ async function fromMedia(current: MeetingSession, message: FromOffscreen) {
   }
   if (!current.pending || message.id !== current.pending) return;
   if (
-    message.type === "image" &&
+    (message.type === "image" || message.type === "unchanged") &&
     JSON.stringify(await documentView(current)) !== current.frameView
   )
     return reply(current, { type: "failed", id: message.id });

@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { cva } from "class-variance-authority";
 import { ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
@@ -10,6 +11,35 @@ type Props = {
   selected: number | null;
   select: (day: number | null) => void;
 };
+
+/** Chosen is filled; otherwise today is ringed and a day with interviews tinted. */
+const calendarDayVariants = cva(
+  "relative grid h-10 place-items-center rounded-(--radius-button) text-sm tabular-nums focus-ring",
+  {
+    variants: {
+      selected: {
+        true: "bg-primary-fill text-primary-fill-foreground",
+        false: "hover:bg-accent",
+      },
+      today: { true: "", false: "" },
+      booked: { true: "", false: "" },
+    },
+    compoundVariants: [
+      {
+        selected: false,
+        today: true,
+        class: "font-semibold text-primary ring-1 ring-primary ring-inset",
+      },
+      {
+        selected: false,
+        booked: true,
+        class:
+          "bg-(--nav-active-surface) font-semibold text-(--nav-active-foreground)",
+      },
+    ],
+    defaultVariants: { selected: false, today: false, booked: false },
+  },
+);
 
 function CalendarDay({
   day,
@@ -33,16 +63,11 @@ function CalendarDay({
           : "")
       }
       className={cn(
-        "relative grid h-10 place-items-center rounded-(--radius-button) text-sm tabular-nums focus-ring",
-        current
-          ? "bg-primary-fill text-primary-fill-foreground"
-          : "hover:bg-accent",
-        !current &&
-          day === schedule.today &&
-          "ring-1 ring-inset ring-primary text-primary font-semibold",
-        !current &&
-          count > 0 &&
-          "bg-(--nav-active-surface) text-(--nav-active-foreground) font-semibold",
+        calendarDayVariants({
+          selected: current,
+          today: day === schedule.today,
+          booked: count > 0,
+        }),
       )}
       onClick={() => select(current ? null : day)}
     >

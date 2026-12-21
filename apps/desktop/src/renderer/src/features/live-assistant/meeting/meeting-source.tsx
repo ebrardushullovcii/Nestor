@@ -53,16 +53,17 @@ function Choices({
       {choices.map(({ token, title }) => (
         <button
           key={token}
-          className="truncate px-2 py-1.5 text-left hover:bg-foreground/10"
+          type="button"
+          className="truncate px-2 py-1.5 text-left hover:bg-foreground/10 focus-ring"
           title={title}
           onClick={() => void select(token)}
         >
           {title}
         </button>
       ))}
-      <button className="p-1 text-muted-foreground" onClick={cancel}>
+      <Button type="button" variant="ghost" size="xs" onClick={cancel}>
         Cancel
-      </button>
+      </Button>
     </div>
   );
 }

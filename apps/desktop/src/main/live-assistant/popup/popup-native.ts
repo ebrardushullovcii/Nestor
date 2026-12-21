@@ -27,10 +27,15 @@ export function load(
   });
 }
 
+/**
+ * `onTop` popups on macOS are panels: a normal window stays on its own desktop
+ * and never appears over a full-screen meeting. Panels can't be turned back
+ * into windows, so the setting applies to popups opened after it changes.
+ */
 export function createWindow(
   currentDir: string,
   bounds: Rectangle,
-  kind: boolean | "toolbar",
+  { kind, onTop }: { kind: boolean | "toolbar"; onTop: boolean },
 ): BrowserWindow {
   const pinned = kind === true;
   const toolbar = kind === "toolbar";
@@ -48,6 +53,7 @@ export function createWindow(
     resizable: !toolbar,
     fullscreenable: false,
     skipTaskbar: true,
+    ...(onTop && process.platform === "darwin" ? { type: "panel" } : {}),
     webPreferences: {
       preload: path.join(
         currentDir,

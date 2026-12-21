@@ -28,6 +28,7 @@ export function coaching({
   | "practice"
   | "draftEmail"
   | "markPart"
+  | "compactContext"
   | "editSpeaker"
   | "progress"
   | "reflect"
@@ -50,6 +51,13 @@ export function coaching({
       return coach.draftEmail(id);
     },
     markPart: (input) => pipelines.parts.mark(input),
+    compactContext() {
+      const id = session.current()?.id;
+      const { compaction } = session.context;
+      if (!id || !compaction) throw new Error("Start a call first.");
+      const to = pipelines.answers.history.compactNow(id);
+      if (to) compaction.ahead(to, true);
+    },
     editSpeaker(input) {
       const edit = LiveSpeakerEditSchema.parse(input);
       interviews.editSpeaker(edit);

@@ -3,7 +3,9 @@ import { useLiveValue } from "../state/live-store";
 import { MousePointerClick, SlidersHorizontal, X } from "lucide-react";
 import { AssistantVisibility } from "../session/assistant-visibility";
 import { useEffect, useRef, useState } from "react";
+import { cva } from "class-variance-authority";
 import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/utils";
 import type { LiveViewState } from "../state/apply-live-event";
 import { DimOpacity } from "../settings/dim-opacity";
 import { QuestionMode } from "../session/question-mode";
@@ -13,6 +15,18 @@ export type PopupControls = Pick<
   LiveViewState,
   "settings" | "session" | "layerHidden" | "status"
 >;
+
+/** Detached, the panel floats in the popup; docked, it opens left of the toolbar. */
+const flyoutVariants = cva("absolute top-0 z-30", {
+  variants: {
+    layout: {
+      detached: "right-0 w-[min(17.5rem,calc(100vw-24px))]",
+      docked:
+        "right-full w-[min(17.5rem,calc(100vw-48px))] pr-2 [@media(max-height:430px)]:fixed [@media(max-height:430px)]:top-2 [@media(max-height:430px)]:right-11",
+    },
+  },
+  defaultVariants: { layout: "docked" },
+});
 
 function SettingsBody({
   view,
@@ -114,7 +128,7 @@ export function PopupSettings({
   const { state, set, timer, open, shown } = usePanel();
   return (
     <div
-      className={detached ? "absolute right-2 top-10 z-30" : "relative"}
+      className={detached ? "absolute top-10 right-2 z-30" : "relative"}
       onMouseEnter={() => clearTimeout(timer.current)}
       onMouseLeave={() => {
         if (state === "preview")
@@ -127,7 +141,7 @@ export function PopupSettings({
         <Button
           size="icon-sm"
           variant="ghost"
-          className={shown ? "bg-foreground/10 text-foreground" : ""}
+          className={cn(shown && "bg-foreground/10 text-foreground")}
           title="Quick settings"
           aria-label="Quick settings"
           aria-expanded={shown}
@@ -142,11 +156,9 @@ export function PopupSettings({
       ) : null}
       {shown ? (
         <div
-          className={
-            detached
-              ? "absolute right-0 top-0 z-30 w-[min(17.5rem,calc(100vw-24px))]"
-              : "absolute right-full top-0 [@media(max-height:430px)]:fixed [@media(max-height:430px)]:top-2 [@media(max-height:430px)]:right-11 z-30 w-[min(17.5rem,calc(100vw-48px))] pr-2"
-          }
+          className={flyoutVariants({
+            layout: detached ? "detached" : "docked",
+          })}
         >
           <section
             aria-label="Quick settings"

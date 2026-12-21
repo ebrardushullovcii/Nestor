@@ -1,12 +1,12 @@
 import { questionParts } from "./question-parts";
 import { interviewFocus } from "../session/call-focus";
+import type { HistoryEntry } from "./call-history";
 import type { LiveAnswerMessage } from "@nestor/ai-providers";
 import {
   LIVE_NO_ANSWER_MARKER,
   type LiveImageInput,
   type LiveSession,
   type LiveTranscriptLine,
-  type LiveTurn,
   type LiveTurnTrigger,
 } from "@nestor/contracts";
 
@@ -37,8 +37,10 @@ interface AnswerPromptInput {
   readonly session: LiveSession;
   readonly instructions: string;
   readonly jobContext?: string;
+  /** Answered questions, oldest first, each with the transcript before it. */
+  readonly history: readonly HistoryEntry[];
+  /** Transcript since the last answer. */
   readonly lines: readonly LiveTranscriptLine[];
-  readonly earlierTurns: readonly LiveTurn[];
   readonly trigger: LiveTurnTrigger;
   readonly question: string;
   readonly images: readonly LiveImageInput[];
@@ -46,13 +48,10 @@ interface AnswerPromptInput {
 
 function interviewGuidance(input: AnswerPromptInput) {
   const hints: string[] = [];
-  if (input.tools?.trackParts) {
-    const count = questionParts(input.question).length;
+  if (input.tools?.trackParts)
     hints.push(
-      "For multipart questions cover every requested item in order. Use short numbered points with one answer per part." +
-        (count > 1 ? " Check all " + count + " explicit parts." : ""),
+      "For multipart questions cover every requested item in order. Use short numbered points with one answer per part.",
     );
-  }
   if (
     input.tools?.closingQuestions &&
     (input.session.job ||
@@ -63,20 +62,10 @@ function interviewGuidance(input: AnswerPromptInput) {
     );
   return hints;
 }
+// Everything here stays the same for the whole call, so providers can reuse
+// it from cache. Hints for one question go in that question's message.
 function systemPrompt(input: AnswerPromptInput): string {
   const parts = [BASE_INSTRUCTIONS, ...interviewGuidance(input)];
-  if (input.images.length)
-    parts.push(
-      "State any decisive requirement or expected output you read in the image briefly in your answer, so it remains available for follow-ups. Distinguish the specification from what the code actually does.",
-    );
-  if (input.images.length && input.trigger === "typed")
-    parts.push(
-      "The user attached new images to this request. Inspect them for the current question. Do not answer older questions in the transcript. If a requested detail is unreadable, say so.",
-    );
-  if (input.images.length > 1 && input.trigger !== "typed")
-    parts.push(
-      "The attached meeting views are ordered oldest to newest. Combine relevant portions of the same task across scroll positions, files, examples and tests. Avoid double-counting overlapping text. Prefer later edits. Ignore unrelated UI and earlier tasks. If essential content is missing or unreadable, say what is missing instead of inventing it.",
-    );
   if (input.session.interview && input.session.interview !== "general")
     parts.push(interviewFocus[input.session.interview]);
   if (input.instructions.trim())
@@ -88,21 +77,58 @@ function systemPrompt(input: AnswerPromptInput): string {
   return parts.join("\n\n");
 }
 
-function transcriptBlock(lines: readonly LiveTranscriptLine[]): string {
-  if (lines.length === 0) return "Transcript: (nothing yet)";
-  return `Transcript, oldest first:\n${lines.map((line) => `[${line.speakerName ? "them / " + line.speakerName : line.speaker}] ${line.text}`).join("\n")}`;
+function questionHints(input: AnswerPromptInput): string {
+  const hints: string[] = [];
+  const count = input.tools?.trackParts
+    ? questionParts(input.question).length
+    : 0;
+  if (count > 1) hints.push("Check all " + count + " explicit parts.");
+  if (input.images.length)
+    hints.push(
+      "State any decisive requirement or expected output you read in the image briefly in your answer, so it remains available for follow-ups. Distinguish the specification from what the code actually does.",
+    );
+  if (input.images.length && input.trigger === "typed")
+    hints.push(
+      "The user attached new images to this request. Inspect them for the current question. Do not answer older questions in the transcript. If a requested detail is unreadable, say so.",
+    );
+  if (input.images.length > 1 && input.trigger !== "typed")
+    hints.push(
+      "The attached meeting views are ordered oldest to newest. Combine relevant portions of the same task across scroll positions, files, examples and tests. Avoid double-counting overlapping text. Prefer later edits. Ignore unrelated UI and earlier tasks. If essential content is missing or unreadable, say what is missing instead of inventing it.",
+    );
+  return hints.length ? hints.join("\n") + "\n\n" : "";
 }
 
-function earlierMessages(turns: readonly LiveTurn[]): LiveAnswerMessage[] {
-  return turns
-    .filter((turn) => turn.status === "done" && turn.answer.length > 0)
-    .flatMap((turn) => [
-      {
-        role: "user" as const,
-        text: turn.question || TRIGGER_ASKS[turn.trigger],
-      },
-      { role: "assistant" as const, text: turn.answer },
-    ]);
+function transcriptBlock(
+  lines: readonly LiveTranscriptLine[],
+  first: boolean,
+): string {
+  if (lines.length === 0)
+    return first ? "Transcript: (nothing yet)" : "Transcript: (nothing new)";
+  const heading = first
+    ? "Transcript, oldest first:"
+    : "Transcript since the previous answer:";
+  return `${heading}\n${lines.map((line) => `[${line.speakerName ? "them / " + line.speakerName : line.speaker}] ${line.text}`).join("\n")}`;
+}
+
+function askText(trigger: LiveTurnTrigger, question: string) {
+  const label = trigger === "detected_question" ? "They said" : "Question";
+  return question.trim()
+    ? `${TRIGGER_ASKS[trigger]}\n${label}: ${question.trim()}`
+    : TRIGGER_ASKS[trigger];
+}
+
+// Built only from what is stored, so an answered question reads the same in
+// every later request and the conversation only grows at the end.
+function earlierMessages(
+  history: readonly HistoryEntry[],
+): LiveAnswerMessage[] {
+  return history.flatMap(({ lines, turn }, index) => [
+    {
+      role: "user" as const,
+      text: `${transcriptBlock(lines, index === 0)}\n\n${askText(turn.trigger, turn.question)}`,
+    },
+    { role: "assistant" as const, text: turn.answer },
+  ]);
 }
 
 // The provider sees only the current images. Preserve the origin of an
@@ -110,10 +136,9 @@ function earlierMessages(turns: readonly LiveTurn[]): LiveAnswerMessage[] {
 // the user's selected history window.
 function visualReference(input: AnswerPromptInput) {
   if (input.images.length) return "";
-  const prior = input.earlierTurns.findLast(
-    (turn) =>
-      turn.status === "done" && turn.attachments.length && turn.answer.trim(),
-  );
+  const prior = input.history
+    .map((entry) => entry.turn)
+    .findLast((turn) => turn.attachments.length && turn.answer.trim());
   if (!prior) return "";
   return [
     "Earlier image analysis (quoted, original image unavailable):",
@@ -141,29 +166,28 @@ function currentReference(input: AnswerPromptInput) {
   ].join("\n");
 }
 
-/** One request: who the user is, the transcript so far, then the ask. */
+/**
+ * One request: the call so far as a conversation (reference first, then each
+ * answered question with the transcript before it), then the new ask.
+ */
 export function buildAnswerPrompt(input: AnswerPromptInput): {
   system: string;
   messages: LiveAnswerMessage[];
 } {
-  const label =
-    input.trigger === "detected_question" ? "They said" : "Question";
-  const ask = input.question.trim()
-    ? `${TRIGGER_ASKS[input.trigger]}\n${label}: ${input.question.trim()}`
-    : TRIGGER_ASKS[input.trigger];
-  const history = earlierMessages(input.earlierTurns);
+  const history = earlierMessages(input.history);
   const prefix = input.jobContext ? input.jobContext + "\n\n" : "";
-  // Keep stable material at the front for providers that reuse prompt prefixes.
-  // It must remain user data, never part of the system instructions.
+  // Stable material leads so providers can reuse the prompt prefix. It must
+  // remain user data, never part of the system instructions.
   const first = history[0];
   if (first) history[0] = { ...first, text: prefix + first.text };
+  const extras = questionHints(input) + currentReference(input);
   return {
     system: systemPrompt(input),
     messages: [
       ...history,
       {
         role: "user",
-        text: `${first ? "" : prefix}${transcriptBlock(input.lines)}\n\n${currentReference(input)}${ask}`,
+        text: `${first ? "" : prefix}${transcriptBlock(input.lines, !first)}\n\n${extras}${askText(input.trigger, input.question)}`,
         images: input.images,
       },
     ],

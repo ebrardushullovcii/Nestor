@@ -8,6 +8,13 @@ import type {
 } from "@nestor/contracts";
 import { Check } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@renderer/components/ui/select";
 import { cn } from "@renderer/lib/cn";
 import { CompanionUpdateCallout } from "./settings-external-browser-update-callout";
 import { SETTINGS_MEASURE_CLASS, SettingsRow } from "./settings-row";
@@ -18,7 +25,8 @@ export type Feedback = { tone: Tone; text: string } | null;
 const TONE_CLASS: Record<Tone, string> = {
   positive:
     "border-(--success-border) bg-(--success-surface) text-(--success-text)",
-  warning: "border-(--surface-panel-border) bg-(--surface-panel) text-foreground",
+  warning:
+    "border-(--surface-panel-border) bg-(--surface-panel) text-foreground",
   neutral: "border-(--surface-panel-border) bg-secondary text-foreground-soft",
   danger: "border-destructive/40 bg-(--danger-surface) text-destructive",
 };
@@ -66,7 +74,8 @@ function modeOptions(connected: boolean): ModeOption[] {
     {
       id: "always_external",
       label: "Always use my browser",
-      detail: "Use your selected browser profile for searches and applications.",
+      detail:
+        "Use your selected browser profile for searches and applications.",
     },
   ];
 }
@@ -319,21 +328,29 @@ export function ProfilePickerRow(props: {
               : "No supported browsers found on this computer."}
           </p>
         ) : (
-          <select
-            aria-labelledby={labelId}
-            className="h-10 w-64 max-w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2.5 text-(length:--text-small) text-foreground"
-            onChange={(event) => props.onChoose(event.target.value)}
-            value={props.selected?.key ?? ""}
+          <Select
+            onValueChange={props.onChoose}
+            {...(props.selected ? { value: props.selected.key } : {})}
           >
-            {props.selected ? null : (
-              <option value="">Choose a browser…</option>
-            )}
-            {props.profiles.map((profile) => (
-              <option key={profile.key} value={profile.key}>
-                {profileOptionLabel(profile)}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              aria-labelledby={labelId}
+              className="w-80"
+              {...(props.selected
+                ? { title: profileOptionLabel(props.selected) }
+                : {})}
+            >
+              <SelectValue placeholder="Choose a browser…" />
+            </SelectTrigger>
+            <SelectContent>
+              {props.profiles.map((profile) => (
+                <SelectItem key={profile.key} value={profile.key}>
+                  <span className="min-w-0 truncate">
+                    {profileOptionLabel(profile)}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         )
       }
     />

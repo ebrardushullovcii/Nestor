@@ -196,7 +196,7 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
           </div>
 
           <div
-            className="-mx-4 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
+            className="-mx-4 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-6 scroll-edge-shadow"
             data-activity-scroll
           >
             <Suspense

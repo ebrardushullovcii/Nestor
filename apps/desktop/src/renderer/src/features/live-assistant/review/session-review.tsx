@@ -12,6 +12,8 @@ import { Button } from "@renderer/components/ui/button";
 import { TranscriptList } from "../session/transcript-list";
 import { TurnCard } from "../session/turn-card";
 import { NoteForm } from "./note-form";
+import { CALL_TAB, CALL_TABS } from "../shell/call-styles";
+import { LoadingNote } from "../shell/loading-note";
 
 const Answer = memo(TurnCard);
 const Transcript = memo(TranscriptList);
@@ -74,7 +76,8 @@ export function SessionReview(props: {
         value={tab}
         onValueChange={select}
         variant="tabs"
-        className="call-tabs call-review-tabs"
+        className={`${CALL_TABS} -mx-4 w-[calc(100%+2rem)]`}
+        segmentClassName={CALL_TAB}
         options={(
           ["Timeline", "Transcript", "Answers", "Notes", "Summary"] as const
         ).map((value) => ({ value, label: value }))}
@@ -158,15 +161,17 @@ function LoadingCall({
   error: string | null;
   reload: () => void;
 }) {
+  if (!error)
+    return (
+      <LoadingNote className="text-sm text-muted-foreground">
+        Loading call…
+      </LoadingNote>
+    );
   return (
     <p role="status" className="text-sm text-muted-foreground">
-      {error ? (
-        <Button variant="outline" onClick={reload}>
-          Retry loading call
-        </Button>
-      ) : (
-        "Loading call…"
-      )}
+      <Button variant="outline" onClick={reload}>
+        Retry loading call
+      </Button>
     </p>
   );
 }

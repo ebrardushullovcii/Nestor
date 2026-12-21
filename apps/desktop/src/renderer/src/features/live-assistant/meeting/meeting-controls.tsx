@@ -11,6 +11,7 @@ import { Switch } from "@renderer/components/ui/switch";
 import { useLiveValue } from "../state/live-store";
 import { QuestionTiming } from "../session/question-timing";
 import { WindowChooser } from "./meeting-source";
+import { INLINE_SELECT } from "../shell/call-styles";
 const bridge = () => window.nestor.liveAssistant;
 type Questions = LiveAssistantSettings["questions"];
 export function MeetingControls({ questions: q }: { questions: Questions }) {
@@ -42,7 +43,7 @@ export function MeetingControls({ questions: q }: { questions: Questions }) {
           Visual questions
           <select
             aria-label="Visual questions"
-            className="min-w-0 rounded-md border border-(--surface-panel-border) bg-(--surface-panel) px-1 py-1"
+            className={INLINE_SELECT}
             value={q.visuals}
             onChange={(e) =>
               save({ visuals: e.target.value as Questions["visuals"] })

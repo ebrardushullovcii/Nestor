@@ -39,6 +39,10 @@ export default defineConfig({
         currentDir,
         "packages/ai-providers/src/assistant-model-route.ts",
       ),
+      "@nestor/ai-providers/model-catalog": path.resolve(
+        currentDir,
+        "packages/ai-providers/src/model-catalog-entry.ts",
+      ),
       "@nestor/ai-providers/model-usage-scope": path.resolve(
         currentDir,
         "packages/ai-providers/src/model-usage-scope.ts",

@@ -92,6 +92,26 @@ export interface LiveInterviewBrief {
   };
 }
 
+/** What an application sent to the employer, as Job Finder recorded it at the send. */
+export interface LiveSentApplication {
+  sentAt: string | null;
+  site: string | null;
+  resume: {
+    fileName: string | null;
+    /** Job Finder's résumé level: original, light, tailored or aggressive. */
+    level: string | null;
+    text: string | null;
+  } | null;
+  answers: { question: string; answer: string; written: boolean }[];
+  letter: string | null;
+}
+
+/** Opens one schedule round, as a clicked interview reminder asks. */
+export interface LiveRoundTarget {
+  jobId: number;
+  eventId: number | null;
+}
+
 /** Stable identity shared by the schedule and saved round completion. */
 export function LiveInterviewKey(
   entry: Pick<LiveInterviewEntry, "job" | "eventId">,

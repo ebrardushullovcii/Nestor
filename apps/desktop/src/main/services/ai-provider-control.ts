@@ -581,10 +581,29 @@ export const resolveDesktopAssistantEnv = (env?: NodeJS.ProcessEnv) =>
 export const updateAiProviderSettings = (
   input: UpdateAiProviderSettingsInput,
 ) => defaultService.updateSettings(input);
+const keyListeners = new Set<() => void>();
+
+/** Runs after any saved key is added or removed, from any screen. */
+export function onAiProviderKeysChange(listener: () => void): () => void {
+  keyListeners.add(listener);
+  return () => keyListeners.delete(listener);
+}
+
+function keysChanged<T>(state: T): T {
+  for (const listener of [...keyListeners]) {
+    try {
+      listener();
+    } catch {
+      /* A listener cannot undo a saved key. */
+    }
+  }
+  return state;
+}
+
 export const saveAiProviderApiKey = (input: SaveAiProviderApiKeyInput) =>
-  defaultService.saveApiKey(input);
+  keysChanged(defaultService.saveApiKey(input));
 export const clearAiProviderApiKey = (input: ClearAiProviderApiKeyInput) =>
-  defaultService.clearApiKey(input);
+  keysChanged(defaultService.clearApiKey(input));
 export const testDesktopAiConnection = (input?: TestAiConnectionInput) =>
   defaultService.testConnection(input);
 

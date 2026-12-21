@@ -9,6 +9,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { ChoiceSetting } from "./setting-fields";
+import { EFFORT_LEVELS, useModelChoices } from "../answering/model-choices";
 
 const providers = AI_PROVIDER_PRESETS.map(({ id, label }) => ({
   value: id,
@@ -18,14 +19,6 @@ const modes = [
   { value: "chat_completions", label: "Chat Completions" },
   { value: "responses", label: "Responses" },
   { value: "messages", label: "Messages" },
-] as const;
-const effort = [
-  { value: "none", label: "None" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "Extra high" },
-  { value: "max", label: "Maximum" },
 ] as const;
 type Props = {
   model: LiveModelSettings;
@@ -86,15 +79,15 @@ function providerDefaults(
   };
 }
 
-function liveModels(preset: ReturnType<typeof getAiProviderPreset>) {
-  const models = [...preset.suggestedModels];
-  if (preset.id === "opencode_go")
-    models.push({
-      id: "subq-savant-1.4-free",
-      label: "SubQ Savant 1.4 Free",
-      apiMode: "chat_completions",
-    });
-  return models;
+/** The catalog's live models for this provider; the provider's own list until it loads. */
+function useProviderModels(preset: ReturnType<typeof getAiProviderPreset>) {
+  const { choices } = useModelChoices(true);
+  const listed = choices?.filter(
+    (item) => item.providerId === preset.id && item.status !== "deprecated",
+  );
+  return listed?.length
+    ? listed.map((item) => ({ id: item.model, label: item.label }))
+    : preset.suggestedModels.map(({ id, label }) => ({ id, label }));
 }
 
 export function ModelPicker({
@@ -111,7 +104,7 @@ export function ModelPicker({
     setDraft(null);
     save(value);
   }
-  const models = liveModels(preset);
+  const models = useProviderModels(preset);
   const options = models.map(({ id, label }) => ({
     value: id,
     label,
@@ -144,7 +137,8 @@ export function ModelPicker({
           if (!selected)
             return setDraft({ ...current, model: known ? "" : current.model });
           setDraft(null);
-          save({ ...current, model: id, apiMode: selected.apiMode });
+          // The catalog decides where and in which format the model is called.
+          save({ ...current, model: id, apiMode: null, baseUrl: null });
         }}
       />
       {draft ? (
@@ -167,7 +161,7 @@ export function ModelPicker({
               : "Higher settings can make replies slower. Support varies by model."
           }
           value={model.reasoningEffort}
-          options={effort}
+          options={EFFORT_LEVELS}
           onChange={(reasoningEffort) => save({ ...model, reasoningEffort })}
         />
       )}

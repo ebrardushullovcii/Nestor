@@ -1,6 +1,7 @@
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
 import { useState } from "react";
-import { Sparkles } from "lucide-react";
+import { CircleAlert, Sparkles } from "lucide-react";
+import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
@@ -24,7 +25,7 @@ export function CurrentQuestion() {
   };
   if (!text?.trim() && !failed) return null;
   return (
-    <div className="call-current-question grid shrink-0 gap-1.5 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-2.5 text-sm">
+    <div className="grid shrink-0 gap-1.5 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-2.5 text-sm popup-short:gap-0.5 popup-short:px-1.5 popup-short:py-1 popup-short:[&_p]:max-h-8 popup-short:[&_p]:leading-4">
       {text ? (
         <>
           <div className="flex items-center justify-between gap-1">
@@ -54,13 +55,20 @@ export function CurrentQuestion() {
         </>
       ) : null}
       {failed ? (
-        <button
-          role="alert"
-          className="text-xs text-destructive"
-          onClick={() => setFailed(false)}
-        >
-          Couldn’t answer. Dismiss
-        </button>
+        <Alert variant="destructive" size="inline">
+          <CircleAlert aria-hidden />
+          <AlertDescription>
+            Couldn’t answer.
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              onClick={() => setFailed(false)}
+            >
+              Dismiss
+            </Button>
+          </AlertDescription>
+        </Alert>
       ) : null}
     </div>
   );

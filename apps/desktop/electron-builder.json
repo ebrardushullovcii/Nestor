@@ -9,7 +9,6 @@
   "files": ["out/**/*", "assets/**/*", "node_modules/**/*", "package.json"],
   "asarUnpack": [
     "**/node_modules/onnxruntime-node/bin/**/*",
-    "**/node_modules/sherpa-onnx-*/**/*",
     "**/node_modules/@transcribe-cpp/**/*",
     "**/node_modules/@koromix/koffi-*/**/*"
   ],

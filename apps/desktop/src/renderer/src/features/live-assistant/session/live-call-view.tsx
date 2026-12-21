@@ -1,5 +1,6 @@
 import { AnswerContext } from "../answering/answer-context";
 import { memo } from "react";
+import { cn } from "@renderer/lib/utils";
 
 import { AudioLines, MessagesSquare } from "lucide-react";
 import { callStatus } from "./call-status";
@@ -15,6 +16,9 @@ import { TranscriptList } from "./transcript-list";
 
 const Transcript = memo(TranscriptList);
 const SOURCE = { me: "Microphone", them: "Call audio" } as const;
+/** The transcript and answer pane titles: an icon and a small bold label. */
+const PANE_TITLE =
+  "flex items-center gap-2 text-(length:--text-small) font-semibold";
 
 function Problems(props: { view: LiveViewState; capture: CaptureProblems }) {
   const problems = (["me", "them"] as LiveSpeaker[]).flatMap((speaker) => {
@@ -76,7 +80,12 @@ function CallView(props: {
             ready={view.status.answer.ready}
           >
             {!view.brief ? (
-              <h2 className="flex h-10 shrink-0 items-center gap-2 border-b border-(--border-subtle) px-4 text-[13px] font-semibold">
+              <h2
+                className={cn(
+                  PANE_TITLE,
+                  "h-10 shrink-0 border-b border-(--border-subtle) px-4",
+                )}
+              >
                 <AudioLines className="size-4 text-primary" />
                 Transcript
               </h2>
@@ -110,7 +119,7 @@ function AnswerPane() {
       className="flex min-h-0 min-w-0 flex-col bg-(--surface-panel)"
     >
       <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) pr-3 pl-4">
-        <h2 className="flex items-center gap-2 text-[13px] font-semibold">
+        <h2 className={PANE_TITLE}>
           <MessagesSquare className="size-4 text-primary" />
           Answers
         </h2>

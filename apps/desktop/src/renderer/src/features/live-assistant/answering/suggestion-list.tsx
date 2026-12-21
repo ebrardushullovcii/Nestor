@@ -1,6 +1,10 @@
 import { shortcutHint } from "../settings/shortcut-labels";
 import type { LiveSuggestion } from "@nestor/contracts";
 import { SuggestionButton } from "./suggestion-button";
+import { SUGGESTION } from "../shell/call-styles";
+
+const ACTIONS =
+  "flex justify-end gap-1 popup-short:self-start popup-short:*:size-6.5";
 import { Pencil, SendHorizontal, X } from "lucide-react";
 import { useState, type KeyboardEvent } from "react";
 import { Button } from "@renderer/components/ui/button";
@@ -38,12 +42,15 @@ function EditSuggestion(props: {
       {original !== props.suggestion.text ? (
         <p className="text-xs text-muted-foreground">
           More context arrived. Your edit is preserved.{" "}
-          <button
-            className="underline"
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto p-0 text-xs"
             onClick={() => setDraft(props.suggestion.text)}
           >
             Use latest wording
-          </button>
+          </Button>
         </p>
       ) : null}
       {problem ? <p role="alert">{problem}</p> : null}
@@ -88,7 +95,7 @@ function SuggestionItem({
 }: { suggestion: LiveSuggestion } & SuggestionKeys) {
   const [editing, setEditing] = useState(false);
   return (
-    <li className="call-suggestion grid min-w-0 gap-0.5 rounded-(--radius-panel) border border-(--call-guide) bg-(--surface-panel-raised) px-2.5 py-2">
+    <li className={SUGGESTION}>
       <div className="flex items-start justify-between gap-1">
         <span className="text-xs font-semibold text-primary">
           {suggestion.mixed
@@ -131,10 +138,10 @@ function SuggestionItem({
         />
       ) : (
         <>
-          <p className="text-(length:--text-small) leading-5 [overflow-wrap:anywhere]">
+          <p className="text-(length:--text-small) leading-5 [overflow-wrap:anywhere] popup-short:leading-4">
             {suggestion.text}
           </p>
-          <div className="call-suggestion-actions flex justify-end gap-1">
+          <div data-slot="suggestion-actions" className={ACTIONS}>
             <SuggestionButton
               label="Edit suggestion"
               icon={Pencil}

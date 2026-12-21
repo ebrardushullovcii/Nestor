@@ -53,7 +53,8 @@ export function createLiveAssistantBridge(
 
   return {
     ...coachingBridge(call),
-    testModel: (task) => call(CHANNEL.testModel, task),
+    ...scheduleBridge(ipc, call),
+    ...modelBridge(call),
     cancelAudioTest: () => call(CHANNEL.cancelAudioTest),
     testAudio: (input) => call(CHANNEL.testAudio, input),
     listAudioApplications: () => call(CHANNEL.listAudioApplications),
@@ -84,9 +85,6 @@ export function createLiveAssistantBridge(
     prepare: (input) => call(CHANNEL.prepare, input),
     openPosting: (url) => call(CHANNEL.openPosting, url),
     installSpeechModel: () => call(CHANNEL.installSpeechModel),
-    linkJob: (input) => call(CHANNEL.linkJob, input),
-    listInterviews: () => call(CHANNEL.listInterviews),
-    searchJobs: (input) => call(CHANNEL.searchJobs, input),
     summarize: (id) => call(CHANNEL.summarize, id),
     getState: () => call(CHANNEL.getState),
     onEvent(listener) {
@@ -121,11 +119,55 @@ export function createLiveAssistantBridge(
   };
 }
 
+/** Models, their test call and the provider keys that unlock them. */
+function modelBridge(
+  call: <T>(channel: string, input?: unknown) => Promise<T>,
+): Pick<
+  DesktopLiveAssistantBridge,
+  | "testModel"
+  | "listModels"
+  | "listProviders"
+  | "connectProvider"
+  | "disconnectProvider"
+  | "openProviderKeyPage"
+> {
+  return {
+    testModel: (task) => call(CHANNEL.testModel, task),
+    listModels: () => call(CHANNEL.listModels),
+    listProviders: () => call(CHANNEL.listProviders),
+    connectProvider: (input) => call(CHANNEL.connectProvider, input),
+    disconnectProvider: (id) => call(CHANNEL.disconnectProvider, id),
+    openProviderKeyPage: (id) => call(CHANNEL.openProviderKeyPage, id),
+  };
+}
+
+/** The schedule, job links and what each application sent. */
+function scheduleBridge(
+  ipc: LiveIpc,
+  call: <T>(channel: string, input?: unknown) => Promise<T>,
+): Pick<
+  DesktopLiveAssistantBridge,
+  | "linkJob"
+  | "listInterviews"
+  | "searchJobs"
+  | "sentApplication"
+  | "onOpenRound"
+> {
+  return {
+    linkJob: (input) => call(CHANNEL.linkJob, input),
+    listInterviews: () => call(CHANNEL.listInterviews),
+    searchJobs: (input) => call(CHANNEL.searchJobs, input),
+    sentApplication: (jobId) => call(CHANNEL.sentApplication, jobId),
+    onOpenRound: (listener) => listen(ipc, CHANNEL.openRound, listener),
+  };
+}
+
 function coachingBridge(
   call: <T>(channel: string, input?: unknown) => Promise<T>,
 ): LiveCoachingBridge {
   return {
     markPart: (input) => call(CHANNEL.markPart, input),
+    compactContext: () => call(CHANNEL.compactContext),
     editSpeaker: (input) => call(CHANNEL.editSpeaker, input),
     practice: (input) => call(CHANNEL.practice, input),
     answerAction: (input) => call(CHANNEL.answerAction, input),

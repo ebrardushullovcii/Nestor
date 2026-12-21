@@ -207,7 +207,11 @@ function assistantContentBlocks(
         typeof block.id === "string" &&
         typeof block.name === "string"
       ) {
-        storedCalls.push({ id: block.id, name: block.name, input: block.input });
+        storedCalls.push({
+          id: block.id,
+          name: block.name,
+          input: block.input,
+        });
       }
     }
     if (storedText === text && storedCalls.length === rawCalls.length) {
@@ -706,6 +710,27 @@ function apiKeyFromHeaders(headers: Record<string, string>): string {
 }
 
 /**
+ * Gateways that speak the Messages format (OpenCode, OpenRouter) reject
+ * fields only Anthropic's own API knows: its beta list, server-side
+ * fallbacks and thinking block binding. Everything else goes through as is.
+ */
+function messagesBodyFor(
+  url: string,
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  if (new URL(url).hostname === "api.anthropic.com") return body;
+  const rest = { ...body };
+  delete rest.betas;
+  delete rest.fallbacks;
+  if (isRecord(rest.thinking)) {
+    const thinking = { ...rest.thinking };
+    delete thinking.block_binding;
+    rest.thinking = thinking;
+  }
+  return rest;
+}
+
+/**
  * One streamed attempt through the SDK. The transport owns retries and idle
  * detection. SDK retries are disabled.
  */
@@ -737,7 +762,10 @@ export async function streamMessagesAttempt(input: {
     defaultHeaders: extraHeaders,
   });
   const stream = client.beta.messages.stream(
-    input.body as unknown as MessageCreateParamsStreaming,
+    messagesBodyFor(
+      input.url,
+      input.body,
+    ) as unknown as MessageCreateParamsStreaming,
     { signal: input.signal },
   );
   const observe = () => {

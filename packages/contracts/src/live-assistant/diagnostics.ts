@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { LiveSpeakerSchema } from "./session";
-import type { LiveAudioApplication, LiveModelTask } from "./settings";
+import type {
+  LiveAudioApplication,
+  LiveConnectProvider,
+  LiveModelChoice,
+  LiveModelTask,
+  LiveProviderStatus,
+} from "./settings";
 
 export const LiveAudioTestSchema = z.object({
   speaker: LiveSpeakerSchema,
@@ -33,6 +39,19 @@ export interface LiveDiagnosticBridge {
   testModel(
     task: LiveModelTask,
   ): Promise<{ latencyMs: number; firstTextMs: number | null }>;
+  /** Models from every provider with a saved key, suggested ones first. */
+  listModels(): Promise<readonly LiveModelChoice[]>;
+  /** Every provider the app can call, and whether a key is saved for it. */
+  listProviders(): Promise<readonly LiveProviderStatus[]>;
+  /** Checks the key with the provider, then saves it encrypted; rejects a key the provider refuses. */
+  connectProvider(
+    input: LiveConnectProvider,
+  ): Promise<readonly LiveProviderStatus[]>;
+  disconnectProvider(
+    providerId: string,
+  ): Promise<readonly LiveProviderStatus[]>;
+  /** Opens the provider's own API key page in the browser. */
+  openProviderKeyPage(providerId: string): Promise<void>;
   cancelAudioTest(): Promise<void>;
   testAudio(input: LiveAudioTest): Promise<{ latencyMs: number; text: string }>;
   listAudioApplications(): Promise<
