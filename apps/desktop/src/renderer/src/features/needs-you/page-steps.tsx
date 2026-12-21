@@ -313,7 +313,7 @@ function PageStep(props: {
                 return (
                   <div className="grid min-w-0 gap-1">
                     <p
-                      className={`whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]${clampable && !promptExpanded ? " line-clamp-4" : ""}`}
+                      className={`whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]${clampable && !promptExpanded ? " line-clamp-3" : ""}`}
                     >
                       {text}
                     </p>

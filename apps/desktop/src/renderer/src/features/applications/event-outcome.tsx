@@ -148,6 +148,15 @@ function defaultOutcomeStatus(target: EventOutcomeTarget): TrackerEventStatus {
   if (target.event) {
     const current = effectiveEventStatus(target.event);
     if (current !== "open") return current;
+    // Keep a future interview defaulted to "Scheduled" ("open") so opening the
+    // dialog to jot prep notes does not accidentally mark it Completed.
+    if (
+      target.kind === "interview" &&
+      target.event.dueAt !== null &&
+      Date.parse(target.event.dueAt) > Date.now()
+    ) {
+      return "open";
+    }
   }
   return target.kind === "assessment" ? "submitted" : "completed";
 }

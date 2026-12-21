@@ -1744,10 +1744,9 @@ function UpcomingHeader({
         ) : null}
         {awaitingOutcome > 0 ? (
           <Link
-            className="inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) tabular-nums text-foreground-soft hover:underline focus-ring"
+            className="inline-flex min-h-6 items-center rounded-(--radius-small) bg-(--surface-panel) px-1.5 text-(length:--text-small) tabular-nums text-foreground-soft hover:text-foreground hover:underline focus-ring"
             to={JOB_FINDER_ROUTE_PATHS.schedule}
           >
-            {interviews > 0 ? "· " : ""}
             {awaitingOutcome.toLocaleString()} awaiting outcome
           </Link>
         ) : null}

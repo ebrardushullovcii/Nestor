@@ -1,10 +1,11 @@
-import { TRACKER_STATUS_LABEL, type TrackerRow } from "@nestor/contracts";
+import type { TrackerRow } from "@nestor/contracts";
 import { useEffect, useId, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Input } from "@renderer/components/ui/input";
 import { Label } from "@renderer/components/ui/label";
+import { describeStatus } from "@renderer/features/applications/tracker-format";
 import { describeError } from "@renderer/features/applications/use-application";
 
 import type { ScheduleKind } from "./schedule-model";
@@ -231,7 +232,7 @@ export function ApplicationPicker(props: {
                     {row.company} · {row.title}
                   </span>
                   <span className="truncate text-xs leading-4 text-foreground-soft">
-                    {TRACKER_STATUS_LABEL[row.status]}
+                    {describeStatus(row).label}
                   </span>
                 </button>
               </li>
