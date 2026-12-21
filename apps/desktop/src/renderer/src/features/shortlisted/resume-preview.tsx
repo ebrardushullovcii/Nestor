@@ -269,8 +269,30 @@ export function ResumePaper(
     ) : null);
   // The page at the middle of the desk, for "Page 2 of 3".
   const [page, setPage] = useState(1);
+  // Fallback measured from the rendered iframe's `.page` height whenever the
+  // main-process PDF page counter timed out (`props.pageCount === null`), so a
+  // multi-page resume never falsely displays "1 page" or clips Page 2.
+  const [measuredForHtml, setMeasuredForHtml] = useState<{
+    html: string;
+    pages: number;
+  } | null>(null);
+  const html = "html" in props ? props.html : null;
+  const onMeasuredPages = useCallback(
+    (measuredHtml: string, count: number) => {
+      setMeasuredForHtml((current) =>
+        current && current.html === measuredHtml && current.pages === count
+          ? current
+          : { html: measuredHtml, pages: count },
+      );
+    },
+    [],
+  );
 
-  const pages = Math.max(1, props.pageCount ?? 1);
+  const measuredPages =
+    html !== null && measuredForHtml?.html === html
+      ? measuredForHtml.pages
+      : null;
+  const pages = Math.max(1, props.pageCount ?? measuredPages ?? 1);
   const height = PAGE_HEIGHT * pages;
   const percent = `${Math.round(scale * 100)}%`;
   const readPage = () => {
@@ -294,7 +316,6 @@ export function ResumePaper(
   // A new page, page count or zoom can move the paper under the desk (a
   // shorter page clamps the scroll) before any scroll event says so: read
   // the page again before paint.
-  const html = "html" in props ? props.html : null;
   useLayoutEffect(() => {
     // readPage reads only these and the desk node.
     setPage(readPage());
@@ -427,6 +448,7 @@ export function ResumePaper(
             <PreviewFrames
               html={props.html}
               height={height}
+              onMeasuredPages={onMeasuredPages}
               onPointerDownInside={() =>
                 deskRef.current?.focus({ preventScroll: true })
               }
@@ -453,10 +475,26 @@ export function ResumePaper(
 // iframe loads off-screen and calls `onStagedReady(html)` in the same batch
 // as flipping `visible`, so the pane header, tier pill, CTAs and paper swap
 // in one atomic frame with zero identity desync.
+function measureFramePages(frame: HTMLIFrameElement): number | null {
+  const doc = frame.contentDocument;
+  if (!doc) return null;
+  const pageEl = doc.querySelector<HTMLElement>(".page") ?? doc.body;
+  if (!pageEl) return null;
+  const measuredHeight = Math.max(
+    pageEl.scrollHeight,
+    Math.ceil(pageEl.getBoundingClientRect().height),
+  );
+  if (!Number.isFinite(measuredHeight) || measuredHeight <= 0) return null;
+  // 8px tolerance prevents tiny subpixel rounding on a full 1-page resume
+  // from spuriously reporting 2 pages.
+  return Math.max(1, Math.ceil((measuredHeight - 8) / PAGE_HEIGHT));
+}
+
 function PreviewFrames(props: {
   html: string;
   stagedHtml?: string | null | undefined;
   onStagedReady?: ((html: string) => void) | undefined;
+  onMeasuredPages?: ((html: string, pages: number) => void) | undefined;
   height: number;
   scale: number;
   title: string;
@@ -576,6 +614,21 @@ function PreviewFrames(props: {
             onLoad={(event) => {
               const frame = event.currentTarget;
               bind(frame);
+              const reportMeasuredPages = () => {
+                const measured = measureFramePages(frame);
+                if (measured !== null) {
+                  latest.current.onMeasuredPages?.(html, measured);
+                }
+              };
+              reportMeasuredPages();
+              const fonts = frame.contentDocument?.fonts;
+              if (fonts?.ready) {
+                void fonts.ready.then(() => {
+                  if (frames.current.get(html) === frame) {
+                    reportMeasuredPages();
+                  }
+                });
+              }
               const framesToWait: 1 | 2 = initialLoadedRef.current ? 1 : 2;
               afterFrames(framesToWait, () => {
                 if (html === latest.current.stagedHtml) {

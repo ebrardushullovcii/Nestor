@@ -508,14 +508,28 @@ export function nextSteps(
     !live.search?.fitWaitingOnApply
       ? (live.search.fitChecking ?? 0)
       : 0;
-  if (stopped)
+  if (stopped) {
+    const allCheckedFailed =
+      stopped.sourcesDone > 0 && stopped.sourcesFailed >= stopped.sourcesDone;
+    const progressSummary = allCheckedFailed
+      ? `${stopped.sourcesFailed.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} failed to read; ${plural(stopped.unfinished, "site")} left to check.`
+      : stopped.sourcesFailed > 0
+        ? `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} checked (${stopped.sourcesFailed.toLocaleString()} failed); ${plural(stopped.unfinished, "site")} left to check.`
+        : `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} checked; ${plural(stopped.unfinished, "site")} left to check.`;
+    const savedNote = allCheckedFailed
+      ? "Earlier saved jobs are kept."
+      : "Jobs found so far are kept.";
+    const nextAction = allCheckedFailed
+      ? "Open Find jobs to retry failed and unfinished sites."
+      : `Open Find jobs to continue ${stopped.unfinished === 1 ? "the unfinished site" : "unfinished sites"}.`;
     steps.push({
       id: "search-stopped",
       text: "Your search stopped early",
-      detail: `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} checked; ${plural(stopped.unfinished, "site")} left to check. Jobs found so far are kept.${pendingFit > 0 ? ` ${plural(pendingFit, "saved job")} also ${pendingFit === 1 ? "needs" : "need"} a fit score.` : ""} Open Find jobs to continue ${stopped.unfinished === 1 ? "the unfinished site" : "unfinished sites"}.`,
+      detail: `${progressSummary} ${savedNote}${pendingFit > 0 ? ` ${plural(pendingFit, "saved job")} also ${pendingFit === 1 ? "needs" : "need"} a fit score.` : ""} ${nextAction}`,
       action: "Open Find jobs",
       to: JOB_FINDER_ROUTE_PATHS.discovery,
     });
+  }
   else if (pendingFit > 0)
     steps.push({
       id: "fit-pending",
@@ -1270,7 +1284,10 @@ function HomeDashboard(props: {
 export function firstRunPath(
   summary: HomeSummary,
   setupStatus: ProfileSetupStatus | null,
-  searchStatus: Pick<JobSearchStatus, "search" | "parked"> | null = null,
+  searchStatus:
+    | (Pick<JobSearchStatus, "search" | "parked"> &
+        Partial<Pick<JobSearchStatus, "progress">>)
+    | null = null,
 ): {
   id: string;
   text: string;
@@ -1306,7 +1323,9 @@ export function firstRunPath(
         : searching
           ? "Searching now. Every job found is checked for fit."
           : stopped
-            ? `Stopped with ${plural(stopped.unfinished, "site")} left to search. Open Find jobs to continue.`
+            ? stopped.sourcesFailed > 0
+              ? `Stopped with ${plural(stopped.sourcesFailed, "failed site")} and ${plural(stopped.unfinished, "site")} left to search. Open Find jobs to retry.`
+              : `Stopped with ${plural(stopped.unfinished, "site")} left to search. Open Find jobs to continue.`
             : "Every job found is checked for fit.",
       done: searched && !paused && !searching && !stopped,
       ...(paused || stopped ? { warning: true } : {}),

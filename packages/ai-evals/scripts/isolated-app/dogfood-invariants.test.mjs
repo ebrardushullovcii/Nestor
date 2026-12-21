@@ -3561,8 +3561,21 @@ test("cross-screen needs_approval count parity and cold Shortlisted first-paint 
     firstRowHasReadyDraft: true,
     hasIframe: true,
     canvasText: "Page 1 of 2 Click any line to edit it",
+    pageCountText: "Page 1 of 2",
+    iframeMeasuredPages: 2,
   });
   assert.equal(cleanPaint.ok, true);
+
+  const falseOnePage = evaluateColdShortlistedFirstPaint({
+    applicable: true,
+    firstRowHasReadyDraft: true,
+    hasIframe: true,
+    canvasText: "1 page Click any line to edit it",
+    pageCountText: "1 page",
+    iframeMeasuredPages: 2,
+  });
+  assert.equal(falseOnePage.ok, false);
+  assert.ok(falseOnePage.issues.some((i) => i.kind === "cold_shortlisted_page_count_mismatch"));
 
   // Regression: catch raw colon evidence IDs in assumption text without flagging prose
   const leakHits = scanForRawDevText(

@@ -205,6 +205,8 @@ export function evaluateColdShortlistedFirstPaint({
   firstRowHasReadyDraft = false,
   hasIframe = false,
   canvasText = "",
+  pageCountText = "",
+  iframeMeasuredPages = null,
 } = {}) {
   const trimmed = String(canvasText || "").trim();
   const errorMatch = trimmed.match(COLD_PREVIEW_ERROR_PATTERN);
@@ -220,6 +222,20 @@ export function evaluateColdShortlistedFirstPaint({
     issues.push({
       kind: "cold_shortlisted_first_row_missing_iframe",
       excerpt: trimmed.slice(0, 160),
+    });
+  }
+  const normalizedPageCount = String(pageCountText || "").trim();
+  if (
+    applicable &&
+    hasIframe &&
+    typeof iframeMeasuredPages === "number" &&
+    iframeMeasuredPages >= 2 &&
+    /^1\s+page$/i.test(normalizedPageCount)
+  ) {
+    issues.push({
+      kind: "cold_shortlisted_page_count_mismatch",
+      displayed: normalizedPageCount,
+      measuredPages: iframeMeasuredPages,
     });
   }
   return {
