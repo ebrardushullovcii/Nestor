@@ -323,23 +323,22 @@ export function createLocalJobFinderDocumentManager(
         throw new Error("Preview rendering failed in desktop test mode.");
       }
 
-      const rendered = options.renderResumeHtml
-        ? await options.renderResumeHtml({
-            renderDocument: input.renderDocument,
-            settings: input.settings,
-            templateId: input.templateId,
-          })
-        : {
-            previewHtml: renderResumeTemplateHtml(input, { mode: "preview" }),
-            exportHtml: renderResumeTemplateHtml(input),
-          };
+      const html = options.renderResumeHtml
+        ? (
+            await options.renderResumeHtml({
+              renderDocument: input.renderDocument,
+              settings: input.settings,
+              templateId: input.templateId,
+            })
+          ).previewHtml
+        : renderResumeTemplateHtml(input, { mode: "preview" });
       throwIfPreviewAborted(signal);
       // Do not spawn hidden Chromium BrowserWindow + printToPDF processes during
       // interactive preview browsing or prefetch: on Windows that contends with
       // the main window's GPU/compositor and stalls scrolling. The preview iframe
       // (`measureFramePages`) measures exact page count directly on load in <1ms;
       // real PDF write/export still runs `renderPdfFromHtml` + `inspectLocalPdf`.
-      return { html: rendered.previewHtml, warnings: [], pageCount: null };
+      return { html, warnings: [], pageCount: null };
     },
     /**
      * Renders the letter through the same window-and-print path the resume

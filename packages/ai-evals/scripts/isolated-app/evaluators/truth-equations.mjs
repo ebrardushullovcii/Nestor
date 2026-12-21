@@ -851,20 +851,50 @@ export function readSqlTruthSnapshot(sqlitePath) {
       // `readyToApply` and `resume-commands.ts` `bulkApplyReadyWithoutEmployerBlockersCount`
       // (excluding jobs whose normalized employer has an open non-archived
       // sibling `needs_you` task).
+      // Match `@nestor/contracts` `normalizeEmployerKey` verbatim (including
+      // diacritic folding, C++/C# normalization, and trailing `EMPLOYER_SUFFIXES`).
+      const EMPLOYER_SUFFIXES = new Set([
+        "inc", "incorporated", "llc", "llp", "ltd", "limited", "gmbh", "ag",
+        "ug", "kg", "se", "bv", "nv", "ab", "as", "asa", "aps", "oy", "oyj",
+        "pty", "sa", "sas", "sarl", "sl", "spa", "srl", "plc", "corp",
+        "corporation", "co", "company", "group", "holding", "holdings",
+        "services", "labs", "technologies", "technology", "software",
+        "solutions", "systems", "international", "global", "deutschland",
+        "germany", "europe", "uk", "us", "usa",
+      ]);
       const normalizeEmployerKeySql = (company) => {
-        const cleaned = String(company ?? "")
+        const folded = String(company ?? "")
           .normalize("NFKC")
+          .replace(
+            /(?<![\p{L}\p{N}])[a-z](?:\s*\.\s*[a-z])+\.?(?![\p{L}\p{N}])/giu,
+            (abbr) => {
+              const suffix = abbr.replace(/[.\s]/gu, "").toLowerCase();
+              return EMPLOYER_SUFFIXES.has(suffix) ? suffix : abbr;
+            },
+          )
+          .normalize("NFD")
+          .replace(/\p{M}+/gu, "")
+          .replace(/(^|[^a-z0-9])c\s*\+\s*\+(?=$|[^a-z0-9])/gi, "$1cplusplus")
+          .replace(/(^|[^a-z0-9])c\s*#(?=$|[^a-z0-9])/gi, "$1csharp")
           .toLowerCase()
           .replace(/[^\p{L}\p{N}]+/gu, " ")
           .trim();
+        if (!folded) return null;
+        const tokens = folded.split(" ");
+        while (tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens[tokens.length - 1])) {
+          tokens.pop();
+        }
+        const key = tokens.join(" ");
         if (
-          !cleaned ||
-          cleaned === "company not stated" ||
-          cleaned === "company not stated on card"
+          [...tokens.join("")].length < 3 ||
+          folded === "company not stated" ||
+          folded === "company not stated on card" ||
+          key === "company not stated" ||
+          key === "company not stated on card"
         ) {
           return null;
         }
-        return cleaned;
+        return key;
       };
       const openEmployerJobsByKey = new Map();
       if (hasApps && hasNeedsYou && hasAppNeedsYou) {

@@ -20278,11 +20278,18 @@ export async function runGateD_SmoothnessClip({
         1_400,
         Math.floor(remainingBudgetMs / remainingSegments),
       );
-      const segDeadline =
-        idx === clipSegments.length - 1
-          ? startedAt + scrollBudgetMs
-          : Math.min(startedAt + scrollBudgetMs, Date.now() + segBudgetMs);
-      if (Date.now() >= segDeadline) break;
+      const computePostNavDeadline = () => {
+        const now = Date.now();
+        const minScrollWindowMs = 900;
+        const cap =
+          idx === clipSegments.length - 1
+            ? Math.max(startedAt + scrollBudgetMs, now + minScrollWindowMs)
+            : Math.min(
+                Math.max(startedAt + scrollBudgetMs, now + minScrollWindowMs),
+                now + Math.max(minScrollWindowMs, segBudgetMs - 250),
+              );
+        return cap;
+      };
 
       if (seg === "Find jobs") {
         if (idx > 0) {
@@ -20292,7 +20299,7 @@ export async function runGateD_SmoothnessClip({
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
           recordInputEvent("nav_done", "Find jobs");
         }
-        const res = await scrollSmoothlyUntil("Find jobs", segDeadline);
+        const res = await scrollSmoothlyUntil("Find jobs", computePostNavDeadline());
         if (!res?.skippedEmpty) lastPopulatedSegment = "Find jobs";
       } else if (seg === "Shortlisted") {
         if (idx > 0) {
@@ -20302,7 +20309,7 @@ export async function runGateD_SmoothnessClip({
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
           recordInputEvent("nav_done", "Shortlisted");
         }
-        const res = await scrollSmoothlyUntil("Shortlisted", segDeadline);
+        const res = await scrollSmoothlyUntil("Shortlisted", computePostNavDeadline());
         if (res?.skippedEmpty) {
           shortlistedEmpty = true;
         } else {
@@ -20316,7 +20323,7 @@ export async function runGateD_SmoothnessClip({
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
           recordInputEvent("nav_done", "Shortlisted", { phase: "paper" });
         }
-        const res = await scrollSmoothlyUntil("Shortlisted:paper", segDeadline, {
+        const res = await scrollSmoothlyUntil("Shortlisted:paper", computePostNavDeadline(), {
           readScroll: readResumePaperScrollTop,
         });
         if (!res?.skippedEmpty) lastPopulatedSegment = "Shortlisted:paper";
@@ -20328,7 +20335,7 @@ export async function runGateD_SmoothnessClip({
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
           recordInputEvent("nav_done", "Applications");
         }
-        const res = await scrollSmoothlyUntil("Applications", segDeadline);
+        const res = await scrollSmoothlyUntil("Applications", computePostNavDeadline());
         if (!res?.skippedEmpty) lastPopulatedSegment = "Applications";
       } else if (seg === "Schedule") {
         if (idx > 0) {
@@ -20337,7 +20344,8 @@ export async function runGateD_SmoothnessClip({
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
           recordInputEvent("nav_done", "Schedule");
         }
-        const res = await scrollSmoothlyUntil("Schedule", segDeadline);
+        const schedDeadline = computePostNavDeadline();
+        const res = await scrollSmoothlyUntil("Schedule", schedDeadline);
         if (!res?.skippedEmpty) {
           lastPopulatedSegment = "Schedule";
         } else if (
@@ -20347,7 +20355,7 @@ export async function runGateD_SmoothnessClip({
           !wantApplications
         ) {
           for (const pat of [/^Past(?:\s|\d|$)/i, /^Upcoming(?:\s|\d|$)/i]) {
-            if (Date.now() >= segDeadline) break;
+            if (Date.now() >= schedDeadline) break;
             const tabLoc = page
               .locator('main [role="radio"]:visible, main [role="tab"]:visible, main button:visible')
               .filter({ hasText: pat })
@@ -20361,7 +20369,8 @@ export async function runGateD_SmoothnessClip({
           }
         }
       } else {
-        const res = await scrollSmoothlyUntil(seg, segDeadline);
+        const customDeadline = computePostNavDeadline();
+        const res = await scrollSmoothlyUntil(seg, customDeadline);
         if (!res?.skippedEmpty) {
           lastPopulatedSegment = seg;
         } else {
@@ -20374,7 +20383,7 @@ export async function runGateD_SmoothnessClip({
             /^Workbench(?:\s|\d|$)/i,
           ];
           for (const pat of tabPatterns) {
-            if (Date.now() >= segDeadline) break;
+            if (Date.now() >= customDeadline) break;
             const tabLoc = page
               .locator('main [role="radio"]:visible, main [role="tab"]:visible, main a:visible, main button:visible')
               .filter({ hasText: pat })
@@ -20386,8 +20395,8 @@ export async function runGateD_SmoothnessClip({
               await page.waitForTimeout(350);
               const subSnap = await readPrimaryScrollTop(page);
               if (!shouldSkipEmptySmoothnessPane(subSnap)) {
-                if (Date.now() < segDeadline) {
-                  await scrollSmoothlyUntil(`${seg}:${tabText}`, segDeadline);
+                if (Date.now() < customDeadline) {
+                  await scrollSmoothlyUntil(`${seg}:${tabText}`, customDeadline);
                 }
               }
             }

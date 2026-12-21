@@ -3851,7 +3851,7 @@ test("Dec 21 escape guards catch contradictory Needs you caught-up copy, Shortli
     assert.equal(result.falseFitStaleMatches, 1);
     assert.equal(result.ok, false);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -4091,20 +4091,30 @@ test("readSqlTruthSnapshot matches real product schema (dismissed=0, HELD_UP_BY_
       INSERT INTO jobs VALUES (14, 'shortlisted', 2000, 'Xi', 'SWE', NULL);
       INSERT INTO applications (id, job_id, state, error, updated_at) VALUES (140, 14, 'ready', NULL, 2000);
       INSERT INTO application_details VALUES (140, '{"summary":"Checked not eligible note and filled form"}', '{"answers":[{"q":"x","a":"y"}],"attachments":[]}');
+
+      -- Job 15 & 16: Approved job at 'Nimbus Systems Inc.' blocked behind open sibling Needs you task at 'Nimbus'
+      INSERT INTO jobs VALUES (15, 'resume', 2000, 'Nimbus Systems Inc.', 'Staff SWE', NULL);
+      INSERT INTO resumes VALUES (15, 'tailored', 'ready', 2000, 2000, '{"ok":true}');
+      INSERT INTO jobs VALUES (16, 'applied', 2000, 'Nimbus', 'SWE', NULL);
+      INSERT INTO applications (id, job_id, state, updated_at) VALUES (160, 16, 'needs_you', 2000);
+      INSERT INTO needs_you VALUES (160, 'question', NULL, NULL);
+      INSERT INTO application_needs_you VALUES (160, 0, 'notice', 160);
     `);
     db.close();
 
     const snap = readSqlTruthSnapshot(dbPath);
     assert.equal(snap.available, true);
     assert.equal(snap.sqlActiveInFlight, 1);
-    assert.equal(snap.sqlBulkApplyReadyApprovedCount, 3);
-    assert.deepEqual(snap.sqlBulkApplyReadyApprovedIds, [1, 2, 10]);
+    assert.equal(snap.sqlBulkApplyReadyApprovedCount, 4);
+    assert.deepEqual(snap.sqlBulkApplyReadyApprovedIds, [1, 2, 10, 15]);
+    assert.equal(snap.sqlBulkApplyReadyUnblockedCount, 3);
+    assert.deepEqual(snap.sqlBulkApplyReadyUnblockedIds, [1, 2, 10]);
     assert.equal(snap.sqlActionableReadyApplicationsCount, 2);
     assert.equal(snap.sqlUnfilledOrStaleReadyCount, 2);
     assert.deepEqual(snap.sqlArchivedTrackerJobIds, [7, 8, 12]);
     assert.deepEqual(snap.sqlArchivedAnswerRunJobIds, [7]);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
