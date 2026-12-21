@@ -16,7 +16,15 @@ import {
 } from "@nestor/contracts";
 
 import type { JobStore } from "./job-store";
-import { ACTIONABLE_READY_APPLICATION } from "./application-send-review";
+import {
+  ACTIONABLE_READY_APPLICATION,
+  IN_SEND_REVIEW,
+  reviewQueue,
+} from "./application-send-review";
+import {
+  buildEmployerNeedsYouSummaryForJob,
+  readOpenEmployerNeedsYouRows,
+} from "./employer-needs-you";
 import {
   SCHEDULE_NOT_PASSED_SQL,
   scheduleNotPassedParams,
@@ -30,7 +38,6 @@ import {
   createTrackerStore,
   HELD_UP_BY_NEEDS_YOU,
   SCHEDULE_NEEDS_A_DATE,
-  UNCONFIRMED_SEND,
 } from "./tracker";
 
 const DAY_MS = 86_400_000;
@@ -153,7 +160,7 @@ export function createHomeStore(store: JobStore) {
         ...(Object.keys(exclusionKinds).length > 0 ? { exclusionKinds } : {}),
       };
 
-      const count = (query: string, ...params: number[]) =>
+      const count = (query: string, ...params: (number | string)[]) =>
         (sql(query).get(...params) as { n: number }).n;
       // Partition work once so a queued access handoff is never counted twice.
       const { active, waitingOnYou, ready, resumeApproval } = sql(
@@ -277,16 +284,32 @@ export function createHomeStore(store: JobStore) {
         `SELECT COUNT(*) AS n FROM tracker t WHERE ${SCHEDULE_NEEDS_A_DATE}`,
       );
 
+      // Match Shortlisted > Approved's default bulk-apply count by excluding
+      // approved jobs at employers with open non-archived Needs you tasks.
+      const openEmployerRows = readOpenEmployerNeedsYouRows(store);
+      const bulkReadyCandidates = sql(
+        `SELECT j.id, j.company FROM jobs j JOIN resumes r ON r.job_id = j.id
+         WHERE j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL
+           AND ${CAN_QUEUE_BULK_APPLICATION}`,
+      ).all() as Array<{ id: number; company: string }>;
+      const readyToApply =
+        openEmployerRows.length === 0
+          ? bulkReadyCandidates.length
+          : bulkReadyCandidates.filter(
+              (candidate) =>
+                !buildEmployerNeedsYouSummaryForJob(
+                  openEmployerRows,
+                  candidate.id,
+                  candidate.company,
+                ),
+            ).length;
+
       return {
         jobs,
         tracker: tracker.counts(),
         resumes,
         shortlisted,
-        readyToApply: count(
-          `SELECT COUNT(*) AS n FROM jobs j JOIN resumes r ON r.job_id = j.id
-           WHERE j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL
-             AND ${CAN_QUEUE_BULK_APPLICATION}`,
-        ),
+        readyToApply,
         applyWorking: active + waitingOnYou + ready + resumeApproval,
         applyWaiting: {
           ...(resumeApproval ? { resumeApproval } : {}),
@@ -320,10 +343,13 @@ export function createHomeStore(store: JobStore) {
           now + UPCOMING_MS,
         ),
         ...(undatedScheduleCount ? { undatedScheduleCount } : {}),
-        // The rows Applications' "Follow-ups due" and "Quiet" filters list.
+        // Only unconfirmed sends currently actionable in Needs you (matching
+        // reviewQueue(sql)), so pending automatic receipt checks never cause a
+        // cold-boot mismatch between Home and the Needs you badge.
         unconfirmed: count(
-          `SELECT COUNT(*) AS n FROM tracker t JOIN applications a ON a.job_id = t.job_id
-           WHERE t.archived_at IS NULL AND ${UNCONFIRMED_SEND}`,
+          `SELECT COUNT(*) AS n FROM applications a
+           WHERE ${IN_SEND_REVIEW}`,
+          reviewQueue(sql),
         ),
         recentChanges: tracker.replyChanges(3),
         followUpsDue: count(

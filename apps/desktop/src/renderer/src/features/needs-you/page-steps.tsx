@@ -135,6 +135,7 @@ function PageStep(props: {
   const [status, setStatus] = useState<string | null>(null);
   const [openedHere, setOpenedHere] = useState(false);
   const [showResources, setShowResources] = useState(false);
+  const [promptExpanded, setPromptExpanded] = useState(false);
 
   // A stale browser-reconnect error clears once the pinned browser is back.
   useClearBrowserReconnectError(status, setStatus);
@@ -305,11 +306,33 @@ function PageStep(props: {
         />
         <div className="grid min-w-0 flex-1 gap-1">
           <h4 className="font-medium">{title}</h4>
-          {!onlyFailures && task.prompt.trim() ? (
-            <p className="whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
-              {handoffText(task.prompt, record)}
-            </p>
-          ) : null}
+          {!onlyFailures && task.prompt.trim()
+            ? (() => {
+                const text = handoffText(task.prompt, record);
+                const clampable = text.length > 260;
+                return (
+                  <div className="grid min-w-0 gap-1">
+                    <p
+                      className={`whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]${clampable && !promptExpanded ? " line-clamp-4" : ""}`}
+                    >
+                      {text}
+                    </p>
+                    {clampable ? (
+                      <div>
+                        <button
+                          aria-expanded={promptExpanded}
+                          className="inline-flex min-h-6 items-center rounded-(--radius-small) text-xs font-medium text-foreground-soft underline decoration-current/40 underline-offset-2 hover:text-foreground focus-ring"
+                          onClick={() => setPromptExpanded((open) => !open)}
+                          type="button"
+                        >
+                          {promptExpanded ? "Show less" : "Show full instructions"}
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })()
+            : null}
           {waiting ? (
             <p className="text-(length:--text-small) text-foreground-muted">
               {waiting.title} · {waiting.company}

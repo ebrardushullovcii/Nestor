@@ -158,6 +158,11 @@ async function runW1ShortlistedApprovedBulkParity({
         return {
           total: Number(res?.total ?? rows.length),
           bulkApplyReadyCount: Number(res?.bulkApplyReadyCount ?? 0),
+          bulkApplyReadyWithoutEmployerBlockersCount: Number(
+            res?.bulkApplyReadyWithoutEmployerBlockersCount ??
+              res?.bulkApplyReadyCount ??
+              0,
+          ),
           bulkEligibleIds: rows.filter((r) => r?.canApplyInBulk).map((r) => Number(r.id)),
           rowIds: rows.map((r) => Number(r.id)),
         };
@@ -165,6 +170,8 @@ async function runW1ShortlistedApprovedBulkParity({
       .catch(() => null);
 
     observed.preloadBulkReadyCount = approvedList?.bulkApplyReadyCount ?? null;
+    observed.preloadUnblockedBulkReadyCount =
+      approvedList?.bulkApplyReadyWithoutEmployerBlockersCount ?? null;
     observed.approvedRowCount = approvedList?.total ?? 0;
 
     if (
@@ -174,6 +181,16 @@ async function runW1ShortlistedApprovedBulkParity({
     ) {
       failures.push(
         `w1:preload_bulk_ready_mismatch(preload=${approvedList.bulkApplyReadyCount},sql=${sqlTruth.sqlBulkApplyReadyApprovedCount})`,
+      );
+    }
+    if (
+      typeof sqlTruth.sqlBulkApplyReadyUnblockedCount === "number" &&
+      approvedList &&
+      approvedList.bulkApplyReadyWithoutEmployerBlockersCount !==
+        sqlTruth.sqlBulkApplyReadyUnblockedCount
+    ) {
+      failures.push(
+        `w1:preload_unblocked_bulk_ready_mismatch(preload=${approvedList.bulkApplyReadyWithoutEmployerBlockersCount},sql=${sqlTruth.sqlBulkApplyReadyUnblockedCount})`,
       );
     }
 
@@ -196,14 +213,15 @@ async function runW1ShortlistedApprovedBulkParity({
         const activeMain = [...document.querySelectorAll("main")].find(
           (el) => !el.closest('[data-kept-route="hidden"], [inert]'),
         );
-        const header = activeMain?.querySelector(
-          "[data-page-header-actions], header",
-        );
-        const btn = header
-          ? [...header.querySelectorAll("button, [data-shortlisted-apply-status]")].find(
+        const btn = activeMain
+          ? [
+              ...activeMain.querySelectorAll(
+                "button, [data-shortlisted-apply-status]",
+              ),
+            ].find(
               (el) =>
                 (el.checkVisibility?.() ?? el.offsetParent !== null) &&
-                /\b(Apply to|Fill \d|No jobs ready|No forms ready|needs? approval)\b/i.test(
+                /^(?:Apply to \d|Fill \d|No jobs ready|No forms ready|\d[\d,]* needs? approval)/i.test(
                   (el.textContent || "").trim(),
                 ),
             )
@@ -223,6 +241,22 @@ async function runW1ShortlistedApprovedBulkParity({
       .catch(() => ({ headerBulkLabel: null, approvedTabDomCount: null }));
     observed.headerBulkLabel = domHeaderInfo.headerBulkLabel;
     observed.approvedTabDomCount = domHeaderInfo.approvedTabDomCount;
+    if (
+      typeof approvedList?.bulkApplyReadyWithoutEmployerBlockersCount === "number" &&
+      approvedList.bulkApplyReadyWithoutEmployerBlockersCount > 0 &&
+      domHeaderInfo.headerBulkLabel
+    ) {
+      const m = domHeaderInfo.headerBulkLabel.match(/^(?:Apply to|Fill)\s+(\d[\d,]*)/i);
+      if (m) {
+        const visibleBulkCount = Number(m[1].replaceAll(",", ""));
+        assertions.push(`header_bulk_button=${domHeaderInfo.headerBulkLabel}`);
+        if (visibleBulkCount !== approvedList.bulkApplyReadyWithoutEmployerBlockersCount) {
+          failures.push(
+            `w1:header_bulk_button_mismatch(ui=${visibleBulkCount},expected=${approvedList.bulkApplyReadyWithoutEmployerBlockersCount},label=${domHeaderInfo.headerBulkLabel})`,
+          );
+        }
+      }
+    }
 
     const visibleRows = await page
       .locator("main [data-list-row-id]:visible")
@@ -523,6 +557,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
 
   const setAndClearFilterProbe = async ({
     screenName,
+    expectedRoutePrefix,
     hashForJob,
     pickRows,
     prepareScreen,
@@ -574,7 +609,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
       //    targetId is hidden even when all visible rows share one employer.
       const searchInput = page
         .locator(
-          'main input[type="search"]:visible, main input[placeholder*="Search" i]:visible, main input[placeholder*="Filter" i]:visible, main input[placeholder*="Company" i]:visible',
+          'main input[type="search"]:visible, main input[placeholder*="Find a job" i]:visible, main input[placeholder*="Search" i]:visible, main input[placeholder*="Filter" i]:visible, main input[placeholder*="Company" i]:visible',
         )
         .first();
       if ((await searchInput.count().catch(() => 0)) > 0) {
@@ -605,6 +640,18 @@ async function runW3DirtyKeptAliveDeepLinkStress({
       }, targetHash);
       await page.waitForTimeout(650);
 
+      const landedHash = await page
+        .evaluate(() => String(window.location.hash || ""))
+        .catch(() => "");
+      if (
+        expectedRoutePrefix &&
+        !landedHash.startsWith(expectedRoutePrefix)
+      ) {
+        failures.push(
+          `w3:${screenName}_unexpected_redirect(jobId=${targetId},expected=${expectedRoutePrefix},actual=${landedHash})`,
+        );
+      }
+
       const detailVisible = await page
         .evaluate((id) => {
           const detail = document.querySelector(
@@ -629,7 +676,10 @@ async function runW3DirtyKeptAliveDeepLinkStress({
         );
       }
     } finally {
-      // Restore clean unfiltered state (employer filter chip + search input)
+      // Always clean up on `screenName` itself (never leave stale filters behind
+      // if a deep link redirected away from `screenName`).
+      await navTo(page, screenName).catch(() => {});
+      await page.waitForTimeout(250);
       const clearCompanyBtn = page
         .locator(
           'main [data-company-filter-bar] button[aria-label^="Clear employer filter"]:visible, main [data-company-filter-bar] button:visible',
@@ -639,23 +689,25 @@ async function runW3DirtyKeptAliveDeepLinkStress({
         await clearCompanyBtn.click({ timeout: 3_000 }).catch(() => {});
         await page.waitForTimeout(200);
       }
+      const inputNow = page
+        .locator(
+          'main input[type="search"]:visible, main input[placeholder*="Find a job" i]:visible, main input[placeholder*="Search" i]:visible, main input[placeholder*="Filter" i]:visible, main input[placeholder*="Company" i]:visible',
+        )
+        .first();
+      if ((await inputNow.count().catch(() => 0)) > 0) {
+        const curVal = await inputNow.inputValue().catch(() => "");
+        if (curVal) {
+          await inputNow.fill("").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+      }
       const clearBtn = page
         .locator("main button:visible")
-        .filter({ hasText: /^Clear(?:\s+filters?)?$/i })
+        .filter({ hasText: /^(?:Clear(?:\s+filters?)?|Show all employers)$/i })
         .first();
       if ((await clearBtn.count().catch(() => 0)) > 0) {
         await clearBtn.click({ timeout: 3_000 }).catch(() => {});
         await page.waitForTimeout(200);
-      } else {
-        const inputNow = page
-          .locator(
-            'main input[type="search"]:visible, main input[placeholder*="Search" i]:visible, main input[placeholder*="Filter" i]:visible, main input[placeholder*="Company" i]:visible',
-          )
-          .first();
-        if ((await inputNow.count().catch(() => 0)) > 0) {
-          await inputNow.fill("").catch(() => {});
-          await page.waitForTimeout(200);
-        }
       }
       if (restoreScreen) await restoreScreen();
     }
@@ -678,14 +730,67 @@ async function runW3DirtyKeptAliveDeepLinkStress({
     if (inScope("find-jobs") || inScope("home")) {
       await setAndClearFilterProbe({
         screenName: "Find jobs",
+        expectedRoutePrefix: "#/job-finder/discovery",
         hashForJob: (id) => `#/job-finder/discovery?job=${id}`,
-        pickRows: pickVisibleRows,
+        prepareScreen: async () => {
+          // Ensure Find jobs is on the `Found` tab with clean filters before
+          // picking a target row so `?job=` stays on Find jobs instead of
+          // redirecting an `applied`/`resume` job to Applications/Shortlisted.
+          const foundTab = page
+            .locator('main [role="tab"]:visible, main [role="radio"]:visible, main button:visible')
+            .filter({ hasText: /^Found(?:\s|\d|$)/i })
+            .first();
+          if ((await foundTab.count().catch(() => 0)) > 0) {
+            await foundTab.click({ timeout: 3_000 }).catch(() => {});
+            await page.waitForTimeout(300);
+          }
+          const clearCompany = page
+            .locator('main [data-company-filter-bar] button:visible')
+            .first();
+          if ((await clearCompany.count().catch(() => 0)) > 0) {
+            await clearCompany.click({ timeout: 2_000 }).catch(() => {});
+            await page.waitForTimeout(200);
+          }
+          const searchBox = page
+            .locator('main input[type="search"]:visible, main input[placeholder*="Find a job" i]:visible')
+            .first();
+          if ((await searchBox.count().catch(() => 0)) > 0) {
+            const val = await searchBox.inputValue().catch(() => "");
+            if (val) {
+              await searchBox.fill("").catch(() => {});
+              await page.waitForTimeout(200);
+            }
+          }
+        },
+        pickRows: async () => {
+          // Prefer genuine `stage === "found"` rows via preload so we never
+          // accidentally pick a redirected job even if tabs look similar.
+          const foundPage = await page
+            .evaluate(async () => {
+              const res = await window.nestor?.jobs?.run?.("list_jobs", {
+                stage: "found",
+                limit: 10,
+              });
+              return Array.isArray(res?.rows)
+                ? res.rows.map((r) => ({ id: Number(r.id), text: String(r.title ?? "") }))
+                : [];
+            })
+            .catch(() => []);
+          const visible = await pickVisibleRows();
+          if (foundPage.length > 0 && visible.length > 0) {
+            const foundIds = new Set(foundPage.map((r) => r.id));
+            const visibleFound = visible.filter((r) => foundIds.has(r.id));
+            if (visibleFound.length > 0) return visibleFound;
+          }
+          return visible;
+        },
       });
     }
 
     if (inScope("shortlisted") || inScope("home")) {
       await setAndClearFilterProbe({
         screenName: "Shortlisted",
+        expectedRoutePrefix: "#/job-finder/review-queue",
         hashForJob: (id) => `#/job-finder/review-queue?jobId=${id}`,
         prepareScreen: async () => {
           await ensureShortlistedPopulatedTab(page).catch(() => {});
@@ -697,6 +802,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
     if (inScope("applications") || inScope("home")) {
       await setAndClearFilterProbe({
         screenName: "Applications",
+        expectedRoutePrefix: "#/job-finder/applications",
         hashForJob: (id) => `#/job-finder/applications?jobId=${id}`,
         prepareScreen: async () => {
           await ensureApplicationsAllFilter(page).catch(() => {});
@@ -1263,9 +1369,12 @@ async function runW6TruthEquationSweep({
               ? approvedList.rows.length
               : null,
         shortlistedApprovedBulkReadyCount:
-          typeof approvedList?.bulkApplyReadyCount === "number"
-            ? approvedList.bulkApplyReadyCount
-            : null,
+          typeof approvedList?.bulkApplyReadyWithoutEmployerBlockersCount ===
+          "number"
+            ? approvedList.bulkApplyReadyWithoutEmployerBlockersCount
+            : typeof approvedList?.bulkApplyReadyCount === "number"
+              ? approvedList.bulkApplyReadyCount
+              : null,
       };
     }, sqlTruth.sqlArchivedTrackerJobIds)
     .catch(() => ({
@@ -1505,7 +1614,10 @@ async function runW6TruthEquationSweep({
     homeWaitingResumeApproval,
 
     homeReadyToApply,
-    sqlBulkApplyReadyApprovedCount: sqlTruth.sqlBulkApplyReadyApprovedCount,
+    sqlBulkApplyReadyApprovedCount:
+      typeof sqlTruth.sqlBulkApplyReadyUnblockedCount === "number"
+        ? sqlTruth.sqlBulkApplyReadyUnblockedCount
+        : sqlTruth.sqlBulkApplyReadyApprovedCount,
     shortlistedApprovedBulkReadyCount:
       preloadState.shortlistedApprovedBulkReadyCount,
 
@@ -1531,7 +1643,12 @@ async function runW6TruthEquationSweep({
     sqlite: {
       available: sqlTruth.available,
       activeInFlight: sqlTruth.sqlActiveInFlight,
-      bulkApplyReadyApprovedCount: sqlTruth.sqlBulkApplyReadyApprovedCount,
+      bulkApplyReadyApprovedCount:
+        typeof sqlTruth.sqlBulkApplyReadyUnblockedCount === "number"
+          ? sqlTruth.sqlBulkApplyReadyUnblockedCount
+          : sqlTruth.sqlBulkApplyReadyApprovedCount,
+      bulkApplyReadyApprovedTotalIncludingBlocked:
+        sqlTruth.sqlBulkApplyReadyApprovedCount,
       actionableReadyApplicationsCount:
         sqlTruth.sqlActionableReadyApplicationsCount,
       unfilledOrStaleReadyCount: sqlTruth.sqlUnfilledOrStaleReadyCount,
@@ -1781,5 +1898,71 @@ export async function runGateW_HumanWorkflows({
       workflows,
       screenTruthSummary,
     };
+  } finally {
+    // Restore clean default browsing state after Gate W so downstream visual
+    // evidence captures and the 30fps smoothness clip never inherit W1/W3
+    // test filters, Approved/Original PDF tabs, or stale selections.
+    if (inScope(["find-jobs"])) {
+      await navTo(page, "Find jobs").catch(() => {});
+      await page.waitForTimeout(200);
+      const foundTab = page
+        .locator('main [role="tab"]:visible, main [role="radio"]:visible, main button:visible')
+        .filter({ hasText: /^Found(?:\s|\d|$)/i })
+        .first();
+      if ((await foundTab.count().catch(() => 0)) > 0) {
+        await foundTab.click({ timeout: 2_500 }).catch(() => {});
+        await page.waitForTimeout(200);
+      }
+      const clearCompany = page
+        .locator('main [data-company-filter-bar] button:visible')
+        .first();
+      if ((await clearCompany.count().catch(() => 0)) > 0) {
+        await clearCompany.click({ timeout: 2_000 }).catch(() => {});
+        await page.waitForTimeout(150);
+      }
+      const searchBox = page
+        .locator('main input[type="search"]:visible, main input[placeholder*="Find a job" i]:visible')
+        .first();
+      if ((await searchBox.count().catch(() => 0)) > 0) {
+        const val = await searchBox.inputValue().catch(() => "");
+        if (val) {
+          await searchBox.fill("").catch(() => {});
+          await page.waitForTimeout(150);
+        }
+      }
+    }
+    if (inScope(["shortlisted"])) {
+      await navTo(page, "Shortlisted").catch(() => {});
+      await page.waitForTimeout(200);
+      await exitListSelectModeIfActive(page).catch(() => {});
+      const toReviewTab = page
+        .locator('main [data-tab-count="to_review"]:visible, main [role="tab"]:visible, main [role="radio"]:visible, main button:visible')
+        .filter({ hasText: /^To review(?:\s|\d|$)/i })
+        .first();
+      if ((await toReviewTab.count().catch(() => 0)) > 0) {
+        const rawCount = await toReviewTab.getAttribute("data-count").catch(() => null);
+        const tabText = (await toReviewTab.innerText().catch(() => "")).trim();
+        const hasToReview =
+          (rawCount && Number(rawCount) > 0) ||
+          /\b[1-9]\d*/.test(tabText);
+        if (hasToReview) {
+          await toReviewTab.click({ timeout: 2_500 }).catch(() => {});
+          await page.waitForTimeout(250);
+        }
+      }
+      const resumeModeBtn = page
+        .locator('main [role="radio"]:visible, main [role="tab"]:visible, main button:visible')
+        .filter({ hasText: /^Resume$/i })
+        .first();
+      if ((await resumeModeBtn.count().catch(() => 0)) > 0) {
+        await resumeModeBtn.click({ timeout: 2_000 }).catch(() => {});
+        await page.waitForTimeout(150);
+      }
+    }
+    if (inScope(["applications"])) {
+      await navTo(page, "Applications").catch(() => {});
+      await page.waitForTimeout(200);
+      await ensureApplicationsAllFilter(page).catch(() => {});
+    }
   }
 }

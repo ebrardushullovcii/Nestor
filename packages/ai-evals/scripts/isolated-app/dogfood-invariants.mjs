@@ -18377,6 +18377,27 @@ export async function captureFullVisualEvidence({
               keepFocus: true,
               keepOverlay: true,
             });
+            const outcomeItem = page
+              .locator('[role="menu"]:visible [role="menuitem"]:visible')
+              .filter({ hasText: /Update status & notes/i })
+              .first();
+            if ((await outcomeItem.count().catch(() => 0)) > 0) {
+              await outcomeItem.click({ timeout: 3_000 }).catch(() => {});
+              await page.waitForTimeout(300);
+              if ((await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0) {
+                await recordShot({
+                  id: "schedule-outcome-dialog-1280x720",
+                  area: "schedule",
+                  screen: "Schedule",
+                  state: "outcome-dialog-open",
+                  theme: "light",
+                  viewport: "1280x720",
+                  fileName: "evidence-schedule-outcome-dialog-1280x720.png",
+                  keepFocus: true,
+                  keepOverlay: true,
+                });
+              }
+            }
           }
           await page.keyboard.press("Escape").catch(() => {});
           await page.waitForTimeout(250);
@@ -18551,6 +18572,32 @@ export async function captureFullVisualEvidence({
             viewport: "1280x720",
             fileName: `evidence-${sec.id}-1280x720.png`,
           });
+          if (sec.id === "settings-app-device") {
+            const scrolledBrowser = await page
+              .evaluate(() => {
+                const el =
+                  document.querySelector('[data-testid="settings-external-browser"]') ??
+                  [...document.querySelectorAll("main h2, main h3, main p, main span")].find(
+                    (n) => /^Your browser$/i.test((n.textContent || "").trim()),
+                  );
+                if (!el) return false;
+                el.scrollIntoView({ block: "center", behavior: "instant" });
+                return true;
+              })
+              .catch(() => false);
+            if (scrolledBrowser) {
+              await page.waitForTimeout(250);
+              await recordShot({
+                id: "settings-app-device-browser-1280x720",
+                area: "settings",
+                screen: "Settings",
+                state: "app-and-device-external-browser",
+                theme: "light",
+                viewport: "1280x720",
+                fileName: "evidence-settings-app-device-browser-1280x720.png",
+              });
+            }
+          }
         }
       }
       await resetPrimaryScrollTop(page);
@@ -19333,6 +19380,32 @@ export async function captureFullVisualEvidence({
               viewport: "1280x720",
               fileName: `evidence-${sub.id}.png`,
             });
+            if (sub.id === "settings-app-device-dark-1280x720") {
+              const scrolledBrowser = await page
+                .evaluate(() => {
+                  const el =
+                    document.querySelector('[data-testid="settings-external-browser"]') ??
+                    [...document.querySelectorAll("main h2, main h3, main p, main span")].find(
+                      (n) => /^Your browser$/i.test((n.textContent || "").trim()),
+                    );
+                  if (!el) return false;
+                  el.scrollIntoView({ block: "center", behavior: "instant" });
+                  return true;
+                })
+                .catch(() => false);
+              if (scrolledBrowser) {
+                await page.waitForTimeout(250);
+                await recordShot({
+                  id: "settings-app-device-browser-dark-1280x720",
+                  area: "settings",
+                  screen: "Settings",
+                  state: "app-device-external-browser-dark",
+                  theme: "dark",
+                  viewport: "1280x720",
+                  fileName: "evidence-settings-app-device-browser-dark-1280x720.png",
+                });
+              }
+            }
           }
         }
       }

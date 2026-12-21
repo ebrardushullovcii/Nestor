@@ -22,6 +22,18 @@ export function describeStructuredFailure(
   details: ApplicationDetails,
 ): StructuredOutcomeCopy | null {
   const { receipt, blockerCode, requestRejected, siteQuotaReached } = details;
+  // A queued retry paused by per-employer pacing or site-quota cooldown owns
+  // its current stop reason; never let an earlier attempt's `browser_blocked`
+  // or refusal metadata contradict it.
+  if (
+    details.application.state === "stopped" &&
+    (!receipt || receipt.outcome === "not_submitted") &&
+    /^Paused\s+(?:by your per-employer pacing limit|because\b)/iu.test(
+      details.application.error?.trim() ?? "",
+    )
+  ) {
+    return null;
+  }
   const paused =
     details.application.state === "failed" &&
     (!receipt || receipt.outcome === "not_submitted") &&

@@ -943,4 +943,43 @@ describe("profile-audit persistence & integrity fixes", () => {
       { job_id: 3, level: "original", state: "ready", draft_json: null },
     ]);
   });
+
+  it("keeps Home unconfirmed aligned with Needs you while receipt check is pending and aligns readyToApply with employer Needs you blockers", () => {
+    const store = makeStore();
+    const home = createHomeStore(store);
+    const needsYou = createNeedsYouStore(store, () => {});
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      VALUES
+        (1,'applied',100,'Backend Engineer','eCom','Remote',1,1,'Board','https://example.test/1'),
+        (2,'applied',100,'Platform Engineer','Acme Corp','Remote',1,1,'Board','https://example.test/2'),
+        (3,'resume',100,'Staff Engineer','Acme Corp','Remote',1,1,'Board','https://example.test/3'),
+        (4,'resume',100,'Frontend Engineer','Beta Labs','Remote',1,1,'Board','https://example.test/4')`).run();
+    store.sql(`INSERT INTO tracker(job_id,status,applied_at,status_at)
+      VALUES (1,'applied',100,100),(2,'applying',NULL,100)`).run();
+    store.sql(`INSERT INTO resumes(job_id,level,state,updated_at,approved_at,draft_json)
+      VALUES (3,'tailored','ready',100,100,'{}'),(4,'tailored','ready',100,100,'{}')`).run();
+    store.sql(`INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at,submission_outcome_json)
+      VALUES
+        (1,1,'autonomous_submit','uncertain',0,100,100,'{"outcome":"outcome_uncertain"}'),
+        (2,2,'autonomous_submit','needs_you',0,100,100,NULL)`).run();
+    store.sql("INSERT INTO application_receipt_checks(application_id,attempt,interruption) VALUES (1,0,NULL)").run();
+    store.sql(`INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,prompt_key,input,options_json,opened_at)
+      VALUES (1,'question','notice','','https://example.test','Notice period?','notice','text','[]',100)`).run();
+    store.sql(`INSERT INTO application_needs_you(application_id,task_id,attempt,field_key) VALUES (2,1,0,'notice')`).run();
+
+    // Pending automatic receipt check must stay out of BOTH Needs you and Home unconfirmed.
+    expect(needsYou.counts().applicationActions ?? 0).toBe(0);
+    expect(home.summary({ utcOffsetMinutes: 0 }).unconfirmed).toBe(0);
+    // Job 3 (Acme Corp) is blocked behind sibling job 2's open Needs you task; only job 4 is readyToApply.
+    expect(home.summary({ utcOffsetMinutes: 0 }).readyToApply).toBe(1);
+
+    // Once the automatic check is interrupted, both Needs you and Home unconfirmed flip to 1 together.
+    store.sql("UPDATE application_receipt_checks SET interruption='failed' WHERE application_id=1").run();
+    expect(needsYou.counts().applicationActions).toBe(1);
+    expect(home.summary({ utcOffsetMinutes: 0 }).unconfirmed).toBe(1);
+
+    // Archiving sibling job 2 unblocks job 3 in Home readyToApply.
+    store.sql("UPDATE tracker SET archived_at=200 WHERE job_id=2").run();
+    expect(home.summary({ utcOffsetMinutes: 0 }).readyToApply).toBe(2);
+  });
 });

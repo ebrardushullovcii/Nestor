@@ -97,6 +97,11 @@ export function evaluateExternalBrowserTruth({
       kind: "settings_claims_in_use_for_unpinned_or_orphaned_browser",
       rule: "D3/T2",
     });
+  } else if (Number(inUseCount) > 0 && !pinnedOnline) {
+    issues.push({
+      kind: "settings_claims_in_use_while_pinned_offline",
+      rule: "D3/T2",
+    });
   }
   if (pinnedOnline && /^Opening\s+/i.test(String(feedbackText || "").trim())) {
     issues.push({
@@ -736,6 +741,7 @@ export function readSqlTruthSnapshot(sqlitePath) {
     //    rows, archived exclusion, `posting_closed = 0`, `outcome_uncertain`
     //    exclusion, and `NOT APPLICATION_AWAITS_AI`.
     let sqlBulkApplyReadyApprovedIds = [];
+    let sqlBulkApplyReadyUnblockedIds = [];
     if (hasResumes) {
       const notUncertain = hasOutcomeJson
         ? "COALESCE(json_extract(a.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain'"
@@ -823,9 +829,9 @@ export function readSqlTruthSnapshot(sqlitePath) {
            )`
         : notArchivedTracker;
 
-      sqlBulkApplyReadyApprovedIds = db
+      const bulkReadyRows = db
         .prepare(
-          `SELECT j.id
+          `SELECT j.id, j.company
            FROM jobs j
            JOIN resumes r ON r.job_id = j.id
            WHERE j.stage = 'resume'
@@ -835,7 +841,89 @@ export function readSqlTruthSnapshot(sqlitePath) {
            ORDER BY j.id`,
         )
         .all()
-        .map((row) => Number(row.id));
+        .map((row) => ({
+          id: Number(row.id),
+          company: String(row.company ?? ""),
+        }));
+      sqlBulkApplyReadyApprovedIds = bulkReadyRows.map((row) => row.id);
+
+      // Compute unblocked bulk-apply-ready approved jobs matching `home.ts`
+      // `readyToApply` and `resume-commands.ts` `bulkApplyReadyWithoutEmployerBlockersCount`
+      // (excluding jobs whose normalized employer has an open non-archived
+      // sibling `needs_you` task).
+      const normalizeEmployerKeySql = (company) => {
+        const cleaned = String(company ?? "")
+          .normalize("NFKC")
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}]+/gu, " ")
+          .trim();
+        if (
+          !cleaned ||
+          cleaned === "company not stated" ||
+          cleaned === "company not stated on card"
+        ) {
+          return null;
+        }
+        return cleaned;
+      };
+      const openEmployerJobsByKey = new Map();
+      if (hasApps && hasNeedsYou && hasAppNeedsYou) {
+        const trackerJoin =
+          hasTracker && hasTrackerArchivedAt
+            ? "LEFT JOIN tracker tr ON tr.job_id = a.job_id"
+            : "";
+        const trackerNotArchived =
+          hasTracker && hasTrackerArchivedAt ? "AND tr.archived_at IS NULL" : "";
+        const attemptJoin =
+          hasAttempt && columnExists("application_needs_you", "attempt")
+            ? "AND a.attempt = n.attempt"
+            : "";
+        const dispositionClause = hasDisposition
+          ? "AND (a.disposition IS NULL OR a.disposition = 'blocked')"
+          : "";
+        const openEmpRows = db
+          .prepare(
+            `SELECT DISTINCT a.job_id AS jobId, j.company
+             FROM needs_you t
+             JOIN application_needs_you n ON n.task_id = t.id
+             JOIN applications a ON a.id = n.application_id ${attemptJoin}
+             JOIN jobs j ON j.id = a.job_id
+             ${trackerJoin}
+             WHERE t.resolved_at IS NULL
+               AND t.parked_at IS NULL
+               ${trackerNotArchived}
+               AND ${appNotClosed}
+               ${dispositionClause}
+               AND ${appNotSubmitted}
+               AND (
+                 a.state IN ('needs_you', 'failed')
+                 OR (t.kind <> 'question' AND a.state IN ('queued', 'running'))
+               )`,
+          )
+          .all();
+        for (const r of openEmpRows) {
+          const key = normalizeEmployerKeySql(r.company);
+          if (!key) continue;
+          let jobSet = openEmployerJobsByKey.get(key);
+          if (!jobSet) {
+            jobSet = new Set();
+            openEmployerJobsByKey.set(key, jobSet);
+          }
+          jobSet.add(Number(r.jobId));
+        }
+      }
+      sqlBulkApplyReadyUnblockedIds = bulkReadyRows
+        .filter((candidate) => {
+          const key = normalizeEmployerKeySql(candidate.company);
+          if (!key) return true;
+          const waitingJobs = openEmployerJobsByKey.get(key);
+          if (!waitingJobs || waitingJobs.size === 0) return true;
+          for (const waitingJobId of waitingJobs) {
+            if (waitingJobId !== candidate.id) return false;
+          }
+          return true;
+        })
+        .map((candidate) => candidate.id);
     }
 
     // 3) Actionable Ready applications (`ACTIONABLE_READY_APPLICATION` verbatim
@@ -990,6 +1078,8 @@ export function readSqlTruthSnapshot(sqlitePath) {
       sqlActiveInFlight,
       sqlBulkApplyReadyApprovedCount: sqlBulkApplyReadyApprovedIds.length,
       sqlBulkApplyReadyApprovedIds,
+      sqlBulkApplyReadyUnblockedCount: sqlBulkApplyReadyUnblockedIds.length,
+      sqlBulkApplyReadyUnblockedIds,
       sqlActionableReadyApplicationsCount,
       sqlUnfilledOrStaleReadyCount,
       sqlArchivedAnswerRunJobIds,
