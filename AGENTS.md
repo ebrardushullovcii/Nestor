@@ -36,6 +36,7 @@ Local-first Electron monorepo (pnpm + turbo) with two modules: `Job Finder` and 
 - **Opposing-guard rule:** Never optimize one gate metric (list height, CLS, title wrapping) by trading away adjacent UX invariants (top-mask/edge control occlusion, remount/blank-frame flicker under 500ms, windowed row packing, phantom trailing scroll voids, side-by-side control height parity, divider clearance, or background-task survival across route navigation). Every fix must clear the full capability-level geometry, paint, transition, and navigation-survival checks.
 - Every bug the owner reports becomes a durable dogfood memory seed + escape record (`docs/AGENT_QA.md`) and a capability-level check in the running app, not a new JSDOM/unit test.
 - Keep the primary task intact across changes: background work must leave unrelated controls usable, preserve open dropdowns/focus/view state, and report truthful progress; on `Shortlisted` at 1280×720+ with all banners active, the resume paper must keep ≥ 55% of viewport height. Fix generated-output issues through prompts and facts only, never product-side filters (ADR 0079).
+- **Artifacts vs. owner chat:** Commit SHAs, `verdict.json` flags, gate counts, and `UI_DESIGN_RULES.md` rule IDs belong in campaign artifacts, PRs, and council files—not chat updates to the owner unless something failed, he asks, or he needs them to act. For owner-facing progress/dogfood updates, follow `docs/AGENT_QA.md` (`Owner-facing progress & visual Before/After reports`).
 
 ## Boundaries
 

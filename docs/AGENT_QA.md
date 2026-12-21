@@ -53,7 +53,7 @@ isolated live driver with `NESTOR_LIVE_APPLY_AUTHORIZED=1` and
 [Real-site runs](TESTING.md#real-site-runs); retain and reuse that profile and check
 the send ledger and site before any send that could repeat one. Do not turn off
 permissions or switch an authorized live run to prepare-only. Replicas are regression
-only and never count toward live grades. Record requested and reported model and
+only and never count toward live grades. In the campaign log, record requested and reported model and
 effort, build, profile, network and permissions for live runs.
 Label which provider actually ran; deterministic results cannot prove model quality.
 
@@ -171,8 +171,8 @@ leave a lease or short-lived `.mutation` lock: inspect its owner record and veri
 every recorded PID exited before removing that specific lock. Never sweep
 Electron processes.
 
-Report UI outcomes and persisted/backend outcomes separately, with provider/build
-context and gaps. A screenshot, seeded record or launch alone is not a passed flow.
+In QA/campaign reports, record UI outcomes and persisted/backend outcomes separately, with provider/build
+context and gaps (summarize plainly for the owner in chat per below). A screenshot, seeded record or launch alone is not a passed flow.
 
 ## Persona dogfood runs
 
@@ -218,9 +218,9 @@ Before installing or calling a desktop build ready, run `pnpm dogfood --full --d
 
 When presenting UI, UX, performance, or dogfood campaign results to the owner:
 
-1. **Write in plain everyday English.** Describe what actually looks, reads, or feels better from the user's point of view — not code internals. Leave out file paths, component names, gate IDs (`gate_c_*`), CSS tokens, and developer jargon unless the owner specifically asks for them.
+1. **Write in plain everyday English.** Describe what actually looks, reads, or feels better from the user's point of view — not code internals. Leave out commit SHAs, file paths, component names, gate/rule IDs (`gate_c_*`, `T1–X2`), CSS tokens, and developer jargon unless something failed, the owner asks, or he needs them to act.
 2. **Show Before/After visuals for UI changes.** Capture matching baseline ("Before") and post-fix ("After") screenshots of every meaningfully improved screen and present them visually inline (e.g., an interactive side-by-side + drag-slider HTML comparison via `html_preview` / `html_render` in T3, plus simple visual score/latency charts) rather than summarizing visual changes in dense tables or walls of text.
-3. **Be concise and honest about what remains.** Lead with 4–6 plain bullets of what changed for the user, show the Before/After showcase and council scores cleanly, and finish with any remaining open items or next decision needed. Keep raw manifests, council reports, and full technical logs in the campaign folder outside the repo.
+3. **Be concise and honest about what remains.** Lead briefly in plain language with what changed for the user, show the Before/After showcase and council scores cleanly, and finish with any remaining open items or next decision needed. Keep commit hashes, rule IDs, raw manifests, council reports, and full technical logs in the campaign folder outside the repo.
 
 ### Capability-level automated dogfood invariants (`pnpm dogfood`)
 
