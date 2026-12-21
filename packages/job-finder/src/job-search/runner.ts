@@ -950,11 +950,34 @@ export function createJobSearchRunner(
       )
         return;
       source.counted = true;
-      if (!settledState(source.row.state))
+      const hasAnyReadProgress =
+        source.row.related > 0 ||
+        source.row.unrelated > 0 ||
+        source.row.seen > 0 ||
+        (source.row.fullReads ?? 0) > 0 ||
+        (source.row.partialReads ?? 0) > 0 ||
+        (source.row.outsideWindow ?? 0) > 0 ||
+        source.row.found > 0 ||
+        source.row.added > 0 ||
+        (source.row.merged ?? 0) > 0 ||
+        source.row.hidden > 0;
+      if (!settledState(source.row.state)) {
         source.row.state =
-          source.row.failedReads || source.row.partialReads
-            ? "partial"
-            : "done";
+          source.row.failedReads && !hasAnyReadProgress
+            ? "failed"
+            : source.row.failedReads || source.row.partialReads
+              ? "partial"
+              : "done";
+      } else if (
+        source.row.state === "partial" &&
+        !hasAnyReadProgress &&
+        (source.row.failedReads > 0 || Boolean(source.failure))
+      ) {
+        // Restored/queued cards whose collection and detail reads ALL failed
+        // (0 listings actually read or seen) are a failed site, matching
+        // job_sites.health = "failed" and Activity/Find jobs failure counts.
+        source.row.state = "failed";
+      }
       // Inventory alone is not proof of access or health: both collection and
       // detail reads must settle cleanly ("done") before marking the site healthy.
       const shouldCompleteAccess = source.row.state === "done";
@@ -1007,7 +1030,10 @@ export function createJobSearchRunner(
       // A crash cannot acknowledge work whose result was not saved.
       const accessResolved = deps.store.transaction(() => {
         const resolved = shouldCompleteAccess && source.completeAccess?.();
-        if (source.row.state === "partial" && !source.healthRecorded) {
+        if (
+          (source.row.state === "partial" || source.row.state === "failed") &&
+          !source.healthRecorded
+        ) {
           const siteId = Number(source.target.id);
           const existingSignIn = siteRows.get(siteId)?.signInState;
           siteRows.record(
