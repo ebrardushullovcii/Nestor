@@ -1,4 +1,5 @@
 import {
+  normalizePublicLinkUrl,
   ProfileRecordSchema,
   ProfileRecordQuerySchema,
   type ProfileRecord,
@@ -116,6 +117,112 @@ export const PROFILE_RECORDS_SCHEMA = Object.entries(definitions)
    .join("\n")}`;
   })
   .join("\n");
+export function reconcilePreferredLinkIds(
+  store: JobStore,
+  items = createProfileItems(store),
+  options?: { pruneWhenEmpty?: boolean },
+): boolean {
+  const current = items.values(
+    "profile",
+    "1",
+    "applicationIdentity.preferredLinkIds",
+  );
+  if (current.length === 0) return false;
+  const savedLinks = store
+    .sql("SELECT id, kind, url FROM profile_links ORDER BY seq")
+    .all() as { id: string; kind: string | null; url: string | null }[];
+  if (savedLinks.length === 0) {
+    if (!options?.pruneWhenEmpty) return false;
+    return items.patch(
+      "profile",
+      "1",
+      "applicationIdentity.preferredLinkIds",
+      [],
+    );
+  }
+  const byId = new Set(savedLinks.map((link) => link.id));
+  const byUrl = new Map<string, string>();
+  const byKind = new Map<string, string[]>();
+  for (const link of savedLinks) {
+    const normalized = normalizePublicLinkUrl(link.url ?? "");
+    if (normalized && !byUrl.has(normalized)) byUrl.set(normalized, link.id);
+    const kind = link.kind?.trim().toLowerCase();
+    if (kind) {
+      const list = byKind.get(kind) ?? [];
+      list.push(link.id);
+      byKind.set(kind, list);
+    }
+  }
+  const contactRow = store
+    .sql(
+      "SELECT portfolio_url, personal_website_url, linkedin_url, github_url FROM profile WHERE id=1",
+    )
+    .get() as
+    | {
+        portfolio_url: string | null;
+        personal_website_url: string | null;
+        linkedin_url: string | null;
+        github_url: string | null;
+      }
+    | undefined;
+  const resolveByKind = (kind: string): string | null => {
+    const urlForKind =
+      kind === "portfolio"
+        ? contactRow?.portfolio_url
+        : kind === "website"
+          ? contactRow?.personal_website_url
+          : kind === "linkedin"
+            ? contactRow?.linkedin_url
+            : kind === "github"
+              ? contactRow?.github_url
+              : null;
+    const normalizedContactUrl = normalizePublicLinkUrl(urlForKind ?? "");
+    if (normalizedContactUrl && byUrl.has(normalizedContactUrl)) {
+      return byUrl.get(normalizedContactUrl)!;
+    }
+    const candidates = byKind.get(kind) ?? [];
+    return candidates.length === 1 ? candidates[0]! : null;
+  };
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of current) {
+    let resolved: string | null = null;
+    if (byId.has(rawId)) {
+      resolved = rawId;
+    } else {
+      const syntheticMatch = /^contact_(portfolio|website)(?:_\d+)?$/iu.exec(
+        rawId,
+      );
+      if (syntheticMatch) {
+        resolved = resolveByKind(syntheticMatch[1]!.toLowerCase());
+      } else {
+        const prefixMatch = /^link_(portfolio|website|linkedin|github)_/iu.exec(
+          rawId,
+        );
+        if (prefixMatch) {
+          resolved = resolveByKind(prefixMatch[1]!.toLowerCase());
+        }
+      }
+    }
+    if (resolved && !seen.has(resolved)) {
+      seen.add(resolved);
+      next.push(resolved);
+    }
+  }
+  if (
+    next.length === current.length &&
+    next.every((id, index) => id === current[index])
+  ) {
+    return false;
+  }
+  return items.patch(
+    "profile",
+    "1",
+    "applicationIdentity.preferredLinkIds",
+    next,
+  );
+}
+
 export function createProfileRecords(
   store: JobStore,
   withResumeEffects: <T>(write: () => T) => T,
@@ -321,6 +428,9 @@ export function createProfileRecords(
               field,
               record[field] as string[],
             ) || changed;
+        if (kind === "links") {
+          changed = reconcilePreferredLinkIds(store, items) || changed;
+        }
         if (
           changed &&
           kind !== "links" &&
@@ -357,6 +467,9 @@ export function createProfileRecords(
         store
           .sql("DELETE FROM profile_items WHERE scope=? AND owner=?")
           .run(kind, id);
+        if (kind === "links") {
+          reconcilePreferredLinkIds(store, items, { pruneWhenEmpty: true });
+        }
         if (kind !== "links" && previousProjected !== null)
           invalidateUnapprovedProfileResumes(store);
         store.notify({ cause: "profile", stages: [], ids: [], searchId: null });

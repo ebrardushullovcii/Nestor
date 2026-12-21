@@ -27,6 +27,11 @@ import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
 import { desktopDir, requireDesktop } from "./common.mjs";
 import {
+  COLD_PREVIEW_ERROR_PATTERN,
+  evaluateColdShortlistedFirstPaint,
+  inspectDbStateHygiene,
+} from "./dogfood-state-hygiene.mjs";
+import {
   DOGFOOD_AREA_MAP,
   POPULATED_AREA_IDS,
   getInScopeInvariantIds,
@@ -1343,8 +1348,10 @@ async function findShortlistedReadyIframeTarget(
 ) {
   const excluded = new Set(excludeRowIds.map(String));
   const dbProbe = queryShortlistedDraftTargets(dataDir);
+  let firstAttemptError = null;
   const attachDbMeta = (res) => ({
     ...res,
+    firstAttemptError: res.firstAttemptError ?? firstAttemptError,
     dbProbeAvailable: dbProbe.available,
     dbDraftCount: dbProbe.totalDrafts,
     dbShortlistedDraftCount: dbProbe.shortlistedDrafts,
@@ -1374,6 +1381,18 @@ async function findShortlistedReadyIframeTarget(
       })
       .catch(() => null);
 
+  const readCanvasPreviewError = async () =>
+    page
+      .evaluate((patternSource) => {
+        const re = new RegExp(patternSource, "i");
+        const main = document.querySelector("main");
+        if (!main) return null;
+        const txt = (main.innerText || "").trim();
+        const m = txt.match(re);
+        return m ? m[0] : null;
+      }, COLD_PREVIEW_ERROR_PATTERN.source)
+      .catch(() => null);
+
   if (excluded.size === 0 && !preferCompanyRegex) {
     await activateResumeTabIfVisible();
     if (await hasVisibleIframe()) {
@@ -1382,11 +1401,13 @@ async function findShortlistedReadyIframeTarget(
         rowsChecked: 1,
         matchedRowIndex: 0,
         matchedRowId: await readActiveRowId(),
+        firstAttemptError: null,
         usedFilter: null,
         switchedTab: false,
         usedSqlGuidedSearch: false,
       });
     }
+    firstAttemptError = await readCanvasPreviewError();
     const sheetState = await getDetailSheetOverlayState(page);
     if (sheetState.covering) {
       if (sheetState.hasResumeBtn) {
@@ -2916,6 +2937,9 @@ export function evaluateCrossScreenCounts({
   needsYouWorkbenchCount = null,
   shortlistedTotal = null,
   activityResumeWaitingCount = null,
+  homeNeedsApprovalCount = null,
+  shortlistedNeedsApprovalCount = null,
+  sqlNeedsApprovalCount = null,
 } = {}) {
   const issues = [];
   if (
@@ -2941,6 +2965,46 @@ export function evaluateCrossScreenCounts({
       kind: "orphaned_activity_resumes_when_shortlisted_empty",
       shortlistedTotal,
       activityResumeWaitingCount,
+    });
+  }
+  if (
+    typeof sqlNeedsApprovalCount === "number" &&
+    Number.isFinite(sqlNeedsApprovalCount)
+  ) {
+    if (
+      typeof homeNeedsApprovalCount === "number" &&
+      Number.isFinite(homeNeedsApprovalCount) &&
+      homeNeedsApprovalCount !== sqlNeedsApprovalCount
+    ) {
+      issues.push({
+        kind: "home_needs_approval_vs_sqlite_mismatch",
+        homeNeedsApprovalCount,
+        sqlNeedsApprovalCount,
+      });
+    }
+    if (
+      typeof shortlistedNeedsApprovalCount === "number" &&
+      Number.isFinite(shortlistedNeedsApprovalCount) &&
+      shortlistedNeedsApprovalCount !== sqlNeedsApprovalCount
+    ) {
+      issues.push({
+        kind: "shortlisted_needs_approval_vs_sqlite_mismatch",
+        shortlistedNeedsApprovalCount,
+        sqlNeedsApprovalCount,
+      });
+    }
+  }
+  if (
+    typeof homeNeedsApprovalCount === "number" &&
+    Number.isFinite(homeNeedsApprovalCount) &&
+    typeof shortlistedNeedsApprovalCount === "number" &&
+    Number.isFinite(shortlistedNeedsApprovalCount) &&
+    homeNeedsApprovalCount !== shortlistedNeedsApprovalCount
+  ) {
+    issues.push({
+      kind: "home_vs_shortlisted_needs_approval_mismatch",
+      homeNeedsApprovalCount,
+      shortlistedNeedsApprovalCount,
     });
   }
   return issues;
@@ -15573,8 +15637,42 @@ export async function runGateC_GeometryVisual({
       needsYouWorkbenchCount: null,
       shortlistedTotal: null,
       activityResumeWaitingCount: null,
+      homeNeedsApprovalCount: null,
+      shortlistedNeedsApprovalCount: null,
+      sqlNeedsApprovalCount: null,
     };
     try {
+      if (dataDir) {
+        const hygieneForCounts = inspectDbStateHygiene(
+          path.join(dataDir, "job-finder.sqlite"),
+        );
+        crossScreenSnapshot.sqlNeedsApprovalCount =
+          hygieneForCounts.sqlNeedsApprovalCount;
+      }
+      if (screensToCrawl.includes("Home")) {
+        await navTo(page, "Home").catch(() => {});
+        await page.waitForTimeout(350);
+        crossScreenSnapshot.homeNeedsApprovalCount = await page
+          .evaluate(() => {
+            const txt = (document.querySelector("main")?.innerText || "");
+            const m = txt.match(
+              /Review and approve\s+(\d[\d,]*)\s+Aggressive resumes?/i,
+            );
+            return m ? Number(m[1].replaceAll(",", "")) : null;
+          })
+          .catch(() => null);
+      }
+      if (screensToCrawl.includes("Shortlisted")) {
+        await navTo(page, "Shortlisted").catch(() => {});
+        await page.waitForTimeout(350);
+        crossScreenSnapshot.shortlistedNeedsApprovalCount = await page
+          .evaluate(() => {
+            const txt = (document.querySelector("main")?.innerText || "");
+            const m = txt.match(/(\d[\d,]*)\s+needs?\s+approval\s+first/i);
+            return m ? Number(m[1].replaceAll(",", "")) : null;
+          })
+          .catch(() => null);
+      }
       const headerCounts = await page.evaluate(() => {
         const parseCount = (text) => {
           const m = String(text || "").match(/(\d[\d,]*)/);
@@ -21164,7 +21262,7 @@ export async function runGateF_RestartPersistence({
     activeApp = null;
     activePage = null;
 
-    // 4) Offline SQLite integrity check + 0 orphan `running` search/apply rows
+    // 4) Offline SQLite integrity + state-hygiene check (Bugs #1, #3, #4, #5, #6)
     let integrityCheck = "missing_db";
     let orphanRunningSearches = null;
     let orphanRunningApps = null;
@@ -21184,12 +21282,64 @@ export async function runGateF_RestartPersistence({
         db.close();
       }
     }
+    const dbHygiene = inspectDbStateHygiene(sqlitePath);
 
     // 5) Relaunch Electron against the exact same `dataDir` and verify persistence + 0 startup errors
     const relaunched = await relaunchApp();
     activeApp = relaunched.app;
     activePage = relaunched.page;
     const relaunchPageErrors = relaunched.relaunchErrors?.pageErrors ?? [];
+
+    // 5b) Cold-boot Shortlisted first-paint race check (Bug #7):
+    // Immediately after relaunch (empty renderer `resumeCache`), open Shortlisted,
+    // wait past the 120ms `usePrefetchResumes` timer, and fail if row #1 hits
+    // "Resume preview was superseded." / "Try again" or drops its iframe.
+    let coldPreviewCheck = { ok: true, issues: [], tested: false };
+    if (!isFreshStart && dbHygiene.dbShortlistedReadyCount > 0) {
+      await ensureAssistantClosed(activePage).catch(() => {});
+      await navTo(activePage, "Shortlisted").catch(() => {});
+      await activePage.waitForTimeout(350);
+      const resumeTab = activePage
+        .locator("main")
+        .getByRole("button", { name: /^Resume$/i })
+        .first();
+      if (
+        (await resumeTab.count().catch(() => 0)) > 0 &&
+        (await resumeTab.isVisible().catch(() => false))
+      ) {
+        await resumeTab.click({ timeout: 5_000 }).catch(() => {});
+      }
+      // Wait past the 120ms background prefetch window so any abort race surfaces.
+      await activePage.waitForTimeout(950);
+      const coldSnap = await activePage
+        .evaluate(() => {
+          const main = document.querySelector("main");
+          const iframeVisible =
+            document.querySelectorAll("main iframe").length > 0 &&
+            [...document.querySelectorAll("main iframe")].some(
+              (f) => f.checkVisibility?.() ?? f.offsetParent !== null,
+            );
+          const hasExportOrApprove = Boolean(
+            main && /\b(Export|Approve|Click any line to edit)\b/i.test(main.innerText || ""),
+          );
+          return {
+            hasIframe: iframeVisible,
+            firstRowHasReadyDraft: hasExportOrApprove,
+            canvasText: (main?.innerText || "").slice(0, 1200),
+          };
+        })
+        .catch(() => ({ hasIframe: false, firstRowHasReadyDraft: false, canvasText: "" }));
+      coldPreviewCheck = {
+        tested: true,
+        ...coldSnap,
+        ...evaluateColdShortlistedFirstPaint({
+          applicable: true,
+          firstRowHasReadyDraft: coldSnap.firstRowHasReadyDraft,
+          hasIframe: coldSnap.hasIframe,
+          canvasText: coldSnap.canvasText,
+        }),
+      };
+    }
 
     let persistedHeadlineMatches = null;
     let persistedHeadlineActual = null;
@@ -21248,7 +21398,8 @@ export async function runGateF_RestartPersistence({
     const sqliteOk =
       integrityCheck.toLowerCase() === "ok" &&
       orphanRunningSearches === 0 &&
-      orphanRunningApps === 0;
+      orphanRunningApps === 0 &&
+      dbHygiene.ok;
     const syntheticPersistenceOk =
       !isSyntheticSeed ||
       isFreshStart ||
@@ -21258,6 +21409,7 @@ export async function runGateF_RestartPersistence({
     const ok =
       productNameOk &&
       sqliteOk &&
+      coldPreviewCheck.ok &&
       relaunchPageErrors.length === 0 &&
       syntheticPersistenceOk;
 
@@ -21277,6 +21429,8 @@ export async function runGateF_RestartPersistence({
             integrityCheck,
             orphanRunningSearches,
             orphanRunningApps,
+            dbHygiene,
+            coldPreviewCheck,
             relaunchPageErrorCount: relaunchPageErrors.length,
             relaunchPageErrors: relaunchPageErrors.slice(0, 10),
             editedHeadline,
@@ -21286,8 +21440,8 @@ export async function runGateF_RestartPersistence({
             dismissedStayedHidden,
           },
           threshold:
-            'productName === "Nestor", PRAGMA integrity_check === "ok", 0 orphan running searches/applications, 0 relaunch pageErrors, and synthetic Profile edit + real banner/suggestion dismissal survive relaunch',
-          detail: `productName=${productName}, integrity=${integrityCheck}, orphans(searches=${orphanRunningSearches}, apps=${orphanRunningApps}), relaunchPageErrors=${relaunchPageErrors.length}${closeOutcome.timedOut ? `, closeTimedOut=true(forcedKillPid=${closeOutcome.electronPid})` : ""}${editedHeadline ? `, headlinePersisted=${persistedHeadlineMatches}` : ""}${isSyntheticSeed && !isFreshStart ? `, dismissedStayedHidden=${dismissedStayedHidden}${dismissedTarget ? ` (${dismissedTarget.screen}:${dismissedTarget.label})` : " (no_dismissible_found)"}` : ""}`,
+            'productName === "Nestor", PRAGMA integrity_check === "ok", 0 orphan running searches/applications, 0 DB state-hygiene defects, 0 cold-boot Shortlisted preview errors, 0 relaunch pageErrors, and synthetic Profile edit + real banner/suggestion dismissal survive relaunch',
+          detail: `productName=${productName}, integrity=${integrityCheck}, orphans(searches=${orphanRunningSearches}, apps=${orphanRunningApps}), dbHygiene=${dbHygiene.ok ? "ok" : dbHygiene.issues.map((i) => `${i.kind}:${i.count}`).join(",")}, coldPreview=${coldPreviewCheck.tested ? (coldPreviewCheck.ok ? "ok" : coldPreviewCheck.issues.map((i) => i.kind).join(",")) : "n/a"}, relaunchPageErrors=${relaunchPageErrors.length}${closeOutcome.timedOut ? `, closeTimedOut=true(forcedKillPid=${closeOutcome.electronPid})` : ""}${editedHeadline ? `, headlinePersisted=${persistedHeadlineMatches}` : ""}${isSyntheticSeed && !isFreshStart ? `, dismissedStayedHidden=${dismissedStayedHidden}${dismissedTarget ? ` (${dismissedTarget.screen}:${dismissedTarget.label})` : " (no_dismissible_found)"}` : ""}`,
         }),
       ],
     };

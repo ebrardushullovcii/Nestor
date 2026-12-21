@@ -418,7 +418,7 @@ export function createFitQueue(
         job.fit &&
         job.fitScore !== null &&
         job.fit.inputFingerprint === fingerprints.get(job.id)
-          ? [{ ...job.fit, id: job.id }]
+          ? [{ ...job.fit, contextFingerprint: contextKey, id: job.id }]
           : [],
       );
       if (kept.length) {
@@ -534,7 +534,13 @@ export function createFitQueue(
             return [];
           }
           answered.add(update.id);
-          return [{ ...update, inputFingerprint: fingerprint }];
+          return [
+            {
+              ...update,
+              inputFingerprint: fingerprint,
+              contextFingerprint: latestKey,
+            },
+          ];
         });
         deps.store.setFit(valid);
         scored += valid.length;

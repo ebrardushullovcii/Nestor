@@ -351,8 +351,23 @@ WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
   UPDATE jobs
   SET stage = 'applied',
       stage_at = COALESCE(NEW.submitted_at, NEW.updated_at),
-      fit_stale = 0
-  WHERE id = NEW.job_id AND (stage <> 'applied' OR fit_stale <> 0);
+      fit_stale = 0,
+      hide_owner = NULL,
+      closed_from_stage = NULL,
+      stage_note = NULL
+  WHERE id = NEW.job_id AND (
+    stage <> 'applied'
+    OR fit_stale <> 0
+    OR hide_owner IS NOT NULL
+    OR closed_from_stage IS NOT NULL
+    OR stage_note IS NOT NULL
+  );
+  UPDATE resumes
+  SET state = 'ready',
+      error = NULL
+  WHERE job_id = NEW.job_id
+    AND state IN ('queued', 'writing')
+    AND draft_json IS NOT NULL;
 END;
 
 DROP TRIGGER IF EXISTS tracker_on_revised_submission;
@@ -422,4 +437,17 @@ WHERE next_at IS NOT NULL AND EXISTS (
     AND e.done_at IS NULL AND e.kind NOT IN ('interview', 'assessment', 'reminder')
     AND e.title = tracker.next_title
 );
+
+-- Confirmed applied jobs must not retain obsolete hidden metadata from earlier
+-- triage or bulk moves.
+UPDATE jobs
+SET hide_owner = NULL,
+    closed_from_stage = NULL,
+    stage_note = NULL
+WHERE stage = 'applied'
+  AND (
+    hide_owner IS NOT NULL
+    OR closed_from_stage IS NOT NULL
+    OR stage_note IS NOT NULL
+  );
 `;

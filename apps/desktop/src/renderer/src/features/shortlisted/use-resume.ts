@@ -154,7 +154,8 @@ async function prefetchOneResume(jobId: number): Promise<void> {
       return;
     }
     const drawing = await renderPreview(jobId, nextDraft);
-    if (generation !== cacheGeneration || drawing.page === null) return;
+    if (generation !== cacheGeneration || !drawing || drawing.page === null)
+      return;
     writeResumeCache(jobId, {
       job: view.job,
       resume: view.resume,
@@ -238,14 +239,23 @@ function reuseDrawing(
   return { jobId, draft, page: current.page, error: null };
 }
 
+function isSupersededPreviewError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "AbortError" ||
+      /Resume preview was superseded\./iu.test(error.message))
+  );
+}
+
 async function renderPreview(
   jobId: number,
   draft: ResumeDraft,
-): Promise<DrawingState> {
+): Promise<DrawingState | null> {
   try {
     const page = await window.nestor.resumes.preview(jobId, draft);
     return { jobId, draft, page, error: null };
   } catch (error) {
+    if (isSupersededPreviewError(error)) return null;
     return { jobId, draft, page: null, error: describeError(error) };
   }
 }
@@ -971,7 +981,7 @@ export function useResume(jobId: number | null) {
             }
           },
           (error: unknown) => {
-            if (!isCurrent()) return;
+            if (!isCurrent() || isSupersededPreviewError(error)) return;
             const nextDrawing: DrawingState = {
               jobId,
               draft,

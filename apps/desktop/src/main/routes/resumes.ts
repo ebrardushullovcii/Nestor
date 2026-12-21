@@ -116,23 +116,40 @@ export function registerResumeRoutes(ipcMain: IpcMain): void {
   });
 
   // The live preview renders every few keystrokes; a newer render for the
-  // same window replaces the one still running.
-  const previews = new Map<number, AbortController>();
+  // same window and job replaces the one still running without aborting
+  // concurrent background prefetches or the active job's preview.
+  const previews = new Map<string, AbortController>();
+  const watchedSenders = new Set<number>();
   ipcMain.handle(
     RESUMES_PREVIEW_CHANNEL,
     async (event, payload: unknown): Promise<ResumePreviewResult> => {
       if (!fromMainFrame(event)) throw new Error("Not allowed.");
       const { jobId, draft } = ResumePreviewInputSchema.parse(payload);
-      previews.get(event.sender.id)?.abort();
+      const senderId = event.sender.id;
+      const key = `${senderId}:${jobId}`;
+      if (!watchedSenders.has(senderId)) {
+        watchedSenders.add(senderId);
+        event.sender.once("destroyed", () => {
+          watchedSenders.delete(senderId);
+          const prefix = `${senderId}:`;
+          for (const [entryKey, active] of previews) {
+            if (entryKey.startsWith(prefix)) {
+              active.abort();
+              previews.delete(entryKey);
+            }
+          }
+        });
+      }
+      previews.get(key)?.abort();
       const controller = new AbortController();
-      previews.set(event.sender.id, controller);
+      previews.set(key, controller);
       try {
         const service = await resumeService();
         const preview = await service.preview(jobId, draft, controller.signal);
         return { html: preview.html, pageCount: preview.pageCount ?? null };
       } finally {
-        if (previews.get(event.sender.id) === controller) {
-          previews.delete(event.sender.id);
+        if (previews.get(key) === controller) {
+          previews.delete(key);
         }
       }
     },

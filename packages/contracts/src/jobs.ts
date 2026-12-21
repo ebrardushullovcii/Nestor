@@ -215,6 +215,7 @@ export const JobFitSchema = z.object({
   /** {@link JobRow.fitShort}: the summary in a few words. */
   short: z.string().optional(),
   inputFingerprint: z.string().optional(),
+  contextFingerprint: z.string().optional(),
   limit: z
     .object({
       kind: z.enum([

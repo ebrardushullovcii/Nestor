@@ -811,6 +811,78 @@ export function createTrackerStore(store: JobStore) {
     },
 
     /**
+     * Moves silent `applied` applications to `no_reply` once they exceed the
+     * configured `applicationCrm.noResponseAutomation.afterDays` window.
+     * Keeps `manual_status_at = NULL` so any later employer reply automatically
+     * reopens the application, skips rows with open next steps or unresolved
+     * ambiguous replies, and records a reversible undo batch.
+     */
+    applyNoResponseAutomation(now = Date.now()) {
+      return store.transaction(() => {
+        const setting = sql(
+          `SELECT application_crm_no_response_automation_enabled AS enabled,
+                  application_crm_no_response_automation_after_days AS after_days
+           FROM profile_settings WHERE id = 1`,
+        ).get() as
+          | { enabled: number | null; after_days: number | null }
+          | undefined;
+        if (
+          !setting ||
+          setting.enabled !== 1 ||
+          !Number.isInteger(setting.after_days) ||
+          (setting.after_days ?? 0) < 1
+        ) {
+          return { changed: 0, undoId: null, undoCount: 0 };
+        }
+        const cutoff = now - setting.after_days! * DAY_MS;
+        const quiet = sql(
+          `SELECT t.job_id FROM tracker t
+           WHERE t.status = 'applied'
+             AND t.archived_at IS NULL
+             AND t.next_at IS NULL
+             AND t.status_at <= ?
+             AND COALESCE(t.applied_at, t.status_at) <= ?
+             AND NOT EXISTS (
+               SELECT 1 FROM tracker_reply_candidates c
+               WHERE c.job_id = t.job_id
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM applications a
+               WHERE a.job_id = t.job_id
+                 AND a.state IN ('queued', 'running', 'needs_you', 'ready', 'submitting', 'uncertain')
+             )
+           ORDER BY t.status_at ASC, t.job_id ASC`,
+        ).all(cutoff, cutoff) as { job_id: number }[];
+        if (!quiet.length) {
+          return { changed: 0, undoId: null, undoCount: 0 };
+        }
+        const change = undo.begin();
+        for (const row of quiet) {
+          change.capture({ table: "tracker", job_id: row.job_id });
+          sql(
+            `UPDATE tracker
+             SET status = 'no_reply', status_at = ?, status_change_id = ?,
+                 status_source = 'apply', status_reply_source = NULL, manual_status_at = NULL
+             WHERE job_id = ?`,
+          ).run(now, randomUUID(), row.job_id);
+          const eventId = Number(
+            sql(
+              `INSERT INTO tracker_events (job_id, kind, at, title, source)
+               VALUES (?, 'status', ?, ?, 'manual')`,
+            ).run(row.job_id, now, TRACKER_STATUS_LABEL.no_reply)
+              .lastInsertRowid,
+          );
+          change.capture({ table: "tracker_events", id: eventId }, null);
+        }
+        const receipt = change.finish();
+        const changedIds = quiet.map((row) => row.job_id);
+        invalidateEmployerFitsForJobs(changedIds);
+        changed(changedIds);
+        return { changed: quiet.length, ...receipt };
+      });
+    },
+
+    /**
      * Archives inactive rows (`not_sent` or closed `rejected`/`withdrawn`/`no_reply`)
      * out of the active queue while strictly preserving receipts, history, and
      * artifacts — or restores archived rows back to their exact status.

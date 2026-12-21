@@ -20,7 +20,12 @@ CREATE INDEX IF NOT EXISTS job_fit_changes_by_job
 `;
 
 function judgment(fit: JobFit) {
-  return { ...fit, scoredAt: undefined, inputFingerprint: undefined };
+  return {
+    ...fit,
+    scoredAt: undefined,
+    inputFingerprint: undefined,
+    contextFingerprint: undefined,
+  };
 }
 
 /** Record completed re-scores, including unchanged judgments. Replaying the

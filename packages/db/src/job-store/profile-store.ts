@@ -35,6 +35,7 @@ import {
 import {
   createProfileRecords,
   PROFILE_RECORDS_SCHEMA,
+  reconcilePreferredLinkIds,
 } from "./profile-records";
 import {
   createScalarValues,
@@ -308,6 +309,7 @@ function initializeProfileStore(store: JobStore) {
             next[collection].map((row) => row.id),
           );
         }
+        reconcilePreferredLinkIds(store, items, { pruneWhenEmpty: true });
         api.setResumeSource(next.baseResume, next.resumeIdentityOwnership);
         api.setWorkPermissions(
           next.workEligibility.limitedWorkPermissions ?? [],
@@ -375,6 +377,9 @@ function initializeProfileStore(store: JobStore) {
           changed = touched || changed;
           resumeWriterInputChanged ||=
             touched && RESUME_WRITER_LIST_FIELDS.has(field);
+        }
+        if (patch.lists["applicationIdentity.preferredLinkIds"] !== undefined) {
+          changed = reconcilePreferredLinkIds(store, items) || changed;
         }
         const afterRender = renderProfile();
         if (
