@@ -42,12 +42,15 @@ function EditSuggestion(props: {
       {original !== props.suggestion.text ? (
         <p className="text-xs text-muted-foreground">
           More context arrived. Your edit is preserved.{" "}
-          <button
-            className="underline"
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto p-0 text-xs"
             onClick={() => setDraft(props.suggestion.text)}
           >
             Use latest wording
-          </button>
+          </Button>
         </p>
       ) : null}
       {problem ? <p role="alert">{problem}</p> : null}

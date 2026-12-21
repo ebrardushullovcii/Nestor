@@ -54,13 +54,18 @@ export function CurrentQuestion() {
         </>
       ) : null}
       {failed ? (
-        <button
-          role="alert"
-          className="text-xs text-destructive"
-          onClick={() => setFailed(false)}
-        >
-          Couldn’t answer. Dismiss
-        </button>
+        <p role="alert" className="text-xs text-destructive">
+          Couldn’t answer.{" "}
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto p-0 text-xs text-destructive"
+            onClick={() => setFailed(false)}
+          >
+            Dismiss
+          </Button>
+        </p>
       ) : null}
     </div>
   );
