@@ -2932,23 +2932,29 @@ export class EmbeddedBrowser {
       "did-fail-load",
       (_event, code, _description, _url, isMainFrame) => {
         if (isMainFrame && code !== -3 && !this.closing) {
-          this.requestAttention({
-            kind: "error",
-            title: "This page couldn’t load",
-            detail:
-              "Check your connection or try reloading. You can enter another website above.",
-          });
+          this.requestAttention(
+            {
+              kind: "error",
+              title: "This page couldn’t load",
+              detail:
+                "Check your connection or try reloading. You can enter another website above.",
+            },
+            page.id,
+          );
         }
       },
     );
     page.contents.on("render-process-gone", () => {
       if (!this.closing)
-        this.requestAttention({
-          kind: "error",
-          title: "This browser tab stopped",
-          detail:
-            "Reload the page to continue. Your saved sign-ins are still kept.",
-        });
+        this.requestAttention(
+          {
+            kind: "error",
+            title: "This browser tab stopped",
+            detail:
+              "Reload the page to continue. Your saved sign-ins are still kept.",
+          },
+          page.id,
+        );
     });
     // Agent input arrives over CDP and never moves the pointer. Pages also
     // take native focus on their own (a script focusing a field, a new tab),

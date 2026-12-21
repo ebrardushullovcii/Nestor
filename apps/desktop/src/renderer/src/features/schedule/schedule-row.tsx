@@ -70,7 +70,16 @@ export const ScheduleRow = memo(function ScheduleRow(
   // shown in, an open interview past its hour asks for its outcome.
   const awaitingOutcome =
     props.awaiting || (!done && kind === "interview" && isBehind(event, now));
-  const line1 = `${item.company} · ${event.title}`;
+  const trimmedCompany = item.company.trim();
+  const trimmedTitle = event.title.trim();
+  const titleRepeatsCompany =
+    trimmedCompany.length > 0 &&
+    trimmedTitle.toLowerCase().startsWith(trimmedCompany.toLowerCase()) &&
+    (trimmedTitle.length === trimmedCompany.length ||
+      /^[\s:—–\-,·.]/u.test(trimmedTitle.slice(trimmedCompany.length)));
+  const line1 = titleRepeatsCompany
+    ? trimmedTitle
+    : `${item.company} · ${event.title}`;
   const line2 = cue ? `${item.title} · ${cue.text}` : item.title;
   const link = isWebUrl(event.place) ? event.place : null;
 
