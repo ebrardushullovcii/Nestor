@@ -54,7 +54,7 @@ export function createLiveAssistantBridge(
   return {
     ...coachingBridge(call),
     ...scheduleBridge(ipc, call),
-    testModel: (task) => call(CHANNEL.testModel, task),
+    ...modelBridge(call),
     cancelAudioTest: () => call(CHANNEL.cancelAudioTest),
     testAudio: (input) => call(CHANNEL.testAudio, input),
     listAudioApplications: () => call(CHANNEL.listAudioApplications),
@@ -119,6 +119,28 @@ export function createLiveAssistantBridge(
   };
 }
 
+/** Models, their test call and the provider keys that unlock them. */
+function modelBridge(
+  call: <T>(channel: string, input?: unknown) => Promise<T>,
+): Pick<
+  DesktopLiveAssistantBridge,
+  | "testModel"
+  | "listModels"
+  | "listProviders"
+  | "connectProvider"
+  | "disconnectProvider"
+  | "openProviderKeyPage"
+> {
+  return {
+    testModel: (task) => call(CHANNEL.testModel, task),
+    listModels: () => call(CHANNEL.listModels),
+    listProviders: () => call(CHANNEL.listProviders),
+    connectProvider: (input) => call(CHANNEL.connectProvider, input),
+    disconnectProvider: (id) => call(CHANNEL.disconnectProvider, id),
+    openProviderKeyPage: (id) => call(CHANNEL.openProviderKeyPage, id),
+  };
+}
+
 /** The schedule, job links and what each application sent. */
 function scheduleBridge(
   ipc: LiveIpc,
@@ -145,6 +167,7 @@ function coachingBridge(
 ): LiveCoachingBridge {
   return {
     markPart: (input) => call(CHANNEL.markPart, input),
+    compactContext: () => call(CHANNEL.compactContext),
     editSpeaker: (input) => call(CHANNEL.editSpeaker, input),
     practice: (input) => call(CHANNEL.practice, input),
     answerAction: (input) => call(CHANNEL.answerAction, input),

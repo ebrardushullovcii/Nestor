@@ -7,6 +7,7 @@ import {
 } from "./image-attachments";
 import { useAnswerDraft } from "./use-answer-draft";
 import { SendNote } from "./chat-parts";
+import { ModelSwitch } from "./model-switch";
 import { SendHorizontal } from "lucide-react";
 import {
   useState,
@@ -16,6 +17,12 @@ import {
 } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { cn } from "@renderer/lib/utils";
+import {
+  CALL_COMPOSER,
+  COMPOSER_FIELD,
+  COMPOSER_SEND,
+} from "../shell/call-styles";
 
 /** Type a question, attach or paste images, or answer from a screenshot. */
 function useQuestion() {
@@ -74,7 +81,7 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
   );
   return (
     <form
-      className="grid min-w-0 shrink-0 gap-1.5 [overflow-wrap:anywhere]"
+      className="grid min-w-0 shrink-0 gap-1.5 [overflow-wrap:anywhere] popup-short:gap-0.5"
       onSubmit={submit}
       aria-label="Ask"
     >
@@ -90,14 +97,17 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
           {error}
         </p>
       ) : null}
-      <div className="call-composer">
+      <div className={CALL_COMPOSER}>
         <AttachImageButton disabled={props.disabled} onFiles={draft.attach} />
         <Textarea
           aria-label="Question"
           title={shortcutHint("New line", "Shift+Enter")}
           maxLength={16000}
           rows={1}
-          className="max-h-[min(8rem,22dvh)] min-h-8 min-w-0 flex-1 field-sizing-content"
+          className={cn(
+            COMPOSER_FIELD,
+            "max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-short:max-h-11",
+          )}
           disabled={props.disabled}
           onChange={(event) => draft.setQuestion(event.target.value)}
           onKeyDown={draft.onKeyDown}
@@ -111,13 +121,17 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
           type="submit"
           size="icon-sm"
           aria-label="Ask"
+          className={COMPOSER_SEND}
           title={shortcutHint("Send question", "Enter")}
           disabled={props.disabled || empty}
         >
           <SendHorizontal />
         </Button>
       </div>
-      <SendNote />
+      <div className="flex min-w-0 items-center gap-1">
+        <ModelSwitch />
+        <SendNote />
+      </div>
     </form>
   );
 }

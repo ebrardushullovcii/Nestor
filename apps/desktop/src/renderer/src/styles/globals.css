@@ -82,6 +82,30 @@
   }
 }
 
+/* The Live Assistant popup as it gets smaller: `popup-compact` first, then
+   `popup-small`; `popup-short` is a short window only. */
+@custom-variant popup-compact {
+  @media (width < 560px), (height < 600px) {
+    .call-popup & {
+      @slot;
+    }
+  }
+}
+@custom-variant popup-small {
+  @media (width < 384px), (max-height: 460px) {
+    .call-popup & {
+      @slot;
+    }
+  }
+}
+@custom-variant popup-short {
+  @media (max-height: 460px) {
+    .call-popup & {
+      @slot;
+    }
+  }
+}
+
 /* A reading sheet that spans the docked chat's width (a resume at 1024,
    list-pane.tsx `useSheetOverAssistant`): the chat panel stays docked but
    is not drawn or reachable under the sheet, and returns on Back. */

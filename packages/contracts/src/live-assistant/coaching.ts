@@ -78,6 +78,8 @@ export type LiveMarkPart = z.infer<typeof LiveMarkPartSchema>;
 export type LiveChecklists = Readonly<Record<string, readonly number[]>>;
 export interface LiveCoachingBridge {
   markPart(input: LiveMarkPart): Promise<void>;
+  /** Summarizes the older part of this call now; the next answer uses it. */
+  compactContext(): Promise<void>;
   editSpeaker(input: LiveSpeakerEdit): Promise<void>;
   answerAction(input: LiveAnswerAction): Promise<void>;
   draftEmail(sessionId: string): Promise<string>;

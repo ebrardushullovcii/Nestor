@@ -1111,7 +1111,7 @@ export async function runLiveAnswerSystemCase(input: {
           },
         ]
       : [],
-    earlierTurns: [],
+    history: [],
     trigger: heard ? "detected_question" : "screenshot",
     question,
     images: await liveAnswerImages(evalCase),

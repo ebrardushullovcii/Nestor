@@ -1,15 +1,17 @@
-import {
-  buildModelRequestHeaders,
-  openAiPromptCacheKey,
-} from "../model-request-identity";
-import { performModelRequest } from "../model-request-transport";
-import {
-  buildModelRequestBody,
-  buildModelUrl,
-  type CompatibleMessage,
-  type ModelApiMode,
-  type ModelReasoningEffort,
+import type { ModelMessage } from "ai";
+import type { AiProviderPresetId } from "@nestor/contracts";
+import { resolveAssistantModelCapabilities } from "../assistant-model-route";
+import { catalogContextWindow, type ModelCatalog } from "../model-catalog";
+import type {
+  ModelApiMode,
+  ModelReasoningEffort,
 } from "../openai-compatible-transport";
+import {
+  recordSdkUsage,
+  sdkProviderOptions,
+  sdkLanguageModel,
+  type LiveSdkConnection,
+} from "./sdk-model";
 
 /** Where Live Assistant's answers come from: its own settings plus a key. */
 interface LiveAnswerRoute {
@@ -18,6 +20,12 @@ interface LiveAnswerRoute {
   readonly model: string;
   readonly apiMode: ModelApiMode;
   readonly reasoningEffort: ModelReasoningEffort;
+  /** From the model catalog; models it does not know get 128k. */
+  readonly contextWindowTokens?: number | undefined;
+  /** The most it may write, from the catalog; unknown models get the provider's own limit. */
+  readonly maxOutputTokens?: number | undefined;
+  /** The catalog says it thinks before answering, so the effort is always sent. */
+  readonly reasoning?: boolean | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
 }
 
@@ -46,67 +54,105 @@ interface LiveAnswerRequest {
 export interface LiveAnswerModel {
   readonly model: string;
   readonly reasoningEffort: string;
+  /** Tokens the model accepts; unknown models get the conservative default. */
+  readonly contextWindowTokens?: number;
   answer(request: LiveAnswerRequest): Promise<string>;
 }
 
-function toCompatibleMessage(message: LiveAnswerMessage): CompatibleMessage {
-  const images = (message.images ?? []).map((image) => ({
-    label: image.name,
-    dataUrl: `data:${image.mimeType};base64,${Buffer.from(image.bytes.buffer, image.bytes.byteOffset, image.bytes.byteLength).toString("base64")}`,
-  }));
-  return images.length > 0
-    ? { role: message.role, content: message.text, images }
-    : { role: message.role, content: message.text };
+function toSdkMessage(message: LiveAnswerMessage): ModelMessage {
+  const images = message.images ?? [];
+  if (message.role === "assistant" || images.length === 0)
+    return { role: message.role, content: message.text };
+  return {
+    role: "user",
+    content: [
+      { type: "text", text: message.text },
+      ...images.map((image) => ({
+        type: "image" as const,
+        image: image.bytes,
+        mediaType: image.mimeType,
+      })),
+    ],
+  };
 }
 
-function payloadText(content: unknown): string {
-  return typeof content === "string" ? content : "";
+function statusOf(error: unknown) {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return typeof status === "number" ? status : undefined;
 }
 
+const bareModel = (model: string) => model.slice(model.lastIndexOf("/") + 1);
+
+/** The models.dev catalog's window; models it does not list get 128k, which current chat models accept. */
+export function liveContextWindow(
+  catalog: ModelCatalog,
+  providerId: AiProviderPresetId,
+  model: string,
+) {
+  return catalogContextWindow(catalog, providerId, model) ?? 128_000;
+}
+
+/**
+ * Answers through the Vercel AI SDK, the library OpenCode uses: one provider
+ * package per request format, so each provider's quirks (headers, caching,
+ * effort) are handled where they are maintained. Usage is recorded like every
+ * other model call.
+ */
 export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
+  const connection: LiveSdkConnection = route;
   async function answer(request: LiveAnswerRequest): Promise<string> {
-    let streamed = "";
-    const payload = await performModelRequest({
-      purpose: "live_assistant_answer",
-      url: buildModelUrl(route.baseUrl, route.apiMode),
-      headers: buildModelRequestHeaders({
-        apiKey: route.apiKey,
-        baseUrl: route.baseUrl,
-        conversationKey: request.conversationKey,
-      }),
-      body: buildModelRequestBody({
-        apiMode: route.apiMode,
-        model: route.model,
-        promptCacheKey: openAiPromptCacheKey(
-          route.baseUrl,
-          route.apiMode,
+    const { streamText } = await import("ai");
+    const startedAt = new Date();
+    let text = "";
+    let usage;
+    try {
+      const result = streamText({
+        model: await sdkLanguageModel(connection, request.conversationKey),
+        system: request.system,
+        messages: request.messages.map(toSdkMessage),
+        reasoning: route.reasoningEffort,
+        providerOptions: sdkProviderOptions(
+          connection,
           request.conversationKey,
         ),
-        reasoningEffort: route.reasoningEffort,
-        messages: [
-          { role: "system", content: request.system },
-          ...request.messages.map(toCompatibleMessage),
-        ],
-      }),
-      apiMode: route.apiMode,
-      signal: request.signal,
-      fetchImpl: route.fetchImpl,
-      onStreamEvent(event) {
-        if (event.type === "attempt_started" && streamed.length > 0) {
-          streamed = "";
-          request.onText("", true);
-        }
-        if (event.type !== "text_delta") return;
-        streamed += event.text;
-        request.onText(event.text, false);
-      },
-    });
-    const final = payloadText(payload.choices?.[0]?.message?.content);
-    return streamed.length > 0 ? streamed : final.trim();
+        abortSignal: request.signal,
+        ...(route.maxOutputTokens
+          ? { maxOutputTokens: route.maxOutputTokens }
+          : {}),
+      });
+      for await (const part of result.fullStream) {
+        if (part.type === "error") throw part.error;
+        if (part.type === "finish") usage = part.totalUsage;
+        if (part.type !== "text-delta") continue;
+        text += part.text;
+        request.onText(part.text, false);
+      }
+      request.signal.throwIfAborted();
+      recordSdkUsage({ ...meta(startedAt), usage, outcome: "completed" });
+      return text.trim();
+    } catch (error) {
+      recordSdkUsage({
+        ...meta(startedAt),
+        usage,
+        outcome: request.signal.aborted ? "cancelled" : "failed",
+        httpStatus: statusOf(error),
+      });
+      throw error;
+    }
   }
+  const meta = (startedAt: Date) => ({
+    connection,
+    reasoningEffort: route.reasoningEffort,
+    startedAt,
+  });
   return {
     model: route.model,
     reasoningEffort: route.reasoningEffort,
+    // Routers prefix the model with its maker ("meta/muse-ember-1.1").
+    contextWindowTokens:
+      route.contextWindowTokens ??
+      resolveAssistantModelCapabilities({ model: bareModel(route.model) })
+        .contextWindowTokens,
     answer,
   };
 }

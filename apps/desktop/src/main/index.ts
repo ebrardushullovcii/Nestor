@@ -245,11 +245,9 @@ function loadLiveAssistantRoutes(): Promise<void> {
   return Promise.all([
     import("./live-assistant/ipc-routes"),
     import("./live-assistant/live-assistant-host"),
-    import("./live-assistant/round-reminders"),
-  ]).then(([{ registerLiveAssistantRoutes }, hostModule, reminders]) => {
+  ]).then(([{ registerLiveAssistantRoutes }, hostModule]) => {
     liveAssistantHost = hostModule;
     registerLiveAssistantRoutes(ipcMain, currentDir);
-    reminders.startLiveAssistantReminders(currentDir);
     recordStartupDiagnostic("Live Assistant routes registered");
   });
 }
@@ -371,6 +369,23 @@ void app
     // Start the lightweight SQLite Daily run scheduler after the main window
     // exists (only reads 1 row and arms a timer unless a catch-up run is due).
     scheduleDailyRunStartup(250);
+    // Model sizes, addresses and retirements come from models.dev; checks start
+    // after the window so the first paint never waits on them.
+    setTimeout(() => {
+      void import("./services/model-catalog").then((catalog) =>
+        catalog.startModelCatalogChecks(),
+      );
+    }, 3_000).unref();
+    // Interview reminders run whichever module is open; Live Assistant itself
+    // loads only when a reminder is due.
+    setTimeout(() => {
+      void import("./live-assistant/round-reminders").then((reminders) =>
+        reminders.startLiveAssistantReminders(
+          currentDir,
+          ensureLiveAssistantRoutesReady,
+        ),
+      );
+    }, 5_000).unref();
 
     configureMediaPermissions();
 

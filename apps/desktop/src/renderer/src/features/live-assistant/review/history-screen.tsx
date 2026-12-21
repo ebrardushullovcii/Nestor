@@ -5,6 +5,11 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { dateLabel } from "../schedule/schedule";
 import type { JobNavigation } from "../shell/job-list";
+import {
+  NAV_ROW_DETAIL,
+  NAV_ROW_TITLE,
+  navRowVariants,
+} from "../shell/nav-row";
 import { useHistory } from "./use-history";
 
 export function SavedCall({
@@ -26,10 +31,7 @@ export function SavedCall({
       title={label}
       aria-current={selected ? "page" : undefined}
       onClick={() => nav.review(call)}
-      className={cn(
-        "grid min-w-0 gap-0.5 rounded-(--radius-button) px-2 py-1.5 text-left text-xs focus-ring hover:bg-accent",
-        selected && "bg-(--nav-active-surface) font-semibold text-primary",
-      )}
+      className={cn(navRowVariants({ selected }), "grid gap-0.5")}
     >
       <span className="flex items-center gap-1.5 min-w-0">
         <Check className="size-3.5 shrink-0" />
@@ -44,7 +46,7 @@ export function SavedCall({
 
 export function GroupLabel({ children }: { children: string }) {
   return (
-    <h3 className="mt-3 mb-0.5 flex items-center gap-2 px-2.5 text-[11px] font-semibold leading-4 text-muted-foreground after:h-px after:flex-1 after:bg-(--border)">
+    <h3 className="mt-3 mb-0.5 flex items-center gap-2 px-2.5 text-xs font-semibold leading-4 text-muted-foreground after:h-px after:flex-1 after:bg-(--border)">
       {children}
     </h3>
   );
@@ -142,16 +144,17 @@ export function PastGroups({
           open={calls.some((call) => nav.reviewId === call.id) || undefined}
           className="group min-w-0"
         >
-          <summary className="grid cursor-pointer list-none rounded-(--radius-button) px-2.5 py-1.5 hover:bg-accent focus-ring">
+          <summary
+            className={cn(
+              navRowVariants({ size: "job" }),
+              "cursor-pointer list-none",
+            )}
+          >
             <span className="flex min-w-0 items-center justify-between gap-1">
-              <strong className="truncate text-[13px] font-semibold">
-                {job.company}
-              </strong>
+              <strong className={NAV_ROW_TITLE}>{job.company}</strong>
               <ChevronRight className="size-3.5 shrink-0 group-open:rotate-90" />
             </span>
-            <span className="truncate text-[11.5px] text-muted-foreground">
-              {job.title}
-            </span>
+            <span className={NAV_ROW_DETAIL}>{job.title}</span>
           </summary>
           <div className="grid min-w-0 ml-3 border-l border-(--border-subtle) pl-1.5">
             {calls.map((call) => (

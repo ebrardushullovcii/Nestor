@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { Card, CardHeader, CardContent } from "@renderer/components/ui/card";
 import { cn } from "@renderer/lib/cn";
+import { cva } from "class-variance-authority";
 import type { SetupProps, Step } from "./call-setup";
 
 export function audioLabel({
@@ -24,6 +25,14 @@ export function audioLabel({
   return systemAudio ? "System audio only" : "Audio off";
 }
 
+/** A setup row's icon and detail turn amber when something needs attention. */
+const overviewToneVariants = cva("", {
+  variants: {
+    warning: { true: "text-(--warning-text)", false: "text-foreground-soft" },
+  },
+  defaultVariants: { warning: false },
+});
+
 function OverviewRow(props: {
   icon: LucideIcon;
   label: string;
@@ -40,7 +49,7 @@ function OverviewRow(props: {
       <props.icon
         className={cn(
           "size-4 shrink-0",
-          props.warning ? "text-(--warning-text)" : "text-foreground-soft",
+          overviewToneVariants({ warning: props.warning }),
         )}
       />
       <span className="grid min-w-0 flex-1 gap-0.5">
@@ -48,7 +57,7 @@ function OverviewRow(props: {
         <span
           className={cn(
             "text-(length:--text-small) break-words",
-            props.warning ? "text-(--warning-text)" : "text-foreground-soft",
+            overviewToneVariants({ warning: props.warning }),
           )}
         >
           {props.detail}

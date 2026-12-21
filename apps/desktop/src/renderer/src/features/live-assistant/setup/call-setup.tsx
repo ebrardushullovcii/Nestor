@@ -4,7 +4,7 @@ import type {
 } from "@nestor/contracts";
 import { QuestionMode } from "../session/question-mode";
 import { Check } from "lucide-react";
-import { cn } from "@renderer/lib/cn";
+import { cva } from "class-variance-authority";
 import { AudioSources } from "../settings/capture-settings";
 import {
   SettingsSection,
@@ -21,6 +21,34 @@ export interface SetupProps {
   status: LiveAssistantStatus;
   configure: (id: SettingsSectionId) => void;
 }
+
+const stepVariants = cva(
+  "inline-flex h-10 items-center gap-2 rounded-t-(--radius-small) border-b-2 px-3 text-sm focus-ring",
+  {
+    variants: {
+      current: {
+        true: "border-primary font-medium text-(--text-headline)",
+        false:
+          "border-transparent text-foreground-soft hover:bg-secondary/40 hover:text-foreground",
+      },
+    },
+    defaultVariants: { current: false },
+  },
+);
+/** The step number: filled while current, a check once visited. */
+const stepMarkVariants = cva(
+  "inline-flex size-5 items-center justify-center rounded-full text-xs tabular-nums",
+  {
+    variants: {
+      state: {
+        current: "bg-primary text-primary-foreground",
+        done: "text-(--success-text)",
+        next: "border border-(--border-subtle) text-foreground-muted",
+      },
+    },
+    defaultVariants: { state: "next" },
+  },
+);
 
 export function SetupSteps(props: {
   current: Step;
@@ -41,23 +69,13 @@ export function SetupSteps(props: {
             key={step}
             aria-current={current ? "step" : undefined}
             onClick={() => props.select(step)}
-            className={cn(
-              "inline-flex h-10 items-center gap-2 rounded-t-(--radius-small) border-b-2 px-3 text-sm focus-ring",
-              current
-                ? "border-primary font-medium text-(--text-headline)"
-                : "border-transparent text-foreground-soft hover:bg-secondary/40 hover:text-foreground",
-            )}
+            className={stepVariants({ current })}
           >
             <span
               aria-hidden
-              className={cn(
-                "inline-flex size-5 items-center justify-center rounded-full text-xs tabular-nums",
-                current
-                  ? "bg-primary text-primary-foreground"
-                  : done
-                    ? "text-(--success-text)"
-                    : "border border-(--border-subtle) text-foreground-muted",
-              )}
+              className={stepMarkVariants({
+                state: current ? "current" : done ? "done" : "next",
+              })}
             >
               {done ? <Check className="size-4" /> : index + 1}
             </span>

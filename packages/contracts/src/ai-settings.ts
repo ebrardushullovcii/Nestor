@@ -16,6 +16,7 @@ export const AiProviderPresetIdSchema = z.enum([
   "deepseek",
   "openai",
   "anthropic",
+  "google",
   "custom",
 ]);
 export type AiProviderPresetId = z.infer<typeof AiProviderPresetIdSchema>;
@@ -60,6 +61,8 @@ export interface AiProviderPresetDefinition {
   readonly defaultApiMode: AiApiMode;
   readonly defaultModel: string;
   readonly billingUrl?: string;
+  /** Where the person creates an API key for this provider. */
+  readonly apiKeyUrl?: string;
   readonly pricingNote?: string;
   readonly suggestedModels: readonly AiProviderPresetModel[];
 }
@@ -82,6 +85,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultApiMode: "responses",
     defaultModel: "muse-ember-1.1",
     billingUrl: "https://opencode.ai/console",
+    apiKeyUrl: "https://opencode.ai/auth",
     pricingNote:
       "Subscription allowance (DeepSeek V4.1 Flash $0.15/$0.60 per 1M list; Muse Ember 1.1 $0.07/$0.35).",
     suggestedModels: [
@@ -112,6 +116,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultApiMode: "responses",
     defaultModel: "muse-ember-1.1",
     billingUrl: "https://dev.meta.ai/api-keys",
+    apiKeyUrl: "https://dev.meta.ai/api-keys",
     pricingNote:
       "Direct Meta pay-as-you-go: Muse Ember 1.1 is $0.07/1M in, $0.002/1M cache read, $0.35/1M out (flat across 1M context).",
     suggestedModels: [
@@ -142,6 +147,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultApiMode: "chat_completions",
     defaultModel: "deepseek-v4.1-flash",
     billingUrl: "https://opencode.ai/console",
+    apiKeyUrl: "https://opencode.ai/auth",
     pricingNote:
       "OpenCode pay-as-you-go credits: DeepSeek V4.1 Flash $0.12/$0.48 per 1M, Fast $0.60/$2.40, Muse Ember 1.1 $0.07/$0.35.",
     suggestedModels: [
@@ -178,6 +184,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultApiMode: "chat_completions",
     defaultModel: "deepseek/deepseek-v4.1-flash-1214",
     billingUrl: "https://openrouter.ai/settings/credits",
+    apiKeyUrl: "https://openrouter.ai/settings/keys",
     pricingNote:
       "Multi-provider pay-as-you-go gateway with prepaid credits and per-request cost reporting.",
     suggestedModels: [
@@ -214,6 +221,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultApiMode: "chat_completions",
     defaultModel: "deepseek-chat",
     billingUrl: "https://platform.deepseek.com/usage",
+    apiKeyUrl: "https://platform.deepseek.com/api_keys",
     suggestedModels: [
       {
         id: "deepseek-chat",
@@ -234,6 +242,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultApiMode: "responses",
     defaultModel: "gpt-6.2-sol",
     billingUrl: "https://platform.openai.com/settings/organization/billing/overview",
+    apiKeyUrl: "https://platform.openai.com/api-keys",
     suggestedModels: [
       { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", apiMode: "responses" },
       { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", apiMode: "responses" },
@@ -247,6 +256,7 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
     defaultApiMode: "messages",
     defaultModel: "claude-opus-5-5",
     billingUrl: "https://console.anthropic.com/settings/billing",
+    apiKeyUrl: "https://console.anthropic.com/settings/keys",
     suggestedModels: [
       {
         id: "claude-opus-5-5",
@@ -257,6 +267,28 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPresetDefinition[] = [
         id: "claude-sonnet-4-5",
         label: "Claude Sonnet 4.5",
         apiMode: "messages",
+      },
+    ],
+  },
+  {
+    id: "google",
+    label: "Google Gemini",
+    // Gemini's OpenAI-compatible endpoint, so no separate client is needed.
+    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultApiMode: "chat_completions",
+    defaultModel: "gemini-3.8-flash",
+    billingUrl: "https://aistudio.google.com/usage",
+    apiKeyUrl: "https://aistudio.google.com/apikey",
+    suggestedModels: [
+      {
+        id: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash",
+        apiMode: "chat_completions",
+      },
+      {
+        id: "gemini-pro-latest",
+        label: "Gemini Pro",
+        apiMode: "chat_completions",
       },
     ],
   },
@@ -349,6 +381,9 @@ export function inferAiProviderPresetFromBaseUrl(
     }
     if (host === "api.anthropic.com" || host.endsWith(".anthropic.com")) {
       return "anthropic";
+    }
+    if (host === "generativelanguage.googleapis.com") {
+      return "google";
     }
     return "custom";
   } catch {

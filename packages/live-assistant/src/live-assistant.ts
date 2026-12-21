@@ -41,6 +41,7 @@ export interface LiveAssistant
   readonly markPart: (
     input: Parameters<LiveCoachingBridge["markPart"]>[0],
   ) => void;
+  readonly compactContext: () => void;
   readonly editSpeaker: (
     input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
   ) => void;

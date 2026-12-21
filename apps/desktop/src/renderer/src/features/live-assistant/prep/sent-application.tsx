@@ -104,7 +104,7 @@ function sentLine(sent: LiveSentApplication) {
 export function SentApplication({ jobId }: { jobId: number }) {
   const loaded = useSentApplication(jobId);
   return (
-    <div className="grid gap-4 text-[13px] leading-5">
+    <div className="grid gap-4 text-(length:--text-small) leading-5">
       <h2 className="flex items-center gap-2 border-b border-(--border-subtle) pb-3 text-base font-semibold">
         <Send className="size-4 shrink-0 text-foreground-soft" />
         What you sent

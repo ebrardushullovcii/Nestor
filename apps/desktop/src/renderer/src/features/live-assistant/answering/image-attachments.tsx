@@ -85,7 +85,7 @@ function ImageTile({
     <li className="relative shrink-0">
       <button
         type="button"
-        className="call-image-preview grid size-16 place-items-center overflow-hidden rounded-lg border border-(--control-border) bg-(--surface-muted) text-muted-foreground hover:border-primary focus-ring"
+        className="grid size-16 place-items-center popup-compact:size-11 popup-small:size-8 overflow-hidden rounded-lg border border-(--control-border) bg-(--surface-muted) text-muted-foreground hover:border-primary focus-ring"
         aria-label={failed ? "Cannot preview " + name : "Preview " + name}
         title={failed ? "Cannot preview " + name : name}
         disabled={!url || failed}

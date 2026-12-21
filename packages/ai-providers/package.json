@@ -17,10 +17,14 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "4.0.126",
+    "@ai-sdk/openai": "4.0.142",
+    "@ai-sdk/openai-compatible": "3.0.110",
     "@anthropic-ai/sdk": "1.11.0",
     "@nestor/agent-runtime": "workspace:*",
     "@nestor/contracts": "workspace:*",
     "@nestor/core": "workspace:*",
+    "ai": "7.1.16",
     "zod": "^3.24.2"
   }
 }

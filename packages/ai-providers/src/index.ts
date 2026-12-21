@@ -21,6 +21,18 @@ export { RESUME_CLAIM_CHECK_BATCH_SIZE } from "./openai-compatible-resume-claims
 export const aiProvidersPackageReady = true;
 export * from "./assistant-model";
 export { modelOutputLimit } from "./model-output-limit";
+export {
+  catalogContextWindow,
+  catalogModel,
+  catalogShrank,
+  MODEL_MAKERS,
+  MODELS_DEV_URL,
+  modelMaker,
+  readModelsDev,
+  type CatalogModel,
+  type ModelCatalog,
+} from "./model-catalog";
+export { MODEL_CATALOG_SNAPSHOT } from "./model-catalog-snapshot";
 export type { ModelStreamEvent } from "./model-request-transport";
 export {
   getModelRequestYield,

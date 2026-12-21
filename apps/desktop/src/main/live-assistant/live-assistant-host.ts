@@ -17,6 +17,8 @@ import { finishApplication } from "./transcription/application-audio";
 import { runAction } from "./hotkeys/call-actions";
 import { createAudioTest } from "./transcription/test-audio";
 import { buildAnswerRoute } from "./answering/answer-route";
+import { onAiProviderKeysChange } from "../services/ai-provider-control";
+import { onModelCatalogChange } from "../services/model-catalog";
 import { createEventBroadcast, type EventBroadcast } from "./event-broadcast";
 import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
 import { MeetingWindow } from "./meeting/meeting-window";
@@ -186,6 +188,13 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   };
   const run = (action: LiveHotkeyAction) =>
     runAction(parts, action).catch(() => undefined);
+  // Routes read model sizes and addresses when built; an empty update rebuilds them.
+  const rebuild = () => {
+    if (host?.core === core) core.updateSettings({});
+  };
+  onModelCatalogChange(rebuild);
+  // A key saved from any screen reaches the next answer.
+  onAiProviderKeysChange(rebuild);
   host = {
     meeting,
     audioTest: createAudioTest(core, transcription),

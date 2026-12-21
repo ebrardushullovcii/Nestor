@@ -1,5 +1,6 @@
 export const LIVE_ASSISTANT_CHANNELS = {
   markPart: "live-assistant:mark-part",
+  compactContext: "live-assistant:compact-context",
   editSpeaker: "live-assistant:edit-speaker",
   practice: "live-assistant:practice",
   answerAction: "live-assistant:answer-action",
@@ -12,6 +13,11 @@ export const LIVE_ASSISTANT_CHANNELS = {
   listMeetingWindows: "live-assistant:list-meeting-windows",
   selectMeetingWindow: "live-assistant:select-meeting-window",
   testModel: "live-assistant:test-model",
+  listModels: "live-assistant:list-models",
+  listProviders: "live-assistant:list-providers",
+  connectProvider: "live-assistant:connect-provider",
+  disconnectProvider: "live-assistant:disconnect-provider",
+  openProviderKeyPage: "live-assistant:open-provider-key-page",
   testAudio: "live-assistant:test-audio",
   cancelAudioTest: "live-assistant:cancel-audio-test",
   listAudioApplications: "live-assistant:list-audio-applications",

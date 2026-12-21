@@ -4,7 +4,7 @@ export const automationOptions = {
     "Summarize older context during calls",
     "Update live summary",
     "",
-    "In long calls, condenses older lines with your Compaction model so live answers keep the gist, even in Manual mode.",
+    "Live answers carry the whole call. When a long call nears the limit, your Compaction model summarizes the oldest part instead of leaving it out.",
     true,
     true,
   ],

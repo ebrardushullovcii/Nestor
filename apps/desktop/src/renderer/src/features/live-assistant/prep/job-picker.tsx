@@ -3,6 +3,28 @@ import type { LiveJobLink } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { cva } from "class-variance-authority";
+
+/** A linked job: a framed card in setup, one quiet line in a review header. */
+const linkedVariants = cva("", {
+  variants: {
+    compact: {
+      true: "text-xs",
+      false:
+        "grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) p-3",
+    },
+  },
+  defaultVariants: { compact: false },
+});
+const linkedLabelVariants = cva("flex items-center gap-2", {
+  variants: {
+    compact: {
+      true: "text-muted-foreground",
+      false: "justify-between text-sm font-medium",
+    },
+  },
+  defaultVariants: { compact: false },
+});
 
 function useJobSearch() {
   const [text, setText] = useState("");
@@ -124,20 +146,8 @@ export function JobPicker(props: {
       </div>
     );
   return (
-    <div
-      className={
-        props.compact
-          ? "text-xs"
-          : "grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) p-3"
-      }
-    >
-      <div
-        className={
-          props.compact
-            ? "flex items-center gap-2 text-muted-foreground"
-            : "flex items-center justify-between gap-2 text-sm font-medium"
-        }
-      >
+    <div className={linkedVariants({ compact: props.compact })}>
+      <div className={linkedLabelVariants({ compact: props.compact })}>
         {job.company} · {job.title}
         <Button
           size="sm"

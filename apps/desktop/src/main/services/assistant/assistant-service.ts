@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { BrowserWindow } from "electron";
 import { describeAssistantModelRouteFromEnvironment } from "@nestor/ai-providers/assistant-model-route";
+import { modelCatalog } from "../model-catalog";
 import { AssistantEventSchema, type AssistantEvent } from "@nestor/contracts";
 import {
   createAssistantRepository,
@@ -86,7 +87,10 @@ export function resolveAssistantModel(
   }
   // Keep the status and deferred client on the same settings for this turn.
   const effectiveEnv = { ...resolveDesktopAssistantEnv(env) };
-  const summary = describeAssistantModelRouteFromEnvironment(effectiveEnv);
+  const summary = describeAssistantModelRouteFromEnvironment(
+    effectiveEnv,
+    modelCatalog(),
+  );
   if (!summary.available) {
     return { kind: "unavailable", detail: summary.detail };
   }

@@ -13,6 +13,7 @@ import { cn } from "@renderer/lib/cn";
 import { dateLabel } from "../schedule/schedule";
 import type { LiveInterviewEntry } from "@nestor/contracts";
 import type { Interviews } from "../state/use-interviews";
+import { NAV_ROW_DETAIL, NAV_ROW_TITLE, navRowVariants } from "./nav-row";
 
 export type JobNavigation = CallWorkspace["nav"];
 export function InterviewSearch({ schedule }: { schedule: Interviews }) {
@@ -118,14 +119,12 @@ function JobGroup({
           if (!expanded) nav.open(entry);
         }}
         className={cn(
-          "grid min-w-0 rounded-(--radius-button) px-2.5 py-1.5 text-left focus-ring hover:bg-accent",
+          navRowVariants({ size: "job" }),
           expanded && "text-primary",
         )}
       >
         <span className="flex items-center gap-1 min-w-0">
-          <span className="truncate flex-1 text-[13px] font-semibold">
-            {job.company}
-          </span>
+          <span className={cn(NAV_ROW_TITLE, "flex-1")}>{job.company}</span>
           {!expanded && entry.dueAt ? (
             <span className="text-xs text-muted-foreground">
               {dateLabel(entry.dueAt)}
@@ -133,9 +132,7 @@ function JobGroup({
           ) : null}
           <Icon className="size-3.5" />
         </span>
-        <span className="truncate text-[11.5px] text-muted-foreground">
-          {job.title}
-        </span>
+        <span className={NAV_ROW_DETAIL}>{job.title}</span>
       </button>
       {expanded ? <JobRounds nav={nav} entry={entry} /> : null}
     </div>

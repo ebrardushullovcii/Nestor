@@ -14,6 +14,7 @@ import { PinButton, briefSnapshot, rolesSnapshot } from "../popup/pin-button";
 import { PrepQuestions } from "./prep-questions";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { SentApplication } from "./sent-application";
+import { CALL_TAB, briefSlots } from "../shell/call-styles";
 
 type BriefProps = {
   brief: LiveInterviewBrief;
@@ -34,7 +35,7 @@ const TABS: { value: Tab; label: string }[] = [
 ];
 function JobFacts({ facts }: { facts: LiveJobFacts }) {
   return (
-    <div className="grid gap-3 text-[13px] leading-5">
+    <div className="grid gap-3 text-(length:--text-small) leading-5">
       <div>
         <p className="text-xs font-medium text-foreground-soft">Role</p>
         <p className="font-medium">
@@ -96,24 +97,26 @@ export function InterviewBrief({
       .catch(() => setError(true));
   };
   const section = panel ?? tab;
+  const layout = panel ? "panel" : full ? "workspace" : "inline";
   return (
     <section
       aria-label="Interview brief"
-      className="flex min-w-0 flex-col [overflow-wrap:anywhere]"
-      data-brief-layout={panel ? "panel" : full ? "workspace" : "inline"}
+      className={briefSlots.section({ layout })}
+      data-brief-layout={layout}
     >
       {!panel ? (
         <SegmentedControl
           label="Interview details"
           variant="tabs"
-          className="call-tabs"
+          className={briefSlots.tabs({ layout })}
+          segmentClassName={CALL_TAB}
           value={tab}
           onValueChange={setSection}
           options={TABS}
         />
       ) : null}
       {error ? <p role="alert">Couldn’t update the brief. Try again.</p> : null}
-      <div className="call-brief-body">
+      <div className={briefSlots.body({ layout })}>
         {section !== "prep" && section !== "sent" ? (
           <BriefTitle brief={brief} section={section} />
         ) : null}

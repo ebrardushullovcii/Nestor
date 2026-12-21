@@ -1,6 +1,6 @@
 import { AnswerActions } from "../answering/answer-actions";
 import { LIVE_NO_ANSWER_MARKER, type LiveTurn } from "@nestor/contracts";
-import { ChatQuestion, ChatReply } from "../answering/chat-parts";
+import { ChatQuestion, ChatReply, ReplyFooter } from "../answering/chat-parts";
 import { CopyMessage } from "../answering/copy-message";
 import { PinButton } from "../popup/pin-button";
 
@@ -52,15 +52,15 @@ function StatusNote(props: { turn: LiveTurn; answer: string }) {
 function SkippedTurn(props: { turn: LiveTurn }) {
   const why = props.turn.answer ? ` · ${props.turn.answer}` : "";
   return (
-    <div>
+    <div className="group/message flex min-w-0 items-center gap-1">
       <p
-        className="truncate px-1 text-xs text-muted-foreground"
+        className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground"
         data-turn-status="skipped"
         title={props.turn.question}
       >
         {`No answer needed${why} · “${props.turn.question}”`}
       </p>
-      <CopyMessage text={props.turn.question} kind="question" />
+      <CopyMessage text={props.turn.question} kind="question" reveal />
     </div>
   );
 }
@@ -102,6 +102,25 @@ function ReviewMetadata({ turn }: { turn: LiveTurn }) {
   );
 }
 
+function questionFallback(turn: LiveTurn) {
+  return turn.trigger !== "screenshot" && turn.attachments.length
+    ? imageCount(turn)
+    : TRIGGER_LABEL[turn.trigger];
+}
+
+function TurnPin({ turn, answer }: { turn: LiveTurn; answer: string }) {
+  return (
+    <PinButton
+      label={turn.status === "streaming" ? "Pin partial answer" : "Pin answer"}
+      snapshot={() => ({
+        kind: "answer",
+        title: turn.question || turn.heard || TRIGGER_LABEL[turn.trigger],
+        answer,
+      })}
+    />
+  );
+}
+
 function ChatTurn({
   turn,
   answer,
@@ -111,38 +130,33 @@ function ChatTurn({
   answer: string;
   review: boolean;
 }) {
+  const actions =
+    !review && (turn.status === "done" || turn.status === "failed");
+  const pin = <TurnPin turn={turn} answer={answer} />;
   return (
     <article
+      data-turn-id={turn.id}
       data-turn-status={turn.status}
-      className="grid min-w-0 gap-2 text-[13px] leading-5"
+      className="grid min-w-0 scroll-mt-2 gap-2 text-(length:--text-small) leading-5"
     >
       {review ? <ReviewMetadata turn={turn} /> : null}
       <ChatQuestion
         text={turn.question || turn.heard || ""}
-        fallback={
-          turn.trigger !== "screenshot" && turn.attachments.length
-            ? imageCount(turn)
-            : TRIGGER_LABEL[turn.trigger]
-        }
+        fallback={questionFallback(turn)}
       />
       {answer ? (
         <ChatReply answer={answer}>
-          <PinButton
-            label={
-              turn.status === "streaming" ? "Pin partial answer" : "Pin answer"
-            }
-            snapshot={() => ({
-              kind: "answer",
-              title: turn.question || turn.heard || TRIGGER_LABEL[turn.trigger],
-              answer,
-            })}
-          />
+          {actions ? (
+            <AnswerActions turn={turn} answer={answer}>
+              {pin}
+            </AnswerActions>
+          ) : (
+            <ReplyFooter answer={answer}>{pin}</ReplyFooter>
+          )}
         </ChatReply>
       ) : null}
       <StatusNote turn={turn} answer={answer} />
-      {!review && (turn.status === "done" || turn.status === "failed") ? (
-        <AnswerActions turn={turn} />
-      ) : null}
+      {actions && !answer ? <AnswerActions turn={turn} /> : null}
     </article>
   );
 }

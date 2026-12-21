@@ -1,8 +1,14 @@
 import type { LiveTranscriptLine } from "@nestor/contracts";
 import { SpeakerEdit } from "./speaker-edit";
 import { memo, useEffect, useRef } from "react";
+import { cva } from "class-variance-authority";
 
 const SPEAKER_LABEL = { me: "You", them: "Them" } as const;
+const speakerVariants = cva("font-semibold", {
+  variants: {
+    speaker: { me: "text-foreground-soft", them: "text-primary" },
+  },
+});
 
 /** The call so far, newest at the bottom, following new lines. */
 export function TranscriptList(props: {
@@ -20,13 +26,17 @@ export function TranscriptList(props: {
   if (props.lines.length === 0 && !props.captions?.me && !props.captions?.them)
     return <p className="text-sm text-muted-foreground">{props.empty}</p>;
   return (
-    <ol ref={list} className="grid gap-4" aria-label="Transcript">
+    <ol
+      ref={list}
+      className="grid gap-4 popup-short:*:block popup-short:[&>li>div]:mr-1.5 popup-short:[&>li>div]:inline popup-short:[&_time]:hidden"
+      aria-label="Transcript"
+    >
       <FinishedLines lines={props.lines} />
       {(["me", "them"] as const).map((speaker) =>
         props.captions?.[speaker] ? (
           <li
             key={speaker}
-            className="grid gap-1 text-[13px] leading-5 text-muted-foreground"
+            className="grid gap-1 text-(length:--text-small) leading-5 text-muted-foreground"
           >
             <Speaker
               speaker={speaker}
@@ -59,7 +69,7 @@ const FinishedLine = memo(function FinishedLine({
 }) {
   return (
     <li
-      className="grid gap-1 text-[13px] leading-5"
+      className="grid gap-1 text-(length:--text-small) leading-5"
       data-speaker={line.speaker}
     >
       <div className="flex items-center gap-1">
@@ -96,19 +106,13 @@ function Speaker({
   const time = at ? Date.parse(at) : NaN;
   return (
     <div className="flex items-baseline gap-2 text-xs">
-      <span
-        className={
-          speaker === "me"
-            ? "font-semibold text-foreground-soft"
-            : "font-semibold text-primary"
-        }
-      >
+      <span className={speakerVariants({ speaker })}>
         {name ?? SPEAKER_LABEL[speaker]}
       </span>
       {Number.isFinite(time) ? (
         <time
           dateTime={at}
-          className="text-[11px] text-muted-foreground tabular-nums"
+          className="text-xs text-muted-foreground tabular-nums"
         >
           {clock.format(time)}
         </time>

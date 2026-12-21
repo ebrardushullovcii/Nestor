@@ -4,6 +4,8 @@ import type {
   ModelReasoningEffort,
 } from "./openai-compatible-transport";
 import type { StringMap } from "./shared";
+import { catalogContextWindow, type ModelCatalog } from "./model-catalog";
+import { MODEL_CATALOG_SNAPSHOT } from "./model-catalog-snapshot";
 
 function parseApiMode(value: string | undefined): ModelApiMode | undefined {
   const normalized = value?.trim().toLowerCase();
@@ -41,7 +43,7 @@ export interface AssistantModelCapabilities {
   apiMode: ModelApiMode;
   tools: boolean;
   streaming: boolean;
-  /** Tokens the route accepts, prompt and output together. */
+  /** Tokens the route accepts, from the models.dev catalog; 64k when it does not list the model. */
   contextWindowTokens: number;
   /** Output reserved for one answer when budgeting the prompt. */
   reservedOutputTokens: number;
@@ -52,15 +54,16 @@ export interface AssistantModelCapabilities {
   known: boolean;
 }
 
-const CAPABILITY_TABLE: Record<
-  string,
-  Omit<AssistantModelCapabilities, "model" | "known">
-> = {
+type CapabilityRow = Omit<
+  AssistantModelCapabilities,
+  "model" | "known" | "contextWindowTokens"
+>;
+
+const CAPABILITY_TABLE: Record<string, CapabilityRow> = {
   "muse-ember-1.1-free": {
     apiMode: "responses",
     tools: true,
     streaming: true,
-    contextWindowTokens: 1_048_576,
     reservedOutputTokens: 12_000,
     images: true,
     continuation: "none",
@@ -69,7 +72,6 @@ const CAPABILITY_TABLE: Record<
     apiMode: "responses",
     tools: true,
     streaming: true,
-    contextWindowTokens: 1_048_576,
     reservedOutputTokens: 12_000,
     images: true,
     continuation: "none",
@@ -78,8 +80,6 @@ const CAPABILITY_TABLE: Record<
     apiMode: "chat_completions",
     tools: true,
     streaming: true,
-    // OpenCode's paid route exposes the full model window (models.opencode.ai).
-    contextWindowTokens: 1_000_000,
     reservedOutputTokens: 8_000,
     // Simple image input is accepted on the configured gateway route. This
     // declares transport support, not OCR or visual-task accuracy.
@@ -90,7 +90,6 @@ const CAPABILITY_TABLE: Record<
     apiMode: "responses",
     tools: true,
     streaming: true,
-    contextWindowTokens: 196_000,
     reservedOutputTokens: 12_000,
     images: true,
     continuation: "none",
@@ -100,18 +99,16 @@ const CAPABILITY_TABLE: Record<
     apiMode: "messages",
     tools: true,
     streaming: true,
-    contextWindowTokens: 1_000_000,
     reservedOutputTokens: 16_000,
     images: true,
     continuation: "message_content",
   },
 };
 
-const CONSERVATIVE_ROW: Omit<AssistantModelCapabilities, "model" | "known"> = {
+const CONSERVATIVE_ROW: CapabilityRow = {
   apiMode: "chat_completions",
   tools: true,
   streaming: true,
-  contextWindowTokens: 64_000,
   reservedOutputTokens: 6_000,
   images: false,
   continuation: "none",
@@ -122,14 +119,19 @@ export function resolveAssistantModelCapabilities(input: {
   apiMode?: ModelApiMode | undefined;
   contextWindowTokens?: number | undefined;
   images?: boolean | undefined;
+  catalog?: ModelCatalog | undefined;
 }): AssistantModelCapabilities {
   const row = CAPABILITY_TABLE[input.model];
   const base = row ?? CONSERVATIVE_ROW;
+  const catalog = input.catalog ?? MODEL_CATALOG_SNAPSHOT;
   return {
     ...base,
     model: input.model,
     apiMode: input.apiMode ?? base.apiMode,
-    contextWindowTokens: input.contextWindowTokens ?? base.contextWindowTokens,
+    contextWindowTokens:
+      input.contextWindowTokens ??
+      catalogContextWindow(catalog, null, input.model) ??
+      64_000,
     images: input.images ?? base.images,
     known: row !== undefined,
   };
@@ -165,6 +167,7 @@ export function assistantApiKey(env: StringMap): string {
 /** Resolves the configured assistant route without instantiating SDK clients. */
 export function describeAssistantModelRouteFromEnvironment(
   env: StringMap = process.env,
+  catalog: ModelCatalog = MODEL_CATALOG_SNAPSHOT,
 ): AssistantModelRouteSummaryResolution {
   if (!assistantApiKey(env)) {
     return { available: false, detail: ASSISTANT_MODEL_OUTAGE_DETAIL };
@@ -193,6 +196,7 @@ export function describeAssistantModelRouteFromEnvironment(
       model,
       apiMode,
       contextWindowTokens,
+      catalog,
     }),
   };
   const fallbackModel = env.NESTOR_AI_ASSISTANT_FALLBACK_MODEL?.trim();
@@ -210,6 +214,7 @@ export function describeAssistantModelRouteFromEnvironment(
           capabilities: resolveAssistantModelCapabilities({
             model: fallbackModel,
             apiMode: fallbackApiMode,
+            catalog,
           }),
         }
       : null;

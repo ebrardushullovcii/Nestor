@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { cn } from "@renderer/lib/utils";
 import type { LiveInterviewBrief } from "@nestor/contracts";
 import { AfterPin } from "../popup/pin-button";
 import { InterviewBrief } from "../prep/job-brief";
+import { CALL_TAB, CALL_TABS } from "../shell/call-styles";
 
 function answerLabel(activity: number) {
   return activity ? "Answers •" : "Answers";
@@ -65,7 +67,13 @@ export function CallReference(props: {
         variant="tabs"
         label="Call view"
         value={section}
-        className="call-tabs call-tabs-spread"
+        className={cn(
+          CALL_TABS,
+          "gap-5 px-3",
+          popup &&
+            "-mx-2.5 -mt-2 w-[calc(100%+1.25rem)] popup-short:-mt-1 popup-short:h-8.5",
+        )}
+        segmentClassName={CALL_TAB}
         onValueChange={select}
         options={sections(popup, activity)}
       />
@@ -75,11 +83,7 @@ export function CallReference(props: {
         onFocusCapture={() => {
           if (!selected) select("brief");
         }}
-        className={
-          popup
-            ? "min-h-0 flex-1 overflow-y-auto"
-            : "min-h-0 flex-1 overflow-y-auto p-4"
-        }
+        className={cn("min-h-0 flex-1 overflow-y-auto", !popup && "p-4")}
       >
         <AfterPin.Provider value={popup ? () => select("live") : undefined}>
           <InterviewBrief

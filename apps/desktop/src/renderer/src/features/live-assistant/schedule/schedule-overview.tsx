@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { PageHeader } from "@renderer/components/page-header";
 import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/utils";
 import { InterviewSearch, type JobNavigation } from "../shell/job-list";
 import { CalendarPanel } from "./schedule-calendar";
 
@@ -21,11 +22,11 @@ export function InterviewOverview(props: OverviewProps) {
         <ScheduleHeader calendar={calendar} show={show} />
         {props.rail ? <InterviewSearch schedule={schedule} /> : null}
         <div
-          className={
-            calendar
-              ? "grid min-w-0 items-start gap-5 min-[54rem]:grid-cols-[minmax(0,1fr)_21rem]"
-              : "grid min-w-0"
-          }
+          className={cn(
+            "grid min-w-0",
+            calendar &&
+              "items-start gap-5 min-[54rem]:grid-cols-[minmax(0,1fr)_21rem]",
+          )}
         >
           {calendar ? (
             <CalendarPanel

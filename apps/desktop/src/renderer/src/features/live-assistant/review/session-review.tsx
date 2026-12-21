@@ -12,6 +12,7 @@ import { Button } from "@renderer/components/ui/button";
 import { TranscriptList } from "../session/transcript-list";
 import { TurnCard } from "../session/turn-card";
 import { NoteForm } from "./note-form";
+import { CALL_TAB, CALL_TABS } from "../shell/call-styles";
 
 const Answer = memo(TurnCard);
 const Transcript = memo(TranscriptList);
@@ -74,7 +75,8 @@ export function SessionReview(props: {
         value={tab}
         onValueChange={select}
         variant="tabs"
-        className="call-tabs call-review-tabs"
+        className={`${CALL_TABS} -mx-4 w-[calc(100%+2rem)]`}
+        segmentClassName={CALL_TAB}
         options={(
           ["Timeline", "Transcript", "Answers", "Notes", "Summary"] as const
         ).map((value) => ({ value, label: value }))}

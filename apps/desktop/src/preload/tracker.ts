@@ -43,7 +43,10 @@ export function createTrackerBridge(ipc: {
         choice,
       ) as Promise<ReplyCheckSchedule>,
     boardSchedule: (choice) =>
-      ipc.invoke(TRACKER_BOARD_SCHEDULE_CHANNEL, choice) as Promise<ReplyCheckSchedule>,
+      ipc.invoke(
+        TRACKER_BOARD_SCHEDULE_CHANNEL,
+        choice,
+      ) as Promise<ReplyCheckSchedule>,
     exportCsv: (input) =>
       ipc.invoke(TRACKER_EXPORT_CHANNEL, input) as Promise<TrackerExportResult>,
   };

@@ -47,6 +47,7 @@ import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
 import { isWorkspace } from "./event-broadcast";
 import { readiness } from "./readiness";
 import { testModel } from "./answering/test-model";
+import { providerRoutes } from "./answering/provider-keys";
 import { listInterviews, searchJobs } from "./job-context-port";
 import { readSentApplication, refreshed } from "./sent-application";
 
@@ -67,6 +68,7 @@ const HANDLERS: Record<Routed, Handler> = {
     host.core.draftEmail(NonEmptyStringSchema.parse(input)),
   markPart: (host, input) =>
     host.core.markPart(LiveMarkPartSchema.parse(input)),
+  compactContext: (host) => host.core.compactContext(),
   editSpeaker: (host, input) =>
     host.core.editSpeaker(LiveSpeakerEditSchema.parse(input)),
   reflect: (host, input) =>
@@ -93,6 +95,7 @@ const HANDLERS: Record<Routed, Handler> = {
       LiveModelTaskSchema.parse(input),
       host.core.getState().settings.answer,
     ),
+  ...providerRoutes,
   cancelAudioTest: (host) => host.audioTest.cancel(),
   testAudio: (host, input) =>
     host.audioTest.run(LiveAudioTestSchema.parse(input)),

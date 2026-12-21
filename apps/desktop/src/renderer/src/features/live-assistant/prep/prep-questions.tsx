@@ -3,7 +3,12 @@ import type {
   LivePrepare,
   LivePrepTurn,
 } from "@nestor/contracts";
-import { ChatQuestion, ChatReply, SendNote } from "../answering/chat-parts";
+import {
+  ChatQuestion,
+  ChatReply,
+  ReplyFooter,
+  SendNote,
+} from "../answering/chat-parts";
 import { SendHorizontal } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { PinButton } from "../popup/pin-button";
@@ -11,6 +16,12 @@ import { PinButton } from "../popup/pin-button";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Input } from "@renderer/components/ui/input";
+import { cn } from "@renderer/lib/utils";
+import {
+  CALL_COMPOSER,
+  COMPOSER_FIELD,
+  COMPOSER_SEND,
+} from "../shell/call-styles";
 
 export function PrepQuestions({
   brief,
@@ -36,10 +47,10 @@ export function PrepQuestions({
     interview: brief.interview,
   };
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-[13px] leading-5">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
       <PrepResults brief={brief} run={run} />
       <form
-        className="call-composer mt-auto"
+        className={cn(CALL_COMPOSER, "mt-auto")}
         onSubmit={(event) => {
           event.preventDefault();
           if (ready && question.trim() && !generating)
@@ -51,12 +62,14 @@ export function PrepQuestions({
           placeholder={"Ask about " + brief.facts.job.company}
           value={question}
           maxLength={2000}
+          className={COMPOSER_FIELD}
           onChange={(e) => setQuestion(e.target.value)}
         />
         <Button
           type="submit"
           size="icon-sm"
           aria-label="Ask about the role"
+          className={COMPOSER_SEND}
           title="Ask about the role"
           pending={generating === "ask"}
           disabled={!ready || !question.trim() || !!generating}
@@ -176,10 +189,12 @@ const CompletedPrep = memo(function CompletedPrep({
     <div key={index} className="grid min-w-0 gap-2">
       <ChatQuestion text={question} />
       <ChatReply answer={answer}>
-        <PinButton
-          label="Pin prep answer"
-          snapshot={() => ({ kind: "prep", title: question, answer })}
-        />
+        <ReplyFooter answer={answer}>
+          <PinButton
+            label="Pin prep answer"
+            snapshot={() => ({ kind: "prep", title: question, answer })}
+          />
+        </ReplyFooter>
       </ChatReply>
     </div>
   ));

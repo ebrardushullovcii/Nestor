@@ -2,6 +2,7 @@ import { AnswerContext } from "../answering/answer-context";
 import { AudioLines, X } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/utils";
 import { CallReference } from "../session/call-reference";
 import { callStatus } from "../session/call-status";
 import { TranscriptList } from "../session/transcript-list";
@@ -39,18 +40,19 @@ function ChatHeader({ title }: { title: string }) {
           style={drag}
           className="flex min-w-0 flex-1 items-center gap-2 py-1 text-xs"
         >
-          <span className="truncate text-[13px] font-semibold">{title}</span>
+          <span className="truncate text-(length:--text-small) font-semibold">
+            {title}
+          </span>
           <span aria-hidden className="text-muted-foreground">
             /
           </span>
           <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
             <span
               aria-hidden
-              className={
-                status === "Listening"
-                  ? "size-2 rounded-full bg-primary"
-                  : "size-2 rounded-full bg-current"
-              }
+              className={cn(
+                "size-2 rounded-full",
+                status === "Listening" ? "bg-primary" : "bg-current",
+              )}
             />
             {status}
           </span>
@@ -70,7 +72,7 @@ function ChatHeader({ title }: { title: string }) {
       {expanded ? (
         <section
           aria-label="Recent transcript"
-          className="max-h-[clamp(2.5rem,calc(50dvh-9rem),22dvh)] shrink-0 overflow-y-auto border-b border-(--surface-panel-border) pb-2 [overflow-wrap:anywhere]"
+          className="max-h-[clamp(2.5rem,calc(50dvh-9rem),22dvh)] shrink-0 overflow-y-auto border-b border-(--surface-panel-border) pb-2 [overflow-wrap:anywhere] popup-short:max-h-10.5 popup-short:pb-0.5 popup-short:[scrollbar-width:none]"
         >
           <RecentTranscript />
         </section>
@@ -118,15 +120,15 @@ function LivePopup({ session }: { session: LiveSession }) {
   return (
     <main
       onPointerDown={focus}
-      className={
-        "flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) text-foreground " +
-        outline
-      }
+      className={cn(
+        "flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) text-foreground",
+        outline,
+      )}
     >
       {!toolOnly ? (
         <div
           data-scroll-gutter="none"
-          className="call-popup flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5"
+          className="call-popup flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 [@media(max-height:460px)]:gap-1 [@media(max-height:460px)]:py-1.5"
         >
           <ChatHeader title={session.title} />
           {layout?.detached ? <PopupSettings view={controls} detached /> : null}

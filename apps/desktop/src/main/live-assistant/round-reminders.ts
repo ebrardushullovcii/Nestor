@@ -9,7 +9,6 @@ import {
   showAppNotification,
 } from "../setup/finished-work-notifier-instance";
 import { listInterviews } from "./job-context-port";
-import { getLiveAssistantHost } from "./live-assistant-host";
 
 /** Minutes before a round: one heads-up to prepare, one to join. */
 const LEADS = [15, 60] as const;
@@ -80,10 +79,10 @@ function openRound(target: LiveRoundTarget) {
  * runs only when a reminder is due, so an idle app opens nothing extra.
  */
 function startReminderChecks(
-  allowed: (due: Reminder[]) => Reminder[],
+  allowed: (due: Reminder[]) => Promise<Reminder[]>,
 ) {
   const sent = new Set<string>();
-  const check = () => {
+  const check = async () => {
     const due = dueReminders(listInterviews(), Date.now(), sent);
     if (!due.length) return;
     for (const reminder of due) {
@@ -91,23 +90,29 @@ function startReminderChecks(
       // The hour heads-up is not owed once the 15-minute one went out.
       sent.add(reminder.key.replace(/:15$/, ":60"));
     }
-    for (const reminder of allowed(due))
+    for (const reminder of await allowed(due))
       showAppNotification(reminder, () => openRound(reminder.target), false);
   };
   const timer = setInterval(() => {
-    try {
-      check();
-    } catch {
-      // A busy or closing database skips one check; the next minute retries.
-    }
+    // A busy or closing database skips one check; the next minute retries.
+    check().catch(() => undefined);
   }, CHECK_MS);
   timer.unref?.();
   return () => clearInterval(timer);
 }
 
-/** Reminders for the app's schedule, honoring the Live Assistant setting. */
-export function startLiveAssistantReminders(currentDir: string) {
-  return startReminderChecks((due) => {
+/**
+ * Reminders for the app's schedule, honoring the Live Assistant setting.
+ * Starts with the app; `loadLiveAssistant` registers Live Assistant (so quit
+ * shuts it down) only once a reminder is due.
+ */
+export function startLiveAssistantReminders(
+  currentDir: string,
+  loadLiveAssistant: () => Promise<void>,
+) {
+  return startReminderChecks(async (due) => {
+    await loadLiveAssistant();
+    const { getLiveAssistantHost } = await import("./live-assistant-host");
     const { core } = getLiveAssistantHost(currentDir);
     if (!core.getState().settings.interviewTools.reminders) return [];
     const finished = core.completedRounds();

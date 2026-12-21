@@ -1,10 +1,23 @@
 import { AudioLines, CirclePause, CalendarDays, Plus } from "lucide-react";
 import type { LiveInterviewEntry, LiveSession } from "@nestor/contracts";
+import { cva } from "class-variance-authority";
 import { cn } from "@renderer/lib/cn";
 import type { JobNavigation } from "./job-list";
 import { SavedCall, MoreCalls } from "../review/history-screen";
 import { useHistory } from "../review/use-history";
 import { entryKey, dateLabel, dayKey } from "../schedule/schedule";
+import { navRowVariants } from "./nav-row";
+
+/** The call in progress, pinned at the top of the sidebar; amber while paused. */
+const activeRoundVariants = cva(
+  "flex w-full items-center gap-1.5 bg-(--nav-active-surface) py-2 font-medium",
+  {
+    variants: {
+      paused: { true: "text-(--warning-text)", false: "text-primary" },
+    },
+    defaultVariants: { paused: false },
+  },
+);
 export function ActiveRound({
   nav,
   compact,
@@ -27,10 +40,7 @@ export function ActiveRound({
       aria-description={title}
       aria-current={nav.showingLive ? "page" : undefined}
       onClick={() => nav.open()}
-      className={cn(
-        "flex min-w-0 w-full items-center gap-1.5 rounded-(--radius-button) px-2 py-2 text-left text-xs font-medium focus-ring hover:bg-accent bg-(--nav-active-surface)",
-        paused ? "text-(--warning-text)" : "text-primary",
-      )}
+      className={cn(navRowVariants(), activeRoundVariants({ paused }))}
     >
       <Icon className="size-4 shrink-0" />
       <span className="grid min-w-0 flex-1">
@@ -38,13 +48,12 @@ export function ActiveRound({
           <small className="truncate">{session.job.company}</small>
         ) : null}
         <span className="truncate font-semibold">{session.title}</span>
-        <span className="text-[11px] font-semibold">{status}</span>
+        <span className="text-xs font-semibold">{status}</span>
       </span>
     </button>
   );
 }
-const row =
-  "flex gap-1.5 items-center rounded-(--radius-button) hover:bg-accent py-1.5 px-2 min-w-0 text-xs text-left focus-ring";
+const row = "flex items-center gap-1.5";
 
 type Row =
   | { item: LiveInterviewEntry; at: number }
@@ -99,7 +108,8 @@ export function JobRounds({
       )}
       {extra ? <ActiveRound nav={nav} compact={false} /> : null}
       <button
-        className={cn(row, "text-primary")}
+        type="button"
+        className={cn(navRowVariants(), row, "text-primary")}
         onClick={() => nav.add(entry.job)}
       >
         <Plus className="size-3.5" />
@@ -130,10 +140,10 @@ function ScheduledRound({
         .filter(Boolean)
         .join(" · ")}
       className={cn(
+        navRowVariants({
+          selected: !nav.reviewId && nav.selectedKey === key,
+        }),
         row,
-        !nav.reviewId &&
-          nav.selectedKey === key &&
-          "bg-(--nav-active-surface) font-semibold text-primary",
       )}
       onClick={() => nav.open(item)}
     >

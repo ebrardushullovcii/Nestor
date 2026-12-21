@@ -1,6 +1,7 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { useState } from "react";
+import { cn } from "@renderer/lib/utils";
 import {
   Select,
   SelectContent,
@@ -47,7 +48,7 @@ export function QuestionMode(props: {
   };
   return (
     <div
-      className={props.showHint ? "grid gap-2 pb-4 last:pb-0" : "grid gap-1"}
+      className={cn("grid", props.showHint ? "gap-2 pb-4 last:pb-0" : "gap-1")}
     >
       {props.showHint ? (
         <SegmentedControl

@@ -69,6 +69,45 @@ export const LiveModelSettingsSchema = z.object({
 });
 export type LiveModelSettings = z.infer<typeof LiveModelSettingsSchema>;
 
+/** A model the person can switch answers to, from the models.dev catalog or their custom endpoint. */
+export interface LiveModelChoice {
+  readonly providerId: LiveModelSettings["providerId"];
+  readonly provider: string;
+  readonly model: string;
+  readonly label: string;
+  /** Who makes it (Claude, OpenAI, Gemini…), for grouping; "Other" when unknown. */
+  readonly maker: string;
+  readonly family: string | null;
+  /** YYYY-MM-DD, when the catalog knows it. */
+  readonly released: string | null;
+  /** Deprecated: the provider no longer serves it; shown only when it is the saved choice. */
+  readonly status: "beta" | "deprecated" | null;
+  /** Input tokens it accepts. */
+  readonly contextWindowTokens: number;
+  /** Thinks before answering, so a reasoning effort applies. Unknown models count as yes. */
+  readonly reasoning: boolean;
+}
+
+/** One AI provider in the Providers list: whether a key is saved for it. */
+export interface LiveProviderStatus {
+  readonly providerId: LiveModelSettings["providerId"];
+  readonly label: string;
+  /** A key is saved in the app or set in the environment. */
+  readonly connected: boolean;
+  /** The key's first and last characters, never the key. */
+  readonly maskedKey: string | null;
+  /** Set by an environment variable, so it cannot be removed here. */
+  readonly fromEnvironment: boolean;
+  /** Models the catalog lists for it. */
+  readonly models: number;
+}
+
+export const LiveConnectProviderSchema = z.object({
+  providerId: z.string().min(1).max(64),
+  apiKey: z.string().trim().min(1).max(4096),
+});
+export type LiveConnectProvider = z.infer<typeof LiveConnectProviderSchema>;
+
 const override = LiveModelSettingsSchema.nullable().default(null);
 const AnswerSettingsSchema = LiveModelSettingsSchema.extend({
   technical: override,
@@ -172,7 +211,7 @@ export const LiveAssistantSettingsSchema = z.object({
   /** The one-time disclosure: audio transcribed here, text sent to the AI provider. */
   acknowledgedAt: IsoDateTimeSchema.nullable().default(null),
   autoSummary: z.boolean().default(false),
-  autoCompact: z.boolean().default(false),
+  autoCompact: z.boolean().default(true),
   interviewTools: InterviewToolsSchema.default({}),
   speechContext: SpeechContextSchema.default({}),
   autoBrief: z.boolean().default(false),
