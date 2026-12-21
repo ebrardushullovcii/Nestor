@@ -12,6 +12,14 @@ import {
  */
 const DOCUMENT_ID = /\bdocument_[A-Za-z0-9_-]+/gu;
 
+/** Describe redactions for display without looking up the underlying values. */
+export function describeRedactions(text: string): string {
+  return text
+    .replace(/\b(e-?mail(?: address)?):?\s+\[secret omitted\]/giu, "$1 (your saved email)")
+    .replace(/\b(as)\s+\[secret omitted\]/giu, "$1 your saved account")
+    .replace(/\[secret omitted\]/giu, "your saved details");
+}
+
 /** The file a document handle stands for, as the person knows it. */
 function documentName(
   id: string,
@@ -108,13 +116,14 @@ export function handoffText(
   text: string,
   record: ApplicationDetails | null | undefined,
 ): string {
-  return sanitizeReviewUserLabel(
+  const label = sanitizeReviewUserLabel(
     withoutSchemaFieldNames(withoutControlRefs(text)).replace(
       DOCUMENT_ID,
       (id) => documentName(id, record),
     ),
     { resolveDocumentName: (id) => documentName(id, record) },
   );
+  return describeRedactions(label);
 }
 
 /** A question or step as the person reads it on a card. */

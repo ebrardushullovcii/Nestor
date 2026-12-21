@@ -90,12 +90,11 @@ import {
 export type { PriorPostingSendMatch } from "./posting-send-ledger";
 import { createProfileStore } from "./profile-store";
 import { toFilterSql, toIso } from "./job-list";
-import { createNeedsYouStore } from "./needs-you";
+import { activeEmployerTasks, createNeedsYouStore } from "./needs-you";
 import {
   buildEmployerNeedsYouSummaryForJob,
   formatEmployerNeedsYouSkipDetail,
   normalizeEmployerKey as normalizeNeedsYouEmployerKey,
-  readOpenEmployerNeedsYouRows,
 } from "./employer-needs-you";
 import {
   ensureFactsSnapshot,
@@ -593,7 +592,7 @@ export function createApplicationStore(store: JobStore) {
         number,
         NonNullable<CandidateApplicationHistory["applications"][number]["openSteps"]>
       >();
-      const tasks = readOpenEmployerNeedsYouRows(store, { includeParked: true });
+      const tasks = activeEmployerTasks(store, true);
       const prompts = traceSafe(
         tasks.map((task) => prepareFitEvidenceText(task.prompt)),
       ) as string[];
@@ -727,7 +726,7 @@ export function createApplicationStore(store: JobStore) {
         throw new Error("Apply takes the To review or Approved filter.");
       const filter = toFilterSql(selection.filter);
       return (
-        sql(`SELECT j.id FROM jobs j WHERE ${filter.where} AND ${HAS_APPLY_READY_RESUME}
+        sql(`SELECT j.id FROM jobs j WHERE ${filter.where}
         AND j.id NOT IN (SELECT value FROM json_each(?)) ORDER BY j.id`).all(
           ...filter.params,
           JSON.stringify(selection.except),
@@ -768,7 +767,10 @@ export function createApplicationStore(store: JobStore) {
         ...("ids" in selection ? [] : [JSON.stringify(selection.except)]),
       ];
       const bulkWhere = `${where} AND ${CAN_QUEUE_BULK_APPLICATION}`;
-      const matchingWhere = bulk ? bulkWhere : where;
+      // Chat reports every requested id, including protected rows. Bulk queue
+      // eligibility still applies to the write, regardless of how ids arrived.
+      const reportAllIds = selected !== null && (!bulk || instruction !== undefined);
+      const matchingWhere = bulk && !reportAllIds ? bulkWhere : where;
       // An explicit retry can include a job with a recorded stop.
       const queueWhere = selected && !bulk ? where : bulkWhere;
       return store.transaction(() => {
@@ -779,10 +781,9 @@ export function createApplicationStore(store: JobStore) {
               ...params,
             ) as { n: number }
           ).n;
-        const total =
-          selected && !bulk ? selected.length : count(matchingWhere);
+        const total = reportAllIds ? selected.length : count(matchingWhere);
         const ready = count(`${matchingWhere} AND ${HAS_APPLY_READY_RESUME}`);
-        const openEmployerRows = readOpenEmployerNeedsYouRows(store);
+        const openEmployerRows = activeEmployerTasks(store);
         const employerBlockedByJob = new Map<number, EmployerNeedsYouSummary>();
         const siteQuotaBlockedByJob = new Map<number, SiteQuotaCooldown>();
         const pacingBlockedByJob = new Map<
@@ -807,7 +808,8 @@ export function createApplicationStore(store: JobStore) {
           employerLimit !== null
         ) {
           const candidates = sql(
-            `SELECT j.id, j.company, j.url, j.apply_url, a.state AS app_state, a.submitted_at AS app_submitted_at
+            `SELECT j.id, j.company, j.url, j.apply_url, a.state AS app_state, a.submitted_at AS app_submitted_at,
+                    json_extract(a.submission_outcome_json, '$.outcome') AS app_outcome
              FROM jobs j
              LEFT JOIN applications a ON a.job_id = j.id
              WHERE ${queueWhere} AND ${HAS_APPLY_READY_RESUME}
@@ -819,6 +821,7 @@ export function createApplicationStore(store: JobStore) {
             apply_url: string | null;
             app_state: string | null;
             app_submitted_at: number | null;
+            app_outcome: string | null;
           }>;
           const usedByEmployer =
             employerLimit !== null
@@ -830,7 +833,8 @@ export function createApplicationStore(store: JobStore) {
               candidate.app_state === null ||
               ((candidate.app_state === "stopped" ||
                 candidate.app_state === "failed") &&
-                candidate.app_submitted_at === null);
+                candidate.app_submitted_at === null &&
+                candidate.app_outcome !== "outcome_uncertain");
             if (!canInsertOrRequeue) continue;
             if (skipEmployersWithOpenNeedsYou && openEmployerRows.length > 0) {
               const summary = buildEmployerNeedsYouSummaryForJob(
@@ -1009,6 +1013,9 @@ export function createApplicationStore(store: JobStore) {
         if (queued < total) {
           const skippedRows = sql(`SELECT j.id AS jobId, j.title, j.company,
               CASE
+                WHEN a.posting_closed = 1 OR a.submitted_at IS NOT NULL
+                  OR json_extract(a.submission_outcome_json, '$.outcome') = 'outcome_uncertain'
+                  THEN 'application_exists'
                 WHEN j.stage NOT IN ('shortlisted', 'resume') THEN 'job_moved'
                 WHEN r.state = 'failed' THEN 'resume_failed'
                 WHEN (r.level = 'aggressive' AND r.state = 'ready' AND r.approved_at IS NULL)
@@ -1022,6 +1029,8 @@ export function createApplicationStore(store: JobStore) {
                 ELSE 'application_exists'
               END AS reason,
               CASE WHEN a.posting_closed = 1 THEN 'closed'
+                WHEN json_extract(a.submission_outcome_json, '$.outcome') = 'outcome_uncertain' THEN 'uncertain'
+                WHEN a.submitted_at IS NOT NULL THEN 'submitted'
                 ELSE COALESCE(a.disposition, a.state) END AS applicationState,
               r.posting_result_json,
               CASE
@@ -1057,18 +1066,12 @@ export function createApplicationStore(store: JobStore) {
             pacingBlockedByJob.size > 0
           ) {
             skipped = skipped.map((entry) => {
-              if (
-                entry.reason !== "application_exists" ||
-                (entry.applicationState !== null &&
-                  entry.applicationState !== "failed" &&
-                  entry.applicationState !== "stopped")
-              ) {
-                return entry;
-              }
+              // Only insertable or requeueable candidates enter these maps.
               const blocker = employerBlockedByJob.get(entry.jobId);
               if (blocker) {
                 return {
                   ...entry,
+                  applicationState: null,
                   reason: "employer_needs_you" as const,
                   detail: formatEmployerNeedsYouSkipDetail(blocker),
                 };
@@ -1077,6 +1080,7 @@ export function createApplicationStore(store: JobStore) {
               if (cooldown) {
                 return {
                   ...entry,
+                  applicationState: null,
                   reason: "site_quota_cooldown" as const,
                   detail: formatSiteQuotaSkipDetail(cooldown),
                 };
@@ -1085,6 +1089,7 @@ export function createApplicationStore(store: JobStore) {
               if (pacing) {
                 return {
                   ...entry,
+                  applicationState: null,
                   reason: "employer_pacing_limit" as const,
                   detail: formatEmployerPacingSkipDetail(
                     pacing.company,
@@ -1095,7 +1100,7 @@ export function createApplicationStore(store: JobStore) {
               return entry;
             });
           }
-          if (selected && !bulk) {
+          if (reportAllIds) {
             const handled = new Set([
               ...queuedJobIds,
               ...skipped.map(({ jobId }) => jobId),
@@ -1927,13 +1932,7 @@ export function createApplicationStore(store: JobStore) {
         WHERE id = ? AND attempt = ? AND ${FAILED_QUESTION_REVIEW}`).get(id, attempt);
     },
 
-    /**
-     * Open lost its page: refill it. The refill itself never sends. A Ready
-     * form comes back for review and never revives permission to send; a
-     * form still waiting on the person (a file, a question, a sign-in) keeps
-     * the mode the person chose for every later run, and its items stay
-     * theirs until the refill asks them again.
-     */
+    /** Persist review permission so a retry cannot send the refilled form. */
     reprepareForReview(
       id: number,
       attempt: number,
@@ -1941,8 +1940,7 @@ export function createApplicationStore(store: JobStore) {
     ): boolean {
       return store.transaction(() => {
         const row = sql(`UPDATE applications SET state='queued',
-          review_refill=1,
-          mode=CASE WHEN state='ready' THEN 'confirm_before_submit' ELSE mode END,
+          review_refill=1, mode='confirm_before_submit',
           queued_at=?, updated_at=?, error=?
           WHERE id=? AND attempt=? AND (state='ready' OR (${FAILED_QUESTION_REVIEW}) OR (state='needs_you' AND EXISTS (
             SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id

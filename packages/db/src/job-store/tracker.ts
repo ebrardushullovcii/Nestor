@@ -38,7 +38,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 
-import { applicationSendReviews, reviewQueue } from "./application-send-review";
+import { ACTIONABLE_READY_APPLICATION, applicationSendReviews, reviewQueue } from "./application-send-review";
 import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
 import { modelWaitFor } from "./application-model-waits";
 import { invalidateEmployerFits } from "./applications";
@@ -109,7 +109,8 @@ export const HELD_UP_BY_NEEDS_YOU = `SELECT hn.application_id FROM application_n
   JOIN needs_you ht ON ht.id = hn.task_id
   JOIN applications ha ON ha.id = hn.application_id AND ha.attempt = hn.attempt
   JOIN jobs hj ON hj.id = ha.job_id
-  WHERE ht.resolved_at IS NULL AND ht.parked_at IS NULL
+  LEFT JOIN tracker tr ON tr.job_id = ha.job_id
+  WHERE tr.archived_at IS NULL AND ht.resolved_at IS NULL AND ht.parked_at IS NULL
     AND (ha.state IN ('needs_you', 'failed')
       OR (ht.kind <> 'question' AND ha.state IN ('queued', 'running')))
     AND ha.posting_closed = 0 AND hj.hide_owner IS NOT 'closed_listing'
@@ -135,7 +136,7 @@ export const SCHEDULE_NEEDS_A_DATE = `t.archived_at IS NULL
     WHERE e.job_id = t.job_id
       AND e.kind = t.status
       AND (e.done_at IS NOT NULL OR e.event_status IN ('submitted', 'completed', 'passed', 'failed', 'cancelled'))
-      AND e.at >= t.status_at
+      AND COALESCE(e.done_at, e.at) >= t.status_at
       AND NOT EXISTS (
         SELECT 1 FROM tracker_events newer
         WHERE newer.job_id = t.job_id
@@ -199,11 +200,11 @@ const parseTime = (value: string | null | undefined) =>
 const APPLY_BUCKET = `CASE
   WHEN a.id IN (SELECT value FROM json_each(?)) OR ${HELD_UP_ELSEWHERE} THEN 'needs_you'
   WHEN ${RECEIPT_CHECK_PENDING} OR ${APPLICATION_AWAITS_AI} THEN 'applying'
-  WHEN t.status = 'not_sent' OR a.state IN ('stopped', 'uncertain')
+  WHEN ${ACTIONABLE_READY_APPLICATION} THEN 'ready'
+  WHEN t.status = 'not_sent' OR a.state IN ('stopped', 'uncertain', 'ready')
     OR (a.state = 'failed' AND a.disposition IS NULL)
     OR a.posting_closed = 1 OR a.disposition = 'skipped' THEN 'not_sent'
   WHEN a.state = 'needs_you' OR (a.state = 'failed' AND a.disposition = 'blocked') THEN 'needs_you'
-  WHEN a.state = 'ready' THEN 'ready'
   ELSE 'applying' END`;
 
 export const UNCONFIRMED_SEND = "a.state = 'uncertain'";
@@ -642,6 +643,7 @@ export function createTrackerStore(store: JobStore) {
       );
       const stageOnly =
         !query.archived &&
+        !query.company &&
         !query.tag &&
         !query.text.trim() &&
         !query.activity &&
@@ -940,6 +942,12 @@ export function createTrackerStore(store: JobStore) {
             row.job_id,
           );
           if (archived) {
+            for (const run of sql(
+              `SELECT r.id FROM application_answer_runs r JOIN applications a ON a.id = r.application_id
+               WHERE a.job_id = ? AND r.dismissed = 0`,
+            ).all(row.job_id)) {
+              change.capture({ table: "application_answer_runs", id: Number(run.id) });
+            }
             sql(
               `UPDATE application_answer_runs SET dismissed = 1
                WHERE dismissed = 0 AND application_id IN (
@@ -1038,6 +1046,17 @@ export function createTrackerStore(store: JobStore) {
           throw new Error("That entry cannot be edited.");
         const change = undo.begin();
         change.capture({ table: "tracker_events", id: patch.id });
+        if (patch.nextStatus !== undefined) {
+          const row = getRow(event.job_id);
+          if (!row || row.archivedAt || row.status === "applying" || row.status === "not_sent" ||
+              patch.nextStatus === "applying" || patch.nextStatus === "not_sent")
+            throw new Error("That application cannot change hiring stage.");
+          if (row.status !== patch.nextStatus) {
+            change.capture({ table: "tracker", job_id: event.job_id });
+            const id = writeStatus(event.job_id, patch.nextStatus, Date.now());
+            change.capture({ table: "tracker_events", id }, null);
+          }
+        }
         const nextDueAt =
           patch.dueAt === undefined ? event.due_at : parseTime(patch.dueAt);
         const isDatedKind =

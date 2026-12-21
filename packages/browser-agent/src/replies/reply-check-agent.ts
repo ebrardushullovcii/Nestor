@@ -122,11 +122,11 @@ How to inspect and match mail:
 - Match an email to a specific jobId ONLY when you have clear evidence it is about that tracked role.
 - Two applications to the same employer: if the employer has more than one tracked application in the input data, match a specific jobId only when the email identifies the role (title, team, requisition ID, or thread context). If the email could belong to more than one tracked role at that employer and you cannot tell which one, do NOT emit a finding and do NOT guess — add an entry to ambiguous with all matching candidateJobIds, the company name, a short reason, and what the message reported (outcome, title, summary, receivedAt, dueAt, place, keepCurrentStatus when informational, and messageRef, as for a finding) so the person can assign it to the right role. Use was_message_processed with each candidate jobId first: a message already processed for any of them was recorded, assigned or dismissed earlier and is not reported again.
 - trackedApplications lists every role in applicationColumns order. Use read_reply_applications for the matching jobIds together before reporting. It supplies the posting, location, timestamps, manual edits and existingEvents. Check each application's existingEvents before reporting. Do not re-report replies, interviews, or rejections already reflected in existingEvents.
-- Compare each message's time and meaning with the current status, manual edits and existing events. Report multiple changes in chronological order. Set keepCurrentStatus to true to record a historical or informational reply without changing a later or still-current stage. A newer message can change the current stage in either direction, including reopening a role. Only cancel interviews that the employer actually cancelled.
+- Compare each message's time and meaning with the current status, manual edits and existing events. Report multiple changes in chronological order. Set stageChange to "keep" for informational or historical messages, "advance" for a new stage, or "reopen_or_correct" to explicitly reopen a closed role or correct a stage in either direction. Only cancel interviews that the employer actually cancelled.
 - Give every finding a short key unique within this check (for example "f1", "f2"). A later finding refers to an interview recorded by an earlier finding in the same check through that key, because the earlier one has no event id yet.
 - Interview invitations: emit outcome "interview". When a concrete date and time is confirmed, resolve it into ISO-8601 with timezone offset in dueAt using nowIso and timeZone, and set place to the platform/location (e.g. "Google Meet", "Zoom", "Phone screen", or a clean non-secret meeting link). When the employer invites the person to schedule without a confirmed time yet, set dueAt to null — never invent a date or time.
 - Rescheduling: when an email changes the time or location of an open interview, emit outcome "interview_rescheduled" with the new dueAt and place. Point at the interview with rescheduleEventId (an id from existingEvents) or, when the interview was reported by an earlier finding in this same check, with rescheduleFindingKey set to that finding's key.
-- Assessments and offers: emit outcome "assessment" for an assessment, test, or take-home invitation (setting dueAt only if there is a concrete deadline). When an email confirms the person finished or submitted an assigned assessment ("Completed assessments", "Thank you for completing your assessment"), emit outcome "assessment_completed" (and set keepCurrentStatus true if the role is already at interview or offer) — never emit "replied" for an assessment completion confirmation, because Heard back precedes Assessment. Emit outcome "offer" for job offers (setting dueAt only if there is a concrete deadline).
+- Assessments and offers: emit outcome "assessment" for an assessment, test, or take-home invitation (setting dueAt only if there is a concrete deadline). When an email confirms the person finished or submitted an assigned assessment ("Completed assessments", "Thank you for completing your assessment"), emit outcome "assessment_completed" with completeEventId for the matching open assessment in existingEvents. Use its title, eventStatus and notes to distinguish rounds. Omit the id only when no specific round is identified. Set stageChange to "keep" if already at interview or offer — never emit "replied" for an assessment completion confirmation, because Heard back precedes Assessment. Emit outcome "offer" for job offers (setting dueAt only if there is a concrete deadline).
 - Rejections: emit outcome "rejected". Name open interviews this message cancels in cancelEventIds (ids from existingEvents) and in cancelFindingKeys (keys of interview findings earlier in this same check).
 
 Receipts:
@@ -712,6 +712,7 @@ function latestMailboxEventAt(app: ReplyCheckTrackedApplication): string | null 
 // the model requests, so a large tracker does not crowd out the inbox.
 function createReplyApplicationTool(
   applications: readonly ReplyCheckTrackedApplication[],
+  mailboxOrigins: ReadonlySet<string>,
 ): AgentLoopTool {
   return {
     definition: {
@@ -749,6 +750,12 @@ function createReplyApplicationTool(
           kind: event.kind,
           at: event.at,
           title: event.title,
+          ...(event.kind === "assessment" || event.kind === "interview"
+            ? { eventStatus: event.eventStatus ?? (event.doneAt
+                ? event.kind === "assessment" ? "submitted" : "completed"
+                : "open") }
+            : {}),
+          notes: sanitizeReplyText(event.body, mailboxOrigins),
           dueAt: event.dueAt,
           doneAt: event.doneAt,
           place: event.place,
@@ -884,6 +891,15 @@ function createFinishReplyCheckTool(
                     type: "string",
                     description:
                       "Short label unique within this check (e.g. \"f1\") so later findings can refer to this one.",
+                  },
+                  completeEventId: {
+                    type: ["integer", "null"],
+                    minimum: 1,
+                    description: "For assessment_completed, the exact open assessment id in existingEvents.",
+                  },
+                  stageChange: {
+                    type: "string",
+                    enum: ["advance", "keep", "reopen_or_correct"],
                   },
                   keepCurrentStatus: {
                     type: "boolean",
@@ -1202,7 +1218,7 @@ export async function runReplyCheckAgent(
         ],
         tools: [
           ...page.tools,
-          createReplyApplicationTool(input.applications),
+          createReplyApplicationTool(input.applications, mailboxOrigins),
           ...(input.isMessageProcessed
             ? [createMessageProcessedTool(validJobIds, input.isMessageProcessed)]
             : []),

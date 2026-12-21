@@ -5,6 +5,7 @@ import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
+import { describeRedactions } from "@renderer/features/needs-you/handoff-text";
 import { StatusBadge } from "../status-badge";
 import { readActivityFeedNow } from "../../lib/use-activity-feed";
 import { useDeviceOffline } from "../../lib/use-device-offline";
@@ -39,6 +40,7 @@ function ActivityRow(props: {
   onOpen: (item: ActivityItem) => void;
 }) {
   const { item } = props;
+  const detail = describeRedactions(item.detail);
   if (item.postings) {
     return (
       <li>
@@ -48,8 +50,8 @@ function ActivityRow(props: {
           summary={
             <span className="grid min-w-0 gap-1 break-words">
               <strong className="font-semibold text-foreground tabular-nums">{item.title}</strong>
-              <span className="text-(length:--text-small) font-normal text-foreground-soft">
-                {item.detail}
+              <span className="line-clamp-3 text-(length:--text-small) font-normal text-foreground-soft" title={detail}>
+                {detail}
               </span>
             </span>
           }
@@ -66,7 +68,7 @@ function ActivityRow(props: {
   return (
     <li>
       <button
-        className="grid w-full gap-1 rounded-(--radius-field) px-2 py-2.5 text-left outline-none transition-colors hover:bg-secondary focus-ring"
+        className="grid w-full gap-1 rounded-(--radius-field) px-2 py-3 text-left outline-none transition-colors hover:bg-secondary focus-ring"
         data-activity-kind={item.kind}
         data-activity-status={item.status}
         onClick={() => props.onOpen(item)}
@@ -80,8 +82,8 @@ function ActivityRow(props: {
             {item.badge}
           </StatusBadge>
         </span>
-        <span className="break-words text-(length:--text-small) text-foreground-soft">
-          {item.detail}
+        <span className="line-clamp-3 wrap-anywhere text-(length:--text-small) text-foreground-soft" title={detail}>
+          {detail}
         </span>
       </button>
     </li>

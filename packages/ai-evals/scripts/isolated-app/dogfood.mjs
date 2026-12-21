@@ -61,6 +61,7 @@ import {
   runGateE_OutputAudit,
   runGateF_RestartPersistence,
   runGateF_ShellAndCompanion,
+  runGateW_HumanWorkflows,
 } from "./dogfood-invariants.mjs";
 import { pickSites, startReplicaSites } from "./perf-load.mjs";
 import { startPerfModel } from "./perf-model.mjs";
@@ -406,10 +407,33 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
   }
 
   const clonePromotedShortlisted = [];
+  let existingShortlistedMessyCount = 0;
   if (existsSync(dstSqlite)) {
     try {
       const cloneDb = new DatabaseSync(dstSqlite);
       try {
+        // Preserve any existing messy-history jobs in Shortlisted / Approved
+        // untouched so real-profile dogfood tests authentic state rather than
+        // sanitizing it away.
+        const hasApplicationsTable = Boolean(
+          cloneDb
+            .prepare(
+              "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'applications'",
+            )
+            .get(),
+        );
+        if (hasApplicationsTable) {
+          existingShortlistedMessyCount = Number(
+            cloneDb
+              .prepare(
+                `SELECT count(*) AS n
+                 FROM jobs j
+                 WHERE j.stage IN ('shortlisted', 'resume')
+                   AND EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)`,
+              )
+              .get()?.n ?? 0,
+          );
+        }
         const existingReadyShortlisted =
           cloneDb
             .prepare(
@@ -424,9 +448,13 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
             .get()?.n ?? 0;
         if (Number(existingReadyShortlisted) < 3) {
           // Promote up to 6 authentic existing drafted jobs from `found`/`hidden`
-          // (never touching `applied` or jobs with existing applications) inside
-          // this disposable clone so real-profile dogfood exercises populated
-          // Shortlisted views, Edit, Changes, Cover letter, and live switching.
+          // inside this disposable clone so real-profile dogfood exercises
+          // populated Shortlisted views, Edit, Changes, Cover letter, and live
+          // switching. Do NOT exclude messy-history jobs (e.g. historical
+          // stopped/failed applications) — only exclude already-submitted rows.
+          const notSubmittedFilter = hasApplicationsTable
+            ? "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id AND (a.state = 'submitted' OR a.submitted_at IS NOT NULL))"
+            : "";
           const tailored = cloneDb
             .prepare(
               `SELECT r.job_id AS id, j.stage AS previousStage, r.level, j.company, j.title
@@ -437,7 +465,7 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
                  AND r.draft_json IS NOT NULL
                  AND length(r.draft_json) > 100
                  AND r.level IN ('tailored', 'light')
-                 AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
+                 ${notSubmittedFilter}
                ORDER BY (j.stage = 'found') DESC, r.updated_at DESC
                LIMIT 3`,
             )
@@ -453,7 +481,7 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
                  AND r.draft_json IS NOT NULL
                  AND length(r.draft_json) > 100
                  AND r.level = 'aggressive'
-                 AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)
+                 ${notSubmittedFilter}
                ORDER BY (j.stage = 'found') DESC, r.updated_at DESC
                LIMIT ?`,
             )
@@ -488,6 +516,7 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
     clonedFrom: sourceDir,
     dbBytes: existsSync(dstSqlite) ? statSync(dstSqlite).size : 0,
     clonePromotedShortlisted,
+    existingShortlistedMessyCount,
   };
 }
 
@@ -1278,6 +1307,8 @@ function buildEvidenceManifest({
     reports: {
       verdictJson: "verdict.json",
       reportMd: "report.md",
+      screenTruthSummaryJson: "screen-truth-summary.json",
+      episodicCoverageJson: "episodic-coverage.json",
       councilBriefMd: councilBriefPath
         ? path.relative(outDir, councilBriefPath).replaceAll("\\", "/")
         : null,
@@ -1538,6 +1569,8 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   let seedInfo = null;
   let evidenceScreenshots = [];
   let pdfEvidence = [];
+  let gateWWorkflows = [];
+  let screenTruthSummary = null;
 
   try {
     if (isRealData) {
@@ -1758,6 +1791,38 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         dataDir,
       })),
     );
+
+    // Gate W — Real Click-Through Human Workflows & SQLite Truth-Equation Sweep
+    // Runs on BOTH synthetic seeds AND disposable real-profile clones (`--data`)!
+    if (
+      !runStandaloneOnboarding &&
+      (!activeRunAreas ||
+        activeRunAreas.some((a) =>
+          [
+            "home",
+            "find-jobs",
+            "shortlisted",
+            "needs-you",
+            "applications",
+            "schedule",
+            "settings",
+          ].includes(a),
+        ))
+    ) {
+      const gateWOutcome = await runGateW_HumanWorkflows({
+        app,
+        page,
+        dataDir,
+        isSyntheticSeed: !isRealData,
+        preset,
+        seedInfo,
+        screenshotsDir,
+        areas: activeRunAreas,
+      });
+      gates.push(...gateWOutcome.results);
+      gateWWorkflows = gateWOutcome.workflows ?? [];
+      screenTruthSummary = gateWOutcome.screenTruthSummary ?? null;
+    }
 
     // Full AI Visual Evidence Bundle (--full and --area): light + dark + narrow + sub-tabs + overlays
     if (collectVisualBundle) {
@@ -2105,6 +2170,8 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     inScopeInvariantCount: reconciled.inScopeInvariantCount,
     outOfScopeInvariants: reconciled.outOfScopeInvariants,
     summary,
+    screenTruthSummary: "screen-truth-summary.json",
+    episodicCoverage: "episodic-coverage.json",
     ...(manifestPath ? { evidenceManifest: "evidence-manifest.json" } : {}),
     ...(councilBriefPath ? { councilBrief: "council-brief.md" } : {}),
     ...(seedInfo
@@ -2137,6 +2204,40 @@ export async function runDogfood(argv = process.argv.slice(2)) {
 
   const verdictPath = path.join(outDir, "verdict.json");
   const reportPath = path.join(outDir, "report.md");
+  const screenTruthSummaryPath = path.join(outDir, "screen-truth-summary.json");
+  const episodicCoveragePath = path.join(outDir, "episodic-coverage.json");
+
+  const gateWResult =
+    finalGates.find((g) => g.id === "gate_w_human_workflows") ?? null;
+  const finalScreenTruthSummary = buildFinalScreenTruthSummary({
+    screenTruthSummary,
+    gateWResult,
+    finishedAt,
+    sha,
+    dataKind,
+  });
+  const episodicCoverage = {
+    schemaVersion: 1,
+    sha,
+    timestamp: finishedAt,
+    mode: options.mode,
+    scope: options.scope,
+    dataKind,
+    preset,
+    areas: options.areas,
+    workflows: gateWWorkflows,
+  };
+
+  writeFileSync(
+    screenTruthSummaryPath,
+    JSON.stringify({ sha, dataKind, ...finalScreenTruthSummary }, null, 2),
+    "utf8",
+  );
+  writeFileSync(
+    episodicCoveragePath,
+    JSON.stringify(episodicCoverage, null, 2),
+    "utf8",
+  );
   writeFileSync(verdictPath, JSON.stringify(verdict, null, 2), "utf8");
   writeFileSync(
     reportPath,
@@ -2156,13 +2257,17 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       councilBriefPath,
     });
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
-    const councilBriefMd = renderCouncilBriefMarkdown({
-      verdict,
-      manifest,
-      screenshots: manifest.screenshots,
-      clips: manifest.clips,
-      pdfs: manifest.pdfs,
-    });
+    const councilBriefMd = annotateCouncilBriefWithTruthStatus(
+      renderCouncilBriefMarkdown({
+        verdict,
+        manifest,
+        screenshots: manifest.screenshots,
+        clips: manifest.clips,
+        pdfs: manifest.pdfs,
+        screenTruthSummary: finalScreenTruthSummary,
+      }),
+      finalScreenTruthSummary,
+    );
     writeFileSync(councilBriefPath, councilBriefMd, "utf8");
   }
 
@@ -2172,6 +2277,8 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       `PASS=${summary.PASS}, FAIL=${summary.FAIL}, UNEXERCISED=${summary.UNEXERCISED}, INCONCLUSIVE=${summary.INCONCLUSIVE}, HARNESS_ERROR=${summary.HARNESS_ERROR})\n` +
       `  verdict:  ${verdictPath}\n` +
       `  report:   ${reportPath}\n` +
+      `  truth:    ${screenTruthSummaryPath}\n` +
+      `  episodic: ${episodicCoveragePath}\n` +
       (manifestPath ? `  manifest: ${manifestPath}\n` : "") +
       (councilBriefPath ? `  council:  ${councilBriefPath}\n` : ""),
   );
@@ -2188,9 +2295,100 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     verdict,
     verdictPath,
     reportPath,
+    screenTruthSummaryPath,
+    episodicCoveragePath,
     manifestPath,
     councilBriefPath,
   };
+}
+
+/**
+ * Builds the authoritative `screen-truth-summary.json` payload.
+ * NEVER returns `ok: true` when `gate_w_human_workflows` errored (`HARNESS_ERROR`),
+ * failed (`FAIL`), or did not execute (`NOT_EXECUTED` / `UNEXERCISED`).
+ */
+export function buildFinalScreenTruthSummary({
+  screenTruthSummary = null,
+  gateWResult = null,
+  finishedAt = new Date().toISOString(),
+  sha = "unknown",
+  dataKind = "unknown",
+} = {}) {
+  const status = gateWResult?.status ?? "NOT_EXECUTED";
+  const detail =
+    gateWResult && status !== "PASS"
+      ? String(gateWResult.detail || status)
+      : "Gate W truth sweep did not execute for this area/mode scope.";
+
+  if (!screenTruthSummary) {
+    const issueKind =
+      status === "NOT_EXECUTED"
+        ? "gate_w_not_executed"
+        : `gate_w_${String(status).toLowerCase()}`;
+    return {
+      generatedAt: finishedAt,
+      sha,
+      dataKind,
+      ok: false,
+      status,
+      error: detail,
+      checkedEquations: [],
+      missingObservations: [],
+      issues: [{ kind: issueKind, detail }],
+      sqlite: null,
+      screens: {},
+      note: detail,
+    };
+  }
+
+  const gateWFailed = status !== "PASS";
+  const existingIssues = Array.isArray(screenTruthSummary.issues)
+    ? screenTruthSummary.issues
+    : [];
+  const nextIssues =
+    gateWFailed && existingIssues.length === 0
+      ? [
+          ...existingIssues,
+          { kind: `gate_w_${String(status).toLowerCase()}`, detail },
+        ]
+      : existingIssues;
+
+  return {
+    ...screenTruthSummary,
+    status,
+    ok: Boolean(screenTruthSummary.ok) && !gateWFailed,
+    ...(gateWFailed ? { error: detail, issues: nextIssues } : {}),
+  };
+}
+
+/**
+ * Surfaces exact Gate W status & error in `council-brief.md` whenever
+ * `screen-truth-summary.json` is not passing (e.g. `HARNESS_ERROR`, `FAIL`, `NOT_EXECUTED`).
+ */
+export function annotateCouncilBriefWithTruthStatus(
+  councilBriefMd,
+  screenTruthSummary,
+) {
+  if (
+    typeof councilBriefMd !== "string" ||
+    !screenTruthSummary ||
+    screenTruthSummary.ok
+  ) {
+    return councilBriefMd;
+  }
+  const status = screenTruthSummary.status ?? "FAIL";
+  const errorText = String(
+    screenTruthSummary.error || screenTruthSummary.note || status,
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+  const statusLine = `- **Gate W Truth Status:** \`${status}\` — ${errorText}`;
+  const marker = "- **Truth Equations Verdict:**";
+  const idx = councilBriefMd.indexOf(marker);
+  if (idx === -1) return `${councilBriefMd}\n${statusLine}\n`;
+  const lineEnd = councilBriefMd.indexOf("\n", idx);
+  if (lineEnd === -1) return `${councilBriefMd}\n${statusLine}`;
+  return `${councilBriefMd.slice(0, lineEnd + 1)}${statusLine}\n${councilBriefMd.slice(lineEnd + 1)}`;
 }
 
 const invokedDirectly = (() => {

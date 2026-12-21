@@ -5,6 +5,7 @@ import type { JobStore } from "./job-store";
 type Target =
   | { table: "tracker"; job_id: number }
   | { table: "tracker_events"; id: number }
+  | { table: "application_answer_runs"; id: number }
   | { table: "tracker_tags"; job_id: number; tag: string }
   | { table: "tracker_views"; id: number }
   | { table: "job_sites"; id: number }
@@ -42,10 +43,10 @@ export function createRowUndo(
   const same = (a: Row | null, b: Row | null) => {
     if (a === b) return true;
     if (!a || !b) return false;
-    const keysA = Object.keys(a);
-    const keysB = Object.keys(b);
-    if (keysA.length !== keysB.length) return false;
-    return keysA.every((key) => Object.hasOwn(b, key) && a[key] === b[key]);
+    // An additive nullable column was implicitly null in older snapshots.
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)]))
+      if ((a[key] ?? null) !== (b[key] ?? null)) return false;
+    return true;
   };
   // Pre-upgrade undo snapshots lacked later additive columns; fill their
   // schema defaults so upgrading never skips untouched legacy rows.
@@ -164,12 +165,15 @@ export function createRowUndo(
     undo(undoId: number, onlyJobId?: number) {
       return store.transaction(() => {
         const all = changes(undoId);
-        const items = onlyJobId === undefined ? all : all.filter(
-          (item) => (item.before?.job_id ?? item.after?.job_id) === onlyJobId,
-        );
-        const remaining = onlyJobId === undefined ? [] : all.filter(
-          (item) => (item.before?.job_id ?? item.after?.job_id) !== onlyJobId,
-        );
+        const items: Change[] = [];
+        const remaining: Change[] = [];
+        for (const item of all) {
+          const row = item.before ?? item.after;
+          const jobId = onlyJobId !== undefined && item.target.table === "application_answer_runs"
+            ? store.sql("SELECT job_id FROM applications WHERE id = ?").get(row!.application_id!)?.job_id
+            : row?.job_id;
+          (onlyJobId === undefined || jobId === onlyJobId ? items : remaining).push(item);
+        }
         const ids = new Set<number>();
         let changed = 0;
         let skipped = 0;

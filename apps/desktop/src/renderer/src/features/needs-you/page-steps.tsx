@@ -17,6 +17,7 @@ import { handoffText } from "./handoff-text";
 import { siteCheck, useWorkThrough, workThrough } from "./work-through";
 import { SelectBox } from "./triage-cards";
 import { STEP_TITLE, itemDetailsRoute, plural } from "./triage-format";
+import { useClearBrowserReconnectError } from "./use-companion-reconnect-clear";
 
 /** One subscription for the whole Workbench. Page titles, redirects and
  * progress updates leave the cards alone unless a handoff changes. */
@@ -135,24 +136,8 @@ function PageStep(props: {
   const [openedHere, setOpenedHere] = useState(false);
   const [showResources, setShowResources] = useState(false);
 
-  // Needs you stays mounted across tab switches: if the person hits a browser
-  // reconnect error, goes to Settings to reconnect Chrome, and comes back,
-  // clear the stale error as soon as the pinned browser comes online.
-  useEffect(() => {
-    if (!status || !/Reconnect your selected browser/i.test(status)) return;
-    const companion = window.nestor?.browser?.companion;
-    if (!companion) return;
-    let alive = true;
-    const clearIfOnline = (next: { pinnedBrowserOnline?: boolean }) => {
-      if (alive && next.pinnedBrowserOnline) setStatus(null);
-    };
-    void companion.getStatus().then(clearIfOnline, () => undefined);
-    const stop = companion.onStatusChanged(clearIfOnline);
-    return () => {
-      alive = false;
-      stop();
-    };
-  }, [status]);
+  // A stale browser-reconnect error clears once the pinned browser is back.
+  useClearBrowserReconnectError(status, setStatus);
   const application = props.item.applications[0];
   const hasForm = Boolean(
     !task.source &&

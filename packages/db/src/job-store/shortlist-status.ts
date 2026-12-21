@@ -103,20 +103,23 @@ const PERSON_STOP_REASONS_SQL = Object.values(APPLICATION_STOP_REASONS)
 
 /**
  * A previously stopped/skipped application whose job the person explicitly
- * re-approved (or moved back to Approved with an approved resume) afterward.
+ * re-approved or returned to Shortlisted with an apply-ready draft.
  * Never overrides submitted, closed, or uncertain-send records.
  */
-const REAPPROVED_AFTER_STOP = `(
-  a.state = 'stopped'
-  AND a.submitted_at IS NULL
-  AND a.posting_closed = 0
+export const REAPPROVED_AFTER_STOP = `(
+  (a.state = 'stopped' OR (a.state = 'failed' AND (
+    a.disposition IS NOT NULL OR a.error IS '${APPLICATION_NOT_SENT_BY_PERSON}'
+  )))
+  AND a.submitted_at IS NULL AND a.posting_closed = 0
   AND COALESCE(json_extract(a.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain'
   AND EXISTS (
-    SELECT 1 FROM resumes r
-    WHERE r.job_id = j.id
-      AND r.state = 'ready'
-      AND r.approved_at IS NOT NULL
-      AND (r.approved_at > a.updated_at OR (j.stage = 'resume' AND j.stage_at > a.updated_at))
+    SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready'
+      AND (r.approved_at > a.updated_at OR (
+        j.stage_at > a.updated_at AND (
+          (j.stage = 'resume' AND r.approved_at IS NOT NULL)
+          OR (j.stage = 'shortlisted' AND r.level <> 'aggressive')
+        )
+      ))
   )
 )`;
 
@@ -126,6 +129,8 @@ const REAPPROVED_AFTER_STOP = `(
  * re-approved. Un-reapproved declines and legacy stops are retried by name.
  */
 export const CAN_QUEUE_BULK_APPLICATION = `NOT EXISTS (
+  SELECT 1 FROM tracker t WHERE t.job_id = j.id AND t.archived_at IS NOT NULL
+) AND NOT EXISTS (
   SELECT 1 FROM applications a WHERE a.job_id = j.id AND NOT (
     ${REAPPROVED_AFTER_STOP}
     OR (
@@ -163,6 +168,7 @@ export const SHORTLIST_STATUS = `CASE
   WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_receipt'
   WHEN a.state IN ('needs_you', 'ready', 'uncertain') THEN a.state
   WHEN ${APPLICATION_AWAITS_AI} THEN 'apply_paused'
+  WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready'
   WHEN a.state IN ('failed', 'stopped') AND a.error = '${APPLICATION_NOT_SENT_BY_PERSON}'
     AND NOT (r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL
       AND (r.updated_at > a.updated_at OR j.stage_at > a.updated_at))
@@ -178,10 +184,6 @@ export const SHORTLIST_STATUS = `CASE
     OR (a.state = 'stopped' AND COALESCE(trim(a.error), '') <> '${AGGRESSIVE_APPROVAL_REQUIRED_ERROR}'))
     AND NOT (r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL
       AND (r.updated_at > a.updated_at OR j.stage_at > a.updated_at))
-    AND NOT (a.state = 'stopped' AND a.submitted_at IS NULL AND a.posting_closed = 0
-      AND COALESCE(json_extract(a.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain'
-      AND r.state = 'ready' AND r.approved_at IS NOT NULL
-      AND (r.approved_at > a.updated_at OR (j.stage = 'resume' AND j.stage_at > a.updated_at)))
     THEN 'stopped'
   WHEN r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL THEN 'needs_approval'
   WHEN j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL AND a.id IS NULL THEN 'approved_ready'

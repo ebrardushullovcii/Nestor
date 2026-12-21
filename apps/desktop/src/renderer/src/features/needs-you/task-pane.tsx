@@ -28,6 +28,7 @@ import {
   reusableAnswerCountry,
 } from "@nestor/contracts";
 import { CONFIRM_STEP_DONE_ACTION } from "../job-finder/lib/job-finder-browser-handoff-copy";
+import { useClearBrowserReconnectError } from "./use-companion-reconnect-clear";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { TextLink } from "@renderer/components/ui/text-link";
@@ -349,6 +350,9 @@ export function TaskPane(props: {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // A stale browser-reconnect error clears once the pinned browser is back.
+  useClearBrowserReconnectError(error, setError);
+  useClearBrowserReconnectError(status, setStatus);
   const [fileKind, setFileKind] = useState<CandidateAssetKind>("other");
   const [roleId, setRoleId] = useState<number | null>(null);
   const latest = useRef(draft);

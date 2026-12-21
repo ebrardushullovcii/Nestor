@@ -17,6 +17,8 @@ import {
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 
+import { ACTIONABLE_READY_APPLICATION } from "./application-send-review";
+import { RECEIPT_CHECK_PENDING } from "./application-schema";
 import type { Statements } from "./statements";
 import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
 import { readEmployerPacingUsageMap } from "./pacing-and-quota";
@@ -26,6 +28,7 @@ import { postingNumberLinks } from "./posting-numbers";
 import { prepareReview, reviewConditions } from "./saved-job-review";
 import {
   APPLICATION_HANDLING_SHORTLISTED_JOB,
+  REAPPROVED_AFTER_STOP,
   shortlistCondition,
 } from "./shortlist-status";
 
@@ -985,20 +988,29 @@ function searchPaletteStagesByLiteral(
   return byStage;
 }
 
+const paletteApplicationState = () => `CASE
+  WHEN j.stage NOT IN ('shortlisted','resume','applied') THEN NULL
+  WHEN j.stage = 'resume' AND ${REAPPROVED_AFTER_STOP} THEN NULL
+  WHEN a.posting_closed = 1 THEN 'closed'
+  WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_receipt'
+  WHEN json_extract(a.submission_outcome_json, '$.outcome') = 'outcome_uncertain' THEN 'uncertain'
+  WHEN ${ACTIONABLE_READY_APPLICATION} THEN 'ready'
+  WHEN a.state IN ('queued','running','needs_you','submitting','uncertain','stopped','failed') THEN a.state
+END`;
+
 function attachPaletteApplicationStates(
   sql: Statements,
-  resumeRows: readonly PaletteCandidateRow[],
+  candidateRows: readonly PaletteCandidateRow[],
 ): Map<number, PaletteJobMatch["applicationState"]> {
   const states = new Map<number, PaletteJobMatch["applicationState"]>();
-  if (resumeRows.length === 0) return states;
+  if (candidateRows.length === 0) return states;
   const found = sql(
-    `SELECT job_id, state
-     FROM applications
-     WHERE job_id IN (SELECT value FROM json_each(?))
-       AND state IN ('queued', 'running', 'needs_you', 'ready')`,
-  ).all(JSON.stringify(resumeRows.map((row) => row.id))) as {
+    `SELECT a.job_id, ${paletteApplicationState()} AS state FROM applications a
+     JOIN jobs j ON j.id = a.job_id
+     WHERE a.job_id IN (SELECT value FROM json_each(?))`,
+  ).all(JSON.stringify(candidateRows.map((row) => row.id))) as {
     job_id: number;
-    state: Exclude<PaletteJobMatch["applicationState"], null>;
+    state: PaletteJobMatch["applicationState"];
   }[];
   for (const row of found) states.set(row.job_id, row.state);
   return states;
@@ -1035,7 +1047,7 @@ export function searchPaletteJobs(
     );
     const appStates = attachPaletteApplicationStates(
       sql,
-      byStage.get("resume") ?? [],
+      [...byStage.values()].flat(),
     );
     return PALETTE_STAGES.flatMap((stage) =>
       (byStage.get(stage) ?? []).map((row) => ({
@@ -1044,8 +1056,7 @@ export function searchPaletteJobs(
         title: row.title,
         company: row.company,
         location: row.location,
-        applicationState:
-          row.stage === "resume" ? (appStates.get(row.id) ?? null) : null,
+        applicationState: appStates.get(row.id) ?? null,
       })),
     );
   }
@@ -1060,13 +1071,9 @@ export function searchPaletteJobs(
       literalParam !== null ? ` AND ${LITERAL_JOB_TEXT_CLAUSE}` : "";
     const rows = sql(
       `SELECT j.id, j.stage, j.title, j.company, j.location,
-              CASE
-                WHEN j.stage = 'resume' AND a.state IN ('queued', 'running', 'needs_you', 'ready')
-                THEN a.state
-                ELSE NULL
-              END AS app_state
+              ${paletteApplicationState()} AS app_state
        FROM jobs j
-       LEFT JOIN applications a ON j.stage = 'resume' AND a.job_id = j.id
+       LEFT JOIN applications a ON a.job_id = j.id
        WHERE j.id IN (SELECT value FROM json_each(?))${literalClause}
        ORDER BY j.fit_score DESC, ${FRESH_AT} DESC, j.found_at DESC, j.id DESC`,
     ).all(
@@ -1152,7 +1159,7 @@ export function searchPaletteJobs(
 
   const appStates = attachPaletteApplicationStates(
     sql,
-    byStage.get("resume") ?? [],
+    [...byStage.values()].flat(),
   );
   return PALETTE_STAGES.flatMap((stage) =>
     (byStage.get(stage) ?? []).map((row) => ({
@@ -1161,8 +1168,7 @@ export function searchPaletteJobs(
       title: row.title,
       company: row.company,
       location: row.location,
-      applicationState:
-        row.stage === "resume" ? (appStates.get(row.id) ?? null) : null,
+      applicationState: appStates.get(row.id) ?? null,
     })),
   );
 }

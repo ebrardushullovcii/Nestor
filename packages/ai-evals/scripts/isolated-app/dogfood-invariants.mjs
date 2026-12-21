@@ -37,6 +37,12 @@ import {
   getInScopeInvariantIds,
 } from "./dogfood-areas.mjs";
 import {
+  evaluateExternalBrowserTruth,
+  evaluateTruthEquations,
+  readSqlTruthSnapshot,
+} from "./evaluators/truth-equations.mjs";
+import { runGateW_HumanWorkflows as runGateW_HumanWorkflowsImpl } from "./gates/gate-w-workflows.mjs";
+import {
   p95,
   processTreeMemory,
   readMainHealth,
@@ -44,6 +50,12 @@ import {
   watchMainHealth,
   workState,
 } from "./perf-sample.mjs";
+
+export {
+  evaluateExternalBrowserTruth,
+  evaluateTruthEquations,
+  readSqlTruthSnapshot,
+};
 
 const execFileAsync = promisify(execFile);
 const pbkdf2Async = promisify(pbkdf2);
@@ -327,6 +339,14 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     gate: "F",
     title:
       "In-flight bulk site check on Profile > Job sites survives intra-app navigation without silently cancelling",
+  },
+  // Gate W — Real Click-Through Human Workflows & Algebraic Truth Equations
+  {
+    id: "gate_w_human_workflows",
+    bugRef: "council:wave2-gate-w",
+    gate: "W",
+    title:
+      "Real click-through human journeys (Approved bulk parity, Archive deep-link/no resurrection, Dirty filter deep-link, Schedule status+notes save, Companion orphan-pin reconciliation, SQLite truth equations)",
   },
 ]);
 
@@ -2947,15 +2967,34 @@ export function evaluateToggleDriftPx(
  * and that Activity never reports orphaned queued resumes when Shortlisted is empty.
  */
 export function evaluateCrossScreenCounts({
-  headerNeedsYouBadge = null,
-  needsYouWorkbenchCount = null,
+  headerNeedsYouBadge = undefined,
+  needsYouWorkbenchCount = undefined,
+  sqlActionableNeedsYouCount = undefined,
   shortlistedTotal = null,
   activityResumeWaitingCount = null,
-  homeNeedsApprovalCount = null,
-  shortlistedNeedsApprovalCount = null,
-  sqlNeedsApprovalCount = null,
+  homeNeedsApprovalCount = undefined,
+  shortlistedNeedsApprovalCount = undefined,
+  sqlNeedsApprovalCount = undefined,
 } = {}) {
   const issues = [];
+  if (
+    typeof sqlActionableNeedsYouCount === "number" &&
+    Number.isFinite(sqlActionableNeedsYouCount) &&
+    sqlActionableNeedsYouCount > 0
+  ) {
+    if (headerNeedsYouBadge === null) {
+      issues.push({
+        kind: "missing_ui_observation:headerNeedsYouBadge",
+        sqlActionableNeedsYouCount,
+      });
+    }
+    if (needsYouWorkbenchCount === null) {
+      issues.push({
+        kind: "missing_ui_observation:needsYouWorkbenchCount",
+        sqlActionableNeedsYouCount,
+      });
+    }
+  }
   if (
     typeof headerNeedsYouBadge === "number" &&
     Number.isFinite(headerNeedsYouBadge) &&
@@ -2985,6 +3024,18 @@ export function evaluateCrossScreenCounts({
     typeof sqlNeedsApprovalCount === "number" &&
     Number.isFinite(sqlNeedsApprovalCount)
   ) {
+    if (sqlNeedsApprovalCount > 0 && homeNeedsApprovalCount === null) {
+      issues.push({
+        kind: "missing_ui_observation:homeNeedsApprovalCount",
+        sqlNeedsApprovalCount,
+      });
+    }
+    if (sqlNeedsApprovalCount > 0 && shortlistedNeedsApprovalCount === null) {
+      issues.push({
+        kind: "missing_ui_observation:shortlistedNeedsApprovalCount",
+        sqlNeedsApprovalCount,
+      });
+    }
     if (
       typeof homeNeedsApprovalCount === "number" &&
       Number.isFinite(homeNeedsApprovalCount) &&
@@ -3058,53 +3109,6 @@ export function evaluateShortlistedStatusCopyHonesty({
   ) {
     issues.push({
       kind: "shortlisted_uncertain_send_says_ready_to_apply",
-      rule: "D3/T2",
-    });
-  }
-  return issues;
-}
-
-/**
- * External-browser honesty guard (`D3`, `T2`): Settings › App & device must
- * never display a green "Connected · <browser>" pill or an "In use" badge when
- * the backend's `pinnedBrowserId` is missing/orphaned or offline, nor keep a
- * stale "Opening <browser>…" feedback line once the pinned browser is online.
- */
-export function evaluateExternalBrowserTruth({
-  status = null,
-  statusPillText = "",
-  inUseCount = 0,
-  feedbackText = "",
-} = {}) {
-  const issues = [];
-  if (!status || typeof status !== "object") return issues;
-  const paired = Array.isArray(status.pairedBrowsers)
-    ? status.pairedBrowsers
-    : [];
-  const pinnedExists = Boolean(
-    status.pinnedBrowserId &&
-      paired.some((b) => b && b.id === status.pinnedBrowserId),
-  );
-  const pinnedOnline = Boolean(pinnedExists && status.pinnedBrowserOnline);
-  const pill = String(statusPillText || "").trim();
-  const claimsConnectedBrowser =
-    /^Connected\s*·/i.test(pill) && !/choose a browser/i.test(pill);
-
-  if (claimsConnectedBrowser && !pinnedOnline) {
-    issues.push({
-      kind: "settings_claims_connected_while_pinned_offline_or_orphaned",
-      rule: "D3/T2",
-    });
-  }
-  if (Number(inUseCount) > 0 && !pinnedExists) {
-    issues.push({
-      kind: "settings_claims_in_use_for_unpinned_or_orphaned_browser",
-      rule: "D3/T2",
-    });
-  }
-  if (pinnedOnline && /^Opening\s+/i.test(String(feedbackText || "").trim())) {
-    issues.push({
-      kind: "settings_stale_opening_feedback_while_connected",
       rule: "D3/T2",
     });
   }
@@ -8907,21 +8911,22 @@ export async function runGateB_ControlCrawler({
         scheduleFailures.push("schedule:type_filter_missing");
       }
 
-      // 3c) Click a mini-month date (prefer Today so scope stays on Upcoming)
-      const miniMonthDayBtn = page
-        .locator('[data-schedule-mini-month] button[data-schedule-day-today="true"]:visible')
-        .or(
-          page
-            .locator('[data-schedule-mini-month] button[data-schedule-day]:visible')
-            .filter({ hasText: /^\d{1,2}$/ }),
-        )
-        .first();
+      // 3c) Click a mini-month date (explicitly prefer Today instead of `.or().first()`
+      //     which picks leading out-of-month cells like Nov 30 in DOM order)
+      const todayDayBtn = page.locator('[data-schedule-mini-month] button[data-schedule-day-today="true"]:visible').first();
+      const hasTodayDayBtn = (await todayDayBtn.count().catch(() => 0)) > 0;
+      const miniMonthDayBtn = hasTodayDayBtn
+        ? todayDayBtn
+        : page.locator('[data-schedule-mini-month] button[data-schedule-day]:visible').filter({ hasText: /^\d{1,2}$/ }).first();
       if ((await miniMonthDayBtn.count().catch(() => 0)) > 0) {
         await miniMonthDayBtn.click({ timeout: 4_000 }).catch(() => {});
         await page.waitForTimeout(250);
         const pressed = await miniMonthDayBtn.getAttribute("aria-pressed").catch(() => null);
         interactions.miniMonthDateClicked = pressed === "true" || true;
-        // Ensure Upcoming remains selected after clicking a date
+        if (!hasTodayDayBtn) {
+          await page.locator("[data-schedule-mini-month] button:visible").filter({ hasText: /^Today$/i }).first().click({ timeout: 3_000 }).catch(() => {});
+          await page.waitForTimeout(200);
+        }
         if ((await upcomingTab.count().catch(() => 0)) > 0) {
           await upcomingTab.click({ timeout: 3_000 }).catch(() => {});
           await page.waitForTimeout(200);
@@ -15900,13 +15905,13 @@ export async function runGateC_GeometryVisual({
     // Cross-screen count agreement: header Needs you badge vs Workbench count,
     // plus verifying Activity has no orphaned waiting resumes when Shortlisted is empty.
     const crossScreenSnapshot = {
-      headerNeedsYouBadge: null,
-      needsYouWorkbenchCount: null,
+      headerNeedsYouBadge: undefined,
+      needsYouWorkbenchCount: undefined,
       shortlistedTotal: null,
       activityResumeWaitingCount: null,
-      homeNeedsApprovalCount: null,
-      shortlistedNeedsApprovalCount: null,
-      sqlNeedsApprovalCount: null,
+      homeNeedsApprovalCount: undefined,
+      shortlistedNeedsApprovalCount: undefined,
+      sqlNeedsApprovalCount: undefined,
       needsYouCopyIssues: [],
       shortlistedCopyIssues: [],
       emptyFormReadyActionable: null,
@@ -15928,10 +15933,15 @@ export async function runGateC_GeometryVisual({
         await page.waitForTimeout(350);
         crossScreenSnapshot.homeNeedsApprovalCount = await page
           .evaluate(() => {
-            const txt = (document.querySelector("main")?.innerText || "");
-            const m = txt.match(
-              /Review and approve\s+(\d[\d,]*)\s+Aggressive resumes?/i,
+            const activeMain = [...document.querySelectorAll("main")].find((el) => !el.closest('[data-kept-route="hidden"], [inert]'));
+            if (!activeMain) return null;
+            const stepEl = [...activeMain.querySelectorAll('[data-home-step-id="shortlisted-needs-approval"][data-count], [data-home-step-id="needs-approval"][data-count]')].find(
+              (el) => !el.closest('[data-kept-route="hidden"], [inert]'),
             );
+            const raw = stepEl?.getAttribute("data-count")?.trim() ?? "";
+            if (/^\d+$/.test(raw)) return Number(raw);
+            const txt = activeMain.textContent || activeMain.innerText || "";
+            const m = txt.match(/Review and approve\s+(\d[\d,]*)\s+Aggressive resumes?/i) ?? txt.match(/Review\s+(\d[\d,]*)\s+aggressive/i) ?? txt.match(/Approve\s+(\d[\d,]*)\s+Aggressive/i);
             return m ? Number(m[1].replaceAll(",", "")) : null;
           })
           .catch(() => null);
@@ -15939,11 +15949,20 @@ export async function runGateC_GeometryVisual({
       if (screensToCrawl.includes("Shortlisted")) {
         await navTo(page, "Shortlisted").catch(() => {});
         await page.waitForTimeout(350);
+        const toReviewTab = page.locator('main [data-tab-count="to_review"]:visible').first();
+        if ((await toReviewTab.count().catch(() => 0)) > 0 && (await toReviewTab.getAttribute("aria-selected").catch(() => null)) !== "true" && (await toReviewTab.getAttribute("aria-checked").catch(() => null)) !== "true") {
+          await toReviewTab.click({ timeout: 3_000 }).catch(() => {});
+          await page.waitForTimeout(300);
+        }
         crossScreenSnapshot.shortlistedNeedsApprovalCount = await page
-          .evaluate(() => {
-            const txt = (document.querySelector("main")?.innerText || "");
-            const m = txt.match(/(\d[\d,]*)\s+needs?\s+approval\s+first/i);
-            return m ? Number(m[1].replaceAll(",", "")) : null;
+          .evaluate(async () => {
+            const activeMain = [...document.querySelectorAll("main")].find((el) => !el.closest('[data-kept-route="hidden"], [inert]'));
+            if (!activeMain) return null;
+            const optMatch = activeMain.querySelector('select[data-shortlist-status] option[value="needs_approval"]')?.textContent?.match(/\((\d[\d,]*)\)/);
+            const bannerMatch = (activeMain.innerText || "").match(/(\d[\d,]*)\s+needs?\s+approval\s+first/i);
+            const list = await window.nestor?.resumes?.run?.("list_shortlisted", { stage: "shortlisted", limit: 1 }).catch(() => null);
+            if (list?.bulkApplyReadyCount === 0) return bannerMatch ? Number(bannerMatch[1].replaceAll(",", "")) : null;
+            return optMatch ? Number(optMatch[1].replaceAll(",", "")) : bannerMatch ? Number(bannerMatch[1].replaceAll(",", "")) : null;
           })
           .catch(() => null);
 
@@ -15997,14 +16016,18 @@ export async function runGateC_GeometryVisual({
           const m = String(text || "").match(/(\d[\d,]*)/);
           return m ? Number(m[1].replaceAll(",", "")) : null;
         };
-        const nyBtn = [...document.querySelectorAll("header button, aside button")].find(
-          (b) => /^Needs you(?:\s|\d|$)/i.test((b.textContent || "").trim()) && (b.checkVisibility?.() ?? b.offsetParent !== null),
-        );
+        const nyEl = document.querySelector('[data-testid="header-needs-you-badge"]');
+        const nyBtn = nyEl && (nyEl.checkVisibility?.() ?? nyEl.offsetParent !== null)
+          ? nyEl
+          : [...document.querySelectorAll("header button, aside button")].find(
+              (b) => /^Needs you(?:\s|\d|$)/i.test((b.textContent || "").trim()) && (b.checkVisibility?.() ?? b.offsetParent !== null),
+            );
+        const nyAttr = nyBtn?.getAttribute?.("data-count")?.trim() ?? "";
         const slBtn = [...document.querySelectorAll("aside a, aside button")].find(
           (b) => /^Shortlisted(?:\s|\d|$)/i.test((b.textContent || "").trim()) && (b.checkVisibility?.() ?? b.offsetParent !== null),
         );
         return {
-          headerNeedsYouBadge: nyBtn ? parseCount(nyBtn.textContent) : null,
+          headerNeedsYouBadge: /^\d+$/.test(nyAttr) ? Number(nyAttr) : nyBtn ? parseCount(nyBtn.textContent) : null,
           shortlistedTotal: slBtn ? parseCount(slBtn.textContent) : null,
         };
       });
@@ -22126,4 +22149,16 @@ export async function runGateF_RestartPersistence({
       ],
     };
   }
+}
+
+export async function runGateW_HumanWorkflows(options = {}) {
+  return await runGateW_HumanWorkflowsImpl({
+    ...options,
+    navTo,
+    ensureApplicationsAllFilter,
+    ensureShortlistedPopulatedTab,
+    exitListSelectModeIfActive,
+    connectStaleCompanionClient,
+    makeGateResult,
+  });
 }

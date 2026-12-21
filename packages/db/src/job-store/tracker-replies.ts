@@ -1105,14 +1105,16 @@ export function applyReplyFindings(
         createdTitles.push(finding.title);
         if (dueAtMs !== null) rememberKey(finding, insertedId);
       } else if (finding.outcome === "assessment_completed") {
-        // Mark the latest open assessment submitted, or record a settled
-        // assessment entry when no dated invite existed yet (clearing
-        // Schedule > Needs a date while keeping the application in Assessment).
-        const openAssessment = sql(
-          `SELECT * FROM tracker_events
+        // An explicit round never falls through to a different open round.
+        const round = finding.completeEventId ?? null;
+        const openAssessments = sql(
+          `SELECT id, body FROM tracker_events
            WHERE job_id = ? AND kind = 'assessment' AND done_at IS NULL
-           ORDER BY at DESC, id DESC LIMIT 1`,
-        ).get(finding.jobId) as StoredEventRow | undefined;
+             AND (event_status IS NULL OR event_status IN ('open','in_progress'))
+             AND (? IS NULL OR id = ?)
+           LIMIT 2`,
+        ).all(finding.jobId, round, round) as Pick<StoredEventRow, "id" | "body">[];
+        const openAssessment = openAssessments.length === 1 ? openAssessments[0] : undefined;
         if (openAssessment) {
           change.capture({ table: "tracker_events", id: openAssessment.id });
           const nextBody =
@@ -1124,6 +1126,12 @@ export function applyReplyFindings(
           ).run(eventAtMs, nextBody, openAssessment.id);
           updatedEvents += 1;
           recordDedupe(fingerprint, finding.jobId, openAssessment.id, finding.outcome);
+          createdTitles.push(finding.title);
+        } else if (round !== null || openAssessments.length > 1) {
+          // A stale or ambiguous round still has a message worth recording.
+          insertMailboxEvent(finding, fingerprint, {
+            kind: "reply", at: eventAtMs, atPrecision, dueAt: null, place: null,
+          });
           createdTitles.push(finding.title);
         } else {
           const insertedId = insertEvent({
@@ -1190,7 +1198,7 @@ export function applyReplyFindings(
         ).get(id, finding.jobId);
         if (!open) continue;
         change.capture({ table: "tracker_events", id });
-        sql("UPDATE tracker_events SET done_at = ? WHERE id = ?").run(eventAtMs, id);
+        sql("UPDATE tracker_events SET done_at = ?, event_status = 'cancelled' WHERE id = ?").run(eventAtMs, id);
         updatedEvents += 1;
       }
 
@@ -1213,10 +1221,9 @@ export function applyReplyFindings(
         row.status_source === "mailbox" &&
         trackerStatusSource(row.status_source, row.status_reply_source) !== source;
       if (
-        !finding.keepCurrentStatus &&
-        (row.status !== targetStatus || independentSource) &&
-        row.status !== "withdrawn" &&
-        newerThanManualChange
+        row.status !== "withdrawn" && newerThanManualChange &&
+        finding.stageChange !== "keep" && !finding.keepCurrentStatus &&
+        (row.status !== targetStatus || independentSource)
       ) {
         change.capture({ table: "tracker", job_id: finding.jobId });
         // An earlier check's recording time is not the time of this outcome.

@@ -22,10 +22,10 @@ import {
   scheduleNotPassedParams,
   toIso,
 } from "./job-list";
-import { readNeedsYouWorkload } from "./needs-you-bulk";
+import { readNeedsYouWorkload, VISIBLE_NEEDS_YOU_TASK } from "./needs-you-bulk";
 import { readSiteProfileSteps } from "./job-sites";
 import { createResumeStore } from "./resumes";
-import { APPLICATION_AWAITS_APPROVAL, SHORTLIST_STATUS } from "./shortlist-status";
+import { APPLICATION_AWAITS_APPROVAL, CAN_QUEUE_BULK_APPLICATION, SHORTLIST_STATUS } from "./shortlist-status";
 import {
   createTrackerStore,
   HELD_UP_BY_NEEDS_YOU,
@@ -37,15 +37,6 @@ const DAY_MS = 86_400_000;
 /** Interviews and reminders this far ahead show on Home. */
 const UPCOMING_MS = 7 * DAY_MS;
 const UPCOMING_LIMIT = 6;
-/** Apply's own work, as Home's "Apply is working on" line starts from. */
-const APPLY_WORKING_STATES: readonly string[] = [
-  "queued",
-  "running",
-  "needs_you",
-  "ready",
-  "submitting",
-];
-
 /** A site as Needs you names it: its host, without "www.". */
 function siteHost(url: string): string {
   try {
@@ -164,30 +155,37 @@ export function createHomeStore(store: JobStore) {
 
       const count = (query: string, ...params: number[]) =>
         (sql(query).get(...params) as { n: number }).n;
-      const resumeApproval = count(
-        `SELECT COUNT(*) AS n FROM applications a JOIN jobs j ON j.id=a.job_id
-         WHERE a.state='queued' AND ${APPLICATION_AWAITS_APPROVAL}`,
-      );
-      // Waiting on you is what Needs you says it holds up, a failed
-      // application that answering continues included, as Applications'
-      // Needs you lists them. Those outside Apply's working states join both
-      // sides of Home's "Apply is working on" subtraction, so it stays exact.
-      let waitingOnYou = 0;
-      let heldUpIdle = 0;
-      for (const row of sql(
-        `SELECT state, COUNT(*) AS n FROM applications
-         WHERE state = 'needs_you' OR id IN (${HELD_UP_BY_NEEDS_YOU})
-         GROUP BY state`,
-      ).all() as { state: string; n: number }[]) {
-        waitingOnYou += row.n;
-        if (!APPLY_WORKING_STATES.includes(row.state)) heldUpIdle += row.n;
-      }
+      // Partition work once so a queued access handoff is never counted twice.
+      const { active, waitingOnYou, ready, resumeApproval } = sql(
+        `WITH work AS MATERIALIZED (
+           SELECT CASE
+             WHEN a.state = 'needs_you' OR a.id IN (${HELD_UP_BY_NEEDS_YOU}) THEN 'waiting'
+             WHEN a.state = 'queued' AND ${APPLICATION_AWAITS_APPROVAL} THEN 'approval'
+             WHEN ${ACTIONABLE_READY_APPLICATION} THEN 'ready'
+             WHEN a.state IN ('queued','running','submitting') THEN 'active'
+           END AS bucket
+           FROM applications a JOIN jobs j ON j.id = a.job_id
+           LEFT JOIN tracker t ON t.job_id = a.job_id
+           WHERE t.archived_at IS NULL AND a.posting_closed = 0
+             AND (a.disposition IS NULL OR a.disposition = 'blocked')
+             AND a.submitted_at IS NULL AND j.hide_owner IS NOT 'closed_listing'
+             AND a.state IN ('queued','running','submitting','needs_you','ready','failed')
+         )
+         SELECT COUNT(*) FILTER (WHERE bucket = 'active') AS active,
+                COUNT(*) FILTER (WHERE bucket = 'waiting') AS waitingOnYou,
+                COUNT(*) FILTER (WHERE bucket = 'ready') AS ready,
+                COUNT(*) FILTER (WHERE bucket = 'approval') AS resumeApproval
+         FROM work`,
+      ).get() as { active: number; waitingOnYou: number; ready: number; resumeApproval: number };
       const parked = count(
         `SELECT COUNT(*) AS n FROM (
            SELECT a.id FROM applications a
            JOIN application_needs_you link ON link.application_id=a.id
            JOIN needs_you t ON t.id=link.task_id
-           WHERE a.state='needs_you' AND t.resolved_at IS NULL
+           LEFT JOIN tracker tr ON tr.job_id = a.job_id
+           WHERE a.state='needs_you' AND t.resolved_at IS NULL AND tr.archived_at IS NULL
+             AND link.attempt = a.attempt AND a.posting_closed = 0
+             AND (a.disposition IS NULL OR a.disposition = 'blocked')
            GROUP BY a.id HAVING COUNT(t.parked_at) = COUNT(*)
          )`,
       );
@@ -195,8 +193,8 @@ export function createHomeStore(store: JobStore) {
       // blocker, but the action is now to finish the posting in a browser.
       const open = sql(
         `SELECT kind, COUNT(*) - COUNT(blocked_url) AS tasks,
-                COUNT(blocked_url) AS handoffs FROM needs_you
-         WHERE resolved_at IS NULL AND parked_at IS NULL GROUP BY kind`,
+                COUNT(blocked_url) AS handoffs FROM needs_you t
+         WHERE resolved_at IS NULL AND parked_at IS NULL AND ${VISIBLE_NEEDS_YOU_TASK} GROUP BY kind`,
       ).all() as { kind: string; tasks: number; handoffs: number }[];
       const withoutHandoffs = (kind: string) =>
         open.find((row) => row.kind === kind)?.tasks ?? 0;
@@ -212,7 +210,7 @@ export function createHomeStore(store: JobStore) {
            FROM needs_you t LEFT JOIN source_needs_you n ON n.task_id = t.id
            LEFT JOIN job_sites s ON s.id = n.source_id
            WHERE t.kind = 'sign_in' AND t.resolved_at IS NULL AND t.parked_at IS NULL
-             AND t.blocked_url IS NULL`,
+             AND t.blocked_url IS NULL AND ${VISIBLE_NEEDS_YOU_TASK}`,
         ).all() as { url: string }[])
           hosts.add(siteHost(url));
         return hosts;
@@ -284,20 +282,18 @@ export function createHomeStore(store: JobStore) {
         tracker: tracker.counts(),
         resumes,
         shortlisted,
-        readyToApply: approvedStatusCounts.approved_ready ?? 0,
-        applyWorking:
-          count(
-            `SELECT COUNT(*) AS n FROM applications
-             WHERE state IN (${APPLY_WORKING_STATES.map((state) => `'${state}'`).join(", ")})`,
-          ) + heldUpIdle,
+        readyToApply: count(
+          `SELECT COUNT(*) AS n FROM jobs j JOIN resumes r ON r.job_id = j.id
+           WHERE j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL
+             AND ${CAN_QUEUE_BULK_APPLICATION}`,
+        ),
+        applyWorking: active + waitingOnYou + ready + resumeApproval,
         applyWaiting: {
           ...(resumeApproval ? { resumeApproval } : {}),
           ...(parked ? { parked } : {}),
           // Parked applications are in it; Home names them apart.
           needsYou: waitingOnYou,
-          ready: count(
-            `SELECT COUNT(*) AS n FROM applications a WHERE ${ACTIONABLE_READY_APPLICATION}`,
-          ),
+          ready,
         },
         needsYou: {
           // As the Workbench shows them: one per answer card, so a

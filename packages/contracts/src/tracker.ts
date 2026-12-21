@@ -342,6 +342,7 @@ export const UpdateTrackerEventInputSchema = z
     dueAtPrecision: TrackerEventDuePrecisionSchema.nullable().optional(),
     place: z.string().max(500).nullable().optional(),
     done: z.boolean().optional(),
+    nextStatus: TrackerStatusSchema.optional(),
     eventStatus: TrackerEventStatusSchema.optional(),
   })
   .strict();
@@ -485,6 +486,8 @@ export const ReplyCheckFindingSchema = z
     receivedAt: z.string().datetime({ offset: true }).nullable().default(null),
     dueAt: z.string().datetime({ offset: true }).nullable().default(null),
     place: z.string().trim().max(500).nullable().default(null),
+    completeEventId: z.number().int().positive().nullable().optional(),
+    stageChange: z.enum(["advance", "keep", "reopen_or_correct"]).optional(),
     rescheduleEventId: z.number().int().positive().nullable().default(null),
     cancelEventIds: z.array(z.number().int().positive()).default([]),
     /**
@@ -674,7 +677,7 @@ export const TRACKER_COMMANDS = {
   get_reply_check_status: {
     effect: "read",
     description:
-      "Reads the current or most recent reply-check run status, counts and availability without opening the mailbox.",
+      "Latest reply-check status, counts and availability. Does not open the mailbox.",
     input: z.object({}).strict(),
   },
   export_applications: {
@@ -701,7 +704,7 @@ export const TRACKER_COMMANDS = {
   list_tracker_agenda: {
     effect: "read",
     description:
-      "Open interviews, assessments, and reminders on active applications due within days (incl. overdue), earliest first. Display ISO dates in local timezone.",
+      "Upcoming and overdue events, earliest first. Display dates in local time.",
     input: z
       .object({
         days: z.number().int().min(1).max(60).default(14),
@@ -718,13 +721,13 @@ export const TRACKER_COMMANDS = {
   list_applications: {
     effect: "read",
     description:
-      "One page of applications with status, Apply step, tags, and next event. Filter by statuses, tag, text, due follow-ups, quiet applications, or archived.",
+      "Applications with stage, Apply step, tags and next event. Supports filters and pagination.",
     input: TrackerListQuerySchema,
   },
   get_application: {
     effect: "read",
     description:
-      "One application in full: the listing, its status and its history of replies, interviews, reminders, notes and status changes.",
+      "One application with its listing, stage and full event history.",
     input: z.object({ jobId: JobIdSchema }).strict(),
   },
   set_status: {
@@ -767,7 +770,7 @@ export const TRACKER_COMMANDS = {
   update_event: {
     effect: "local_write",
     description:
-      "Edits a timeline event, sets assessment/interview eventStatus and notes, or toggles done.",
+      "Edits notes, eventStatus or done. Optional nextStatus changes hiring stage in the same Undo.",
     input: UpdateTrackerEventInputSchema,
   },
   delete_event: {

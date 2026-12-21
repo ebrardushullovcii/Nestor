@@ -93,13 +93,14 @@ export async function executeApplicationStoreCommand(
         await loadJobFinderRuntime();
       const { repository } = await startJobFinderRuntime();
       const settings = await repository.getSettings();
+      const savedMode = settings.applicationAutomationMode ?? DEFAULT_APPLICATION_APPLY_MODE;
+      const mode = instruction && instruction.mode !== "autonomous_submit"
+        ? "confirm_before_submit"
+        : savedMode;
       traceEvent("application_requested", {
         input: value,
         settings,
-        instruction:
-          instruction?.mode ??
-          settings.applicationAutomationMode ??
-          DEFAULT_APPLICATION_APPLY_MODE,
+        instruction: instruction?.mode === "prepare_only" ? instruction.mode : mode,
       });
       if ((await repository.getActivityControl()).paused)
         throw new Error(
@@ -112,12 +113,7 @@ export async function executeApplicationStoreCommand(
       return ApplyJobsQueueResultSchema.parse(
         store.applyJobs(
           value,
-          instruction
-            ? instruction.mode === "autonomous_submit"
-              ? instruction.mode
-              : "confirm_before_submit"
-            : (settings.applicationAutomationMode ??
-                DEFAULT_APPLICATION_APPLY_MODE),
+          mode,
           instruction,
           { maxApplicationsPerEmployerPerWeek: employerWeeklyLimit },
         ),

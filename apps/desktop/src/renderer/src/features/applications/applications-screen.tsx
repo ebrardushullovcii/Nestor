@@ -822,6 +822,7 @@ export function ApplicationsScreen() {
           onClick={() => quickView({ activity: "recent_replies" })} />
         <FilterChip label="Rejected" active={rejectedOnly}
           count={counts.rejected} countKnown={list.countsKnown}
+          stageCount="rejected"
           onClick={() => quickView({ statuses: ["rejected"] })} />
         <FilterChip
           active={filter.quietForDays !== null}
@@ -987,6 +988,7 @@ export function ApplicationsScreen() {
       <div className="contents" role="group" aria-label="Quick filters">
         <FilterChip
           label="All"
+          stageCount="all"
           title={
             archivedCount > 0
               ? `${total.toLocaleString()} in this view · ${archivedCount.toLocaleString()} archived`
@@ -1073,6 +1075,7 @@ export function ApplicationsScreen() {
                   count={countGroup(counts, group.statuses)}
                   countKnown={list.countsKnown}
                   label={group.label}
+                  stageCount={group.id}
                   title={group.hint}
                   onClick={() =>
                     setFilter((f) => {
@@ -1706,11 +1709,19 @@ function FilterChip(props: {
   onClick: () => void;
   /** Beside 32px toolbar fields, the chip takes the same tier (K2). */
   toolbar?: boolean;
+  /** Pipeline stage this chip counts, exposed with `data-count` for checks. */
+  stageCount?: string;
 }) {
   return (
     <HintTip content={props.title}>
       <button
         aria-pressed={props.active}
+        data-count={
+          props.stageCount !== undefined && (props.countKnown ?? true)
+            ? props.count
+            : undefined
+        }
+        data-stage-count={props.stageCount}
         className={cn(
           props.toolbar ? FILTER_CHIP_CLASS : FILTER_CHIP_XS_CLASS,
           !props.toolbar && "@max-[62rem]/filters:gap-1 @max-[62rem]/filters:px-1.5",

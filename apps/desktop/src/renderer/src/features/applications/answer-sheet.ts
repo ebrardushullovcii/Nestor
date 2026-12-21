@@ -12,12 +12,19 @@
  * item before it ("Berlin, Germany"). Every word recorded is kept.
  */
 export function splitAnswerSheetItems(sheet: string): string[] {
+  const hasExplicitSeparator = /;\s*|\n+/u.test(sheet);
+  const rawParts = hasExplicitSeparator
+    ? sheet.split(/;\s*|\n+/u)
+    : sheet.split(/,\s+/u);
   const items: string[] = [];
-  for (const raw of sheet.split(/[,;]\s+|\n+/u)) {
+  for (const raw of rawParts) {
     const part = raw.trim();
     if (!part) continue;
     const continuesPrevious =
-      items.length > 0 && /^[\p{Lu}][\p{L}'’.-]*$/u.test(part);
+      !hasExplicitSeparator &&
+      items.length > 0 &&
+      (/^[\p{Lu}][\p{L}'’.-]*$/u.test(part) ||
+        /^(?:and|or|but|nor|yet)\b/iu.test(part));
     if (continuesPrevious) items[items.length - 1] += `, ${part}`;
     else items.push(part);
   }
@@ -64,11 +71,14 @@ const SHAPED_VALUE =
 const LABEL_THEN_VALUE =
   /^(.*\b(?:name|e-?mail|phone|mobile|country|city|location|address|linkedin|github|portfolio|website|url|company|employer|title|salary|pronouns|gender|group|date))\s+(.+)$/iu;
 
+const PROSE_CONNECTOR =
+  /\b(?:or|and|as|via|from|with|that|which|would|need|work|remotely|available)\b/iu;
+
 /**
  * One answer sheet item as a Question / Answer row: "question: answer",
  * "question? answer", "label * answer", a trailing email/link/phone, a
- * trailing short answer, "question - answer", or a field label followed
- * by its value. Anything else stays one line.
+ * trailing short answer, "question - answer", or a short field label followed
+ * by its value. Free-form prose stays one readable full-width line.
  */
 export function splitAnswerSheetRow(item: string): {
   question: string;
@@ -88,9 +98,23 @@ export function splitAnswerSheetRow(item: string): {
   // The last dash splits: "Availability — Start date — Now" keeps the
   // section path ("Availability — Start date") in the label.
   const LAST_DASH = /^(.+)\s[-–—=]\s(.+)$/u;
-  for (const pattern of [SHAPED_VALUE, SHORT_ANSWER, LAST_DASH, LABEL_THEN_VALUE]) {
+  for (const pattern of [SHAPED_VALUE, SHORT_ANSWER, LAST_DASH]) {
     const match = pattern.exec(item);
     if (match?.[1] && match[2]) return row(match[1], match[2]);
+  }
+  const labelMatch = LABEL_THEN_VALUE.exec(item);
+  if (labelMatch?.[1] && labelMatch[2]) {
+    const label = labelMatch[1].trim();
+    const value = labelMatch[2].trim();
+    const wordCount = label.split(/\s+/u).length;
+    if (
+      wordCount <= 4 &&
+      label.length <= 40 &&
+      !PROSE_CONNECTOR.test(label) &&
+      !/^of\b/iu.test(value)
+    ) {
+      return row(label, value);
+    }
   }
   return { question: item, answer: null };
 }

@@ -46,6 +46,13 @@ export const VISUAL_CRAFT_RUBRIC = Object.freeze([
     criteria:
       "[D2, D4] Continuous 30fps scrolling, detail/resume switches, and pagination feel immediate and fluid under active Search/Fit load — zero blank-frame remount flashes, layout bounce, frozen frames, or focus/dropdown theft.",
   },
+  {
+    id: "state_and_copy_coherence",
+    ruleIds: ["D3", "T2", "C3"],
+    title: "State & copy coherence",
+    criteria:
+      "[D3, T2, C3] Counts, badges, primary button states, and status lines agree algebraically across every screen (Header Needs you badge === Workbench count === SQLite; Home 'Apply is working' has zero ghost counts; Home 'Apply to N approved jobs' matches Shortlisted › Approved bulk eligibility; Applications Ready matches Home waiting Ready; archived jobs never leak into Needs you; Settings › App & device never claims Connected/In use for an offline or orphaned browser) — cross-check screenshots against `screen-truth-summary.json`.",
+  },
 ]);
 
 /**
@@ -104,6 +111,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_c_text_contrast",
       "gate_c_surface_calm_and_toolbar_budget",
       "gate_d_smoothness_clip",
+      "gate_w_human_workflows",
     ],
   },
   {
@@ -136,6 +144,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_c_primary_title_truncation",
       "gate_c_surface_calm_and_toolbar_budget",
       "gate_d_smoothness_clip",
+      "gate_w_human_workflows",
     ],
   },
   {
@@ -168,6 +177,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_c_surface_calm_and_toolbar_budget",
       "gate_d_smoothness_clip",
       "gate_e_resume_copy_audit",
+      "gate_w_human_workflows",
     ],
   },
   {
@@ -196,6 +206,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_c_text_contrast",
       "gate_c_surface_calm_and_toolbar_budget",
       "gate_d_smoothness_clip",
+      "gate_w_human_workflows",
     ],
   },
   {
@@ -227,6 +238,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_c_primary_title_truncation",
       "gate_c_surface_calm_and_toolbar_budget",
       "gate_d_smoothness_clip",
+      "gate_w_human_workflows",
     ],
   },
   {
@@ -254,6 +266,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_c_text_contrast",
       "gate_c_surface_calm_and_toolbar_budget",
       "gate_d_smoothness_clip",
+      "gate_w_human_workflows",
     ],
   },
   {
@@ -329,6 +342,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_c_text_contrast",
       "gate_c_surface_calm_and_toolbar_budget",
       "gate_d_smoothness_clip",
+      "gate_w_human_workflows",
     ],
   },
   {
@@ -509,6 +523,7 @@ export function renderCouncilBriefMarkdown({
   screenshots,
   clips,
   pdfs,
+  screenTruthSummary = null,
 } = {}) {
   const shotList = screenshots ?? manifest?.screenshots ?? [];
   const clipList = clips ?? manifest?.clips ?? [];
@@ -519,11 +534,20 @@ export function renderCouncilBriefMarkdown({
   const platform = verdict?.platform ?? manifest?.platform ?? "unknown";
   const dataKind = verdict?.dataKind ?? manifest?.dataKind ?? "unknown";
   const preset = verdict?.preset ?? manifest?.preset ?? "real-profile";
+  const screenTruthFile =
+    manifest?.reports?.screenTruthSummaryJson ??
+    verdict?.screenTruthSummary ??
+    "screen-truth-summary.json";
+  const episodicCoverageFile =
+    manifest?.reports?.episodicCoverageJson ??
+    verdict?.episodicCoverage ??
+    "episodic-coverage.json";
+  const maxScore = VISUAL_CRAFT_RUBRIC.length * 5;
 
   const lines = [
     "# Blind Visual & UX Craft Council Brief",
     "",
-    "> **BLIND REVIEW RULE:** You are grading the running desktop application purely from the captured screenshots, 30fps smoothness clip(s), rendered PDFs, and objective manifest telemetry below. Do **NOT** read git diffs, commit messages, PR descriptions, or implementation source code while forming your verdict. Do **NOT** grade lightly or excuse visual/render defects as minor polish.",
+    "> **BLIND REVIEW RULE:** You are grading the running desktop application purely from the captured screenshots, 30fps smoothness clip(s), rendered PDFs, `screen-truth-summary.json`, and objective manifest telemetry below. Do **NOT** read git diffs, commit messages, PR descriptions, or implementation source code while forming your verdict. Do **NOT** grade lightly or excuse visual/render defects as minor polish.",
     "",
     "## Run Identity (Cite Exact Commit SHA in Your Verdict)",
     "",
@@ -532,6 +556,7 @@ export function renderCouncilBriefMarkdown({
     `- **Areas Covered (${areas.length}):** ${areas.map((a) => `\`${a}\``).join(", ") || "none"}`,
     `- **Platform:** \`${platform}\` | **Data:** \`${dataKind}\` | **Preset:** \`${preset}\``,
     `- **Automated Gate Verdict:** ${verdict?.passed ? "PASS" : "FAIL"} (${verdict?.summary ? `PASS=${verdict.summary.PASS ?? 0}, FAIL=${verdict.summary.FAIL ?? 0}, UNEXERCISED=${verdict.summary.UNEXERCISED ?? 0}, INCONCLUSIVE=${verdict.summary.INCONCLUSIVE ?? 0}, HARNESS_ERROR=${verdict.summary.HARNESS_ERROR ?? 0}` : "n/a"})`,
+    `- **Cross-Screen Truth Summary:** \`${screenTruthFile}\` | **Workflow Coverage:** \`${episodicCoverageFile}\``,
     ...(Array.isArray(manifest?.seedInfo?.clonePromotedShortlisted) &&
     manifest.seedInfo.clonePromotedShortlisted.length > 0
       ? [
@@ -539,9 +564,9 @@ export function renderCouncilBriefMarkdown({
         ]
       : []),
     "",
-    "## 6-Point Visual & UX Craft Council Rubric",
+    `## ${VISUAL_CRAFT_RUBRIC.length}-Point Visual & UX Craft Council Rubric (${maxScore} Points Total)`,
     "",
-    "Grade **every** captured screen, sub-tab, theme, viewport width, and clip against all 6 dimensions and cite the canonical `docs/UI_DESIGN_RULES.md` Rule IDs (`T1–T4` typography, `K1–K4` controls, `S1–S6` spacing/dividers, `D1–D4` anti-truncation, `C1–C4` visual calm, `X1–X2` cross-module tokens). Any rendering bug (blank strip, clipped control, double-truncated detail title, collapsed row, yellow-on-yellow banner, unreadable low-contrast text, missing paint, frozen motion, or raw developer text leak) is an automatic **FAIL** that must be root-caused and fixed before install.",
+    `Grade **every** captured screen, sub-tab, theme, viewport width, clip, and cross-screen state summary against all ${VISUAL_CRAFT_RUBRIC.length} dimensions (1–5 each, ${maxScore} points total) and cite the canonical \`docs/UI_DESIGN_RULES.md\` Rule IDs (\`T1–T4\` typography, \`K1–K4\` controls, \`S1–S6\` spacing/dividers, \`D1–D4\` anti-truncation, \`C1–C4\` visual calm, \`X1–X2\` cross-module tokens). Any rendering bug or state-truth contradiction (blank strip, clipped control, double-truncated detail title, collapsed row, yellow-on-yellow banner, unreadable low-contrast text, missing paint, frozen motion, raw developer text leak, ghost 'Apply is working' count, badge/count mismatch, or lying Connected browser status) is an automatic **FAIL** that must be root-caused and fixed before install.`,
     "",
   ];
 
@@ -556,6 +581,40 @@ export function renderCouncilBriefMarkdown({
     lines.push("");
     lines.push(
       "> **Module note (`live-assistant`):** Report any Live Assistant defects clearly in your findings, and note that code edits to Live Assistant require coordinating with Vigan first.",
+    );
+  }
+
+  lines.push("");
+  lines.push(`## Cross-Screen State & Truth Telemetry (\`${screenTruthFile}\`)`);
+  lines.push("");
+  if (screenTruthSummary) {
+    lines.push(
+      `- **Truth Equations Verdict:** \`${screenTruthSummary.ok ? "PASS" : "FAIL"}\` (checked: ${(screenTruthSummary.checkedEquations ?? []).join(", ") || "none"}; missingObservations: ${(screenTruthSummary.missingObservations ?? []).length}; issues: ${(screenTruthSummary.issues ?? []).length})`,
+    );
+    if (screenTruthSummary.screens?.header) {
+      lines.push(
+        `- **Header & Needs you:** headerBadge=${screenTruthSummary.screens.header.needsYouBadge ?? "n/a"}, workbench=${screenTruthSummary.screens.needsYou?.workbenchCount ?? "n/a"}, authoritative=${screenTruthSummary.screens.needsYou?.authoritativeCount ?? "n/a"}`,
+      );
+    }
+    if (screenTruthSummary.screens?.home) {
+      lines.push(
+        `- **Home & Approved:** applyWorking=${screenTruthSummary.screens.home.applyWorking ?? "n/a"} (displayed=${screenTruthSummary.screens.home.applyWorkingDisplayed ?? "n/a"}, sqlInFlight=${screenTruthSummary.sqlite?.activeInFlight ?? "n/a"}), readyToApply=${screenTruthSummary.screens.home.readyToApply ?? "n/a"} (shortlistedApprovedBulk=${screenTruthSummary.screens.shortlistedApproved?.bulkReadyCount ?? "n/a"}, sqlBulkReady=${screenTruthSummary.sqlite?.bulkApplyReadyApprovedCount ?? "n/a"})`,
+      );
+    }
+    if (screenTruthSummary.screens?.settingsExternalBrowser) {
+      const ext = screenTruthSummary.screens.settingsExternalBrowser;
+      lines.push(
+        `- **Settings External Browser:** pill=\`${ext.statusPillText || "none"}\`, pinned=${ext.pinnedBrowserId ?? "null"} (online=${Boolean(ext.pinnedBrowserOnline)}), inUseBadges=${ext.inUseCount ?? 0}, truthIssues=${(ext.truthIssues ?? []).length}`,
+      );
+    }
+    if ((screenTruthSummary.issues ?? []).length > 0) {
+      lines.push(
+        `- **Detected Truth Violations:** ${screenTruthSummary.issues.map((i) => `\`${i.kind}\``).join(", ")}`,
+      );
+    }
+  } else {
+    lines.push(
+      `Cross-check captured screenshot badges, counts, primary buttons, and status lines against \`${screenTruthFile}\` for Rubric #7 (\`state_and_copy_coherence\`).`,
     );
   }
 
@@ -660,10 +719,10 @@ export function renderCouncilBriefMarkdown({
   lines.push("");
   lines.push("1. **Verdict:** `PASS` or `FAIL` for commit `" + sha + "`.");
   lines.push(
-    "2. **Rubric Scores (1–5)** across all 6 rubric dimensions with concrete screenshot/clip citations.",
+    `2. **Rubric Scores (1–5, total /${maxScore})** across all ${VISUAL_CRAFT_RUBRIC.length} rubric dimensions (including \`state_and_copy_coherence\` cross-checked against \`${screenTruthFile}\`) with concrete screenshot/clip citations.`,
   );
   lines.push(
-    "3. **Blocking Defects:** Every visual, contrast, truncation, clipping, blank-paint, copy, or smoothness defect observed — citing exact screenshot file name / clip timestamp AND the violated `docs/UI_DESIGN_RULES.md` rule ID(s) (`T1–T4`, `K1–K4`, `S1–S6`, `D1–D4`, `C1–C4`, `X1–X2`).",
+    "3. **Blocking Defects:** Every visual, contrast, truncation, clipping, blank-paint, copy, state-coherence, or smoothness defect observed — citing exact screenshot file name / clip timestamp AND the violated `docs/UI_DESIGN_RULES.md` rule ID(s) (`T1–T4`, `K1–K4`, `S1–S6`, `D1–D4`, `C1–C4`, `X1–X2`).",
   );
   lines.push(
     "4. **Unverified / Blind Spots:** Any requested area, sub-tab, or state that looked empty, unexercised, or missing from the evidence pack.",

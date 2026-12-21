@@ -39,6 +39,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { useDetailSwitchMotion } from "@renderer/lib/motion";
+import { describeRedactions } from "@renderer/features/needs-you/handoff-text";
 import { useAiAccountRefusals } from "@renderer/features/needs-you/use-ai-account-needs";
 import {
   JOB_FINDER_SETTINGS_AI_HREF,
@@ -331,8 +332,15 @@ function EventScheduleFields(props: {
 /** Every local tracker change offers the same guarded store Undo. */
 export function useTrackerChangeToast() {
   const { showToast } = useToast();
-  return (title: string, change: TrackerChange, description?: string) => {
+  return (
+    title: string,
+    change: TrackerChange & { alsoUndo?: readonly number[] },
+    description?: string,
+  ) => {
     const undoId = change.undoId;
+    // Newest first: a change that had to be logged in two steps (a new entry,
+    // then the stage move through it) rolls back as one.
+    const undoIds = undoId === null ? [] : [undoId, ...(change.alsoUndo ?? [])];
     showToast({
       ...(undoId === null ? {} : { id: `tracker-change-${undoId}` }),
       title,
@@ -344,8 +352,21 @@ export function useTrackerChangeToast() {
             action: {
               label: "Undo",
               onClick: () => {
-                void window.nestor.tracker
-                  .run("undo_tracker_change", { undoId })
+                void undoIds
+                  .reduce<Promise<{ changed: number; skipped: number }>>(
+                    (done, id) =>
+                      done.then(async (sum) => {
+                        const next = await window.nestor.tracker.run(
+                          "undo_tracker_change",
+                          { undoId: id },
+                        );
+                        return {
+                          changed: sum.changed + next.changed,
+                          skipped: sum.skipped + next.skipped,
+                        };
+                      }),
+                    Promise.resolve({ changed: 0, skipped: 0 }),
+                  )
                   .then((result) =>
                     showToast({
                       title: result.changed
@@ -594,7 +615,7 @@ function TextWithLinks(props: { text: string }) {
 function HandoffText(props: { text: string }) {
   const { showToast } = useToast();
   const marker = /answer sheet:\s*/iu.exec(props.text);
-  if (!marker) return <TextWithLinks text={props.text} />;
+  if (!marker) return <TextWithLinks text={describeRedactions(props.text)} />;
   const lead = props.text.slice(0, marker.index).trim();
   const rest = props.text.slice(marker.index + marker[0].length);
   // The sheet runs to the first sentence end that is not inside an address.
@@ -606,7 +627,7 @@ function HandoffText(props: { text: string }) {
     <span className="grid min-w-0 gap-2" data-handoff-text>
       {lead ? (
         <span className="min-w-0 wrap-anywhere">
-          <TextWithLinks text={lead} />
+          <TextWithLinks text={describeRedactions(lead)} />
         </span>
       ) : null}
       <span className="grid min-w-0 gap-1" data-handoff-answer-sheet>
@@ -637,7 +658,7 @@ function HandoffText(props: { text: string }) {
           data-handoff-answer-rows
         >
           {items.map((item, index) => {
-            const row = splitAnswerSheetRow(item);
+            const row = splitAnswerSheetRow(describeRedactions(item));
             return (
               <div
                 className="col-span-full grid min-w-0 grid-cols-subgrid items-baseline border-b border-(--surface-panel-border)/60 py-1 last:border-b-0"
@@ -664,7 +685,7 @@ function HandoffText(props: { text: string }) {
       </span>
       {after ? (
         <span className="min-w-0 wrap-anywhere text-foreground-soft">
-          <TextWithLinks text={after} />
+          <TextWithLinks text={describeRedactions(after)} />
         </span>
       ) : null}
     </span>
@@ -2154,9 +2175,11 @@ function TimelineItem(props: {
         </form>
       </li>
     );
-  const strikeDone =
-    event.doneAt !== null &&
-    (!trackedRound || currentEventStatus === "cancelled");
+  // A tracked round reads its own status, never doneAt: only a cancelled
+  // round is struck through, and a settled one is never shown as cancelled.
+  const strikeDone = trackedRound
+    ? currentEventStatus === "cancelled"
+    : event.doneAt !== null;
   return (
     <li
       className={cn(

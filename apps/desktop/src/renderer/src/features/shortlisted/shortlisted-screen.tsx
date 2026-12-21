@@ -60,6 +60,7 @@ import {
 import {
   applicationBadge,
   canApplyToJob,
+  selectedApplyTitle,
   describeResume,
   LEVEL_HINT,
   LEVEL_LABEL,
@@ -395,6 +396,7 @@ export function ShortlistedScreen() {
     const destination = requestedTab === "approved" ? "resume" : "shortlisted";
     setTab(destination);
     setShortlistStatus(requestedStatus);
+    setCompanyFilter(null);
     setText("");
     tabs[destination].setSelection(NO_SELECTION);
     setSheetOpen(false);
@@ -493,7 +495,6 @@ export function ShortlistedScreen() {
       dismissBlockersButtonRef.current?.focus();
     }
   }, [dismissedBlockerKey, employerBlockerKey]);
-  const singleApplyReadyRows = list.rows.filter(canApplyToJob);
   const activeRow = list.rows.find((row) => row.id === activeId);
   const lastDisplayedRowRef = useRef<ShortlistedRow | undefined>(undefined);
   // Keep ResumePane's row-derived notices (application failure, employer Needs you)
@@ -526,9 +527,10 @@ export function ShortlistedScreen() {
         bulkReadyTotal -
           bulkReadyRows.filter((row) => selection.ids.has(row.id)).length,
       )
-    : selection.loadedAll || selection.ids.size > 1
-      ? bulkReadyRows.filter((row) => selection.ids.has(row.id)).length
-      : singleApplyReadyRows.filter((row) => selection.ids.has(row.id)).length;
+    : // Ticked rows count by bulk eligibility whether one or many are ticked,
+      // so ticking another row never lowers the count. Per-job retries stay
+      // on the open job's Apply in the detail pane.
+      bulkReadyRows.filter((row) => selection.ids.has(row.id)).length;
   // An explicit selection is fully loaded. Select-all can span pages, so
   // don't present a partial count as the size of a company-wide batch.
   const selectedByEmployer = new Map<string, {
@@ -639,6 +641,8 @@ export function ShortlistedScreen() {
       }
       setLinkedRow({ id: job.id, stage: job.stage });
       setShortlistStatus(undefined);
+      // A kept-alive employer filter must never hide the linked job.
+      setCompanyFilter(null);
       tabs[job.stage].setActiveId(job.id);
       setTab(job.stage);
       setText("");
@@ -1201,12 +1205,10 @@ export function ShortlistedScreen() {
               }
             : target(scope === "selected");
       if (!input || ("ids" in input && input.ids.length === 0)) return;
+      // Ticked rows apply with bulk rules even when only one is ticked, the
+      // same rules their count shows; the open job's Apply is the per-job path.
       const bulk =
-        scope === "all" ||
-        scope === "page" ||
-        !("ids" in input) ||
-        input.ids.length > 1 ||
-        (scope === "selected" && latest.current.selection.loadedAll);
+        scope !== "open" || !("ids" in input) || input.ids.length > 1;
       setApplySkips([]);
       setApplyEmployerNotices([]);
       setBusy("apply");
@@ -1946,7 +1948,11 @@ export function ShortlistedScreen() {
                   {
                     value: "shortlisted",
                     label: (
-                      <span className="flex items-center gap-1.5">
+                      <span
+                        className="flex items-center gap-1.5"
+                        data-count={list.countsKnown ? toReview : undefined}
+                        data-tab-count="to_review"
+                      >
                         To review
                         <CountFigure
                           count={toReview}
@@ -1972,7 +1978,11 @@ export function ShortlistedScreen() {
                   {
                     value: "resume",
                     label: (
-                      <span className="flex items-center gap-1.5">
+                      <span
+                        className="flex items-center gap-1.5"
+                        data-count={list.countsKnown ? approved : undefined}
+                        data-tab-count="approved"
+                      >
                         Approved
                         <CountFigure
                           count={approved}
@@ -2110,8 +2120,8 @@ export function ShortlistedScreen() {
                   }
                   size="toolbar"
                   title={
-                    tab !== "shortlisted" && applySelected === 0 && !counting
-                      ? "None of the selected jobs are ready for bulk apply (for example already applying, closed, or skipped after approval). Apply individually from the detail pane."
+                    tab !== "shortlisted" && !counting
+                      ? selectedApplyTitle(selectedCount, applySelected)
                       : undefined
                   }
                 >
@@ -2145,6 +2155,11 @@ export function ShortlistedScreen() {
                     onClick={() => void apply("selected")}
                     pending={busy === "apply"}
                     size="toolbar"
+                    title={
+                      counting
+                        ? undefined
+                        : selectedApplyTitle(selectedCount, applySelected)
+                    }
                     variant="outline"
                   >
                     {`${selectedAction} ${counting ? "" : applySelected.toLocaleString()}`.trim()}

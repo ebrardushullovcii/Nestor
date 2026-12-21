@@ -99,18 +99,27 @@ export function writeMove(
        WHERE approved_at IS NOT NULL
          AND job_id IN (SELECT job_id FROM job_move_items WHERE move_id = ?)`,
     ).run(moveId);
-  // Moving jobs out of Shortlisted clears unwritten queued resume placeholders
-  // so non-shortlisted jobs never linger as ghost waiting tasks. Written or
-  // approved resumes stay intact so Undo restores them cleanly.
-  if (to === "found" || to === "hidden")
-    sql(
-      `DELETE FROM resumes
-       WHERE state = 'queued'
-         AND draft_json IS NULL
-         AND previous_json IS NULL
-         AND approved_at IS NULL
-         AND job_id IN (SELECT job_id FROM job_move_items WHERE move_id = ?)`,
-    ).run(moveId);
+  if (to === "found" || to === "hidden") {
+    const leaving = `state IN ('queued','writing') AND job_id IN (
+      SELECT job_id FROM job_move_items WHERE move_id = ? AND from_stage IN ('shortlisted','resume')
+    )`;
+    sql(`DELETE FROM resumes WHERE ${leaving}
+      AND draft_json IS NULL AND previous_json IS NULL AND approved_at IS NULL`).run(moveId);
+    // setLevel retains the old draft while queuing a new level. Restore the
+    // entire ready snapshot, including the PDF asset keyed by path and approval.
+    sql(`INSERT OR IGNORE INTO resume_pdf_assets (job_id, path, approved_at, sha256)
+      SELECT job_id, json_extract(previous_json, '$.pdfPath'),
+             json_extract(previous_json, '$.approvedAt'), json_extract(previous_json, '$.pdfSha256')
+      FROM resumes WHERE ${leaving} AND json_extract(previous_json, '$.pdfSha256') IS NOT NULL`).run(moveId);
+    sql(`UPDATE resumes SET state = 'ready', error = NULL, updated_at = ?,
+        level = json_extract(previous_json, '$.level'),
+        draft_json = json_extract(previous_json, '$.draft'),
+        approved_at = json_extract(previous_json, '$.approvedAt'),
+        pdf_path = json_extract(previous_json, '$.pdfPath'), previous_json = NULL
+      WHERE ${leaving} AND previous_json IS NOT NULL`).run(now, moveId);
+    sql(`UPDATE resumes SET state = 'ready', error = NULL, updated_at = ?
+      WHERE ${leaving} AND (draft_json IS NOT NULL OR approved_at IS NOT NULL)`).run(now, moveId);
+  }
   sql("DELETE FROM job_moves WHERE id <= ?").run(moveId - KEPT_MOVES);
   return { moveId, moved, stages, ids: readMovedIds(sql, moveId, moved) };
 }
