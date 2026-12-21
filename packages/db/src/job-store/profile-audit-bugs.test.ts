@@ -1,9 +1,11 @@
-import { JobFilterSchema } from "@nestor/contracts";
+import { JobFilterSchema, ResumeDraftSchema } from "@nestor/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApplicationStore } from "./applications";
+import { readOpenEmployerNeedsYouRows } from "./employer-needs-you";
 import { createHomeStore } from "./home";
 import { openJobStore, type JobStore } from "./job-store";
 import { createNeedsYouStore } from "./needs-you";
+import { createPreferencesStore } from "./preferences-store";
 import { createProfileStore } from "./profile-store";
 import { createResumeStore } from "./resumes";
 import { createTrackerStore } from "./tracker";
@@ -423,7 +425,12 @@ describe("profile-audit persistence & integrity fixes", () => {
     const readyPage = applications.listApplications({ state: "ready" });
     expect(readyPage.rows.map((r) => r.jobId)).toEqual([1]);
     expect(readyPage.rows[0]?.unfilledReady).toBeUndefined();
-    expect(home.summary({ utcOffsetMinutes: 0 }).applyWaiting.ready).toBe(1);
+    expect(home.summary({ utcOffsetMinutes: 0 })).toMatchObject({
+      applyWaiting: { ready: 1 }, applyWorking: 1,
+    });
+    expect(createTrackerStore(store).counts().ready).toBe(1);
+    expect(store.searchPalette("Declined")[0]?.applicationState).toBeNull();
+    expect(store.searchPalette("Archived")[0]?.applicationState).toBeNull();
   });
 
   it("refreshes application mode on explicit manual retryPreparation while preserving mode on automatic retries", () => {
@@ -519,7 +526,8 @@ describe("profile-audit persistence & integrity fixes", () => {
     expect(needsYou.answerProgress().map((r) => r.jobId)).toEqual([3, 2]);
 
     // Archiving Job 2 dismisses its answer run too
-    expect(tracker.setArchived([2], true).changed).toBe(1);
+    const archive = tracker.setArchived([2], true);
+    expect(archive.changed).toBe(1);
     expect(needsYou.answerProgress().map((r) => r.jobId)).toEqual([3]);
     expect(
       (
@@ -528,6 +536,9 @@ describe("profile-audit persistence & integrity fixes", () => {
           .get() as { dismissed: number }
       ).dismissed,
     ).toBe(1);
+    expect(tracker.undoChange(archive.undoId!, 2)).toEqual({ changed: 2, skipped: 0 });
+    expect(needsYou.answerProgress().map((r) => r.jobId)).toEqual([3, 2]);
+    expect(tracker.list({ company: "ActiveCo" }).total).toBe(1);
   });
 
   it("tracks assessment/interview event statuses and optional notes without downgrading assessment stage on completion", () => {
@@ -646,6 +657,7 @@ describe("profile-audit persistence & integrity fixes", () => {
       )
       .run();
 
+    expect(createHomeStore(store).summary({ utcOffsetMinutes: 0 }).readyToApply).toBe(1);
     const bulkIds = resumes.bulkApplyReadyIds([1, 2, 3, 4]);
     expect([...bulkIds]).toEqual([1]);
     const counts = resumes.statusCounts(
@@ -670,5 +682,265 @@ describe("profile-audit persistence & integrity fixes", () => {
     expect(stateOf(2)).toBe("stopped");
     expect(stateOf(3)).toBe("stopped");
     expect(stateOf(4)).toBe("stopped");
+  });
+
+
+  it("counts blocked browser handoffs on Home, including parked work, and protects uncertain sends", () => {
+    const store = makeStore();
+    const home = createHomeStore(store);
+    const apps = createApplicationStore(store);
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      SELECT value,'resume',1,'Role ' || value,'Acme','Remote',1,1,'Board','https://example.test/' || value
+      FROM json_each('[1,2,3]')`).run();
+    store.sql(`INSERT INTO resumes(job_id,level,state,updated_at,approved_at,draft_json)
+      SELECT id,'tailored','ready',1,1,'{}' FROM jobs`).run();
+    store.sql(`INSERT INTO applications(id,job_id,mode,state,disposition,attempt,queued_at,updated_at,submission_outcome_json)
+      VALUES (1,1,'confirm_before_submit','needs_you','blocked',1,1,2,NULL),
+             (2,2,'confirm_before_submit','failed',NULL,1,1,2,'{"outcome":"outcome_uncertain"}'),
+             (3,3,'confirm_before_submit','failed',NULL,1,1,2,NULL)`).run();
+    store.sql("UPDATE tracker SET archived_at=3 WHERE job_id=3").run();
+    store.sql(`INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,input,options_json,opened_at,blocked_url)
+      VALUES (1,'other','q','','','Open in browser','text','[]',1,'https://example.test/1')`).run();
+    store.sql("INSERT INTO application_needs_you(application_id,attempt,field_key,task_id) VALUES(1,1,'q',1)").run();
+    expect(home.summary({ utcOffsetMinutes: 0 })).toMatchObject({
+      applyWorking: 1, applyWaiting: { needsYou: 1 }, needsYou: { applicationHandoffs: 1 },
+    });
+    expect(apps.applyJobs({ selection: { ids: [2] }, skipEmployersWithOpenNeedsYou: true }).skipped)
+      .toMatchObject([{ jobId: 2, reason: "application_exists", applicationState: "uncertain" }]);
+    expect(apps.applyJobs({ selection: { ids: [3] }, bulk: true }).queued).toBe(0);
+    expect(createTrackerStore(store).getRow(3)?.archivedAt).toBeTruthy();
+    store.sql("UPDATE needs_you SET parked_at=4 WHERE id=1").run();
+    expect(home.summary({ utcOffsetMinutes: 0 })).toMatchObject({
+      applyWorking: 1, applyWaiting: { needsYou: 1, parked: 1 }, needsYou: { applicationHandoffs: 0 },
+    });
+  });
+
+  it("resumes only active siblings and keeps the captured mode and chat instruction through refill", () => {
+    const store = makeStore();
+    const apps = createApplicationStore(store);
+    const needs = apps.needsYou;
+    createPreferencesStore(store).settings.patch({ fields: { applicationAutomationMode: "autonomous_submit" } });
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      VALUES (1,'resume',1,'One','Acme','Remote',1,1,'Board','https://example.test/1'),
+             (2,'resume',1,'Two','Beta','Remote',1,1,'Board','https://example.test/2')`).run();
+    store.sql(`INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+      VALUES (1,1,'confirm_before_submit','failed',1,1,1),
+             (2,2,'confirm_before_submit','needs_you',1,1,1)`).run();
+    store.sql("UPDATE tracker SET archived_at=2 WHERE job_id=1").run();
+    store.sql("INSERT INTO application_instructions(application_id,conversation_id,mode) VALUES(2,'chat','prepare_only')").run();
+    store.sql(`INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,prompt_key,input,options_json,opened_at)
+      VALUES (1,'question','q1','','','Shared','pk1','text','[]',1),
+             (2,'question','q2','','','Archived','pk2','text','[]',1)`).run();
+    store.sql(`INSERT INTO application_needs_you(application_id,attempt,field_key,task_id)
+      VALUES (1,1,'q1',1),(2,1,'q1',1),(1,1,'q2',2)`).run();
+    expect(readOpenEmployerNeedsYouRows(store).map((row) => row.jobId)).toEqual([2]);
+    expect(needs.counts()).toMatchObject({ blocked: 1, cards: 1, question: 1 });
+    expect(needs.list().rows.map((row) => row.id)).toEqual([1]);
+    expect(needs.list({ employer: "Acme" }).rows).toEqual([]);
+    expect(needs.triage().total).toBe(1);
+    expect(needs.details(1)?.applications.map((row) => row.id)).toEqual([2]);
+    expect(createHomeStore(store).summary({ utcOffsetMinutes: 0 })).toMatchObject({
+      applyWorking: 1, applyWaiting: { needsYou: 1 },
+    });
+    store.sql("DELETE FROM application_needs_you WHERE task_id=2").run();
+    expect(needs.answer({ id: 1, answer: "Yes", remember: false }).queued).toBe(1);
+    expect(apps.getApplication(1)).toMatchObject({ state: "failed", mode: "confirm_before_submit" });
+    expect(createTrackerStore(store).getRow(1)?.archivedAt).toBeTruthy();
+    expect(apps.getApplication(2)).toMatchObject({ state: "queued", mode: "confirm_before_submit" });
+    expect(apps.instructionFor(2)).toEqual({ conversationId: "chat", mode: "prepare_only" });
+    store.sql("UPDATE applications SET state='ready' WHERE id=2").run();
+    expect(apps.reprepareForReview(2, 1)).toBe(true);
+    expect(apps.getApplication(2)?.mode).toBe("confirm_before_submit");
+    expect(apps.instructionFor(2)).toEqual({ conversationId: "chat", mode: "prepare_only" });
+    expect(apps.isReviewRefill(2)).toBe(true);
+  });
+
+  it("narrows autonomous work on a Settings change and on a review refill followed by automatic retry", () => {
+    const store = makeStore();
+    const apps = createApplicationStore(store);
+    const { settings } = createPreferencesStore(store);
+    settings.patch({ fields: { applicationAutomationMode: "confirm_before_submit" } });
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      VALUES (1,'resume',1,'One','Acme','Remote',1,1,'Board','https://example.test/1')`).run();
+    store.sql(`INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+      VALUES (1,1,'autonomous_submit','needs_you',1,1,1)`).run();
+    store.sql(`INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,input,options_json,opened_at)
+      VALUES (1,'question','q','','','Question','text','[]',1)`).run();
+    store.sql("INSERT INTO application_needs_you(application_id,attempt,field_key,task_id) VALUES(1,1,'q',1)").run();
+    expect(apps.needsYou.answer({ id: 1, answer: "Yes", remember: false }).queued).toBe(1);
+    expect(apps.getApplication(1)?.mode).toBe("confirm_before_submit");
+    settings.patch({ fields: { applicationAutomationMode: "autonomous_submit" } });
+    store.sql("UPDATE applications SET state='ready', mode='autonomous_submit' WHERE id=1").run();
+    expect(apps.reprepareForReview(1, 1)).toBe(true);
+    store.sql("UPDATE applications SET state='failed' WHERE id=1").run();
+    expect(apps.retryPreparation(1, 1, { automatic: true })).toBe(true);
+    expect(apps.getApplication(1)?.mode).toBe("confirm_before_submit");
+  });
+
+  it("uses one undo for notes, completion and stage, including old nullable snapshots", () => {
+    const store = makeStore();
+    const tracker = createTrackerStore(store);
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      VALUES (1,'applied',1,'Role','Acme','Remote',1,1,'Board','https://example.test/1')`).run();
+    store.sql("INSERT INTO tracker(job_id,status,status_at,applied_at) VALUES(1,'assessment',5,1)").run();
+    store.sql("INSERT INTO tracker_events(id,job_id,kind,at,title) VALUES(1,1,'assessment',3,'Round A')").run();
+    const edit = tracker.updateEvent({ id: 1, body: "Passed", eventStatus: "passed", nextStatus: "interview" });
+    expect(tracker.getRow(1)?.status).toBe("interview");
+    store.sql(`UPDATE tracker_undo SET items_json=json_remove(items_json,
+      '$[0].after.rescheduled_at', '$[0].after.previous_due_at', '$[0].after.due_at_precision')
+      WHERE id=?`).run(edit.undoId);
+    expect(tracker.undoChange(edit.undoId!)).toEqual({ changed: 3, skipped: 0 });
+    expect(tracker.getRow(1)?.status).toBe("assessment");
+    expect(store.sql("SELECT done_at, body FROM tracker_events WHERE id=1").get()).toEqual({ done_at: null, body: null });
+    tracker.updateEvent({ id: 1, eventStatus: "submitted" });
+    expect(tracker.schedule().undated).toHaveLength(0);
+  });
+
+  it("targets mailbox rounds, records cancellations and permits explicit stage corrections", () => {
+    const store = makeStore();
+    const tracker = createTrackerStore(store);
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      VALUES (1,'applied',1,'Role','Acme','Remote',1,1,'Board','https://example.test/1')`).run();
+    store.sql("INSERT INTO tracker(job_id,status,status_at,applied_at) VALUES(1,'offer',5,1)").run();
+    store.sql(`INSERT INTO tracker_events(id,job_id,kind,at,title,source) VALUES
+      (1,1,'assessment',2,'Round A','mailbox'), (2,1,'assessment',3,'Round B','mailbox'),
+      (3,1,'interview',4,'Panel','mailbox')`).run();
+    const base = {
+      jobId: 1, summary: null, receivedAt: "2026-12-21T10:00:00.000Z",
+      dueAt: null, place: null, rescheduleEventId: null, cancelEventIds: [],
+    };
+    const message = (title: string) => ({
+      ...base, title, messageRef: { messageDate: "2026-12-21", subjectKey: title },
+    });
+    tracker.applyReplyFindings({ findings: [
+      { ...message("Round not specified"), outcome: "assessment_completed", stageChange: "keep" },
+      { ...message("Unknown round"), outcome: "assessment_completed", completeEventId: null, stageChange: "keep" },
+    ], source: "mailbox", now: Date.now() });
+    expect(store.sql("SELECT id,done_at,event_status FROM tracker_events WHERE kind='assessment' ORDER BY id").all())
+      .toEqual([{ id: 1, done_at: null, event_status: null }, { id: 2, done_at: null, event_status: null }]);
+    expect(store.sql("SELECT id FROM tracker_events WHERE kind='reply'").all()).toHaveLength(2);
+    tracker.applyReplyFindings({ findings: [
+      { ...message("Round A received"), outcome: "assessment_completed", completeEventId: 1, stageChange: "keep" },
+      { ...message("Panel cancelled"), outcome: "replied", cancelEventIds: [3], keepCurrentStatus: true },
+    ], source: "mailbox", now: Date.now() });
+    expect(store.sql("SELECT event_status FROM tracker_events WHERE id<=3 ORDER BY id").all())
+      .toEqual([{ event_status: "submitted" }, { event_status: null }, { event_status: "cancelled" }]);
+    expect(tracker.getRow(1)?.status).toBe("offer");
+    tracker.applyReplyFindings({ findings: [
+      { ...message("Correction"), outcome: "replied", stageChange: "reopen_or_correct" },
+    ], source: "mailbox", now: Date.now() });
+    expect(tracker.getRow(1)?.status).toBe("replied");
+    tracker.applyReplyFindings({ findings: [
+      { ...message("Already settled"), outcome: "assessment_completed", completeEventId: 1, keepCurrentStatus: true },
+    ], source: "mailbox", now: Date.now() });
+    expect(store.sql("SELECT done_at FROM tracker_events WHERE id=2").get()?.done_at).toBeNull();
+    expect(tracker.getRow(1)?.status).toBe("replied");
+    tracker.applyReplyFindings({ findings: [
+      { ...message("Last assessment received"), outcome: "assessment_completed", stageChange: "keep" },
+    ], source: "mailbox", now: Date.now() });
+    expect(store.sql("SELECT event_status FROM tracker_events WHERE id=2").get()?.event_status).toBe("submitted");
+    expect(tracker.getRow(1)?.status).toBe("replied");
+  });
+
+  it("records mailbox corrections without overriding withdrawals, newer personal edits or a keep instruction", () => {
+    const store = makeStore();
+    const tracker = createTrackerStore(store);
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      SELECT value,'applied',1,'Role ' || value,'Acme','Remote',1,1,'Board','https://example.test/' || value
+      FROM json_each('[1,2,3,4]')`).run();
+    const manualAt = Date.parse("2026-12-21T11:00:00Z");
+    store.sql(`INSERT INTO tracker(job_id,status,status_at,applied_at,manual_status_at)
+      VALUES (1,'withdrawn',5,1,5),(2,'offer',?,1,?),(3,'offer',5,1,NULL),(4,'offer',5,1,NULL)`)
+      .run(manualAt, manualAt);
+    tracker.applyReplyFindings({
+      source: "mailbox", now: Date.now(),
+      findings: [1,2,3,4].map((jobId) => ({
+        jobId, outcome: "replied" as const, title: "Update", summary: null,
+        receivedAt: "2026-12-21T10:00:00.000Z", dueAt: null, place: null,
+        rescheduleEventId: null, cancelEventIds: [], keepCurrentStatus: jobId === 3,
+        stageChange: jobId === 4 ? "advance" as const : "reopen_or_correct" as const,
+        messageRef: { messageDate: "2026-12-21", subjectKey: `update ${jobId}` },
+      })),
+    });
+    expect([1,2,3,4].map((id) => tracker.getRow(id)?.status)).toEqual(["withdrawn", "offer", "offer", "replied"]);
+    expect(store.sql("SELECT id FROM tracker_events WHERE kind='reply'").all()).toHaveLength(4);
+  });
+
+  it("reports current bulk pacing on reapproved failures and exposes pending receipt and closed states", () => {
+    const store = makeStore();
+    const apps = createApplicationStore(store);
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      SELECT value,'resume',50,'Engineer ' || value,'Acme','Remote',1,1,'Board','https://example.test/' || value
+      FROM json_each('[1,2,3,4,5,6]')`).run();
+    store.sql(`INSERT INTO resumes(job_id,level,state,updated_at,approved_at,draft_json)
+      SELECT id,'tailored','ready',40,40,'{}' FROM jobs`).run();
+    store.sql(`INSERT INTO applications(id,job_id,mode,state,queued_at,updated_at,disposition,posting_closed)
+      SELECT id,id,'confirm_before_submit',
+        CASE id WHEN 1 THEN 'failed' WHEN 2 THEN 'submitting' WHEN 3 THEN 'uncertain' ELSE 'stopped' END,
+        1,5,CASE WHEN id IN (1,5) THEN 'skipped' END,id=4 FROM jobs`).run();
+    store.sql("UPDATE applications SET submission_outcome_json=? WHERE id=6")
+      .run(JSON.stringify({ outcome: "outcome_uncertain" }));
+    store.sql("INSERT INTO application_receipt_checks(application_id,attempt) VALUES (3,0)").run();
+    store.sql("UPDATE jobs SET stage='shortlisted' WHERE id=5").run();
+    store.sql("UPDATE resumes SET approved_at=NULL WHERE job_id=5").run();
+    expect([...createResumeStore(store).bulkApplyReadyIds([1,2,3,4,5,6])].sort()).toEqual([1,5]);
+    const result = apps.applyJobs({ selection: { ids: [1,4,5] }, bulk: true },
+      "confirm_before_submit", { conversationId: "chat", mode: "confirm_before_submit" },
+      { maxApplicationsPerEmployerPerWeek: 1 });
+    expect(result.skipped.map((s) => [s.jobId, s.reason, s.applicationState])).toEqual([
+      [1,"employer_pacing_limit",null], [4,"application_exists","closed"], [5,"employer_pacing_limit",null],
+    ]);
+    expect(Object.fromEntries(store.searchPalette("Engineer").map((r) => [r.id,r.applicationState]))).toEqual({
+      1: null, 2: "submitting", 3: "checking_receipt", 4: "closed", 5: "stopped", 6: "uncertain",
+    });
+    store.sql("UPDATE jobs SET stage=CASE id WHEN 4 THEN 'found' ELSE 'hidden' END WHERE id IN (4,5)").run();
+    expect(store.searchPalette("Engineer").filter((row) => [4,5].includes(row.id)).map((row) => row.applicationState))
+      .toEqual([null, null]);
+  });
+
+  it.each(["queued", "writing"])("restores the Aggressive draft and PDF when leaving during a %s level change", (state) => {
+    const store = makeStore();
+    const resumes = createResumeStore(store);
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      VALUES (1,'shortlisted',1,'One','Acme','Remote',1,1,'Board','https://example.test/1')`).run();
+    const draft = ResumeDraftSchema.parse({
+      id: "draft-1", jobId: "1", status: "draft", templateId: "classic_ats",
+      createdAt: "2026-12-13T10:00:00.000Z", updatedAt: "2026-12-13T10:00:00.000Z",
+    });
+    resumes.startWriting(1, "aggressive");
+    resumes.finishWriting(1, draft);
+    if (state === "writing") resumes.approve(1, "/tmp/one.pdf", "a".repeat(64));
+    const before = resumes.get(1)!;
+    expect(resumes.setLevel(1, "light")).toMatchObject({ level: "light", draft: before.draft });
+    if (state === "writing") {
+      store.sql("UPDATE resumes SET state='writing' WHERE job_id=1").run();
+      store.sql("DELETE FROM resume_pdf_assets WHERE job_id=1").run();
+    }
+    store.moveJobs({ selection: { ids: [1] }, to: "found" });
+    expect(resumes.get(1)).toMatchObject({
+      state: "ready", level: "aggressive", draft: before.draft, previousLevel: null,
+      approvedAt: before.approvedAt, pdfPath: before.pdfPath, pdfSha256: before.pdfSha256,
+    });
+    store.moveJobs({ selection: { ids: [1] }, to: "shortlisted" });
+    expect(resumes.applyReadyIds([1]).size).toBe(0);
+  });
+
+  it("settles active resume writes during moves out of the shortlist", () => {
+    const store = makeStore();
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      VALUES (1,'resume',1,'One','Acme','Remote',1,1,'Board','https://example.test/1'),
+             (2,'shortlisted',1,'Two','Beta','Remote',1,1,'Board','https://example.test/2')`).run();
+    store.sql(`INSERT INTO resumes(job_id,level,state,updated_at,draft_json)
+      VALUES (1,'tailored','writing',1,'{}'),(2,'tailored','writing',1,NULL)`).run();
+    store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+      VALUES (3,'shortlisted',1,'Three','Beta','Remote',1,1,'Board','https://example.test/3')`).run();
+    store.sql(`INSERT INTO resumes(job_id,level,state,updated_at,previous_json)
+      VALUES (3,'tailored','queued',1,'{"level":"original","draft":null}')`).run();
+    store.moveJobs({ selection: { ids: [1,3] }, to: "found" });
+    store.moveJobs({ selection: { ids: [2] }, to: "hidden" });
+    expect(store.sql("SELECT job_id,level,state,draft_json FROM resumes ORDER BY job_id").all()).toEqual([
+      { job_id: 1, level: "tailored", state: "ready", draft_json: "{}" },
+      { job_id: 3, level: "original", state: "ready", draft_json: null },
+    ]);
   });
 });

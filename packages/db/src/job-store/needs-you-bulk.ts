@@ -87,8 +87,22 @@ const DRAFTED_QUESTION_IDS = `WITH drafts AS (
 )
 SELECT task_id AS id FROM drafts
 UNION SELECT member.value AS id FROM drafts, json_each(drafts.workbench_json,'$.taskIds') member`;
+export const UNARCHIVED_APPLICATION = `NOT EXISTS (
+  SELECT 1 FROM tracker tr WHERE tr.job_id = a.job_id AND tr.archived_at IS NOT NULL
+)`;
+
+/** Keep standalone and site tasks. A shared task stays visible until its last
+ * current application is archived. */
+export const VISIBLE_NEEDS_YOU_TASK = `(
+  NOT EXISTS (SELECT 1 FROM application_needs_you n WHERE n.task_id = t.id)
+  OR EXISTS (SELECT 1 FROM source_needs_you sn WHERE sn.task_id = t.id)
+  OR EXISTS (SELECT 1 FROM application_needs_you n
+    JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+    WHERE n.task_id = t.id AND ${UNARCHIVED_APPLICATION})
+)`;
+
 // Automatic reuse also respects an editor opened to change only its scope.
-export const SHARED_ANSWER_TARGET = `t.parked_at IS NULL AND t.id NOT IN (${DRAFTED_QUESTION_IDS})
+export const SHARED_ANSWER_TARGET = `${VISIBLE_NEEDS_YOU_TASK} AND t.parked_at IS NULL AND t.id NOT IN (${DRAFTED_QUESTION_IDS})
   AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id=t.id)`;
 
 /** The country or job-conditional eligibility scope a question is asked for. */
@@ -119,6 +133,7 @@ type UndoTable =
   | "employer_answer_history"
   | "needs_you"
   | "applications"
+  | "application_instructions"
   | "application_needs_you"
   | "needs_you_drafts"
   | "form_answers"
@@ -131,6 +146,7 @@ const KEYS: Record<UndoTable, readonly string[]> = {
   employer_answer_history: ["id"],
   needs_you: ["id"],
   applications: ["id"],
+  application_instructions: ["application_id"],
   application_needs_you: ["application_id", "field_key"],
   needs_you_drafts: ["task_id"],
   form_answers: ["id"],
@@ -144,6 +160,7 @@ const RESTORE_ORDER: Record<UndoTable, number> = {
   profile_settings: 0,
   form_answers: 0,
   applications: 1,
+  application_instructions: 2,
   // After its question is back as the action found it.
   employer_answer_edits: 5,
   employer_answer_history: 5,
@@ -419,6 +436,10 @@ function createJournal(store: JobStore) {
     after: Row | null,
     applicationsBefore: ReadonlyMap<number, Row | null>,
   ): boolean {
+    if (table === "application_instructions") {
+      const earlier = applicationsBefore.get(Number(before.application_id));
+      return !earlier || !same(read("applications", { id: before.application_id! }), earlier);
+    }
     if (table === "application_needs_you") {
       // A source remap keeps the same task and attempt. Even historical
       // links can be restored if unchanged and the site answer is back.
@@ -488,6 +509,7 @@ interface Link {
   application_id: number;
   state: string;
   posting_closed: number;
+  archived_at: number | null;
   disposition: string | null;
   submitted_at: number | null;
   hide_owner: string | null;
@@ -513,11 +535,12 @@ const isClosedPosting = (link: Link) =>
   link.posting_closed === 1 || link.hide_owner === "closed_listing";
 /** An application waiting on the item for a live posting, as Needs you counts it. */
 type LiveState = Pick<Link,
-  "state" | "kind" | "posting_closed" | "hide_owner" | "disposition" | "submitted_at"
+  "state" | "kind" | "posting_closed" | "archived_at" | "hide_owner" | "disposition" | "submitted_at"
 >;
 const isLive = (link: LiveState) =>
   (["needs_you", "failed"].includes(link.state) ||
     (link.kind !== "question" && ["queued", "running"].includes(link.state))) &&
+  link.archived_at === null &&
   link.posting_closed === 0 &&
   link.hide_owner !== "closed_listing" &&
   (link.disposition === null || link.disposition === "blocked") &&
@@ -701,7 +724,7 @@ function taskLinkedCompanies(
        JOIN applications a ON a.id = n.application_id
        JOIN jobs j ON j.id = a.job_id
        JOIN needs_you t ON t.id = n.task_id
-       WHERE t.resolved_at IS NULL
+       WHERE t.resolved_at IS NULL AND ${UNARCHIVED_APPLICATION}
          ${taskIds ? "AND n.task_id IN (SELECT value FROM json_each(?))" : ""}
        ORDER BY n.task_id, a.id`,
     )
@@ -892,7 +915,7 @@ export function readNeedsYouWorkload(store: JobStore): {
   const tasks = sql(`SELECT t.*, s.id AS source_id FROM needs_you t
       LEFT JOIN source_needs_you sn ON sn.task_id = t.id
       LEFT JOIN job_sites s ON s.id = sn.source_id
-      WHERE t.resolved_at IS NULL ORDER BY t.id`).all() as Task[];
+      WHERE t.resolved_at IS NULL AND ${VISIBLE_NEEDS_YOU_TASK} ORDER BY t.id`).all() as Task[];
   if (!tasks.length) return { cards: 0, questionCards: 0, blocked: 0 };
   const drafted = new Set(
     (
@@ -930,12 +953,13 @@ export function readNeedsYouWorkload(store: JobStore): {
           COALESCE(json_extract(n.question_context_json,'$.siteOrigin'), t.site_origin) AS field_origin,
           COALESCE(json_extract(n.question_context_json,'$.country'), t.country) AS field_country,
           json_extract(n.question_context_json,'$.options') AS field_options,
-          t.kind, a.state, a.posting_closed, j.hide_owner, a.disposition, a.submitted_at
+          t.kind, a.state, a.posting_closed, tr.archived_at, j.hide_owner, a.disposition, a.submitted_at
         FROM application_needs_you n
         JOIN needs_you t ON t.id = n.task_id
         JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
         JOIN jobs j ON j.id = a.job_id
-        WHERE t.resolved_at IS NULL AND t.parked_at IS NULL`).all() as (ChoiceLink & LiveState)[])
+        LEFT JOIN tracker tr ON tr.job_id = a.job_id
+        WHERE t.resolved_at IS NULL AND t.parked_at IS NULL AND tr.archived_at IS NULL`).all() as (ChoiceLink & LiveState)[])
     .filter(isLive);
   const blocked = new Set(live.map((link) => link.application_id)).size;
   const candidates = tasks.filter((t) =>
@@ -992,17 +1016,17 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         w.company AS waiting_company, w.title AS waiting_title,
         (SELECT count(DISTINCT a.id) FROM application_needs_you n
           JOIN applications a ON a.id = n.application_id
-          WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed')) AS waiting_count
+          WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed') AND ${UNARCHIVED_APPLICATION}) AS waiting_count
       FROM needs_you t LEFT JOIN source_needs_you sn ON sn.task_id = t.id
       LEFT JOIN job_sites s ON s.id = sn.source_id
       LEFT JOIN jobs w ON w.id = (SELECT a.job_id FROM application_needs_you n
         JOIN applications a ON a.id = n.application_id
-        WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed')
+        WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed') AND ${UNARCHIVED_APPLICATION}
         ORDER BY a.id LIMIT 1)
-      WHERE t.resolved_at IS NULL ORDER BY t.id`).all() as Task[];
+      WHERE t.resolved_at IS NULL AND ${VISIBLE_NEEDS_YOU_TASK} ORDER BY t.id`).all() as Task[];
   /** Each open item's applications in their current attempt. */
   const openLinks = (taskIds?: number[], withQuestions = false) =>
-    sql(`SELECT n.task_id, t.kind, a.id AS application_id, a.job_id, a.error, a.state, a.posting_closed, d.access_recheck,
+    sql(`SELECT n.task_id, t.kind, a.id AS application_id, a.job_id, a.error, a.state, a.posting_closed, tr.archived_at, d.access_recheck,
         n.attempt, ${
           withQuestions
             ? `
@@ -1020,7 +1044,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
       LEFT JOIN application_details d ON d.application_id=a.id AND d.attempt=a.attempt
       JOIN jobs j ON j.id = a.job_id
-      WHERE t.resolved_at IS NULL
+      LEFT JOIN tracker tr ON tr.job_id = a.job_id
+      WHERE t.resolved_at IS NULL AND tr.archived_at IS NULL
       ${taskIds ? "AND n.task_id IN (SELECT value FROM json_each(?))" : ""}
       ORDER BY n.task_id, a.id, n.field_key`).all(
       ...(taskIds ? [JSON.stringify(taskIds)] : []),
@@ -1135,7 +1160,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
       JOIN jobs j ON j.id=a.job_id
       WHERE t.resolved_at IS NULL AND t.kind='question'
-        AND t.answer_key=? || a.id AND n.field_key=t.answer_key
+        AND ${UNARCHIVED_APPLICATION} AND t.answer_key=? || a.id AND n.field_key=t.answer_key
         AND a.state='needs_you' AND a.disposition IS NULL AND a.daily_run_owned=0
         AND a.submitted_at IS NULL AND a.posting_closed=0 AND j.hide_owner IS NOT 'closed_listing'
       ORDER BY t.id`).all(ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX) as Array<{
@@ -1599,6 +1624,11 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       [list],
     );
     entry.captureWhere(
+      "application_instructions",
+      "application_id IN (SELECT application_id FROM application_needs_you WHERE task_id IN (SELECT value FROM json_each(?)))",
+      [list],
+    );
+    entry.captureWhere(
       "applications",
       "id IN (SELECT application_id FROM application_needs_you WHERE task_id IN (SELECT value FROM json_each(?)))",
       [list],
@@ -1939,7 +1969,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       JOIN needs_you t ON t.id = n.task_id
       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
       WHERE t.resolved_at IS NULL AND t.kind = 'question' AND t.input <> 'file'
-        AND a.state = 'needs_you' AND COALESCE(t.answer_scope,'') <> 'employer'
+        AND ${UNARCHIVED_APPLICATION} AND a.state = 'needs_you' AND COALESCE(t.answer_scope,'') <> 'employer'
         AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id=t.id AND trim(d.answer)='')
         AND (
           n.task_id IN (SELECT value FROM json_each(?))
@@ -2746,7 +2776,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         JOIN needs_you t ON t.id = n.task_id AND t.resolved_at IS NULL
         JOIN applications a ON a.id = n.application_id AND n.attempt = a.attempt
         JOIN jobs j ON j.id = a.job_id
-        WHERE n.task_id IN (SELECT value FROM json_each(?)) AND a.submitted_at IS NULL
+        WHERE n.task_id IN (SELECT value FROM json_each(?)) AND a.submitted_at IS NULL AND ${UNARCHIVED_APPLICATION}
           AND a.state IN ('queued', 'running', 'submitting', 'needs_you', 'failed')`).all(
         ids,
       ) as Array<{

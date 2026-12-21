@@ -369,7 +369,8 @@ export function readOpenEmployerNeedsYouRows(
        JOIN application_needs_you n ON n.task_id = t.id
        JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
        JOIN jobs j ON j.id = a.job_id
-       WHERE t.resolved_at IS NULL
+       LEFT JOIN tracker tr ON tr.job_id = a.job_id
+       WHERE t.resolved_at IS NULL AND tr.archived_at IS NULL
          AND (? = 1 OR t.parked_at IS NULL)
          AND a.posting_closed = 0
          AND (a.disposition IS NULL OR a.disposition = 'blocked')

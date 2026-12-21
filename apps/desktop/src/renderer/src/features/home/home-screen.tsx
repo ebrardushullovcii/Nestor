@@ -77,6 +77,8 @@ interface NextStep {
   action: string;
   to: string;
   links?: { label: string; to: string }[];
+  /** The number the step's text names, exposed as `data-count` for checks. */
+  count?: number;
 }
 
 const NEEDS_YOU_PATH = "/job-finder/actions";
@@ -236,6 +238,7 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
   if (needsApproval > 0)
     steps.push({
       id: "shortlisted-needs-approval",
+      count: needsApproval,
       text: `Review and approve ${plural(needsApproval, "Aggressive resume")}`,
       detail:
         "Aggressive drafts require your individual review and approval before Apply can send them.",
@@ -431,6 +434,9 @@ export function applicationsViewHref(view: AssistantTrackerView): string {
     due: false,
     quietForDays: null,
     archived: false,
+    // Home names every row it counts: a kept-alive employer filter from an
+    // earlier visit must not hide another employer's applications.
+    company: null,
     ...view,
   };
   return `${JOB_FINDER_ROUTE_PATHS.applications}?applications=${encodeURIComponent(JSON.stringify(full))}`;
@@ -549,6 +555,7 @@ export function nextSteps(
   if (questions > 0)
     steps.push({
       id: "needs-you-questions",
+      count: questions,
       text: `Answer ${plural(questions, "question")} for your applications`,
       detail: "Save your answers and see which applications can continue.",
       action: "Answer",
@@ -558,6 +565,7 @@ export function nextSteps(
   if (signIns > 0)
     steps.push({
       id: "needs-you-sign-ins",
+      count: signIns,
       text:
         signInSites === signIns
           ? `Sign in to ${plural(signInSites, "job site")}`
@@ -586,6 +594,7 @@ export function nextSteps(
   if (summary.needsYou.siteProfiles)
     steps.push({
       id: "needs-you-site-profiles",
+      count: summary.needsYou.siteProfiles,
       text: `Finish setting up ${plural(summary.needsYou.siteProfiles, "job site profile")}`,
       detail: "See which details or sign-ins are still needed.",
       action: "Open Needs you",
@@ -594,6 +603,7 @@ export function nextSteps(
   if (checks > 0)
     steps.push({
       id: "needs-you-checks",
+      count: checks,
       text: `Pass ${plural(checks, "site check")}`,
       detail: "A CAPTCHA or verification code only you can enter.",
       action: "Open",
@@ -602,6 +612,7 @@ export function nextSteps(
   if (applicationHandoffs > 0)
     steps.push({
       id: "needs-you-application-handoffs",
+      count: applicationHandoffs,
       text: `Finish ${plural(applicationHandoffs, "application")} in your browser`,
       detail: "Open your saved answers and résumé in Needs you.",
       action: "Open",
@@ -613,6 +624,7 @@ export function nextSteps(
   if (readyToSend > 0)
     steps.push({
       id: "needs-you-ready",
+      count: readyToSend,
       text: `Send ${plural(readyToSend, "filled-in application")}`,
       detail: "Review what went on each form, then send it.",
       action: "Review",
@@ -621,6 +633,7 @@ export function nextSteps(
   if (summary.followUpsDue > 0)
     steps.push({
       id: "follow-ups",
+      count: summary.followUpsDue,
       text: `Follow up on ${plural(summary.followUpsDue, "application")}`,
       detail: "Review due interviews, assessments and reminders in Schedule.",
       action: "Follow up",
@@ -630,6 +643,7 @@ export function nextSteps(
   if (quiet > 0)
     steps.push({
       id: "quiet",
+      count: quiet,
       text: `Check ${plural(quiet, "application")} with no news for ${TRACKER_QUIET_DAYS}+ days`,
       detail:
         "Still at Applied with nothing scheduled. A logged note doesn’t count as news. Follow up with the employer, or close them as No reply.",
@@ -645,6 +659,7 @@ export function nextSteps(
     // either shortlist tab. Link to one complete queue, once.
     steps.push({
       id: "unconfirmed",
+      count: summary.unconfirmed,
       text: `Check ${plural(summary.unconfirmed, "unconfirmed send")}`,
       detail: "Review the receipt before retrying.",
       action: "Check",
@@ -654,13 +669,17 @@ export function nextSteps(
   if (summary.readyToApply > 0)
     steps.push({
       id: "apply",
+      count: summary.readyToApply,
       text: `Apply to ${plural(summary.readyToApply, "approved job")}`,
       action: "Apply",
-      to: shortlistedViewHref({ tab: "approved", shortlistStatus: "approved_ready" }),
+      // The whole Approved tab: readyToApply also counts jobs approved again
+      // after an Apply skip, which the approved_ready filter leaves out.
+      to: shortlistedViewHref({ tab: "approved" }),
     });
   if (summary.jobs.found > 0)
     steps.push({
       id: "triage",
+      count: summary.jobs.found,
       text: `Sort ${plural(summary.jobs.found, "found job")}`,
       ...(summary.foundToday > 0
         ? { detail: `${summary.foundToday.toLocaleString()} new today.` }
@@ -1094,6 +1113,8 @@ function HomeDashboard(props: {
                   // full-width line under both, so no button overlaps
                   // another at any width (K2, S1).
                   className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
+                  data-count={step.count}
+                  data-home-step-id={step.id}
                   key={step.id}
                 >
                   <div className="min-w-0 flex-1 basis-56">
@@ -1398,7 +1419,11 @@ function FirstRunHome(props: {
                 {nextInPath ? "Also waiting" : "Next up"}
               </h2>
               {nextInPath ? null : next ? (
-                <div className="mt-2 flex min-w-0 flex-wrap items-end justify-between gap-4">
+                <div
+                  className="mt-2 flex min-w-0 flex-wrap items-end justify-between gap-4"
+                  data-count={next.count}
+                  data-home-step-id={next.id}
+                >
                   <div className="grid min-w-0 gap-1">
                     <p className="font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
                       {next.text}
@@ -1438,6 +1463,8 @@ function FirstRunHome(props: {
                   {later.map((step) => (
                     <li
                       className="flex min-w-0 items-center justify-between gap-3 py-2"
+                      data-count={step.count}
+                      data-home-step-id={step.id}
                       key={step.id}
                     >
                       <div className="min-w-0">

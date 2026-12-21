@@ -1952,18 +1952,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     row: ApplicationRow,
   ): Promise<ApplicationAutomationMode | null> {
     const instruction = applications.instructionFor(row.id);
-    if (instruction) {
-      const requested = await deps.instructionMode?.({
-        ...instruction,
-        jobId: row.jobId,
-      });
-      if (!requested) return null;
-      return requested === "autonomous_submit" &&
-        row.mode !== "autonomous_submit"
-        ? "confirm_before_submit"
-        : requested;
-    }
-    return row.mode;
+    const requested = instruction
+      ? await deps.instructionMode?.({ ...instruction, jobId: row.jobId })
+      : row.mode;
+    if (!requested) return null;
+    if (requested !== "autonomous_submit") return requested;
+    // A queued attempt may predate a change in Settings or a long resume write.
+    const { settings } = await deps.readInputs();
+    return row.mode === "autonomous_submit" &&
+      settings.applicationAutomationMode === "autonomous_submit"
+      ? "autonomous_submit"
+      : "confirm_before_submit";
   }
 
   function sourceFor(job: JobDetail): JobSite | null {
@@ -2737,18 +2736,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const target = applicationPageUrl(job);
     applications.recordOrigin(row.id, new URL(target).origin);
     applications.recordOrigin(row.id, new URL(job.url).origin);
-    // Apply captures the default. Only task-local authority can narrow it later.
-    // The person's own Send on the form they reviewed is their instruction
-    // to send it: that run works as Send for me, on the retained page.
+    // A reviewed Send is a direct instruction for this retained form only.
     const personSend = applications.isPersonSend(row.id);
     const reviewRefill = applications.isReviewRefill(row.id);
     const requestedMode = personSend ? "autonomous_submit" : await modeFor(row);
     if (!requestedMode)
       throw new Error("The instruction for this application was withdrawn.");
-    // Refill is an explicit Fill in for me request for this run alone. Keep
-    // the original preference on the application for a later continuation.
+    // Refill and any automatic retries wait for the person to send.
     const mode = reviewRefill ? "confirm_before_submit" : requestedMode;
     const sends = mode === "autonomous_submit";
+    const runSettings: JobFinderSettings = {
+      ...settings,
+      applicationAutomationMode: mode === "prepare_only" ? "confirm_before_submit" : mode,
+    };
     let envelope = sends
       ? await deps.authorizeSending({
           application: row,
@@ -3193,7 +3193,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       },
       listingDiscovery: listingDiscovery(job),
       profile,
-      settings,
+      settings: runSettings,
       resumeArtifact: artifact,
       applicationAttachments: attachmentArtifacts,
       mode: sends && envelope !== null ? "submit_when_ready" : "prepare_only",
@@ -4036,7 +4036,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               documentManager: deps.documentManager,
               job: facts.job,
               profile,
-              settings,
+              settings: runSettings,
               searchPreferences,
               reusableAnswers: initialAnswers,
             }),
@@ -7581,7 +7581,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       },
       listingDiscovery: listingDiscovery(job),
       profile,
-      settings,
+      settings: { ...settings, applicationAutomationMode: "confirm_before_submit" },
       resumeArtifact: artifact,
       applicationAttachments: [],
       mode: "prepare_only",

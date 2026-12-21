@@ -1,4 +1,4 @@
-import type { JobStage } from "@nestor/contracts";
+import type { JobStage, PaletteJobMatch } from "@nestor/contracts";
 import { STAGE_LABEL } from "@renderer/features/job-lists/job-format";
 import type { JobFinderGlobalSearchEntry } from "./job-finder-global-search";
 import { JOB_FINDER_ROUTE_PATHS, savedJobHref } from "./job-finder-route-hrefs";
@@ -93,11 +93,23 @@ const SEARCHED_STAGES: readonly JobStage[] = [
   "hidden",
 ];
 
-const APPLICATION_STATE_LABEL: Readonly<Record<string, string>> = {
+/**
+ * How each application state reads in search, so a stopped, failed, closed
+ * or unconfirmed application never reads as its resume's "Approved".
+ */
+const APPLICATION_STATE_LABEL: Readonly<
+  Record<NonNullable<PaletteJobMatch["applicationState"]>, string>
+> = {
   queued: "Applying",
   running: "Applying",
   needs_you: "Needs you",
   ready: "Ready to send",
+  submitting: "Sending",
+  uncertain: "Sent? Check the site",
+  checking_receipt: "Checking receipt",
+  stopped: "Stopped",
+  failed: "Stopped",
+  closed: "Closed",
 };
 
 /**
@@ -165,9 +177,10 @@ export async function searchSavedJobs(
       }),
     ),
   );
-  // An approved job with an application under way reads as that
-  // application stands ("Needs you", "Ready to send", "Applying"), not as
-  // its resume's readiness ("Approved"), so search agrees with Applications.
+  // An approved job with an application reads as that application stands
+  // ("Needs you", "Ready to send", "Applying", "Stopped", "Sent? Check the
+  // site"), not as its resume's readiness ("Approved"), so search agrees
+  // with Applications.
   const approved = pages.some(
     (page) =>
       page.status === "fulfilled" &&
@@ -175,12 +188,19 @@ export async function searchSavedJobs(
   );
   const applicationState = new Map<number, string>();
   if (approved) {
-    const states = [
-      ["queued", "Applying"],
-      ["running", "Applying"],
-      ["needs_you", "Needs you"],
-      ["ready", "Ready to send"],
-    ] as const;
+    const states = (
+      [
+        "queued",
+        "running",
+        "needs_you",
+        "ready",
+        "submitting",
+        "uncertain",
+        "stopped",
+        "failed",
+        "closed",
+      ] as const
+    ).map((state) => [state, APPLICATION_STATE_LABEL[state]] as const);
     const read = await Promise.all(
       states.map(([state, label]) =>
         window.nestor.jobFinder

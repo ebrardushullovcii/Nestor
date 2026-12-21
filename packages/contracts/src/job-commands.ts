@@ -427,8 +427,11 @@ export interface PaletteJobMatch {
   title: string;
   company: string;
   location: string;
-  /** Active application state for `resume`-stage rows (`queued` | `running` | `needs_you` | `ready`), if any. */
-  applicationState: "queued" | "running" | "needs_you" | "ready" | null;
+  /** Current application work or outcome, when present. */
+  applicationState:
+    | "queued" | "running" | "needs_you" | "ready" | "submitting"
+    | "uncertain" | "checking_receipt" | "stopped" | "failed" | "closed"
+    | null;
 }
 
 /** The renderer's typed bridge to the job commands. */

@@ -125,6 +125,7 @@ const QUICK_ACTION_ENTRIES: readonly JobFinderGlobalSearchEntry[] = [
       JSON.stringify({
         statuses: [],
         tag: null,
+        company: null,
         text: "",
         due: false,
         quietForDays: 14,

@@ -1325,6 +1325,8 @@ export function JobFinderShell({
                 <button
                   aria-current={needsYouActive ? "page" : undefined}
                   aria-label={`Needs you: ${needsYouBadge} unresolved`}
+                  data-count={needsYouBadge}
+                  data-testid="header-needs-you-badge"
                   className={cn(
                     HEADER_TOOL_CLASS,
                     needsYouActive && HEADER_TOOL_ACTIVE_CLASS,

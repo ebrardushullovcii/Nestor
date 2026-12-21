@@ -362,7 +362,10 @@ export function FindJobsScreen() {
   // open as a sheet over the list when the person opens a row.
   const [sheetOpen, setSheetOpen] = useState(false);
   const closeSheet = useCallback(() => setSheetOpen(false), []);
-  const linkedJob = scoped ? 0 : Number(searchParams.get("job") ?? "");
+  // `?job=<id>`, or its `?jobId=<id>` alias used by other screens' links.
+  const linkedJob = scoped
+    ? 0
+    : Number(searchParams.get("job") ?? searchParams.get("jobId") ?? "");
   const [linkedRow, setLinkedRow] = useState<{ id: number; stage: TriageStage } | null>(null);
   const firstJobId = linkedRow?.stage === stage && !text && !review && !dateFiltered
     ? linkedRow.id
@@ -810,8 +813,12 @@ export function FindJobsScreen() {
   // `?job=<id>` opens that job in its tab, so a link or the Assistant can
   // point at one job. Track each navigation key once so hiding and returning
   // to the same history entry never overrides a row picked since arrival,
-  // while a fresh link to the same URL still applies.
+  // while a fresh link to the same URL still applies. Every kept-alive filter
+  // that could hide it (search text, review, dates and Latest search, an
+  // employer, a fit floor above its score) is cleared on arrival.
   const handledLinkedJobKey = useRef<string | null>(null);
+  const linkFloorRef = useRef(normalFloor);
+  linkFloorRef.current = normalFloor;
   useEffectWhileKeptRouteShown(() => {
     if (!Number.isSafeInteger(linkedJob) || linkedJob <= 0) return;
     const requestKey = `${navigationKey}:${linkedJob}`;
@@ -833,6 +840,14 @@ export function FindJobsScreen() {
       setLinkedRow({ id: job.id, stage: job.stage });
       setReview(undefined);
       clearDates();
+      setCompanyFilter(null);
+      const linkFloor = linkFloorRef.current;
+      if (
+        job.stage === "found" &&
+        linkFloor !== null &&
+        (job.fitScore === null || job.fitScore < linkFloor)
+      )
+        setFloorChoice({ fitFloor: null, floorTouched: true });
       setActiveId(job.id);
       setSheetOpen(true);
       setStage(job.stage);

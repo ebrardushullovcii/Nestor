@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { useClearBrowserReconnectError } from "./use-companion-reconnect-clear";
 import { workThrough, type SiteCheck, type WorkItem } from "./work-through";
 
 /**
@@ -19,6 +20,8 @@ export function SourceNeedPane({
   prompt?: string | undefined;
 }) {
   const [message, setMessage] = useState<string | null>(null);
+  // A stale browser-reconnect error clears once the pinned browser is back.
+  useClearBrowserReconnectError(message, setMessage);
   const isCaptcha = site.siteKind === "captcha";
   return (
     <div className="grid gap-4">

@@ -9,6 +9,8 @@ import vm from "node:vm";
 import { deflateSync } from "node:zlib";
 import {
   DOGFOOD_PRESETS,
+  annotateCouncilBriefWithTruthStatus,
+  buildFinalScreenTruthSummary,
   buildLaunchEnv,
   collectSupplementaryCaptures,
   computeInstallEligibility,
@@ -61,6 +63,8 @@ import {
   evaluateNeedsYouCopyHonesty,
   evaluateShortlistedStatusCopyHonesty,
   evaluateExternalBrowserTruth,
+  evaluateTruthEquations,
+  readSqlTruthSnapshot,
   summarizeRendererInteractions,
   evaluateScheduleAddDialogGeometry,
   evaluateNeedsYouFirstOpenTaskAboveFold,
@@ -478,7 +482,7 @@ test("buildFfmpegSmoothnessArgs adds even-dimension scale filter right before li
 test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
   assert.equal(DOGFOOD_INVARIANTS.length, DOGFOOD_INVARIANT_IDS.length);
   assert.equal(new Set(DOGFOOD_INVARIANT_IDS).size, DOGFOOD_INVARIANT_IDS.length);
-  assert.equal(DOGFOOD_INVARIANTS.length, 38);
+  assert.equal(DOGFOOD_INVARIANTS.length, 39);
   for (const requiredId of [
     "gate_a_memory_and_process_ceiling",
     "gate_a_no_focus_theft",
@@ -499,6 +503,7 @@ test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
     "gate_f_companion_sync_and_staleness",
     "gate_f_live_assistant_shell",
     "gate_f_in_flight_nav_survival",
+    "gate_w_human_workflows",
   ]) {
     assert.ok(
       DOGFOOD_INVARIANT_IDS.includes(requiredId),
@@ -1140,7 +1145,27 @@ test("DOGFOOD_AREAS registry covers all 13 canonical areas and maps every invari
     DOGFOOD_AREA_IDS.indexOf("schedule"),
     DOGFOOD_AREA_IDS.indexOf("applications") + 1,
   );
-  assert.equal(VISUAL_CRAFT_RUBRIC.length, 6);
+  assert.equal(VISUAL_CRAFT_RUBRIC.length, 7);
+  const rubric7 = VISUAL_CRAFT_RUBRIC[6];
+  assert.equal(rubric7?.id, "state_and_copy_coherence");
+  assert.deepEqual(rubric7?.ruleIds, ["D3", "T2", "C3"]);
+
+  // gate_w_human_workflows is mapped across all 7 primary workflow areas
+  for (const areaId of [
+    "shortlisted",
+    "needs-you",
+    "applications",
+    "schedule",
+    "settings",
+    "home",
+    "find-jobs",
+  ]) {
+    const area = DOGFOOD_AREAS.find((a) => a.id === areaId);
+    assert.ok(
+      area?.invariants.includes("gate_w_human_workflows"),
+      `Area "${areaId}" must include gate_w_human_workflows`,
+    );
+  }
 
   // Onboarding includes Schedule so Day-1 fresh-start captures the calm empty Schedule state
   const onboardingArea = DOGFOOD_AREAS.find((a) => a.id === "onboarding");
@@ -1302,9 +1327,9 @@ test("reconcileVerdictGates reconciles 100% of registered invariants and compute
     liveAi: false,
     videoIncluded: true,
   });
-  assert.equal(fullRec.registeredInvariantCount, 38);
-  assert.equal(fullRec.inScopeInvariantCount, 38);
-  assert.equal(fullRec.gates.length, 38);
+  assert.equal(fullRec.registeredInvariantCount, 39);
+  assert.equal(fullRec.inScopeInvariantCount, 39);
+  assert.equal(fullRec.gates.length, 39);
   assert.equal(fullRec.outOfScopeInvariants.length, 0);
   const gateE = fullRec.gates.find((g) => g.id === "gate_e_resume_copy_audit");
   assert.equal(gateE?.status, "UNEXERCISED");
@@ -1446,7 +1471,7 @@ test("WCAG AA contrast math detects yellow-on-yellow / amber-on-amber low-contra
   assert.ok(computeContrastRatio(lightText, darkSurface) >= 12);
 });
 
-test("renderCouncilBriefMarkdown produces a blind 6-point rubric prompt with zero diff hints", () => {
+test("renderCouncilBriefMarkdown produces a blind 7-point (35-pt) rubric prompt with screen-truth-summary and zero diff hints", () => {
   const md = renderCouncilBriefMarkdown({
     verdict: {
       sha: "abcdef1234567890",
@@ -1482,9 +1507,24 @@ test("renderCouncilBriefMarkdown produces a blind 6-point rubric prompt with zer
       ],
       pdfs: [],
     },
+    screenTruthSummary: {
+      ok: true,
+      checkedEquations: ["needs_you_coherence", "home_apply_working_coherence"],
+      missingObservations: [],
+      issues: [],
+      sqlite: { activeInFlight: 0, bulkApplyReadyApprovedCount: 3 },
+      screens: {
+        header: { needsYouBadge: 2 },
+        home: { applyWorking: 2, applyWorkingDisplayed: 0, readyToApply: 3 },
+        needsYou: { workbenchCount: 2, authoritativeCount: 2 },
+        shortlistedApproved: { bulkReadyCount: 3 },
+      },
+    },
   });
 
   assert.match(md, /Blind Visual & UX Craft Council Brief/);
+  assert.match(md, /7-Point Visual & UX Craft Council Rubric \(35 Points Total\)/);
+  assert.match(md, /screen-truth-summary\.json/);
   assert.match(md, /abcdef1234567890/);
   assert.match(md, /Color restraint & semantic calm/);
   assert.match(md, /Toolbar hierarchy & control parity/);
@@ -1492,6 +1532,8 @@ test("renderCouncilBriefMarkdown produces a blind 6-point rubric prompt with zer
   assert.match(md, /Copy honesty & zero developer leaks/);
   assert.match(md, /Dark-mode parity/);
   assert.match(md, /Motion continuity & live responsiveness/);
+  assert.match(md, /State & copy coherence/);
+  assert.match(md, /state_and_copy_coherence/);
   assert.match(md, /evidence-shortlisted-1280x720\.png/);
   assert.match(md, /smoothness-10s-30fps\.mp4/);
   assert.match(md, /coordinat.*Vigan/i);
@@ -3784,5 +3826,384 @@ test("Dec 21 escape guards catch contradictory Needs you caught-up copy, Shortli
     assert.equal(result.ok, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("evaluateTruthEquations enforces algebraic coherence and NEVER silently passes on missing UI observations", () => {
+  // 1) Clean green snapshot passes all 6 equations
+  const clean = evaluateTruthEquations({
+    headerNeedsYouBadge: 4,
+    needsYouWorkbenchCount: 4,
+    sqlActionableNeedsYouCount: 4,
+    homeApplyWorking: 5,
+    homeApplyWorkingDisplayed: 1,
+    sqlActiveInFlight: 1,
+    homeWaitingNeedsYou: 2,
+    homeWaitingReady: 1,
+    homeWaitingResumeApproval: 1,
+    homeReadyToApply: 7,
+    sqlBulkApplyReadyApprovedCount: 7,
+    shortlistedApprovedBulkReadyCount: 7,
+    applicationsReadyCount: 1,
+    sqlActionableReadyApplicationsCount: 1,
+    archivedLeakedNeedsYouCount: 0,
+    externalBrowser: {
+      status: {
+        pinnedBrowserId: "win-chrome-1",
+        pinnedBrowserOnline: true,
+        pairedBrowsers: [{ id: "win-chrome-1", connected: true }],
+      },
+      statusPillText: "Connected · Google Chrome",
+      inUseCount: 1,
+      feedbackText: "",
+    },
+  });
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.issues, []);
+  assert.deepEqual(clean.missingObservations, []);
+  assert.equal(clean.checkedEquations.length, 6);
+
+  // 2) Missing UI observations when SQLite > 0 MUST fail deterministically
+  const missing = evaluateTruthEquations({
+    headerNeedsYouBadge: null,
+    needsYouWorkbenchCount: null,
+    sqlActionableNeedsYouCount: 3,
+    homeApplyWorking: null,
+    sqlActiveInFlight: 1,
+    homeWaitingNeedsYou: 1,
+    homeWaitingReady: 1,
+    homeWaitingResumeApproval: 0,
+    homeReadyToApply: null,
+    sqlBulkApplyReadyApprovedCount: 5,
+    shortlistedApprovedBulkReadyCount: null,
+    applicationsReadyCount: null,
+    sqlActionableReadyApplicationsCount: 1,
+    archivedLeakedNeedsYouCount: null,
+  });
+  assert.equal(missing.ok, false);
+  const missingKinds = new Set(missing.issues.map((i) => i.kind));
+  for (const expectedKind of [
+    "missing_ui_observation:headerNeedsYouBadge",
+    "missing_ui_observation:needsYouWorkbenchCount",
+    "missing_ui_observation:homeApplyWorking",
+    "missing_ui_observation:homeReadyToApply",
+    "missing_ui_observation:shortlistedApprovedBulkReadyCount",
+    "missing_ui_observation:applicationsReadyCount",
+    "missing_ui_observation:archivedLeakedNeedsYouCount",
+  ]) {
+    assert.ok(missingKinds.has(expectedKind), `Expected ${expectedKind}`);
+  }
+
+  // 3) Ghost "Apply is working" caught when sqlActiveInFlight === 0
+  const ghostWorking = evaluateTruthEquations({
+    homeApplyWorking: 3,
+    homeApplyWorkingDisplayed: 2,
+    sqlActiveInFlight: 0,
+    homeWaitingNeedsYou: 1,
+    homeWaitingReady: 0,
+    homeWaitingResumeApproval: 0,
+  });
+  assert.equal(ghostWorking.ok, false);
+  const ghostKinds = new Set(ghostWorking.issues.map((i) => i.kind));
+  assert.ok(ghostKinds.has("ghost_home_apply_working"));
+  assert.ok(ghostKinds.has("ghost_home_apply_working_copy"));
+
+  // 4) homeReadyToApply vs Shortlisted Approved bulk eligibility & Applications Ready mismatch
+  const mismatches = evaluateTruthEquations({
+    homeReadyToApply: 2,
+    sqlBulkApplyReadyApprovedCount: 4,
+    shortlistedApprovedBulkReadyCount: 4,
+    applicationsReadyCount: 3,
+    homeWaitingReady: 1,
+    archivedLeakedNeedsYouCount: 2,
+    externalBrowser: {
+      status: {
+        pinnedBrowserId: "orphaned-mac-id",
+        pinnedBrowserOnline: false,
+        pairedBrowsers: [{ id: "win-chrome-1", connected: true }],
+      },
+      statusPillText: "Connected · Google Chrome",
+      inUseCount: 1,
+      feedbackText: "",
+    },
+  });
+  assert.equal(mismatches.ok, false);
+  const mismatchKinds = new Set(mismatches.issues.map((i) => i.kind));
+  assert.ok(mismatchKinds.has("home_ready_to_apply_vs_sqlite_mismatch"));
+  assert.ok(mismatchKinds.has("home_ready_to_apply_vs_shortlisted_approved_mismatch"));
+  assert.ok(mismatchKinds.has("applications_ready_vs_home_waiting_ready_mismatch"));
+  assert.ok(mismatchKinds.has("archived_leaked_into_needs_you"));
+  assert.ok(
+    mismatchKinds.has(
+      "settings_claims_connected_while_pinned_offline_or_orphaned",
+    ),
+  );
+  assert.ok(
+    mismatchKinds.has("settings_claims_in_use_for_unpinned_or_orphaned_browser"),
+  );
+});
+
+test("evaluateCrossScreenCounts catches missing UI observations when SQLite > 0", () => {
+  const missingApproval = evaluateCrossScreenCounts({
+    homeNeedsApprovalCount: null,
+    shortlistedNeedsApprovalCount: null,
+    sqlNeedsApprovalCount: 4,
+    headerNeedsYouBadge: null,
+    needsYouWorkbenchCount: null,
+    sqlActionableNeedsYouCount: 2,
+  });
+  const kinds = new Set(missingApproval.map((i) => i.kind));
+  assert.ok(kinds.has("missing_ui_observation:homeNeedsApprovalCount"));
+  assert.ok(kinds.has("missing_ui_observation:shortlistedNeedsApprovalCount"));
+  assert.ok(kinds.has("missing_ui_observation:headerNeedsYouBadge"));
+  assert.ok(kinds.has("missing_ui_observation:needsYouWorkbenchCount"));
+
+  // SQLite === 0 does not complain if UI banner isn't rendered (null)
+  const zeroSql = evaluateCrossScreenCounts({
+    homeNeedsApprovalCount: null,
+    shortlistedNeedsApprovalCount: null,
+    sqlNeedsApprovalCount: 0,
+    headerNeedsYouBadge: 0,
+    needsYouWorkbenchCount: 0,
+    sqlActionableNeedsYouCount: 0,
+  });
+  assert.deepEqual(zeroSql, []);
+});
+
+test("readSqlTruthSnapshot matches real product schema (dismissed=0, HELD_UP_BY_NEEDS_YOU, DECLINED_TEXT_SQL, REAPPROVED_AFTER_STOP, CAN_QUEUE_BULK_APPLICATION)", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-truth-sql-"));
+  try {
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE profile_settings (id INTEGER PRIMARY KEY, resume_application_mode TEXT, write_resumes_on_shortlist INTEGER);
+      CREATE TABLE profile_goals (id INTEGER PRIMARY KEY, tailoring_mode TEXT);
+      CREATE TABLE jobs (id INTEGER PRIMARY KEY, stage TEXT, stage_at INTEGER, company TEXT, title TEXT, hide_owner TEXT);
+      CREATE TABLE resumes (job_id INTEGER PRIMARY KEY, level TEXT, state TEXT, approved_at INTEGER, updated_at INTEGER, draft_json TEXT);
+      CREATE TABLE applications (
+        id INTEGER PRIMARY KEY, job_id INTEGER, state TEXT, error TEXT,
+        disposition TEXT, posting_closed INTEGER DEFAULT 0, submitted_at INTEGER,
+        submission_outcome_json TEXT, site_quota_paused INTEGER DEFAULT 0,
+        attempt INTEGER DEFAULT 0, updated_at INTEGER
+      );
+      CREATE TABLE application_details (application_id INTEGER PRIMARY KEY, execution_json TEXT, review_json TEXT);
+      CREATE TABLE tracker (job_id INTEGER PRIMARY KEY, status TEXT, archived_at INTEGER);
+      CREATE TABLE needs_you (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, resolved_at INTEGER, parked_at INTEGER);
+      CREATE TABLE application_needs_you (application_id INTEGER NOT NULL, attempt INTEGER NOT NULL, field_key TEXT NOT NULL, task_id INTEGER NOT NULL);
+      CREATE TABLE application_answer_runs (id INTEGER PRIMARY KEY, application_id INTEGER, dismissed INTEGER NOT NULL DEFAULT 0);
+
+      INSERT INTO profile_settings VALUES (1, 'tailored_per_job', 1);
+      INSERT INTO profile_goals VALUES (1, 'balanced');
+
+      -- Job 1: Approved ready, no application -> bulk-apply ready
+      INSERT INTO jobs VALUES (1, 'resume', 2000, 'Acme', 'SWE', NULL);
+      INSERT INTO resumes VALUES (1, 'tailored', 'ready', 2000, 2000, '{"ok":true}');
+
+      -- Job 2: Approved ready with older skipped/stopped application -> reapprovedAfterStop -> STILL bulk-apply ready!
+      INSERT INTO jobs VALUES (2, 'resume', 3000, 'Beta', 'SWE', NULL);
+      INSERT INTO resumes VALUES (2, 'tailored', 'ready', 3000, 3000, '{"ok":true}');
+      INSERT INTO applications (id, job_id, state, error, disposition, updated_at) VALUES (20, 2, 'stopped', 'Skipped in Needs you.', 'skipped', 1000);
+
+      -- Job 3: Queued application awaiting Aggressive resume approval -> NOT active in-flight
+      INSERT INTO jobs VALUES (3, 'shortlisted', 2000, 'Gamma', 'SWE', NULL);
+      INSERT INTO resumes VALUES (3, 'aggressive', 'ready', NULL, 2000, '{"ok":true}');
+      INSERT INTO applications (id, job_id, state, updated_at) VALUES (30, 3, 'queued', 2000);
+
+      -- Job 4: Running application (not held up) -> active in-flight = 1
+      INSERT INTO jobs VALUES (4, 'shortlisted', 2000, 'Delta', 'SWE', NULL);
+      INSERT INTO resumes VALUES (4, 'tailored', 'ready', 2000, 2000, '{"ok":true}');
+      INSERT INTO applications (id, job_id, state, updated_at) VALUES (40, 4, 'running', 2000);
+
+      -- Job 5: Legitimate error-free empty-form ready application -> actionable ready = 1
+      INSERT INTO jobs VALUES (5, 'shortlisted', 2000, 'Epsilon', 'SWE', NULL);
+      INSERT INTO applications (id, job_id, state, error, updated_at) VALUES (50, 5, 'ready', NULL, 2000);
+      INSERT INTO application_details VALUES (50, '{"summary":"Email draft ready"}', '{"answers":[],"attachments":[]}');
+
+      -- Job 6: Legacy declined ready application ('Did not apply...') -> unfilled/stale, NOT actionable ready
+      INSERT INTO jobs VALUES (6, 'shortlisted', 2000, 'Zeta', 'SWE', NULL);
+      INSERT INTO applications (id, job_id, state, error, updated_at) VALUES (60, 6, 'ready', 'Did not apply because not eligible', 2000);
+
+      -- Job 7: Archived job with undismissed answer run (dismissed=0) -> flagged in sqlArchivedAnswerRunJobIds
+      INSERT INTO jobs VALUES (7, 'applied', 2000, 'Omega', 'SWE', NULL);
+      INSERT INTO applications (id, job_id, state, updated_at) VALUES (70, 7, 'stopped', 2000);
+      INSERT INTO tracker VALUES (7, 'not_sent', 2500);
+      INSERT INTO application_answer_runs VALUES (700, 70, 0);
+
+      -- Job 8: Archived job with DISMISSED answer run (dismissed=1) -> NOT flagged in sqlArchivedAnswerRunJobIds
+      INSERT INTO jobs VALUES (8, 'applied', 2000, 'Theta', 'SWE', NULL);
+      INSERT INTO applications (id, job_id, state, updated_at) VALUES (80, 8, 'stopped', 2000);
+      INSERT INTO tracker VALUES (8, 'not_sent', 2500);
+      INSERT INTO application_answer_runs VALUES (800, 80, 1);
+
+      -- Job 9: Queued application held up by open sign_in task (HELD_UP_BY_NEEDS_YOU) -> NOT active in-flight!
+      INSERT INTO jobs VALUES (9, 'shortlisted', 2000, 'Iota', 'SWE', NULL);
+      INSERT INTO applications (id, job_id, state, attempt, updated_at) VALUES (90, 9, 'queued', 1, 2000);
+      INSERT INTO needs_you VALUES (900, 'sign_in', NULL, NULL);
+      INSERT INTO application_needs_you VALUES (90, 1, 'sign_in', 900);
+
+      -- Job 10: Approved ready with older failed+blocked row, later re-approved -> reapprovedAfterStop -> bulk-apply ready!
+      INSERT INTO jobs VALUES (10, 'resume', 4000, 'Kappa', 'SWE', NULL);
+      INSERT INTO resumes VALUES (10, 'tailored', 'ready', 4000, 4000, '{"ok":true}');
+      INSERT INTO applications (id, job_id, state, disposition, updated_at) VALUES (100, 10, 'failed', 'blocked', 1000);
+
+      -- Job 11: Approved ready with AI-access-waiting failed row (APPLICATION_AWAITS_AI) -> NOT bulk-apply ready!
+      INSERT INTO jobs VALUES (11, 'resume', 2000, 'Lambda', 'SWE', NULL);
+      INSERT INTO resumes VALUES (11, 'tailored', 'ready', 2000, 2000, '{"ok":true}');
+      INSERT INTO applications (id, job_id, state, error, updated_at) VALUES (110, 11, 'failed', 'No AI model is available right now.', 2000);
+
+      -- Job 12: Approved ready with archived tracker row -> excluded from bulk-apply ready!
+      INSERT INTO jobs VALUES (12, 'resume', 2000, 'Mu', 'SWE', NULL);
+      INSERT INTO resumes VALUES (12, 'tailored', 'ready', 2000, 2000, '{"ok":true}');
+      INSERT INTO tracker VALUES (12, 'not_sent', 2100);
+
+      -- Job 13: Ready row with verbatim DECLINED_TEXT_SQL ('The model finished without sending...') -> NOT actionable ready!
+      INSERT INTO jobs VALUES (13, 'shortlisted', 2000, 'Nu', 'SWE', NULL);
+      INSERT INTO applications (id, job_id, state, error, updated_at) VALUES (130, 13, 'ready', 'The model finished without sending the form.', 2000);
+
+      -- Job 14: Ready row with filled answers whose detail mentions 'not eligible' (not verbatim decline) -> STILL actionable ready!
+      INSERT INTO jobs VALUES (14, 'shortlisted', 2000, 'Xi', 'SWE', NULL);
+      INSERT INTO applications (id, job_id, state, error, updated_at) VALUES (140, 14, 'ready', NULL, 2000);
+      INSERT INTO application_details VALUES (140, '{"summary":"Checked not eligible note and filled form"}', '{"answers":[{"q":"x","a":"y"}],"attachments":[]}');
+    `);
+    db.close();
+
+    const snap = readSqlTruthSnapshot(dbPath);
+    assert.equal(snap.available, true);
+    assert.equal(snap.sqlActiveInFlight, 1);
+    assert.equal(snap.sqlBulkApplyReadyApprovedCount, 3);
+    assert.deepEqual(snap.sqlBulkApplyReadyApprovedIds, [1, 2, 10]);
+    assert.equal(snap.sqlActionableReadyApplicationsCount, 2);
+    assert.equal(snap.sqlUnfilledOrStaleReadyCount, 2);
+    assert.deepEqual(snap.sqlArchivedTrackerJobIds, [7, 8, 12]);
+    assert.deepEqual(snap.sqlArchivedAnswerRunJobIds, [7]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildFinalScreenTruthSummary never writes ok=true on Gate W error/fail/not-executed and surfaces status in council-brief", () => {
+  const errSummary = buildFinalScreenTruthSummary({
+    screenTruthSummary: null,
+    gateWResult: {
+      id: "gate_w_human_workflows",
+      status: "HARNESS_ERROR",
+      detail: "Error: no such column: ar.dismissed_at",
+    },
+    finishedAt: "2026-12-21T20:00:00.000Z",
+    sha: "deadbeef",
+    dataKind: "synthetic_scale",
+  });
+  assert.equal(errSummary.ok, false);
+  assert.equal(errSummary.status, "HARNESS_ERROR");
+  assert.match(errSummary.error, /dismissed_at/);
+  assert.equal(errSummary.issues[0]?.kind, "gate_w_harness_error");
+
+  const notExecuted = buildFinalScreenTruthSummary({
+    screenTruthSummary: null,
+    gateWResult: null,
+    finishedAt: "2026-12-21T20:00:00.000Z",
+    sha: "deadbeef",
+    dataKind: "synthetic_quick",
+  });
+  assert.equal(notExecuted.ok, false);
+  assert.equal(notExecuted.status, "NOT_EXECUTED");
+  assert.equal(notExecuted.issues[0]?.kind, "gate_w_not_executed");
+
+  const failEvenWithCleanSweep = buildFinalScreenTruthSummary({
+    screenTruthSummary: {
+      ok: true,
+      checkedEquations: ["needs_you_coherence"],
+      missingObservations: [],
+      issues: [],
+    },
+    gateWResult: {
+      id: "gate_w_human_workflows",
+      status: "FAIL",
+      detail: "1 workflow(s) failed: w4_assessment_status_notes_and_needs_a_date",
+    },
+    sha: "deadbeef",
+    dataKind: "synthetic_scale",
+  });
+  assert.equal(failEvenWithCleanSweep.ok, false);
+  assert.equal(failEvenWithCleanSweep.status, "FAIL");
+  assert.equal(failEvenWithCleanSweep.issues[0]?.kind, "gate_w_fail");
+
+  const brief = renderCouncilBriefMarkdown({
+    verdict: { sha: "deadbeef", mode: "targeted", scope: "targeted", areas: ["home"], passed: false },
+    manifest: { screenshots: [], clips: [], pdfs: [] },
+    screenTruthSummary: errSummary,
+  });
+  const annotated = annotateCouncilBriefWithTruthStatus(brief, errSummary);
+  assert.match(annotated, /\*\*Truth Equations Verdict:\*\* `FAIL`/);
+  assert.match(annotated, /\*\*Gate W Truth Status:\*\* `HARNESS_ERROR` — Error: no such column: ar\.dismissed_at/);
+
+  // DOM data-count parity checks inside evaluateTruthEquations
+  const domDrift = evaluateTruthEquations({
+    domParityChecks: [
+      { metric: "homeApplyStepDataCount", domCount: 2, preloadCount: 5 },
+      { metric: "applicationsReadyStageDataCount", domCount: null, preloadCount: 1 },
+    ],
+  });
+  assert.equal(domDrift.ok, false);
+  const domKinds = new Set(domDrift.issues.map((i) => i.kind));
+  assert.ok(domKinds.has("dom_count_vs_preload_mismatch:homeApplyStepDataCount"));
+  assert.ok(domKinds.has("missing_ui_observation:applicationsReadyStageDataCount"));
+});
+
+test("cloneProfileDataDir preserves messy-history shortlisted rows and does not filter promotions to zero-application rows", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { cloneProfileDataDir } = await import("./dogfood.mjs");
+  const root = mkdtempSync(path.join(os.tmpdir(), "nestor-clone-messy-"));
+  try {
+    const src = path.join(root, "src");
+    const dst = path.join(root, "dst");
+    mkdirSync(src, { recursive: true });
+    const draftJson = JSON.stringify({ summary: "x".repeat(150) });
+    const db = new DatabaseSync(path.join(src, "job-finder.sqlite"));
+    db.exec(`
+      CREATE TABLE jobs (id INTEGER PRIMARY KEY, stage TEXT, stage_at INTEGER, company TEXT, title TEXT);
+      CREATE TABLE resumes (job_id INTEGER PRIMARY KEY, level TEXT, state TEXT, draft_json TEXT, updated_at INTEGER);
+      CREATE TABLE applications (id INTEGER PRIMARY KEY, job_id INTEGER, state TEXT, submitted_at INTEGER);
+
+      -- Existing messy-history shortlisted job (has historical stopped application): MUST stay untouched!
+      INSERT INTO jobs VALUES (1, 'shortlisted', 1000, 'MessyCo', 'Staff Eng');
+      INSERT INTO resumes VALUES (1, 'tailored', 'ready', '${draftJson}', 1000);
+      INSERT INTO applications VALUES (10, 1, 'stopped', NULL);
+
+      -- Found job with historical stopped application: SHOULD be eligible for unbiased promotion
+      INSERT INTO jobs VALUES (2, 'found', 1000, 'RetryCo', 'Senior Eng');
+      INSERT INTO resumes VALUES (2, 'tailored', 'ready', '${draftJson}', 2000);
+      INSERT INTO applications VALUES (20, 2, 'stopped', NULL);
+
+      -- Found job with submitted application: MUST NOT be promoted
+      INSERT INTO jobs VALUES (3, 'found', 1000, 'SentCo', 'Principal Eng');
+      INSERT INTO resumes VALUES (3, 'tailored', 'ready', '${draftJson}', 3000);
+      INSERT INTO applications VALUES (30, 3, 'submitted', 3000);
+    `);
+    db.close();
+
+    const cloned = cloneProfileDataDir(src, dst);
+    assert.equal(cloned.existingShortlistedMessyCount, 1);
+    assert.deepEqual(
+      cloned.clonePromotedShortlisted.map((p) => p.id),
+      [2],
+    );
+
+    const verifyDb = new DatabaseSync(path.join(dst, "job-finder.sqlite"), {
+      readOnly: true,
+    });
+    const stages = Object.fromEntries(
+      verifyDb
+        .prepare("SELECT id, stage FROM jobs ORDER BY id")
+        .all()
+        .map((r) => [r.id, r.stage]),
+    );
+    verifyDb.close();
+    assert.equal(stages[1], "shortlisted");
+    assert.equal(stages[2], "shortlisted");
+    assert.equal(stages[3], "found");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

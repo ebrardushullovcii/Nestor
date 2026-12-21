@@ -56,6 +56,28 @@ export function canApplyToJob(row: ShortlistedRow) {
   );
 }
 
+/**
+ * Hover text for the ticked-rows Apply/Fill button. Ticked rows always count
+ * by bulk eligibility (one row or many), so this names the ticked jobs the
+ * button leaves out and where a per-job retry lives.
+ */
+export function selectedApplyTitle(
+  selectedCount: number,
+  applyCount: number,
+): string | undefined {
+  const left = Math.max(0, selectedCount - applyCount);
+  if (left === 0) return undefined;
+  const why =
+    "already applying, closed, skipped after approval, or waiting on a retry";
+  if (applyCount === 0)
+    return selectedCount === 1
+      ? `The selected job can’t be applied in bulk (${why}). Open it and use Apply in its detail pane.`
+      : `None of the ${selectedCount.toLocaleString()} selected jobs can be applied in bulk (${why}). Open one and use Apply in its detail pane.`;
+  return `${left.toLocaleString()} of ${selectedCount.toLocaleString()} selected ${
+    left === 1 ? "job" : "jobs"
+  } can’t be applied in bulk (${why}) and will be skipped. Open one and use Apply in its detail pane.`;
+}
+
 export const POSTING_LABEL: Record<ResumePostingResult["category"], string> = {
   place: "Location restriction",
   not_a_listing: "Intake closed",

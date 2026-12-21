@@ -1,6 +1,7 @@
 import {
   APPLICATION_COMMANDS,
   ApplyJobsInputSchema,
+  ApplyJobsQueueResultSchema,
   ApplicationTargetSchema,
   DEFAULT_APPLICATION_APPLY_MODE,
   type ApplicationCommandOutputs,
@@ -70,10 +71,10 @@ export function assistantApplicationCommands() {
           input: unknown,
           { ports, session }: AssistantToolContext,
         ) {
-          const { selection } = ApplyJobsInputSchema.parse(input);
+          const { selection, ...options } = ApplyJobsInputSchema.parse(input);
           // A filter expanded into ids is still a bulk choice: it must not
           // bring back a job Apply left unsent as already applied.
-          const bulk = !("ids" in selection);
+          const bulk = "filter" in selection ? true : (options.bulk ?? selection.ids.length > 1);
           const ids = getApplicationStore().selectedJobIds(selection);
           const decisions = decideUnderGrants({
             grants: await session.grants.list(),
@@ -96,17 +97,27 @@ export function assistantApplicationCommands() {
             unchanged: 0,
             notReady: 0,
           };
+          const skippedByReason: Record<string, number> = {};
           for (const [mode, jobIds] of groups) {
             for (let offset = 0; offset < jobIds.length; offset += 5000) {
               session.assertCurrent();
-              const next = await runApplicationCommand(
-                "apply_to_jobs",
-                {
-                  selection: { ids: jobIds.slice(offset, offset + 5000) },
-                  ...(bulk ? { bulk: true } : {}),
-                },
-                { conversationId: session.conversationId, mode },
+              const next = ApplyJobsQueueResultSchema.parse(
+                await runApplicationCommand(
+                  "apply_to_jobs",
+                  {
+                    selection: { ids: jobIds.slice(offset, offset + 5000) },
+                    ...options,
+                    bulk,
+                  },
+                  { conversationId: session.conversationId, mode },
+                ),
               );
+              for (const skip of next.skipped) {
+                const reason = skip.reason === "application_exists" && skip.applicationState
+                  ? skip.applicationState
+                  : skip.reason;
+                skippedByReason[reason] = (skippedByReason[reason] ?? 0) + 1;
+              }
               result.queued += next.queued;
               result.unchanged += next.unchanged;
               result.notReady += next.notReady;
@@ -163,7 +174,7 @@ export function assistantApplicationCommands() {
                     .slice(offset, offset + WATCH_JOB_LIMIT)
                     .map((row) => row.jobId),
                   session,
-                  what: bulk
+                  what: !("ids" in selection)
                     ? "The filtered Apply batch the person started"
                     : "The Apply batch the person started",
                 });
@@ -228,10 +239,23 @@ export function assistantApplicationCommands() {
             resumePrepBatchId && writingResumeCount > 0
               ? ` ${writingResumeCount} ${writingResumeCount === 1 ? "job is" : "jobs are"} still writing resumes; this chat will automatically continue once ${writingResumeCount === 1 ? "it finishes" : "they finish"} so they can be queued for Apply.`
               : "";
+          const reasonLabels: Record<string, string> = {
+            employer_pacing_limit: "at the weekly employer limit",
+            employer_needs_you: "with open Needs you tasks at the employer",
+            site_quota_cooldown: "waiting for a site cooldown",
+            resume_approval_required: "awaiting resume approval",
+            resume_waiting: "waiting for a resume",
+            closed: "closed postings",
+            uncertain: "unconfirmed sends",
+          };
+          const reasons = Object.entries(skippedByReason)
+            .map(([reason, count]) => `${count} ${reasonLabels[reason] ?? reason.replaceAll("_", " ")}`)
+            .join(", ");
           return {
-            summary: `Queued ${result.queued} applications; ${result.unchanged} already queued, prepared or sent; ${result.notReady} not ready to apply yet (still writing, failed, or Aggressive drafts awaiting your approval).${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""} Apply runs in the background.${trackingNote}${resumePrepNote}`,
+            summary: `Queued ${result.queued} applications.${reasons ? ` Skipped ${result.unchanged + result.notReady} (${reasons}).` : ""}${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""}${result.queued ? " Apply runs in the background." : ""}${trackingNote}${resumePrepNote}`,
             data: {
               ...result,
+              skippedByReason,
               refused: refused.length,
               followed,
               ...(batchId ? { batchId } : {}),

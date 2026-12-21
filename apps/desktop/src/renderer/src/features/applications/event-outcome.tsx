@@ -1,6 +1,7 @@
 import {
   isSettledTrackerEventStatus,
   TRACKER_STATUS_LABEL,
+  type TrackerChange,
   type TrackerEvent,
   type TrackerEventStatus,
   type TrackerStatus,
@@ -171,6 +172,15 @@ function suggestedStageChange(
 }
 
 /**
+ * What a saved outcome hands its Undo: one tracker change, plus (only when a
+ * new entry had to be logged before the stage could move) the earlier change
+ * to undo right after it.
+ */
+export interface OutcomeChange extends TrackerChange {
+  alsoUndo?: readonly number[];
+}
+
+/**
  * Calm dialog to update an assessment or interview status and add optional notes.
  * Updates an existing event in place, or logs an undated entry when none exists yet
  * (e.g. an assessment completed without a due date), keeping Undo intact.
@@ -180,7 +190,7 @@ export function EventOutcomeDialog(props: {
   open: boolean;
   onClose: () => void;
   onSaved?:
-    | ((summary: string, result: { undoId: number | null; undoCount: number }) => void)
+    | ((summary: string, result: OutcomeChange) => void)
     | undefined;
 }) {
   if (!props.target) return null;
@@ -200,7 +210,7 @@ function EventOutcomeForm(props: {
   open: boolean;
   onClose: () => void;
   onSaved?:
-    | ((summary: string, result: { undoId: number | null; undoCount: number }) => void)
+    | ((summary: string, result: OutcomeChange) => void)
     | undefined;
 }) {
   const { target } = props;
@@ -229,29 +239,47 @@ function EventOutcomeForm(props: {
     setSaving(true);
     try {
       const trimmedNotes = notes.trim() || null;
-      const result = target.event
-        ? await window.nestor.tracker.run("update_event", {
-            id: target.event.id,
-            eventStatus: status,
-            body: trimmedNotes,
-          })
-        : await window.nestor.tracker.run("add_event", {
-            jobId: target.jobId,
-            kind: target.kind,
-            title:
-              target.kind === "assessment"
-                ? `Assessment · ${statusLabel}`
-                : `Interview · ${statusLabel}`,
-            body: trimmedNotes,
-            dueAt: null,
-            place: null,
-            eventStatus: status,
-          });
-      if (alsoMoveStage && stageSuggestion) {
-        await window.nestor.tracker.run("set_status", {
-          selection: { ids: [target.jobId] },
-          status: stageSuggestion.status,
+      const nextStatus =
+        alsoMoveStage && stageSuggestion ? stageSuggestion.status : undefined;
+      let result: OutcomeChange;
+      if (target.event) {
+        // One command, one transaction, one Undo: the outcome, the notes and
+        // the optional stage move land and roll back together.
+        result = await window.nestor.tracker.run("update_event", {
+          id: target.event.id,
+          eventStatus: status,
+          body: trimmedNotes,
+          ...(nextStatus ? { nextStatus } : {}),
         });
+      } else {
+        const added = await window.nestor.tracker.run("add_event", {
+          jobId: target.jobId,
+          kind: target.kind,
+          title:
+            target.kind === "assessment"
+              ? `Assessment · ${statusLabel}`
+              : `Interview · ${statusLabel}`,
+          body: trimmedNotes,
+          dueAt: null,
+          place: null,
+          eventStatus: status,
+        });
+        result = added;
+        if (nextStatus) {
+          // A new entry has nothing to update yet: the stage moves through the
+          // new entry, and Undo reverses the move and then the entry itself.
+          const moved = await window.nestor.tracker.run("update_event", {
+            id: added.id,
+            nextStatus,
+          });
+          result = {
+            undoId: moved.undoId ?? added.undoId,
+            undoCount: moved.undoCount + added.undoCount,
+            ...(moved.undoId !== null && added.undoId !== null
+              ? { alsoUndo: [added.undoId] }
+              : {}),
+          };
+        }
       }
       const message =
         alsoMoveStage && stageSuggestion
