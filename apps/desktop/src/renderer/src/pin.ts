@@ -7,8 +7,6 @@ import {
 import { installResizeHandles } from "./features/live-assistant/popup/resize-handles";
 import "./styles/globals.css";
 
-document.documentElement.dataset.callWindow = "";
-
 installResizeHandles();
 
 // Static notes need the shared theme and Markdown, without the app router or stores.

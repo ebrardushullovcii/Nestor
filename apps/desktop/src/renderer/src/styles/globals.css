@@ -713,23 +713,6 @@
 }
 
 /*
- * Interview overlay scope.
- *
- * The Live Assistant answer/transcript popups fork the palette outside this
- * file, so their surfaces, boundaries and disabled states are unreachable from
- * the token contract every other surface is measured against. This scope is
- * the seam that ends that fork: the overlay package redeclares the same token
- * names here, so an overlay stays theme-aware and testable instead of shipping
- * literal colours in component source.
- *
- * Deliberately empty. It declares nothing today and therefore changes no
- * rendering; it is filled by the overlay package, not by this one.
- */
-:root[data-overlay="interview"] {
-  /* intentionally empty - see the note above */
-}
-
-/*
  * Element defaults belong in the base layer.
  *
  * An unlayered rule beats every layered rule regardless of specificity, so a
@@ -1494,10 +1477,6 @@ body:has([data-slot="dialog"])
   border-color: transparent;
   border-top-color: var(--border-subtle);
   border-radius: 0;
-  box-shadow: none;
-}
-
-[data-live-assistant-shell] .surface-card-tint {
   box-shadow: none;
 }
 
