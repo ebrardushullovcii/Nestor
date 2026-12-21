@@ -4,7 +4,7 @@ import {
   MODELS_DEV_URL,
   readModelsDev,
   type ModelCatalog,
-} from "@nestor/ai-providers";
+} from "@nestor/ai-providers/model-catalog";
 import { app } from "electron";
 import { readFileSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
