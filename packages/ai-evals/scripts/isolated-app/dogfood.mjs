@@ -1743,6 +1743,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         app,
         page,
         isSyntheticSeed: !isRealData,
+        seedInfo,
         screenshotsDir,
         areas: activeRunAreas,
         dataDir,

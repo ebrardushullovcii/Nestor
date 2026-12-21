@@ -134,6 +134,25 @@ function PageStep(props: {
   const [status, setStatus] = useState<string | null>(null);
   const [openedHere, setOpenedHere] = useState(false);
   const [showResources, setShowResources] = useState(false);
+
+  // Needs you stays mounted across tab switches: if the person hits a browser
+  // reconnect error, goes to Settings to reconnect Chrome, and comes back,
+  // clear the stale error as soon as the pinned browser comes online.
+  useEffect(() => {
+    if (!status || !/Reconnect your selected browser/i.test(status)) return;
+    const companion = window.nestor?.browser?.companion;
+    if (!companion) return;
+    let alive = true;
+    const clearIfOnline = (next: { pinnedBrowserOnline?: boolean }) => {
+      if (alive && next.pinnedBrowserOnline) setStatus(null);
+    };
+    void companion.getStatus().then(clearIfOnline, () => undefined);
+    const stop = companion.onStatusChanged(clearIfOnline);
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [status]);
   const application = props.item.applications[0];
   const hasForm = Boolean(
     !task.source &&
@@ -347,7 +366,11 @@ function PageStep(props: {
       })}
       <div className="flex flex-wrap items-center gap-2 pl-7">
         {!onlyFailures ? (
-          <Button disabled={disabled} onClick={() => void openPage()}>
+          <Button
+            disabled={disabled}
+            onClick={() => void openPage()}
+            size="sm"
+          >
             {working === "open"
               ? "Opening…"
               : task.blockedUrl
@@ -360,6 +383,7 @@ function PageStep(props: {
             <Button
               disabled={disabled}
               onClick={() => void openPage(true)}
+              size="sm"
               variant="outline"
             >
               Open in Nestor
@@ -369,6 +393,7 @@ function PageStep(props: {
                 <Button
                   disabled={disabled}
                   onClick={() => void reportResult(true)}
+                  size="sm"
                   variant="outline"
                 >
                   {working === "sent" ? "Recording…" : "I sent it"}
@@ -376,6 +401,7 @@ function PageStep(props: {
                 <Button
                   disabled={disabled}
                   onClick={() => void reportResult(false)}
+                  size="sm"
                   variant="outline"
                 >
                   {working === "unsent" ? "Recording…" : "It didn’t go through"}
@@ -387,6 +413,7 @@ function PageStep(props: {
           <Button
             disabled={disabled || sourceCheck === "checking" || !!accessCheck}
             onClick={() => void checkNow()}
+            size="sm"
             variant="outline"
           >
             {accessCheck === "queued"
