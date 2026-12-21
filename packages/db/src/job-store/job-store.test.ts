@@ -81,11 +81,12 @@ describe("job store", () => {
     }
     store.sql("UPDATE resumes SET posting_result_json=NULL,error=? WHERE job_id=2")
       .run("The posting is excluded by employer history or cooldown: Already applied to this posting");
+    const appAt = Date.now() + 1_000;
     const addApplication = store.sql(
-      "INSERT INTO applications(job_id,mode,state,attempt,queued_at,updated_at) VALUES (?,'confirm_before_submit',?,1,1,1)",
+      "INSERT INTO applications(job_id,mode,state,attempt,queued_at,updated_at) VALUES (?,'confirm_before_submit',?,1,?,?)",
     );
     for (const [i, state] of ["needs_you","ready","uncertain","failed","stopped"].entries())
-      addApplication.run(7 + i, state);
+      addApplication.run(7 + i, state, appAt, appAt);
     const query = {stage: "shortlisted", shortlistStatus: "place"} as const;
     const first = store.listJobs({...query,limit:1});
     expect(first.total).toBe(2);
