@@ -58,6 +58,7 @@ import {
   evaluateHeaderBadgeContrast,
   evaluateHeaderBadgeLabelOverlaps,
   evaluateHonestSiteStatusCopy,
+  summarizeRendererInteractions,
   evaluateScheduleAddDialogGeometry,
   evaluateNeedsYouFirstOpenTaskAboveFold,
   evaluatePaneTrailingClearance,
@@ -3602,4 +3603,37 @@ test("cloneProfileDataDir strips main-window-state.json and per_host_zoom_levels
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("summarizeRendererInteractions preserves EventTiming primary metrics, falls back for sub-16ms fast clicks, and stays 0 when no clicks occurred", () => {
+  const empty = summarizeRendererInteractions([], []);
+  assert.equal(empty.count, 0);
+  assert.equal(empty.source, "none");
+
+  const fastOnly = summarizeRendererInteractions(
+    [],
+    [
+      { dur: 6, name: "click", target: "button(Find jobs)" },
+      { dur: 9, name: "click", target: "button(Settings)" },
+    ],
+  );
+  assert.equal(fastOnly.count, 2);
+  assert.equal(fastOnly.source, "raf-fast-fallback");
+  assert.deepEqual(fastOnly.durations, [6, 9]);
+  assert.equal(fastOnly.eventTimingCount, 0);
+  assert.equal(fastOnly.fastInteractionCount, 2);
+
+  const slowFastFallback = summarizeRendererInteractions(
+    [],
+    [{ dur: 260, name: "click", target: "button(Slow)" }],
+  );
+  assert.equal(slowFastFallback.durations[0], 260);
+
+  const eventTimingPreferred = summarizeRendererInteractions(
+    [{ dur: 24, name: "click", target: "button(Applications)" }],
+    [{ dur: 8, name: "click", target: "button(Applications)" }],
+  );
+  assert.equal(eventTimingPreferred.count, 1);
+  assert.equal(eventTimingPreferred.source, "event-timing");
+  assert.deepEqual(eventTimingPreferred.durations, [24]);
 });

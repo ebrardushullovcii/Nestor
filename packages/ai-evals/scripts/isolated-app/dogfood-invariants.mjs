@@ -5659,12 +5659,46 @@ $mainProc = Get-Process -Id ${rootPid} -ErrorAction SilentlyContinue
   }
 }
 
+/**
+ * Summarizes renderer interaction latency from Chromium Event Timing (`durationThreshold: 16`)
+ * plus a sub-16ms trusted-event fallback (`click`/`keydown` -> post-rAF paint) so blazing-fast
+ * empty onboarding interactions (< 16ms on fast Windows/high-refresh displays) are still
+ * measured honestly against the exact same <= 200ms threshold instead of falsely reporting
+ * `0 interactions (INCONCLUSIVE)`.
+ */
+export function summarizeRendererInteractions(events = [], fastInteractions = []) {
+  const safeEvents = Array.isArray(events) ? events : [];
+  const safeFast = Array.isArray(fastInteractions) ? fastInteractions : [];
+  const primary = safeEvents.length > 0 ? safeEvents : safeFast;
+  const source =
+    safeEvents.length > 0
+      ? "event-timing"
+      : safeFast.length > 0
+        ? "raf-fast-fallback"
+        : "none";
+  const durations = primary
+    .map((e) => Number(e?.dur))
+    .filter((n) => Number.isFinite(n) && n >= 0);
+  const slowestEvents = [...primary]
+    .sort((a, b) => Number(b?.dur ?? 0) - Number(a?.dur ?? 0))
+    .slice(0, 8);
+  return {
+    count: durations.length,
+    durations,
+    slowestEvents,
+    source,
+    eventTimingCount: safeEvents.length,
+    fastInteractionCount: safeFast.length,
+  };
+}
+
 async function installRendererPerfObservers(page) {
   await page.evaluate(() => {
     if (window.__dogfoodPerfInstalled) return;
     window.__dogfoodPerfInstalled = true;
     const perf = (window.__dogfoodPerf = {
       events: [],
+      fastInteractions: [],
       longTasks: [],
       loafs: [],
       layoutShifts: [],
@@ -5672,6 +5706,41 @@ async function installRendererPerfObservers(page) {
       rafScrollGapsMs: [],
       rafMeterRunning: false,
       rafHandle: null,
+    });
+
+    const recordFastInteraction = (ev) => {
+      if (window.__dogfoodPerfPaused || !ev?.isTrusted) return;
+      const start =
+        typeof ev.timeStamp === "number" && ev.timeStamp > 0
+          ? ev.timeStamp
+          : performance.now();
+      const targetEl = ev.target;
+      const targetDesc =
+        targetEl && targetEl.nodeType === 1
+          ? `${targetEl.tagName.toLowerCase()}(${String(targetEl.innerText || targetEl.getAttribute?.("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 32)})`
+          : "";
+      const name = ev.type;
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const dur = Math.max(1, Math.round(performance.now() - start));
+          perf.fastInteractions.push({
+            start: Math.round(start),
+            dur,
+            procDelay: 0,
+            procDur: dur,
+            name,
+            target: targetDesc,
+          });
+        }, 0);
+      });
+    };
+    window.addEventListener("click", recordFastInteraction, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener("keydown", recordFastInteraction, {
+      capture: true,
+      passive: true,
     });
 
     try {
@@ -5909,6 +5978,9 @@ export async function runGateA_ActiveLoad({
 
   const eventsBefore = await page.evaluate(
     () => window.__dogfoodPerf?.events.length ?? 0,
+  );
+  const fastInteractionsBefore = await page.evaluate(
+    () => window.__dogfoodPerf?.fastInteractions?.length ?? 0,
   );
   const loafsBefore = await page.evaluate(
     () => window.__dogfoodPerf?.loafs.length ?? 0,
@@ -6610,11 +6682,20 @@ export async function runGateA_ActiveLoad({
   const goneDuring = healthAfter.renderProcessGoneEvents.slice(goneBefore);
   const elDelay = healthAfter.eventLoopDelay;
 
-  const rendererMetrics = await page.evaluate(
-    ({ sinceEvents, sinceLoafs, sinceRaf, sinceCls, sinceLayoutShifts }) => {
+  const rendererMetricsRaw = await page.evaluate(
+    ({
+      sinceEvents,
+      sinceFastInteractions,
+      sinceLoafs,
+      sinceRaf,
+      sinceCls,
+      sinceLayoutShifts,
+    }) => {
       const perf = window.__dogfoodPerf ?? {};
       const events = (perf.events ?? []).slice(sinceEvents);
-      const durations = events.map((e) => e.dur);
+      const fastInteractions = (perf.fastInteractions ?? []).slice(
+        sinceFastInteractions,
+      );
       const longTasks = perf.longTasks ?? [];
       const loafs = (perf.loafs ?? []).slice(sinceLoafs);
       const rafGaps = (perf.rafScrollGapsMs ?? []).slice(sinceRaf);
@@ -6659,13 +6740,9 @@ export async function runGateA_ActiveLoad({
         0,
         Math.round(((perf.cls ?? 0) - sinceCls) * 10000) / 10000,
       );
-      const slowestEvents = [...events]
-        .sort((a, b) => b.dur - a.dur)
-        .slice(0, 8);
       return {
-        count: durations.length,
-        durations,
-        slowestEvents,
+        events,
+        fastInteractions,
         longTaskCount: longTasks.length,
         longestTaskMs: longTasks.length
           ? Math.round(Math.max(...longTasks.map((t) => t.dur)))
@@ -6692,12 +6769,21 @@ export async function runGateA_ActiveLoad({
     },
     {
       sinceEvents: eventsBefore,
+      sinceFastInteractions: fastInteractionsBefore,
       sinceLoafs: loafsBefore,
       sinceRaf: rafBefore,
       sinceCls: clsBefore,
       sinceLayoutShifts: layoutShiftsBefore,
     },
   );
+  const interactionSummary = summarizeRendererInteractions(
+    rendererMetricsRaw.events,
+    rendererMetricsRaw.fastInteractions,
+  );
+  const rendererMetrics = {
+    ...rendererMetricsRaw,
+    ...interactionSummary,
+  };
 
   const interactionP95Ms = p95(rendererMetrics.durations);
 
@@ -6811,6 +6897,9 @@ export async function runGateA_ActiveLoad({
       metric: {
         interactionP95Ms: interactionP95Ms ?? "unavailable",
         interactions: rendererMetrics.count,
+        interactionSource: rendererMetrics.source,
+        eventTimingInteractions: rendererMetrics.eventTimingCount,
+        fastInteractions: rendererMetrics.fastInteractionCount,
         slowestEvents: rendererMetrics.slowestEvents ?? [],
         longTasks: rendererMetrics.longTaskCount,
         longestTaskMs: rendererMetrics.longestTaskMs,
@@ -21305,16 +21394,29 @@ export async function runGateF_RestartPersistence({
       await setWindowContentSize(activeApp, activePage, 1280, 720).catch(() => {});
       await ensureAssistantClosed(activePage).catch(() => {});
       await navTo(activePage, "Shortlisted").catch(() => {});
-      await activePage.waitForTimeout(350);
-      const resumeTab = activePage
-        .locator("main")
+      // Wait for Shortlisted's resume pane to hydrate on cold relaunch (on Windows
+      // with a 450MB+ real SQLite DB, hydration can exceed 350ms, and unapproved
+      // Aggressive drafts intentionally default to the Changes tab until Resume is
+      // selected). Target `[data-resume-view-tabs]` so we never match the inert
+      // skeleton spacer.
+      const viewTabs = activePage.locator("main [data-resume-view-tabs]").first();
+      await viewTabs
+        .waitFor({ state: "visible", timeout: 6_000 })
+        .catch(() => {});
+      const resumeTab = viewTabs
         .getByRole("button", { name: /^Resume$/i })
         .first();
       if (
         (await resumeTab.count().catch(() => 0)) > 0 &&
         (await resumeTab.isVisible().catch(() => false))
       ) {
-        await resumeTab.click({ timeout: 5_000 }).catch(() => {});
+        const alreadyPressed =
+          (await resumeTab.getAttribute("aria-pressed").catch(() => null)) ===
+          "true";
+        if (!alreadyPressed) {
+          await resumeTab.click({ timeout: 5_000 }).catch(() => {});
+          await activePage.waitForTimeout(200);
+        }
       }
       // Wait past the 120ms background prefetch window so any abort race surfaces,
       // then allow cold Windows Chromium print-to-PDF up to 3.5s to paint the iframe
