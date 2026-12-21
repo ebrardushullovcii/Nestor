@@ -93,26 +93,28 @@ export function SettingsExternalBrowserSection({
       profile.profileDirectory === saved.preferredProfileDirectory,
   );
   const paired = status?.pairedBrowsers ?? [];
-  const pinnedId = status?.pinnedBrowserId ?? saved.pinnedBrowserId;
+  const pinnedId =
+    status !== null ? status.pinnedBrowserId : saved.pinnedBrowserId;
   const pinned = paired.find((browser) => browser.id === pinnedId);
-  const effectivePinned =
+  // Only use a sole-browser fallback for default profile-dropdown preselection;
+  // never mask an unpinned/orphaned browser as "Connected" or "In use".
+  const profileHintBrowser =
     pinned ?? (paired.length === 1 ? paired[0] : undefined);
-  const effectivePinnedId = effectivePinned?.id ?? pinnedId;
-  const matchedPinnedProfile = effectivePinned
+  const matchedPinnedProfile = profileHintBrowser
     ? (detected.find(
         (profile) =>
-          effectivePinned.browserFamily !== null &&
-          profile.family === effectivePinned.browserFamily &&
-          effectivePinned.profileDirectory !== null &&
-          profile.profileDirectory === effectivePinned.profileDirectory,
+          profileHintBrowser.browserFamily !== null &&
+          profile.family === profileHintBrowser.browserFamily &&
+          profileHintBrowser.profileDirectory !== null &&
+          profile.profileDirectory === profileHintBrowser.profileDirectory,
       ) ??
       detected.find(
         (profile) =>
-          effectivePinned.browserFamily !== null &&
-          profile.family === effectivePinned.browserFamily,
+          profileHintBrowser.browserFamily !== null &&
+          profile.family === profileHintBrowser.browserFamily,
       ) ??
       detected.find((profile) =>
-        effectivePinned.name
+        profileHintBrowser.name
           .toLowerCase()
           .includes(profile.browserLabel.toLowerCase()),
       ))
@@ -166,20 +168,30 @@ export function SettingsExternalBrowserSection({
     );
     if (!added) return;
     setFeedback({ tone: "positive", text: `${added.name} is connected.` });
-    if (!status.pinnedBrowserId) void pin(added, true);
+    const pinnedIsLive = status.pairedBrowsers.some(
+      (b) => b.id === status.pinnedBrowserId && b.connected,
+    );
+    if (status.pinnedBrowserId !== added.id && !pinnedIsLive) {
+      void pin(added, true);
+    }
   }, [status]);
 
-  // If exactly one browser is paired and none is pinned yet, pin it
-  // automatically so the status never asks the person to "choose below".
+  // If exactly one browser is paired and no valid paired browser is pinned yet
+  // (including when an orphaned pinnedBrowserId points to a missing record),
+  // pin it automatically so runtime actions and Settings agree.
   useEffect(() => {
     if (!companion || !status) return;
-    if (status.pinnedBrowserId || saved.pinnedBrowserId) return;
     if (status.pairedBrowsers.length !== 1) return;
     const only = status.pairedBrowsers[0];
-    if (!only || autoPinnedIdRef.current === only.id) return;
+    if (!only) return;
+    if (status.pinnedBrowserId === only.id) {
+      autoPinnedIdRef.current = only.id;
+      return;
+    }
+    if (autoPinnedIdRef.current === only.id) return;
     autoPinnedIdRef.current = only.id;
     void pin(only, true);
-  }, [companion, status, saved.pinnedBrowserId]);
+  }, [companion, status]);
 
   const chooseMode = async (next: ExternalBrowserMode) => {
     if (next === mode) return;
@@ -355,22 +367,56 @@ export function SettingsExternalBrowserSection({
     setFeedback({ tone: "neutral", text: `${browser.name} is disconnected.` });
   };
 
-  const pinnedOnline = Boolean(
-    effectivePinned &&
-      (pinned ? status?.pinnedBrowserOnline : effectivePinned.connected),
-  );
-  const statusPill = effectivePinned ? (
+  // Clear stale per-browser test results (for example green "Working · answered
+  // in 1 ms.") as soon as that browser disconnects or is removed.
+  useEffect(() => {
+    if (!status) return;
+    const connectedIds = new Set(
+      status.pairedBrowsers.filter((b) => b.connected).map((b) => b.id),
+    );
+    setTests((prev) => {
+      let changed = false;
+      const next: Record<string, Feedback> = {};
+      for (const [id, result] of Object.entries(prev)) {
+        if (connectedIds.has(id) || result?.tone !== "positive") {
+          next[id] = result;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [status]);
+
+  const pinnedOnline = Boolean(pinned && status?.pinnedBrowserOnline);
+  // Clear transient "Opening <browser>…" feedback as soon as the pinned
+  // browser comes online so Settings doesn't show "Opening…" alongside
+  // "Connected" and "Working".
+  useEffect(() => {
+    if (!pinnedOnline) return;
+    setFeedback((prev) =>
+      prev && prev.tone === "positive" && prev.text.startsWith("Opening ")
+        ? null
+        : prev,
+    );
+  }, [pinnedOnline]);
+
+  const statusPill = pinned ? (
     pinnedOnline ? (
-      <Pill tone="positive">Connected · {effectivePinned.name}</Pill>
+      <Pill tone="positive">Connected · {pinned.name}</Pill>
     ) : (
       <Pill tone="warning">Pinned browser closed</Pill>
     )
-  ) : paired.length > 1 ? (
-    <Pill tone="neutral">Connected · choose a browser below</Pill>
+  ) : paired.length > 0 ? (
+    busy?.startsWith("pin:") ? (
+      <Pill tone="neutral">Selecting browser…</Pill>
+    ) : (
+      <Pill tone="warning">Connected · choose a browser below</Pill>
+    )
   ) : (
     <Pill tone="neutral">Not connected yet</Pill>
   );
-  const pinnedOffline = Boolean(effectivePinned) && !pinnedOnline;
+  const pinnedOffline = Boolean(pinned) && !pinnedOnline;
 
   return (
     <div
@@ -420,7 +466,7 @@ export function SettingsExternalBrowserSection({
                 take the same 32px tier (K2) instead of sitting ~26px tall. */}
             <div className="flex min-w-0 flex-wrap items-center gap-2 [&>[data-external-browser-status]]:h-8">
               {statusPill}
-              {pinnedOffline && effectivePinned ? (
+              {pinnedOffline && pinned ? (
                 <Button
                   disabled={busy !== null}
                   onClick={() =>
@@ -428,10 +474,10 @@ export function SettingsExternalBrowserSection({
                       "launch-pinned",
                       () =>
                         companion.launchProfile({
-                          browserId: effectivePinned.id,
+                          browserId: pinned.id,
                         }),
-                      `Opening ${effectivePinned.name}…`,
-                      `Couldn't open ${effectivePinned.name}. Open it yourself, then come back.`,
+                      `Opening ${pinned.name}…`,
+                      `Couldn't open ${pinned.name}. Open it yourself, then come back.`,
                     )
                   }
                   size="compact"
@@ -500,7 +546,7 @@ export function SettingsExternalBrowserSection({
                     browser={browser}
                     copiedExtensionsUrl={copiedExtensionsUrl}
                     disabled={busy !== null}
-                    isPinned={browser.id === effectivePinnedId}
+                    isPinned={browser.id === pinned?.id}
                     key={browser.id}
                     onCopyExtensionsUrl={() => void copyExtensionsUrl()}
                     onOpenExtensions={() =>

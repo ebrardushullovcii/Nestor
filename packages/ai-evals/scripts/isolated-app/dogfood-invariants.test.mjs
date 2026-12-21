@@ -58,6 +58,9 @@ import {
   evaluateHeaderBadgeContrast,
   evaluateHeaderBadgeLabelOverlaps,
   evaluateHonestSiteStatusCopy,
+  evaluateNeedsYouCopyHonesty,
+  evaluateShortlistedStatusCopyHonesty,
+  evaluateExternalBrowserTruth,
   summarizeRendererInteractions,
   evaluateScheduleAddDialogGeometry,
   evaluateNeedsYouFirstOpenTaskAboveFold,
@@ -3649,4 +3652,122 @@ test("summarizeRendererInteractions preserves EventTiming primary metrics, falls
   assert.equal(eventTimingPreferred.count, 1);
   assert.equal(eventTimingPreferred.source, "event-timing");
   assert.deepEqual(eventTimingPreferred.durations, [24]);
+});
+
+test("Dec 21 escape guards catch contradictory Needs you caught-up copy, Shortlisted uncertain ready-to-apply copy, and employer-history fit_stale=4 false positives", async () => {
+  // Needs you copy honesty (D3/T2)
+  assert.equal(
+    evaluateNeedsYouCopyHonesty({
+      hasActiveCards: true,
+      bodyText: "Check uncertain sends 1\nReady to send 1\nYou’re all caught up — nothing else needs you right now.",
+    }).length,
+    1,
+  );
+  assert.equal(
+    evaluateNeedsYouCopyHonesty({
+      hasActiveCards: true,
+      bodyText: "Check uncertain sends 1\nReady to send 1",
+    }).length,
+    0,
+  );
+  assert.equal(
+    evaluateNeedsYouCopyHonesty({
+      hasActiveCards: false,
+      bodyText: "You’re all caught up — nothing else needs you right now.",
+    }).length,
+    0,
+  );
+
+  // Shortlisted uncertain-send copy honesty (D3/T2)
+  assert.equal(
+    evaluateShortlistedStatusCopyHonesty({
+      hasUnconfirmedSendBadge: true,
+      noteStripText: "Aggressive draft ready to apply.",
+    }).length,
+    1,
+  );
+  assert.equal(
+    evaluateShortlistedStatusCopyHonesty({
+      hasUnconfirmedSendBadge: true,
+      noteStripText: "Send unconfirmed — check the site or mailbox in Applications before applying again.",
+    }).length,
+    0,
+  );
+
+  // Settings external-browser UI truth (D3/T2, esc-20261221-07)
+  assert.deepEqual(
+    evaluateExternalBrowserTruth({
+      status: {
+        pinnedBrowserId: "orphaned-mac-id",
+        pinnedBrowserOnline: false,
+        pairedBrowsers: [{ id: "real-win-id", connected: true }],
+      },
+      statusPillText: "Connected · Google Chrome",
+      inUseCount: 1,
+      feedbackText: "",
+    }).map((i) => i.kind),
+    [
+      "settings_claims_connected_while_pinned_offline_or_orphaned",
+      "settings_claims_in_use_for_unpinned_or_orphaned_browser",
+    ],
+  );
+  assert.deepEqual(
+    evaluateExternalBrowserTruth({
+      status: {
+        pinnedBrowserId: "real-win-id",
+        pinnedBrowserOnline: true,
+        pairedBrowsers: [{ id: "real-win-id", connected: true }],
+      },
+      statusPillText: "Connected · Google Chrome",
+      inUseCount: 1,
+      feedbackText: "Opening Google Chrome…",
+    }).map((i) => i.kind),
+    ["settings_stale_opening_feedback_while_connected"],
+  );
+  assert.equal(
+    evaluateExternalBrowserTruth({
+      status: {
+        pinnedBrowserId: "real-win-id",
+        pinnedBrowserOnline: true,
+        pairedBrowsers: [{ id: "real-win-id", connected: true }],
+      },
+      statusPillText: "Connected · Google Chrome",
+      inUseCount: 1,
+      feedbackText: "",
+    }).length,
+    0,
+  );
+
+  // Employer-history fit_stale=4 exclusion vs unexplained false_fit_stale_matching_context
+  const { DatabaseSync } = await import("node:sqlite");
+  const { inspectDbStateHygiene } = await import("./dogfood-state-hygiene.mjs");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-hygiene-emp-"));
+  try {
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE fit_context (id INTEGER PRIMARY KEY, fingerprint TEXT);
+      CREATE TABLE jobs (id INTEGER PRIMARY KEY, stage TEXT, company TEXT, fit_stale INTEGER, hide_owner TEXT);
+      CREATE TABLE job_details (job_id INTEGER PRIMARY KEY, fit_json TEXT);
+      CREATE TABLE applications (id INTEGER PRIMARY KEY, job_id INTEGER, state TEXT, posting_closed INTEGER);
+      CREATE TABLE tracker (job_id INTEGER PRIMARY KEY, status TEXT);
+      INSERT INTO fit_context(id, fingerprint) VALUES (1, 'fp-cur');
+      INSERT INTO jobs(id, stage, company, fit_stale, hide_owner) VALUES
+        (1, 'applied', 'Northwind Inc.', 0, NULL),
+        (2, 'found', 'Northwind', 4, NULL),
+        (3, 'found', 'UnappliedCo', 4, NULL);
+      INSERT INTO job_details(job_id, fit_json) VALUES
+        (2, '{"contextFingerprint":"fp-cur"}'),
+        (3, '{"contextFingerprint":"fp-cur"}');
+      INSERT INTO tracker(job_id, status) VALUES (1, 'rejected');
+    `);
+    db.close();
+
+    const result = inspectDbStateHygiene(dbPath);
+    assert.equal(result.employerHistoryFitStaleMatches, 1);
+    assert.equal(result.falseFitStaleMatches, 1);
+    assert.equal(result.ok, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -499,6 +499,10 @@ export interface DogfoodSeedResult {
   auroraSiblingJobId: number;
   applyingJobId: number;
   applyingAppId: number;
+  reapprovedSkippedJobId: number | null;
+  emptyFormReadyJobId: number | null;
+  archivedAnswerRunJobId: number | null;
+  submittedUndatedAssessmentJobId: number | null;
   uncertainAppIds: number[];
   needsYouTaskIds: number[];
   staleCompanionSeed: StaleCompanionSeed;
@@ -559,6 +563,11 @@ export async function seedDogfoodWorkspace(input: {
     // `fresh-start` preset: authentic day-1 empty onboarding state
     // (0 jobs, 0 sites, no resume, no API key, incomplete guided setup)
     // -------------------------------------------------------------------------
+    let reapprovedSkippedJobId: number | null = null;
+    let emptyFormReadyJobId: number | null = null;
+    let archivedAnswerRunJobId: number | null = null;
+    let submittedUndatedAssessmentJobId: number | null = null;
+
     if (cfg.freshStart) {
       await repository.saveProfileAndSearchPreferences(
         fresh,
@@ -613,6 +622,10 @@ export async function seedDogfoodWorkspace(input: {
         auroraSiblingJobId: 0,
         applyingJobId: 0,
         applyingAppId: 0,
+        reapprovedSkippedJobId: null,
+        emptyFormReadyJobId: null,
+        archivedAnswerRunJobId: null,
+        submittedUndatedAssessmentJobId: null,
         uncertainAppIds: [],
         needsYouTaskIds: [],
         staleCompanionSeed,
@@ -1451,6 +1464,19 @@ export async function seedDogfoodWorkspace(input: {
             i % 2 === 0 ? sampleReadyDraftJson : null,
             ts,
           );
+          if (reapprovedSkippedJobId === null) {
+            // Seed a re-approved job with an older Needs you skip so bulk-apply
+            // eligibility after re-approval is durably exercised in dogfood.
+            const earlierSkipAt = ts - 86_400_000;
+            insertHistoricalStopStmt.run(
+              jobId,
+              "skipped",
+              earlierSkipAt,
+              earlierSkipAt,
+              "Skipped in Needs you.",
+            );
+            reapprovedSkippedJobId = jobId;
+          }
         } else if (mod === 5 || mod === 6) {
           // Aggressive unapproved draft; seed 2 mixed-history re-shortlisted rows
           // (older stopped/skipped + older not_sent) so SHORTLIST_STATUS / Home counts
@@ -2280,6 +2306,20 @@ export async function seedDogfoodWorkspace(input: {
             "no_reply",
             "withdrawn",
           ];
+      const insertEmptyFormReadyDetailsStmt = store.sql(
+        `INSERT OR REPLACE INTO application_details
+           (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+         VALUES (?, 1, '{}', ?, ?, 'dogfood-digest')`,
+      );
+      const insertArchivedTrackerStmt = store.sql(
+        `INSERT OR REPLACE INTO tracker (job_id, status, status_at, applied_at, archived_at)
+         VALUES (?, 'not_sent', ?, NULL, ?)`,
+      );
+      const insertAnswerRunStmt = store.sql(
+        `INSERT INTO application_answer_runs
+           (application_id, task_id, origin, answered_attempt, queued_at, started_at, dismissed)
+         VALUES (?, ?, 'reply', 1, ?, ?, 0)`,
+      );
       for (let i = 0; i < extraApplicationIds.length; i += 1) {
         const jobId = extraApplicationIds[i]!;
         const ts = BASE_MS - (i + 1) * 1_800_000;
@@ -2292,15 +2332,79 @@ export async function seedDogfoodWorkspace(input: {
             dailyRunOwned: cfg.seedDailyRun && i < 16 ? 1 : 0,
           });
           insertTrackerStmt.run(jobId, "applying", ts, null);
+          if (emptyFormReadyJobId === null) {
+            // Seed an error-free empty-form ready email-draft preparation so
+            // Needs you badge/Workbench & Applications Ready parity stays locked.
+            insertEmptyFormReadyDetailsStmt.run(
+              appId,
+              JSON.stringify({
+                state: "ready",
+                summary:
+                  "Verified prepared Gmail draft with resume attached and left it ready to send.",
+                detail:
+                  "Verified prepared Gmail draft with resume attached and left it ready to send.",
+              }),
+              JSON.stringify({
+                siteLabel: "JobBoard",
+                pageUrl: `${replicaOrigin}/greenhouse/apply/1`,
+                answers: [],
+                observedFieldKeys: [],
+                intermediateSaved: false,
+                attachments: [],
+                letter: null,
+                waitingOnYou: [],
+                preparedAt: new Date(ts).toISOString(),
+              }),
+            );
+            emptyFormReadyJobId = jobId;
+          }
           if (i < 16) dailyRunAppIds.push(appId);
         } else if (mod === 1) {
-          // Failed / Not sent
-          insertApp(jobId, "failed", {
-            queuedAt: ts - 300_000,
-            updatedAt: ts,
-            error: `Application form required manual verification on attempt 1 (role ${jobId}).`,
-          });
-          insertTrackerStmt.run(jobId, "not_sent", ts, null);
+          if (archivedAnswerRunJobId === null && i >= 16) {
+            // Seed an archived stopped application with an undismissed answer_run
+            // so Needs you never surfaces archived jobs and Applications ?jobId=
+            // auto-reveals Archived records.
+            const archivedAppId = insertApp(jobId, "stopped", {
+              queuedAt: ts - 300_000,
+              updatedAt: ts,
+              error: "You reported that this application was not sent.",
+            });
+            insertArchivedTrackerStmt.run(jobId, ts, ts + 60_000);
+            const resolvedTaskId = Number(
+              insertNeedsYouStmt.run(
+                "question",
+                `dogfood:archived_answer_run_${jobId}`,
+                replicaOrigin,
+                "Confirm archived answer run isolation.",
+                "confirm archived answer run isolation",
+                0,
+                "text",
+                0,
+                "[]",
+                ts - 120_000,
+                null,
+                null,
+              ).lastInsertRowid,
+            );
+            store
+              .sql("UPDATE needs_you SET resolved_at = ? WHERE id = ?")
+              .run(ts - 60_000, resolvedTaskId);
+            insertAnswerRunStmt.run(
+              archivedAppId,
+              resolvedTaskId,
+              ts - 60_000,
+              ts - 30_000,
+            );
+            archivedAnswerRunJobId = jobId;
+          } else {
+            // Failed / Not sent
+            insertApp(jobId, "failed", {
+              queuedAt: ts - 300_000,
+              updatedAt: ts,
+              error: `Application form required manual verification on attempt 1 (role ${jobId}).`,
+            });
+            insertTrackerStmt.run(jobId, "not_sent", ts, null);
+          }
         } else if (
           cfg.seedSchedule &&
           scheduleSlotJobIds.length < scheduleSlotStatuses.length
@@ -2317,6 +2421,29 @@ export async function seedDogfoodWorkspace(input: {
           updateJobAppliedStmt.run(appliedAt, jobId);
           scheduleSlotJobIds.push(jobId);
           if (i < 16) dailyRunAppIds.push(appId);
+        } else if (
+          cfg.seedSchedule &&
+          submittedUndatedAssessmentJobId === null
+        ) {
+          // Seed an undated assessment already marked Submitted so Schedule
+          // Needs a date keeps excluding settled assessments.
+          const appliedAt = nowMs - 4 * 86_400_000;
+          const statusAt = nowMs - 2 * 86_400_000;
+          insertApp(jobId, "submitted", {
+            queuedAt: appliedAt - 600_000,
+            updatedAt: appliedAt,
+            submittedAt: appliedAt,
+          });
+          insertTrackerStmt.run(jobId, "assessment", statusAt, appliedAt);
+          updateJobAppliedStmt.run(appliedAt, jobId);
+          store
+            .sql(
+              `INSERT INTO tracker_events
+                 (job_id, kind, at, title, body, due_at, done_at, event_status, place, source)
+               VALUES (?, 'assessment', ?, 'Personality assessment', 'Completed assessment; awaiting review.', NULL, ?, 'submitted', NULL, 'manual')`,
+            )
+            .run(jobId, nowMs - 3_600_000, nowMs - 3_600_000);
+          submittedUndatedAssessmentJobId = jobId;
         } else {
           // Submitted tracker stage (Applied, Heard back, Assessment, Interview, Offer, Rejected, No reply, Withdrawn)
           const trackerStatus =
@@ -2555,6 +2682,13 @@ export async function seedDogfoodWorkspace(input: {
                      AND e.kind IN ('interview', 'assessment', 'reminder')
                      AND e.due_at IS NOT NULL
                      AND e.done_at IS NULL
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM tracker_events e
+                   WHERE e.job_id = t.job_id
+                     AND e.kind = t.status
+                     AND (e.done_at IS NOT NULL OR e.event_status IN ('submitted', 'completed', 'passed', 'failed', 'cancelled'))
+                     AND e.at >= t.status_at
                  )`,
             )
             .get() as { n: number }
@@ -3112,6 +3246,10 @@ export async function seedDogfoodWorkspace(input: {
       auroraSiblingJobId: auroraSiblingJobId!,
       applyingJobId: applyingJobId!,
       applyingAppId,
+      reapprovedSkippedJobId,
+      emptyFormReadyJobId,
+      archivedAnswerRunJobId,
+      submittedUndatedAssessmentJobId,
       uncertainAppIds,
       needsYouTaskIds,
       staleCompanionSeed,

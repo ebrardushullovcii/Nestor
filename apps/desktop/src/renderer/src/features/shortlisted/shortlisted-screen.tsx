@@ -2109,6 +2109,11 @@ export function ShortlistedScreen() {
                         busy === "apply"
                   }
                   size="toolbar"
+                  title={
+                    tab !== "shortlisted" && applySelected === 0 && !counting
+                      ? "None of the selected jobs are ready for bulk apply (for example already applying, closed, or skipped after approval). Apply individually from the detail pane."
+                      : undefined
+                  }
                 >
                   {`${tab === "shortlisted" ? "Approve" : selectedAction} ${
                     counting

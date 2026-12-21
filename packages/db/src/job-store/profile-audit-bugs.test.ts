@@ -607,4 +607,68 @@ describe("profile-audit persistence & integrity fixes", () => {
       1,
     );
   });
+
+  it("restores bulk-apply eligibility for approved jobs re-approved after an older Needs you skip while keeping un-reapproved skips and closed/uncertain rows excluded", () => {
+    const store = makeStore();
+    const resumes = createResumeStore(store);
+    const applications = createApplicationStore(store);
+
+    store
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,fit_score,fit_stale,found_at,seen_at,source_label,url)
+         VALUES
+           (1,'resume',5000,'Reapproved Role','AlphaCo','Remote',88,0,1,1,'Board','https://synthetic.test/1'),
+           (2,'resume',1000,'Still Skipped Role','BetaCo','Remote',85,0,1,1,'Board','https://synthetic.test/2'),
+           (3,'resume',5000,'Closed Role','GammaCo','Remote',84,0,1,1,'Board','https://synthetic.test/3'),
+           (4,'resume',5000,'Uncertain Role','DeltaCo','Remote',83,0,1,1,'Board','https://synthetic.test/4')`,
+      )
+      .run();
+
+    store
+      .sql(
+        `INSERT INTO resumes(job_id,level,state,updated_at,approved_at,draft_json)
+         VALUES
+           (1,'aggressive','ready',5000,5000,'{}'),
+           (2,'aggressive','ready',1000,1000,'{}'),
+           (3,'aggressive','ready',5000,5000,'{}'),
+           (4,'aggressive','ready',5000,5000,'{}')`,
+      )
+      .run();
+
+    store
+      .sql(
+        `INSERT INTO applications(job_id,mode,state,disposition,posting_closed,attempt,queued_at,updated_at,error,submission_outcome_json)
+         VALUES
+           (1,'autonomous_submit','stopped','skipped',0,1,1000,2000,'Skipped in Needs you.',NULL),
+           (2,'autonomous_submit','stopped','skipped',0,1,1000,9000,'Skipped in Needs you.',NULL),
+           (3,'autonomous_submit','stopped','skipped',1,1,1000,2000,'Posting closed.',NULL),
+           (4,'autonomous_submit','stopped',NULL,0,1,1000,2000,'Outcome uncertain.','{"outcome":"outcome_uncertain"}')`,
+      )
+      .run();
+
+    const bulkIds = resumes.bulkApplyReadyIds([1, 2, 3, 4]);
+    expect([...bulkIds]).toEqual([1]);
+    const counts = resumes.statusCounts(
+      JobFilterSchema.parse({ stage: "resume" }),
+    );
+    expect(counts.resume_ready).toBe(1);
+    expect(counts.stopped).toBe(2);
+    expect(counts.closed).toBe(1);
+
+    const queued = applications.applyJobs({
+      selection: { filter: JobFilterSchema.parse({ stage: "resume" }), except: [] },
+      bulk: true,
+    });
+    expect(queued.queued).toBe(1);
+    const stateOf = (jobId: number) =>
+      (
+        store
+          .sql("SELECT state FROM applications WHERE job_id = ?")
+          .get(jobId) as { state: string } | undefined
+      )?.state;
+    expect(stateOf(1)).toBe("queued");
+    expect(stateOf(2)).toBe("stopped");
+    expect(stateOf(3)).toBe("stopped");
+    expect(stateOf(4)).toBe("stopped");
+  });
 });

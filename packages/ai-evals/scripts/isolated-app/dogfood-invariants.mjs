@@ -3017,6 +3017,93 @@ export function evaluateCrossScreenCounts({
 }
 
 /**
+ * Copy honesty guard for Needs you (`D3`, `T2`): never claim "You're all caught up"
+ * when actionable Check uncertain sends or Ready to send cards are visible above.
+ */
+export function evaluateNeedsYouCopyHonesty({
+  hasActiveCards = false,
+  bodyText = "",
+} = {}) {
+  const issues = [];
+  if (hasActiveCards && /you['’]re\s+all\s+caught\s+up/i.test(String(bodyText || ""))) {
+    issues.push({
+      kind: "needs_you_contradictory_caught_up_copy",
+      rule: "D3/T2",
+    });
+  }
+  return issues;
+}
+
+/**
+ * Copy honesty guard for Shortlisted (`D3`, `T2`): never claim a draft is
+ * "ready to apply" when the selected job already has an unconfirmed send
+ * ("Sent? Check the site").
+ */
+export function evaluateShortlistedStatusCopyHonesty({
+  hasUnconfirmedSendBadge = false,
+  noteStripText = "",
+} = {}) {
+  const issues = [];
+  if (
+    hasUnconfirmedSendBadge &&
+    /\bdraft\s+ready\s+to\s+apply\b/i.test(String(noteStripText || ""))
+  ) {
+    issues.push({
+      kind: "shortlisted_uncertain_send_says_ready_to_apply",
+      rule: "D3/T2",
+    });
+  }
+  return issues;
+}
+
+/**
+ * External-browser honesty guard (`D3`, `T2`): Settings › App & device must
+ * never display a green "Connected · <browser>" pill or an "In use" badge when
+ * the backend's `pinnedBrowserId` is missing/orphaned or offline, nor keep a
+ * stale "Opening <browser>…" feedback line once the pinned browser is online.
+ */
+export function evaluateExternalBrowserTruth({
+  status = null,
+  statusPillText = "",
+  inUseCount = 0,
+  feedbackText = "",
+} = {}) {
+  const issues = [];
+  if (!status || typeof status !== "object") return issues;
+  const paired = Array.isArray(status.pairedBrowsers)
+    ? status.pairedBrowsers
+    : [];
+  const pinnedExists = Boolean(
+    status.pinnedBrowserId &&
+      paired.some((b) => b && b.id === status.pinnedBrowserId),
+  );
+  const pinnedOnline = Boolean(pinnedExists && status.pinnedBrowserOnline);
+  const pill = String(statusPillText || "").trim();
+  const claimsConnectedBrowser =
+    /^Connected\s*·/i.test(pill) && !/choose a browser/i.test(pill);
+
+  if (claimsConnectedBrowser && !pinnedOnline) {
+    issues.push({
+      kind: "settings_claims_connected_while_pinned_offline_or_orphaned",
+      rule: "D3/T2",
+    });
+  }
+  if (Number(inUseCount) > 0 && !pinnedExists) {
+    issues.push({
+      kind: "settings_claims_in_use_for_unpinned_or_orphaned_browser",
+      rule: "D3/T2",
+    });
+  }
+  if (pinnedOnline && /^Opening\s+/i.test(String(feedbackText || "").trim())) {
+    issues.push({
+      kind: "settings_stale_opening_feedback_while_connected",
+      rule: "D3/T2",
+    });
+  }
+  return issues;
+}
+
+/**
  * Separates frame-to-frame smoothness gaps into continuous mid-scroll gaps vs
  * navigation/click/boundary transition gaps using recorded input timestamps,
  * tagging every >100ms frame gap with its cause (`route_switch`,
@@ -9215,6 +9302,7 @@ export async function runGateB_ControlCrawler({
               opened: true,
               hasIcs: /Add to calendar(?:\s*\(\.ics\))?|\.ics/i.test(text),
               hasReschedule: /\bReschedule\b/i.test(text),
+              hasUpdateStatusAndNotes: /Update status\s*&\s*notes/i.test(text),
               s4Ok:
                 r.left >= 7 && r.top >= 7 && r.right <= vw - 7 && r.bottom <= vh - 7,
               rect: {
@@ -9227,6 +9315,7 @@ export async function runGateB_ControlCrawler({
           });
           interactions.overflowMenuHasIcsAndReschedule =
             menuCheck.opened && menuCheck.hasIcs && menuCheck.hasReschedule;
+          interactions.overflowMenuHasUpdateStatus = menuCheck.hasUpdateStatusAndNotes;
           interactions.overflowMenuS4Ok = menuCheck.s4Ok;
           if (!interactions.overflowMenuHasIcsAndReschedule) {
             scheduleFailures.push(
@@ -9238,11 +9327,59 @@ export async function runGateB_ControlCrawler({
               `schedule:overflow_menu_s4_margin_violation(${JSON.stringify(menuCheck.rect)})`,
             );
           }
-          await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(200);
+          // Exercise Update status & notes dialog cleanly when present (OrderYOYO regression guard)
+          if (menuCheck.opened && menuCheck.hasUpdateStatusAndNotes) {
+            const updateBtn = page
+              .locator('[role="menu"] button:visible')
+              .filter({ hasText: /Update status\s*&\s*notes/i })
+              .first();
+            if ((await updateBtn.count().catch(() => 0)) > 0) {
+              await updateBtn.click({ timeout: 3_000 }).catch(() => {});
+              await page.waitForTimeout(250);
+              const outcomeDialog = await page.evaluate(() => {
+                const vw = window.innerWidth || 1280;
+                const vh = window.innerHeight || 720;
+                const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(
+                  (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+                );
+                const dlg = dialogs.at(-1) ?? null;
+                if (!dlg) return { opened: false, hasSelect: false, hasNotes: false, s4Ok: false };
+                const r = dlg.getBoundingClientRect();
+                return {
+                  opened: true,
+                  hasSelect: Boolean(dlg.querySelector("select")),
+                  hasNotes: Boolean(dlg.querySelector("textarea")),
+                  s4Ok: r.left >= 7 && r.top >= 7 && r.right <= vw - 7 && r.bottom <= vh - 7,
+                };
+              });
+              interactions.eventOutcomeDialog = outcomeDialog;
+              if (!outcomeDialog.opened || !outcomeDialog.hasSelect || !outcomeDialog.hasNotes || !outcomeDialog.s4Ok) {
+                scheduleFailures.push(
+                  `schedule:event_outcome_dialog_invalid(${JSON.stringify(outcomeDialog)})`,
+                );
+              }
+              await page.keyboard.press("Escape").catch(() => {});
+              await page.waitForTimeout(200);
+            }
+          } else {
+            await page.keyboard.press("Escape").catch(() => {});
+            await page.waitForTimeout(200);
+          }
         } else {
           interactions.overflowMenuHasIcsAndReschedule = false;
           scheduleFailures.push("schedule:overflow_menu_button_missing");
+        }
+      }
+      // Verify settled/submitted undated assessments never reappear in Needs a date
+      if (seedInfo?.submittedUndatedAssessmentJobId) {
+        const leakedSettledAssessment = undatedItems.some(
+          (item) => item?.jobId === seedInfo.submittedUndatedAssessmentJobId,
+        );
+        interactions.submittedUndatedAssessmentExcluded = !leakedSettledAssessment;
+        if (leakedSettledAssessment) {
+          scheduleFailures.push(
+            `schedule:submitted_undated_assessment_leaked_into_needs_a_date(jobId=${seedInfo.submittedUndatedAssessmentJobId})`,
+          );
         }
       }
     }
@@ -10773,6 +10910,7 @@ export async function runGateC_GeometryVisual({
   areas = null,
   dataDir = null,
   isSyntheticSeed = true,
+  seedInfo = null,
   screenshotsDir,
   screenshotTag = null,
 }) {
@@ -15735,7 +15873,14 @@ export async function runGateC_GeometryVisual({
       homeNeedsApprovalCount: null,
       shortlistedNeedsApprovalCount: null,
       sqlNeedsApprovalCount: null,
+      needsYouCopyIssues: [],
+      shortlistedCopyIssues: [],
+      emptyFormReadyActionable: null,
+      archivedExcludedFromNeedsYou: null,
+      archivedDeepLinkRevealed: null,
+      reapprovedSkippedBulkEligible: null,
     };
+    const parityFailures = [];
     try {
       if (dataDir) {
         const hygieneForCounts = inspectDbStateHygiene(
@@ -15767,6 +15912,51 @@ export async function runGateC_GeometryVisual({
             return m ? Number(m[1].replaceAll(",", "")) : null;
           })
           .catch(() => null);
+
+        // Guard (SimScale escape, D3/T2): verify no unconfirmed send row displays "draft ready to apply"
+        const shortlistedCopyProbe = await page
+          .evaluate(() => {
+            const main = document.querySelector("main");
+            if (!main) return { hasUnconfirmedSendBadge: false, noteStripText: "" };
+            const selected = main.querySelector('[data-selected="true"], [aria-selected="true"]');
+            const hasUnconfirmed = Boolean(
+              selected && /Sent\?\s*Check the site/i.test(selected.innerText || ""),
+            );
+            const noteStrip = main.querySelector('[data-resume-note-strip], [data-compact-note-strip]')
+              ?? main.querySelector('[data-resume-content]')?.parentElement;
+            return {
+              hasUnconfirmedSendBadge: hasUnconfirmed,
+              noteStripText: (noteStrip?.innerText || "").slice(0, 600),
+            };
+          })
+          .catch(() => ({ hasUnconfirmedSendBadge: false, noteStripText: "" }));
+        const slCopyIssues = evaluateShortlistedStatusCopyHonesty(shortlistedCopyProbe);
+        crossScreenSnapshot.shortlistedCopyIssues = slCopyIssues;
+        for (const issue of slCopyIssues) parityFailures.push(issue.kind);
+
+        // Guard (Approved bulk-apply post-skip escape): re-approved post-skip jobs stay bulk-eligible
+        if (seedInfo?.reapprovedSkippedJobId) {
+          const bulkCheck = await page
+            .evaluate(async (targetId) => {
+              const res = await window.nestor?.resumes?.run?.("list_shortlisted", {
+                stage: "resume",
+                limit: 100,
+              });
+              const row = (res?.rows ?? []).find((r) => r.id === targetId);
+              return {
+                found: Boolean(row),
+                canApplyInBulk: Boolean(row?.canApplyInBulk),
+                bulkApplyReadyCount: Number(res?.bulkApplyReadyCount ?? 0),
+              };
+            }, seedInfo.reapprovedSkippedJobId)
+            .catch(() => null);
+          crossScreenSnapshot.reapprovedSkippedBulkEligible = bulkCheck;
+          if (!bulkCheck || !bulkCheck.found || !bulkCheck.canApplyInBulk || bulkCheck.bulkApplyReadyCount < 1) {
+            parityFailures.push(
+              `reapproved_skipped_not_bulk_eligible(${JSON.stringify(bulkCheck)})`,
+            );
+          }
+        }
       }
       const headerCounts = await page.evaluate(() => {
         const parseCount = (text) => {
@@ -15790,7 +15980,7 @@ export async function runGateC_GeometryVisual({
       if (screensToCrawl.includes("Needs you")) {
         await navTo(page, "Needs you").catch(() => {});
         await page.waitForTimeout(350);
-        crossScreenSnapshot.needsYouWorkbenchCount = await page
+        const nyProbe = await page
           .evaluate(() => {
             const tab = [
               ...document.querySelectorAll('main [role="radio"], main [role="tab"], main button'),
@@ -15800,9 +15990,95 @@ export async function runGateC_GeometryVisual({
                 (b.checkVisibility?.() ?? b.offsetParent !== null),
             );
             const m = tab ? (tab.textContent || "").trim().match(/(\d[\d,]*)/) : null;
-            return m ? Number(m[1].replaceAll(",", "")) : null;
+            const bodyText = (document.querySelector("main")?.innerText || "").trim();
+            const hasActiveCards =
+              /\bCheck uncertain sends\s+\d+/i.test(bodyText) ||
+              /\bReady to send\s+\d+/i.test(bodyText);
+            return {
+              workbenchCount: m ? Number(m[1].replaceAll(",", "")) : null,
+              hasActiveCards,
+              bodyText: bodyText.slice(0, 4000),
+            };
           })
-          .catch(() => null);
+          .catch(() => ({ workbenchCount: null, hasActiveCards: false, bodyText: "" }));
+        crossScreenSnapshot.needsYouWorkbenchCount = nyProbe.workbenchCount;
+        const nyCopyIssues = evaluateNeedsYouCopyHonesty(nyProbe);
+        crossScreenSnapshot.needsYouCopyIssues = nyCopyIssues;
+        for (const issue of nyCopyIssues) parityFailures.push(issue.kind);
+
+        // Guard (FlexQ escape): error-free empty-form ready email draft stays actionable
+        if (seedInfo?.emptyFormReadyJobId) {
+          const readyOk = await page
+            .evaluate(async (targetId) => {
+              const res = await window.nestor?.jobFinder?.listApplications?.({
+                state: "ready",
+                limit: 100,
+              });
+              return (res?.rows ?? []).some(
+                (r) => r.jobId === targetId && !r.unfilledReady,
+              );
+            }, seedInfo.emptyFormReadyJobId)
+            .catch(() => false);
+          crossScreenSnapshot.emptyFormReadyActionable = readyOk;
+          if (!readyOk) {
+            parityFailures.push(
+              `empty_form_ready_hidden(jobId=${seedInfo.emptyFormReadyJobId})`,
+            );
+          }
+        }
+
+        // Guard (WeTravel escape): archived jobs with undismissed answer runs stay out of Needs you
+        if (seedInfo?.archivedAnswerRunJobId) {
+          const excluded = await page
+            .evaluate(async (targetId) => {
+              const rows = await window.nestor?.needsYou?.triage?.("answer_progress", {});
+              return Array.isArray(rows) && !rows.some((r) => r.jobId === targetId);
+            }, seedInfo.archivedAnswerRunJobId)
+            .catch(() => false);
+          crossScreenSnapshot.archivedExcludedFromNeedsYou = excluded;
+          if (!excluded) {
+            parityFailures.push(
+              `archived_leaked_into_needs_you_answer_progress(jobId=${seedInfo.archivedAnswerRunJobId})`,
+            );
+          }
+        }
+      }
+
+      // Guard (WeTravel deep-link escape): /job-finder/applications?jobId=<archived> reveals & selects it
+      if (screensToCrawl.includes("Applications") && seedInfo?.archivedAnswerRunJobId) {
+        const deepLinkRevealed = await page
+          .evaluate(async (targetId) => {
+            window.location.hash = `#/job-finder/applications?jobId=${targetId}`;
+            return true;
+          }, seedInfo.archivedAnswerRunJobId)
+          .catch(() => false);
+        if (deepLinkRevealed) {
+          await page.waitForTimeout(550);
+          const revealed = await page
+            .evaluate((targetId) => {
+              const detail = document.querySelector(
+                `main [data-job-detail-id="${targetId}"]`,
+              );
+              return Boolean(
+                detail && (detail.checkVisibility?.() ?? detail.offsetParent !== null),
+              );
+            }, seedInfo.archivedAnswerRunJobId)
+            .catch(() => false);
+          crossScreenSnapshot.archivedDeepLinkRevealed = revealed;
+          if (!revealed) {
+            parityFailures.push(
+              `archived_deep_link_not_revealed(jobId=${seedInfo.archivedAnswerRunJobId})`,
+            );
+          }
+          // Restore active Applications view so downstream captures start clean
+          await page
+            .evaluate(() => {
+              window.location.hash = "#/job-finder/applications";
+            })
+            .catch(() => {});
+          await page.waitForTimeout(300);
+          await ensureApplicationsAllFilter(page).catch(() => {});
+        }
       }
 
       if (crossScreenSnapshot.shortlistedTotal === 0) {
@@ -15836,6 +16112,7 @@ export async function runGateC_GeometryVisual({
       bannerButtonIssues.length === 0 &&
       crampedLists.length === 0 &&
       crossScreenIssues.length === 0 &&
+      parityFailures.length === 0 &&
       (!dismissCheck.tested || dismissCheck.stayedDismissed === true);
 
     results.push(
@@ -15849,10 +16126,11 @@ export async function runGateC_GeometryVisual({
           dismissCheck,
           crossScreenSnapshot,
           crossScreenIssues,
+          parityFailures,
         },
         threshold:
-          "dismissible banners stay dismissed across nav away/back, sensible banner button destinations, cross-screen counts agree (Needs you badge === Workbench; 0 orphaned Activity resumes when Shortlisted=0), list screens >= 45% vh at 1280x720",
-        detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), crossScreenIssues=${crossScreenIssues.length}${crossScreenIssues.length ? ` (${crossScreenIssues.map((i) => i.kind).join(", ")})` : ""}, dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
+          "dismissible banners stay dismissed across nav away/back, sensible banner button destinations, cross-screen counts agree (Needs you badge === Workbench; 0 orphaned Activity resumes when Shortlisted=0), honest Needs you & Shortlisted copy, archived deep-link reveal, re-approved post-skip bulk eligibility, list screens >= 45% vh at 1280x720",
+        detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), crossScreenIssues=${crossScreenIssues.length}${crossScreenIssues.length ? ` (${crossScreenIssues.map((i) => i.kind).join(", ")})` : ""}, parityFailures=${parityFailures.length}${parityFailures.length ? ` (${parityFailures.join(", ")})` : ""}, dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
       }),
     );
 
@@ -20831,6 +21109,47 @@ export async function runGateF_ShellAndCompanion({
 
           await navTo(page, "Settings").catch(() => {});
           await page.waitForTimeout(450);
+          const companionUiTruth = await page
+            .evaluate(async () => {
+              const liveStatus =
+                (await window.nestor?.browser?.companion?.getStatus?.()) ?? null;
+              const root = document.querySelector(
+                "[data-settings-external-browser]",
+              );
+              const pill = root?.querySelector(
+                "[data-external-browser-status]",
+              );
+              const feedback = root?.querySelector(
+                '[data-testid="external-browser-feedback"]',
+              );
+              const inUseCount = root
+                ? [
+                    ...root.querySelectorAll(
+                      'ul[aria-label="Connected browsers"] [data-external-browser-status]',
+                    ),
+                  ].filter((el) =>
+                    /\bIn use\b/i.test(el.textContent || ""),
+                  ).length
+                : 0;
+              return {
+                liveStatus,
+                statusPillText: (pill?.textContent || "").trim(),
+                feedbackText: (feedback?.textContent || "").trim(),
+                inUseCount,
+              };
+            })
+            .catch(() => null);
+          const externalBrowserTruthIssues = companionUiTruth
+            ? evaluateExternalBrowserTruth({
+                status: companionUiTruth.liveStatus,
+                statusPillText: companionUiTruth.statusPillText,
+                inUseCount: companionUiTruth.inUseCount,
+                feedbackText: companionUiTruth.feedbackText,
+              })
+            : [];
+          if (externalBrowserTruthIssues.length > 0) {
+            stalePairError = `external_browser_truth_violation(${externalBrowserTruthIssues.map((i) => i.kind).join(",")})`;
+          }
           settingsCalloutVisible = await page
             .evaluate((browserId) => {
               const el =
