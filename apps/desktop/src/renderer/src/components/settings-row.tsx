@@ -12,9 +12,10 @@ export const SETTINGS_MEASURE_CLASS = "max-w-[calc(70ch+1.5rem+16rem)]";
 
 /**
  * One settings row, the same shape as the switch rows: what it is and why on
- * the left at a reading measure (about 70 characters), the control right
- * after it, and one hairline between rows. Wraps the control under the text when
- * the pane is too narrow for both.
+ * the left at a reading measure (about 70 characters), the control right-aligned
+ * to the end of the shared settings measure (`SETTINGS_MEASURE_CLASS`), and one
+ * hairline between rows. Wraps the control under the text when the pane is too
+ * narrow for both.
  */
 export function SettingsRow(props: {
   label: ReactNode;
@@ -30,7 +31,7 @@ export function SettingsRow(props: {
   return (
     <div
       className={cn(
-        "grid min-w-0 gap-x-6 gap-y-2 border-t border-(--surface-panel-border) py-3 first:border-t-0 first:pt-0 last:pb-0 md:grid-cols-[minmax(0,70ch)_auto] md:items-start md:justify-start",
+        "grid min-w-0 gap-x-6 gap-y-2 border-t border-(--surface-panel-border) py-3 first:border-t-0 first:pt-0 last:pb-0 md:grid-cols-[minmax(0,70ch)_minmax(0,1fr)] md:items-start md:justify-start",
         props.className,
       )}
       data-settings-row
@@ -53,9 +54,9 @@ export function SettingsRow(props: {
           <div className="mt-1 grid gap-2">{props.footer}</div>
         ) : null}
       </div>
-      {/* At the end of the text's measure, like the switch rows: never
-          across a wide empty middle at the pane's far edge. */}
-      <div className="min-w-0">{props.control}</div>
+      {/* Right-aligned flush to the shared settings measure edge (70ch + 1.5rem + 16rem)
+          so controls across App & device, Resumes, and Applying share one vertical rail. */}
+      <div className="flex min-w-0 md:justify-end">{props.control}</div>
     </div>
   );
 }

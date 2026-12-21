@@ -95,6 +95,8 @@ export const TrackerFilterSchema = z
       .max(trackerFilterStatusValues.length)
       .default([]),
     tag: z.string().max(60).nullable().default(null),
+    /** Exact case-insensitive employer filter. */
+    company: z.string().max(200).nullable().optional(),
     /** Words in the title, company or location. */
     text: z.string().max(200).default(""),
     /** Only applications with a reminder or interview due by now. */

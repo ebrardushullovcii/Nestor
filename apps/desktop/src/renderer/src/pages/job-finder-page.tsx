@@ -21,7 +21,7 @@ import {
   UserRound,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { memo, useCallback, useEffect, useRef } from "react";
+import { memo, startTransition, useCallback, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/components/profile/setup/guided-setup-auto-open";
@@ -169,11 +169,14 @@ export function JobFinderPage() {
   const startupContext = useLaunchReads().context;
   const shellMarkedRef = useRef(false);
 
-  // The router wraps a plain navigate in a transition, which rendered the
-  // next screen in 5 ms slices over several frames; a click should land in
-  // the next frame.
+  // Route switches run in a transition so optimistic sidebar highlight paints
+  // on Frame 0 (0ms) without waiting on heavy destination subtree work.
   const navigateDirectly = useCallback(
-    (path: string) => void navigate(path, { flushSync: true }),
+    (path: string) => {
+      startTransition(() => {
+        void navigate(path);
+      });
+    },
     [navigate],
   );
 

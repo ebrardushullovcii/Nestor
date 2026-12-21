@@ -1,5 +1,7 @@
 import { useId } from "react";
 
+import { cn } from "@renderer/lib/cn";
+
 interface ShortcutGroup {
   group: string;
   entries: readonly {
@@ -10,11 +12,23 @@ interface ShortcutGroup {
   }[];
 }
 
-export function ShortcutList({ groups }: { groups: readonly ShortcutGroup[] }) {
+export function ShortcutList({
+  className,
+  groups,
+  omitPlus = false,
+}: {
+  /** Extra classes for the scroll region (a host's own bottom room or fade). */
+  className?: string;
+  groups: readonly ShortcutGroup[];
+  omitPlus?: boolean;
+}) {
   const titleId = useId();
   return (
     <div
-      className="grid min-h-0 content-start gap-5 overflow-y-auto overscroll-contain pr-1"
+      className={cn(
+        "grid min-h-0 content-start gap-4 overflow-y-auto overscroll-contain pr-1 pb-1",
+        className,
+      )}
       data-workspace-shortcuts-list
     >
       {groups.map(({ group, entries }, index) => (
@@ -33,7 +47,7 @@ export function ShortcutList({ groups }: { groups: readonly ShortcutGroup[] }) {
           <ul className="m-0 grid list-none p-0">
             {entries.map((entry) => (
               <li
-                className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-b border-(--surface-panel-border)/60 px-1 py-1.5 last:border-b-0"
+                className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-b border-(--surface-panel-border)/60 px-1 py-1 last:border-b-0"
                 data-workspace-shortcut-row
                 key={entry.rowId}
               >
@@ -66,7 +80,7 @@ export function ShortcutList({ groups }: { groups: readonly ShortcutGroup[] }) {
                           className="flex items-center gap-1"
                           key={`${keycapIndex}:${keycap}`}
                         >
-                          {keycapIndex > 0 ? (
+                          {keycapIndex > 0 && !omitPlus ? (
                             <span
                               aria-hidden="true"
                               className="text-(length:--text-tiny) text-foreground-muted"

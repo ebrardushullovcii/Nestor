@@ -1305,6 +1305,11 @@
   display: none;
 }
 
+/* Dark-mode-only optional paper dimmer control inside ResumePreview. */
+:root[data-theme="light"] [data-resume-dim-toggle] {
+  display: none;
+}
+
 /* Inset the 2px keyboard focus ring on full-bleed list rows so all four edges
    remain crisp inside the panel's `overflow-hidden` clip. */
 [data-list-scroll-region] [data-slot="selectable-row"]:focus-visible {

@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useJobFinderOverlayOwnership } from "@renderer/features/job-finder/lib/job-finder-overlay-ownership";
 import { cleanDescription } from "@renderer/features/job-lists";
 import {
@@ -206,32 +207,49 @@ export function ShortlistJobDetailsButton({
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   useJobFinderOverlayOwnership({ active: open, close, modal: true });
-  const label = postingResult
-    ? "Job details"
+  const eligibilityNote = postingResult
+    ? null
     : job.fit?.limit?.kind === "eligibility_unconfirmed"
       ? "Eligibility unclear"
       : job.fit?.limit?.kind === "eligibility"
         ? "Eligibility concern"
-        : "Job details";
+        : null;
+  // The dot's meaning in one plain sentence: what the fit read found about
+  // eligibility, and where the full explanation lives.
+  const explanation = job.fit?.eligibility?.explanation.trim();
+  const hint = eligibilityNote
+    ? `${eligibilityNote}: ${
+        explanation ||
+        (job.fit?.limit?.kind === "eligibility_unconfirmed"
+          ? "the posting doesn’t say clearly whether you can work where it requires."
+          : "the posting may require work authorization or a location you haven’t listed.")
+      } Open Job details for the full posting.`
+    : "Read the full posting, its requirements and why it fits";
   return (
     <>
-      <Button
-        aria-haspopup="dialog"
-        aria-label={label}
-        onClick={() => setOpen(true)}
-        size="xs"
-        title={label}
-        variant="ghost"
-      >
-        <BriefcaseBusiness aria-hidden />
-        <span
-          className={
-            label === "Job details" ? "hidden @2xl/resume:inline" : undefined
+      <HintTip content={hint}>
+        <Button
+          aria-haspopup="dialog"
+          aria-label={
+            eligibilityNote ? `Job details (${eligibilityNote.toLowerCase()})` : "Job details"
           }
+          onClick={() => setOpen(true)}
+          size="xs"
+          variant="ghost"
         >
-          {label}
-        </span>
-      </Button>
+          <BriefcaseBusiness aria-hidden />
+          <span className="hidden @2xl/resume:inline">Job details</span>
+          <span
+            aria-hidden="true"
+            className={
+              eligibilityNote
+                ? "size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                : "size-1.5 shrink-0 rounded-full opacity-0"
+            }
+            data-eligibility-dot={eligibilityNote ? "" : undefined}
+          />
+        </Button>
+      </HintTip>
       <Dialog
         open={open}
         onClose={close}

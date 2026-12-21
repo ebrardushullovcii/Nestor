@@ -19,6 +19,35 @@ function trimNullableText(value: string | null): string | null {
 
 type IdentityTextField = Exclude<keyof ResumeDraftIdentity, "additionalLinks">;
 
+function normalizeUrlKey(value: string | null | undefined): string {
+  return (value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//u, "")
+    .replace(/^www\./u, "")
+    .replace(/\/+$/u, "");
+}
+
+function dedupeAdditionalLinks(identity: ResumeDraftIdentity): string[] {
+  const dedicated = new Set(
+    [
+      identity.portfolioUrl,
+      identity.linkedinUrl,
+      identity.githubUrl,
+      identity.personalWebsiteUrl,
+    ]
+      .map(normalizeUrlKey)
+      .filter(Boolean),
+  );
+  const seen = new Set<string>();
+  return identity.additionalLinks.filter((entry) => {
+    const key = normalizeUrlKey(entry);
+    if (!key || dedicated.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function normalizeLinkList(value: string): string[] {
   return value
     .split(/\r?\n/)
@@ -75,11 +104,12 @@ export function ResumeIdentityEditor(props: ResumeIdentityEditorProps) {
   };
 
   // The links box keeps its own text so Enter can start a new line before the
-  // next link is typed; the saved list drops blank lines.
-  const [linksText, setLinksText] = useState(() =>
-    identity.additionalLinks.join("\n"),
-  );
-  const savedLinksKey = identity.additionalLinks.join("\n");
+  // next link is typed; the saved list drops blank lines. Exclude URLs already
+  // shown in dedicated Portfolio/LinkedIn/GitHub/Website fields so the editor
+  // never shows duplicate copies of the same link.
+  const uniqueAdditionalLinks = dedupeAdditionalLinks(identity);
+  const savedLinksKey = uniqueAdditionalLinks.join("\n");
+  const [linksText, setLinksText] = useState(() => savedLinksKey);
   useEffect(() => {
     setLinksText((current) =>
       normalizeLinkList(current).join("\n") === savedLinksKey
@@ -228,7 +258,9 @@ export function ResumeIdentityEditor(props: ResumeIdentityEditorProps) {
           />
         </Field>
 
-        <div className="grid gap-3 md:grid-cols-2">
+        {/* A headline is a sentence and a location a few words: the
+            headline takes two thirds, so it reads whole at 1280×720. */}
+        <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <Field>
             <FieldLabel htmlFor="resume_identity_headline">Headline</FieldLabel>
             <Input

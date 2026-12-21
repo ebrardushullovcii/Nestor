@@ -50,7 +50,7 @@ function Fact(props: { label: string; children: ReactNode }) {
   return (
     <div className="contents">
       <dt className="text-foreground-soft">{props.label}</dt>
-      <dd className="min-w-0 break-words text-foreground">{props.children}</dd>
+      <dd className="min-w-0 wrap-anywhere text-foreground">{props.children}</dd>
     </div>
   );
 }
@@ -234,7 +234,7 @@ export function JobPosting(props: {
           </div>
           <div className="grid max-w-prose gap-2.5 text-(length:--text-description) leading-6 text-foreground-soft">
             {paragraphs.map((paragraph, index) => (
-              <p className="whitespace-pre-line break-words" key={index}>
+              <p className="whitespace-pre-line wrap-anywhere" key={index}>
                 {paragraph}
               </p>
             ))}

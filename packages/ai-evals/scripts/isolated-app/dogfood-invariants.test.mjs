@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,10 +10,12 @@ import { deflateSync } from "node:zlib";
 import {
   DOGFOOD_PRESETS,
   buildLaunchEnv,
+  collectSupplementaryCaptures,
   computeInstallEligibility,
   extractAllowedAiHosts,
   parseDogfoodArgs,
   reconcileVerdictGates,
+  renderReportMarkdown,
 } from "./dogfood.mjs";
 import {
   DOGFOOD_AREAS,
@@ -35,6 +37,7 @@ import {
   auditResumeText,
   buildFfmpegSmoothnessArgs,
   checkRegionPainted,
+  classifySmoothnessGaps,
   clusterVerticalRows,
   compositeOverOpaque,
   computeContrastRatio,
@@ -43,15 +46,35 @@ import {
   computeSmoothnessFrameMetrics,
   computeTrailingScrollVoid,
   createCompanionPairingClientCrypto,
+  detectPdfLigatureSplits,
+  evaluateCompanionStalenessOutcome,
+  evaluateCrossScreenCounts,
+  evaluateActivityDrawerBottomClipping,
   evaluateAuditOutcome,
+  evaluateDenseActionRowBudget,
+  evaluateDetailAtomicFrames,
+  evaluateDetailHorizontalOverflow,
+  evaluateHeaderBadgeLabelOverlaps,
+  evaluateHonestSiteStatusCopy,
+  evaluateNeedsYouFirstOpenTaskAboveFold,
+  evaluatePrimaryButtonHealth,
+  evaluateRouteSwitchTelemetry,
+  evaluateShortcutsDialogBottomClip,
   evaluateSurfaceCalmSnapshot,
   evaluateTitleTruncationSnapshot,
+  evaluateToggleDriftPx,
+  evaluateToolbarCountEchoes,
+  evaluateTooltipHygieneSnapshot,
+  evaluateUnconfiguredAiSetupAboveFold,
   findOrphanWarningDots,
   findOverlappingControls,
+  findWindowedRowPackingIssues,
   isAppGeneratedResumePdf,
   isWarmAmberTone,
+  pairRouteSwitchesWithFrames,
   parseCssColor,
   scanForRawDevText,
+  shouldSkipEmptySmoothnessPane,
   toFileImportHref,
 } from "./dogfood-invariants.mjs";
 
@@ -1952,4 +1975,977 @@ test("computeTrailingScrollVoid ignores non-scrollable empty screens while catch
   assert.equal(healthyScrollable.scrollablePx, 830);
   assert.equal(healthyScrollable.voidPx, 73);
   assert.equal(healthyScrollable.ok, true);
+});
+
+test("findWindowedRowPackingIssues ignores offscreen pinned active row while catching visible packing gaps", () => {
+  // Pinned activeIndex=0 row at y=0 (offscreen above scrolled viewport 1000..1500)
+  // alongside tightly packed visible rows 15, 16, 17 -> 0 packing issues!
+  const withPinnedOffscreen = findWindowedRowPackingIssues([
+    {
+      pane: "Find jobs",
+      parentKey: "Find jobs:p1",
+      rowId: "11000",
+      index: 0,
+      isPinnedOffscreen: true,
+      top: 0,
+      bottom: 91,
+      height: 91,
+      clipTop: 1000,
+      clipBottom: 1500,
+    },
+    {
+      pane: "Find jobs",
+      parentKey: "Find jobs:p1",
+      rowId: "12354",
+      index: 15,
+      isPinnedOffscreen: false,
+      top: 1027.5,
+      bottom: 1118.5,
+      height: 91,
+      clipTop: 1000,
+      clipBottom: 1500,
+    },
+    {
+      pane: "Find jobs",
+      parentKey: "Find jobs:p1",
+      rowId: "12355",
+      index: 16,
+      isPinnedOffscreen: false,
+      top: 1118.5,
+      bottom: 1209.5,
+      height: 91,
+      clipTop: 1000,
+      clipBottom: 1500,
+    },
+  ]);
+  assert.equal(withPinnedOffscreen.length, 0);
+
+  // Real consecutive row gap inside visible viewport -> MUST FAIL
+  const realConsecutiveGap = findWindowedRowPackingIssues([
+    {
+      pane: "Find jobs",
+      parentKey: "Find jobs:p1",
+      rowId: "12354",
+      index: 15,
+      isPinnedOffscreen: false,
+      top: 1027.5,
+      bottom: 1118.5,
+      height: 91,
+      clipTop: 1000,
+      clipBottom: 1500,
+    },
+    {
+      pane: "Find jobs",
+      parentKey: "Find jobs:p1",
+      rowId: "12355",
+      index: 16,
+      isPinnedOffscreen: false,
+      top: 1132.5,
+      bottom: 1223.5,
+      height: 91,
+      clipTop: 1000,
+      clipBottom: 1500,
+    },
+  ]);
+  assert.equal(realConsecutiveGap.length, 1);
+  assert.equal(realConsecutiveGap[0].gapPx, 14);
+
+  // Missing row inside the visible viewport (index 15 -> 17 both visible) -> MUST FAIL
+  const missingVisibleRow = findWindowedRowPackingIssues([
+    {
+      pane: "Find jobs",
+      parentKey: "Find jobs:p1",
+      rowId: "12354",
+      index: 15,
+      isPinnedOffscreen: false,
+      top: 1027.5,
+      bottom: 1118.5,
+      height: 91,
+      clipTop: 1000,
+      clipBottom: 1500,
+    },
+    {
+      pane: "Find jobs",
+      parentKey: "Find jobs:p1",
+      rowId: "12356",
+      index: 17,
+      isPinnedOffscreen: false,
+      top: 1209.5,
+      bottom: 1300.5,
+      height: 91,
+      clipTop: 1000,
+      clipBottom: 1500,
+    },
+  ]);
+  assert.equal(missingVisibleRow.length, 1);
+  assert.equal(missingVisibleRow[0].gapPx, 91);
+});
+
+test("shouldSkipEmptySmoothnessPane skips static non-scrollable panes and keeps scrollable panes", () => {
+  assert.equal(shouldSkipEmptySmoothnessPane(null), true);
+  assert.equal(
+    shouldSkipEmptySmoothnessPane({ found: false, maxScrollTop: 0 }),
+    true,
+  );
+  assert.equal(
+    shouldSkipEmptySmoothnessPane({ found: true, maxScrollTop: 0 }),
+    true,
+  );
+  assert.equal(
+    shouldSkipEmptySmoothnessPane({ found: true, maxScrollTop: 640 }),
+    false,
+  );
+});
+
+test("durable capability guards catch Needs you buried tasks, Applications detail overflow, Settings AI below fold, and Activity bottom clipping", () => {
+  // 1) Needs you: open tasks buried below fold under completed history cards
+  const buriedNeedsYou = evaluateNeedsYouFirstOpenTaskAboveFold({
+    openTaskCount: 3,
+    firstOpenTaskTopPx: 740,
+    viewportHeight: 720,
+  });
+  assert.equal(buriedNeedsYou?.kind, "needs_you_open_tasks_below_fold");
+  assert.equal(
+    evaluateNeedsYouFirstOpenTaskAboveFold({
+      openTaskCount: 3,
+      firstOpenTaskTopPx: 210,
+      viewportHeight: 720,
+    }),
+    null,
+  );
+  assert.equal(
+    evaluateNeedsYouFirstOpenTaskAboveFold({
+      openTaskCount: 0,
+      firstOpenTaskTopPx: null,
+      viewportHeight: 720,
+    }),
+    null,
+  );
+
+  // 2) Applications: detail prose / Submission record URL horizontal clipping
+  const detailOverflow = evaluateDetailHorizontalOverflow([
+    {
+      screen: "Applications:Detail",
+      tag: "p",
+      scrollWidth: 680,
+      clientWidth: 420,
+      right: 1280,
+      containerRight: 1240,
+      excerpt: "https://job-boards.greenhouse.io/zonecompanysoftwareconsultingllc/jobs/550374",
+    },
+    {
+      screen: "Applications:Detail",
+      tag: "p",
+      scrollWidth: 420,
+      clientWidth: 420,
+      right: 1220,
+      containerRight: 1240,
+      excerpt: "Cleanly wrapped note",
+    },
+  ]);
+  assert.equal(detailOverflow.length, 1);
+  assert.equal(detailOverflow[0].kind, "detail_horizontal_overflow");
+  assert.equal(detailOverflow[0].overflowPx, 260);
+
+  // 3) Settings > AI: unconfigured API key input pushed below 720px fold
+  const buriedAiSetup = evaluateUnconfiguredAiSetupAboveFold({
+    hasApiKey: false,
+    apiKeyControlTopPx: 810,
+    providerControlTopPx: 620,
+    viewportHeight: 720,
+  });
+  assert.equal(buriedAiSetup?.kind, "settings_ai_setup_below_fold");
+  assert.equal(
+    evaluateUnconfiguredAiSetupAboveFold({
+      hasApiKey: false,
+      apiKeyControlTopPx: 540,
+      providerControlTopPx: 320,
+      viewportHeight: 720,
+    }),
+    null,
+  );
+  assert.equal(
+    evaluateUnconfiguredAiSetupAboveFold({
+      hasApiKey: true,
+      apiKeyControlTopPx: 920,
+      providerControlTopPx: 760,
+      viewportHeight: 720,
+    }),
+    null,
+  );
+
+  // 4) Activity drawer bottom row clipped when scrolled to bottom
+  const clippedActivity = evaluateActivityDrawerBottomClipping({
+    panelBottom: 620,
+    lastRowBottom: 642,
+    viewportHeight: 720,
+  });
+  assert.equal(clippedActivity?.kind, "activity_drawer_bottom_clipped");
+  assert.equal(
+    evaluateActivityDrawerBottomClipping({
+      panelBottom: 620,
+      lastRowBottom: 604,
+      viewportHeight: 720,
+    }),
+    null,
+  );
+});
+
+test("Round 4 harness upgrades catch clipped placeholders, cross-screen count mismatches, and classify smoothness gaps", () => {
+  // 1) Clipped input placeholder (`D2`)
+  const clipped = evaluateTitleTruncationSnapshot(
+    {
+      inputPlaceholders: [
+        { placeholder: "Company or role", innerWidth: 74, placeholderWidth: 96 },
+        { placeholder: "Filter…", innerWidth: 74, placeholderWidth: 38 },
+      ],
+    },
+    { screenName: "Applications", viewportWidth: 1280 },
+  );
+  assert.equal(clipped.length, 1);
+  assert.equal(clipped[0].kind, "input_placeholder_clipped");
+  assert.equal(clipped[0].rule, "D2");
+
+  // 2) Cross-screen counts
+  assert.deepEqual(
+    evaluateCrossScreenCounts({
+      headerNeedsYouBadge: 3,
+      needsYouWorkbenchCount: 3,
+      shortlistedTotal: 0,
+      activityResumeWaitingCount: 0,
+    }),
+    [],
+  );
+  const badCounts = evaluateCrossScreenCounts({
+    headerNeedsYouBadge: 48,
+    needsYouWorkbenchCount: 45,
+    shortlistedTotal: 0,
+    activityResumeWaitingCount: 272,
+  });
+  assert.equal(badCounts.length, 2);
+  assert.equal(badCounts[0].kind, "needs_you_badge_vs_workbench_mismatch");
+  assert.equal(
+    badCounts[1].kind,
+    "orphaned_activity_resumes_when_shortlisted_empty",
+  );
+
+  // 3) Smoothness gap classification with input timestamps
+  const frames = [
+    { index: 0, tsMs: 1000, deltaMs: 0 },
+    { index: 1, tsMs: 1017, deltaMs: 17 },
+    { index: 2, tsMs: 1034, deltaMs: 17 },
+    { index: 3, tsMs: 1290, deltaMs: 256 }, // aligns with nav_start at offset 40ms..260ms
+    { index: 4, tsMs: 1310, deltaMs: 20 },
+    { index: 5, tsMs: 1470, deltaMs: 160 }, // mid-scroll hitch at offset 310ms..470ms
+  ];
+  const inputs = [{ tsMs: 1050, offsetMs: 50, kind: "nav_start", screen: "Applications" }];
+  const classified = classifySmoothnessGaps(frames, inputs, 1000);
+  assert.equal(classified.transitionMaxGapMs, 256);
+  assert.equal(classified.midScrollMaxGapMs, 160);
+  assert.equal(classified.midScrollOver100msCount, 1);
+});
+
+test("Round 8 council harness upgrades catch blank detail frames, toggle drift, stray detail separators, bare Incomplete status, Settings right-edge drift, and historical PDF provenance", () => {
+  // 1) Atomic detail header+body synchronization (`evaluateDetailAtomicFrames`)
+  const atomicPass = evaluateDetailAtomicFrames(
+    [
+      { headerJobId: "101", bodyJobId: "101", bodyTextLen: 320, bodyEmpty: false },
+      { headerJobId: "202", bodyJobId: "202", bodyTextLen: 28, bodyEmpty: false },
+    ],
+    { screenName: "Find jobs:row1->row2" },
+  );
+  assert.equal(atomicPass.ok, true);
+  assert.equal(atomicPass.mismatches.length, 0);
+  assert.equal(atomicPass.emptyBodyFrames.length, 0);
+
+  const atomicFail = evaluateDetailAtomicFrames(
+    [
+      { headerJobId: "202", bodyJobId: "202", bodyTextLen: 0, bodyEmpty: true },
+      { headerJobId: "202", bodyJobId: "101", bodyTextLen: 240, bodyEmpty: false },
+    ],
+    { screenName: "Find jobs:row1->row2" },
+  );
+  assert.equal(atomicFail.ok, false);
+  assert.equal(atomicFail.emptyBodyFrames.length, 1);
+  assert.equal(atomicFail.mismatches.length, 1);
+
+  // 2) Stateful toolbar toggle horizontal stability (`evaluateToggleDriftPx`)
+  const steadyToggle = evaluateToggleDriftPx(
+    [
+      { key: "query_input", left: 260, right: 620 },
+      { key: "search_toggle_btn", left: 1120, right: 1248 },
+    ],
+    [
+      { key: "query_input", left: 260, right: 620 },
+      { key: "search_toggle_btn", left: 1120, right: 1248 },
+    ],
+    { label: "Search<->Stop", maxDriftPx: 2 },
+  );
+  assert.equal(steadyToggle.ok, true);
+  assert.equal(steadyToggle.maxDriftPx, 0);
+
+  const driftedToggle = evaluateToggleDriftPx(
+    [{ key: "search_toggle_btn", left: 1136, right: 1248 }],
+    [{ key: "search_toggle_btn", left: 1120, right: 1248 }],
+    { label: "Search<->Stop", maxDriftPx: 2 },
+  );
+  assert.equal(driftedToggle.ok, false);
+  assert.equal(driftedToggle.maxDriftPx, 16);
+
+  // 3) Detail header stray leading "·" & bare "Incomplete" FitText status
+  const trunc = evaluateTitleTruncationSnapshot(
+    {
+      detailStraySeparators: [{ text: "Long Employer Name · Remote" }],
+      bareIncompleteStatuses: [{ text: "Incomplete" }],
+    },
+    { screenName: "Find jobs", viewportWidth: 1280 },
+  );
+  assert.equal(trunc.length, 2);
+  assert.equal(trunc[0].kind, "detail_header_stray_leading_separator");
+  assert.equal(trunc[1].kind, "search_status_bare_incomplete");
+
+  // 4) Settings > Applying right-edge alignment aggregation
+  const geom = auditControlGeometryAndDividers(
+    {
+      settingsAlignments: [{ section: "Settings > Applying", spreadPx: 68 }],
+    },
+    { screenName: "Settings:Applying" },
+  );
+  assert.equal(geom.totalIssues, 1);
+  assert.equal(geom.settingsAlignments[0].spreadPx, 68);
+
+  // 5) Council brief labels pre-existing historical PDFs honestly
+  const brief = renderCouncilBriefMarkdown({
+    verdict: { sha: "abc1234", passed: true, scope: "full", areas: ["shortlisted"] },
+    pdfs: [
+      {
+        fileName: "resume-01.pdf",
+        pageCount: 2,
+        fresh: false,
+        source: "historical_db",
+        modifiedAt: "2026-12-10T12:00:00.000Z",
+      },
+    ],
+  });
+  assert.match(brief, /historical DB file, modified 2026-12-10/);
+  assert.match(brief, /source: "historical_db"/);
+});
+
+test("Round 9 harness upgrades: route-switch telemetry, tagged gap causes, tooltip hygiene, count-echo/honest-copy/dense-row evaluators, header badgeSignature, and historical PDF report notes", () => {
+  // 1) evaluateRouteSwitchTelemetry
+  const fastSwitches = evaluateRouteSwitchTelemetry([
+    { route: "/job-finder/discovery", clickTsMs: 1000, paintTsMs: 1032, feedbackMs: 8 },
+    { route: "/job-finder/applications", clickTsMs: 2000, paintTsMs: 2044, feedbackMs: 12 },
+  ]);
+  assert.equal(fastSwitches.ok, true);
+  assert.equal(fastSwitches.maxClickToPaintMs, 44);
+  assert.equal(fastSwitches.maxFeedbackMs, 12);
+
+  const slowSwitches = evaluateRouteSwitchTelemetry([
+    { route: "/job-finder/review-queue", clickTsMs: 3000, paintTsMs: 3220, feedbackMs: 85 },
+  ]);
+  assert.equal(slowSwitches.ok, false);
+  const swKinds = new Set(slowSwitches.violations.map((v) => v.kind));
+  assert.ok(swKinds.has("route_switch_click_to_paint_slow"));
+  assert.ok(swKinds.has("route_switch_feedback_slow"));
+
+  // 2) classifySmoothnessGaps cause tagging (route_switch, shortlisted_row_click, wheel_scroll, idle_before_click)
+  const taggedFrames = [
+    { index: 0, tsMs: 1000, deltaMs: 0 },
+    { index: 1, tsMs: 1200, deltaMs: 200 }, // nav_start at offset 50ms -> route_switch
+    { index: 2, tsMs: 1230, deltaMs: 30 },
+    { index: 3, tsMs: 1410, deltaMs: 180 }, // inside scroll_start..scroll_end -> wheel_scroll
+    { index: 4, tsMs: 1580, deltaMs: 170 }, // after scroll_end, no click -> idle_before_click
+    { index: 5, tsMs: 1760, deltaMs: 180 }, // row_click at offset 600ms -> shortlisted_row_click
+  ];
+  const taggedInputs = [
+    { tsMs: 1050, offsetMs: 50, kind: "nav_start", screen: "Applications" },
+    { tsMs: 1220, offsetMs: 220, kind: "scroll_start", screen: "Applications" },
+    { tsMs: 1420, offsetMs: 420, kind: "scroll_end", screen: "Applications" },
+    { tsMs: 1620, offsetMs: 620, kind: "row_click", screen: "Shortlisted" },
+  ];
+  const taggedRes = classifySmoothnessGaps(taggedFrames, taggedInputs, 1000);
+  const causesByFrame = Object.fromEntries(
+    taggedRes.classifiedOver100ms.map((item) => [item.frameIndex, item.cause]),
+  );
+  assert.equal(causesByFrame[1], "route_switch");
+  assert.equal(causesByFrame[3], "wheel_scroll");
+  assert.equal(causesByFrame[4], "idle_before_click");
+  assert.equal(causesByFrame[5], "shortlisted_row_click");
+
+  // 3) evaluateTooltipHygieneSnapshot (D3/S4)
+  assert.deepEqual(
+    evaluateTooltipHygieneSnapshot(
+      {
+        dualTitleTriggers: [],
+        liveTooltipProbes: [
+          {
+            triggerLabel: "Search",
+            appeared: true,
+            appearMs: 340,
+            rect: { left: 820, top: 48, right: 980, bottom: 76 },
+            viewportWidth: 1280,
+            viewportHeight: 720,
+          },
+        ],
+        orphanedTooltipCountAfterNav: 0,
+      },
+      { screenName: "Shell" },
+    ),
+    [],
+  );
+  const badTip = evaluateTooltipHygieneSnapshot(
+    {
+      dualTitleTriggers: [
+        { tag: "button", label: "Browser", titleAttr: "Browser · Ready" },
+      ],
+      liveTooltipProbes: [
+        {
+          triggerLabel: "Needs you",
+          appeared: true,
+          appearMs: 650,
+          rect: { left: 1180, top: 4, right: 1278, bottom: 32 },
+          viewportWidth: 1280,
+          viewportHeight: 720,
+        },
+      ],
+      orphanedTooltipCountAfterNav: 1,
+    },
+    { screenName: "Shell" },
+  );
+  const tipKinds = new Set(badTip.map((v) => v.kind));
+  assert.ok(tipKinds.has("dual_native_title_and_tooltip_trigger"));
+  assert.ok(tipKinds.has("tooltip_appear_slow"));
+  assert.ok(tipKinds.has("tooltip_viewport_margin_violation"));
+  assert.ok(tipKinds.has("orphaned_tooltip_after_nav"));
+
+  // 4) evaluateToolbarCountEchoes
+  assert.deepEqual(
+    evaluateToolbarCountEchoes(
+      [{ label: "Applications", items: ["All 419", "Applying 12", "All stages"] }],
+      { screenName: "Applications" },
+    ),
+    [],
+  );
+  const countEcho = evaluateToolbarCountEchoes(
+    [{ label: "Applications", items: ["All 419", "All stages (419)", "Applying 12"] }],
+    { screenName: "Applications" },
+  );
+  assert.equal(countEcho.length, 1);
+  assert.equal(countEcho[0].kind, "duplicate_toolbar_count_echo");
+  assert.equal(countEcho[0].count, 419);
+
+  // 5) evaluateHonestSiteStatusCopy
+  assert.deepEqual(
+    evaluateHonestSiteStatusCopy(
+      [{ screen: "Find jobs", text: "113 sites failed to respond · 2 sites need sign-in" }],
+      { screenName: "Find jobs" },
+    ),
+    [],
+  );
+  const dishonestSite = evaluateHonestSiteStatusCopy(
+    [{ screen: "Find jobs", text: "Search paused · 113 sites unread" }],
+    { screenName: "Find jobs" },
+  );
+  assert.equal(dishonestSite.length, 1);
+  assert.equal(dishonestSite[0].kind, "dishonest_unread_site_status");
+
+  // 6) evaluateDenseActionRowBudget (Needs you uncertain-send rows at 1280px)
+  assert.deepEqual(
+    evaluateDenseActionRowBudget(
+      [{ label: "Aurora Systems", actionButtonCount: 3, rowWidth: 1000, clusterWidth: 360 }],
+      { screenName: "Needs you", viewportWidth: 1280 },
+    ),
+    [],
+  );
+  const crowdedRows = evaluateDenseActionRowBudget(
+    [{ label: "Aurora Systems", actionButtonCount: 4, rowWidth: 1000, clusterWidth: 480 }],
+    { screenName: "Needs you", viewportWidth: 1280 },
+  );
+  const crowdKinds = new Set(crowdedRows.map((v) => v.kind));
+  assert.ok(crowdKinds.has("dense_action_row_too_many_buttons"));
+  assert.ok(crowdKinds.has("dense_action_row_cluster_too_wide"));
+
+  // 7) computeHeaderDriftPx strictly catches header shifts even when Activity badge appears/clears
+  const badgeDrift = computeHeaderDriftPx([
+    {
+      route: "Resting:before_search",
+      badgeSignature: "needs you:5",
+      buttons: [
+        { key: "search", left: 820, right: 900 },
+        { key: "activity", left: 904, right: 990 },
+      ],
+    },
+    {
+      route: "Find jobs",
+      badgeSignature: "activity:1|needs you:5",
+      buttons: [
+        { key: "search", left: 796, right: 876 },
+        { key: "activity", left: 880, right: 990 },
+      ],
+    },
+  ]);
+  assert.equal(badgeDrift.maxDriftPx, 24);
+
+  const cornerBadgeStable = computeHeaderDriftPx([
+    {
+      route: "Resting:before_search",
+      badgeSignature: "needs you:5",
+      buttons: [
+        { key: "search", left: 820, right: 900 },
+        { key: "activity", left: 904, right: 990 },
+      ],
+    },
+    {
+      route: "Find jobs",
+      badgeSignature: "activity:1|needs you:5",
+      buttons: [
+        { key: "search", left: 820, right: 900 },
+        { key: "activity", left: 904, right: 990 },
+      ],
+    },
+  ]);
+  assert.equal(cornerBadgeStable.maxDriftPx, 0);
+
+  // 8) renderReportMarkdown surfaces historical pre-existing PDF findings cleanly
+  const reportMd = renderReportMarkdown(
+    {
+      sha: "abc1234",
+      dirty: false,
+      mode: "full",
+      scope: "full",
+      passed: true,
+      areas: ["shortlisted"],
+      network: "block",
+      host: "mac",
+      platform: "darwin",
+      dataKind: "real_profile_clone",
+      dbBytes: 1024 * 1024,
+      aiMode: "scripted",
+      loadOn: true,
+      startedAt: "2026-12-20T00:00:00Z",
+      finishedAt: "2026-12-20T00:05:00Z",
+      gates: [],
+    },
+    {
+      pdfs: [
+        {
+          fileName: "old-resume.pdf",
+          fresh: false,
+          modifiedAt: "2026-12-01T00:00:00Z",
+          hardFailures: [{ rule: "leaked_profile_record", excerpt: "profile record" }],
+          councilFlags: [],
+        },
+      ],
+    },
+  );
+  assert.match(reportMd, /Historical PDF Quality Notes \(Pre-Existing, fresh: false\)/);
+  assert.match(reportMd, /old-resume\.pdf.*\(historical pre-existing PDF, fresh: false/);
+  assert.match(reportMd, /leaked_profile_record/);
+
+  // 9) renderCouncilBriefMarkdown notes resting real-profile vs post-active-load captures & capped viewports
+  const splitBrief = renderCouncilBriefMarkdown({
+    verdict: { sha: "abc1234", passed: true, scope: "full", areas: ["home"] },
+    manifest: {
+      screenshots: [
+        {
+          id: "resting-home-1280x720",
+          area: "home",
+          screen: "Home",
+          state: "resting-real-profile",
+          phase: "resting_real_state",
+          theme: "light",
+          viewport: "1280x720",
+          relativePath: "screenshots/evidence-resting-home-1280x720.png",
+        },
+        {
+          id: "home-1440x900",
+          area: "home",
+          screen: "Home",
+          state: "default",
+          phase: "post_active_load_stress",
+          theme: "light",
+          viewport: "1440x843",
+          requestedViewport: "1440x900",
+          relativePath: "screenshots/evidence-home-1440x843.png",
+        },
+      ],
+      clips: [
+        {
+          id: "smoothness-10s-30fps",
+          mp4RelativePath: "clips/smoothness-10s-30fps.mp4",
+          metricsRelativePath: "clips/smoothness-metrics.json",
+          frames: 240,
+          maxGapMs: 66,
+          routeSwitchMaxClickToPaintMs: 32,
+        },
+      ],
+      pdfs: [],
+    },
+  });
+  assert.match(splitBrief, /Real-profile capture split/);
+  assert.match(splitBrief, /Display viewport note/);
+  assert.match(splitBrief, /routeClickToPaintMax=32ms/);
+});
+
+test("Round 9 harness fixes: capture-ts route pairing, companion UNEXERCISED, primary CTA guard, PDF ligature sensor, supplementary manifest index", () => {
+  // 1) pairRouteSwitchesWithFrames MUST pair on capture tsMs >= clickTsMs (never receivedAtMs)
+  const clickTs = 1_700_000_001_000;
+  const frames = [
+    // Captured 32ms BEFORE click, delivered 13ms AFTER click — MUST be skipped!
+    { tsMs: clickTs - 32, receivedAtMs: clickTs + 13 },
+    // Captured 18ms BEFORE click, delivered 20ms AFTER click — MUST be skipped!
+    { tsMs: clickTs - 18, receivedAtMs: clickTs + 20 },
+    // First frame genuinely captured AFTER click (+42.4ms)
+    { tsMs: clickTs + 42.4, receivedAtMs: clickTs + 55 },
+    { tsMs: clickTs + 75.8, receivedAtMs: clickTs + 88 },
+  ];
+  const paired = pairRouteSwitchesWithFrames(
+    [{ route: "/job-finder/review-queue", screen: "Shortlisted", clickTsMs: clickTs, feedbackMs: 12 }],
+    frames,
+  );
+  assert.equal(paired.length, 1);
+  assert.equal(paired[0].paintTsMs, clickTs + 42.4);
+  assert.equal(paired[0].clickToPaintMs, 42.4);
+  const telemetryPass = evaluateRouteSwitchTelemetry(paired);
+  assert.equal(telemetryPass.ok, true);
+  assert.equal(telemetryPass.maxClickToPaintMs, 42.4);
+
+  const slowPaired = pairRouteSwitchesWithFrames(
+    [{ route: "/job-finder/applications", screen: "Applications", clickTsMs: clickTs, feedbackMs: 14 }],
+    [{ tsMs: clickTs + 210, receivedAtMs: clickTs + 225 }],
+  );
+  const telemetryFail = evaluateRouteSwitchTelemetry(slowPaired);
+  assert.equal(telemetryFail.ok, false);
+  assert.equal(telemetryFail.maxClickToPaintMs, 210);
+
+  // 2) evaluateCompanionStalenessOutcome: Real profile without connected stale browser reports UNEXERCISED (never vacuous PASS)
+  const realUnexercised = evaluateCompanionStalenessOutcome({
+    isSyntheticSeed: false,
+    relayRunning: true,
+    buildInfoMatches: true,
+    staleCheckOk: false,
+    staleConnected: false,
+  });
+  assert.equal(realUnexercised.status, "UNEXERCISED");
+  assert.equal(realUnexercised.required, false);
+
+  const realRelayDown = evaluateCompanionStalenessOutcome({
+    isSyntheticSeed: false,
+    relayRunning: false,
+    buildInfoMatches: true,
+    staleCheckOk: false,
+    staleConnected: false,
+  });
+  assert.equal(realRelayDown.status, "FAIL");
+  assert.equal(realRelayDown.required, true);
+
+  const synthPass = evaluateCompanionStalenessOutcome({
+    isSyntheticSeed: true,
+    relayRunning: true,
+    buildInfoMatches: true,
+    staleCheckOk: true,
+    staleConnected: true,
+  });
+  assert.equal(synthPass.status, "PASS");
+  assert.equal(synthPass.required, true);
+
+  // 3) evaluatePrimaryButtonHealth (X1/C4): catches mid-fade 2.31:1 Shortlist [S] and unexplained disabled primary buttons
+  const primaryViolations = evaluatePrimaryButtonHealth(
+    [
+      { label: "Approve", disabled: false, pending: false, contrastRatio: 6.4, fg: "rgb(255, 255, 255)", bg: "rgb(28, 92, 68)" },
+      { label: "Shortlist [S]", disabled: false, pending: false, contrastRatio: 2.31, fg: "rgb(255, 255, 255)", bg: "rgb(149, 181, 167)", opacity: 0.45 },
+      { label: "Apply now", disabled: true, pending: false, contrastRatio: 2.8, title: "", ariaDescribedByText: "", hasHintTrigger: false, hasExplicitStatusText: false },
+      { label: "Finish setup", disabled: true, pending: false, contrastRatio: 2.8, hasHintTrigger: true },
+      { label: "Save changes", disabled: true, pending: true, contrastRatio: 2.8 },
+      { label: "Already shortlisted", disabled: true, pending: false, contrastRatio: 2.8, hasExplicitStatusText: true },
+    ],
+    { screenName: "Find jobs@1050x760", theme: "light" },
+  );
+  assert.equal(primaryViolations.length, 2);
+  assert.equal(primaryViolations[0].kind, "primary_button_low_contrast");
+  assert.equal(primaryViolations[0].text, "Shortlist [S]");
+  assert.equal(primaryViolations[0].ratio, 2.31);
+  assert.equal(primaryViolations[1].kind, "primary_button_unexplained_disabled");
+  assert.equal(primaryViolations[1].text, "Apply now");
+
+  // 4) detectPdfLigatureSplits (gate_e): catches split fi/fl/ffi/ffl words with zero false positives on normal prose
+  const cleanResume =
+    "Proficient in TypeScript workflows, verified by Chief Security Officer at Orderific in Miami, FL using Rust FFI, Wi-Fi, Wi Fi routers, and 12 fl oz bottles.";
+  assert.deepEqual(detectPdfLigatureSplits(cleanResume), []);
+
+  const brokenResume =
+    "Experienced engineer pro fi cient in distributed work fl ow automation, veri fi ed as Chief Security Of fi cer at Orderi fi c, delivering e ffi cient solutions from fi rst principles with fl exible tooling.";
+  const splitHits = detectPdfLigatureSplits(brokenResume);
+  const splitExcerpts = splitHits.map((h) => h.excerpt);
+  for (const expected of [
+    "pro fi cient",
+    "work fl ow",
+    "veri fi ed",
+    "Of fi cer",
+    "Orderi fi c",
+    "e ffi cient",
+    "fi rst",
+    "fl exible",
+  ]) {
+    assert.ok(
+      splitExcerpts.includes(expected),
+      `Expected detectPdfLigatureSplits to catch "${expected}", got ${JSON.stringify(splitExcerpts)}`,
+    );
+  }
+
+  // Historical PDF ligature splits appear cleanly in report.md without failing offline runs
+  const historicalLigReport = renderReportMarkdown(
+    {
+      sha: "def5678",
+      dirty: false,
+      mode: "full",
+      scope: "full",
+      passed: true,
+      areas: ["shortlisted"],
+      network: "block",
+      host: "mac",
+      platform: "darwin",
+      dataKind: "real_profile_clone",
+      dbBytes: 1024 * 1024,
+      aiMode: "scripted",
+      loadOn: true,
+      startedAt: "2026-12-20T00:00:00Z",
+      finishedAt: "2026-12-20T00:05:00Z",
+      gates: [],
+    },
+    {
+      pdfs: [
+        {
+          fileName: "historical-resume.pdf",
+          fresh: false,
+          modifiedAt: "2026-12-01T00:00:00Z",
+          hardFailures: [],
+          councilFlags: [],
+          ligatureSplits: detectPdfLigatureSplits("pro fi cient work fl ow"),
+        },
+      ],
+    },
+  );
+  assert.match(historicalLigReport, /ligatureSplits=2.*"pro fi cient".*"work fl ow"/);
+
+  // 5) collectSupplementaryCaptures indexes extra gate-*.png files on disk
+  const tmpOut = mkdtempSync(path.join(os.tmpdir(), "nestor-supp-captures-test-"));
+  try {
+    const ssDir = path.join(tmpOut, "screenshots");
+    mkdirSync(ssDir, { recursive: true });
+    writeFileSync(path.join(ssDir, "evidence-home-1280x720.png"), Buffer.from("ev-home"));
+    writeFileSync(path.join(ssDir, "gate-a-active-load.png"), Buffer.from("gate-a"));
+    writeFileSync(path.join(ssDir, "gate-f-companion-stale-alert.png"), Buffer.from("gate-f"));
+
+    const supplementary = collectSupplementaryCaptures({
+      screenshotsDir: ssDir,
+      outDir: tmpOut,
+      indexedScreenshots: [
+        {
+          id: "home-1280x720",
+          relativePath: "screenshots/evidence-home-1280x720.png",
+          absolutePath: path.join(ssDir, "evidence-home-1280x720.png"),
+        },
+      ],
+    });
+    assert.equal(supplementary.length, 2);
+    assert.deepEqual(
+      supplementary.map((s) => s.fileName),
+      ["gate-a-active-load.png", "gate-f-companion-stale-alert.png"],
+    );
+    assert.equal(supplementary[0].category, "gate");
+    assert.equal(supplementary[0].relativePath, "screenshots/gate-a-active-load.png");
+    assert.ok(supplementary[0].bytes > 0);
+    assert.equal(supplementary[0].sha256.length, 64);
+  } finally {
+    rmSync(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test("evaluateHeaderBadgeLabelOverlaps catches Activity badge touching label text without false positives", () => {
+  // Cleanly separated inline badge (Needs you 5) and shifted corner badge (Activity 1 past right edge of text)
+  const cleanPairs = [
+    {
+      buttonLabel: "Needs you: 5 unresolved",
+      badgeText: "5",
+      labelText: "Needs you",
+      labelRect: { left: 1120, top: 15, right: 1184, bottom: 33 },
+      badgeRect: { left: 1190, top: 15, right: 1210, bottom: 33 },
+    },
+    {
+      buttonLabel: "Activity: 1 running",
+      badgeText: "1",
+      labelText: "Activity",
+      labelRect: { left: 960, top: 15, right: 1006, bottom: 33 },
+      badgeRect: { left: 1008, top: 6, right: 1024, bottom: 22 },
+    },
+    // Subpixel 0.3px grazing stays below 0.5px tolerance
+    {
+      buttonLabel: "Activity: 1 running",
+      badgeText: "1",
+      labelText: "Activity",
+      labelRect: { left: 960, top: 15, right: 1006, bottom: 33 },
+      badgeRect: { left: 1005.7, top: 6, right: 1021.7, bottom: 22 },
+    },
+  ];
+  assert.deepEqual(
+    evaluateHeaderBadgeLabelOverlaps(cleanPairs, { screenName: "Home" }),
+    [],
+  );
+
+  // Regression: Activity corner badge `1` physically overlapping the trailing `y` of `Activity`
+  const overlappingPairs = [
+    {
+      buttonLabel: "Activity: 1 running",
+      badgeText: "1",
+      labelText: "Activity",
+      labelRect: { left: 960, top: 15, right: 1008, bottom: 33 },
+      badgeRect: { left: 1004, top: 6, right: 1020, bottom: 22 },
+    },
+  ];
+  const hits = evaluateHeaderBadgeLabelOverlaps(overlappingPairs, {
+    screenName: "Home",
+  });
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].kind, "header_badge_label_overlap");
+  assert.equal(hits[0].rule, "K2/S1");
+  assert.equal(hits[0].badgeText, "1");
+  assert.equal(hits[0].labelText, "Activity");
+  assert.equal(hits[0].overlapWidthPx, 4);
+  assert.equal(hits[0].overlapHeightPx, 7);
+
+  // Wired through auditControlGeometryAndDividers
+  const agg = auditControlGeometryAndDividers(
+    { headerBadgeLabelPairs: overlappingPairs },
+    { screenName: "Home" },
+  );
+  assert.equal(agg.headerBadgeOverlaps.length, 1);
+  assert.equal(agg.totalIssues, 1);
+});
+
+test("evaluateShortcutsDialogBottomClip enforces bottom fade mask or >= 8px clearance at 720p (S6)", () => {
+  // 1) Overflowing shortcuts list WITH Chromium-serialized vertical maskImage -> PASS
+  assert.equal(
+    evaluateShortcutsDialogBottomClip({
+      dialogBottom: 696,
+      scrollRegionBottom: 676,
+      lastRowBottom: 780,
+      scrollHeight: 620,
+      clientHeight: 516,
+      maskImage: "linear-gradient(rgb(0, 0, 0) calc(100% - 24px), rgba(0, 0, 0, 0))",
+      webkitMaskImage: "",
+      viewportHeight: 720,
+    }),
+    null,
+  );
+
+  // 2) Overflowing shortcuts list WITH webkitMaskImage only -> PASS
+  assert.equal(
+    evaluateShortcutsDialogBottomClip({
+      dialogBottom: 696,
+      scrollRegionBottom: 676,
+      lastRowBottom: 780,
+      scrollHeight: 620,
+      clientHeight: 516,
+      maskImage: "none",
+      webkitMaskImage: "linear-gradient(to bottom, black 88%, transparent)",
+      viewportHeight: 720,
+    }),
+    null,
+  );
+
+  // 3) Non-overflowing shortcuts list with >= 8px clearance above dialog bottom -> PASS
+  assert.equal(
+    evaluateShortcutsDialogBottomClip({
+      dialogBottom: 696,
+      scrollRegionBottom: 676,
+      lastRowBottom: 660,
+      scrollHeight: 500,
+      clientHeight: 516,
+      maskImage: "none",
+      webkitMaskImage: "none",
+      viewportHeight: 720,
+    }),
+    null,
+  );
+
+  // 4) Overflowing shortcuts list WITHOUT fade mask -> FAIL
+  const clipped = evaluateShortcutsDialogBottomClip({
+    dialogBottom: 696,
+    scrollRegionBottom: 676,
+    lastRowBottom: 740,
+    scrollHeight: 580,
+    clientHeight: 516,
+    maskImage: "none",
+    webkitMaskImage: "none",
+    viewportHeight: 720,
+  });
+  assert.ok(clipped);
+  assert.equal(clipped.kind, "shortcuts_dialog_bottom_clipped");
+  assert.equal(clipped.rule, "S6");
+  assert.equal(clipped.clearancePx, -44);
+  assert.equal(clipped.scrollClipPx, 64);
+
+  // 5) Subtle scroll-region clip inside dialog padding (10px clipped by scroll box, 10px above dialog edge) -> FAIL
+  const subtleClip = evaluateShortcutsDialogBottomClip({
+    dialogBottom: 696,
+    scrollRegionBottom: 676,
+    lastRowBottom: 686,
+    scrollHeight: 526,
+    clientHeight: 516,
+    maskImage: "none",
+    webkitMaskImage: "",
+    viewportHeight: 720,
+  });
+  assert.ok(subtleClip);
+  assert.equal(subtleClip.scrollClipPx, 10);
+
+  // 6) Fits inside scroll box but < 8px clearance above dialog bottom edge -> FAIL (S6)
+  const tightClearance = evaluateShortcutsDialogBottomClip({
+    dialogBottom: 696,
+    scrollRegionBottom: 692,
+    lastRowBottom: 692,
+    scrollHeight: 516,
+    clientHeight: 516,
+    maskImage: "none",
+    webkitMaskImage: "",
+    viewportHeight: 720,
+  });
+  assert.ok(tightClearance);
+  assert.equal(tightClearance.clearancePx, 4);
+
+  // 7) Horizontal-only mask does NOT excuse vertical bottom clip -> FAIL
+  const horizMaskOnly = evaluateShortcutsDialogBottomClip({
+    dialogBottom: 696,
+    scrollRegionBottom: 676,
+    lastRowBottom: 740,
+    scrollHeight: 580,
+    clientHeight: 516,
+    maskImage: "linear-gradient(to right, black, transparent)",
+    webkitMaskImage: "",
+    viewportHeight: 720,
+  });
+  assert.ok(horizMaskOnly);
+
+  // 8) Wired through auditControlGeometryAndDividers
+  const agg = auditControlGeometryAndDividers(
+    {
+      shortcutsDialogClips: [
+        {
+          dialogBottom: 696,
+          scrollRegionBottom: 676,
+          lastRowBottom: 740,
+          scrollHeight: 580,
+          clientHeight: 516,
+          maskImage: "none",
+          webkitMaskImage: "none",
+          viewportHeight: 720,
+        },
+      ],
+    },
+    { screenName: "Shell:Shortcuts" },
+  );
+  assert.equal(agg.shortcutsDialogClips.length, 1);
+  assert.equal(agg.totalIssues, 1);
 });

@@ -963,12 +963,12 @@ export async function seedDogfoodWorkspace(input: {
             score,
             summary:
               score >= 85
-                ? `Strong fit (${score}): direct match on TypeScript, Electron, and desktop architecture.`
+                ? "Direct match on TypeScript, Electron, and desktop architecture."
                 : score >= 70
-                  ? `Good fit (${score}): strong overlap on TypeScript and React UI systems.`
+                  ? "Strong overlap on TypeScript and React UI systems."
                   : score >= 55
-                    ? `Moderate fit (${score}): partial stack overlap with some domain stretch.`
-                    : `Weak fit (${score}): different primary stack or location requirement.`,
+                    ? "Partial stack overlap with some domain stretch."
+                    : "Different primary stack or location requirement.",
             reasons:
               score >= 70
                 ? ["TypeScript & React match", "Remote/hybrid compatible"]
@@ -1026,17 +1026,25 @@ export async function seedDogfoodWorkspace(input: {
     const extraShortlistedIds = takeRated(cfg.extraShortlisted);
     const extraApplicationIds = takeRated(cfg.extraApplications);
 
-    // Mark deferred `fit_stale = 4` found rows on `scale` to mirror real-DB deferred rescore state
+    // Mark deferred `fit_stale = 4` found rows on `scale` to mirror real-DB deferred rescore state,
+    // with an authentic 2-day-old `scoredAt` timestamp so detail headers never contradict "Earlier score".
     const deferredTarget = cfg.deferredFitStaleCount ?? 0;
     if (deferredTarget > 0) {
       const remainingFoundIds = ratedIds.slice(cursor, cursor + deferredTarget);
       if (remainingFoundIds.length > 0) {
+        const earlierScoredAt = new Date(Date.now() - 2 * 86_400_000).toISOString();
         store.transaction(() => {
           const markDeferred = store.sql(
             `UPDATE jobs SET fit_stale = 4 WHERE id = ? AND stage = 'found'`,
           );
+          const backdateFitJson = store.sql(
+            `UPDATE job_details
+             SET fit_json = json_set(fit_json, '$.scoredAt', ?)
+             WHERE job_id = ? AND fit_json IS NOT NULL`,
+          );
           for (const id of remainingFoundIds) {
             markDeferred.run(id);
+            backdateFitJson.run(earlierScoredAt, id);
           }
         });
       }
@@ -1752,7 +1760,7 @@ export async function seedDogfoodWorkspace(input: {
       auroraSiblingJobId,
       repliedJobId,
       rejectedJobId,
-    ] = appScenarioJobs.ids as number[];
+    ] = appScenarioJobs.ids;
 
     store.moveJobs({
       selection: { ids: appScenarioJobs.ids },

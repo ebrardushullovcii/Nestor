@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS search_listing_queue (
   UNIQUE(search_id, source_id, url)
 );
 CREATE INDEX IF NOT EXISTS search_listing_queue_source ON search_listing_queue(search_id, source_id, id);
+CREATE INDEX IF NOT EXISTS search_listing_queue_open ON search_listing_queue(search_id, source_id, leased, id) WHERE completed_as IS NULL;
 CREATE TABLE IF NOT EXISTS search_source_pages (
   search_id TEXT NOT NULL REFERENCES searches(id) ON DELETE CASCADE,
   source_id TEXT NOT NULL,

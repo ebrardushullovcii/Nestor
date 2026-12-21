@@ -19,7 +19,7 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { useStoreList } from "@renderer/features/job-lists";
-import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
+import { TrackerBadge } from "./tracker-badge";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { cn } from "@renderer/lib/cn";
 
@@ -356,6 +356,7 @@ function BoardColumn(props: {
         {list.rows.map((row) => (
           <li key={row.id}>
             <BoardCard
+              columnLabel={group.label}
               active={row.id === props.activeId}
               onActivate={props.onActivate}
               onDragCard={props.onDragCard}
@@ -371,6 +372,8 @@ function BoardColumn(props: {
 
 function BoardCard(props: {
   row: TrackerRow;
+  /** The column's own name: a badge that only repeats it is left off. */
+  columnLabel: string;
   onDragCard: (row: TrackerRow) => void;
   active: boolean;
   onActivate: (id: number) => void;
@@ -414,10 +417,9 @@ function BoardCard(props: {
         {row.title}
       </span>
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">
-        {!movable || CLOSED_TRACKER_STATUSES.includes(row.status) ? (
-          <StatusBadge className="whitespace-nowrap" tone={status.tone}>
-            {status.label}
-          </StatusBadge>
+        {(!movable || CLOSED_TRACKER_STATUSES.includes(row.status)) &&
+        status.label !== props.columnLabel ? (
+          <TrackerBadge className="whitespace-nowrap" status={status} />
         ) : null}
         {row.nextAt ? (
           <span>

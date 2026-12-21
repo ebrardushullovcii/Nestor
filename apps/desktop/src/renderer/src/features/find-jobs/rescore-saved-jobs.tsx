@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import type {
   JobCommandInput,
   RescoreSavedJobsPreview,
@@ -280,16 +281,17 @@ export function RescoreSavedJobs(props: {
   return (
     <>
       {props.available ? (
-        <Button
-          onClick={() => openPreview(null)}
-          size="toolbar"
-          title="See what a fresh fit score for your saved jobs would cover and cost, before anything runs"
-          type="button"
-          variant="outline"
-        >
-          <RefreshCw aria-hidden="true" />
-          Re-score saved jobs
-        </Button>
+        <HintTip content="Preview which saved jobs will get a fresh fit score and the estimated cost before you confirm.">
+          <Button
+            onClick={() => openPreview(null)}
+            size="toolbar"
+            type="button"
+            variant="outline"
+          >
+            <RefreshCw aria-hidden="true" />
+            Re-score saved jobs
+          </Button>
+        </HintTip>
       ) : null}
       <Dialog
         closeLabel="Cancel re-score"

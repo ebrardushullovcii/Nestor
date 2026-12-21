@@ -1,4 +1,5 @@
 import { useToast } from "@renderer/components/ui/toast";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   describeBrowserJobFailure,
   describeFailure,
@@ -1206,44 +1207,54 @@ export function BrowserPeek(props: {
   const typedResolution = typing ? resolveBrowserAddress(address) : null;
   const willSearch = typedResolution?.kind === "search";
 
+  const browserTriggerHint =
+    triggerState === "needs-you"
+      ? state.attention?.title && state.attention?.detail
+        ? `${JOB_FINDER_BROWSER_LABEL} needs you · ${state.attention.title} — ${state.attention.detail}`
+        : state.attention?.title
+          ? `${JOB_FINDER_BROWSER_LABEL} needs you · ${state.attention.title} — click to open and complete this step`
+          : `${JOB_FINDER_BROWSER_LABEL} needs your attention — click to open and continue`
+      : `${JOB_FINDER_BROWSER_LABEL} · ${status}${hiddenPagesNote ? ` · ${hiddenPagesNote}` : ""}`;
+
   return (
     <>
-      <button
-        ref={triggerRef}
-        className={`browser-peek-trigger is-${triggerState}`}
-        data-status-slot={quietTrigger ? "empty" : "filled"}
-        type="button"
-        disabled={!bridge}
-        aria-label={`${OPEN_JOB_FINDER_BROWSER_ACTION} · ${status}${hiddenPagesNote ? ` · ${hiddenPagesNote}` : ""}`}
-        title={`${JOB_FINDER_BROWSER_LABEL} · ${status}${hiddenPagesNote ? ` · ${hiddenPagesNote}` : ""}`}
-        onClick={() => void command({ type: "open" })}
-      >
-        <span className="browser-trigger-icon">
-          <BrowserGlyph size={16} />
-        </span>
-        {/* Same collapse as Tasks and Needs you: below 1100px the toolbar has
-            to fit beside the section nav, and this label was the one that
-            never gave way, so the toolbar overflowed onto "More". */}
-        <span className="browser-trigger-label hidden @min-[75rem]/shell-header:inline">
-          Browser
-        </span>
-        {/* The status follows the label (the glyph, when the label folds
-            away below 1200px), where the other tools put their counts, so it
-            never covers the glyph. With its label and nothing to show, the
-            slot's width comes back as even padding and the label stays
-            centred. */}
-        {/* The slot is always drawn at one width (empty when there is
-            nothing to say), so closed ↔ ready ↔ working never moves the
-            header's other tools sideways. */}
-        <span
-          className={`browser-trigger-badge${quietTrigger ? " is-empty" : ""}`}
-          aria-hidden="true"
-          data-browser-trigger-slot
-          data-browser-trigger-status={quietTrigger ? undefined : true}
+      <HintTip content={browserTriggerHint} side="bottom">
+        <button
+          ref={triggerRef}
+          className={`browser-peek-trigger is-${triggerState}`}
+          data-status-slot={quietTrigger ? "empty" : "filled"}
+          type="button"
+          disabled={!bridge}
+          aria-label={`${OPEN_JOB_FINDER_BROWSER_ACTION} · ${status}${hiddenPagesNote ? ` · ${hiddenPagesNote}` : ""}`}
+          onClick={() => void command({ type: "open" })}
         >
-          {triggerState === "needs-you" ? "!" : ""}
-        </span>
-      </button>
+          <span className="browser-trigger-icon">
+            <BrowserGlyph size={16} />
+          </span>
+          {/* Same collapse as Tasks and Needs you: below 1100px the toolbar has
+              to fit beside the section nav, and this label was the one that
+              never gave way, so the toolbar overflowed onto "More". */}
+          <span className="browser-trigger-label hidden @min-[75rem]/shell-header:inline">
+            Browser
+          </span>
+          {/* The status follows the label (the glyph, when the label folds
+              away below 1200px), where the other tools put their counts, so it
+              never covers the glyph. With its label and nothing to show, the
+              slot's width comes back as even padding and the label stays
+              centred. */}
+          {/* The slot is always drawn at one width (empty when there is
+              nothing to say), so closed ↔ ready ↔ working never moves the
+              header's other tools sideways. */}
+          <span
+            className={`browser-trigger-badge${quietTrigger ? " is-empty" : ""}`}
+            aria-hidden="true"
+            data-browser-trigger-slot
+            data-browser-trigger-status={quietTrigger ? undefined : true}
+          >
+            {triggerState === "needs-you" ? "!" : ""}
+          </span>
+        </button>
+      </HintTip>
       {shown &&
         createPortal(
           <div
@@ -1700,7 +1711,7 @@ export function BrowserPeek(props: {
                           aria-hidden="true"
                         />
                       ) : (
-                        <Check size={14} aria-hidden="true" />
+                        <RotateCw size={14} aria-hidden="true" />
                       )}
                       {checkingNow ? "Checking…" : CONFIRM_STEP_DONE_ACTION}
                     </button>
@@ -1791,7 +1802,7 @@ export function BrowserPeek(props: {
                     </div>
                     <h2>Your browser, right here.</h2>
                     <p>
-                      Sign in to job sites once. The agent browses in these same
+                      Sign in to job sites once. Nestor browses in these same
                       tabs, and you can step in whenever it needs you.
                     </p>
                     <div className="browser-welcome-actions">

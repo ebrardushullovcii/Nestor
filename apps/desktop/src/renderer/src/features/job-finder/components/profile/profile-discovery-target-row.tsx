@@ -13,6 +13,7 @@ import type {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useListDetailRegionId } from "@renderer/features/job-lists";
 import { openUrlInJobFinderBrowser } from "../open-outside-links";
 import { StatusBadge } from "../status-badge";
@@ -70,6 +71,8 @@ export function describeSiteVerification(
 ): {
   listLabel: string;
   detailLabel: string;
+  /** What the badge means, for its hover and focus hint. */
+  hint: string;
   tone: BadgeTone;
 } | null {
   const verifiedDate = site.lastVerifiedAt
@@ -89,6 +92,7 @@ export function describeSiteVerification(
           detailLabel: verifiedDate
             ? `Search guidance saved · ${verifiedDate}`
             : "Search guidance saved",
+          hint: "Saved site-reading rules make future searches here faster and cheaper. The last search hit a problem, so check the site again once it works.",
           tone: "neutral",
         };
       }
@@ -97,12 +101,14 @@ export function describeSiteVerification(
         detailLabel: verifiedDate
           ? `Guidance ready · Verified ${verifiedDate}`
           : "Guidance ready · Verified",
+        hint: `Saved site-reading rules${verifiedDate ? `, verified by a site check on ${verifiedDate}` : ""}. Future searches follow them, so they read this site faster and use less AI. The date is when they were last verified, not a fresh check: check the site again to verify them against the site as it is today. Sites counted as unchecked have no verified rules yet.`,
         tone: "positive",
       };
     case "draft":
       return {
         listLabel: "Draft guidance",
         detailLabel: "Draft guidance saved",
+        hint: "Draft site-reading rules from a site check. Once verified, future searches follow them and run faster and cheaper.",
         tone: "active",
       };
     case "stale":
@@ -110,6 +116,7 @@ export function describeSiteVerification(
       return {
         listLabel: "Needs review",
         detailLabel: "Guidance needs review",
+        hint: "The saved site-reading rules no longer match this site. Check the site again to refresh them.",
         tone: "warning",
       };
     case "missing":
@@ -290,9 +297,13 @@ export function ProfileDiscoveryTargetRow(
             ) : null}
           </p>
           {verification ? (
-            <StatusBadge className="shrink-0" tone={verification.tone}>
-              {verification.detailLabel}
-            </StatusBadge>
+            <HintTip content={verification.hint}>
+              <span className="inline-flex shrink-0">
+                <StatusBadge className="shrink-0" tone={verification.tone}>
+                  {verification.detailLabel}
+                </StatusBadge>
+              </span>
+            </HintTip>
           ) : null}
         </div>
         <div className="flex flex-wrap gap-2">

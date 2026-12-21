@@ -8,11 +8,13 @@ import {
 } from "react";
 
 /**
- * Whether a screen kept mounted behind another one (Find jobs and Shortlisted,
- * see `JobFinderKeptRoutesOutlet`) is hidden. A store rather than a value:
- * a context value that changed on every hide and show re-rendered the whole
- * kept screen, list included, on each navigation away from it and back, even
- * while it could not be seen.
+ * Whether a screen kept mounted behind another one (Home, Find jobs,
+ * Shortlisted, Applications, and Settings — see `JobFinderKeptRoutesOutlet`)
+ * is hidden. Visibility flips post-paint inside `KeptRouteFrame`'s `useEffect`
+ * so `useEffectWhileKeptRouteShown` work runs right after Frame 0 paints.
+ * A store rather than a value: a context value that changed on every hide and
+ * show re-rendered the whole kept screen, list included, on each navigation
+ * away from it and back, even while it could not be seen.
  */
 export interface KeptRouteVisibility {
   isHidden: () => boolean;

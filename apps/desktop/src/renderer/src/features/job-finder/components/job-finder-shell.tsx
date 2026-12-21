@@ -9,6 +9,7 @@ import { AssistantToggle } from "../assistant/assistant-toggle";
 import { useAssistant } from "../assistant/assistant-provider";
 import { useAssistantSideMenuCollapse } from "../assistant/use-assistant-side-menu-collapse";
 import {
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -44,6 +45,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { Count } from "@renderer/components/ui/count";
 import {
+  HintTip,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -228,7 +230,7 @@ export const DESTINATION_COUNT_ATTENTION_CLASS =
  * the 44px item: up to "9,999" (then "12.3k") fits without touching the
  * glyph or being cut by the rail's edge.
  */
-export const DESTINATION_COUNT_RAIL_MARKER_LAYOUT_CLASS = "shrink-0";
+export const DESTINATION_COUNT_RAIL_MARKER_LAYOUT_CLASS = "shrink-0 px-1.5";
 
 /* ------------------------------------------------------------------------ *
  * Shell chrome.
@@ -402,6 +404,23 @@ export function ScreenCountBadge({
     );
   }
 
+  // On the 60px rail a four-digit figure ("5,429") filled the item edge to
+  // edge and touched the active highlight: from 1,000 the rail says "5.4k"
+  // (rounded to the nearest tenth, e.g. 2,085 -> "2.1k") with clear room each
+  // side, and the exact figure stays in the rail button's HintTip.
+  if (markerOnly && count >= 1000 && count < 10_000) {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-flex h-4 max-w-full shrink-0 items-center justify-center rounded-full px-1.5 text-xs leading-4 font-medium tabular-nums text-current"
+        data-slot="count"
+        data-variant="rail-marker"
+      >
+        {`${(Math.round(count / 100) / 10).toLocaleString()}k`}
+      </span>
+    );
+  }
+
   // Inventory, and every count on the rail: the shared primitive owns the
   // shape. It is announced through the row's own accessible name, never twice.
   return (
@@ -558,6 +577,43 @@ export function JobFinderShell({
     () => getActiveScreen(location.pathname),
     [location.pathname],
   );
+  // Optimistic destination highlight set immediately on click so sidebar
+  // selection and its accent bar commit on Frame 0 (0ms), cleared once the
+  // router commits `location.pathname` (or after a short safety fallback).
+  const [pendingScreen, setPendingScreen] = useState<JobFinderScreen | null>(
+    null,
+  );
+  const pendingPathRef = useRef<string | null>(null);
+  const feedbackMarkedPathRef = useRef<string | null>(null);
+  const displayedScreen = pendingScreen ?? activeScreen;
+
+  useEffect(() => {
+    setPendingScreen(null);
+    pendingPathRef.current = null;
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!pendingScreen) return undefined;
+    const pendingPath = pendingPathRef.current;
+    if (pendingPath) {
+      feedbackMarkedPathRef.current = pendingPath;
+      try {
+        globalThis.performance?.mark?.(
+          `job-finder:route:${pendingPath}:feedback-committed`,
+        );
+      } catch {
+        // Navigation timing is diagnostic only and must never block routing.
+      }
+    }
+    const fallbackTimer = window.setTimeout(() => {
+      setPendingScreen(null);
+      pendingPathRef.current = null;
+    }, 1500);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+    };
+  }, [pendingScreen]);
+
   const activeScreenLabel = screenLabelMap[activeScreen];
   const usesLockedScreenLayout = useMemo(
     () => LOCKED_LAYOUT_SCREENS.includes(activeScreen),
@@ -688,14 +744,15 @@ export function JobFinderShell({
     },
   ];
 
-  // The chosen row is selected in the same commit as its page; then its bar
-  // settles. Only a change of destination plays it: not the first frame, not
-  // folding the sidebar, and never under Reduce Motion (animateIn checks).
+  // The chosen row highlights on Frame 0 (optimistically on click, or on
+  // router commit for programmatic navigation) and its bar settles. Only a
+  // change of destination plays it: not the first frame, not folding the
+  // sidebar, and never under Reduce Motion (animateIn checks).
   const sidebarRef = useRef<HTMLElement | null>(null);
-  const settledActiveScreenRef = useRef(activeScreen);
+  const settledActiveScreenRef = useRef(displayedScreen);
   useLayoutEffect(() => {
-    if (settledActiveScreenRef.current === activeScreen) return;
-    settledActiveScreenRef.current = activeScreen;
+    if (settledActiveScreenRef.current === displayedScreen) return;
+    settledActiveScreenRef.current = displayedScreen;
     animateIn(
       sidebarRef.current?.querySelector(
         '[aria-current="page"] > [data-sidebar-selected-bar]',
@@ -703,7 +760,7 @@ export function JobFinderShell({
       SIDEBAR_SELECTED_BAR_SETTLE_FROM,
       SIDEBAR_SELECTED_BAR_SETTLE_MS,
     );
-  }, [activeScreen]);
+  }, [displayedScreen]);
 
   // A fold the person asked for gets its feedback on the control they used.
   // The assistant folding the menu, or a narrow window, changes it silently.
@@ -728,8 +785,10 @@ export function JobFinderShell({
     document.title = `${activeScreenLabel} | Job Finder | Nestor`;
     const announcement = routeAnnouncementRef.current;
     if (announcement) announcement.textContent = "";
-    if (!hasDestinationAnchor && isMainScrolledRef.current) {
-      main?.scrollTo({ top: 0 });
+    if (!hasDestinationAnchor && main && (isMainScrolledRef.current || main.scrollTop > 0)) {
+      main.scrollTop = 0;
+      main.scrollTo({ top: 0, behavior: "instant" });
+      isMainScrolledRef.current = false;
     }
 
     // Focus and narrow-viewport reflow run inside the next animation frame
@@ -737,8 +796,10 @@ export function JobFinderShell({
     // new route paints.
     const frame = window.requestAnimationFrame(() => {
       if (!hasDestinationAnchor) {
-        if (isMainScrolledRef.current) {
-          main?.scrollTo({ top: 0 });
+        if (main && (isMainScrolledRef.current || main.scrollTop > 0)) {
+          main.scrollTop = 0;
+          main.scrollTo({ top: 0, behavior: "instant" });
+          isMainScrolledRef.current = false;
         }
         const focused = document.activeElement;
         const focusInShownMain =
@@ -758,12 +819,16 @@ export function JobFinderShell({
           main?.scrollIntoView({ block: "start" });
         }
       }
-      try {
-        globalThis.performance?.mark?.(
-          `job-finder:route:${location.pathname}:feedback-committed`,
-        );
-      } catch {
-        // Navigation timing is diagnostic only and must never block routing.
+      if (feedbackMarkedPathRef.current === location.pathname) {
+        feedbackMarkedPathRef.current = null;
+      } else {
+        try {
+          globalThis.performance?.mark?.(
+            `job-finder:route:${location.pathname}:feedback-committed`,
+          );
+        } catch {
+          // Navigation timing is diagnostic only and must never block routing.
+        }
       }
       if (announcement)
         announcement.textContent = `${activeScreenLabel} opened.`;
@@ -862,13 +927,20 @@ export function JobFinderShell({
       // Navigation timing is diagnostic only and must never block routing.
     }
 
-    // Straight to the screen in one commit. Every screen's code is fetched
-    // ahead of time, and a cold one shows its own opening surface, so a
-    // transition only made each click wait while React rendered in slices.
+    const nextScreenId = nextScreen as JobFinderScreen;
+    if (nextScreenId !== activeScreen) {
+      pendingPathRef.current = nextPathname;
+      setPendingScreen(nextScreenId);
+    }
+
+    // Navigation runs in a transition so the optimistic sidebar highlight
+    // paints on Frame 0 before the destination subtree commits.
     if (onNavigate) {
       onNavigate(nextPath);
     } else {
-      void navigate(nextPath);
+      startTransition(() => {
+        void navigate(nextPath);
+      });
     }
   }
 
@@ -925,8 +997,9 @@ export function JobFinderShell({
   // cannot drift from the journey rows. On the rail the label moves into a
   // tooltip and the count onto its own line under the glyph.
   function renderSidebarDestination(screen: ShellScreenDefinition) {
-    const isActive = activeScreen === screen.id;
+    const isActive = displayedScreen === screen.id;
     const countDescription = describeScreenCount(screen);
+    const hasTooltip = isRail || Boolean(countDescription);
     const row = (
       <button
         aria-current={isActive ? "page" : undefined}
@@ -949,19 +1022,12 @@ export function JobFinderShell({
             ? SHELL_SIDEBAR_ROW_ACTIVE_CLASS
             : SHELL_SIDEBAR_ROW_INACTIVE_CLASS,
         )}
-        key={isRail ? undefined : screen.id}
+        key={hasTooltip ? undefined : screen.id}
         onClick={() => handleScreenChange(screen.id)}
         // Inventory counts say what they count; attention counts already
         // do in their name.
         aria-description={
           screen.countKind === "inventory" ? countDescription : undefined
-        }
-        // The rail's tooltip says it; the full sidebar names the count's
-        // scope on hover.
-        title={
-          !isRail && countDescription
-            ? `${screen.label} · ${countDescription}`
-            : undefined
         }
         type="button"
       >
@@ -1006,16 +1072,31 @@ export function JobFinderShell({
         ) : null}
       </button>
     );
-    if (!isRail) return row;
+    if (!hasTooltip) return row;
+    if (isRail) {
+      return (
+        <HintTip
+          content={
+            countDescription
+              ? `${screen.label} · ${countDescription}`
+              : screen.label
+          }
+          delayDuration={0}
+          key={screen.id}
+          side="right"
+        >
+          {row}
+        </HintTip>
+      );
+    }
     return (
-      <Tooltip delayDuration={0} key={screen.id}>
-        <TooltipTrigger asChild>{row}</TooltipTrigger>
-        <TooltipContent side="right">
-          {countDescription
-            ? `${screen.label} · ${countDescription}`
-            : screen.label}
-        </TooltipContent>
-      </Tooltip>
+      <HintTip
+        content={`${screen.label} · ${countDescription}`}
+        key={screen.id}
+        side="right"
+      >
+        {row}
+      </HintTip>
     );
   }
 
@@ -1054,7 +1135,15 @@ export function JobFinderShell({
     };
   }, [sideWidth]);
   const needsYouBadge = actionScreen?.count ?? 0;
-  const needsYouActive = activeScreen === "actions";
+  const needsYouActive = displayedScreen === "actions";
+  const needsYouHint =
+    needsYouBadge > 0
+      ? `Needs you: ${needsYouBadge.toLocaleString()} unresolved${
+          needsYouBlocked
+            ? ` · ${needsYouBlocked.toLocaleString()} ${needsYouBlocked === 1 ? "application" : "applications"} waiting`
+            : ""
+        }`
+      : "Needs you — nothing waiting on you";
 
   return (
     <div
@@ -1123,7 +1212,7 @@ export function JobFinderShell({
             // Above the brand row: in a window narrower than the app's
             // own minimum (zoomed text), the brand's words can run under
             // the tools, and the tools must still take the click.
-            className="relative z-10 col-start-2 row-start-1 flex h-12 min-w-0 items-center justify-end gap-1"
+            className="relative z-10 col-start-2 row-start-1 flex h-12 min-w-0 items-center justify-end gap-1.5"
             data-header-tools
             role="group"
             style={{
@@ -1134,43 +1223,53 @@ export function JobFinderShell({
                 : "0.5rem",
             }}
           >
-            <button
-              aria-keyshortcuts={getJobFinderAriaKeyshortcuts(
-                "mod+k",
-                platform,
-              )}
-              aria-label={JOB_FINDER_GLOBAL_SEARCH_LABEL}
-              className={HEADER_TOOL_CLASS}
-              onClick={openGlobalSearch}
-              title={`${JOB_FINDER_GLOBAL_SEARCH_LABEL} (${formatJobFinderShortcutCombo("mod+k", platform)})`}
-              type="button"
+            <HintTip
+              content={JOB_FINDER_GLOBAL_SEARCH_LABEL}
+              shortcut={
+                isMac
+                  ? "⌘ K"
+                  : formatJobFinderShortcutCombo("mod+k", platform)
+              }
+              side="bottom"
             >
-              <Search aria-hidden="true" className="size-4 shrink-0" />
-              <span className={HEADER_TOOL_LABEL_CLASS}>Search</span>
-              {/* Key chips joined by "+", as every shortcut is written. */}
-              <span
-                aria-hidden="true"
-                className="hidden items-center gap-0.5 @min-[75rem]/shell-header:inline-flex"
-              >
-                {getJobFinderShortcutKeycaps("mod+k", platform).map(
-                  (keycap, index) => (
-                    <span
-                      className="inline-flex items-center gap-0.5"
-                      key={keycap}
-                    >
-                      {index > 0 ? (
-                        <span className="text-xs leading-4 text-muted-foreground">
-                          +
-                        </span>
-                      ) : null}
-                      <kbd className="rounded-(--radius-small) border border-(--border-subtle) px-1 text-xs leading-4 font-normal text-muted-foreground">
-                        {keycap}
-                      </kbd>
-                    </span>
-                  ),
+              <button
+                aria-keyshortcuts={getJobFinderAriaKeyshortcuts(
+                  "mod+k",
+                  platform,
                 )}
-              </span>
-            </button>
+                aria-label={JOB_FINDER_GLOBAL_SEARCH_LABEL}
+                className={HEADER_TOOL_CLASS}
+                onClick={openGlobalSearch}
+                type="button"
+              >
+                <Search aria-hidden="true" className="size-4 shrink-0" />
+                <span className={HEADER_TOOL_LABEL_CLASS}>Search</span>
+                {/* macOS renders native symbol keycaps cleanly as ⌘ K without "+";
+                    Windows/Linux keeps Ctrl + K. */}
+                <span
+                  aria-hidden="true"
+                  className="hidden items-center gap-0.5 @min-[75rem]/shell-header:inline-flex"
+                >
+                  {getJobFinderShortcutKeycaps("mod+k", platform).map(
+                    (keycap, index) => (
+                      <span
+                        className="inline-flex items-center gap-0.5"
+                        key={keycap}
+                      >
+                        {index > 0 && !isMac ? (
+                          <span className="text-xs leading-4 text-muted-foreground">
+                            +
+                          </span>
+                        ) : null}
+                        <kbd className="rounded-(--radius-small) border border-(--border-subtle) px-1 text-xs leading-4 font-normal text-muted-foreground">
+                          {keycap}
+                        </kbd>
+                      </span>
+                    ),
+                  )}
+                </span>
+              </button>
+            </HintTip>
             <JobFinderTaskCenter
               onNavigate={(path) => {
                 if (onNavigate) {
@@ -1200,29 +1299,26 @@ export function JobFinderShell({
               hasUnresolvedAttention={needsYouCount > 0}
             />
             {actionScreen ? (
-              <button
-                aria-current={needsYouActive ? "page" : undefined}
-                aria-label={`Needs you: ${needsYouBadge} unresolved`}
-                className={cn(
-                  HEADER_TOOL_CLASS,
-                  needsYouActive && HEADER_TOOL_ACTIVE_CLASS,
-                )}
-                onClick={() => handleScreenChange("actions")}
-                title={`Needs you: ${needsYouBadge} unresolved${
-                  needsYouBadge > 0 && needsYouBlocked
-                    ? ` · ${needsYouBlocked.toLocaleString()} ${needsYouBlocked === 1 ? "application" : "applications"} waiting`
-                    : ""
-                }`}
-                type="button"
-              >
-                {/* The count follows the label in the button's row, so
-                    the bell stays whole at any count. */}
-                <span className={HEADER_TOOL_ICON_CLASS}>
-                  <BellRing aria-hidden="true" className="size-4 shrink-0" />
-                </span>
-                <span className={HEADER_TOOL_LABEL_CLASS}>Needs you</span>
-                <HeaderToolCount count={needsYouBadge} tone="attention" />
-              </button>
+              <HintTip content={needsYouHint} side="bottom">
+                <button
+                  aria-current={needsYouActive ? "page" : undefined}
+                  aria-label={`Needs you: ${needsYouBadge} unresolved`}
+                  className={cn(
+                    HEADER_TOOL_CLASS,
+                    needsYouActive && HEADER_TOOL_ACTIVE_CLASS,
+                  )}
+                  onClick={() => handleScreenChange("actions")}
+                  type="button"
+                >
+                  {/* The count follows the label in the button's row, so
+                      the bell stays whole at any count. */}
+                  <span className={HEADER_TOOL_ICON_CLASS}>
+                    <BellRing aria-hidden="true" className="size-4 shrink-0" />
+                  </span>
+                  <span className={HEADER_TOOL_LABEL_CLASS}>Needs you</span>
+                  <HeaderToolCount count={needsYouBadge} tone="attention" />
+                </button>
+              </HintTip>
             ) : null}
           </div>
         </div>
@@ -1517,7 +1613,9 @@ export function JobFinderShell({
                 never re-parents, and so never remounts, the kept routes. */}
             <div
               className={
-                usesLockedScreenLayout ? "flex min-h-0 flex-1 flex-col" : "contents"
+                usesLockedScreenLayout
+                  ? "relative isolate flex min-h-0 flex-1 flex-col"
+                  : "contents"
               }
               data-shell-screen-slot
             >

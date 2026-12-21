@@ -4,6 +4,7 @@ import {
   type JobSort,
   type SavedJobReview,
 } from "@nestor/contracts";
+import { X } from "lucide-react";
 import { memo, useMemo } from "react";
 
 import { Button } from "@renderer/components/ui/button";
@@ -16,6 +17,8 @@ import {
   Fit,
   ListRowFrame,
   describeAge,
+  describeDay,
+  describeFullDay,
   describeEmployerPacing,
   describeFit,
   describeWhere,
@@ -84,9 +87,20 @@ export const FindJobsRow = memo(function FindJobsRow(
   const content = useMemo(() => {
     const before = row.previousFitScore;
     const scoreChanged = before !== undefined && before !== row.fitScore;
-    const postedAge = describeAge(row.postedAt);
-    const foundAge = postedAge ? null : describeAge(row.foundAt);
-    const age = postedAge ?? (foundAge ? `Found ${foundAge}` : null);
+    // One date format down the column: "Posted Dec 17" when the listing
+    // gave its date, "Found Dec 3" when only the day Nestor saw it is known.
+    const postedDay = describeDay(row.postedAt);
+    const foundDay = postedDay ? null : describeDay(row.foundAt);
+    const age = postedDay
+      ? `Posted ${postedDay}`
+      : foundDay
+        ? `Found ${foundDay}`
+        : null;
+    const ageTitle = postedDay
+      ? `Posted ${describeFullDay(row.postedAt)} (${describeAge(row.postedAt)})`
+      : foundDay
+        ? `Found ${describeFullDay(row.foundAt)} (${describeAge(row.foundAt)}) · Posting date unknown`
+        : undefined;
     const fitLabel =
       row.fitScore !== null && row.fitStale
         ? "Earlier score"
@@ -96,8 +110,10 @@ export const FindJobsRow = memo(function FindJobsRow(
       row.eligibilityUnconfirmed && "Eligibility unclear",
       describeEmployerPacing(row),
     ].filter(Boolean).join(" · ");
+    // Employer and location always lead the meta line so weekly-limit or
+    // eligibility qualifiers never push the company name out of sight.
     const withNotice = (text: string) =>
-      notice && text ? `${notice} · ${text}` : notice || text;
+      notice && text ? `${text} · ${notice}` : text || notice;
     const reason = row.stageNote
       ? row.hideOwner === "ineligible_listing"
         ? `Hidden automatically · ${row.stageNote}`
@@ -127,9 +143,7 @@ export const FindJobsRow = memo(function FindJobsRow(
         <span
           className="hidden shrink-0 whitespace-nowrap text-(length:--text-small) text-foreground-soft @[30rem]/row:inline"
           data-row-age
-          title={
-            postedAge ? `Posted ${postedAge}` : `${age} · Posting date unknown`
-          }
+          title={ageTitle}
         >
           {age}
         </span>
@@ -139,7 +153,7 @@ export const FindJobsRow = memo(function FindJobsRow(
           row.fitScore === null
             ? fitLabel
             : `${scoreChanged ? `from ${before} to ` : ""}${row.fitScore}, ${fitLabel}`,
-        trailing: postedAge ? `Posted ${postedAge}` : age,
+        trailing: age,
       },
       meta: withNotice(describeWhere(row)),
       metaMinimum: withNotice(
@@ -186,6 +200,7 @@ export const FindJobsRow = memo(function FindJobsRow(
 export const FindJobsToolbar = memo(function FindJobsToolbar(props: {
   review?: SavedJobReview | undefined;
   sourceScope?: { labels: string[]; clear: () => void } | undefined;
+  companyScope?: { company: string; clear: () => void } | undefined;
   postingDate?: {
     choice: PostingDateChoice;
     onChange: (choice: PostingDateChoice) => void;
@@ -243,6 +258,29 @@ export const FindJobsToolbar = memo(function FindJobsToolbar(props: {
             onClick={props.sourceScope.clear}
           >
             Clear site filter
+          </Button>
+        </div>
+      ) : null}
+      {props.companyScope ? (
+        <div
+          className="flex w-full min-w-0 items-center gap-2 text-(length:--text-small)"
+          data-company-filter-bar
+        >
+          <span className="min-w-0 flex-1 truncate">
+            Employer:{" "}
+            <strong className="font-medium text-foreground">
+              {props.companyScope.company}
+            </strong>
+          </span>
+          <Button
+            aria-label={`Clear employer filter ${props.companyScope.company}`}
+            onClick={props.companyScope.clear}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            <X aria-hidden="true" />
+            All employers
           </Button>
         </div>
       ) : null}

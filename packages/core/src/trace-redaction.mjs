@@ -116,12 +116,23 @@ const JSON_SCHEMA_TYPES = new Set([
   "boolean",
 ]);
 
+const ENV_SECRETS_CACHE_TTL_MS = 5_000;
+const IS_TEST_ENV = Boolean(
+  process.env.VITEST || process.env.NODE_ENV === "test",
+);
+
 const secretKeyCache = new Map();
 const secretRegexCache = new Map();
 let cachedEnvObject = null;
 let cachedEnvKeys = null;
+let cachedEnvCheckedAt = 0;
 let cachedSecretKeys = [];
 let cachedSecretEntries = [];
+
+export function refreshEnvSecretsCache() {
+  cachedEnvCheckedAt = 0;
+  cachedEnvKeys = null;
+}
 
 function isSecretEnvKey(key) {
   let matched = secretKeyCache.get(key);
@@ -151,10 +162,20 @@ function secretRegexFor(val) {
 
 function getEnvSecrets() {
   const env = process.env;
+  const now = Date.now();
+  if (
+    !IS_TEST_ENV &&
+    env === cachedEnvObject &&
+    cachedEnvKeys !== null &&
+    now - cachedEnvCheckedAt < ENV_SECRETS_CACHE_TTL_MS
+  ) {
+    return cachedSecretEntries;
+  }
   if (env !== cachedEnvObject) {
     cachedEnvObject = env;
     cachedEnvKeys = null;
   }
+  cachedEnvCheckedAt = now;
   const keys = Object.getOwnPropertyNames(env);
   let sameKeys =
     cachedEnvKeys !== null && cachedEnvKeys.length === keys.length;

@@ -11,7 +11,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 8px;
+  padding: 0 10px 0 8px;
   border: 1px solid transparent;
   border-radius: var(--radius-button);
   background: transparent;
@@ -40,10 +40,12 @@
 }
 /* Open, working or paused, the label stays the quiet header-tool colour
    like its neighbours; the status dot carries the state. A full-strength
-   label read as a heavier, different tool. */
+   label read as a heavier, different tool. Needing the person, the label
+   reads at full strength and the amber `!` on the corner carries the
+   attention; the button itself stays neutral at rest (no warm fill), with
+   the ordinary hover and pressed washes (C2, X1). */
 .browser-peek-trigger.is-needs-you {
   color: var(--foreground);
-  background: var(--warning-surface);
 }
 .browser-trigger-icon {
   position: relative;
@@ -65,17 +67,19 @@
   animation: browser-nudge 2.6s cubic-bezier(0.36, 0.07, 0.19, 0.97) 3;
   transform-origin: 50% 100%;
 }
-/* In the row like the other tools' counts: a badge on the glyph's corner
-   covered the glyph's top right (the 13px "!" by 4-5px). */
+/* Corner status indicator so closed ↔ ready ↔ working ↔ needs-you never
+   shifts neighbouring header tools horizontally (`D4`) and leaves no uneven
+   empty gap at rest (`S1`). */
 .browser-trigger-badge {
-  position: relative;
+  position: absolute;
+  top: 2px;
+  right: 2px;
   display: inline-block;
   flex-shrink: 0;
+  pointer-events: none;
   width: 7px;
   height: 7px;
-  /* One 13px slot in every state (the "!" badge is 13px wide), so the
-     trigger keeps its width and its neighbours never drift. */
-  margin: 0 3px;
+  margin: 0;
   border-radius: 999px;
   background: var(--primary);
   box-shadow: 0 0 0 2px var(--shell-header-bg);
@@ -103,60 +107,53 @@
     0 0 0 2px var(--surface-panel);
 }
 .browser-peek-trigger.is-needs-you .browser-trigger-badge {
-  width: 16px;
-  height: 16px;
+  top: -2px;
+  right: -2px;
+  width: 15px;
+  height: 15px;
   margin: 0;
   background: var(--warning-text);
   color: #1a1408;
   font-size: var(--text-tiny);
   font-weight: 800;
-  line-height: 16px;
+  line-height: 15px;
   text-align: center;
-  box-shadow: 0 0 0 2px
-    color-mix(in srgb, var(--warning-text) 9%, var(--surface-panel));
+  /* The same knock-out ring as the quiet dot: the header at rest, the hover
+     wash on hover. A warm-tinted ring only blended into the amber fill the
+     button no longer has. */
+  box-shadow: 0 0 0 2px var(--shell-header-bg);
+}
+.browser-peek-trigger.is-needs-you:hover .browser-trigger-badge {
+  box-shadow: 0 0 0 2px var(--accent);
 }
 .browser-trigger-label {
   white-space: nowrap;
 }
-/* Nothing to say: the slot stays, empty, so the width never changes. */
+/* Nothing to say: hide completely — corner positioning keeps button width
+   identical across every state with zero blank space at rest. */
 .browser-trigger-badge.is-empty,
 .browser-peek-trigger:hover .browser-trigger-badge.is-empty {
-  background: transparent;
-  box-shadow: none;
+  display: none;
 }
 
 /* Peek panel ----------------------------------------------------------- */
 .browser-peek-backdrop {
   position: fixed;
-  inset: 0;
-  /* Leave the left-rail navigation uncovered while in peek mode so clicks on
-     Applications, Needs you, etc. land directly on the rail instead of being
-     swallowed by the scrim. The cut-out starts under the header, so the
-     header blurs edge to edge and no label ("Job Finder") is cut mid-word;
-     clip-path also clips hit-testing, so the rail stays clickable. Expanded
-     mode drops the cut-out below. */
-  --browser-peek-rail: var(--job-finder-side-width, 0px);
-  clip-path: polygon(
-    0 0,
-    100% 0,
-    100% 100%,
-    var(--browser-peek-rail) 100%,
-    var(--browser-peek-rail) var(--job-finder-header-height, 3rem),
-    0 var(--job-finder-header-height, 3rem)
-  );
-  /* The assistant sidebar docks beside the browser; the native page never
-     paints under it (ADR 0038). */
+  /* Anchor below the top header and right of the left sidebar so both shell
+     bars stay crisp, consistent, and directly clickable while peek is open
+     (no L-shaped blur seam across header vs. sidebar). Expanded mode fills
+     the whole window below. */
+  top: var(--job-finder-header-height, 3rem);
+  left: var(--job-finder-side-width, 0px);
   right: var(--assistant-sidebar-reserved, 0px);
+  bottom: 0;
   z-index: 110;
   background: color-mix(in srgb, var(--background) 56%, transparent);
   backdrop-filter: blur(10px) saturate(1.15);
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  /* The header behind this backdrop is blurred and inert while the browser
-     is open, so the panel does not reserve the header's height: it starts
-     just under the macOS traffic lights and takes the rest of the window. */
-  padding: 40px 32px 24px calc(var(--browser-peek-rail) + 32px);
+  padding: 16px 24px 20px;
   animation: browser-fade var(--duration-base) ease-out;
 }
 .browser-peek {
@@ -184,14 +181,15 @@
     var(--elevation-overlay);
 }
 .browser-peek-backdrop:has(.is-expanded) {
-  clip-path: none;
+  top: 0;
+  left: 0;
+  right: var(--assistant-sidebar-reserved, 0px);
+  bottom: 0;
   padding: 0;
 }
-/* The backdrop blurs the header only as far as the sidebar, so a sidebar
-   that started below the header would leave the header's right end sharp
-   and cut through its buttons. While the browser is open the sidebar takes
-   the full window height instead: browser on the left, chat on the right. */
-html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
+/* In expanded mode the browser covers the full window height, so a docked
+   Assistant sidebar also extends to the top edge beside it. */
+html:has(.browser-peek-backdrop:has(.is-expanded)) [data-assistant-sidebar] {
   top: 0 !important;
   /* The header colour is 97% opaque; over the header it would let the
      buttons show through, so lay it on the solid page background. */
@@ -202,7 +200,7 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
 /* On Windows the window's own caption buttons (8.5rem, job-finder-shell.tsx)
    stay above the sidebar at the window's top right; its header keeps clear of
    them so New chat, History, Search and Close stay reachable. */
-html:has(.browser-peek-backdrop):has([data-window-controls])
+html:has(.browser-peek-backdrop:has(.is-expanded)):has([data-window-controls])
   aside[data-assistant-sidebar]
   > header {
   padding-inline-end: calc(8.5rem + 0.25rem);
@@ -296,11 +294,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent);
 }
 .browser-address.is-needs-you {
-  border-color: color-mix(
-    in srgb,
-    var(--warning-text) 50%,
-    var(--control-border)
-  );
+  border-color: var(--control-border);
 }
 .browser-address-lead {
   display: grid;
@@ -547,13 +541,12 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   background: var(--secondary);
   line-height: 1.5;
 }
+/* C2: calm neutral surface with a 2px left warning bar, keeping primary-fill
+   buttons at >= 4:1 contrast in dark mode instead of warm-amber wash fill. */
 .browser-notice.is-needs-you {
-  border-color: color-mix(
-    in srgb,
-    var(--warning-text) 45%,
-    var(--control-border)
-  );
-  background: color-mix(in srgb, var(--warning-text) 10%, var(--secondary));
+  border-color: var(--surface-panel-border);
+  border-left: 2px solid var(--warning-text);
+  background: var(--surface-panel);
 }
 .browser-notice-text {
   min-width: 0;

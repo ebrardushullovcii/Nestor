@@ -1,5 +1,6 @@
 import { cn } from "@renderer/lib/cn";
 import { SETTINGS_MEASURE_CLASS } from "./settings-row";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
@@ -460,6 +461,7 @@ export function SettingsApplyingWritingSection(props: {
           Max applications per employer (7 days)
         </FieldLabel>
         <div className="flex flex-wrap items-center gap-2">
+          <HintTip content="Batch Apply (Apply to all and Daily run) sends at most this many applications to one employer in any 7 days. Individual Apply is never blocked. Blank means no limit.">
           <Input
             aria-describedby={
               pacingInput.error
@@ -515,6 +517,7 @@ export function SettingsApplyingWritingSection(props: {
             type="text"
             value={pacingInput.text}
           />
+          </HintTip>
           {draft.applying.maxApplicationsPerEmployerPerWeek !== null ||
           Boolean(pacingInput.error) ? (
             <Button

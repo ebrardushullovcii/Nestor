@@ -763,6 +763,10 @@ CREATE TABLE IF NOT EXISTS resume_changes (
   undone_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS resume_changes_by_job ON resume_changes(job_id);
+CREATE INDEX IF NOT EXISTS resume_changes_active_pdf ON resume_changes (
+  CASE WHEN json_valid(before_json) THEN json_extract(before_json, '$.pdf_path') END,
+  CASE WHEN json_valid(before_json) THEN json_extract(before_json, '$.pdf_sha256') END
+) WHERE undone_at IS NULL AND before_json IS NOT NULL AND json_valid(before_json) AND json_extract(before_json, '$.pdf_path') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS resume_pdf_assets (
   job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
   path TEXT NOT NULL,
@@ -1753,14 +1757,32 @@ function upgradeJobFitOrderIndexes(db: DatabaseSync): void {
   if (outdated) db.exec(JOB_FIT_ORDER_INDEXES_SQL);
 }
 
+const RECONCILE_LEGACY_VERSION = "1";
+
+const JOB_STORE_MAINTENANCE_META_SCHEMA = `
+CREATE TABLE IF NOT EXISTS job_store_maintenance_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) WITHOUT ROWID;
+`;
+
 /**
  * Runs idempotent legacy-state reconciliation on an existing database, skipping
  * empty tables so normal opens and unit tests stay fast while existing databases
- * reconcile completely.
+ * reconcile completely. Gated behind a persisted version stamp in
+ * `job_store_maintenance_meta` so already-reconciled databases do not re-scan
+ * all jobs and applications on every subsequent launch.
  */
 export function reconcileLegacyJobStore(db: DatabaseSync): void {
   upgradeListingFitStaleTriggers(db);
   upgradeJobFitOrderIndexes(db);
+  const stamped = db
+    .prepare(
+      "SELECT value FROM job_store_maintenance_meta WHERE key = 'reconcile_legacy_version'",
+    )
+    .get() as { value: string } | undefined;
+  if (stamped?.value === RECONCILE_LEGACY_VERSION) return;
+
   const hasJobs = tableHasRows(db, "jobs");
   const hasApplications = tableHasRows(db, "applications");
   const hasNeedsYou = tableHasRows(db, "needs_you");
@@ -1850,6 +1872,9 @@ export function reconcileLegacyJobStore(db: DatabaseSync): void {
       "UPDATE tracker_counts SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status AND tracker.archived_at IS NULL);",
     );
   }
+  db.prepare(
+    "INSERT OR REPLACE INTO job_store_maintenance_meta (key, value) VALUES ('reconcile_legacy_version', ?)",
+  ).run(RECONCILE_LEGACY_VERSION);
 }
 
 /**
@@ -2014,6 +2039,7 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   DAILY_RUN_SCHEMA,
   AI_USAGE_SCHEMA,
   AI_PROVIDER_SETTINGS_SCHEMA,
+  JOB_STORE_MAINTENANCE_META_SCHEMA,
   NEEDS_YOU_BULK_SCHEMA,
   LEGACY_WORKSPACE_SCHEMA,
   JOB_STORE_DEDUPE_TRIGGERS,

@@ -123,6 +123,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_a_daily_run_honest_progress",
       "gate_a_no_focus_theft",
       "gate_a_cls_and_header_stability",
+      "gate_b_transition_stability",
       "gate_c_no_raw_dev_text",
       "gate_c_count_agreement_and_banners",
       "gate_c_overflow_and_wheel_scroll",
@@ -171,7 +172,7 @@ export const DOGFOOD_AREAS = Object.freeze([
     id: "needs-you",
     title: "Needs You Workbench",
     description:
-      "Workbench, By application, All items, Saved answers, uppercase NO boolean choice, Uncertain sends (Show receipts, per-row Check with AI), Skip grammar & Undo.",
+      "Workbench, By application, All items, Saved answers, uppercase NO boolean choice, Uncertain sends (Show list, clickable application link, per-row Check with AI), Skip grammar & Undo.",
     defaultPreset: "needs-you-storm",
     populated: true,
     screens: ["Needs you", "Settings"],
@@ -211,6 +212,7 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_a_window_responding",
       "gate_a_dropdown_stability",
       "gate_b_01_applying_controls",
+      "gate_b_transition_stability",
       "gate_c_11_applications_stage_pills",
       "gate_c_no_raw_dev_text",
       "gate_c_count_agreement_and_banners",
@@ -253,7 +255,7 @@ export const DOGFOOD_AREAS = Object.freeze([
     id: "job-sites",
     title: "Profile › Job Sites",
     description:
-      "Profile › Job sites, row layout/paint/packing, pagination stability, detail action buttons (Set up with AI / Sign in yourself unclipped), bulk Check N sites in-flight nav survival, dark mode.",
+      "Profile › Job sites, row layout/paint/packing, continuous virtualized scroll smoothness, detail action buttons (Set up with AI / Sign in yourself unclipped), bulk Check N sites in-flight nav survival, dark mode.",
     defaultPreset: "quick",
     populated: true,
     screens: ["Profile"],
@@ -500,6 +502,12 @@ export function renderCouncilBriefMarkdown({
     `- **Areas Covered (${areas.length}):** ${areas.map((a) => `\`${a}\``).join(", ") || "none"}`,
     `- **Platform:** \`${platform}\` | **Data:** \`${dataKind}\` | **Preset:** \`${preset}\``,
     `- **Automated Gate Verdict:** ${verdict?.passed ? "PASS" : "FAIL"} (${verdict?.summary ? `PASS=${verdict.summary.PASS ?? 0}, FAIL=${verdict.summary.FAIL ?? 0}, UNEXERCISED=${verdict.summary.UNEXERCISED ?? 0}, INCONCLUSIVE=${verdict.summary.INCONCLUSIVE ?? 0}, HARNESS_ERROR=${verdict.summary.HARNESS_ERROR ?? 0}` : "n/a"})`,
+    ...(Array.isArray(manifest?.seedInfo?.clonePromotedShortlisted) &&
+    manifest.seedInfo.clonePromotedShortlisted.length > 0
+      ? [
+          `- **Real-profile clone Shortlisted coverage:** Promoted ${manifest.seedInfo.clonePromotedShortlisted.length} existing real drafted job(s) from this clone's saved history into Shortlisted (strictly inside the disposable clone; source DB untouched) so populated Shortlisted views and switching are exercised with real resumes.`,
+        ]
+      : []),
     "",
     "## 6-Point Visual & UX Craft Council Rubric",
     "",
@@ -524,6 +532,24 @@ export function renderCouncilBriefMarkdown({
   lines.push("");
   lines.push(`## Captured Screenshots (${shotList.length})`);
   lines.push("");
+  const restingShots = shotList.filter((s) => s?.phase === "resting_real_state");
+  const stressShots = shotList.filter((s) => s?.phase === "post_active_load_stress");
+  if (restingShots.length > 0) {
+    lines.push(
+      `> **Real-profile capture split:** ${restingShots.length} capture(s) tagged \`phase=resting_real_state\` were taken immediately on launch **BEFORE** offline network-blocked Search stress (showing true resting DB state). ${stressShots.length} capture(s) tagged \`phase=post_active_load_stress\` were taken **AFTER** offline active-load probes ran (simulated offline site errors are expected there).`,
+    );
+    lines.push("");
+  }
+  const cappedViewportShots = shotList.filter(
+    (s) => s?.requestedViewport && s.requestedViewport !== s.viewport,
+  );
+  if (cappedViewportShots.length > 0) {
+    const sample = cappedViewportShots[0];
+    lines.push(
+      `> **Display viewport note:** The host display capped ${cappedViewportShots.length} wide-window capture(s) (e.g. requested \`${sample.requestedViewport}\` -> actual \`${sample.viewport}\`); filenames and manifest dimensions report the actual rendered size honestly.`,
+    );
+    lines.push("");
+  }
   if (shotList.length === 0) {
     lines.push("_No screenshots were captured in this run._");
   } else {
@@ -531,6 +557,12 @@ export function renderCouncilBriefMarkdown({
     lines.push("| --- | --- | --- | --- | --- | --- | --- |");
     for (const s of shotList) {
       const telemetryParts = [];
+      if (s.phase) {
+        telemetryParts.push(`phase=${s.phase}`);
+      }
+      if (s.requestedViewport && s.requestedViewport !== s.viewport) {
+        telemetryParts.push(`req=${s.requestedViewport}`);
+      }
       if (s.visualTelemetry) {
         if (typeof s.visualTelemetry.warningSurfaceCount === "number") {
           telemetryParts.push(`warnings=${s.visualTelemetry.warningSurfaceCount}`);
@@ -562,7 +594,7 @@ export function renderCouncilBriefMarkdown({
     for (const clip of clipList) {
       lines.push(`- **${clip.id}**: \`${clip.mp4RelativePath ?? clip.metricsRelativePath}\``);
       lines.push(
-        `  - Metrics: \`${clip.metricsRelativePath}\` | frames=${clip.frames ?? 0}, wall=${clip.wallDurationMs ?? 0}ms, maxGap=${clip.maxGapMs ?? 0}ms (trailing=${clip.trailingGapMs ?? 0}ms), stutter(>100ms)=${clip.stutterPct ?? 0}%`,
+        `  - Metrics: \`${clip.metricsRelativePath}\` | frames=${clip.frames ?? 0}, wall=${clip.wallDurationMs ?? 0}ms, maxGap=${clip.maxGapMs ?? 0}ms (trailing=${clip.trailingGapMs ?? 0}ms${typeof clip.midScrollMaxGapMs === "number" ? `, midScrollMax=${clip.midScrollMaxGapMs}ms` : ""}${typeof clip.transitionMaxGapMs === "number" ? `, transitionMax=${clip.transitionMaxGapMs}ms` : ""}${typeof clip.routeSwitchMaxClickToPaintMs === "number" ? `, routeClickToPaintMax=${clip.routeSwitchMaxClickToPaintMs}ms` : ""}), stutter(>100ms)=${clip.stutterPct ?? 0}%${typeof clip.inputEventsCount === "number" ? `, inputEvents=${clip.inputEventsCount}` : ""}`,
       );
       if (clip.frameTimestampsRelativePath) {
         lines.push(`  - Per-frame timestamps: \`${clip.frameTimestampsRelativePath}\``);
@@ -571,12 +603,24 @@ export function renderCouncilBriefMarkdown({
   }
 
   if (pdfList.length > 0) {
+    const freshCount = pdfList.filter((p) => p?.fresh === true).length;
+    const histCount = pdfList.length - freshCount;
     lines.push("");
     lines.push(`## Rendered Resume PDFs (${pdfList.length})`);
     lines.push("");
-    for (const pdf of pdfList) {
+    if (histCount > 0 && freshCount === 0) {
       lines.push(
-        `- \`${pdf.fileName ?? pdf.relativePath ?? "resume.pdf"}\` (${pdf.pageCount ?? "?"} page(s))`,
+        `> **Note:** All ${histCount} PDF(s) below are **historical** records already stored in the database before this run (\`fresh: false\`, \`source: "historical_db"\`), not freshly generated by this commit (\`--live-ai\` was not enabled). Report any defects found in them clearly as historical output to verify, separately from this build's UI verdict.`,
+      );
+      lines.push("");
+    }
+    for (const pdf of pdfList) {
+      const originTag =
+        pdf?.fresh === true
+          ? "fresh from this run"
+          : `historical DB file${pdf?.modifiedAt ? `, modified ${String(pdf.modifiedAt).slice(0, 10)}` : ""}`;
+      lines.push(
+        `- \`${pdf.fileName ?? pdf.relativePath ?? "resume.pdf"}\` (${pdf.pageCount ?? "?"} page(s), ${originTag})`,
       );
     }
   }

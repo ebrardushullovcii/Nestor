@@ -61,15 +61,42 @@ export function getJobStore(): JobStore {
   return store;
 }
 
+const SAME_POSTINGS_MERGE_META_KEY = "same_postings_merged_stamp";
+const SAME_POSTINGS_MERGE_VERSION = "v1";
+
+function computeSamePostingsStamp(opened: JobStore): string {
+  const row = opened
+    .sql(
+      `SELECT
+        (SELECT COALESCE(MAX(id), 0) FROM jobs) || ':' ||
+        (SELECT COUNT(*) FROM jobs) || ':' ||
+        (SELECT COUNT(*) FROM job_sightings) || ':' ||
+        (SELECT COALESCE(MAX(id), 0) FROM applications) || ':' ||
+        (SELECT COUNT(*) FROM applications) || ':' ||
+        (SELECT COUNT(*) FROM send_outcomes) AS fp`,
+    )
+    .get() as { fp: string } | undefined;
+  return `${SAME_POSTINGS_MERGE_VERSION}:${row?.fp ?? ""}`;
+}
+
 /**
  * Joins legacy cross-board duplicate postings once per store session off the
- * window-creation critical path (before background Search/Apply start), then
- * hands any scanned pages back to SQLite so idle working set stays small.
+ * window-creation critical path (before background Search/Apply start),
+ * skipping the full-catalog scan when nothing changed since the last persisted
+ * merge stamp. Keeps SQLite's warm page cache intact instead of evicting it
+ * immediately before user activity.
  */
 export function ensureSamePostingsMerged(): void {
   if (samePostingsMerged) return;
   const opened = getJobStore();
   samePostingsMerged = true;
+  const currentStamp = computeSamePostingsStamp(opened);
+  const savedStamp = (
+    opened
+      .sql("SELECT value FROM job_store_maintenance_meta WHERE key = ?")
+      .get(SAME_POSTINGS_MERGE_META_KEY) as { value: string } | undefined
+  )?.value;
+  if (savedStamp === currentStamp) return;
   const joined = opened.mergeSamePostings();
   if (
     joined.untangled.length ||
@@ -77,7 +104,14 @@ export function ensureSamePostingsMerged(): void {
     joined.keptApart.length
   )
     console.info("[Job store] joined same postings", JSON.stringify(joined));
-  opened.releaseMemory();
+  const postMergeStamp = computeSamePostingsStamp(opened);
+  opened.transaction(() => {
+    opened
+      .sql(
+        "INSERT OR REPLACE INTO job_store_maintenance_meta (key, value) VALUES (?, ?)",
+      )
+      .run(SAME_POSTINGS_MERGE_META_KEY, postMergeStamp);
+  });
 }
 
 export function closeJobStore(): void {

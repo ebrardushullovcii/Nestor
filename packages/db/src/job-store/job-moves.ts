@@ -99,6 +99,18 @@ export function writeMove(
        WHERE approved_at IS NOT NULL
          AND job_id IN (SELECT job_id FROM job_move_items WHERE move_id = ?)`,
     ).run(moveId);
+  // Moving jobs out of Shortlisted clears unwritten queued resume placeholders
+  // so non-shortlisted jobs never linger as ghost waiting tasks. Written or
+  // approved resumes stay intact so Undo restores them cleanly.
+  if (to === "found" || to === "hidden")
+    sql(
+      `DELETE FROM resumes
+       WHERE state = 'queued'
+         AND draft_json IS NULL
+         AND previous_json IS NULL
+         AND approved_at IS NULL
+         AND job_id IN (SELECT job_id FROM job_move_items WHERE move_id = ?)`,
+    ).run(moveId);
   sql("DELETE FROM job_moves WHERE id <= ?").run(moveId - KEPT_MOVES);
   return { moveId, moved, stages, ids: readMovedIds(sql, moveId, moved) };
 }

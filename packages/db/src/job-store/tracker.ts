@@ -188,6 +188,10 @@ function toFilterSql(filter: TrackerFilter, now: number, sql: JobStore["sql"]) {
     clauses.push("t.job_id IN (SELECT job_id FROM tracker_tags WHERE tag = ?)");
     params.push(filter.tag);
   }
+  if (filter.company?.trim()) {
+    clauses.push("lower(trim(j.company)) = lower(trim(?))");
+    params.push(filter.company);
+  }
   const textFilter = jobTextFilterSql(filter.text);
   clauses.push(...textFilter.clauses);
   params.push(...textFilter.params);

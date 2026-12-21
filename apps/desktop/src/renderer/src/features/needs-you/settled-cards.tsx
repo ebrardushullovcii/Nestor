@@ -84,6 +84,12 @@ export function useSettledCards() {
     },
     [],
   );
+  /** Whether `key` is a card on screen that can settle in place. */
+  const canSettle = useCallback(
+    (key: string) =>
+      [...orders.current.values()].some((keys) => keys.includes(key)),
+    [],
+  );
   const forget = useCallback(
     (key: string) =>
       setItems((prev) => {
@@ -117,7 +123,7 @@ export function useSettledCards() {
     );
     return entries;
   };
-  return { settle, forget, arrange };
+  return { settle, canSettle, forget, arrange };
 }
 
 /** The settled row: what happened, and its Undo right where the card was. */

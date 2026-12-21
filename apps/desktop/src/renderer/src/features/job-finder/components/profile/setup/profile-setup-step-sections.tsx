@@ -273,35 +273,52 @@ export function ProfileSetupImportStep(props: {
             onDismiss={props.onDismissImportError}
           />
         ) : null}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
-            <p className="text-(length:--text-tiny) text-muted-foreground">
-              Imported file
-            </p>
-            <p className="mt-2 text-sm font-medium text-foreground">
-              {props.profile.baseResume.fileName}
-            </p>
-          </div>
-          <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
-            <p className="text-(length:--text-tiny) text-muted-foreground">
-              Import status
-            </p>
-            <p className="mt-2 text-sm font-medium text-foreground">
-              {hasSavedResumeFile ||
-              props.profile.baseResume.extractionStatus === "ready"
-                ? formatStatusLabel(props.profile.baseResume.extractionStatus)
-                : "Not imported"}
-            </p>
-            {importQualitySummary ? (
-              <p
-                className="mt-1 text-sm leading-6 text-foreground-soft"
-                data-profile-setup-import-quality-hint
-              >
-                {importQualitySummary.hint}.
+        {hasSavedResumeFile ||
+        props.profile.baseResume.extractionStatus === "ready" ||
+        props.isImportResumePending ||
+        importQualitySummary ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
+              <p className="text-(length:--text-tiny) text-muted-foreground">
+                Imported file
               </p>
-            ) : null}
+              <p className="mt-2 text-sm font-medium text-foreground">
+                {props.profile.baseResume.fileName}
+              </p>
+            </div>
+            <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
+              <p className="text-(length:--text-tiny) text-muted-foreground">
+                Import status
+              </p>
+              <p className="mt-2 text-sm font-medium text-foreground">
+                {hasSavedResumeFile ||
+                props.profile.baseResume.extractionStatus === "ready"
+                  ? formatStatusLabel(props.profile.baseResume.extractionStatus)
+                  : "Not imported"}
+              </p>
+              {importQualitySummary ? (
+                <p
+                  className="mt-1 text-sm leading-6 text-foreground-soft"
+                  data-profile-setup-import-quality-hint
+                >
+                  {importQualitySummary.hint}.
+                </p>
+              ) : null}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
+            <p className="text-(length:--text-tiny) text-muted-foreground">
+              Resume
+            </p>
+            <p className="mt-2 text-sm font-medium text-foreground">
+              No resume imported yet
+            </p>
+            <p className="mt-1 text-sm leading-6 text-foreground-soft">
+              Import a PDF or Word file below to pre-fill your profile, or continue to Basics to enter details yourself.
+            </p>
+          </div>
+        )}
 
         {importedProfileSummary.length > 0 ? (
           <div

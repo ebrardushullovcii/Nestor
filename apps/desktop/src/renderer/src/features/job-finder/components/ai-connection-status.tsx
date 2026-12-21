@@ -41,7 +41,7 @@ export function describeAiConnectionState(
       summary: writing.hasApiKey
         ? `Resume import uses ${routeLabel}.`
         : `Resume import needs an API key for ${routeLabel}. Add a key or change the writing model.`,
-      actionLabel: "Settings > AI",
+      actionLabel: "Settings › AI behavior",
     };
   }
 
@@ -51,7 +51,7 @@ export function describeAiConnectionState(
         kind: "missing_credentials",
         tone: "warning",
         summary: "AI needs setup. Choose a provider and add an API key.",
-        actionLabel: "Settings > AI",
+        actionLabel: "Settings › AI behavior",
       };
     }
 
@@ -64,16 +64,16 @@ export function describeAiConnectionState(
       return {
         kind: "missing_credentials",
         tone: "warning",
-        summary: `AI needs setup: ${providerLabel} is ${sourceNote} without a model or API key. Finish setup or switch providers in Settings > AI.`,
-        actionLabel: "Settings > AI",
+        summary: `AI needs setup: ${providerLabel} is ${sourceNote} without a model or API key. Finish setup or switch providers in Settings › AI behavior.`,
+        actionLabel: "Settings › AI behavior",
       };
     }
 
     return {
       kind: "missing_credentials",
       tone: "warning",
-      summary: `AI needs an API key: ${routeLabel} is ${sourceNote} without an API key. Add a key or switch providers in Settings > AI.`,
-      actionLabel: "Settings > AI",
+      summary: `AI needs an API key: ${routeLabel} is ${sourceNote} without an API key. Add a key or switch providers in Settings › AI behavior.`,
+      actionLabel: "Settings › AI behavior",
     };
   }
 
@@ -86,7 +86,7 @@ export function describeAiConnectionState(
       kind: "in_app",
       tone: "ready",
       summary: `AI: ${routeLabel} — configured in Settings with ${keyPhrase}.`,
-      actionLabel: "Settings > AI",
+      actionLabel: "Settings › AI behavior",
     };
   }
 
@@ -99,7 +99,7 @@ export function describeAiConnectionState(
       kind: "env",
       tone: "ready",
       summary: `AI: ${routeLabel} — configured from environment with ${keyPhrase}.`,
-      actionLabel: "Settings > AI",
+      actionLabel: "Settings › AI behavior",
     };
   }
 

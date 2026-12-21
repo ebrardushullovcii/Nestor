@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { RouterProvider } from 'react-router-dom'
 import { ToastProvider } from '../components/ui/toast'
+import { TooltipProvider } from '../components/ui/tooltip'
 import { appRouter } from './router'
 
 export function AppProviders() {
@@ -14,8 +15,10 @@ export function AppProviders() {
     [],
   )
   return (
-    <ToastProvider>
-      <RouterProvider router={appRouter} />
-    </ToastProvider>
+    <TooltipProvider delayDuration={300} skipDelayDuration={120}>
+      <ToastProvider>
+        <RouterProvider router={appRouter} />
+      </ToastProvider>
+    </TooltipProvider>
   )
 }

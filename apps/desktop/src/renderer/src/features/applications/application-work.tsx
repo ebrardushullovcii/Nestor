@@ -8,6 +8,7 @@ import {
   type ApplicationDetails,
   type ApplicationWorkState,
   type NeedsYouTask,
+  type TrackerStatus,
 } from "@nestor/contracts";
 import {
   ArrowRight,
@@ -165,6 +166,8 @@ export function ApplicationWork(props: {
   applyUrl?: string | null;
   /** Off when the detail header already displays the formatted blocked handoff. */
   hideActionNeededLine?: boolean;
+  /** Current tracker status: an employer reply/rejection already confirms delivery. */
+  trackerStatus?: TrackerStatus | undefined;
 }) {
   const { dismissToast } = useToast();
   const { details } = props;
@@ -207,9 +210,10 @@ export function ApplicationWork(props: {
         details={details}
         hideActionNeededLine={props.hideActionNeededLine ?? false}
         showStop={props.showStop}
+        trackerStatus={props.trackerStatus}
       />
       {showDetailParagraph ? (
-        <p className="whitespace-pre-line break-words text-sm text-foreground">
+        <p className="whitespace-pre-line wrap-anywhere text-sm text-foreground">
           {detail}
         </p>
       ) : null}
@@ -391,6 +395,7 @@ function ApplyActions(props: {
   showStop: boolean;
   applyUrl: string | null;
   hideActionNeededLine: boolean;
+  trackerStatus?: TrackerStatus | undefined;
 }) {
   const { showToast, dismissToast } = useToast();
   const navigate = useNavigate();
@@ -509,9 +514,16 @@ function ApplyActions(props: {
   // both always offer an action below it.
   // A send recorded as confirmed can be reopened for checking when the
   // person doubts it (for example it only said delivery was scheduled). The
-  // ledger keeps the confirmation; nothing is sent again.
+  // ledger keeps the confirmation; nothing is sent again. Once an employer
+  // has already replied, interviewed, offered, or rejected, receipt is proven.
+  const employerConfirmedReceipt =
+    props.trackerStatus !== undefined &&
+    ["replied", "assessment", "interview", "offer", "rejected"].includes(
+      props.trackerStatus,
+    );
   const canReopen =
     confirmedSent &&
+    !employerConfirmedReceipt &&
     receipt?.outcome === "submitted" &&
     typeof window.nestor.jobFinder?.reopenConfirmedSend === "function";
   if (

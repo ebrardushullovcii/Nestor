@@ -22,7 +22,6 @@ import {
   ArrowLeftToLine,
 } from "lucide-react";
 import {
-  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -34,13 +33,14 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useToast } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
-import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import {
   DetailSheetBack,
   EmptyPane,
   type BesideList,
+  isMacPlatform,
   ListReadError,
   modShortcut,
   useListDetailRegionId,
@@ -55,13 +55,12 @@ import {
   ShortlistJobDetailsButton,
 } from "./shortlist-job-details";
 
+import { RowStatusMark } from "./calm-status";
 import { ResumeDiffPanel } from "./resume-diff-panel";
 import {
   attachUserRewriteNoteToDraft,
   computeResumeBaseDiff,
   EMPTY_RESUME_BASE_DIFF,
-  peekCachedResumeBaseDiff,
-  type ResumeBaseDiff,
   type ResumeBaseProfile,
 } from "./resume-diff";
 import { ResumeEditor, type ResumeEditorFocusRequest } from "./resume-editor";
@@ -89,7 +88,7 @@ import { OriginalResumeFile, useOriginalResumeFile } from "./original-resume";
 import {
   applicationBadge,
   describeResume,
-  LEVEL_HINT,
+  LEVEL_CHOICE_HINT,
   LEVEL_LABEL,
   LEVELS,
 } from "./resume-format";
@@ -137,8 +136,16 @@ function resolveVisibleDraft(
   return rawDraft;
 }
 
-/** Maximum time to hold the outgoing snapshot while a staged preview iframe loads. */
-const STAGE_PROMOTE_TIMEOUT_MS = 250;
+/**
+ * Maximum time to hold the outgoing snapshot while a staged preview iframe
+ * loads. Switch telemetry showed holds of 243–250ms on almost every click:
+ * a fresh `srcDoc` frame rarely loads inside this cap, so the cap itself was
+ * the freeze. Past it, the new job's header and actions arrive while the
+ * previous page stays drawn until the new page has loaded (`PreviewFrames`
+ * keeps the shown frame until its successor's `onLoad`), so a slower page
+ * never blanks; it only arrives a moment after its header.
+ */
+const STAGE_PROMOTE_TIMEOUT_MS = 120;
 
 /** Until a job has its own level, show the preference the writer will use.
  * Both Apply and rewrite_resume resolve it again in the service. */
@@ -194,6 +201,7 @@ function useProfileResumeDefaults(enabled: boolean) {
 /** One shortlisted job's resume, optional approval and single-job Apply. */
 export function ResumePane(props: {
   view: ReturnType<typeof useResume>;
+  sendsAutomatically: boolean;
   canApply?: boolean | undefined;
   /** Apply's open work on this job, which replaces Apply while it runs. */
   application?: ShortlistedApplication | null;
@@ -219,8 +227,18 @@ export function ResumePane(props: {
   eligibilityNote?: string | null;
   /** Called with the committed snapshot's job id so the list highlight flips in the same frame. */
   onDisplayedJobIdChange?: ((id: number | null) => void) | undefined;
+  /** Filters the Shortlisted list to all jobs from this employer. */
+  onFilterCompany?: ((company: string) => void) | undefined;
 }) {
-  const { view } = props;
+  const { view, sendsAutomatically } = props;
+  const applyLabel = sendsAutomatically ? "Apply" : "Fill";
+  const approveAndApplyLabel = sendsAutomatically
+    ? "Approve & apply"
+    : "Approve & fill";
+  const approveShortcut = isMacPlatform() ? "⌘↵" : "Ctrl↵";
+  const approveShortcutHint = sendsAutomatically
+    ? `${approveShortcut} approves & applies.`
+    : `${approveShortcut} approves & fills for review.`;
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -443,6 +461,9 @@ export function ResumePane(props: {
   }, []);
 
   const job = displayed?.job ?? null;
+  const letterIsSaved = Boolean(
+    job && letterSaved?.jobId === job.id && letterSaved.saved,
+  );
   const resume = displayed?.resume ?? null;
   const draft = displayed
     ? resolveVisibleDraft(displayed.resume, displayed.rawDraft, displayed.dirty)
@@ -469,37 +490,15 @@ export function ResumePane(props: {
     Boolean(draft) &&
     (preferChanges ?? needsAggressiveApproval);
 
-  // Compute diff synchronously only when Changes is visible or already cached;
-  // otherwise defer off the row-click frame so switching jobs stays snappy.
-  const cachedDiff = useMemo(
+  // Compute the cached base diff synchronously with the committed draft so the
+  // `Changes (N)` label renders on Frame 0 without a 1-frame toolbar jump.
+  const diffSummary = useMemo(
     () =>
-      showChanges
+      draft
         ? computeResumeBaseDiff(draft, baseProfile)
-        : peekCachedResumeBaseDiff(draft, baseProfile),
-    [showChanges, draft, baseProfile],
+        : EMPTY_RESUME_BASE_DIFF,
+    [draft, baseProfile],
   );
-  const [deferredDiff, setDeferredDiff] = useState<{
-    draft: ResumeDraft;
-    baseProfile: ResumeBaseProfile | null;
-    summary: ResumeBaseDiff;
-  } | null>(null);
-  useEffect(() => {
-    if (!draft || cachedDiff !== null) return undefined;
-    const timer = window.setTimeout(() => {
-      const computed = computeResumeBaseDiff(draft, baseProfile);
-      startTransition(() => {
-        setDeferredDiff({ draft, baseProfile, summary: computed });
-      });
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [draft, baseProfile, cachedDiff]);
-  const diffSummary =
-    cachedDiff ??
-    (draft &&
-    deferredDiff?.draft === draft &&
-    deferredDiff.baseProfile === baseProfile
-      ? deferredDiff.summary
-      : EMPTY_RESUME_BASE_DIFF);
 
   useEffect(() => {
     consumedMode.current = null;
@@ -887,6 +886,8 @@ export function ResumePane(props: {
     }
     return false;
   };
+  // The header's employer and place in full, for the hover on a cut line.
+  const whereText = [job.company, job.location].filter(Boolean).join(" · ");
 
   return (
     <section
@@ -897,26 +898,81 @@ export function ResumePane(props: {
       data-resume-mode={draft ? mode : undefined}
       onKeyDown={(event) => {
         if (
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.altKey
+        )
+          return;
+        const target = event.target;
+        const inDialog =
+          target instanceof HTMLElement &&
+          Boolean(target.closest('[role="dialog"]'));
+        if (inDialog) return;
+        const inEditable =
+          target instanceof HTMLElement &&
+          (target.matches("input, textarea, select, [contenteditable=true]") ||
+            Boolean(target.closest("[data-assistant-sidebar]")));
+        const key = event.key.toLowerCase();
+        // Quiet single-key reading shortcuts when not typing in a field:
+        // 1=Resume, 2=Edit, 3=Changes, 4=Cover letter, A=Approve.
+        if (
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          !inEditable &&
+          draft &&
+          !writing
+        ) {
+          if (key === "1") {
+            event.preventDefault();
+            chooseView("read");
+            return;
+          }
+          if (key === "2") {
+            event.preventDefault();
+            chooseView("edit");
+            return;
+          }
+          if (key === "3") {
+            event.preventDefault();
+            chooseView("changes");
+            return;
+          }
+          if (key === "4" && letterReady) {
+            event.preventDefault();
+            setExpandedReview(null);
+            setLetterOpen(true);
+            return;
+          }
+          if (
+            key === "a" &&
+            !event.repeat &&
+            canApprove &&
+            !busy &&
+            !props.approving &&
+            !props.approvingAndApplying &&
+            !props.applying
+          ) {
+            event.preventDefault();
+            props.onApprove();
+            return;
+          }
+        }
+        if (
           !draft ||
           busy ||
           !ready ||
           writing ||
-          event.defaultPrevented ||
-          event.nativeEvent.isComposing ||
-          event.altKey ||
           !(event.metaKey || event.ctrlKey)
         )
           return;
         // Revision notes and uncommitted review fields have their own native undo.
-        const target = event.target;
         if (
           target instanceof HTMLElement &&
-          (target.closest('[role="dialog"]') ||
-            (target.matches("input, textarea, [contenteditable=true]") &&
-              !target.dataset.resumeEditorTarget))
+          target.matches("input, textarea, [contenteditable=true]") &&
+          !target.dataset.resumeEditorTarget
         )
           return;
-        const key = event.key.toLowerCase();
         if (key !== "z" && !(event.ctrlKey && key === "y")) return;
         event.preventDefault();
         event.stopPropagation();
@@ -925,8 +981,11 @@ export function ResumePane(props: {
       }}
       // The one detail frame (Find jobs, Applications, Needs you share it):
       // a bordered panel, with the paper's desk as the only level inside.
+      // `gap-1` (4px) preserves S3 >= 4px clearance between the action buttons,
+      // the notice hairline, and the paper desk while `py-0.5` keeps the
+      // long-title paper >= 55% of a 720px viewport (D4).
       className={cn(
-        "@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-0.5 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-1",
+        "@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-0.5",
       )}
       id={detailId}
     >
@@ -937,7 +996,9 @@ export function ResumePane(props: {
           cuts the company before the location. Controls use the named 32px
           toolbar box; no descendant height overrides. */}
       <header className="flex min-w-0 flex-col">
-        <div className="flex min-w-0 items-start gap-2 [&>[data-detail-sheet-back]]:-ml-2 [&>[data-detail-sheet-back]]:border-b-0 [&>[data-detail-sheet-back]]:p-0">
+        {/* Centred, so "Back to the list" sits on the title's line (a
+            one-line title) or midway beside two, never a few pixels low. */}
+        <div className="flex min-w-0 items-center gap-2 [&>[data-detail-sheet-back]]:-ml-2 [&>[data-detail-sheet-back]]:border-b-0 [&>[data-detail-sheet-back]]:p-0">
           {props.onBack && !reviewing ? (
             <DetailSheetBack onBack={props.onBack} />
           ) : null}
@@ -949,16 +1010,27 @@ export function ResumePane(props: {
           </h2>
         </div>
         <div className="flex min-w-0 items-center gap-3">
-          <p
-            className="flex min-w-0 flex-1 items-baseline text-sm text-foreground-soft"
-            title={[job.company, job.location].filter(Boolean).join(" · ")}
-          >
+          <p className="flex min-w-0 flex-1 items-baseline text-sm text-foreground-soft">
             {/* The employer is never cut before the place: the location
                 gives way first. */}
             {job.company ? (
-              <span className="max-w-full shrink-0 truncate font-medium text-foreground">
-                {job.company}
-              </span>
+              props.onFilterCompany ? (
+                <button
+                  className="-my-0.5 inline-flex min-h-6 min-w-6 max-w-full shrink-0 items-center truncate rounded-(--radius-small) font-medium text-foreground underline-offset-2 hover:underline focus-ring"
+                  data-filter-company-trigger
+                  onClick={() => props.onFilterCompany?.(job.company)}
+                  title={`Show all shortlisted jobs from ${job.company}`}
+                  type="button"
+                >
+                  {job.company}
+                </button>
+              ) : (
+                <HintTip content={whereText}>
+                  <span className="max-w-full shrink-0 truncate font-medium text-foreground">
+                    {job.company}
+                  </span>
+                </HintTip>
+              )
             ) : null}
             {job.company && job.location ? (
               <span aria-hidden="true" className="shrink-0 px-1.5">
@@ -966,9 +1038,12 @@ export function ResumePane(props: {
               </span>
             ) : null}
             {job.location ? (
-              <span className="min-w-0 truncate text-foreground-muted">
-                {job.location}
-              </span>
+              // Cut first when the line is short: the hover says it whole (D3).
+              <HintTip content={whereText}>
+                <span className="min-w-0 truncate text-foreground-muted">
+                  {job.location}
+                </span>
+              </HintTip>
             ) : null}
           </p>
           <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -1091,16 +1166,19 @@ export function ResumePane(props: {
             onValueChange={(next) => next && void changeLevel(next)}
             options={LEVELS.map((value) => ({
               value,
-              label: LEVEL_LABEL[value],
-              title: LEVEL_HINT[value],
+              // The hint covers the whole segment (its padding included).
+              label: (
+                <HintTip content={LEVEL_CHOICE_HINT[value]} side="bottom">
+                  <span className="-mx-2 inline-flex h-full items-center px-2">
+                    {LEVEL_LABEL[value]}
+                  </span>
+                </HintTip>
+              ),
               disabled: busy,
             }))}
             size="xs"
             value={level ?? ""}
           />
-          <StatusBadge key={`${status.tone}:${status.label}`} tone={status.tone}>
-            {status.label}
-          </StatusBadge>
           {/* A failed save is not a passing state: its reason and its two
               ways out stay in this row until the person picks one. */}
           {displayed.saveStatus === "failed" ? (
@@ -1147,24 +1225,68 @@ export function ResumePane(props: {
             ) : draft ? (
               <SegmentedControl<ResumeViewMode | "changes" | "letter">
                 className="max-w-full"
-                key={`view:${job.id}`}
+                data-resume-view-tabs
                 label="Read or edit the resume"
                 onValueChange={(next) => {
-                  if (next !== "letter") chooseView(next);
+                  if (next === "letter") {
+                    setExpandedReview(null);
+                    setLetterOpen(true);
+                  } else chooseView(next);
                 }}
                 options={[
-                  ...RESUME_VIEW_MODE_OPTIONS,
+                  ...RESUME_VIEW_MODE_OPTIONS.map((option, index) => ({
+                    ...option,
+                    title: `${option.label} (${index + 1})`,
+                  })),
                   {
                     value: "changes",
                     label: diffSummary.totalChanges
                       ? `Changes (${diffSummary.totalChanges})`
                       : "Changes",
-                    title: "Review changes from your base profile",
+                    title: "Review changes from your base profile (3)",
                   },
+                  // The letter is one more way to look at this application,
+                  // so it sits in the same strip: pressed while open, and
+                  // Resume, Edit or Changes takes the pane back.
+                  ...(letterReady
+                    ? [
+                        {
+                          value: "letter" as const,
+                          label: (
+                            <HintTip
+                              content={
+                                letterIsSaved
+                                  ? sendsAutomatically
+                                    ? "Saved cover letter attached: Apply sends it with this application. Open to read or edit it."
+                                    : "Saved cover letter attached for your review. Open to read or edit it."
+                                  : "Write a cover letter for this job"
+                              }
+                              shortcut="4"
+                            >
+                              <span
+                                className="-mx-2 inline-flex h-full items-center gap-1.5 px-2"
+                                data-cover-letter-saved={letterIsSaved ? "true" : "false"}
+                                data-cover-letter-toggle
+                              >
+                                Cover letter
+                                {letterIsSaved ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="size-1.5 shrink-0 rounded-full bg-primary"
+                                    data-cover-letter-dot
+                                  />
+                                ) : null}
+                              </span>
+                            </HintTip>
+                          ),
+                          ...(letterIsSaved
+                            ? { ariaLabel: "Cover letter, saved" }
+                            : {}),
+                        },
+                      ]
+                    : []),
                 ]}
                 size="xs"
-                // With the letter open no view is pressed, so each one is a
-                // way back to the resume.
                 value={showLetter ? "letter" : showChanges ? "changes" : mode}
               />
             ) : null}
@@ -1183,7 +1305,15 @@ export function ResumePane(props: {
             className="flex min-w-0 flex-wrap items-center gap-0.5 empty:hidden @min-[40rem]/resume:flex-nowrap"
             data-resume-toolbar-tools
           >
-            {letterReady ? (
+            {/* What happened to this application sits with the decision
+                it is about, never inside the level switcher where it read
+                as a fifth level. */}
+            <RowStatusMark
+              key={`${status.tone}:${status.label}`}
+              label={status.label}
+              tone={status.tone}
+            />
+            {letterReady && !draft ? (
               <CoverLetterToggle
                 onToggle={() => {
                   setExpandedReview(null);
@@ -1312,7 +1442,7 @@ export function ResumePane(props: {
                 size="toolbar"
                 variant={approved || props.bulkActive ? "outline" : "primary"}
               >
-                Apply
+                {applyLabel}
               </Button>
             ) : writing && !props.approving ? null : (
               // While the page is still being written there is nothing to
@@ -1320,6 +1450,16 @@ export function ResumePane(props: {
               // buttons arrive with the page. A written resume can be applied
               // with as it is; approving it stays the person's own marker.
               <>
+                <HintTip
+                  content={
+                    canApprove
+                      ? needsAggressiveApproval
+                        ? `Confirm this exact Aggressive draft after reviewing its proposed assumptions. Stays open on this draft. ${approveShortcutHint}`
+                        : `Approve — stays open on this draft. ${approveShortcutHint}`
+                      : cannotApproveTitle
+                  }
+                  shortcut={canApprove ? "A" : undefined}
+                >
                 <Button
                   disabled={
                     !canApprove ||
@@ -1330,13 +1470,6 @@ export function ResumePane(props: {
                   onClick={props.onApprove}
                   pending={props.approving}
                   size="toolbar"
-                  title={
-                    canApprove
-                      ? needsAggressiveApproval
-                        ? "Confirm this exact Aggressive draft after reviewing its proposed assumptions"
-                        : "Approve this resume and move it to Approved"
-                      : cannotApproveTitle
-                  }
                   variant={
                     !props.onApproveAndApply &&
                     (canApprove || props.approving) &&
@@ -1348,8 +1481,27 @@ export function ResumePane(props: {
                   {/* The level being approved is named on the button, so the
                     person never approves a level they did not mean. */}
                   {`Approve ${shownLevel ? LEVEL_LABEL[shownLevel] : "resume"}`}
+                  {canApprove && !props.bulkActive ? (
+                    <kbd
+                      aria-hidden="true"
+                      className="ml-0.5 rounded-(--radius-small) border border-current/45 px-1 font-sans text-(length:--text-tiny)"
+                    >
+                      A
+                    </kbd>
+                  ) : null}
                 </Button>
+                </HintTip>
                 {props.onApproveAndApply ? (
+                  <HintTip
+                    content={
+                      canApprove
+                        ? sendsAutomatically
+                          ? "Approve this draft and queue Apply right away"
+                          : "Approve this draft and fill the form for your review. You press Send."
+                        : cannotApproveTitle
+                    }
+                    shortcut={canApprove ? approveShortcut : undefined}
+                  >
                   <Button
                     disabled={
                       !canApprove ||
@@ -1360,23 +1512,25 @@ export function ResumePane(props: {
                     onClick={props.onApproveAndApply}
                     pending={Boolean(props.approvingAndApplying)}
                     size="toolbar"
-                    title={
-                      canApprove
-                        ? `${modShortcut("Enter")} approves, queues Apply, and opens the next`
-                        : cannotApproveTitle
-                    }
                     variant={
-                      needsAggressiveApproval &&
                       (canApprove || props.approvingAndApplying) &&
                       !props.bulkActive
                         ? "primary"
                         : "outline"
                     }
                   >
-                    Approve &amp; apply
+                    {approveAndApplyLabel}
+                    {canApprove && !props.bulkActive ? (
+                      <kbd
+                        aria-hidden="true"
+                        className="ml-0.5 rounded-(--radius-small) border border-current/45 px-1 font-sans text-(length:--text-tiny)"
+                      >
+                        {approveShortcut}
+                      </kbd>
+                    ) : null}
                   </Button>
-                ) : null}
-                {canApprove && !needsAggressiveApproval ? (
+                  </HintTip>
+                ) : canApprove && !needsAggressiveApproval ? (
                   <Button
                     disabled={
                       props.applying ||
@@ -1386,10 +1540,14 @@ export function ResumePane(props: {
                     onClick={props.onApply}
                     pending={props.applying}
                     size="toolbar"
-                    title="Apply to this job with the current resume"
+                    title={
+                      sendsAutomatically
+                        ? "Apply to this job with the current resume"
+                        : "Fill the form with the current resume for your review"
+                    }
                     variant={props.bulkActive ? "outline" : "primary"}
                   >
-                    Apply
+                    {applyLabel}
                   </Button>
                 ) : null}
               </>
@@ -1411,9 +1569,12 @@ export function ResumePane(props: {
 
       {/* The job's notes, rendered as ONE calm full-width line (+N more
           disclosure when 2+ notices are active) so notices never truncate
-          mid-word into a 2×2 wall and the paper keeps >= 57% vh at 1280×720. */}
-      <CompactNoteStrip
-        items={buildResumeNoticeItems({
+          mid-word into a 2×2 wall and the paper keeps >= 57% vh at 1280×720.
+          When a clean ready draft has no warning notices, keep one quiet
+          single-line readiness bar so switching across mixed jobs never shifts
+          the resume paper vertically. */}
+      {(() => {
+        const noticeItems = buildResumeNoticeItems({
           job,
           resume,
           draft,
@@ -1466,9 +1627,21 @@ export function ResumePane(props: {
                   )
               : undefined,
           onRefresh: () => void view.refresh(),
-        })}
-        key={`notes:${job.id}`}
-      />
+        });
+        const items =
+          noticeItems.length > 0
+            ? noticeItems
+            : draft && !reviewing && ready && !writing
+              ? [
+                  {
+                    id: `steady:${job.id}`,
+                    text: `${shownLevel ? LEVEL_LABEL[shownLevel] : "Resume"} draft ready to apply.`,
+                    tone: "neutral" as const,
+                  },
+                ]
+              : noticeItems;
+        return <CompactNoteStrip items={items} key={`notes:${job.id}`} />;
+      })()}
 
       {!draft && !notices.isDismissed(failureNoticeKey) ? (
         <ResumeFailureNotice
@@ -1567,7 +1740,15 @@ export function ResumePane(props: {
                     }
                     onStagedReady={promoteStaged}
                     preview={displayed.preview}
-                    selectedTargetId={selectedTargetId}
+                    scrollKey={job.id}
+                    // The outline marks the field open in the editor, so it
+                    // shows only while the editor is beside the page; back
+                    // in Resume it no longer sits stuck around a line.
+                    selectedTargetId={
+                      wideEditor && !explicitMode && !reviewing
+                        ? selectedTargetId
+                        : null
+                    }
                     stagedHtml={stagedHtml}
                   />
                 </div>
@@ -1583,12 +1764,11 @@ export function ResumePane(props: {
                     reviewActions={
                       reviewing && ready ? (
                         <>
-                          <StatusBadge
+                          <RowStatusMark
                             key={`${status.tone}:${status.label}`}
+                            label={status.label}
                             tone={status.tone}
-                          >
-                            {status.label}
-                          </StatusBadge>
+                          />
                           {waitingForApproval ? (
                             <Button
                               disabled={
@@ -1647,7 +1827,7 @@ export function ResumePane(props: {
                                       : "outline"
                                   }
                                 >
-                                  Approve &amp; apply
+                                  {approveAndApplyLabel}
                                 </Button>
                               ) : null}
                             </>

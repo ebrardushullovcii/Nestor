@@ -57,6 +57,8 @@ import type {
   CandidateAssetOpenResult,
   CandidateAssetRestoreInput,
   CandidateAssetRestoreResult,
+  CandidateAssetUpdateKindInput,
+  CandidateAssetUpdateKindResult,
   CandidateProfile,
   DesktopPlatformPing,
   DesktopContextMenuInput,
@@ -450,6 +452,11 @@ const desktopApi = {
         "job-finder:candidate-assets:restore",
         input,
       ) as Promise<CandidateAssetRestoreResult>,
+    updateCandidateAssetKind: (input: CandidateAssetUpdateKindInput) =>
+      ipcRenderer.invoke(
+        "job-finder:candidate-assets:update-kind",
+        input,
+      ) as Promise<CandidateAssetUpdateKindResult>,
     exportDiagnostics: () =>
       ipcRenderer.invoke(
         "job-finder:export-diagnostics",

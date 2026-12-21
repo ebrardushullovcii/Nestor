@@ -55,6 +55,8 @@ export interface ActivityItem {
   /** The screen that shows this work. */
   href: string;
   at: string;
+  /** Individual jobs remain reachable from the collapsed posting summary. */
+  postings?: ActivityItem[];
 }
 
 type ApplicationWords = Pick<ActivityItem, "status" | "badge" | "detail"> & {
@@ -185,7 +187,15 @@ function tone(status: ActivityStatus): BadgeTone {
  * become one plain sentence, and any remaining address reads as its site.
  */
 function plainDetail(value: string | null | undefined, fallback: string): string {
-  const text = plainRecordedJobFinderText(value?.trim() ?? "");
+  // Recorded messages name the settings tab by its old short name; say the
+  // tab the person will actually find. Also soften internal phrasing like
+  // "The browser agent did not finish reading this vacancy."
+  const text = plainRecordedJobFinderText(value?.trim() ?? "")
+    .replace(/\bSettings\s*(?:>|›|→)\s*AI\b(?!\s*behavior)/gu, "Settings › AI behavior")
+    .replace(
+      /^The browser agent did not finish reading this vacancy\.?$/iu,
+      "Couldn’t finish reading this listing",
+    );
   if (!text) return fallback;
   const browser = plainBrowserFailureText(text);
   if (browser.technicalDetails) return browser.message;
@@ -204,12 +214,14 @@ function plural(count: number, noun: string): string {
 export function toActivityItems(
   feed: ActivityFeed,
   offline = false,
+  clearedIds?: ReadonlySet<string>,
 ): {
   running: ActivityItem[];
   waiting: ActivityItem[];
   finished: ActivityItem[];
 } {
   const items: ActivityItem[] = [];
+  const unverifiedCompanies = new Map<string, string>();
   for (const search of feed.searches) {
     const parked =
       search.state === "running" &&
@@ -217,17 +229,22 @@ export function toActivityItems(
     const newJobs = plural(search.added, "new job");
     const status: ActivityStatus =
       parked || search.aiAccessPaused ? "waiting" : search.state;
+    const failedCount = search.sourcesFailed ?? 0;
+    const failedNote =
+      failedCount > 0 ? ` · ${failedCount.toLocaleString()} failed` : "";
     items.push({
       id: `search:${search.id}:${search.state}`,
       kind: "search",
       status,
       title: "Job search",
+      // Surface failed-site counts honestly alongside sites checked so
+      // Activity never masks unreachable sites behind a plain "Finished" row.
       detail:
-        search.state === "running"
-          ? `${search.sourcesDone} of ${plural(search.sourcesTotal, "site")} read · ${newJobs}`
+        search.state === "running" || search.state === "stopped"
+          ? `${search.sourcesDone} of ${plural(search.sourcesTotal, "site")} checked${failedNote} · ${newJobs}`
           : search.state === "failed"
             ? plainDetail(search.error, "The search could not finish")
-            : newJobs,
+            : `${plural(search.sourcesTotal, "site")} checked${failedNote} · ${newJobs}`,
       badge: search.aiAccessPaused
         ? "AI access paused"
         : parked
@@ -235,7 +252,9 @@ export function toActivityItems(
           : status === "running"
             ? "In progress"
             : status === "done"
-              ? "Finished"
+              ? failedCount > 0 && failedCount >= search.sourcesTotal - 2
+                ? "Incomplete"
+                : "Finished"
               : status === "stopped"
                 ? "Stopped"
                 : "Failed",
@@ -292,8 +311,14 @@ export function toActivityItems(
         : resume.failure?.kind === "ai_access"
           ? plainDetail(resume.error, "AI access paused")
           : plainDetail(resume.error, "Resume writing failed");
+    const id = `resume:${resume.jobId}:${resume.state}:${resume.at}`;
+    if (resume.state === "failed" && resume.recoverableRead) {
+      // A new failure must not bring back jobs cleared with a previous group.
+      if (clearedIds?.has(id)) continue;
+      unverifiedCompanies.set(id, resume.company);
+    }
     items.push({
-      id: `resume:${resume.jobId}:${resume.state}:${resume.at}`,
+      id,
       kind: "resume",
       status,
       title: resume.title,
@@ -414,13 +439,69 @@ export function toActivityItems(
       at: application.at,
     });
   }
+  for (const item of items) {
+    // A detail that only repeats its pill ("Applied" beside "Applied",
+    // "Stopped before sending" beside "Stopped") says nothing new.
+    const badge = item.badge.toLowerCase();
+    const parts = item.detail
+      .split(" · ")
+      .map((part) => part.trim().replace(/\.+$/u, ""))
+      .filter((part, _index, all) => {
+        if (!part) return false;
+        const words = part.toLowerCase();
+        return all.length === 1 || (words !== badge && !words.startsWith(`${badge} `));
+      });
+    // Finished work says when it finished; live rows are happening now.
+    if (item.status !== "running" && item.status !== "waiting") {
+      if (item.status === "stopped" && parts.length === 0) {
+        parts.push("Stopped before sending");
+      }
+      const when = formatWhen(item.at);
+      if (when) parts.push(when);
+    }
+    item.detail = parts.join(" · ");
+  }
   const newest = (a: ActivityItem, b: ActivityItem) => b.at.localeCompare(a.at);
+  const rawFinished = items
+    .filter((item) => item.status !== "running" && item.status !== "waiting")
+    .sort(newest);
+  // Collapse consecutive identical finished Job search runs ("Job search (×3)")
+  // so repeated scheduled checks don't crowd out other activity in the drawer.
+  const finished: ActivityItem[] = [];
+  for (const item of rawFinished) {
+    const prev = finished.at(-1);
+    if (prev && unverifiedCompanies.has(prev.id) && unverifiedCompanies.has(item.id)) {
+      const first = unverifiedCompanies.get(prev.id) || "Unknown company";
+      const postings = (prev.postings ??= [{ ...prev }]);
+      postings.push(item);
+      prev.title = `${plural(postings.length, "posting")} unverified`;
+      prev.detail = [
+        `${first} and ${plural(postings.length - 1, "other")}`,
+        formatWhen(prev.at),
+      ].filter(Boolean).join(" · ");
+      continue;
+    }
+    const baseDetail = (detail: string) =>
+      detail.replace(/\s·\s[^·]+$/u, "");
+    if (
+      prev &&
+      item.kind === "search" &&
+      prev.kind === "search" &&
+      item.status === prev.status &&
+      item.badge === prev.badge &&
+      baseDetail(item.detail) === baseDetail(prev.detail)
+    ) {
+      const existingMatch = /\s\(×(\d+)\)$/u.exec(prev.title);
+      const count = existingMatch ? Number(existingMatch[1]) + 1 : 2;
+      prev.title = `Job search (×${count})`;
+      continue;
+    }
+    finished.push({ ...item });
+  }
   return {
     running: items.filter((item) => item.status === "running").sort(newest),
     waiting: items.filter((item) => item.status === "waiting").sort(newest),
-    finished: items
-      .filter((item) => item.status !== "running" && item.status !== "waiting")
-      .sort(newest),
+    finished,
   };
 }
 

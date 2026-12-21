@@ -14,6 +14,13 @@ const CONTINUE_LABEL_BY_STEP: Record<string, string> = {
   targeting: "Save and continue to Extras",
 };
 
+const CLEAN_CONTINUE_LABEL_BY_STEP: Record<string, string> = {
+  import: "Continue to Basics",
+  essentials: "Continue to Work history",
+  background: "Continue to Job targets",
+  targeting: "Continue to Extras",
+};
+
 export const PROFILE_SETUP_FINISH_LABEL = "Finish setup and find jobs";
 
 /**
@@ -34,6 +41,7 @@ export const PROFILE_SETUP_FINISH_LABEL = "Finish setup and find jobs";
 export function getProfileSetupStepFooterPrimary(input: {
   canFinishSetup: boolean;
   currentStep: ProfileSetupStep;
+  hasUnsavedChanges?: boolean;
   onSaveAndFinish: () => void;
   onSaveAndGoToStep: (step: ProfileSetupStep) => void;
 }): {
@@ -54,9 +62,13 @@ export function getProfileSetupStepFooterPrimary(input: {
       : { disabled: true, label: PROFILE_SETUP_FINISH_LABEL, onPrimary: null };
   }
 
+  const labels =
+    input.hasUnsavedChanges === false
+      ? CLEAN_CONTINUE_LABEL_BY_STEP
+      : CONTINUE_LABEL_BY_STEP;
   return {
     disabled: false,
-    label: CONTINUE_LABEL_BY_STEP[currentStep] ?? "Save and continue",
+    label: labels[currentStep] ?? "Continue",
     onPrimary: () => input.onSaveAndGoToStep(nextStep),
   };
 }
@@ -146,6 +158,8 @@ function summarizeRemainingBlockerLabels(labels: readonly string[]): string[] {
 export function ProfileSetupStepFooter(props: {
   canFinishSetup: boolean;
   currentStep: ProfileSetupStep;
+  /** True once a resume has been imported (on Step 1 before import, Import resume owns the filled primary CTA). */
+  hasImportedResume?: boolean;
   hasUnsavedChanges: boolean;
   /**
    * True only once the user has edited something. Right after an import the
@@ -168,6 +182,7 @@ export function ProfileSetupStepFooter(props: {
   const primary = getProfileSetupStepFooterPrimary({
     canFinishSetup: props.canFinishSetup,
     currentStep: props.currentStep,
+    hasUnsavedChanges: props.hasUnsavedChanges,
     onSaveAndFinish: props.onSaveAndFinish,
     onSaveAndGoToStep: props.onSaveAndGoToStep,
   });
@@ -312,7 +327,14 @@ export function ProfileSetupStepFooter(props: {
         ) : (
           <>
             {finish ? finishButton("outline") : null}
-            {continueButton("primary")}
+            {/* On Step 1 (Import) before a resume is imported, the Import resume
+                card button already holds the page's one filled primary CTA (C4). */}
+            {continueButton(
+              normalizeProfileSetupStep(props.currentStep) === "import" &&
+                !props.hasImportedResume
+                ? "outline"
+                : "primary",
+            )}
           </>
         )}
       </div>

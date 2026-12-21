@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 
 /**
  * A right-edge fade over the board while more columns sit past the visible
@@ -48,9 +49,15 @@ export function BoardOverflowCue() {
   return (
     <div
       aria-hidden
-      className={`pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-l from-background to-transparent transition-opacity duration-(--duration-fast) ${more ? "opacity-100" : "opacity-0"}`}
+      // Wide enough that a clipped column fades out well before its cut
+      // edge, with a chevron saying the board scrolls sideways.
+      className={`pointer-events-none absolute inset-y-0 right-0 flex w-24 items-center justify-end bg-linear-to-l from-background via-background/85 to-transparent pr-2 text-foreground-muted transition-opacity duration-(--duration-fast) ${more ? "opacity-100" : "opacity-0"}`}
       data-board-overflow-cue={more || undefined}
       ref={ref}
-    />
+    >
+      <span className="inline-flex size-7 items-center justify-center rounded-full border border-(--surface-panel-border) bg-(--surface-panel)/95 shadow-xs">
+        <ChevronRight className="size-4" />
+      </span>
+    </div>
   );
 }

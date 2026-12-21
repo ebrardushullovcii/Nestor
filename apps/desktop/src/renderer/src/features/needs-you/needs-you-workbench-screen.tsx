@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import type { NeedsYouTriage } from "@nestor/contracts";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { CountFigure, countText } from "@renderer/features/job-lists";
@@ -13,7 +13,10 @@ import { QuestionsByApplication } from "./questions-by-application";
 import type { AnswerFollowUp } from "./answer-progress";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
 import { SiteProfileStepsNotice } from "./site-profile-steps";
-import { useSiteProfileSteps } from "./use-needs-you-count";
+import {
+  useNeedsYouCounts,
+  useSiteProfileSteps,
+} from "./use-needs-you-count";
 import type { useTriage } from "./use-triage";
 
 /**
@@ -34,15 +37,27 @@ export function workbenchWorkload(triage: NeedsYouTriage) {
     cards:
       triage.answerOnce.length + pageItems.length + employerRows(triage).length,
     blocked: blocked.size,
+    blockedIds: blocked,
   };
 }
 
 export type NeedsYouView = "workbench" | "application" | "list";
+export const VIEW_HINTS = {
+  workbench: "Counts cards. Answer a shared question once for several applications.",
+  application: "Counts each application waiting for you once, even if it has several questions.",
+  list: "Lists individual prompts, forms ready to send and unconfirmed sends, including parked items.",
+};
+
 export const PROFILE_ANSWERS_ROUTE = "/job-finder/profile?section=answers";
 
-/** Saved answers live in Profile › Answers; Needs you keeps a link. */
-export function SavedAnswersLink(props: { count?: number | undefined }) {
+/**
+ * Saved answers live in Profile › Answers; Needs you keeps a link. Every
+ * Needs you view shows the same store-wide count on it, so the figure never
+ * vanishes or jumps when the person switches views.
+ */
+export function SavedAnswersLink() {
   const navigate = useNavigate();
+  const counts = useNeedsYouCounts();
   return (
     <Button
       onClick={() =>
@@ -55,7 +70,11 @@ export function SavedAnswersLink(props: { count?: number | undefined }) {
       variant="outline"
     >
       Saved answers
-      {props.count !== undefined ? ` ${props.count.toLocaleString()}` : ""}
+      <CountFigure
+        count={counts ? counts.saved + (counts.employerAnswers ?? 0) : 0}
+        known={counts !== null}
+        slot="needs-you:saved-link"
+      />
     </Button>
   );
 }
@@ -116,6 +135,10 @@ export function NeedsYouWorkbenchScreen(props: {
   onView: (view: NeedsYouView) => void;
   applicationNeeds?: ReactNode;
   applicationCount: number | null;
+  readyCount?: number | null;
+  unconfirmedCount?: number | null;
+  /** Distinct application IDs covered by `applicationNeeds` (ready-to-send & uncertain sends). */
+  applicationIds?: readonly number[] | null;
 }) {
   const { triage, setTriage, error, refresh } = props.workbench;
   const accountNeeds = useAiAccountNeeds();
@@ -123,7 +146,25 @@ export function NeedsYouWorkbenchScreen(props: {
   const siteSteps = useSiteProfileSteps();
   const standalone = accountNeeds.length + siteSteps.length;
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedGroup = searchParams.get("group");
   const known = triage && props.applicationCount !== null;
+  useEffect(() => {
+    if (!requestedGroup || !known || props.byApplication) return;
+    const target = document.querySelector<HTMLElement>(
+      `[data-needs-group="${CSS.escape(requestedGroup)}"]`,
+    );
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("group");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [known, props.byApplication, requestedGroup, setSearchParams]);
   // All items lists every raw item, parked ones included.
   const total = known
     ? triage.total + standalone + props.applicationCount!
@@ -132,6 +173,36 @@ export function NeedsYouWorkbenchScreen(props: {
   const work = triage ? workbenchWorkload(triage) : null;
   const actionable =
     work && known ? work.cards + standalone + props.applicationCount! : null;
+  // Distinct applications across both paused-form items and application-level
+  // needs (ready to send / uncertain sends), used identically in the subtitle
+  // and the By application tab so the two figures always agree.
+  const byApplicationKnown =
+    work !== null &&
+    (props.applicationIds !== undefined
+      ? props.applicationIds !== null
+      : props.applicationCount !== null);
+  const byApplicationCount = work
+    ? props.applicationIds
+      ? new Set([...work.blockedIds, ...props.applicationIds]).size
+      : work.blocked + (props.applicationCount ?? 0)
+    : 0;
+  const applicationBreakdown = (() => {
+    if (!work || !byApplicationKnown || byApplicationCount <= 0) return null;
+    const ready = props.readyCount ?? 0;
+    const unconfirmed = props.unconfirmedCount ?? 0;
+    if (byApplicationCount === work.blocked && ready === 0 && unconfirmed === 0) {
+      return `holding up ${byApplicationCount.toLocaleString()} ${byApplicationCount === 1 ? "application" : "applications"}`;
+    }
+    const parts = [
+      work.blocked > 0 ? `${work.blocked.toLocaleString()} paused` : null,
+      ready > 0 ? `${ready.toLocaleString()} ready` : null,
+      unconfirmed > 0 ? `${unconfirmed.toLocaleString()} to check` : null,
+    ].filter(Boolean);
+    const totalLabel = `${byApplicationCount.toLocaleString()} ${byApplicationCount === 1 ? "application" : "applications"}`;
+    return parts.length > 1
+      ? `${totalLabel} (${parts.join(", ")})`
+      : `across ${totalLabel}`;
+  })();
   return (
     <LockedScreenLayout
       topContent={
@@ -142,12 +213,7 @@ export function NeedsYouWorkbenchScreen(props: {
               triage && work && actionable !== null && actionable > 0
                 ? [
                     `${actionable.toLocaleString()} waiting for you`,
-                    total !== null && total > actionable
-                      ? `${total.toLocaleString()} individual items`
-                      : null,
-                    work.blocked
-                      ? `holding up ${work.blocked.toLocaleString()} ${work.blocked === 1 ? "application" : "applications"}`
-                      : null,
+                    applicationBreakdown,
                     triage.parked.length
                       ? `${triage.parked.length.toLocaleString()} parked for later`
                       : null,
@@ -177,9 +243,24 @@ export function NeedsYouWorkbenchScreen(props: {
                     />
                   </span>
                 ),
+                title: VIEW_HINTS.workbench,
                 ariaLabel: `Workbench ${countText(actionable ?? 0, Boolean(known && actionable !== null))}`,
               },
-              { value: "application", label: "By application" },
+              {
+                value: "application",
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    By application
+                    <CountFigure
+                      count={byApplicationCount}
+                      known={byApplicationKnown}
+                      slot="needs-you:application"
+                    />
+                  </span>
+                ),
+                title: VIEW_HINTS.application,
+                ariaLabel: `By application ${countText(byApplicationCount, byApplicationKnown)}`,
+              },
               {
                 value: "list",
                 label: (
@@ -192,6 +273,7 @@ export function NeedsYouWorkbenchScreen(props: {
                     />
                   </span>
                 ),
+                title: VIEW_HINTS.list,
                 ariaLabel: `All items ${countText(total ?? 0, Boolean(known && total !== null))}`,
               },
             ]}
@@ -216,12 +298,17 @@ export function NeedsYouWorkbenchScreen(props: {
         ) : !triage ? (
           <WorkbenchSkeleton />
         ) : props.byApplication ? (
-          <QuestionsByApplication
-            triage={triage}
-            refresh={refresh}
-            error={error}
-            followUp={props.followUp}
-          />
+          <div className="grid min-w-0 gap-4">
+            {props.applicationNeeds}
+            {work && work.blocked === 0 && props.applicationNeeds ? null : (
+              <QuestionsByApplication
+                triage={triage}
+                refresh={refresh}
+                error={error}
+                followUp={props.followUp}
+              />
+            )}
+          </div>
         ) : (
           <TriageWorkbench
             followUp={props.followUp}

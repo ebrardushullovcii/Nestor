@@ -34,7 +34,9 @@ const BACK: TriageAction = {
   label: "Move back to Find jobs",
   key: "r",
   done: "Moved back",
-  verb: "Move back",
+  // Its tooltip and select-all wait read the destination, not a bare
+  // "Move back"; the counted button stays short ("Move back 3").
+  verb: "Move back to Find jobs",
   bulk: (count) => `Move back ${count}`,
 };
 

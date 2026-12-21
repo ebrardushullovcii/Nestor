@@ -1,4 +1,4 @@
-import type { ActionNeeded } from "./action-needed";
+import { formatSentClause, type ActionNeeded } from "./action-needed";
 
 /**
  * The handoff's lead line: plain body text, its label in bold so it is the
@@ -9,6 +9,7 @@ export function ActionNeededLine(props: {
   parked?: boolean;
 }) {
   const { line } = props;
+  const sentClause = line.sent === null ? null : formatSentClause(line.sent);
   return (
     <p
       className="max-w-prose text-sm break-words text-foreground"
@@ -24,10 +25,17 @@ export function ActionNeededLine(props: {
           <span className="font-medium">Done so far:</span> {line.done}
         </>
       )}
-      {line.sent === null ? null : (
+      {sentClause === null ? null : (
         <>
           {" "}
-          <span className="font-medium">Sent:</span> {line.sent}
+          {sentClause.label ? (
+            <>
+              <span className="font-medium">{sentClause.label}</span>{" "}
+              {sentClause.text}
+            </>
+          ) : (
+            sentClause.text
+          )}
         </>
       )}
     </p>

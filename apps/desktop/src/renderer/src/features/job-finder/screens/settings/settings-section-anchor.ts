@@ -91,12 +91,8 @@ export function focusSettingsSection(sectionId: string): boolean {
   const scrollOwner = target.closest<HTMLElement>("main.screen-scroll-area");
   if (scrollOwner) {
     landSection(scrollOwner, target);
-    const reland = () => {
-      if (target.isConnected) landSection(scrollOwner, target);
-    };
     const timers: number[] = [];
-    const resized =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reland);
+    let resized: ResizeObserver | null = null;
     const cancel = () => {
       for (const timer of timers) window.clearTimeout(timer);
       resized?.disconnect();
@@ -104,6 +100,21 @@ export function focusSettingsSection(sectionId: string): boolean {
         scrollOwner.removeEventListener(type, cancel);
       if (cancelPendingSettle === cancel) cancelPendingSettle = null;
     };
+    const reland = () => {
+      // Settings stays mounted as a kept route when the person navigates away
+      // to Home, Profile, or Needs you. Never re-apply a Settings scroll jump
+      // onto another screen once Settings is hidden.
+      if (
+        !target.isConnected ||
+        Boolean(target.closest('[data-kept-route="hidden"], [inert]'))
+      ) {
+        cancel();
+        return;
+      }
+      landSection(scrollOwner, target);
+    };
+    resized =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reland);
     for (const type of SETTINGS_SECTION_SETTLE_CANCEL_EVENTS)
       scrollOwner.addEventListener(type, cancel, { passive: true });
     for (const delay of SETTINGS_SECTION_SETTLE_DELAYS_MS)

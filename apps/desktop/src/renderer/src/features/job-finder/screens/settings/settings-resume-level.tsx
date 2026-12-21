@@ -13,6 +13,8 @@ import {
   RESUME_APPROACH_OPTIONS,
   STRONG_REWRITE_WARNING,
 } from "../../components/profile/profile-tailoring-copy";
+import { cn } from "@renderer/lib/cn";
+import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 import { resolveCurrentResumeApproach } from "./workflow-presets";
 
 const resumeLevelOptions: readonly ChoiceCardOption<ResumeApproach>[] = [
@@ -137,7 +139,10 @@ export function SettingsResumeLevel(props: {
   };
 
   return (
-    <div className="grid min-w-0 gap-3" data-settings-resume-level>
+    <div
+      className={cn("grid min-w-0 gap-3", SETTINGS_MEASURE_CLASS)}
+      data-settings-resume-level
+    >
       {shown ? (
         <ChoiceCards
           aria-label="Resume level"

@@ -10,6 +10,7 @@ export type NoticeRow = {
   priority: number;
   icon: ReactNode;
   message: ReactNode;
+  messageTitle?: string | undefined;
   actions?: ReactNode;
   dismiss?: ReactNode;
   attrs?: Record<`data-${string}`, string | boolean | undefined>;
@@ -66,7 +67,10 @@ export function NoticeStack(props: {
             {...row.attrs}
           >
             {row.icon}
-            <p className="min-w-0 flex-1 break-words text-foreground">
+            <p
+              className="min-w-0 flex-1 break-words text-foreground"
+              title={row.messageTitle}
+            >
               {row.message}
             </p>
             {row.actions}

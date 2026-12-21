@@ -24,7 +24,7 @@ export function CompanionUpdateCallout(props: {
         </p>
         <p className="text-foreground-soft">
           Open{" "}
-          <code className="rounded bg-(--surface-panel) px-1 py-0.5 font-mono text-xs text-foreground">
+          <code className="rounded bg-(--surface-panel) px-0.5 py-0.5 font-mono text-xs text-foreground">
             chrome://extensions
           </code>
           , find Nestor Companion, and click the Reload icon so manual submits

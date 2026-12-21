@@ -9,10 +9,12 @@ import {
 } from "react";
 import { ListChecks, X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 import {
   HEADER_TOOL_ACTIVE_CLASS,
   HEADER_TOOL_CLASS,
+  HEADER_TOOL_CORNER_COUNT_END_PAD_CLASS,
   HEADER_TOOL_ICON_CLASS,
   HEADER_TOOL_LABEL_CLASS,
 } from "../header-tool";
@@ -20,11 +22,11 @@ import { HeaderToolCount } from "../header-tool-count";
 import { isImeComposingEvent } from "../../lib/job-finder-shortcuts";
 import { useJobFinderOverlayOwnership } from "../../lib/job-finder-overlay-ownership";
 import {
-  activityRunningCount,
   readActivityFeedNow,
   useActivityFeed,
 } from "../../lib/use-activity-feed";
 import { useDeviceOffline } from "../../lib/use-device-offline";
+import { listedRunningCount } from "./activity-running";
 
 const ActivityPanel = lazy(async () => ({
   default: (await import("./activity-panel")).ActivityPanel,
@@ -51,7 +53,9 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
   // On disconnect, receipt checks wait immediately for the connection;
   // the connection's own events re-render this, with no extra read.
   const offline = useDeviceOffline();
-  const running = activityRunningCount(feed, offline);
+  // What the panel lists under Running now, so the badge never says "1"
+  // over "Nothing is running" (see `listedRunningCount`).
+  const running = listedRunningCount(feed, offline);
   const [openError, setOpenError] = useState<string | null>(null);
 
   const closePanel = useCallback((restoreFocus: boolean) => {
@@ -116,34 +120,43 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
     // A named button that says whether its panel is open (was a native
     // <details>, whose summary read as a disclosure of page content).
     <div className="group relative z-40 shrink-0" ref={rootRef}>
-      <button
-        aria-controls={panelId}
-        aria-expanded={isPanelOpen}
-        aria-label={countLabel ? `Activity: ${countLabel}` : "Activity"}
-        className={cn(
-          HEADER_TOOL_CLASS,
-          "cursor-pointer",
-          isPanelOpen && HEADER_TOOL_ACTIVE_CLASS,
-        )}
-        onClick={() => {
-          readActivityFeedNow();
-          setIsPanelOpen((open) => !open);
-        }}
-        ref={triggerRef}
-        title={countLabel ? `Activity: ${countLabel}` : "Activity"}
-        type="button"
+      <HintTip
+        content={
+          countLabel
+            ? `Activity · ${countLabel} in the background`
+            : "Activity · What Job Finder is doing and recently finished"
+        }
+        disabled={isPanelOpen}
       >
-        {/* The count follows the label in the button's row, as Needs you's
-            does, so it never lies over the icon. */}
-        <span className={HEADER_TOOL_ICON_CLASS}>
-          <ListChecks aria-hidden="true" className="size-4 shrink-0" />
-        </span>
-        {/* One name at every width. "Tasks" read as a to-do list for the
-            person, which is what Needs you is; this panel is what Job Finder
-            itself is doing, so it is named for that. */}
-        <span className={HEADER_TOOL_LABEL_CLASS}>Activity</span>
-        <HeaderToolCount count={running} tone="neutral" />
-      </button>
+        <button
+          aria-controls={panelId}
+          aria-expanded={isPanelOpen}
+          aria-label={countLabel ? `Activity: ${countLabel}` : "Activity"}
+          className={cn(
+            HEADER_TOOL_CLASS,
+            // One width at every count: room for the corner pill past the
+            // label's "y" whether or not anything is running.
+            "cursor-pointer",
+            HEADER_TOOL_CORNER_COUNT_END_PAD_CLASS,
+            isPanelOpen && HEADER_TOOL_ACTIVE_CLASS,
+          )}
+          onClick={() => {
+            readActivityFeedNow();
+            setIsPanelOpen((open) => !open);
+          }}
+          ref={triggerRef}
+          type="button"
+        >
+          <span className={HEADER_TOOL_ICON_CLASS}>
+            <ListChecks aria-hidden="true" className="size-4 shrink-0" />
+          </span>
+          {/* One name at every width. "Tasks" read as a to-do list for the
+              person, which is what Needs you is; this panel is what Job Finder
+              itself is doing, so it is named for that. */}
+          <span className={HEADER_TOOL_LABEL_CLASS}>Activity</span>
+          <HeaderToolCount count={running} placement="corner" tone="neutral" />
+        </button>
+      </HintTip>
 
       {/* Anchored under its own trigger at every width. As a `fixed` sheet it
           resolved against the header — the header paints a backdrop filter,
@@ -156,9 +169,12 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
           // Toasts wait while it is open over their place (toast.tsx).
           data-overlay-panel
           id={panelId}
-          className="surface-popover-solid absolute right-0 top-10 grid max-h-[min(38rem,calc(100vh-8rem))] w-[min(34rem,calc(100vw-2rem))] gap-3 overflow-x-hidden overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-4 shadow-(--modal-shadow) motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1 motion-safe:duration-150"
+          // The heading stays put; only the rows scroll, inside their own
+          // region with room below the last row and a soft fade at its
+          // bottom edge, so a row is never sliced flat at the panel's edge (S6).
+          className="surface-popover-solid absolute right-0 top-10 flex max-h-[min(38rem,calc(100vh-8rem))] w-[min(34rem,calc(100vw-2rem))] flex-col gap-3 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-4 pt-4 shadow-(--modal-shadow) motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1 motion-safe:duration-150"
         >
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex shrink-0 items-start justify-between gap-3">
             <div className="grid gap-1">
               <h2 className="font-display text-(--text-headline)">Activity</h2>
               <p className="text-(length:--text-small) leading-5 text-foreground-soft">
@@ -179,29 +195,38 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
             </div>
           </div>
 
-          <Suspense
-            fallback={
-              <p className="px-1 text-(length:--text-small) text-foreground-soft">
-                Loading activity…
-              </p>
-            }
+          <div
+            className="-mx-4 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
+            data-activity-scroll
           >
-            {isPanelOpen ? (
-              <ActivityPanel
-                failed={failed}
-                feed={feed}
-                onOpen={(href) => void openWork(href)}
-              />
-            ) : null}
-          </Suspense>
-          {openError ? (
-            <p
-              className="rounded-md border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-(length:--text-small) leading-5 text-foreground-soft"
-              role="status"
+            <Suspense
+              fallback={
+                <p className="px-1 text-(length:--text-small) text-foreground-soft">
+                  Loading activity…
+                </p>
+              }
             >
-              {openError}
-            </p>
-          ) : null}
+              {isPanelOpen ? (
+                <ActivityPanel
+                  failed={failed}
+                  feed={feed}
+                  onOpen={(href) => void openWork(href)}
+                />
+              ) : null}
+            </Suspense>
+            {openError ? (
+              <p
+                className="mt-3 flex items-baseline gap-2 rounded-md border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-2 text-(length:--text-small) leading-5 text-foreground"
+                role="status"
+              >
+                <span
+                  aria-hidden
+                  className="size-1.5 shrink-0 self-center rounded-full bg-(--warning-text)"
+                />
+                {openError}
+              </p>
+            ) : null}
+          </div>
         </section>
       ) : null}
     </div>

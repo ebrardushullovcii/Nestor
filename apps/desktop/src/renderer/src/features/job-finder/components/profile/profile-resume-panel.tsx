@@ -1,5 +1,4 @@
 import {
-  hasModelReadResumeHeader,
   PROFILE_SETUP_PLACEHOLDER_HEADLINE,
   PROFILE_SETUP_PLACEHOLDER_SUMMARY,
   isInterruptedResumeImportRun,
@@ -528,13 +527,17 @@ export function ProfileResumePanel({
       ? "Part of this import used the built-in reader."
       : null;
 
-  // The strip is one line when the resume is simply ready: "replace or
-  // refresh" repeats its own two buttons. Any state that needs reading
-  // (suggestions to review, a failed or unreadable import) keeps its line.
-  const compactDescription =
-    resumeTextReadyToAnalyze && latestResumeImportReviewCandidates.length === 0
-      ? null
-      : panelDescription;
+  // Keep the persistent header bar to one clean line when a resume is already
+  // ready; optional suggestions show as a concise inline count instead of
+  // repeating a 2-line paragraph across all 7 tabs. Only show a description
+  // line when there is no usable resume text yet (not imported / failed).
+  const compactDescription = resumeTextReadyToAnalyze
+    ? null
+    : panelDescription;
+  const compactSuggestionsHint =
+    resumeTextReadyToAnalyze && latestResumeImportReviewCandidates.length > 0
+      ? `${latestResumeImportReviewCandidates.length} ${latestResumeImportReviewCandidates.length === 1 ? "suggestion" : "suggestions"} to review`
+      : null;
 
   if (compact) {
     return (
@@ -543,7 +546,7 @@ export function ProfileResumePanel({
         // (18rem); otherwise the actions wrap under it. A grid column sized
         // to the buttons squeezed the file name to a letter a line at
         // larger text.
-        className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-(--surface-panel-border) bg-(--surface-overlay-strong) px-3 py-2 sm:px-4"
+        className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-(--surface-panel-border) bg-(--surface-overlay-strong) px-3 py-1.5 sm:px-4"
         data-profile-resume-summary
       >
         <div className="grid min-w-0 flex-[1_1_18rem] gap-1">
@@ -551,18 +554,25 @@ export function ProfileResumePanel({
             <p className="text-(length:--text-eyebrow) font-medium tracking-(--tracking-mono) text-foreground-muted">
               Resume
             </p>
-            <StatusBadge tone={getAssetTone(resumeStatusTone)}>
-              {extractionStatusLabel}
-            </StatusBadge>
+            {hasImportedResume || resumeStatusTone !== "not_started" ? (
+              <StatusBadge tone={getAssetTone(resumeStatusTone)}>
+                {extractionStatusLabel}
+              </StatusBadge>
+            ) : null}
             <strong className="min-w-0 truncate text-sm text-(--text-headline)">
               {resumeFileName}
             </strong>
+            {compactSuggestionsHint ? (
+              <span className="text-xs text-foreground-muted">
+                · {compactSuggestionsHint}
+              </span>
+            ) : null}
             {compactFallbackHint ? (
               <span
-                className="text-sm leading-5 text-foreground-muted"
+                className="text-xs leading-5 text-foreground-muted"
                 data-profile-resume-fallback-hint
               >
-                {compactFallbackHint}
+                · {compactFallbackHint}
               </span>
             ) : null}
           </div>
@@ -615,7 +625,7 @@ export function ProfileResumePanel({
             onClick={onImportResume}
             size="compact"
             type="button"
-            variant="secondary"
+            variant="outline"
           >
             <Upload className="size-4" />
             {hasImportedResume ? "Replace resume" : "Import resume"}
@@ -636,9 +646,7 @@ export function ProfileResumePanel({
             {/* F80: "Refresh" alone is a verb with no object, and the full
                 panel below already calls the same action "Refresh from
                 resume". One name for one action. */}
-            {hasModelReadResumeHeader(latestResumeImportRun)
-              ? "Refresh from resume"
-              : "Read my resume again"}
+            Refresh from resume
           </Button>
           {onToggleDetails ? (
             <Button
@@ -816,9 +824,7 @@ export function ProfileResumePanel({
                 variant="primary"
               >
                 <RefreshCw className="size-4" />
-                {hasModelReadResumeHeader(latestResumeImportRun)
-                  ? "Refresh from resume"
-                  : "Read my resume again"}
+                Refresh from resume
               </Button>
             </div>
             <ResumeImportProgress

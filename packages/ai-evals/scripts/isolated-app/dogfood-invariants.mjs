@@ -348,7 +348,23 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export async function captureWindowPngBuffer(app, page) {
+async function parkCursorNeutral(page) {
+  if (!page?.mouse) return;
+  try {
+    await page.mouse.move(0, 0);
+  } catch {
+    /* ignore detached/closed page */
+  }
+}
+
+export async function captureWindowPngBuffer(
+  app,
+  page,
+  { keepHover = false } = {},
+) {
+  if (!keepHover) {
+    await parkCursorNeutral(page);
+  }
   try {
     const win = await app.browserWindow(page);
     const pngBase64 = await Promise.race([
@@ -372,7 +388,14 @@ export async function captureWindowPngBuffer(app, page) {
  * `WebContentsView` overlays (e.g., embedded `BrowserPeek` viewport), falling
  * back to Playwright `page.screenshot()` only if `capturePage()` fails.
  */
-export async function captureCompositorWindowPngBuffer(app, page) {
+export async function captureCompositorWindowPngBuffer(
+  app,
+  page,
+  { keepHover = false } = {},
+) {
+  if (!keepHover) {
+    await parkCursorNeutral(page);
+  }
   try {
     const win = await app.browserWindow(page);
     const captured = await Promise.race([
@@ -466,9 +489,14 @@ export async function captureCompositorWindowPngBuffer(app, page) {
   return await page.screenshot({ fullPage: false, timeout: 20_000 });
 }
 
-export async function captureWindowPng(app, page, filePath) {
+export async function captureWindowPng(
+  app,
+  page,
+  filePath,
+  { keepHover = false } = {},
+) {
   mkdirSync(path.dirname(filePath), { recursive: true });
-  const buf = await captureWindowPngBuffer(app, page);
+  const buf = await captureWindowPngBuffer(app, page, { keepHover });
   writeFileSync(filePath, buf);
   return filePath;
 }
@@ -822,7 +850,28 @@ async function ensureApplicationsAllFilter(page) {
  * holds real resumes). Mirrors `ensureApplicationsAllFilter` so Gates B/C/D and
  * evidence captures exercise actual Shortlisted rows on real-profile clones too.
  */
+async function exitListSelectModeIfActive(page) {
+  const doneBtn = page
+    .locator("main button:visible")
+    .filter({ hasText: /^Done$/i })
+    .first();
+  const clearBtn = page
+    .locator("main button:visible")
+    .filter({ hasText: /^Clear$/i })
+    .first();
+  if (
+    (await doneBtn.count().catch(() => 0)) > 0 &&
+    (await clearBtn.count().catch(() => 0)) > 0
+  ) {
+    await doneBtn.click({ timeout: 3_000 }).catch(() => {});
+    await page.waitForTimeout(200);
+    return true;
+  }
+  return false;
+}
+
 async function ensureShortlistedPopulatedTab(page) {
+  await exitListSelectModeIfActive(page);
   const visibleRows = await page
     .locator("main [data-list-row-id]:visible")
     .count()
@@ -1078,6 +1127,196 @@ export function queryShortlistedDraftTargets(dataDir) {
 }
 
 /**
+ * Checks adjacent windowed virtual-list rows (`translateY(...)`) for packing gaps.
+ * Compares consecutive `data-index` rows (or rows inside the visible scroll viewport)
+ * so an intentionally offscreen pinned active row (e.g. `activeIndex=0` kept mounted
+ * at `y=0` for keyboard focus while scrolled to row 15) does not look like a fake gap,
+ * while ANY real missing or gapped visible row fails immediately (> 2px).
+ */
+export function findWindowedRowPackingIssues(windowedRows, defaultBounds = {}) {
+  if (!Array.isArray(windowedRows) || windowedRows.length < 2) return [];
+  const byContainer = new Map();
+  for (const row of windowedRows) {
+    const key = row.parentKey ?? row.pane ?? "default";
+    const bucket = byContainer.get(key) ?? [];
+    bucket.push(row);
+    byContainer.set(key, bucket);
+  }
+  const issues = [];
+  for (const bucket of byContainer.values()) {
+    bucket.sort((a, b) => {
+      const aHasIdx = Number.isInteger(a.index);
+      const bHasIdx = Number.isInteger(b.index);
+      if (aHasIdx && bHasIdx && a.index !== b.index) return a.index - b.index;
+      return a.top - b.top;
+    });
+    for (let i = 0; i + 1 < bucket.length; i += 1) {
+      const prev = bucket[i];
+      const next = bucket[i + 1];
+      const clipTop = Number.isFinite(prev.clipTop)
+        ? prev.clipTop
+        : defaultBounds.clipTop;
+      const clipBottom = Number.isFinite(prev.clipBottom)
+        ? prev.clipBottom
+        : defaultBounds.clipBottom;
+      const hasIndices =
+        Number.isInteger(prev.index) && Number.isInteger(next.index);
+      const consecutive = !hasIndices || next.index === prev.index + 1;
+      const isOutsideViewport = (r) =>
+        Boolean(r.isPinnedOffscreen) ||
+        (Number.isFinite(clipTop) &&
+          Number.isFinite(clipBottom) &&
+          (r.bottom <= clipTop + 1 || r.top >= clipBottom - 1));
+      if (!consecutive && (isOutsideViewport(prev) || isOutsideViewport(next))) {
+        continue;
+      }
+      const gapPx = Math.round((next.top - prev.bottom) * 10) / 10;
+      if (Math.abs(gapPx) > 2) {
+        issues.push({
+          pane: prev.pane ?? next.pane ?? "list",
+          prevRowId: prev.rowId,
+          nextRowId: next.rowId,
+          ...(hasIndices
+            ? { prevIndex: prev.index, nextIndex: next.index }
+            : {}),
+          gapPx,
+          prevHeight: Math.round(prev.height),
+        });
+      }
+    }
+  }
+  return issues;
+}
+
+/**
+ * Returns true when a smoothness clip pane has no scrollable content
+ * (`maxScrollTop <= 0` or no scroller found) and should be skipped instead of
+ * wasting screencast frames on no-op wheel events against a static empty canvas.
+ */
+export function shouldSkipEmptySmoothnessPane(scrollSnap) {
+  return Boolean(
+    !scrollSnap || !scrollSnap.found || !(scrollSnap.maxScrollTop > 0),
+  );
+}
+
+/**
+ * Permanent capability guard: when open Needs you tasks exist (> 0), the first
+ * open task card must start inside the visible viewport (`top < vh - 40`),
+ * catching completed-history cards burying real tasks below the fold.
+ */
+export function evaluateNeedsYouFirstOpenTaskAboveFold({
+  openTaskCount = 0,
+  firstOpenTaskTopPx = null,
+  viewportHeight = 720,
+} = {}) {
+  if (!(openTaskCount > 0)) return null;
+  if (firstOpenTaskTopPx === null || !Number.isFinite(firstOpenTaskTopPx)) {
+    return {
+      kind: "needs_you_open_tasks_below_fold",
+      control: "first_open_task",
+      openTaskCount,
+      firstOpenTaskTopPx: null,
+      viewportHeight,
+    };
+  }
+  if (firstOpenTaskTopPx >= viewportHeight - 40) {
+    return {
+      kind: "needs_you_open_tasks_below_fold",
+      control: "first_open_task",
+      openTaskCount,
+      firstOpenTaskTopPx: Math.round(firstOpenTaskTopPx),
+      viewportHeight: Math.round(viewportHeight),
+    };
+  }
+  return null;
+}
+
+/**
+ * Permanent capability guard: detail prose / Submission record notes & URLs on
+ * Applications must wrap cleanly without overflowing or clipping horizontally
+ * past their container (`scrollWidth <= clientWidth + 2`).
+ */
+export function evaluateDetailHorizontalOverflow(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const findings = [];
+  for (const item of items) {
+    const scrollOverflowPx =
+      Math.round(((item.scrollWidth ?? 0) - (item.clientWidth ?? 0)) * 10) / 10;
+    const rectOverflowPx =
+      Number.isFinite(item.right) && Number.isFinite(item.containerRight)
+        ? Math.round((item.right - item.containerRight) * 10) / 10
+        : 0;
+    const overflowPx = Math.max(scrollOverflowPx, rectOverflowPx);
+    if (overflowPx > 2) {
+      findings.push({
+        screen: item.screen ?? "Applications",
+        kind: "detail_horizontal_overflow",
+        tag: item.tag ?? "element",
+        overflowPx,
+        scrollWidth: Math.round(item.scrollWidth ?? 0),
+        clientWidth: Math.round(item.clientWidth ?? 0),
+        excerpt: String(item.excerpt ?? "").slice(0, 80),
+      });
+    }
+  }
+  return findings;
+}
+
+/**
+ * Permanent capability guard: when AI is unconfigured (`!hasApiKey`), the API
+ * key / provider setup control on Settings > AI must sit above the fold at
+ * 1280x720 (`top < viewportHeight`), not buried below `$0.00` spend stats.
+ */
+export function evaluateUnconfiguredAiSetupAboveFold({
+  hasApiKey = true,
+  apiKeyControlTopPx = null,
+  providerControlTopPx = null,
+  viewportHeight = 720,
+} = {}) {
+  if (hasApiKey) return null;
+  const controlTop = Number.isFinite(apiKeyControlTopPx)
+    ? apiKeyControlTopPx
+    : Number.isFinite(providerControlTopPx)
+      ? providerControlTopPx
+      : null;
+  if (controlTop === null || controlTop < 0 || controlTop >= viewportHeight) {
+    return {
+      kind: "settings_ai_setup_below_fold",
+      control: "#settings-ai-api-key",
+      controlTop: controlTop === null ? null : Math.round(controlTop),
+      viewportHeight: Math.round(viewportHeight),
+    };
+  }
+  return null;
+}
+
+/**
+ * Permanent capability guard: when the Activity drawer is scrolled to its
+ * bottom, its last row must sit cleanly inside the scroll viewport (S6) and
+ * the drawer itself must stay inside the window viewport.
+ */
+export function evaluateActivityDrawerBottomClipping({
+  panelBottom = null,
+  lastRowBottom = null,
+  viewportHeight = 720,
+} = {}) {
+  if (!Number.isFinite(panelBottom) || !Number.isFinite(lastRowBottom)) {
+    return null;
+  }
+  if (lastRowBottom > panelBottom + 1 || panelBottom > viewportHeight + 1) {
+    return {
+      kind: "activity_drawer_bottom_clipped",
+      control: "activity_last_row",
+      btnBottom: Math.round(lastRowBottom),
+      clipBottom: Math.round(Math.min(panelBottom, viewportHeight)),
+      panelBottom: Math.round(panelBottom),
+      viewportHeight: Math.round(viewportHeight),
+    };
+  }
+  return null;
+}
+
+/**
  * Finds a Shortlisted row with a rendered resume preview `<iframe>` so
  * click-to-edit, Changes persistence, paper height, transition flicker, and
  * evidence captures don't falsely mark real-profile runs as UNEXERCISED when
@@ -1304,7 +1543,9 @@ async function findShortlistedReadyIframeTarget(
         for (const o of opts) {
           if (
             !ranked.some((r) => r.value === o.value) &&
-            /Needs approval|Resume ready|Ready to send|Available to Apply/i.test(o.label)
+            /Needs approval|Resume ready|Ready to (?:send|fill)|Ready for review|Available to (?:Apply|Fill)/i.test(
+              o.label,
+            )
           ) {
             ranked.push(o);
           }
@@ -1599,9 +1840,9 @@ async function readPrimaryScrollTop(page) {
 const DEFAULT_KITCHEN_SINK_COVER_LETTER_TEXT =
   "Dear Aurora Systems hiring team,\n\nI have led local-first Electron and SQLite desktop systems at Northwind Studio and would love to bring that performance craft to your Frontend Desktop Engineer — Cross-Platform Electron & TypeScript Core role.\n\nBest,\nRiley Okafor";
 
-async function resetPrimaryScrollTop(page) {
+async function resetPrimaryScrollTop(page, { skipResumeDesk = false } = {}) {
   await page
-    .evaluate(() => {
+    .evaluate((shouldSkipResumeDesk) => {
       const targets = new Set();
       const main = document.querySelector("main");
       if (main) {
@@ -1618,6 +1859,13 @@ async function resetPrimaryScrollTop(page) {
         }
       }
       for (const el of targets) {
+        if (
+          shouldSkipResumeDesk &&
+          (el.matches?.("[data-resume-desk], [data-resume-content]") ||
+            el.closest?.("[data-resume-desk], [data-resume-content]"))
+        ) {
+          continue;
+        }
         if (el.scrollTop > 0) {
           const style = getComputedStyle(el);
           if (/(auto|scroll)/.test(style.overflowY)) {
@@ -1628,7 +1876,7 @@ async function resetPrimaryScrollTop(page) {
       if (document.scrollingElement && document.scrollingElement.scrollTop > 0) {
         document.scrollingElement.scrollTop = 0;
       }
-    })
+    }, Boolean(skipResumeDesk))
     .catch(() => {});
 }
 
@@ -1641,6 +1889,7 @@ async function prepareForEvidenceScreenshot(
   {
     keepFocus = false,
     keepOverlay = false,
+    keepHover = false,
     resetApplicationsFilter = false,
     resetSearchInput = false,
   } = {},
@@ -1667,11 +1916,15 @@ async function prepareForEvidenceScreenshot(
         const tooltip = document.querySelector('[role="tooltip"]');
         if (tooltip) {
           document.body.dispatchEvent(
-            new MouseEvent("mousemove", { clientX: 4, clientY: 4, bubbles: true }),
+            new MouseEvent("mousemove", { clientX: 0, clientY: 0, bubbles: true }),
           );
         }
       })
       .catch(() => {});
+  }
+  if (!keepHover) {
+    await parkCursorNeutral(page);
+    await page.waitForTimeout(60);
   }
   if (!keepFocus) {
     await page
@@ -1908,9 +2161,16 @@ async function sampleProcessTreeMetrics(app, rootPid) {
  * Pure helper computing max horizontal pixel drift for top-bar header buttons
  * across route / badge-count snapshots (`gate_a_cls_and_header_stability`).
  */
+/**
+ * Pure helper computing max horizontal pixel drift for top-bar header buttons
+ * across resting + active-load route snapshots (`gate_a_cls_and_header_stability`).
+ * Dynamic corner badges (Activity count, Browser alert) must keep every header
+ * tool horizontally fixed across idle <-> active transitions (`<= 4px` drift).
+ */
 export function computeHeaderDriftPx(snapshots = []) {
   const baseline = new Map();
   const maxByKey = new Map();
+  const trackedKeys = new Set();
   let maxDriftPx = 0;
 
   for (const snap of snapshots) {
@@ -1919,14 +2179,19 @@ export function computeHeaderDriftPx(snapshots = []) {
       if (!btn?.key || !Number.isFinite(btn.left) || !Number.isFinite(btn.right)) {
         continue;
       }
+      trackedKeys.add(btn.key);
+      if (!maxByKey.has(btn.key)) {
+        maxByKey.set(btn.key, 0);
+      }
       if (!baseline.has(btn.key)) {
         baseline.set(btn.key, { left: btn.left, right: btn.right });
-        maxByKey.set(btn.key, 0);
       } else {
         const ref = baseline.get(btn.key);
-        const drift = Math.round(
-          Math.max(Math.abs(btn.left - ref.left), Math.abs(btn.right - ref.right)) * 10,
-        ) / 10;
+        const drift =
+          Math.round(
+            Math.max(Math.abs(btn.left - ref.left), Math.abs(btn.right - ref.right)) *
+              10,
+          ) / 10;
         if (drift > (maxByKey.get(btn.key) ?? 0)) {
           maxByKey.set(btn.key, drift);
         }
@@ -1939,21 +2204,25 @@ export function computeHeaderDriftPx(snapshots = []) {
 
   return {
     maxDriftPx,
-    trackedButtons: baseline.size,
+    trackedButtons: trackedKeys.size,
     perButton: Object.fromEntries(maxByKey.entries()),
   };
 }
 
 async function captureHeaderToolsSnapshot(page, routeLabel) {
-  const buttons = await page
+  const snapshot = await page
     .evaluate(() => {
       const container =
         document.querySelector(
           "header[data-job-finder-shell-header] [data-header-tools]",
         ) ?? document.querySelector("header:not(main header)");
-      if (!container) return [];
+      if (!container) {
+        return { buttons: [], badgeSignature: "", badgeLabelPairs: [] };
+      }
       const seen = new Map();
-      return [...container.querySelectorAll("button")]
+      const badgeParts = [];
+      const badgeLabelPairs = [];
+      const buttons = [...container.querySelectorAll("button")]
         .filter((b) => b.checkVisibility?.() ?? b.offsetParent !== null)
         .map((b) => {
           const rect = b.getBoundingClientRect();
@@ -1967,6 +2236,92 @@ async function captureHeaderToolsSnapshot(page, routeLabel) {
           const count = (seen.get(rawKey) ?? 0) + 1;
           seen.set(rawKey, count);
           const key = count > 1 ? `${rawKey}#${count}` : rawKey;
+          const badges = [...b.querySelectorAll("[data-header-tool-count]")].filter(
+            (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+          );
+          if (badges[0]) {
+            badgeParts.push(`${key}:${(badges[0].textContent || "").trim()}`);
+          }
+          if (badges.length > 0) {
+            const minLabelSpans = [...b.querySelectorAll('span[class*="@min"]')].filter(
+              (sp) => {
+                if (sp.hasAttribute("data-header-tool-count")) return false;
+                if (badges.some((bd) => sp === bd || sp.contains(bd) || bd.contains(sp))) {
+                  return false;
+                }
+                if (sp.getAttribute("aria-hidden") === "true") return false;
+                if (sp.classList.contains("sr-only")) return false;
+                const st = getComputedStyle(sp);
+                if (st.display === "none" || st.visibility === "hidden") return false;
+                return (sp.textContent || "").trim().length > 0;
+              },
+            );
+            const labelSpans =
+              minLabelSpans.length > 0
+                ? minLabelSpans
+                : [...b.querySelectorAll("span")].filter((sp) => {
+                    if (sp.hasAttribute("data-header-tool-count")) return false;
+                    if (
+                      badges.some((bd) => sp === bd || sp.contains(bd) || bd.contains(sp))
+                    ) {
+                      return false;
+                    }
+                    if (sp.getAttribute("aria-hidden") === "true") return false;
+                    if (sp.classList.contains("sr-only")) return false;
+                    const st = getComputedStyle(sp);
+                    if (st.display === "none" || st.visibility === "hidden") return false;
+                    return (sp.textContent || "").trim().length > 0;
+                  });
+            const buttonLabel = (
+              b.getAttribute("aria-label") ||
+              b.textContent ||
+              key
+            )
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 60);
+            for (const badge of badges) {
+              const br = badge.getBoundingClientRect();
+              if (br.width <= 0 || br.height <= 0) continue;
+              const badgeText = (badge.textContent || "").trim();
+              for (const span of labelSpans) {
+                const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                let textNode = walker.nextNode();
+                while (textNode) {
+                  const raw = textNode.nodeValue || "";
+                  const trimmed = raw.trim();
+                  if (trimmed) {
+                    const startOffset = raw.indexOf(trimmed);
+                    const endOffset = startOffset + trimmed.length;
+                    const range = document.createRange();
+                    range.setStart(textNode, startOffset);
+                    range.setEnd(textNode, endOffset);
+                    for (const lr of range.getClientRects()) {
+                      if (lr.width <= 0 || lr.height <= 0) continue;
+                      badgeLabelPairs.push({
+                        buttonLabel,
+                        badgeText,
+                        labelText: trimmed,
+                        badgeRect: {
+                          left: Math.round(br.left * 10) / 10,
+                          top: Math.round(br.top * 10) / 10,
+                          right: Math.round(br.right * 10) / 10,
+                          bottom: Math.round(br.bottom * 10) / 10,
+                        },
+                        labelRect: {
+                          left: Math.round(lr.left * 10) / 10,
+                          top: Math.round(lr.top * 10) / 10,
+                          right: Math.round(lr.right * 10) / 10,
+                          bottom: Math.round(lr.bottom * 10) / 10,
+                        },
+                      });
+                    }
+                  }
+                  textNode = walker.nextNode();
+                }
+              }
+            }
+          }
           return {
             key,
             left: Math.round(rect.left * 10) / 10,
@@ -1974,9 +2329,19 @@ async function captureHeaderToolsSnapshot(page, routeLabel) {
             width: Math.round(rect.width * 10) / 10,
           };
         });
+      return {
+        buttons,
+        badgeSignature: badgeParts.join("|"),
+        badgeLabelPairs,
+      };
     })
-    .catch(() => []);
-  return { route: routeLabel, buttons };
+    .catch(() => ({ buttons: [], badgeSignature: "", badgeLabelPairs: [] }));
+  return {
+    route: routeLabel,
+    buttons: snapshot.buttons,
+    badgeSignature: snapshot.badgeSignature,
+    badgeLabelPairs: snapshot.badgeLabelPairs ?? [],
+  };
 }
 
 const RAW_DEV_TEXT_PATTERNS = [
@@ -2409,6 +2774,791 @@ export function evaluateTitleTruncationSnapshot(
     }
   }
 
+  // 5c) Input placeholders must not clip mid-word inside their inner box (D2)
+  for (const input of snapshot.inputPlaceholders ?? []) {
+    const placeholder = String(input?.placeholder ?? "").trim();
+    if (!placeholder) continue;
+    const innerWidth = Number(input.innerWidth) || 0;
+    const placeholderWidth = Number(input.placeholderWidth) || 0;
+    if (innerWidth >= 24 && placeholderWidth > innerWidth + 2) {
+      violations.push({
+        rule: "D2",
+        kind: "input_placeholder_clipped",
+        screen: screenName,
+        viewportWidth,
+        placeholder: placeholder.slice(0, 60),
+        placeholderWidth: Math.round(placeholderWidth),
+        innerWidth: Math.round(innerWidth),
+      });
+    }
+  }
+
+  // 5d) Detail header lines must never wrap with a stray leading "·" separator (D1/D2)
+  for (const sep of snapshot.detailStraySeparators ?? []) {
+    violations.push({
+      rule: "D2",
+      kind: "detail_header_stray_leading_separator",
+      screen: screenName,
+      viewportWidth,
+      text: String(sep?.text ?? "").slice(0, 80),
+    });
+  }
+
+  // 5e) FitText search status must never drop failed-site count down to bare "Incomplete" (D3/T4)
+  for (const item of snapshot.bareIncompleteStatuses ?? []) {
+    violations.push({
+      rule: "D3",
+      kind: "search_status_bare_incomplete",
+      screen: screenName,
+      viewportWidth,
+      text: String(item?.text ?? "Incomplete").slice(0, 60),
+    });
+  }
+
+  return violations;
+}
+
+/**
+ * Pure evaluator for atomic detail header+body frame synchronization (`gate_b_transition_stability`).
+ * Flags any sampled rAF frame where header and body show different job IDs OR where a populated
+ * header is painted over a completely empty body with no prose or fallback placeholder (D1, D4).
+ */
+export function evaluateDetailAtomicFrames(
+  frames = [],
+  { screenName = "unknown" } = {},
+) {
+  const mismatches = [];
+  const emptyBodyFrames = [];
+  for (let i = 0; i < (frames ?? []).length; i += 1) {
+    const f = frames[i];
+    if (!f || !f.headerJobId) continue;
+    if (f.bodyJobId && f.headerJobId !== f.bodyJobId) {
+      mismatches.push({
+        frame: i,
+        screen: screenName,
+        headerJobId: String(f.headerJobId),
+        bodyJobId: String(f.bodyJobId),
+      });
+    }
+    if (f.bodyEmpty === true) {
+      emptyBodyFrames.push({
+        frame: i,
+        screen: screenName,
+        headerJobId: String(f.headerJobId),
+        bodyTextLen: Number(f.bodyTextLen) || 0,
+      });
+    }
+  }
+  return {
+    framesChecked: (frames ?? []).length,
+    mismatches,
+    emptyBodyFrames,
+    ok: mismatches.length === 0 && emptyBodyFrames.length === 0,
+  };
+}
+
+/**
+ * Pure evaluator for in-page stateful toolbar toggle horizontal stability (`Search <-> Stop search`).
+ */
+export function evaluateToggleDriftPx(
+  beforeRects = [],
+  afterRects = [],
+  { label = "toggle", maxDriftPx = 2 } = {},
+) {
+  const byKey = new Map();
+  for (const r of beforeRects ?? []) {
+    if (r?.key) byKey.set(r.key, r);
+  }
+  const drifts = [];
+  let maxObserved = 0;
+  for (const after of afterRects ?? []) {
+    if (!after?.key) continue;
+    const before = byKey.get(after.key);
+    if (!before) continue;
+    const dxLeft = Math.abs((Number(after.left) || 0) - (Number(before.left) || 0));
+    const dxRight = Math.abs((Number(after.right) || 0) - (Number(before.right) || 0));
+    const driftPx = Math.round(Math.max(dxLeft, dxRight) * 10) / 10;
+    if (driftPx > maxObserved) maxObserved = driftPx;
+    if (driftPx > maxDriftPx) {
+      drifts.push({
+        label,
+        key: after.key,
+        beforeLeft: Math.round(Number(before.left) || 0),
+        afterLeft: Math.round(Number(after.left) || 0),
+        beforeRight: Math.round(Number(before.right) || 0),
+        afterRight: Math.round(Number(after.right) || 0),
+        driftPx,
+      });
+    }
+  }
+  return {
+    label,
+    maxDriftPx: maxObserved,
+    drifts,
+    ok: drifts.length === 0,
+  };
+}
+
+/**
+ * Cross-screen count agreement helper (`gate_c_count_agreement_and_banners`).
+ * Checks that top-bar Needs you badge agrees with Needs you Workbench count,
+ * and that Activity never reports orphaned queued resumes when Shortlisted is empty.
+ */
+export function evaluateCrossScreenCounts({
+  headerNeedsYouBadge = null,
+  needsYouWorkbenchCount = null,
+  shortlistedTotal = null,
+  activityResumeWaitingCount = null,
+} = {}) {
+  const issues = [];
+  if (
+    typeof headerNeedsYouBadge === "number" &&
+    Number.isFinite(headerNeedsYouBadge) &&
+    typeof needsYouWorkbenchCount === "number" &&
+    Number.isFinite(needsYouWorkbenchCount) &&
+    headerNeedsYouBadge !== needsYouWorkbenchCount
+  ) {
+    issues.push({
+      kind: "needs_you_badge_vs_workbench_mismatch",
+      headerNeedsYouBadge,
+      needsYouWorkbenchCount,
+    });
+  }
+  if (
+    typeof shortlistedTotal === "number" &&
+    shortlistedTotal === 0 &&
+    typeof activityResumeWaitingCount === "number" &&
+    activityResumeWaitingCount > 0
+  ) {
+    issues.push({
+      kind: "orphaned_activity_resumes_when_shortlisted_empty",
+      shortlistedTotal,
+      activityResumeWaitingCount,
+    });
+  }
+  return issues;
+}
+
+/**
+ * Separates frame-to-frame smoothness gaps into continuous mid-scroll gaps vs
+ * navigation/click/boundary transition gaps using recorded input timestamps,
+ * tagging every >100ms frame gap with its cause (`route_switch`,
+ * `shortlisted_row_click`, `wheel_scroll`, `idle_before_click`).
+ */
+export function classifySmoothnessGaps(
+  frameTimestamps = [],
+  inputEvents = [],
+  startedAtMs = 0,
+) {
+  const frames = Array.isArray(frameTimestamps) ? frameTimestamps : [];
+  const events = Array.isArray(inputEvents) ? inputEvents : [];
+  const firstTs = frames.length > 0 ? Number(frames[0].tsMs) || 0 : 0;
+  const eventOffset = (ev) =>
+    typeof ev.offsetMs === "number"
+      ? ev.offsetMs
+      : (Number(ev.tsMs) || startedAtMs) - startedAtMs;
+
+  // Build scroll windows [scroll_start .. scroll_end] so gaps inside an active
+  // wheel segment tag as `wheel_scroll` and gaps outside tag as `idle_before_click`.
+  const scrollWindows = [];
+  let openScrollStart = null;
+  for (const ev of events) {
+    const off = eventOffset(ev);
+    if (ev.kind === "scroll_start") {
+      openScrollStart = off;
+    } else if (ev.kind === "scroll_end") {
+      if (openScrollStart !== null) {
+        scrollWindows.push([openScrollStart, off]);
+        openScrollStart = null;
+      }
+    }
+  }
+  if (openScrollStart !== null) {
+    scrollWindows.push([openScrollStart, Infinity]);
+  }
+
+  let midScrollMaxGapMs = 0;
+  let transitionMaxGapMs = 0;
+  let midScrollOver100msCount = 0;
+  const classifiedOver100ms = [];
+
+  for (let i = 1; i < frames.length; i += 1) {
+    const prev = frames[i - 1];
+    const cur = frames[i];
+    const gapMs = Math.max(0, Number(cur.deltaMs) || 0);
+    const prevOff = (Number(prev.tsMs) || firstTs) - firstTs;
+    const curOff = (Number(cur.tsMs) || firstTs) - firstTs;
+    const matchingEvents = events.filter((ev) => {
+      const evOff = eventOffset(ev);
+      return evOff >= prevOff - 60 && evOff <= curOff + 15;
+    });
+    const nearWheelSettle = matchingEvents.some(
+      (ev) => ev.kind === "wheel_settle",
+    );
+    const nearRoute = matchingEvents.some(
+      (ev) => ev.kind === "nav_start" || ev.kind === "nav_done" || ev.kind === "tab_click",
+    );
+    const nearRowClick = matchingEvents.some(
+      (ev) => ev.kind === "row_click" || ev.kind === "row_settled",
+    );
+    const nearAction = matchingEvents.length > 0;
+    if (nearAction) {
+      if (gapMs > transitionMaxGapMs) transitionMaxGapMs = gapMs;
+    } else {
+      if (gapMs > midScrollMaxGapMs) midScrollMaxGapMs = gapMs;
+      if (gapMs > 100) midScrollOver100msCount += 1;
+    }
+    if (gapMs > 100) {
+      const midOff = (prevOff + curOff) / 2;
+      const inScrollWindow =
+        scrollWindows.length === 0 ||
+        scrollWindows.some(([s, e]) => midOff >= s && midOff <= e);
+      const cause = nearWheelSettle
+        ? "idle_before_click"
+        : nearRoute
+          ? "route_switch"
+          : nearRowClick
+            ? "shortlisted_row_click"
+            : inScrollWindow
+              ? "wheel_scroll"
+              : "idle_before_click";
+      classifiedOver100ms.push({
+        frameIndex: cur.index ?? i,
+        offsetMs: Math.round(prevOff),
+        gapMs: Math.round(gapMs),
+        category: nearAction ? "transition_or_action" : "mid_scroll",
+        cause,
+      });
+    }
+  }
+
+  return {
+    midScrollMaxGapMs: Math.round(midScrollMaxGapMs),
+    transitionMaxGapMs: Math.round(transitionMaxGapMs),
+    midScrollOver100msCount,
+    classifiedOver100ms,
+  };
+}
+
+/**
+ * Pure evaluator for route-switch click-to-paint and optimistic sidebar feedback
+ * telemetry recorded during Gate D smoothness clips.
+ */
+export function evaluateRouteSwitchTelemetry(
+  switches = [],
+  { maxClickToPaintMs = 150, maxFeedbackMs = 50 } = {},
+) {
+  const items = Array.isArray(switches) ? switches : [];
+  const clickToPaintValues = [];
+  const feedbackValues = [];
+  const violations = [];
+
+  for (const sw of items) {
+    if (!sw) continue;
+    const route = String(sw.route ?? sw.screen ?? "unknown");
+    const ctp =
+      typeof sw.clickToPaintMs === "number" && Number.isFinite(sw.clickToPaintMs)
+        ? Math.max(0, Math.round(sw.clickToPaintMs * 10) / 10)
+        : typeof sw.clickTsMs === "number" && typeof sw.paintTsMs === "number"
+          ? Math.max(0, Math.round((sw.paintTsMs - sw.clickTsMs) * 10) / 10)
+          : null;
+    const fb =
+      typeof sw.feedbackMs === "number" && Number.isFinite(sw.feedbackMs)
+        ? Math.max(0, Math.round(sw.feedbackMs * 10) / 10)
+        : null;
+    if (ctp !== null) {
+      clickToPaintValues.push(ctp);
+      if (ctp > maxClickToPaintMs) {
+        violations.push({
+          rule: "D4/motion",
+          kind: "route_switch_click_to_paint_slow",
+          route,
+          clickToPaintMs: ctp,
+          thresholdMs: maxClickToPaintMs,
+        });
+      }
+    }
+    if (fb !== null) {
+      feedbackValues.push(fb);
+      if (fb > maxFeedbackMs) {
+        violations.push({
+          rule: "D4/motion",
+          kind: "route_switch_feedback_slow",
+          route,
+          feedbackMs: fb,
+          thresholdMs: maxFeedbackMs,
+        });
+      }
+    }
+  }
+
+  const sortedCtp = [...clickToPaintValues].sort((a, b) => a - b);
+  const p95Ctp = sortedCtp.length
+    ? sortedCtp[Math.min(sortedCtp.length - 1, Math.max(0, Math.ceil(sortedCtp.length * 0.95) - 1))]
+    : null;
+  return {
+    count: items.length,
+    measuredClickToPaintCount: clickToPaintValues.length,
+    maxClickToPaintMs: clickToPaintValues.length ? Math.max(...clickToPaintValues) : null,
+    p95ClickToPaintMs: p95Ctp,
+    maxFeedbackMs: feedbackValues.length ? Math.max(...feedbackValues) : null,
+    ok: violations.length === 0,
+    violations,
+  };
+}
+
+/**
+ * Pure helper pairing each route-switch click timestamp with the FIRST
+ * compositor frame whose CAPTURE timestamp (`f.tsMs`) is `>= sw.clickTsMs`.
+ * Comparing `f.tsMs` (never `f.receivedAtMs`) guarantees pre-click frames
+ * delivered after the click never spoof 0–15ms click-to-paint readings.
+ */
+export function pairRouteSwitchesWithFrames(routeSwitches = [], sortedFrames = []) {
+  const frames = Array.isArray(sortedFrames) ? sortedFrames : [];
+  return (Array.isArray(routeSwitches) ? routeSwitches : []).map((sw) => {
+    const clickTsMs =
+      typeof sw?.clickTsMs === "number" && Number.isFinite(sw.clickTsMs)
+        ? sw.clickTsMs
+        : null;
+    const firstFrameAfterClick =
+      clickTsMs !== null
+        ? frames.find(
+            (f) =>
+              typeof f?.tsMs === "number" &&
+              Number.isFinite(f.tsMs) &&
+              f.tsMs >= clickTsMs,
+          )
+        : null;
+    const paintTsMs = firstFrameAfterClick
+      ? Math.round(firstFrameAfterClick.tsMs * 100) / 100
+      : null;
+    const clickToPaintMs =
+      paintTsMs !== null && clickTsMs !== null
+        ? Math.max(0, Math.round((firstFrameAfterClick.tsMs - clickTsMs) * 10) / 10)
+        : null;
+    return {
+      ...sw,
+      paintTsMs,
+      clickToPaintMs,
+    };
+  });
+}
+
+/**
+ * Pure primary-button contrast & unexplained-disabled guard (`X1/C4`).
+ * - Enabled primary buttons must meet `>= 4.5:1` foreground/background contrast
+ *   (accounting for live group opacity, catching mid-fade contrast drops).
+ * - Visibly disabled / aria-disabled non-pending primary buttons must expose an
+ *   accessible explanation (`title`, `aria-describedby`, `data-hint-trigger`,
+ *   or explicit status text).
+ */
+export function evaluatePrimaryButtonHealth(
+  buttons = [],
+  { screenName = "unknown", theme = "light", minContrast = 4.5 } = {},
+) {
+  const violations = [];
+  for (const btn of Array.isArray(buttons) ? buttons : []) {
+    if (!btn) continue;
+    const label = String(btn.label ?? "").replace(/\s+/g, " ").trim().slice(0, 60) || "(unlabeled primary)";
+    const disabled = Boolean(btn.disabled);
+    const pending = Boolean(btn.pending);
+    if (!disabled) {
+      const ratio =
+        typeof btn.contrastRatio === "number" && Number.isFinite(btn.contrastRatio)
+          ? Math.round(btn.contrastRatio * 100) / 100
+          : null;
+      if (ratio !== null && ratio < minContrast - 0.05) {
+        violations.push({
+          rule: "X1/C4",
+          kind: "primary_button_low_contrast",
+          screen: btn.screen ?? screenName,
+          theme: btn.theme ?? theme,
+          tag: "button[data-variant=primary]",
+          text: label,
+          fg: btn.fg ?? "unknown",
+          bg: btn.bg ?? "unknown",
+          ratio,
+          threshold: minContrast,
+          opacity: btn.opacity ?? 1,
+        });
+      }
+    } else if (!pending) {
+      const hasExplanation = Boolean(
+        btn.hasExplanation ||
+          (typeof btn.title === "string" && btn.title.trim().length > 0) ||
+          (typeof btn.ariaDescribedByText === "string" &&
+            btn.ariaDescribedByText.trim().length > 0) ||
+          btn.hasHintTrigger ||
+          btn.hasExplicitStatusText,
+      );
+      if (!hasExplanation) {
+        violations.push({
+          rule: "X1/C4",
+          kind: "primary_button_unexplained_disabled",
+          screen: btn.screen ?? screenName,
+          theme: btn.theme ?? theme,
+          tag: "button[data-variant=primary]",
+          text: label,
+          fg: btn.fg ?? "disabled",
+          bg: btn.bg ?? "disabled",
+          ratio: null,
+          threshold: minContrast,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
+const NON_LIGATURE_FI_PREFIXES = new Set(["wi", "hi", "sci", "lo"]);
+const STANDALONE_PRE_LIGATURE_WORDS = new Set([
+  "the",
+  "and",
+  "from",
+  "with",
+  "that",
+  "this",
+  "into",
+  "onto",
+  "our",
+  "your",
+  "their",
+  "his",
+  "her",
+  "its",
+  "was",
+  "were",
+  "are",
+  "has",
+  "have",
+  "had",
+  "will",
+  "can",
+  "not",
+  "but",
+  "or",
+  "to",
+  "by",
+  "for",
+  "as",
+  "at",
+  "a",
+  "an",
+]);
+
+/**
+ * Pure PDF text-layer ligature-split detector (`gate_e`).
+ * Catches words torn around `fi`/`fl`/`ffi`/`ffl` ligature glyphs during PDF
+ * rendering or font subsetting (e.g. `pro fi cient`, `work fl ow`, `veri fi ed`,
+ * `Of fi cer`, `Orderi fi c`, `e ffi cient`, `fi rst`, `fl exible`), while
+ * ignoring ordinary English tokens (`Wi-Fi`, `Wi Fi`, `Sci Fi`, `Miami, FL`,
+ * `Rust FFI`, `12 fl oz`).
+ */
+export function detectPdfLigatureSplits(text) {
+  const input = String(text ?? "");
+  if (!input.trim()) return [];
+  const findings = [];
+  const seen = new Set();
+  const matchedRanges = [];
+
+  // 1) Medial splits: letters + whitespace + lowercase fi|fl|ffi|ffl + whitespace + lowercase letters
+  const medialRe = /\b([A-Za-z]{1,18})[ \t]+(fi|fl|ffi|ffl)[ \t]+([a-z]{1,18})\b/g;
+  let match;
+  while ((match = medialRe.exec(input)) !== null) {
+    const [excerpt, before, ligature, after] = match;
+    const beforeLower = before.toLowerCase();
+    if (ligature === "fi" && NON_LIGATURE_FI_PREFIXES.has(beforeLower)) {
+      continue;
+    }
+    if (ligature === "fl" && after.toLowerCase() === "oz") {
+      continue;
+    }
+    // Let word-initial splits after standalone function words ("from fi rst", "with fl exible")
+    // be matched cleanly by initialRe as "fi rst" / "fl exible" instead of "from fi rst".
+    if (STANDALONE_PRE_LIGATURE_WORDS.has(beforeLower)) {
+      continue;
+    }
+    matchedRanges.push([match.index, match.index + excerpt.length]);
+    const key = excerpt.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      findings.push({
+        rule: "pdf_ligature_split",
+        excerpt,
+        ligature,
+        reconstructed: `${before}${ligature}${after}`,
+      });
+      if (findings.length >= 25) return findings;
+    }
+  }
+
+  // 2) Word-initial splits: standalone lowercase fi|fl|ffi|ffl + whitespace + lowercase suffix
+  const initialRe = /(?<![A-Za-z0-9-])\b(fi|fl|ffi|ffl)[ \t]+([a-z]{2,18})\b/g;
+  while ((match = initialRe.exec(input)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (matchedRanges.some(([s, e]) => start >= s && end <= e)) {
+      continue;
+    }
+    const [excerpt, ligature, after] = match;
+    if (ligature === "fl" && after.toLowerCase() === "oz") {
+      continue;
+    }
+    // Skip if immediately preceded by "wi ", "sci ", "hi ", "lo "
+    const preceding = input.slice(Math.max(0, start - 6), start).trim().toLowerCase();
+    const prevWord = preceding.split(/\s+/).at(-1) ?? "";
+    if (ligature === "fi" && NON_LIGATURE_FI_PREFIXES.has(prevWord)) {
+      continue;
+    }
+    const key = excerpt.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      findings.push({
+        rule: "pdf_ligature_split",
+        excerpt,
+        ligature,
+        reconstructed: `${ligature}${after}`,
+      });
+      if (findings.length >= 25) return findings;
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Pure outcome evaluator for `gate_f_companion_sync_and_staleness`:
+ * - Relay down or buildId mismatch is always a blocking `FAIL`.
+ * - Synthetic runs MUST exercise stale-alert detection (`PASS`/`FAIL`).
+ * - Real-profile runs where no stale companion is connected/seeded report
+ *   honest optional `UNEXERCISED` instead of a vacuous `PASS`.
+ */
+export function evaluateCompanionStalenessOutcome({
+  isSyntheticSeed = true,
+  relayRunning = false,
+  buildInfoMatches = false,
+  staleCheckOk = false,
+  staleConnected = false,
+} = {}) {
+  if (!relayRunning || !buildInfoMatches) {
+    return { status: "FAIL", required: true, reason: "companion_relay_or_build_mismatch" };
+  }
+  if (isSyntheticSeed || staleConnected) {
+    return {
+      status: staleCheckOk ? "PASS" : "FAIL",
+      required: true,
+      reason: staleCheckOk ? null : "companion_stale_alert_failed",
+    };
+  }
+  return {
+    status: "UNEXERCISED",
+    required: false,
+    reason: "stale_companion_not_connected_on_real_profile",
+  };
+}
+
+/**
+ * Pure evaluator for `<HintTip>` / Radix tooltip hygiene (`S4`, `D3`):
+ * - Zero elements in `<main>` or `<header>` carry BOTH a native `title="..."`
+ *   and a Radix tooltip trigger (`[data-slot="tooltip-trigger"]`).
+ * - Live tooltip appears on hover/focus within <= 500ms.
+ * - Tooltip content keeps >= 8px margin from all 4 viewport edges (`S4`).
+ * - Dismisses cleanly on route switch with 0 orphaned `[data-slot="tooltip-content"]`.
+ */
+export function evaluateTooltipHygieneSnapshot(
+  snapshot = {},
+  { screenName = "unknown", maxAppearMs = 500, minEdgeMarginPx = 8 } = {},
+) {
+  const violations = [];
+  if (!snapshot) return violations;
+
+  for (const dual of snapshot.dualTitleTriggers ?? []) {
+    violations.push({
+      rule: "D3/S4",
+      kind: "dual_native_title_and_tooltip_trigger",
+      screen: dual.screen ?? screenName,
+      tag: dual.tag ?? "button",
+      label: String(dual.label ?? "").slice(0, 80),
+      titleAttr: String(dual.titleAttr ?? "").slice(0, 80),
+    });
+  }
+
+  for (const probe of snapshot.liveTooltipProbes ?? []) {
+    const label = String(probe.triggerLabel ?? "tooltip").slice(0, 60);
+    if (!probe.appeared) {
+      violations.push({
+        rule: "D3",
+        kind: "tooltip_failed_to_appear",
+        screen: probe.screen ?? screenName,
+        trigger: label,
+        waitedMs: Number(probe.appearMs ?? maxAppearMs) || maxAppearMs,
+      });
+      continue;
+    }
+    if (Number(probe.appearMs) > maxAppearMs) {
+      violations.push({
+        rule: "D3",
+        kind: "tooltip_appear_slow",
+        screen: probe.screen ?? screenName,
+        trigger: label,
+        appearMs: Math.round(Number(probe.appearMs)),
+        thresholdMs: maxAppearMs,
+      });
+    }
+    const r = probe.rect;
+    const vw = Number(probe.viewportWidth) || 1280;
+    const vh = Number(probe.viewportHeight) || 720;
+    if (r && Number.isFinite(r.left) && Number.isFinite(r.right)) {
+      const minMargin = Math.min(r.left, r.top, vw - r.right, vh - r.bottom);
+      if (minMargin < minEdgeMarginPx - 0.5) {
+        violations.push({
+          rule: "S4",
+          kind: "tooltip_viewport_margin_violation",
+          screen: probe.screen ?? screenName,
+          trigger: label,
+          minMarginPx: Math.round(minMargin * 10) / 10,
+          thresholdPx: minEdgeMarginPx,
+          rect: r,
+        });
+      }
+    }
+  }
+
+  if (Number(snapshot.orphanedTooltipCountAfterNav ?? 0) > 0) {
+    violations.push({
+      rule: "S4",
+      kind: "orphaned_tooltip_after_nav",
+      screen: screenName,
+      count: Number(snapshot.orphanedTooltipCountAfterNav),
+    });
+  }
+
+  return violations;
+}
+
+/**
+ * Pure evaluator catching duplicate identical counts echoed inside the same
+ * toolbar (e.g., `"All 419"` pill next to `"All stages (419)"` select/button).
+ */
+export function evaluateToolbarCountEchoes(
+  toolbars = [],
+  { screenName = "unknown" } = {},
+) {
+  const violations = [];
+  for (const tb of toolbars ?? []) {
+    const items = Array.isArray(tb?.items) ? tb.items : [];
+    const seenAllCounts = new Map();
+    for (const raw of items) {
+      const text = String(raw ?? "").replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      // Match all-scope controls carrying a count: "All 419", "All (419)", "All stages (419)", "All jobs 419"
+      const m = text.match(/^All(?:\s+[a-z][a-z\s-]{0,20})?\s*\(?(\d[\d,]*)\)?$/i);
+      if (!m) continue;
+      const num = Number(m[1].replaceAll(",", ""));
+      if (!Number.isFinite(num) || num <= 0) continue;
+      const prev = seenAllCounts.get(num);
+      if (prev && prev.toLowerCase() !== text.toLowerCase()) {
+        violations.push({
+          rule: "C3/T2",
+          kind: "duplicate_toolbar_count_echo",
+          screen: tb.screen ?? screenName,
+          toolbar: tb.label ?? "toolbar",
+          count: num,
+          firstControl: prev,
+          duplicateControl: text,
+        });
+      } else if (!prev) {
+        seenAllCounts.set(num, text);
+      }
+    }
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator catching dishonest `"unread"` wording on failed search sites
+ * (e.g. `"113 sites unread"` or `"unread sites"` when sites actually failed).
+ */
+export function evaluateHonestSiteStatusCopy(
+  entries = [],
+  { screenName = "unknown" } = {},
+) {
+  const violations = [];
+  const patterns = [
+    /\b\d[\d,]*\s+sites?\s+unread\b/i,
+    /\b\d[\d,]*\s+unread\s+sites?\b/i,
+    /\bsites?\s+(?:left\s+|still\s+|are\s+)?unread\b/i,
+    /\bunread\s+job\s+sites?\b/i,
+  ];
+  for (const entry of entries ?? []) {
+    const text = typeof entry === "string" ? entry : String(entry?.text ?? "");
+    const screen = typeof entry === "object" && entry?.screen ? entry.screen : screenName;
+    if (!text) continue;
+    for (const re of patterns) {
+      const m = text.match(re);
+      if (m) {
+        violations.push({
+          rule: "copy-honesty",
+          kind: "dishonest_unread_site_status",
+          screen,
+          excerpt: m[0],
+        });
+        break;
+      }
+    }
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator enforcing Needs you uncertain-send row action-density budgets
+ * at 1280px: <= 3 buttons per action cluster AND right-side button cluster <= 42%
+ * of row width (`C4`, `K2`).
+ */
+export function evaluateDenseActionRowBudget(
+  rows = [],
+  {
+    screenName = "Needs you",
+    viewportWidth = 1280,
+    maxButtons = 3,
+    maxClusterWidthRatio = 0.42,
+  } = {},
+) {
+  const violations = [];
+  if (viewportWidth < 1200) return violations;
+  for (let i = 0; i < (rows ?? []).length; i += 1) {
+    const row = rows[i];
+    if (!row) continue;
+    const buttonCount = Number(row.actionButtonCount ?? row.buttonCount ?? 0) || 0;
+    const rowWidth = Number(row.rowWidth) || 0;
+    const clusterWidth = Number(row.clusterWidth) || 0;
+    const label = String(row.label ?? `row#${i + 1}`).slice(0, 60);
+    if (buttonCount > maxButtons) {
+      violations.push({
+        rule: "C4/K2",
+        kind: "dense_action_row_too_many_buttons",
+        screen: screenName,
+        row: label,
+        buttonCount,
+        maxButtons,
+      });
+    }
+    if (rowWidth > 0 && clusterWidth > 0) {
+      const ratio = Math.round((clusterWidth / rowWidth) * 1000) / 1000;
+      if (ratio > maxClusterWidthRatio) {
+        violations.push({
+          rule: "C4/K2",
+          kind: "dense_action_row_cluster_too_wide",
+          screen: screenName,
+          row: label,
+          clusterWidth: Math.round(clusterWidth),
+          rowWidth: Math.round(rowWidth),
+          ratio,
+          maxClusterWidthRatio,
+        });
+      }
+    }
+  }
   return violations;
 }
 
@@ -2480,7 +3630,121 @@ export function findOverlappingControls(
 }
 
 /**
- * Pure aggregator for `gate_c_control_geometry_and_dividers` (`K2`–`K4`, `S1`, `S3`).
+ * Pure header badge vs. sibling label text overlap guard (`K2`, `S1`).
+ * Catches `[data-header-tool-count]` badges inside `[data-header-tools]` that
+ * physically overlap their sibling `.@min` label text `Range` bounding boxes
+ * (e.g. Activity `1` corner badge touching the trailing `y` of `Activity`).
+ */
+export function evaluateHeaderBadgeLabelOverlaps(
+  pairs = [],
+  { minOverlapPx = 0.5, screenName = null } = {},
+) {
+  const violations = [];
+  for (const pair of Array.isArray(pairs) ? pairs : []) {
+    const br = pair?.badgeRect;
+    const lr = pair?.labelRect;
+    if (!br || !lr) continue;
+    const bLeft = Number(br.left);
+    const bTop = Number(br.top);
+    const bRight = Number(br.right);
+    const bBottom = Number(br.bottom);
+    const lLeft = Number(lr.left);
+    const lTop = Number(lr.top);
+    const lRight = Number(lr.right);
+    const lBottom = Number(lr.bottom);
+    if (
+      ![bLeft, bTop, bRight, bBottom, lLeft, lTop, lRight, lBottom].every(
+        Number.isFinite,
+      )
+    ) {
+      continue;
+    }
+    if (bRight <= bLeft || bBottom <= bTop || lRight <= lLeft || lBottom <= lTop) {
+      continue;
+    }
+    const overlapW = Math.min(bRight, lRight) - Math.max(bLeft, lLeft);
+    const overlapH = Math.min(bBottom, lBottom) - Math.max(bTop, lTop);
+    if (overlapW < minOverlapPx || overlapH < minOverlapPx) continue;
+    violations.push({
+      rule: "K2/S1",
+      kind: "header_badge_label_overlap",
+      ...(screenName ? { screen: screenName } : {}),
+      button: String(pair.buttonLabel ?? "header-tool"),
+      badgeText: String(pair.badgeText ?? ""),
+      labelText: String(pair.labelText ?? ""),
+      overlapWidthPx: Math.round(overlapW * 10) / 10,
+      overlapHeightPx: Math.round(overlapH * 10) / 10,
+    });
+  }
+  return violations;
+}
+
+/**
+ * Pure keyboard shortcuts dialog bottom-clip guard (`S6`).
+ * When open at 720p, the shortcuts scroll region must either carry a vertical
+ * bottom fade mask (`maskImage` / `webkitMaskImage`) OR fit its last row
+ * unclipped inside the scroll viewport with `>= 8px` clearance above the
+ * dialog's bottom edge.
+ */
+export function evaluateShortcutsDialogBottomClip(
+  probe,
+  { minClearancePx = 8, screenName = "Shell:Shortcuts" } = {},
+) {
+  if (
+    !probe ||
+    probe.dialogBottom === null ||
+    probe.dialogBottom === undefined ||
+    probe.lastRowBottom === null ||
+    probe.lastRowBottom === undefined
+  ) {
+    return null;
+  }
+  const hasVerticalFadeMask = (raw) => {
+    const value = String(raw ?? "").trim().toLowerCase();
+    if (!value || value === "none") return false;
+    if (/^linear-gradient\(\s*to\s+(?:left|right)\b/.test(value)) return false;
+    return true;
+  };
+  const hasBottomFadeMask =
+    hasVerticalFadeMask(probe.maskImage) ||
+    hasVerticalFadeMask(probe.webkitMaskImage);
+  if (hasBottomFadeMask) {
+    return null;
+  }
+  const dialogBottom = Number(probe.dialogBottom);
+  const lastRowBottom = Number(probe.lastRowBottom);
+  if (!Number.isFinite(dialogBottom) || !Number.isFinite(lastRowBottom)) {
+    return null;
+  }
+  const clearancePx = Math.round((dialogBottom - lastRowBottom) * 10) / 10;
+  const scrollRegionBottom = Number(probe.scrollRegionBottom);
+  const scrollClipPx = Number.isFinite(scrollRegionBottom)
+    ? Math.round((lastRowBottom - scrollRegionBottom) * 10) / 10
+    : 0;
+  const scrollHeight = Number(probe.scrollHeight);
+  const clientHeight = Number(probe.clientHeight);
+  const overflowPx =
+    Number.isFinite(scrollHeight) && Number.isFinite(clientHeight)
+      ? Math.round((scrollHeight - clientHeight) * 10) / 10
+      : 0;
+  if (clearancePx >= minClearancePx && scrollClipPx <= 1) {
+    return null;
+  }
+  return {
+    rule: "S6",
+    kind: "shortcuts_dialog_bottom_clipped",
+    screen: screenName,
+    clearancePx,
+    minClearancePx,
+    scrollClipPx: Math.max(0, scrollClipPx),
+    overflowPx: Math.max(0, overflowPx),
+    hasBottomFadeMask: false,
+    viewportHeight: Number(probe.viewportHeight) || null,
+  };
+}
+
+/**
+ * Pure aggregator for `gate_c_control_geometry_and_dividers` (`K2`–`K4`, `S1`, `S3`, `S6`).
  */
 export function auditControlGeometryAndDividers(
   snapshot = {},
@@ -2489,6 +3753,13 @@ export function auditControlGeometryAndDividers(
   const controlOverlaps = findOverlappingControls(snapshot.controls ?? [], {
     screenName,
   });
+  const headerBadgeOverlaps = evaluateHeaderBadgeLabelOverlaps(
+    snapshot.headerBadgeLabelPairs ?? [],
+    { screenName },
+  );
+  const shortcutsDialogClips = (snapshot.shortcutsDialogClips ?? [])
+    .map((probe) => evaluateShortcutsDialogBottomClip(probe, { screenName }))
+    .filter(Boolean);
   const rowmates = (snapshot.rowmates ?? []).map((item) => ({
     screen: screenName,
     ...item,
@@ -2509,20 +3780,30 @@ export function auditControlGeometryAndDividers(
     screen: screenName,
     ...item,
   }));
+  const settingsAlignments = (snapshot.settingsAlignments ?? []).map((item) => ({
+    screen: screenName,
+    ...item,
+  }));
   return {
     controlOverlaps,
+    headerBadgeOverlaps,
+    shortcutsDialogClips,
     rowmates,
     smallTargets,
     choiceCards,
     dividers,
     scrollSpy,
+    settingsAlignments,
     totalIssues:
       controlOverlaps.length +
+      headerBadgeOverlaps.length +
+      shortcutsDialogClips.length +
       rowmates.length +
       smallTargets.length +
       choiceCards.length +
       dividers.length +
-      scrollSpy.length,
+      scrollSpy.length +
+      settingsAlignments.length,
   };
 }
 
@@ -3478,7 +4759,7 @@ async function dismissDetailSheetIfCovering(page) {
   return true;
 }
 
-async function clickNavFast(page, name) {
+async function clickNavFast(page, name, { cdp = null, onBeforeClick = null } = {}) {
   const pattern = new RegExp(
     `^${escapeRegex(name)}(?:[:\\s]+\\d[\\d,]*(?:\\s+.*)?)?$`,
     "i",
@@ -3491,11 +4772,52 @@ async function clickNavFast(page, name) {
     (await button.count().catch(() => 0)) > 0 &&
     (await button.isVisible().catch(() => false))
   ) {
-    await button.click({ timeout: 2_500 }).catch(() => {});
-    await page.waitForTimeout(60);
-    return true;
+    const box = await button.boundingBox().catch(() => null);
+    let clickTsMs = null;
+    if (cdp && box && box.width > 0 && box.height > 0) {
+      const cx = Math.round(box.x + box.width / 2);
+      const cy = Math.round(box.y + box.height / 2);
+      await cdp
+        .send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: cx,
+          y: cy,
+        })
+        .catch(() => {});
+      clickTsMs = onBeforeClick ? onBeforeClick() : Date.now();
+      await cdp
+        .send("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: cx,
+          y: cy,
+          button: "left",
+          clickCount: 1,
+        })
+        .catch(() => {});
+      await cdp
+        .send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: cx,
+          y: cy,
+          button: "left",
+          clickCount: 1,
+        })
+        .catch(() => {});
+    } else {
+      clickTsMs = onBeforeClick ? onBeforeClick() : Date.now();
+      await button.click({ timeout: 2_500 }).catch(() => {});
+    }
+    await page
+      .evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+      )
+      .catch(() => {});
+    return { clicked: true, clickTsMs };
   }
-  return false;
+  return { clicked: false, clickTsMs: null };
 }
 
 async function moveMouseToScrollableMain(page) {
@@ -3883,6 +5205,12 @@ export async function runGateA_ActiveLoad({
     detail: "error",
   }));
 
+  // Capture a resting header baseline BEFORE starting Search so any shift
+  // when Activity (1) or Browser (!) appear is caught strictly (<= 4px).
+  const headerSnapshots = [
+    await captureHeaderToolsSnapshot(page, "Resting:before_search"),
+  ];
+
   await setDogfoodHealthPhase(app, "gate_a:active_load");
   // Trigger real background work: start Search across configured sites (skip on fresh-start with 0 sites)
   let searchStarted = false;
@@ -3917,7 +5245,6 @@ export async function runGateA_ActiveLoad({
   let ipcPingChannel = "none";
   let ipcPingFailures = 0;
   let peakWorkingSetMB = 0;
-  const headerSnapshots = [];
 
   const activeWindowMs =
     typeof loadSeconds === "number" && Number.isFinite(loadSeconds) && loadSeconds > 0
@@ -4906,11 +6233,18 @@ export async function runGateA_ActiveLoad({
     }),
   );
 
-  // 9) Active CLS <= 0.1 AND top-bar header buttons stay horizontally stable (<= 4px drift) (C15)
+  // 9) Active CLS <= 0.1 AND top-bar header buttons stay horizontally stable (<= 4px drift) with 0 badge-vs-label overlaps (C15, K2/S1)
   const headerDrift = computeHeaderDriftPx(headerSnapshots);
+  const headerBadgeOverlaps = headerSnapshots.flatMap((snap) =>
+    evaluateHeaderBadgeLabelOverlaps(snap.badgeLabelPairs ?? [], {
+      screenName: snap.route,
+    }),
+  );
   const clsOk = rendererMetrics.activeCls <= 0.1;
   const headerOk =
-    headerDrift.trackedButtons > 0 && headerDrift.maxDriftPx <= 4;
+    headerDrift.trackedButtons > 0 &&
+    headerDrift.maxDriftPx <= 4 &&
+    headerBadgeOverlaps.length === 0;
   let clsHeaderStatus = "PASS";
   if (headerDrift.trackedButtons === 0) {
     clsHeaderStatus = "INCONCLUSIVE";
@@ -4929,11 +6263,12 @@ export async function runGateA_ActiveLoad({
         maxHeaderDriftPx: headerDrift.maxDriftPx,
         trackedHeaderButtons: headerDrift.trackedButtons,
         perHeaderButtonDriftPx: headerDrift.perButton,
+        headerBadgeOverlaps: headerBadgeOverlaps.slice(0, 10),
         routesSampled: headerSnapshots.map((s) => s.route),
       },
       threshold:
-        "active CLS <= 0.1 AND top-bar header buttons stay horizontally stable (<= 4px drift)",
-      detail: `activeCLS=${rendererMetrics.activeCls} (total=${rendererMetrics.cls}), maxHeaderDrift=${headerDrift.maxDriftPx}px across ${headerDrift.trackedButtons} button(s) (${JSON.stringify(headerDrift.perButton)})`,
+        "active CLS <= 0.1 AND top-bar header buttons stay horizontally stable (<= 4px drift) with 0 badge-vs-label overlaps",
+      detail: `activeCLS=${rendererMetrics.activeCls} (total=${rendererMetrics.cls}), maxHeaderDrift=${headerDrift.maxDriftPx}px across ${headerDrift.trackedButtons} button(s) (${JSON.stringify(headerDrift.perButton)}), badgeLabelOverlaps=${headerBadgeOverlaps.length}${headerBadgeOverlaps.length > 0 ? ` (${headerBadgeOverlaps.slice(0, 2).map((o) => `${o.screen}:${o.button}["${o.badgeText}" vs "${o.labelText}" ${o.overlapWidthPx}x${o.overlapHeightPx}px]`).join(" | ")})` : ""}`,
     }),
   );
 
@@ -4985,13 +6320,13 @@ export async function runGateB_ControlCrawler({
         .locator("main button:visible")
         .filter({ hasText: /^Applying(?:\s*\d+)?$/i })
         .first();
-      if ((await applyingChip.count()) > 0) {
-        const pressed = await applyingChip.getAttribute("aria-pressed");
-        if (pressed !== "true") {
-          await applyingChip.click();
-          await page.waitForTimeout(350);
-        }
+      if ((await applyingChip.count()) === 0) return false;
+      const pressed = await applyingChip.getAttribute("aria-pressed");
+      if (pressed !== "true") {
+        await applyingChip.click();
+        await page.waitForTimeout(350);
       }
+      return true;
     };
 
     // On synthetic seed, start the approved slowgrove replica job right now so Applying has a live
@@ -5007,10 +6342,10 @@ export async function runGateB_ControlCrawler({
       await page.waitForTimeout(600);
     }
 
-    await ensureApplyingChip();
+    const hasApplyingChip = await ensureApplyingChip();
 
     const rowLocator = page.locator("main [data-list-row-id]:visible");
-    const hasApplyingRow = (await rowLocator.count()) > 0;
+    const hasApplyingRow = hasApplyingChip && (await rowLocator.count()) > 0;
 
     if (hasApplyingRow) {
       await rowLocator.first().click();
@@ -5306,29 +6641,53 @@ export async function runGateB_ControlCrawler({
       }
     }
 
-    // #4 & #5: Check uncertain sends uniform button order & per-row Check with AI isolation
+    // #4 & #5: Check uncertain sends uniform button order, clickable Applications link & per-row Check with AI isolation
     const uncertainRegion = page.getByRole("region", {
       name: /Check uncertain sends/i,
     });
     if ((await uncertainRegion.count()) > 0) {
       const showBtn = uncertainRegion
-        .getByRole("button", { name: /Show receipts/i })
+        .getByRole("button", { name: /^(?:Show list|Show receipts)$/i })
         .first();
       if ((await showBtn.count()) > 0 && (await showBtn.isVisible())) {
         await showBtn.click();
         await page.waitForTimeout(300);
       }
-      const rowOrders = await uncertainRegion.evaluate((region) => {
+      const rowSnapshot = await uncertainRegion.evaluate((region) => {
         const items = [...region.querySelectorAll("li")].filter(
           (li) =>
-            li.querySelectorAll("button").length >= 2 &&
+            (li.querySelectorAll("[data-uncertain-actions] button").length >= 2 ||
+              li.querySelectorAll("button").length >= 2) &&
             (li.checkVisibility?.() ?? li.offsetParent !== null),
         );
-        return items.map((li) =>
-          [...li.querySelectorAll("button")].map((b) =>
-            (b.textContent ?? "").trim().replace(/\s+/g, " "),
-          ),
-        );
+        return items.map((li) => {
+          const actionsWrap = li.querySelector("[data-uncertain-actions]");
+          const actionButtons = actionsWrap
+            ? [...actionsWrap.querySelectorAll("button")]
+            : [...li.querySelectorAll("button")];
+          const appLink = li.querySelector(
+            'a[href*="/job-finder/applications?jobId="]',
+          );
+          const liRect = li.getBoundingClientRect();
+          const clusterRect = actionsWrap
+            ? actionsWrap.getBoundingClientRect()
+            : null;
+          return {
+            labels: actionButtons.map((b) =>
+              (b.textContent ?? "").trim().replace(/\s+/g, " "),
+            ),
+            actionButtonCount: actionButtons.length,
+            hasAppLink: Boolean(appLink),
+            rowWidth: Math.round(liRect.width),
+            clusterWidth: clusterRect ? Math.round(clusterRect.width) : 0,
+            label: (li.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50),
+          };
+        });
+      });
+      const rowOrders = rowSnapshot.map((r) => r.labels);
+      const denseRowViolations = evaluateDenseActionRowBudget(rowSnapshot, {
+        screenName: "Needs you:Uncertain sends",
+        viewportWidth: 1280,
       });
 
       const orderUniform =
@@ -5338,25 +6697,30 @@ export async function runGateB_ControlCrawler({
         );
 
       if (!isSyntheticSeed) {
-        // Real data safety: inspect order read-only, do NOT trigger Check with AI network/state mutation
+        // Real data safety: inspect order & density read-only, do NOT trigger Check with AI network/state mutation
+        const hasRealFailure =
+          (rowOrders.length >= 2 && !orderUniform) ||
+          denseRowViolations.length > 0;
         results.push(
           makeGateResult("gate_b_04_05_uncertain_sends_order_and_isolation", {
-            status:
-              rowOrders.length >= 2 && !orderUniform ? "FAIL" : "UNEXERCISED",
-            required: rowOrders.length >= 2 && !orderUniform,
+            status: hasRealFailure ? "FAIL" : "UNEXERCISED",
+            required: hasRealFailure,
             metric: {
               rowCount: rowOrders.length,
               orderUniform,
+              denseRowViolations,
               skippedCheckWithAiOnRealData: true,
             },
             threshold:
-              "uniform button order across rows + per-row Check with AI isolation",
+              "uniform [data-uncertain-actions] button order across rows, <=3 buttons & <=42% cluster width, clickable Applications link + per-row Check with AI isolation",
             detail:
-              rowOrders.length < 2
-                ? `Only ${rowOrders.length} uncertain-send row(s) in real-profile clone (UNEXERCISED)`
-                : !orderUniform
-                  ? `Button order mismatch across rows: ${JSON.stringify(rowOrders.slice(0, 2))}`
-                  : "Button order uniform across rows; skipped live Check with AI click on real-profile clone for data safety",
+              denseRowViolations.length > 0
+                ? `Dense uncertain-send row budget failed: ${denseRowViolations.map((v) => `${v.kind}(${v.buttonCount ?? v.ratio})`).join(", ")}`
+                : rowOrders.length < 2
+                  ? `Only ${rowOrders.length} uncertain-send row(s) in real-profile clone (UNEXERCISED)`
+                  : !orderUniform
+                    ? `Button order mismatch across rows: ${JSON.stringify(rowOrders.slice(0, 2))}`
+                    : "Button order uniform & row budget clean; skipped live Check with AI click on real-profile clone for data safety",
           }),
         );
       } else {
@@ -5378,21 +6742,36 @@ export async function runGateB_ControlCrawler({
             await page.waitForTimeout(150);
             const lockState = await uncertainRegion.evaluate((region) => {
               const items = [...region.querySelectorAll("li")].filter(
-                (li) => li.querySelectorAll("button").length >= 2,
+                (li) =>
+                  li.querySelectorAll("[data-uncertain-actions] button").length >=
+                    2 || li.querySelectorAll("button").length >= 2,
               );
-              const row2Buttons = items[1]
-                ? [...items[1].querySelectorAll("button")].map((b) => ({
+              const row2Scope =
+                items[1]?.querySelector("[data-uncertain-actions]") ?? items[1];
+              const row2Buttons = row2Scope
+                ? [...row2Scope.querySelectorAll("button")].map((b) => ({
                     label: (b.textContent ?? "").trim(),
                     disabled:
                       b.disabled || b.getAttribute("aria-disabled") === "true",
                   }))
                 : [];
               const hideBtn = [...region.querySelectorAll("button")].find((b) =>
-                /Hide receipts/i.test(b.textContent ?? ""),
+                /^(?:Hide list|Hide receipts)$/i.test(
+                  (b.textContent ?? "").trim(),
+                ),
               );
-              const openAppsBtns = [...region.querySelectorAll("button")].filter(
-                (b) => /Open in Applications/i.test(b.textContent ?? ""),
+              const appLinks = [
+                ...region.querySelectorAll(
+                  'li a[href*="/job-finder/applications?jobId="]',
+                ),
+              ];
+              const legacyOpenAppsBtns = [
+                ...region.querySelectorAll("button"),
+              ].filter((b) =>
+                /Open in Applications/i.test(b.textContent ?? ""),
               );
+              const openAppsControls =
+                appLinks.length > 0 ? appLinks : legacyOpenAppsBtns;
               return {
                 row2ButtonCount: row2Buttons.length,
                 row2Disabled: row2Buttons.filter((b) => b.disabled),
@@ -5401,9 +6780,12 @@ export async function runGateB_ControlCrawler({
                   ? hideBtn.disabled ||
                     hideBtn.getAttribute("aria-disabled") === "true"
                   : false,
-                openAppsCount: openAppsBtns.length,
-                openAppsDisabled: openAppsBtns.some(
-                  (b) => b.disabled || b.getAttribute("aria-disabled") === "true",
+                openAppsCount: openAppsControls.length,
+                openAppsIsLink: appLinks.length > 0,
+                openAppsDisabled: openAppsControls.some(
+                  (el) =>
+                    Boolean(el.disabled) ||
+                    el.getAttribute("aria-disabled") === "true",
                 ),
               };
             });
@@ -5413,13 +6795,17 @@ export async function runGateB_ControlCrawler({
               !lockState.hideDisabled &&
               lockState.openAppsCount >= 2 &&
               !lockState.openAppsDisabled;
-            isolationDetail = `checkExercised=${checkExercised}, rowOrders=${JSON.stringify(rowOrders.slice(0, 2))}, row2Disabled=${lockState.row2Disabled.length}/${lockState.row2ButtonCount}, hideDisabled=${lockState.hideDisabled}, openAppsDisabled=${lockState.openAppsDisabled}`;
+            isolationDetail = `checkExercised=${checkExercised}, rowOrders=${JSON.stringify(rowOrders.slice(0, 2))}, row2Disabled=${lockState.row2Disabled.length}/${lockState.row2ButtonCount}, hideFound=${lockState.hideFound}, hideDisabled=${lockState.hideDisabled}, openApps=${lockState.openAppsCount}(link=${lockState.openAppsIsLink},disabled=${lockState.openAppsDisabled}), denseRowIssues=${denseRowViolations.length}`;
           } else {
             isolationDetail = "Row 1 Check with AI button was not visible";
           }
         }
 
-        const ok = orderUniform && checkExercised && isolationPass;
+        const ok =
+          orderUniform &&
+          checkExercised &&
+          isolationPass &&
+          denseRowViolations.length === 0;
         results.push(
           makeGateResult("gate_b_04_05_uncertain_sends_order_and_isolation", {
             status: ok ? "PASS" : "FAIL",
@@ -5429,9 +6815,10 @@ export async function runGateB_ControlCrawler({
               orderUniform,
               checkExercised,
               isolationPass,
+              denseRowViolations,
             },
             threshold:
-              "identical button order across rows + clicking Check with AI on Row 1 keeps Row 2 / Open in Applications / Hide receipts enabled",
+              "identical [data-uncertain-actions] button order across rows, <=3 buttons & <=42% cluster width, clickable Applications <Link>, and clicking Check with AI on Row 1 keeps Row 2 / Applications link / Hide list enabled",
             detail: isolationDetail,
           }),
         );
@@ -5897,6 +7284,8 @@ export async function runGateB_ControlCrawler({
     const runShortlistTransition = !Array.isArray(areas) || areas.includes("shortlisted");
     const runSitesPagerTransition = !Array.isArray(areas) || areas.includes("job-sites");
     const runOpeningsPagerTransition = !Array.isArray(areas) || areas.includes("assistant");
+    const runFindJobsTransition = !Array.isArray(areas) || areas.includes("find-jobs");
+    const runApplicationsTransition = !Array.isArray(areas) || areas.includes("applications");
 
     // Part A (#5): Shortlisted job-switch 500ms flicker probe (Job 1 -> Job 2 -> Job 1)
     const shortlistProbe = {
@@ -6007,8 +7396,14 @@ export async function runGateB_ControlCrawler({
               ) ?? null;
             const initialContent = visibleMatch("main [data-resume-content]");
             const initialDesk = visibleMatch("main [data-resume-desk]");
+            const initialViewTabs = visibleMatch("main [data-resume-view-tabs]");
             const topEl = initialDesk ?? initialContent;
             const initialTop = topEl ? topEl.getBoundingClientRect().top : null;
+            const initialTabsLeft = initialViewTabs
+              ? Math.round(initialViewTabs.getBoundingClientRect().left * 10) / 10
+              : null;
+            const hasChangesCount = (tabsEl) =>
+              Boolean(tabsEl && /\bChanges\s*\(\d+\)/.test(tabsEl.textContent ?? ""));
             const getVisibleIframes = () =>
               [...document.querySelectorAll("main [data-resume-content] iframe")].filter((el) => {
                 if (el.closest('[data-kept-route="hidden"]')) return false;
@@ -6031,10 +7426,20 @@ export async function runGateB_ControlCrawler({
               contentRemounted: false,
               contentVanishedFrames: 0,
               deskRemounted: false,
+              viewTabsRemounted: false,
               skeletonFrames: 0,
               noVisibleIframeFrames: 0,
               iframeDetachedWithoutReplacement: false,
               topSamples: initialTop !== null ? [Math.round(initialTop * 10) / 10] : [],
+              tabLeftSamples: initialTabsLeft !== null ? [initialTabsLeft] : [],
+              initialTabsLeft,
+              finalTabsLeft: initialTabsLeft,
+              tabBarOvershootPx: 0,
+              tabBarIntermediateStops: 0,
+              tabBarDirectionReversals: 0,
+              hadInitialChangesCount: hasChangesCount(initialViewTabs),
+              hadFinalChangesCount: hasChangesCount(initialViewTabs),
+              changesCountDroppedFrames: 0,
               maxTopBouncePx: 0,
               overshootPx: 0,
               intermediateStops: 0,
@@ -6048,6 +7453,7 @@ export async function runGateB_ControlCrawler({
             const inspectNow = (fromMutation) => {
               const curContent = visibleMatch("main [data-resume-content]");
               const curDesk = visibleMatch("main [data-resume-desk]");
+              const curViewTabs = visibleMatch("main [data-resume-view-tabs]");
               if (initialContent) {
                 if (!curContent || !document.contains(initialContent)) {
                   state.contentVanishedFrames += 1;
@@ -6058,6 +7464,19 @@ export async function runGateB_ControlCrawler({
               }
               if (initialDesk && (!curDesk || curDesk !== initialDesk)) {
                 state.deskRemounted = true;
+              }
+              if (initialViewTabs && curViewTabs && curViewTabs !== initialViewTabs) {
+                state.viewTabsRemounted = true;
+              }
+              if (curViewTabs) {
+                const left = Math.round(curViewTabs.getBoundingClientRect().left * 10) / 10;
+                state.tabLeftSamples.push(left);
+                state.finalTabsLeft = left;
+                const withCount = hasChangesCount(curViewTabs);
+                state.hadFinalChangesCount = withCount;
+                if (state.hadInitialChangesCount && !withCount) {
+                  state.changesCountDroppedFrames += 1;
+                }
               }
               if (isSkeletonVisible()) {
                 state.skeletonFrames += 1;
@@ -6138,7 +7557,42 @@ export async function runGateB_ControlCrawler({
                     state.directionReversals = reversals;
                     state.maxTopBouncePx = state.overshootPx;
                   }
+                  const tabSamples = state.tabLeftSamples;
+                  if (
+                    tabSamples.length >= 2 &&
+                    state.initialTabsLeft !== null &&
+                    state.finalTabsLeft !== null
+                  ) {
+                    const tLo = Math.min(state.initialTabsLeft, state.finalTabsLeft);
+                    const tHi = Math.max(state.initialTabsLeft, state.finalTabsLeft);
+                    let tOvershoot = 0;
+                    let tIntermediate = 0;
+                    let tReversals = 0;
+                    let tLastDir = 0;
+                    let tPrev = tabSamples[0];
+                    for (const x of tabSamples) {
+                      const out = Math.max(0, tLo - x, x - tHi);
+                      if (out > tOvershoot) tOvershoot = out;
+                      if (
+                        Math.abs(x - state.initialTabsLeft) > 4 &&
+                        Math.abs(x - state.finalTabsLeft) > 4
+                      ) {
+                        tIntermediate += 1;
+                      }
+                      const dx = x - tPrev;
+                      if (Math.abs(dx) > 4) {
+                        const dir = dx > 0 ? 1 : -1;
+                        if (tLastDir !== 0 && dir !== tLastDir) tReversals += 1;
+                        tLastDir = dir;
+                        tPrev = x;
+                      }
+                    }
+                    state.tabBarOvershootPx = Math.round(tOvershoot * 10) / 10;
+                    state.tabBarIntermediateStops = tIntermediate;
+                    state.tabBarDirectionReversals = tReversals;
+                  }
                   delete state.topSamples;
+                  delete state.tabLeftSamples;
                   resolve(state);
                   return;
                 }
@@ -6150,18 +7604,27 @@ export async function runGateB_ControlCrawler({
 
           await targetRow.click({ timeout: 5_000 });
           const sample = await page.evaluate(() => window.__dogfoodSwitchProbePromise);
+          const tabBarChangesDrop =
+            sample.hadInitialChangesCount &&
+            sample.hadFinalChangesCount &&
+            sample.changesCountDroppedFrames > 0;
           const ok =
             sample.hadInitialContent &&
             !sample.contentRemounted &&
             sample.contentVanishedFrames === 0 &&
             !sample.deskRemounted &&
+            !sample.viewTabsRemounted &&
             sample.skeletonFrames === 0 &&
             sample.noVisibleIframeFrames === 0 &&
             !sample.iframeDetachedWithoutReplacement &&
             sample.overshootPx <= 4 &&
             sample.intermediateStops === 0 &&
-            sample.directionReversals === 0;
-          return { label, ok, ...sample };
+            sample.directionReversals === 0 &&
+            sample.tabBarOvershootPx <= 4 &&
+            sample.tabBarIntermediateStops === 0 &&
+            sample.tabBarDirectionReversals === 0 &&
+            !tabBarChangesDrop;
+          return { label, ok, tabBarChangesDrop, ...sample };
         };
 
         const settled1 = await selectAndSettle(job1Id);
@@ -6187,12 +7650,101 @@ export async function runGateB_ControlCrawler({
     }
     }
 
-    // Part B (#4): Pagination pointer-stability check
-    // Sub-probe B1: Profile > Job sites (`Next sites` / `Previous sites`)
-    const sitesPagerProbe = {
+    // Sub-probe A1b: Shortlisted repeat-click scroll-preservation check
+    // Scroll resume paper down, re-click the already-active row, assert scrollTop stays within ±8px!
+    const repeatClickScrollProbe = {
+      tested: false,
+      ok: true,
+      scrollBefore: null,
+      scrollAfter: null,
+      deltaPx: null,
+      skippedReason: runShortlistTransition ? null : "out_of_area_scope",
+    };
+    if (runShortlistTransition) {
+      const activeRowId = await page
+        .evaluate(() => {
+          const pane = [...document.querySelectorAll("main [data-resume-job-id]")].find(
+            (el) => !el.closest('[data-kept-route="hidden"]'),
+          );
+          return pane?.getAttribute("data-resume-job-id") ?? null;
+        })
+        .catch(() => null);
+      if (activeRowId) {
+        const scrollBefore = await page
+          .evaluate(() => {
+            const detailRoot =
+              document.querySelector("main [data-resume-content]") ??
+              document.querySelector("main [data-resume-desk]");
+            if (!detailRoot) return null;
+            const scrollers = [detailRoot, ...detailRoot.querySelectorAll("*")].filter((el) => {
+              if (el.closest('[data-kept-route="hidden"]')) return false;
+              const st = getComputedStyle(el);
+              return /(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 80;
+            });
+            const scroller = scrollers[0] ?? null;
+            if (!scroller) return null;
+            const target = Math.min(220, Math.floor((scroller.scrollHeight - scroller.clientHeight) * 0.5));
+            if (target < 40) return null;
+            scroller.scrollTop = target;
+            return Math.round(scroller.scrollTop);
+          })
+          .catch(() => null);
+        if (typeof scrollBefore === "number" && scrollBefore >= 40) {
+          await page.waitForTimeout(120);
+          const sameRow = page
+            .locator(`main [data-list-row-id="${activeRowId}"]:visible`)
+            .first();
+          if ((await sameRow.count().catch(() => 0)) > 0) {
+            await sameRow.click({ timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(300);
+            const scrollAfter = await page
+              .evaluate(() => {
+                const detailRoot =
+                  document.querySelector("main [data-resume-content]") ??
+                  document.querySelector("main [data-resume-desk]");
+                if (!detailRoot) return null;
+                const scrollers = [detailRoot, ...detailRoot.querySelectorAll("*")].filter((el) => {
+                  if (el.closest('[data-kept-route="hidden"]')) return false;
+                  const st = getComputedStyle(el);
+                  return /(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 80;
+                });
+                const scroller = scrollers[0] ?? null;
+                return scroller ? Math.round(scroller.scrollTop) : null;
+              })
+              .catch(() => null);
+            if (typeof scrollAfter === "number") {
+              const deltaPx = Math.abs(scrollAfter - scrollBefore);
+              repeatClickScrollProbe.tested = true;
+              repeatClickScrollProbe.scrollBefore = scrollBefore;
+              repeatClickScrollProbe.scrollAfter = scrollAfter;
+              repeatClickScrollProbe.deltaPx = deltaPx;
+              repeatClickScrollProbe.ok = deltaPx <= 8;
+            }
+          } else {
+            repeatClickScrollProbe.skippedReason = "active_row_not_visible";
+          }
+        } else {
+          repeatClickScrollProbe.skippedReason = "resume_paper_not_scrollable";
+        }
+      } else {
+        repeatClickScrollProbe.skippedReason = "no_open_shortlisted_job";
+      }
+    }
+
+    // Part B (#4): Continuous virtualized scroll smoothness on Profile > Job sites
+    // (replaces legacy Next sites / Previous sites pagination check)
+    const sitesScrollProbe = {
       tested: false,
       skippedReason: runSitesPagerTransition ? null : "out_of_area_scope",
-      steps: [],
+      totalSitesHint: null,
+      distinctRowsSeen: 0,
+      minExpectedRows: 0,
+      maxScrollTop: 0,
+      displacementPx: 0,
+      reversals: 0,
+      blankGapCount: 0,
+      maxPackingGapPx: 0,
+      maxFrameGapMs: 0,
       ok: true,
     };
     if (runSitesPagerTransition) {
@@ -6200,67 +7752,174 @@ export async function runGateB_ControlCrawler({
     await page.waitForTimeout(350);
     if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
       await page.waitForTimeout(450);
-      const nextSitesBtn = page
-        .locator('main nav[aria-label="Site pages"] button:visible')
-        .filter({ hasText: /^Next sites$/i })
-        .first();
-      const prevSitesBtn = page
-        .locator('main nav[aria-label="Site pages"] button:visible')
-        .filter({ hasText: /^Previous sites$/i })
-        .first();
-      if (
-        (await nextSitesBtn.count().catch(() => 0)) > 0 &&
-        (await nextSitesBtn.isEnabled().catch(() => false))
-      ) {
-        await nextSitesBtn.scrollIntoViewIfNeeded().catch(() => {});
-        await page.waitForTimeout(150);
-        const beforeNext = await nextSitesBtn.boundingBox().catch(() => null);
-        await nextSitesBtn.click({ timeout: 5_000 });
-        await page.waitForTimeout(450);
-        const afterNext = await nextSitesBtn.boundingBox().catch(() => null);
-        if (beforeNext && afterNext) {
-          sitesPagerProbe.tested = true;
-          const dx = Math.round(Math.abs(afterNext.x - beforeNext.x) * 10) / 10;
-          const dy = Math.round(Math.abs(afterNext.y - beforeNext.y) * 10) / 10;
-          const driftPx = Math.max(dx, dy);
-          sitesPagerProbe.steps.push({
-            action: "Next sites",
-            dx,
-            dy,
-            driftPx,
-            ok: driftPx <= 2,
-          });
-        }
-        if (
-          (await prevSitesBtn.count().catch(() => 0)) > 0 &&
-          (await prevSitesBtn.isEnabled().catch(() => false))
-        ) {
-          const beforePrev = await prevSitesBtn.boundingBox().catch(() => null);
-          await prevSitesBtn.click({ timeout: 5_000 });
-          await page.waitForTimeout(450);
-          const afterPrev = await prevSitesBtn.boundingBox().catch(() => null);
-          if (beforePrev && afterPrev) {
-            const dx = Math.round(Math.abs(afterPrev.x - beforePrev.x) * 10) / 10;
-            const dy = Math.round(Math.abs(afterPrev.y - beforePrev.y) * 10) / 10;
-            const driftPx = Math.max(dx, dy);
-            sitesPagerProbe.steps.push({
-              action: "Previous sites",
-              dx,
-              dy,
-              driftPx,
-              ok: driftPx <= 2,
-            });
+      await resetPrimaryScrollTop(page);
+      const initialSitesInfo = await page
+        .evaluate(() => {
+          const main = document.querySelector("main");
+          if (!main) return null;
+          const isVisibleInRoute = (el) =>
+            !el.closest('[data-kept-route="hidden"]') &&
+            (el.checkVisibility?.() ?? el.offsetParent !== null);
+          const scrollRegion = [...main.querySelectorAll("[data-list-scroll-region]")].find(
+            isVisibleInRoute,
+          );
+          if (!scrollRegion) return null;
+          const r = scrollRegion.getBoundingClientRect();
+          const statusEl = [...main.querySelectorAll("[data-list-status]")].find(isVisibleInRoute);
+          const m = (statusEl?.textContent || "").match(/\b(\d[\d,]*)\s+sites?\b/i);
+          const totalSitesHint = m ? Number(m[1].replaceAll(",", "")) : null;
+          const initialIds = [...scrollRegion.querySelectorAll("[data-list-row-id]:not([data-exiting])")]
+            .map((el) => el.getAttribute("data-list-row-id"))
+            .filter(Boolean);
+          return {
+            scrollTop: Math.round(scrollRegion.scrollTop),
+            maxScrollTop: Math.max(0, Math.round(scrollRegion.scrollHeight - scrollRegion.clientHeight)),
+            point: {
+              x: Math.round(r.left + r.width * 0.5),
+              y: Math.round(r.top + Math.min(r.height * 0.5, 220)),
+            },
+            totalSitesHint,
+            initialIds,
+          };
+        })
+        .catch(() => null);
+
+      if (initialSitesInfo && initialSitesInfo.maxScrollTop > 40) {
+        sitesScrollProbe.tested = true;
+        sitesScrollProbe.totalSitesHint = initialSitesInfo.totalSitesHint;
+        sitesScrollProbe.maxScrollTop = initialSitesInfo.maxScrollTop;
+        const seenIds = new Set(initialSitesInfo.initialIds);
+        await page.mouse.move(initialSitesInfo.point.x, initialSitesInfo.point.y).catch(() => {});
+
+        // Start rAF gap sampler during continuous wheel scrolling
+        await page
+          .evaluate(() => {
+            window.__dogfoodSitesScrollRaf = { running: true, last: performance.now(), maxGapMs: 0 };
+            const tick = (now) => {
+              const st = window.__dogfoodSitesScrollRaf;
+              if (!st?.running) return;
+              const gap = now - st.last;
+              if (gap > st.maxGapMs) st.maxGapMs = gap;
+              st.last = now;
+              requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+          })
+          .catch(() => {});
+
+        let prevScrollTop = initialSitesInfo.scrollTop;
+        let maxObservedTop = initialSitesInfo.scrollTop;
+        let reversals = 0;
+        const packingGaps = [];
+
+        try {
+          for (let step = 0; step < 26; step += 1) {
+            await page.mouse.wheel(0, 140).catch(() => {});
+            await page.waitForTimeout(32);
+            if (step % 3 === 2 || step === 25) {
+              const sample = await page
+                .evaluate(() => {
+                  const main = document.querySelector("main");
+                  const scroller = main
+                    ? [...main.querySelectorAll("[data-list-scroll-region]")].find(
+                        (el) =>
+                          !el.closest('[data-kept-route="hidden"]') &&
+                          (el.checkVisibility?.() ?? el.offsetParent !== null),
+                      )
+                    : null;
+                  if (!scroller) return null;
+                  const sr = scroller.getBoundingClientRect();
+                  const rows = [...scroller.querySelectorAll("[data-list-row-id]:not([data-exiting])")];
+                  const ids = [];
+                  const windowedRows = [];
+                  for (const row of rows) {
+                    const id = row.getAttribute("data-list-row-id");
+                    if (id) ids.push(id);
+                    const rawIdx = row.getAttribute("data-list-index");
+                    if (rawIdx === null) continue;
+                    const rr = row.getBoundingClientRect();
+                    windowedRows.push({
+                      pane: "Profile:Job sites",
+                      parentKey: "Profile:Job sites:p0",
+                      rowId: id ?? rawIdx,
+                      index: Number(rawIdx),
+                      isPinnedOffscreen:
+                        row.getAttribute("data-list-pinned-offscreen") === "true" ||
+                        rr.bottom <= sr.top + 1 ||
+                        rr.top >= sr.bottom - 1,
+                      top: rr.top,
+                      bottom: rr.bottom,
+                      height: rr.height,
+                      clipTop: sr.top,
+                      clipBottom: sr.bottom,
+                    });
+                  }
+                  return {
+                    scrollTop: Math.round(scroller.scrollTop),
+                    maxScrollTop: Math.max(0, Math.round(scroller.scrollHeight - scroller.clientHeight)),
+                    ids,
+                    windowedRows,
+                  };
+                })
+                .catch(() => null);
+              if (sample) {
+                for (const id of sample.ids) seenIds.add(id);
+                if (sample.scrollTop + 4 < prevScrollTop) {
+                  reversals += 1;
+                }
+                prevScrollTop = sample.scrollTop;
+                maxObservedTop = Math.max(maxObservedTop, sample.scrollTop);
+                if (sample.windowedRows.length >= 2) {
+                  const issues = findWindowedRowPackingIssues(sample.windowedRows);
+                  for (const iss of issues) packingGaps.push(iss);
+                }
+                if (
+                  sample.maxScrollTop > 0 &&
+                  sample.scrollTop >= sample.maxScrollTop - 4 &&
+                  seenIds.size >= 25
+                ) {
+                  break;
+                }
+              }
+            }
           }
+        } finally {
+          const rafRes = await page
+            .evaluate(() => {
+              const st = window.__dogfoodSitesScrollRaf;
+              if (st) st.running = false;
+              return st ? Math.round(st.maxGapMs) : 0;
+            })
+            .catch(() => 0);
+          sitesScrollProbe.maxFrameGapMs = rafRes;
         }
-        sitesPagerProbe.ok =
-          sitesPagerProbe.tested && sitesPagerProbe.steps.every((s) => s.ok);
+
+        const minExpectedRows =
+          initialSitesInfo.totalSitesHint && initialSitesInfo.totalSitesHint >= 30
+            ? 25
+            : Math.min(Math.max(initialSitesInfo.totalSitesHint ?? 12, seenIds.size), 12);
+        sitesScrollProbe.distinctRowsSeen = seenIds.size;
+        sitesScrollProbe.minExpectedRows = minExpectedRows;
+        sitesScrollProbe.displacementPx = Math.max(0, maxObservedTop - initialSitesInfo.scrollTop);
+        sitesScrollProbe.reversals = reversals;
+        sitesScrollProbe.blankGapCount = packingGaps.length;
+        sitesScrollProbe.maxPackingGapPx = packingGaps.length
+          ? Math.max(...packingGaps.map((g) => Number(g.gapPx) || 0))
+          : 0;
+        sitesScrollProbe.ok =
+          sitesScrollProbe.displacementPx > 80 &&
+          sitesScrollProbe.distinctRowsSeen >= minExpectedRows &&
+          sitesScrollProbe.reversals === 0 &&
+          sitesScrollProbe.blankGapCount === 0 &&
+          sitesScrollProbe.maxFrameGapMs <= 250;
+        await resetPrimaryScrollTop(page);
       } else {
-        sitesPagerProbe.skippedReason = "site_pages_nav_not_present_or_single_page";
-        if (isSyntheticSeed) sitesPagerProbe.ok = false;
+        sitesScrollProbe.skippedReason = "job_sites_list_not_scrollable";
+        if (isSyntheticSeed) sitesScrollProbe.ok = false;
       }
     } else {
-      sitesPagerProbe.skippedReason = "job_sites_tab_not_found";
-      if (isSyntheticSeed) sitesPagerProbe.ok = false;
+      sitesScrollProbe.skippedReason = "job_sites_tab_not_found";
+      if (isSyntheticSeed) sitesScrollProbe.ok = false;
     }
     }
 
@@ -6388,10 +8047,378 @@ export async function runGateB_ControlCrawler({
       await ensureAssistantClosed(page);
     }
 
+    // Sub-probe A2: Atomic detail header+body rAF probe on Find jobs & Applications (D1/D4)
+    // Plus Find jobs Search <-> Stop search toggle horizontal-drift check (synthetic) and
+    // Shortlisted held-key Cmd/Ctrl+Enter repeat single-send safety check (synthetic).
+    const detailAtomicProbes = [];
+    const runDetailAtomicSwitchProbe = async (screenName) => {
+      await navTo(page, screenName);
+      await page.waitForTimeout(400);
+      if (screenName === "Applications") {
+        await ensureApplicationsAllFilter(page);
+      } else if (screenName === "Find jobs") {
+        await ensureFindJobsScrollableFilter(page);
+      }
+      const rowIds = await page
+        .evaluate(() => {
+          const listEl = [...document.querySelectorAll("main [data-list-scroll-region]")].find(
+            (el) => !el.closest('[data-kept-route="hidden"]'),
+          );
+          const listRect = listEl?.getBoundingClientRect() ?? null;
+          return [...document.querySelectorAll("main [data-list-row-id]")]
+            .filter((el) => {
+              if (el.closest('[data-kept-route="hidden"]') || el.hasAttribute("data-exiting")) {
+                return false;
+              }
+              const r = el.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) return false;
+              if (listRect && (r.bottom < listRect.top + 4 || r.top > listRect.bottom - 4)) {
+                return false;
+              }
+              return true;
+            })
+            .map((el) => el.getAttribute("data-list-row-id"))
+            .filter(Boolean)
+            .slice(0, 3);
+        })
+        .catch(() => []);
+      if (rowIds.length < 2) {
+        return { screen: screenName, tested: false, ok: true, skippedReason: "fewer_than_2_rows" };
+      }
+      const transitions = [];
+      for (const [label, targetId] of [
+        ["row1->row2", rowIds[1]],
+        ["row2->row1", rowIds[0]],
+      ]) {
+        const targetRow = page
+          .locator(`main [data-list-row-id="${String(targetId).replaceAll('"', '\\"')}"]:visible`)
+          .first();
+        if ((await targetRow.count().catch(() => 0)) === 0) continue;
+        await page.evaluate(() => {
+          const startedAt = performance.now();
+          const frames = [];
+          const sample = () => {
+            const detail = [...document.querySelectorAll("main [data-job-detail-id]")].find(
+              (el) => !el.closest('[data-kept-route="hidden"]'),
+            );
+            const header = detail?.querySelector("[data-detail-header-job-id]") ?? null;
+            const body = detail?.querySelector("[data-detail-body-job-id]") ?? null;
+            const headerJobId =
+              header?.getAttribute("data-detail-header-job-id") ??
+              detail?.getAttribute("data-job-detail-id") ??
+              null;
+            const bodyJobId = body?.getAttribute("data-detail-body-job-id") ?? null;
+            const bodyTextLen = body ? (body.textContent ?? "").replace(/\s+/g, " ").trim().length : 0;
+            const hasFallback = Boolean(
+              body?.querySelector("[data-job-detail-fallback-body], .skeleton"),
+            );
+            frames.push({
+              headerJobId,
+              bodyJobId,
+              bodyTextLen,
+              bodyEmpty: Boolean(headerJobId && body && bodyTextLen < 8 && !hasFallback),
+            });
+          };
+          sample();
+          window.__dogfoodDetailAtomicPromise = new Promise((resolve) => {
+            const tick = () => {
+              sample();
+              if (performance.now() - startedAt >= 350) {
+                resolve(frames);
+                return;
+              }
+              requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+          });
+        });
+        await targetRow.click({ timeout: 5_000 }).catch(() => {});
+        const frames = await page
+          .evaluate(() => window.__dogfoodDetailAtomicPromise)
+          .catch(() => []);
+        const evalRes = evaluateDetailAtomicFrames(frames, {
+          screenName: `${screenName}:${label}`,
+        });
+        transitions.push({ label, ...evalRes });
+      }
+      return {
+        screen: screenName,
+        tested: transitions.length > 0,
+        transitions,
+        ok: transitions.every((t) => t.ok),
+      };
+    };
+
+    if (runFindJobsTransition) {
+      detailAtomicProbes.push(await runDetailAtomicSwitchProbe("Find jobs"));
+    }
+    if (runApplicationsTransition) {
+      detailAtomicProbes.push(await runDetailAtomicSwitchProbe("Applications"));
+    }
+
+    // Sub-probe A3: Find jobs Search <-> Stop search horizontal toggle stability (synthetic only)
+    const searchToggleProbe = {
+      tested: false,
+      ok: true,
+      maxDriftPx: 0,
+      drifts: [],
+      skippedReason: runFindJobsTransition && isSyntheticSeed ? null : "out_of_scope_or_real_data",
+    };
+    if (runFindJobsTransition && isSyntheticSeed) {
+      await navTo(page, "Find jobs");
+      await page.waitForTimeout(350);
+      const readSearchBarRects = async () =>
+        page
+          .evaluate(() => {
+            const form = [...document.querySelectorAll('main section[aria-label="Search"] form')].find(
+              (el) => !el.closest('[data-kept-route="hidden"]'),
+            );
+            if (!form) return [];
+            const out = [];
+            const queryInput = form.querySelector('input[placeholder="Anything specific?"]');
+            if (queryInput) {
+              const r = queryInput.getBoundingClientRect();
+              out.push({ key: "query_input", left: r.left, right: r.right });
+            }
+            const submitOrStop = [...form.querySelectorAll("button")].find((b) =>
+              /^(?:Search|Stop search)$/i.test((b.textContent ?? "").replace(/\s+/g, " ").trim()),
+            );
+            if (submitOrStop) {
+              const r = submitOrStop.getBoundingClientRect();
+              out.push({ key: "search_toggle_btn", left: r.left, right: r.right });
+            }
+            return out;
+          })
+          .catch(() => []);
+      const searchBtn = page
+        .locator('main section[aria-label="Search"] button:visible')
+        .filter({ hasText: /^Search$/i })
+        .first();
+      if ((await searchBtn.count().catch(() => 0)) > 0 && (await searchBtn.isEnabled().catch(() => false))) {
+        const beforeRects = await readSearchBarRects();
+        await searchBtn.click({ timeout: 5_000 }).catch(() => {});
+        const stopBtn = page
+          .locator('main section[aria-label="Search"] button:visible')
+          .filter({ hasText: /^Stop search$/i })
+          .first();
+        const sawStop = await stopBtn
+          .waitFor({ state: "visible", timeout: 4_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (sawStop) {
+          const duringRects = await readSearchBarRects();
+          const driftRes = evaluateToggleDriftPx(beforeRects, duringRects, {
+            label: "Find jobs Search<->Stop search",
+            maxDriftPx: 2,
+          });
+          searchToggleProbe.tested = true;
+          searchToggleProbe.maxDriftPx = driftRes.maxDriftPx;
+          searchToggleProbe.drifts = driftRes.drifts;
+          searchToggleProbe.ok = driftRes.ok;
+          await stopBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(400);
+        } else {
+          searchToggleProbe.skippedReason = "search_finished_before_stop_visible";
+        }
+      } else {
+        searchToggleProbe.skippedReason = "search_button_not_idle";
+      }
+    }
+
+    // Sub-probe A4: Held-key Cmd/Ctrl+Enter repeat single-send safety check on synthetic Shortlisted
+    const keyRepeatSafetyProbe = {
+      tested: false,
+      ok: true,
+      initialJobId: null,
+      afterJobId: null,
+      repeatDispatched: 0,
+      skippedReason: runShortlistTransition && isSyntheticSeed ? null : "out_of_scope_or_real_data",
+    };
+    if (runShortlistTransition && isSyntheticSeed) {
+      await navTo(page, "Shortlisted");
+      await page.waitForTimeout(400);
+      await ensureShortlistedPopulatedTab(page);
+      const beforeState = await page
+        .evaluate(() => {
+          const pane = [...document.querySelectorAll("main [data-resume-job-id]")].find(
+            (el) => !el.closest('[data-kept-route="hidden"]'),
+          );
+          return {
+            jobId: pane?.getAttribute("data-resume-job-id") ?? null,
+          };
+        })
+        .catch(() => ({ jobId: null }));
+      if (beforeState.jobId) {
+        keyRepeatSafetyProbe.tested = true;
+        keyRepeatSafetyProbe.initialJobId = beforeState.jobId;
+        const isMac = process.platform === "darwin";
+        await page.evaluate((mac) => {
+          for (let i = 0; i < 5; i += 1) {
+            window.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Enter",
+                code: "Enter",
+                metaKey: mac,
+                ctrlKey: !mac,
+                repeat: true,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+          }
+        }, isMac);
+        keyRepeatSafetyProbe.repeatDispatched = 5;
+        await page.waitForTimeout(350);
+        const afterState = await page
+          .evaluate(() => {
+            const pane = [...document.querySelectorAll("main [data-resume-job-id]")].find(
+              (el) => !el.closest('[data-kept-route="hidden"]'),
+            );
+            return {
+              jobId: pane?.getAttribute("data-resume-job-id") ?? null,
+            };
+          })
+          .catch(() => ({ jobId: null }));
+        keyRepeatSafetyProbe.afterJobId = afterState.jobId;
+        keyRepeatSafetyProbe.ok = afterState.jobId === beforeState.jobId;
+      } else {
+        keyRepeatSafetyProbe.skippedReason = "no_open_shortlisted_job";
+      }
+    }
+
+    // Sub-probe A5: Approve (A) -> J next-row flow check on synthetic Shortlisted
+    // Verifies approving an unapproved draft keeps it open in place and pressing J
+    // advances to the next row (NOT jumping back to row 1!).
+    const approveThenNextRowProbe = {
+      tested: false,
+      ok: true,
+      initialJobId: null,
+      expectedNextJobId: null,
+      afterApproveJobId: null,
+      afterJJobId: null,
+      stayedOpenAfterApprove: null,
+      advancedToNextOnJ: null,
+      skippedReason:
+        runShortlistTransition && isSyntheticSeed
+          ? null
+          : "out_of_scope_or_real_data",
+    };
+    if (runShortlistTransition && isSyntheticSeed) {
+      await navTo(page, "Shortlisted");
+      await page.waitForTimeout(350);
+      const toReviewTab = page
+        .locator('main [role="tab"]:visible, main [role="radio"]:visible, main button:visible')
+        .filter({ hasText: /^To review(?:\s|\d|$)/i })
+        .first();
+      if ((await toReviewTab.count().catch(() => 0)) > 0) {
+        await toReviewTab.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(300);
+      }
+      const rowIds = await page
+        .evaluate(() =>
+          [...document.querySelectorAll("main [data-list-row-id]:not([data-exiting])")]
+            .filter(
+              (el) =>
+                !el.closest('[data-kept-route="hidden"]') &&
+                (el.checkVisibility?.() ?? el.offsetParent !== null),
+            )
+            .map((el) => el.getAttribute("data-list-row-id"))
+            .filter(Boolean),
+        )
+        .catch(() => []);
+      // Pick row 1 (index 1) when >= 3 rows exist so we can also prove J does NOT jump back to row 0!
+      const startIdx = rowIds.length >= 3 ? 1 : 0;
+      const targetId = rowIds[startIdx] ?? null;
+      const expectedNextId = rowIds[startIdx + 1] ?? null;
+      const firstRowId = rowIds[0] ?? null;
+      if (targetId && expectedNextId) {
+        const targetRowLoc = page
+          .locator(`main [data-list-row-id="${targetId}"]:visible`)
+          .first();
+        await targetRowLoc.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(350);
+        const canApprove = await page
+          .locator("main button:visible")
+          .filter({
+            hasText:
+              /^Approve(?:\s+(?:Original|Light|Tailored|Aggressive|resume))?\s*A?$/i,
+          })
+          .first()
+          .isEnabled()
+          .catch(() => false);
+        if (canApprove) {
+          approveThenNextRowProbe.tested = true;
+          approveThenNextRowProbe.initialJobId = targetId;
+          approveThenNextRowProbe.expectedNextJobId = expectedNextId;
+          // Blur any text input so single-key shortcuts (`A`, `J`) route to Shortlisted
+          await page
+            .evaluate(() => {
+              if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+              }
+              document.querySelector("main")?.focus({ preventScroll: true });
+            })
+            .catch(() => {});
+          await page.keyboard.press("a").catch(() => {});
+          await page.waitForTimeout(450);
+          const afterApproveJobId = await page
+            .evaluate(() => {
+              const pane = [...document.querySelectorAll("main [data-resume-job-id]")].find(
+                (el) => !el.closest('[data-kept-route="hidden"]'),
+              );
+              return pane?.getAttribute("data-resume-job-id") ?? null;
+            })
+            .catch(() => null);
+          approveThenNextRowProbe.afterApproveJobId = afterApproveJobId;
+          approveThenNextRowProbe.stayedOpenAfterApprove =
+            afterApproveJobId === targetId;
+
+          await page.keyboard.press("j").catch(() => {});
+          await page.waitForTimeout(450);
+          const afterJJobId = await page
+            .evaluate(() => {
+              const pane = [...document.querySelectorAll("main [data-resume-job-id]")].find(
+                (el) => !el.closest('[data-kept-route="hidden"]'),
+              );
+              return pane?.getAttribute("data-resume-job-id") ?? null;
+            })
+            .catch(() => null);
+          approveThenNextRowProbe.afterJJobId = afterJJobId;
+          approveThenNextRowProbe.advancedToNextOnJ =
+            Boolean(afterJJobId) &&
+            afterJJobId !== targetId &&
+            (startIdx === 0 || afterJJobId !== firstRowId) &&
+            afterJJobId === expectedNextId;
+          approveThenNextRowProbe.ok = Boolean(
+            approveThenNextRowProbe.stayedOpenAfterApprove &&
+              approveThenNextRowProbe.advancedToNextOnJ,
+          );
+        } else {
+          approveThenNextRowProbe.skippedReason = "approve_button_not_enabled";
+        }
+      } else {
+        approveThenNextRowProbe.skippedReason = "fewer_than_2_to_review_rows";
+      }
+    }
+
     const anyExercised =
-      shortlistProbe.tested || sitesPagerProbe.tested || openingsPagerProbe.tested;
+      shortlistProbe.tested ||
+      repeatClickScrollProbe.tested ||
+      sitesScrollProbe.tested ||
+      openingsPagerProbe.tested ||
+      detailAtomicProbes.some((p) => p.tested) ||
+      searchToggleProbe.tested ||
+      keyRepeatSafetyProbe.tested ||
+      approveThenNextRowProbe.tested;
     const allOk =
-      shortlistProbe.ok && sitesPagerProbe.ok && openingsPagerProbe.ok;
+      shortlistProbe.ok &&
+      repeatClickScrollProbe.ok &&
+      sitesScrollProbe.ok &&
+      openingsPagerProbe.ok &&
+      detailAtomicProbes.every((p) => p.ok) &&
+      searchToggleProbe.ok &&
+      keyRepeatSafetyProbe.ok &&
+      approveThenNextRowProbe.ok;
     const transitionStatus = shortlistProbe.harnessMissingDraft
       ? "HARNESS_ERROR"
       : !anyExercised
@@ -6408,12 +8435,17 @@ export async function runGateB_ControlCrawler({
         required: isSyntheticSeed || anyExercised || shortlistProbe.harnessMissingDraft,
         metric: {
           shortlistProbe,
-          sitesPagerProbe,
+          repeatClickScrollProbe,
+          detailAtomicProbes,
+          searchToggleProbe,
+          keyRepeatSafetyProbe,
+          approveThenNextRowProbe,
+          sitesScrollProbe,
           openingsPagerProbe,
         },
         threshold:
-          "Shortlisted job switch: 0 [data-resume-content] remounts, 0 blank/skeleton frames, 0 missing-iframe frames, <= 12px bounce over 500ms; pagination: <= 2px button pointer drift and <= 8px card-top drift",
-        detail: `shortlist(${shortlistProbe.tested ? shortlistProbe.transitions.map((t) => `${t.label}:ok=${t.ok},remount=${t.contentRemounted},skel=${t.skeletonFrames},noIframe=${t.noVisibleIframeFrames},bounce=${t.maxTopBouncePx}px`).join("; ") : shortlistProbe.harnessMissingDraft ? `HARNESS_ERROR:dbDraftCount=${shortlistProbe.dbDraftCount}_no_iframe` : shortlistProbe.skippedReason}); sitesPager(${sitesPagerProbe.tested ? sitesPagerProbe.steps.map((s) => `${s.action}:${s.driftPx}px`).join(", ") : sitesPagerProbe.skippedReason}); openingsPager(${openingsPagerProbe.status}${openingsPagerProbe.steps.length ? ":" + openingsPagerProbe.steps.map((s) => `#${s.click}(btn=${s.btnDriftPx}px,card=${s.cardTopDriftPx}px)`).join(",") : ""})`,
+          "Shortlisted switch: 0 remounts/blank/skeleton/missing-iframe frames, <=4px overshoot; repeat-click preserves paper scroll within ±8px; A->J stays open on approve then advances to next row; Find jobs & Applications switches: 0 header/body ID mismatches or empty body frames; Search<->Stop drift <=2px; Cmd/Ctrl+Enter repeat:true triggers 0 approvals; Job sites virtualized scroll covers >=25 rows (or seed) with 0 blank gaps, 0 reversals, <=250ms max frame gap; Assistant pagination drift <=2px",
+        detail: `shortlist(${shortlistProbe.tested ? shortlistProbe.transitions.map((t) => `${t.label}:ok=${t.ok},remount=${t.contentRemounted},skel=${t.skeletonFrames},noIframe=${t.noVisibleIframeFrames},bounce=${t.maxTopBouncePx}px`).join("; ") : shortlistProbe.harnessMissingDraft ? `HARNESS_ERROR:dbDraftCount=${shortlistProbe.dbDraftCount}_no_iframe` : shortlistProbe.skippedReason}); repeatClickScroll(${repeatClickScrollProbe.tested ? `delta=${repeatClickScrollProbe.deltaPx}px,ok=${repeatClickScrollProbe.ok}` : repeatClickScrollProbe.skippedReason}); approveThenJ(${approveThenNextRowProbe.tested ? `stayed=${approveThenNextRowProbe.stayedOpenAfterApprove},next=${approveThenNextRowProbe.advancedToNextOnJ},ok=${approveThenNextRowProbe.ok}` : approveThenNextRowProbe.skippedReason}); detailAtomic(${detailAtomicProbes.map((p) => `${p.screen}:${p.tested ? `ok=${p.ok}` : p.skippedReason}`).join(", ") || "none"}); searchToggle(${searchToggleProbe.tested ? `drift=${searchToggleProbe.maxDriftPx}px,ok=${searchToggleProbe.ok}` : searchToggleProbe.skippedReason}); keyRepeat(${keyRepeatSafetyProbe.tested ? `ok=${keyRepeatSafetyProbe.ok}` : keyRepeatSafetyProbe.skippedReason}); sitesScroll(${sitesScrollProbe.tested ? `rows=${sitesScrollProbe.distinctRowsSeen}/${sitesScrollProbe.minExpectedRows},disp=${sitesScrollProbe.displacementPx}px,rev=${sitesScrollProbe.reversals},gaps=${sitesScrollProbe.blankGapCount},rafMax=${sitesScrollProbe.maxFrameGapMs}ms,ok=${sitesScrollProbe.ok}` : sitesScrollProbe.skippedReason}); openingsPager(${openingsPagerProbe.status}${openingsPagerProbe.steps.length ? ":" + openingsPagerProbe.steps.map((s) => `#${s.click}(btn=${s.btnDriftPx}px,card=${s.cardTopDriftPx}px)`).join(",") : ""})`,
       }),
     );
   } catch (error) {
@@ -7029,6 +9061,7 @@ export async function runGateC_GeometryVisual({
     const devTextFindings = [];
     const rawDevTextScreensChecked = [];
     const overflowScreens = [];
+    const detailOverflowFindings = [];
     const wheelScrollChecks = [];
     const collectedBanners = [];
     const listViewportHeights = [];
@@ -7045,11 +9078,14 @@ export async function runGateC_GeometryVisual({
     const contrastEvalErrors = [];
     let listPngRegionsChecked = 0;
     const controlOverlapFindings = [];
+    const headerBadgeOverlapFindings = [];
+    const shortcutsDialogClipFindings = [];
     const rowmateParityFindings = [];
     const clickableTargetFindings = [];
     const choiceCardParityFindings = [];
     const dividerClearanceFindings = [];
     const scrollSpyFindings = [];
+    const settingsAlignFindings = [];
     const geometryScreensChecked = [];
     const geometryEvalErrors = [];
     const scrollVoidChecks = [];
@@ -7333,6 +9369,51 @@ export async function runGateC_GeometryVisual({
               }
             }
           }
+
+          // 6) Check interactive controls clipped horizontally by non-scrollable
+          // overflow-x: hidden/clip ancestors (e.g., a <select> pushed past the
+          // right border of a card at 1280x720 like Profile > Job sites "Name").
+          const horizControls = [
+            ...main.querySelectorAll(
+              'button, select, input:not([type="hidden"]), [role="combobox"], [role="tab"]',
+            ),
+          ].filter(isVisible);
+          for (const ctrl of horizControls) {
+            const rect = ctrl.getBoundingClientRect();
+            if (rect.width < 12 || rect.height < 12) continue;
+            if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+            for (
+              let anc = ctrl.parentElement;
+              anc && anc !== document.body;
+              anc = anc.parentElement
+            ) {
+              const st = getComputedStyle(anc);
+              if (st.overflowX !== "hidden" && st.overflowX !== "clip") continue;
+              const ar = anc.getBoundingClientRect();
+              if (ar.width < 80) continue;
+              const clippedRight = Math.round(rect.right - ar.right);
+              const clippedLeft = Math.round(ar.left - rect.left);
+              if (clippedRight > 3 || clippedLeft > 3) {
+                const name = (
+                  ctrl.getAttribute("aria-label") ||
+                  ctrl.innerText ||
+                  ctrl.getAttribute("placeholder") ||
+                  ctrl.tagName
+                )
+                  .trim()
+                  .replace(/\s+/g, " ")
+                  .slice(0, 50);
+                issues.push({
+                  kind: "inner_container_horiz_clip",
+                  control: `${ctrl.tagName.toLowerCase()}("${name}")`,
+                  clippedPx: Math.max(clippedRight, clippedLeft),
+                  ctrlRight: Math.round(rect.right),
+                  containerRight: Math.round(ar.right),
+                });
+                break;
+              }
+            }
+          }
           return issues;
         });
       } catch (err) {
@@ -7444,10 +9525,116 @@ export async function runGateC_GeometryVisual({
           };
 
           const issues = [];
+          const primaryButtons = [];
           const seenKeys = new Set();
+          const getEffectiveOpacity = (el) => {
+            let op = 1;
+            for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+              const v = parseFloat(getComputedStyle(cur).opacity || "1");
+              if (Number.isFinite(v)) op *= Math.max(0, Math.min(1, v));
+            }
+            return op;
+          };
           for (const root of roots) {
             if (root.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
               continue;
+            }
+            // Primary-button contrast & unexplained-disabled probe (X1/C4)
+            for (const btn of root.querySelectorAll('[data-slot="button"][data-variant="primary"]')) {
+              if (btn.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+                continue;
+              }
+              if (!(btn.checkVisibility?.() ?? btn.offsetParent !== null)) continue;
+              const rect = btn.getBoundingClientRect();
+              if (rect.width < 12 || rect.height < 12) continue;
+              if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+              const st = getComputedStyle(btn);
+              const effOpacity = getEffectiveOpacity(btn);
+              if (effOpacity <= 0.05) continue;
+              const disabled =
+                Boolean(btn.disabled) || btn.getAttribute("aria-disabled") === "true";
+              const pending =
+                btn.getAttribute("aria-busy") === "true" ||
+                btn.getAttribute("data-pending") === "true";
+              const label = (
+                btn.innerText ||
+                btn.getAttribute("aria-label") ||
+                btn.textContent ||
+                ""
+              )
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 60);
+              let contrastRatio = null;
+              let fgStr = "unknown";
+              let bgStr = "unknown";
+              const fgRaw = parseRgb(st.color);
+              const btnBgRaw = parseRgb(st.backgroundColor);
+              const parentBg = btn.parentElement
+                ? getEffectiveBg(btn.parentElement)
+                : baseFallback;
+              if (fgRaw && btnBgRaw && parentBg) {
+                const innerBg = blend(btnBgRaw, parentBg);
+                const renderedBg = blend(
+                  { ...btnBgRaw, a: btnBgRaw.a * effOpacity },
+                  parentBg,
+                );
+                const innerFg = blend(fgRaw, innerBg);
+                const renderedFg = blend(
+                  { ...innerFg, a: effOpacity },
+                  parentBg,
+                );
+                contrastRatio = contrast(renderedFg, renderedBg);
+                fgStr = `rgb(${Math.round(renderedFg.r)}, ${Math.round(renderedFg.g)}, ${Math.round(renderedFg.b)})`;
+                bgStr = `rgb(${Math.round(renderedBg.r)}, ${Math.round(renderedBg.g)}, ${Math.round(renderedBg.b)})`;
+              }
+              const hintWrapper = btn.closest(
+                '[data-hint-trigger="true"], [data-slot="tooltip-trigger"]',
+              );
+              const titleAttr = (
+                btn.getAttribute("title") ||
+                hintWrapper?.getAttribute("title") ||
+                ""
+              ).trim();
+              const describedByIds = (btn.getAttribute("aria-describedby") || "")
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean);
+              const ariaDescribedByText = [
+                (btn.getAttribute("aria-description") || "").trim(),
+                ...describedByIds.map(
+                  (id) => (document.getElementById(id)?.textContent || "").trim(),
+                ),
+              ]
+                .filter(Boolean)
+                .join(" ");
+              const hasHintTrigger =
+                btn.hasAttribute("data-hint-trigger") || Boolean(hintWrapper);
+              const actionContainer = btn.closest(
+                "footer, form, [role='toolbar'], [data-resume-toolbar-row], [data-setup-footer]",
+              );
+              const hasExplicitStatusText =
+                /^(?:saved|sent|already\s+|no\s+changes|nothing\s+to|up\s+to\s+date|complete|completed|applied|shortlisted|all\s+saved)\b/i.test(
+                  label,
+                ) ||
+                Boolean(
+                  actionContainer?.querySelector(
+                    '[role="status"], [role="alert"], [data-disabled-reason], [data-readiness-summary]',
+                  )?.textContent?.trim(),
+                );
+              primaryButtons.push({
+                label,
+                disabled,
+                pending,
+                contrastRatio,
+                fg: fgStr,
+                bg: bgStr,
+                opacity: Math.round(effOpacity * 100) / 100,
+                title: titleAttr,
+                ariaDescribedByText,
+                hasHintTrigger,
+                hasExplicitStatusText,
+              });
             }
             const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
             let node;
@@ -7494,11 +9681,46 @@ export async function runGateC_GeometryVisual({
                   fontSizePx: Math.round(fontSizePx * 10) / 10,
                   fontWeight,
                 });
-                if (issues.length >= 20) return issues;
+                if (issues.length >= 20) return { issues, primaryButtons };
+              }
+            }
+            // Non-text indicator dot contrast (>= 3.0:1 against parent background in light & dark themes, X1)
+            for (const dot of root.querySelectorAll("[data-cover-letter-dot], [data-eligibility-dot]")) {
+              if (
+                dot.closest(
+                  '[data-kept-route="hidden"], [inert], [aria-disabled="true"], :disabled',
+                )
+              ) {
+                continue;
+              }
+              if (!(dot.checkVisibility?.() ?? dot.offsetParent !== null)) continue;
+              const rect = dot.getBoundingClientRect();
+              if (rect.width < 3 || rect.height < 3) continue;
+              if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+              const st = getComputedStyle(dot);
+              const dotRaw = parseRgb(st.backgroundColor);
+              const parentBg = dot.parentElement ? getEffectiveBg(dot.parentElement) : null;
+              if (!dotRaw || dotRaw.a <= 0.1 || !parentBg) continue;
+              const dotEff = blend(dotRaw, parentBg);
+              const ratio = contrast(dotEff, parentBg);
+              if (ratio < 2.95) {
+                issues.push({
+                  theme: activeTheme,
+                  tag: "indicator-dot",
+                  text: dot.hasAttribute("data-cover-letter-dot")
+                    ? "Cover letter saved dot"
+                    : "Eligibility indicator dot",
+                  fg: `rgb(${Math.round(dotEff.r)}, ${Math.round(dotEff.g)}, ${Math.round(dotEff.b)})`,
+                  bg: `rgb(${Math.round(parentBg.r)}, ${Math.round(parentBg.g)}, ${Math.round(parentBg.b)})`,
+                  ratio,
+                  threshold: 3.0,
+                  fontSizePx: Math.round(rect.width * 10) / 10,
+                  fontWeight: 400,
+                });
               }
             }
           }
-          return issues;
+          return { issues, primaryButtons };
         }, theme);
       } catch (err) {
         contrastEvalErrors.push({
@@ -7508,8 +9730,16 @@ export async function runGateC_GeometryVisual({
         return;
       }
       contrastScreensChecked.push(`${label}[${theme}]`);
-      for (const issue of findings) {
+      const textIssues = Array.isArray(findings) ? findings : (findings?.issues ?? []);
+      for (const issue of textIssues) {
         contrastFindings.push({ screen: label, ...issue });
+      }
+      const primaryButtonViolations = evaluatePrimaryButtonHealth(
+        findings?.primaryButtons ?? [],
+        { screenName: label, theme },
+      );
+      for (const pv of primaryButtonViolations) {
+        contrastFindings.push(pv);
       }
     };
 
@@ -7528,8 +9758,10 @@ export async function runGateC_GeometryVisual({
           if (listPanes.length === 0) return { hasListPane: false };
 
           const rowIssues = [];
-          const packingIssues = [];
+          const windowedRows = [];
           const paintTargets = [];
+          const parentIds = new WeakMap();
+          let nextParentId = 1;
           const vh = window.innerHeight || 720;
           const vw = window.innerWidth || 1280;
 
@@ -7611,8 +9843,9 @@ export async function runGateC_GeometryVisual({
             const rows = allDomRows.filter(
               (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
             );
-
-            const windowedRows = [];
+            const paneClipRect = (scrollRegion ?? pane).getBoundingClientRect();
+            const paneClipTop = Math.max(0, paneClipRect.top);
+            const paneClipBottom = Math.min(vh, paneClipRect.bottom);
             let rowPaintQueued = 0;
 
             for (const row of rows) {
@@ -7691,38 +9924,33 @@ export async function runGateC_GeometryVisual({
               const inlineTransform = row.style?.transform ?? "";
               if (/translateY\(/i.test(inlineTransform)) {
                 const rect = row.getBoundingClientRect();
+                const rawIndex = row.getAttribute("data-index");
+                const parsedIndex =
+                  rawIndex !== null && rawIndex !== "" && /^\d+$/.test(rawIndex)
+                    ? Number(rawIndex)
+                    : null;
+                const parentEl = row.parentElement;
+                let parentKey = `${paneLabel}:root`;
+                if (parentEl) {
+                  let pid = parentIds.get(parentEl);
+                  if (!pid) {
+                    pid = nextParentId++;
+                    parentIds.set(parentEl, pid);
+                  }
+                  parentKey = `${paneLabel}:p${pid}`;
+                }
                 windowedRows.push({
+                  pane: paneLabel,
+                  parentKey,
                   rowId,
+                  index: parsedIndex,
+                  isPinnedOffscreen: row.hasAttribute("data-pinned-offscreen"),
                   top: rect.top,
                   bottom: rect.bottom,
                   height: rect.height,
-                  parent: row.parentElement,
+                  clipTop: paneClipTop,
+                  clipBottom: paneClipBottom,
                 });
-              }
-            }
-
-            // Check adjacent windowed rows pack tightly (0px-2px gap) within each list container
-            const byParent = new Map();
-            for (const wr of windowedRows) {
-              const bucket = byParent.get(wr.parent) ?? [];
-              bucket.push(wr);
-              byParent.set(wr.parent, bucket);
-            }
-            for (const bucket of byParent.values()) {
-              bucket.sort((a, b) => a.top - b.top);
-              for (let i = 0; i + 1 < bucket.length; i += 1) {
-                const prev = bucket[i];
-                const next = bucket[i + 1];
-                const gapPx = Math.round((next.top - prev.bottom) * 10) / 10;
-                if (Math.abs(gapPx) > 2) {
-                  packingIssues.push({
-                    pane: paneLabel,
-                    prevRowId: prev.rowId,
-                    nextRowId: next.rowId,
-                    gapPx,
-                    prevHeight: Math.round(prev.height),
-                  });
-                }
               }
             }
           }
@@ -7732,7 +9960,7 @@ export async function runGateC_GeometryVisual({
             viewportWidth: vw,
             viewportHeight: vh,
             rowIssues,
-            packingIssues,
+            windowedRows,
             paintTargets,
           };
         });
@@ -7749,7 +9977,10 @@ export async function runGateC_GeometryVisual({
       for (const issue of domAudit.rowIssues ?? []) {
         listRowFindings.push({ screen: label, ...issue });
       }
-      for (const issue of domAudit.packingIssues ?? []) {
+      const computedPackingIssues = findWindowedRowPackingIssues(
+        domAudit.windowedRows ?? [],
+      );
+      for (const issue of computedPackingIssues) {
         listPackingFindings.push({ screen: label, ...issue });
       }
       if ((domAudit.paintTargets?.length ?? 0) > 0) {
@@ -8246,7 +10477,152 @@ export async function runGateC_GeometryVisual({
             }
           }
 
-          return { controls, rowmates, smallTargets, choiceCards, dividers };
+          // 5) Settings › Applying right-edge alignment check (K4, S1: <= 12px spread)
+          const settingsAlignments = [];
+          const presetSection = [...main.querySelectorAll('[data-workflow-presets="settings"]')].find(
+            isVisible,
+          );
+          if (presetSection) {
+            const applyingCard = presetSection.closest("section");
+            if (applyingCard) {
+              const targets = [
+                {
+                  label: "Starting setups",
+                  el: presetSection.querySelector("div > div"),
+                },
+                {
+                  label: "Preset cards",
+                  el: presetSection.querySelector(".sm\\:grid-cols-2"),
+                },
+                {
+                  label: "Default application mode",
+                  el: applyingCard.querySelector('[aria-label="Default application mode"]'),
+                },
+              ].filter((t) => t.el && isVisible(t.el));
+              if (targets.length >= 2) {
+                const rights = targets.map((t) => ({
+                  label: t.label,
+                  right: Math.round(t.el.getBoundingClientRect().right * 10) / 10,
+                }));
+                const minR = Math.min(...rights.map((r) => r.right));
+                const maxR = Math.max(...rights.map((r) => r.right));
+                const spreadPx = Math.round((maxR - minR) * 10) / 10;
+                if (spreadPx > 12) {
+                  settingsAlignments.push({
+                    section: "Settings > Applying",
+                    spreadPx,
+                    edges: rights,
+                  });
+                }
+              }
+            }
+          }
+
+          // 6) Header tool count badge vs. sibling `.@min` label text Range overlap guard (K2/S1)
+          const headerBadgeLabelPairs = [];
+          const headerTools =
+            document.querySelector(
+              "header[data-job-finder-shell-header] [data-header-tools]",
+            ) ?? document.querySelector("[data-header-tools]");
+          if (headerTools && isVisible(headerTools)) {
+            for (const btn of headerTools.querySelectorAll("button")) {
+              if (!isVisible(btn)) continue;
+              const badges = [...btn.querySelectorAll("[data-header-tool-count]")].filter(
+                isVisible,
+              );
+              if (badges.length === 0) continue;
+              const minLabelSpans = [...btn.querySelectorAll('span[class*="@min"]')].filter(
+                (sp) => {
+                  if (sp.hasAttribute("data-header-tool-count")) return false;
+                  if (
+                    badges.some((bd) => sp === bd || sp.contains(bd) || bd.contains(sp))
+                  ) {
+                    return false;
+                  }
+                  if (sp.getAttribute("aria-hidden") === "true") return false;
+                  if (sp.classList.contains("sr-only")) return false;
+                  const st = getComputedStyle(sp);
+                  if (st.display === "none" || st.visibility === "hidden") return false;
+                  return (sp.textContent || "").trim().length > 0;
+                },
+              );
+              const labelSpans =
+                minLabelSpans.length > 0
+                  ? minLabelSpans
+                  : [...btn.querySelectorAll("span")].filter((sp) => {
+                      if (sp.hasAttribute("data-header-tool-count")) return false;
+                      if (
+                        badges.some((bd) => sp === bd || sp.contains(bd) || bd.contains(sp))
+                      ) {
+                        return false;
+                      }
+                      if (sp.getAttribute("aria-hidden") === "true") return false;
+                      if (sp.classList.contains("sr-only")) return false;
+                      const st = getComputedStyle(sp);
+                      if (st.display === "none" || st.visibility === "hidden") return false;
+                      return (sp.textContent || "").trim().length > 0;
+                    });
+              const buttonLabel = (
+                btn.getAttribute("aria-label") ||
+                btn.textContent ||
+                "header-tool"
+              )
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 60);
+              for (const badge of badges) {
+                const br = badge.getBoundingClientRect();
+                if (br.width <= 0 || br.height <= 0) continue;
+                const badgeText = (badge.textContent || "").trim();
+                for (const span of labelSpans) {
+                  const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                  let textNode = walker.nextNode();
+                  while (textNode) {
+                    const raw = textNode.nodeValue || "";
+                    const trimmed = raw.trim();
+                    if (trimmed) {
+                      const startOffset = raw.indexOf(trimmed);
+                      const endOffset = startOffset + trimmed.length;
+                      const range = document.createRange();
+                      range.setStart(textNode, startOffset);
+                      range.setEnd(textNode, endOffset);
+                      for (const lr of range.getClientRects()) {
+                        if (lr.width <= 0 || lr.height <= 0) continue;
+                        headerBadgeLabelPairs.push({
+                          buttonLabel,
+                          badgeText,
+                          labelText: trimmed,
+                          badgeRect: {
+                            left: Math.round(br.left * 10) / 10,
+                            top: Math.round(br.top * 10) / 10,
+                            right: Math.round(br.right * 10) / 10,
+                            bottom: Math.round(br.bottom * 10) / 10,
+                          },
+                          labelRect: {
+                            left: Math.round(lr.left * 10) / 10,
+                            top: Math.round(lr.top * 10) / 10,
+                            right: Math.round(lr.right * 10) / 10,
+                            bottom: Math.round(lr.bottom * 10) / 10,
+                          },
+                        });
+                      }
+                    }
+                    textNode = walker.nextNode();
+                  }
+                }
+              }
+            }
+          }
+
+          return {
+            controls,
+            headerBadgeLabelPairs,
+            rowmates,
+            smallTargets,
+            choiceCards,
+            dividers,
+            settingsAlignments,
+          };
         }, { includeAssistantPanel: includeAssistant });
       } catch (err) {
         geometryEvalErrors.push({
@@ -8263,6 +10639,12 @@ export async function runGateC_GeometryVisual({
       for (const item of geomAudit.controlOverlaps) {
         controlOverlapFindings.push(item);
       }
+      for (const item of geomAudit.headerBadgeOverlaps) {
+        headerBadgeOverlapFindings.push(item);
+      }
+      for (const item of geomAudit.shortcutsDialogClips) {
+        shortcutsDialogClipFindings.push(item);
+      }
       for (const item of geomAudit.rowmates) {
         rowmateParityFindings.push(item);
       }
@@ -8274,6 +10656,9 @@ export async function runGateC_GeometryVisual({
       }
       for (const item of geomAudit.dividers) {
         dividerClearanceFindings.push(item);
+      }
+      for (const item of geomAudit.settingsAlignments) {
+        settingsAlignFindings.push(item);
       }
     };
 
@@ -8457,6 +10842,88 @@ export async function runGateC_GeometryVisual({
             }
           }
 
+          // 5c) Visible `<input placeholder>` text fits inside its inner box (D2)
+          const inputPlaceholders = [];
+          const measureCanvas = document.createElement("canvas");
+          const measureCtx = measureCanvas.getContext("2d");
+          for (const inputEl of main.querySelectorAll("input[placeholder]")) {
+            if (!isVisible(inputEl)) continue;
+            const inputType = (inputEl.getAttribute("type") || "text").toLowerCase();
+            if (
+              ["hidden", "checkbox", "radio", "range", "date", "datetime-local", "file"].includes(
+                inputType,
+              )
+            ) {
+              continue;
+            }
+            const placeholder = (inputEl.getAttribute("placeholder") || "").trim();
+            if (!placeholder) continue;
+            if (
+              inputEl.closest(
+                '[data-kept-route="hidden"], [inert], [data-live-assistant]',
+              )
+            ) {
+              continue;
+            }
+            const st = getComputedStyle(inputEl);
+            const padL = parseFloat(st.paddingLeft || "0") || 0;
+            const padR = parseFloat(st.paddingRight || "0") || 0;
+            const innerWidth = Math.max(0, inputEl.clientWidth - padL - padR);
+            let placeholderWidth = 0;
+            if (measureCtx) {
+              measureCtx.font = `${st.fontStyle || "normal"} ${st.fontWeight || "400"} ${st.fontSize || "13px"} ${st.fontFamily || "sans-serif"}`;
+              placeholderWidth = measureCtx.measureText(placeholder).width;
+            }
+            inputPlaceholders.push({
+              placeholder,
+              innerWidth,
+              placeholderWidth,
+            });
+          }
+
+          // 5d) Detail header lines must not wrap with a stray leading "·" separator (D1/D2)
+          const detailStraySeparators = [];
+          for (const headerEl of main.querySelectorAll("[data-detail-header-job-id]")) {
+            if (!isVisible(headerEl)) continue;
+            for (const p of headerEl.querySelectorAll("p")) {
+              if (!isVisible(p)) continue;
+              const pRect = p.getBoundingClientRect();
+              const walker2 = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+              let tn;
+              while ((tn = walker2.nextNode())) {
+                const raw = tn.nodeValue ?? "";
+                const trimmed = raw.trim();
+                if (!trimmed.startsWith("·")) continue;
+                const parentEl = tn.parentElement;
+                if (parentEl?.getAttribute("aria-hidden") === "true") continue;
+                const range = document.createRange();
+                const dotIdx = raw.indexOf("·");
+                if (dotIdx < 0) continue;
+                range.setStart(tn, dotIdx);
+                range.setEnd(tn, dotIdx + 1);
+                const rects = range.getClientRects();
+                const r0 = rects[0];
+                if (r0 && Math.abs(r0.left - pRect.left) <= 6) {
+                  detailStraySeparators.push({
+                    text: (p.innerText || p.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80),
+                  });
+                  break;
+                }
+              }
+            }
+          }
+
+          // 5e) FitText search status must never drop failed-site count down to bare "Incomplete" (D3/T4)
+          const bareIncompleteStatuses = [];
+          for (const statusEl of main.querySelectorAll("[data-search-status]")) {
+            if (!isVisible(statusEl)) continue;
+            const fitEl = statusEl.querySelector("[data-fit-text]") ?? statusEl.querySelector("p");
+            const txt = (fitEl?.textContent ?? "").replace(/\s+/g, " ").trim();
+            if (/^Incomplete\.?$/i.test(txt)) {
+              bareIncompleteStatuses.push({ text: txt });
+            }
+          }
+
           return {
             detailHeadings,
             detailCompanies,
@@ -8464,6 +10931,9 @@ export async function runGateC_GeometryVisual({
             listSummaryControls,
             listRowTitles,
             smallTextNodes,
+            inputPlaceholders,
+            detailStraySeparators,
+            bareIncompleteStatuses,
           };
         });
       } catch (err) {
@@ -9265,6 +11735,86 @@ export async function runGateC_GeometryVisual({
               contentVisiblePx = Math.max(0, Math.round(bottom - top));
             }
 
+            // Dual native `title` + Radix tooltip trigger audit (D3/S4)
+            const dualTitleTriggers = [];
+            for (const rootSel of ["header:not(main header)", "main"]) {
+              const scope = document.querySelector(rootSel);
+              if (!scope) continue;
+              const triggers = [
+                ...scope.querySelectorAll('[data-slot="tooltip-trigger"], [data-hint-trigger="true"]'),
+              ].filter(
+                (el) =>
+                  !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+                  (el.checkVisibility?.() ?? el.offsetParent !== null),
+              );
+              for (const tr of triggers) {
+                const selfTitle = (tr.getAttribute("title") ?? "").trim();
+                if (selfTitle) {
+                  dualTitleTriggers.push({
+                    tag: tr.tagName.toLowerCase(),
+                    label: (tr.getAttribute("aria-label") || tr.textContent || "")
+                      .replace(/\s+/g, " ")
+                      .trim()
+                      .slice(0, 60),
+                    titleAttr: selfTitle.slice(0, 80),
+                  });
+                }
+                for (const desc of tr.querySelectorAll("[title]")) {
+                  const descTitle = (desc.getAttribute("title") ?? "").trim();
+                  if (!descTitle) continue;
+                  if (!(desc.checkVisibility?.() ?? desc.offsetParent !== null)) continue;
+                  dualTitleTriggers.push({
+                    tag: desc.tagName.toLowerCase(),
+                    label: (desc.getAttribute("aria-label") || desc.textContent || "")
+                      .replace(/\s+/g, " ")
+                      .trim()
+                      .slice(0, 60),
+                    titleAttr: descTitle.slice(0, 80),
+                  });
+                }
+              }
+            }
+
+            // Collect toolbar control labels for duplicate count-echo detection (C3/T2)
+            const toolbarControlGroups = [];
+            if (main) {
+              const toolbarRoots = [
+                ...main.querySelectorAll(
+                  '[role="toolbar"], [data-list-toolbar], [data-applications-toolbar], [data-find-jobs-toolbar], header',
+                ),
+              ].filter(
+                (el) =>
+                  !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+                  (el.checkVisibility?.() ?? el.offsetParent !== null),
+              );
+              for (const tb of toolbarRoots) {
+                const items = [
+                  ...tb.querySelectorAll(
+                    'button, [role="tab"], [role="radio"], [role="combobox"], select',
+                  ),
+                ]
+                  .filter((el) => el.checkVisibility?.() ?? el.offsetParent !== null)
+                  .map((el) => {
+                    if (el.tagName === "SELECT") {
+                      const sel = el;
+                      return (sel.options?.[sel.selectedIndex]?.text ?? "")
+                        .replace(/\s+/g, " ")
+                        .trim();
+                    }
+                    return (el.innerText || el.textContent || "")
+                      .replace(/\s+/g, " ")
+                      .trim();
+                  })
+                  .filter(Boolean);
+                if (items.length >= 2) {
+                  toolbarControlGroups.push({
+                    label: tb.getAttribute("aria-label") || "toolbar",
+                    items,
+                  });
+                }
+              }
+            }
+
             return {
               visibleText,
               overflowX,
@@ -9275,6 +11825,8 @@ export async function runGateC_GeometryVisual({
               contentRatio:
                 vh > 0 ? Math.round((contentVisiblePx / vh) * 1000) / 1000 : 0,
               banners,
+              dualTitleTriggers,
+              toolbarControlGroups,
             };
           })
           .catch(() => null);
@@ -9282,8 +11834,39 @@ export async function runGateC_GeometryVisual({
         if (!snapshot) return;
         rawDevTextScreensChecked.push(label);
         const hits = scanForRawDevText(snapshot.visibleText);
-        if (hits.length > 0) {
-          devTextFindings.push({ screen: label, hits });
+        const honestSiteHits = evaluateHonestSiteStatusCopy(
+          [{ screen: label, text: snapshot.visibleText }],
+          { screenName: label },
+        ).map((v) => ({ rule: v.kind, excerpt: v.excerpt }));
+        const combinedDevHits = [...hits, ...honestSiteHits];
+        if (combinedDevHits.length > 0) {
+          devTextFindings.push({ screen: label, hits: combinedDevHits });
+        }
+        if (
+          runInv("gate_c_control_occlusion") &&
+          Array.isArray(snapshot.dualTitleTriggers) &&
+          snapshot.dualTitleTriggers.length > 0
+        ) {
+          const dualViolations = evaluateTooltipHygieneSnapshot(
+            { dualTitleTriggers: snapshot.dualTitleTriggers },
+            { screenName: label },
+          );
+          for (const v of dualViolations) {
+            occlusionFindings.push(v);
+          }
+        }
+        if (
+          runInv("gate_c_surface_calm_and_toolbar_budget") &&
+          Array.isArray(snapshot.toolbarControlGroups) &&
+          snapshot.toolbarControlGroups.length > 0
+        ) {
+          const echoViolations = evaluateToolbarCountEchoes(
+            snapshot.toolbarControlGroups,
+            { screenName: label },
+          );
+          for (const v of echoViolations) {
+            surfaceCalmFindings.push(v);
+          }
         }
         overflowScreens.push({
           screen: label,
@@ -9362,6 +11945,274 @@ export async function runGateC_GeometryVisual({
           }
           await ensureAssistantClosed(page);
           await page.waitForTimeout(250);
+        }
+      }
+
+      // Home: verify Activity drawer bottom row is not clipped when scrolled to bottom (S6)
+      if (
+        screenName === "Home" &&
+        (hasArea("shell") || hasArea("home")) &&
+        runInv("gate_c_control_occlusion")
+      ) {
+        const activityBtn = page
+          .locator('header:not(main header) button:visible, aside button:visible')
+          .filter({ hasText: /^Activity\b/i })
+          .first();
+        if ((await activityBtn.count().catch(() => 0)) > 0) {
+          await activityBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          const activityClipProbe = await page
+            .evaluate(async () => {
+              const panel = document.querySelector('section[aria-label="Activity"]');
+              if (!panel) return null;
+              const scroller = panel.querySelector("[data-activity-scroll]") ?? panel;
+              scroller.scrollTop = scroller.scrollHeight;
+              await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+              const panelRect = scroller.getBoundingClientRect();
+              const rows = [
+                ...scroller.querySelectorAll('[data-activity-kind], li'),
+              ].filter(
+                (el) =>
+                  (el.checkVisibility?.() ?? el.offsetParent !== null) &&
+                  el.getBoundingClientRect().height >= 8,
+              );
+              if (rows.length === 0) return null;
+              const lastRow = rows[rows.length - 1];
+              const lastRect = lastRow.getBoundingClientRect();
+              return {
+                panelBottom: panelRect.bottom,
+                lastRowBottom: lastRect.bottom,
+                viewportHeight: window.innerHeight || 720,
+              };
+            })
+            .catch(() => null);
+          if (activityClipProbe) {
+            occlusionScreensChecked.push("Shell:Activity");
+            const activityViolation = evaluateActivityDrawerBottomClipping(
+              activityClipProbe,
+            );
+            if (activityViolation) {
+              occlusionFindings.push({
+                screen: "Shell:Activity",
+                ...activityViolation,
+              });
+            }
+          }
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+      }
+
+      // Home: verify Keyboard shortcuts dialog at 720p either fades its bottom scroll edge or fits cleanly with >= 8px clearance (S6)
+      if (
+        screenName === "Home" &&
+        (hasArea("shell") || hasArea("home")) &&
+        runInv("gate_c_control_geometry_and_dividers")
+      ) {
+        const shortcutsBtn = page
+          .locator("[data-job-finder-sidebar-shortcuts-entry]:visible")
+          .first();
+        if ((await shortcutsBtn.count().catch(() => 0)) > 0) {
+          await shortcutsBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(300);
+          const shortcutsProbe = await page
+            .evaluate(() => {
+              const dialog =
+                document.querySelector("[data-job-finder-shortcuts-dialog]") ??
+                [...document.querySelectorAll('[role="dialog"]')].find((d) =>
+                  Boolean(d.querySelector("[data-workspace-shortcuts-list]")),
+                );
+              if (!dialog || !(dialog.checkVisibility?.() ?? dialog.offsetParent !== null)) {
+                return null;
+              }
+              const list = dialog.querySelector("[data-workspace-shortcuts-list]");
+              if (!list) return null;
+              const dialogRect = dialog.getBoundingClientRect();
+              const listRect = list.getBoundingClientRect();
+              const st = getComputedStyle(list);
+              const rows = [
+                ...list.querySelectorAll("[data-workspace-shortcut-row], li"),
+              ].filter(
+                (el) =>
+                  (el.checkVisibility?.() ?? el.offsetParent !== null) &&
+                  el.getBoundingClientRect().height >= 8,
+              );
+              const lastRow = rows[rows.length - 1] ?? null;
+              return {
+                dialogBottom: Math.round(dialogRect.bottom * 10) / 10,
+                scrollRegionBottom: Math.round(listRect.bottom * 10) / 10,
+                lastRowBottom: lastRow
+                  ? Math.round(lastRow.getBoundingClientRect().bottom * 10) / 10
+                  : null,
+                scrollHeight: Math.round(list.scrollHeight * 10) / 10,
+                clientHeight: Math.round(list.clientHeight * 10) / 10,
+                maskImage: st.maskImage || "",
+                webkitMaskImage:
+                  st.webkitMaskImage ||
+                  st.getPropertyValue("-webkit-mask-image") ||
+                  "",
+                viewportHeight: window.innerHeight || 720,
+              };
+            })
+            .catch(() => null);
+          if (shortcutsProbe) {
+            geometryScreensChecked.push("Shell:Shortcuts");
+            const clipViolation = evaluateShortcutsDialogBottomClip(
+              shortcutsProbe,
+              { screenName: "Shell:Shortcuts" },
+            );
+            if (clipViolation) {
+              shortcutsDialogClipFindings.push(clipViolation);
+            }
+          }
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+      }
+
+      // Needs you: when open tasks exist (> 0), verify the first open task card starts inside the viewport (top < vh - 40)
+      if (
+        screenName === "Needs you" &&
+        runInv("gate_c_control_occlusion")
+      ) {
+        const needsYouOpenProbe = await page
+          .evaluate(() => {
+            const main = document.querySelector("main");
+            if (!main) return null;
+            const vh = window.innerHeight || 720;
+            const isVis = (el) =>
+              Boolean(
+                el &&
+                  !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+                  (el.checkVisibility?.() ?? el.offsetParent !== null),
+              );
+            const historySection = main.querySelector(
+              '[aria-label="Applications continued from Needs you"]',
+            );
+            const openTaskEls = [
+              ...main.querySelectorAll(
+                '[data-card-key], section[aria-label="Ready for you to send"], section[aria-label="Check uncertain sends"], section[aria-label="Waiting applications"], [data-needs-group], article',
+              ),
+            ].filter(
+              (el) =>
+                isVis(el) &&
+                (!historySection || !historySection.contains(el)) &&
+                el.getBoundingClientRect().height >= 24,
+            );
+            if (openTaskEls.length === 0) return { openTaskCount: 0, firstOpenTaskTopPx: null, viewportHeight: vh };
+            let minTop = Infinity;
+            for (const el of openTaskEls) {
+              const r = el.getBoundingClientRect();
+              if (r.top < minTop) minTop = r.top;
+            }
+            return {
+              openTaskCount: openTaskEls.length,
+              firstOpenTaskTopPx: Number.isFinite(minTop) ? minTop : null,
+              viewportHeight: vh,
+            };
+          })
+          .catch(() => null);
+        if (needsYouOpenProbe) {
+          const buriedViolation = evaluateNeedsYouFirstOpenTaskAboveFold(
+            needsYouOpenProbe,
+          );
+          if (buriedViolation) {
+            occlusionFindings.push({
+              screen: "Needs you",
+              ...buriedViolation,
+            });
+          }
+        }
+      }
+
+      // Needs you: inspect the `All items` list view for list paint/packing so isolated
+      // `--area needs-you` runs exercise real ListPane rows & PNG verification too.
+      if (
+        screenName === "Needs you" &&
+        runInv("gate_c_list_paint_and_packing")
+      ) {
+        const allItemsTab = page
+          .locator('main [role="radio"]:visible, main [role="tab"]:visible, main a:visible, main button:visible')
+          .filter({ hasText: /^All items(?:\s|\d|$)/i })
+          .first();
+        if ((await allItemsTab.count().catch(() => 0)) > 0) {
+          await allItemsTab.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(550);
+          await runListPaintAndPackingAudit("Needs you:All items");
+          const workbenchTab = page
+            .locator('main [role="radio"]:visible, main [role="tab"]:visible, main a:visible, main button:visible')
+            .filter({ hasText: /^Workbench(?:\s|\d|$)/i })
+            .first();
+          if ((await workbenchTab.count().catch(() => 0)) > 0) {
+            await workbenchTab.click({ timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(350);
+          }
+        }
+      }
+
+      // Applications: verify detail prose / Submission record notes & URLs do not overflow/clip horizontally
+      if (
+        screenName === "Applications" &&
+        runInv("gate_c_overflow_and_wheel_scroll")
+      ) {
+        const appDetailOverflowProbe = await page
+          .evaluate(() => {
+            const main = document.querySelector("main");
+            if (!main) return [];
+            const isVis = (el) =>
+              Boolean(
+                el &&
+                  !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+                  (el.checkVisibility?.() ?? el.offsetParent !== null),
+              );
+            const detailPane =
+              [
+                ...main.querySelectorAll(
+                  '[aria-label="Application details"], section:not(.group\\/list)',
+                ),
+              ].find((el) => isVis(el) && el.getBoundingClientRect().width >= 260) ??
+              null;
+            if (!detailPane) return [];
+            const paneRect = detailPane.getBoundingClientRect();
+            const candidates = [
+              ...detailPane.querySelectorAll("p, a, dd, li, div, span"),
+            ].filter(isVis);
+            const measured = [];
+            for (const el of candidates) {
+              const text = (el.textContent || "").trim();
+              if (text.length < 16) continue;
+              const st = getComputedStyle(el);
+              if (/(auto|scroll)/.test(st.overflowX)) continue;
+              if (st.textOverflow === "ellipsis" || st.whiteSpace === "nowrap") {
+                continue;
+              }
+              if (el.closest("button, [role='tab'], [role='tablist'], nav")) {
+                continue;
+              }
+              const rect = el.getBoundingClientRect();
+              if (rect.width < 40 || rect.height < 10) continue;
+              const sw = el.scrollWidth;
+              const cw = el.clientWidth;
+              if (sw > cw + 2 || rect.right > paneRect.right + 2) {
+                measured.push({
+                  screen: "Applications:Detail",
+                  tag: el.tagName.toLowerCase(),
+                  scrollWidth: sw,
+                  clientWidth: cw,
+                  right: rect.right,
+                  containerRight: paneRect.right,
+                  excerpt: text.replace(/\s+/g, " ").slice(0, 80),
+                });
+                if (measured.length >= 12) break;
+              }
+            }
+            return measured;
+          })
+          .catch(() => []);
+        for (const issue of evaluateDetailHorizontalOverflow(
+          appDetailOverflowProbe,
+        )) {
+          detailOverflowFindings.push(issue);
         }
       }
 
@@ -9510,6 +12361,52 @@ export async function runGateC_GeometryVisual({
 
       // Settings: check AI provider (#settings-ai-provider), Applying, AND App & device (#settings-app-device) + scroll-spy!
       if (screenName === "Settings") {
+        // When AI is unconfigured (!hasApiKey), verify provider / API key setup sits above the fold at 1280x720
+        if (runInv("gate_c_control_occlusion")) {
+          const aiSetupProbe = await page
+            .evaluate(async () => {
+              const vh = window.innerHeight || 720;
+              const section = document.querySelector("#settings-ai-provider");
+              if (!section) return null;
+              let hasApiKey = true;
+              try {
+                const state = await window.nestor?.ai?.getState?.();
+                if (state && typeof state.effective?.hasApiKey === "boolean") {
+                  hasApiKey = state.effective.hasApiKey;
+                }
+              } catch {
+                const text = section.textContent || "";
+                if (/API key needed|No API key configured/i.test(text)) {
+                  hasApiKey = false;
+                }
+              }
+              const apiKeyEl = document.querySelector("#settings-ai-api-key");
+              const providerEl = document.querySelector(
+                'select[aria-label="AI provider"]',
+              );
+              return {
+                hasApiKey,
+                apiKeyControlTopPx: apiKeyEl
+                  ? apiKeyEl.getBoundingClientRect().top
+                  : null,
+                providerControlTopPx: providerEl
+                  ? providerEl.getBoundingClientRect().top
+                  : null,
+                viewportHeight: vh,
+              };
+            })
+            .catch(() => null);
+          if (aiSetupProbe) {
+            const aiFoldViolation =
+              evaluateUnconfiguredAiSetupAboveFold(aiSetupProbe);
+            if (aiFoldViolation) {
+              occlusionFindings.push({
+                screen: "Settings:AI",
+                ...aiFoldViolation,
+              });
+            }
+          }
+        }
         if (runInv("gate_c_control_geometry_and_dividers")) {
           await runGeometryAndDividerAudit("Settings:AI");
         }
@@ -9670,18 +12567,215 @@ export async function runGateC_GeometryVisual({
       }
     }
 
-    // Path-dependent post-Settings revisits (#6 scroll void + occlusion on Home/Profile/Needs you)
+    // Path-dependent post-Settings revisits (#6 scroll void + occlusion + S5 scroll-top reset on Home/Profile/Needs you)
     if (runInv("gate_c_scroll_void")) {
-      if (!screensToCrawl.includes("Settings")) {
+      const jumpSettingsToBottom = async () => {
         await navTo(page, "Settings").catch(() => {});
-        await page.waitForTimeout(350);
-      }
+        await page.waitForTimeout(250);
+        // Click the `App & device` tab (activating Settings' anchor settle watcher)
+        // AND scroll `<main>` to the bottom so leaving within the settle window
+        // catches both scroll carryover and leaked kept-route ResizeObserver jumps!
+        const appDevTab = page
+          .locator("main [data-settings-subnav] button:visible, main button:visible")
+          .filter({ hasText: /^App & device$/i })
+          .first();
+        if ((await appDevTab.count().catch(() => 0)) > 0) {
+          await appDevTab.click({ timeout: 3_000 }).catch(() => {});
+          await page.waitForTimeout(150);
+        }
+        await page
+          .evaluate(() => {
+            const main = document.querySelector("main");
+            if (main) main.scrollTop = main.scrollHeight;
+          })
+          .catch(() => {});
+        await page.waitForTimeout(120);
+      };
       for (const postScreen of ["Home", "Profile", "Needs you"]) {
+        await jumpSettingsToBottom();
         await navTo(page, postScreen).catch(() => {});
-        await page.waitForTimeout(350);
+        await page.waitForTimeout(450);
+        const arrivalScrollTop = await page
+          .evaluate(() => Math.round(document.querySelector("main")?.scrollTop ?? 0))
+          .catch(() => 0);
+        if (arrivalScrollTop > 2) {
+          scrollVoidFindings.push({
+            screen: `${postScreen}:after-Settings`,
+            kind: "route_scroll_carryover",
+            scrollTop: arrivalScrollTop,
+            rule: "S5",
+          });
+        }
         await runScrollVoidAudit(`${postScreen}:after-Settings`);
         if (postScreen === "Home") {
           await runOcclusionAudit("Home:after-Settings");
+        }
+      }
+    }
+
+    // Live `<HintTip>` / Radix tooltip hygiene probe (`S4`, `D3`):
+    // Hover a visible `[data-slot="tooltip-trigger"]`, verify tooltip appears within <= 500ms,
+    // stays >= 8px inside all 4 viewport edges (`S4`), and dismisses cleanly on route switch with
+    // 0 orphaned `[data-slot="tooltip-content"]` nodes.
+    if (runInv("gate_c_control_occlusion")) {
+      try {
+        await setWindowContentSize(app, page, 1280, 720);
+        await navTo(page, "Home").catch(() => {});
+        await page.waitForTimeout(250);
+        await page.mouse.move(40, 200).catch(() => {});
+        await page.waitForTimeout(100);
+        const triggerLoc = page
+          .locator(
+            'header:not(main header) [data-hint-trigger="true"]:visible, header:not(main header) [data-slot="tooltip-trigger"]:visible, main [data-hint-trigger="true"]:visible',
+          )
+          .first();
+        if ((await triggerLoc.count().catch(() => 0)) > 0) {
+          const triggerMeta = await triggerLoc
+            .evaluate((el) => {
+              const r = el.getBoundingClientRect();
+              return {
+                label: (el.getAttribute("aria-label") || el.textContent || "tooltip-trigger")
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 60),
+                cx: Math.round(r.left + r.width * 0.5),
+                cy: Math.round(r.top + r.height * 0.5),
+              };
+            })
+            .catch(() => ({ label: "tooltip-trigger", cx: 0, cy: 0 }));
+          const triggerLabel = triggerMeta.label;
+          let hoverStart = Date.now();
+          if (triggerMeta.cx > 0 && triggerMeta.cy > 0) {
+            await page.mouse.move(triggerMeta.cx, triggerMeta.cy, { steps: 3 }).catch(() => {});
+          } else {
+            await triggerLoc.hover({ timeout: 4_000 }).catch(() => {});
+          }
+          const tipContent = page.locator('[data-slot="tooltip-content"]:visible').first();
+          let appeared = await tipContent
+            .waitFor({ state: "visible", timeout: 900 })
+            .then(() => true)
+            .catch(() => false);
+          let appearMs = Date.now() - hoverStart;
+          if (!appeared) {
+            // Fallback: verify keyboard-focus trigger opens tooltip promptly as well
+            hoverStart = Date.now();
+            await triggerLoc.focus().catch(() => {});
+            appeared = await tipContent
+              .waitFor({ state: "visible", timeout: 500 })
+              .then(() => true)
+              .catch(() => false);
+            appearMs = Date.now() - hoverStart;
+          }
+          const tipGeom = appeared
+            ? await page
+                .evaluate(() => {
+                  const el = document.querySelector('[data-slot="tooltip-content"]');
+                  if (!el) return null;
+                  const r = el.getBoundingClientRect();
+                  return {
+                    rect: {
+                      left: Math.round(r.left * 10) / 10,
+                      top: Math.round(r.top * 10) / 10,
+                      right: Math.round(r.right * 10) / 10,
+                      bottom: Math.round(r.bottom * 10) / 10,
+                    },
+                    viewportWidth: window.innerWidth || 1280,
+                    viewportHeight: window.innerHeight || 720,
+                  };
+                })
+                .catch(() => null)
+            : null;
+          // Switch route while hovered to confirm clean dismissal & 0 orphaned tooltips
+          const nextRoute = screensToCrawl.includes("Settings") ? "Settings" : "Find jobs";
+          await navTo(page, nextRoute).catch(() => {});
+          await parkCursorNeutral(page);
+          await page.waitForTimeout(250);
+          const orphanedTooltipCountAfterNav = await page
+            .evaluate(
+              () =>
+                [...document.querySelectorAll('[data-slot="tooltip-content"]')].filter(
+                  (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+                ).length,
+            )
+            .catch(() => 0);
+          occlusionScreensChecked.push("TooltipHygiene");
+          const tipViolations = evaluateTooltipHygieneSnapshot(
+            {
+              liveTooltipProbes: [
+                {
+                  screen: "Shell:HeaderTooltip",
+                  triggerLabel,
+                  appeared,
+                  appearMs,
+                  rect: tipGeom?.rect ?? null,
+                  viewportWidth: tipGeom?.viewportWidth ?? 1280,
+                  viewportHeight: tipGeom?.viewportHeight ?? 720,
+                },
+              ],
+              orphanedTooltipCountAfterNav,
+            },
+            { screenName: "Shell:HeaderTooltip" },
+          );
+          for (const v of tipViolations) {
+            occlusionFindings.push(v);
+          }
+        }
+      } catch (error) {
+        occlusionEvalErrors.push({
+          screen: "TooltipHygiene",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    // 1050x760 narrow-viewport control occlusion, horizontal-clipping & primary-button contrast sweep (D2, K2, X1/C4)
+    if (runInv("gate_c_control_occlusion") || runInv("gate_c_text_contrast")) {
+      const narrowTargets = screensToCrawl.filter((s) =>
+        ["Find jobs", "Shortlisted", "Applications", "Needs you", "Profile", "Settings"].includes(s),
+      );
+      if (narrowTargets.length > 0) {
+        try {
+          await setWindowContentSize(app, page, 1050, 760);
+          for (const targetScreen of narrowTargets) {
+            await navTo(page, targetScreen).catch(() => {});
+            await page.waitForTimeout(300);
+            if (targetScreen === "Applications") {
+              await ensureApplicationsAllFilter(page);
+              if (runInv("gate_c_control_occlusion")) {
+                await runOcclusionAudit("Applications@1050x760");
+              }
+              if (runInv("gate_c_text_contrast")) {
+                await runTextContrastAudit("Applications@1050x760", "light");
+              }
+            } else if (targetScreen === "Shortlisted") {
+              await ensureShortlistedPopulatedTab(page);
+              if (runInv("gate_c_control_occlusion")) {
+                await runOcclusionAudit("Shortlisted@1050x760");
+              }
+              if (runInv("gate_c_text_contrast")) {
+                await runTextContrastAudit("Shortlisted@1050x760", "light");
+              }
+            } else if (targetScreen === "Profile") {
+              if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+                await page.waitForTimeout(300);
+                if (runInv("gate_c_control_occlusion")) {
+                  await runOcclusionAudit("Profile:Job sites@1050x760");
+                }
+                if (runInv("gate_c_text_contrast")) {
+                  await runTextContrastAudit("Profile:Job sites@1050x760", "light");
+                }
+              }
+            } else {
+              if (runInv("gate_c_control_occlusion")) {
+                await runOcclusionAudit(`${targetScreen}@1050x760`);
+              }
+              if (runInv("gate_c_text_contrast")) {
+                await runTextContrastAudit(`${targetScreen}@1050x760`, "light");
+              }
+            }
+          }
+        } finally {
+          await setWindowContentSize(app, page, 1280, 720);
         }
       }
     }
@@ -9887,7 +12981,9 @@ export async function runGateC_GeometryVisual({
     );
     const scrollableChecked = wheelScrollChecks.filter((c) => c.scrollable);
     const overflowScrollOk =
-      overflowing.length === 0 && deadWheelPanes.length === 0;
+      overflowing.length === 0 &&
+      deadWheelPanes.length === 0 &&
+      detailOverflowFindings.length === 0;
     results.push(
       makeGateResult("gate_c_overflow_and_wheel_scroll", {
         status: overflowScrollOk ? "PASS" : "FAIL",
@@ -9895,12 +12991,14 @@ export async function runGateC_GeometryVisual({
         metric: {
           overflowScreens,
           overflowingCount: overflowing.length,
+          detailOverflowFindings: detailOverflowFindings.slice(0, 10),
+          detailOverflowCount: detailOverflowFindings.length,
           wheelScrollChecks,
           deadWheelPaneCount: deadWheelPanes.length,
         },
         threshold:
-          "documentElement.scrollWidth <= clientWidth + 2 on all screens at 1280x720 AND real wheel scroll moves scrollTop on populated list panes",
-        detail: `overflowing=${overflowing.length}/${overflowScreens.length}${overflowing.length ? ` (${overflowing.map((s) => `${s.screen}:+${s.overflowX}px`).join(", ")})` : ""}; wheelScrolled=${scrollableChecked.length - deadWheelPanes.length}/${scrollableChecked.length} scrollable panes${deadWheelPanes.length ? ` (dead: ${deadWheelPanes.map((d) => d.screen).join(", ")})` : ""}`,
+          "documentElement.scrollWidth <= clientWidth + 2 on all screens at 1280x720, Applications detail prose/URLs stay within clientWidth + 2, AND real wheel scroll moves scrollTop on populated list panes",
+        detail: `overflowing=${overflowing.length}/${overflowScreens.length}${overflowing.length ? ` (${overflowing.map((s) => `${s.screen}:+${s.overflowX}px`).join(", ")})` : ""}; detailOverflow=${detailOverflowFindings.length}${detailOverflowFindings.length ? ` (${detailOverflowFindings.slice(0, 3).map((d) => `${d.screen}:${d.tag}+${d.overflowPx}px`).join(", ")})` : ""}; wheelScrolled=${scrollableChecked.length - deadWheelPanes.length}/${scrollableChecked.length} scrollable panes${deadWheelPanes.length ? ` (dead: ${deadWheelPanes.map((d) => d.screen).join(", ")})` : ""}`,
       }),
     );
 
@@ -9937,29 +13035,51 @@ export async function runGateC_GeometryVisual({
             .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
             .count()
             .catch(() => 0)) === 0;
-        // Navigate away and back to confirm dismissal persists across route switches!
+        // Navigate away and back to confirm dismissal persists across route switches,
+        // AND across a full module round-trip (Job Finder -> Live Assistant -> Job Finder)
+        // which unmounts and remounts JobFinderPage!
         await navTo(page, "Settings").catch(() => {});
         await page.waitForTimeout(300);
         await navTo(page, screenName).catch(() => {});
-        await page.waitForTimeout(400);
+        await page.waitForTimeout(350);
         const stillGoneAfterNav =
           (await page
             .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
             .count()
             .catch(() => 0)) === 0;
+        let stillGoneAfterModuleSwitch = stillGoneAfterNav;
+        if (stillGoneAfterNav) {
+          const switchedOut = await switchModuleViaTopBar(page, "live-assistant")
+            .then(() => true)
+            .catch(() => false);
+          if (switchedOut) {
+            await page.waitForTimeout(250);
+            await switchModuleViaTopBar(page, "job-finder").catch(() => {});
+            await page.waitForTimeout(350);
+            await navTo(page, screenName).catch(() => {});
+            await page.waitForTimeout(350);
+            stillGoneAfterModuleSwitch =
+              (await page
+                .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
+                .count()
+                .catch(() => 0)) === 0;
+          }
+        }
         dismissCheck = {
           tested: true,
           screen: screenName,
           ariaLabel,
           goneImmediately,
-          stayedDismissed: goneImmediately && stillGoneAfterNav,
+          stillGoneAfterNav,
+          stillGoneAfterModuleSwitch,
+          stayedDismissed: goneImmediately && stillGoneAfterNav && stillGoneAfterModuleSwitch,
         };
         // If we dismissed Shortlisted's list blocker notice, re-open it AFTER verifying persistence
         // so downstream full visual evidence screenshots still capture worst-case banners cleanly!
         if (screenName === "Shortlisted" && /employer Needs you/i.test(ariaLabel)) {
           const showBlockedBtn = page
-            .locator("main button:visible")
-            .filter({ hasText: /^Show blocked employer/i })
+            .locator('main button[aria-label^="Show blocked employer"]:visible, main button:visible')
+            .filter({ hasText: /blocked/i })
             .first();
           if ((await showBlockedBtn.count().catch(() => 0)) > 0) {
             await showBlockedBtn.click().catch(() => {});
@@ -9970,9 +13090,83 @@ export async function runGateC_GeometryVisual({
       }
     }
 
+    // Cross-screen count agreement: header Needs you badge vs Workbench count,
+    // plus verifying Activity has no orphaned waiting resumes when Shortlisted is empty.
+    const crossScreenSnapshot = {
+      headerNeedsYouBadge: null,
+      needsYouWorkbenchCount: null,
+      shortlistedTotal: null,
+      activityResumeWaitingCount: null,
+    };
+    try {
+      const headerCounts = await page.evaluate(() => {
+        const parseCount = (text) => {
+          const m = String(text || "").match(/(\d[\d,]*)/);
+          return m ? Number(m[1].replaceAll(",", "")) : null;
+        };
+        const nyBtn = [...document.querySelectorAll("header button, aside button")].find(
+          (b) => /^Needs you(?:\s|\d|$)/i.test((b.textContent || "").trim()) && (b.checkVisibility?.() ?? b.offsetParent !== null),
+        );
+        const slBtn = [...document.querySelectorAll("aside a, aside button")].find(
+          (b) => /^Shortlisted(?:\s|\d|$)/i.test((b.textContent || "").trim()) && (b.checkVisibility?.() ?? b.offsetParent !== null),
+        );
+        return {
+          headerNeedsYouBadge: nyBtn ? parseCount(nyBtn.textContent) : null,
+          shortlistedTotal: slBtn ? parseCount(slBtn.textContent) : null,
+        };
+      });
+      crossScreenSnapshot.headerNeedsYouBadge = headerCounts.headerNeedsYouBadge;
+      crossScreenSnapshot.shortlistedTotal = headerCounts.shortlistedTotal;
+
+      if (screensToCrawl.includes("Needs you")) {
+        await navTo(page, "Needs you").catch(() => {});
+        await page.waitForTimeout(350);
+        crossScreenSnapshot.needsYouWorkbenchCount = await page
+          .evaluate(() => {
+            const tab = [
+              ...document.querySelectorAll('main [role="radio"], main [role="tab"], main button'),
+            ].find(
+              (b) =>
+                /^Workbench(?:\s|\d|$)/i.test((b.textContent || "").trim()) &&
+                (b.checkVisibility?.() ?? b.offsetParent !== null),
+            );
+            const m = tab ? (tab.textContent || "").trim().match(/(\d[\d,]*)/) : null;
+            return m ? Number(m[1].replaceAll(",", "")) : null;
+          })
+          .catch(() => null);
+      }
+
+      if (crossScreenSnapshot.shortlistedTotal === 0) {
+        const actBtn = page
+          .locator('header:not(main header) button:visible, aside button:visible')
+          .filter({ hasText: /^Activity\b/i })
+          .first();
+        if ((await actBtn.count().catch(() => 0)) > 0) {
+          await actBtn.click({ timeout: 3_000 }).catch(() => {});
+          await page.waitForTimeout(300);
+          crossScreenSnapshot.activityResumeWaitingCount = await page
+            .evaluate(() => {
+              const drawer = document.querySelector('[role="dialog"], [data-activity-drawer], aside[aria-label*="Activity" i]');
+              if (!drawer) return 0;
+              const txt = drawer.textContent || "";
+              const m = txt.match(/(\d[\d,]*)\s*(?:items?\s*)?waiting\s*·\s*Resume waiting/i);
+              if (m) return Number(m[1].replaceAll(",", ""));
+              return /Resume waiting to be written/i.test(txt) ? 1 : 0;
+            })
+            .catch(() => null);
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(150);
+        }
+      }
+    } catch {
+      /* non-fatal cross-screen probe */
+    }
+    const crossScreenIssues = evaluateCrossScreenCounts(crossScreenSnapshot);
+
     const bannersOk =
       bannerButtonIssues.length === 0 &&
       crampedLists.length === 0 &&
+      crossScreenIssues.length === 0 &&
       (!dismissCheck.tested || dismissCheck.stayedDismissed === true);
 
     results.push(
@@ -9984,10 +13178,12 @@ export async function runGateC_GeometryVisual({
           bannerButtonIssues,
           listViewportHeights,
           dismissCheck,
+          crossScreenSnapshot,
+          crossScreenIssues,
         },
         threshold:
-          "dismissible banners stay dismissed across nav away/back, sensible banner button destinations (AI-unavailable never points to Review changes), list screens >= 45% vh at 1280x720",
-        detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
+          "dismissible banners stay dismissed across nav away/back, sensible banner button destinations, cross-screen counts agree (Needs you badge === Workbench; 0 orphaned Activity resumes when Shortlisted=0), list screens >= 45% vh at 1280x720",
+        detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), crossScreenIssues=${crossScreenIssues.length}${crossScreenIssues.length ? ` (${crossScreenIssues.map((i) => i.kind).join(", ")})` : ""}, dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
       }),
     );
 
@@ -10019,7 +13215,15 @@ export async function runGateC_GeometryVisual({
                   .map((v) =>
                     v.kind === "chrome_mask_occlusion" || v.kind === "sticky_ancestor_occlusion"
                       ? `${v.screen}:${v.control} occluded ${v.occludedPx}px by ${v.mask}`
-                      : `${v.screen}:${v.control} clipped bottom (${v.btnBottom}px > ${v.clipBottom}px)`,
+                      : v.kind === "needs_you_open_tasks_below_fold"
+                        ? `${v.screen}:first open task buried at y=${v.firstOpenTaskTopPx}px (vh=${v.viewportHeight}px)`
+                        : v.kind === "settings_ai_setup_below_fold"
+                          ? `${v.screen}:${v.control} below fold at y=${v.controlTop}px (vh=${v.viewportHeight}px)`
+                          : v.kind?.startsWith("tooltip_") ||
+                              v.kind === "dual_native_title_and_tooltip_trigger" ||
+                              v.kind === "orphaned_tooltip_after_nav"
+                            ? `${v.screen} [${v.trigger ?? v.label ?? "tooltip"}]: ${v.kind}${v.waitedMs ? ` (${v.waitedMs}ms)` : v.appearMs ? ` (${v.appearMs}ms)` : ""}`
+                            : `${v.screen}:${v.control} clipped bottom (${v.btnBottom}px > ${v.clipBottom}px)`,
                   )
                   .join(" | ")}`,
       }),
@@ -10091,14 +13295,17 @@ export async function runGateC_GeometryVisual({
       }),
     );
 
-    // 7) gate_c_control_geometry_and_dividers (post-install #7 & #8 + K2/K3/K4/S1/S3/S5 across all screens & sub-tabs)
+    // 7) gate_c_control_geometry_and_dividers (post-install #7 & #8 + K2/K3/K4/S1/S3/S5/S6 across all screens & sub-tabs)
     const totalGeomIssues =
       controlOverlapFindings.length +
+      headerBadgeOverlapFindings.length +
+      shortcutsDialogClipFindings.length +
       rowmateParityFindings.length +
       clickableTargetFindings.length +
       choiceCardParityFindings.length +
       dividerClearanceFindings.length +
-      scrollSpyFindings.length;
+      scrollSpyFindings.length +
+      settingsAlignFindings.length;
     const geomOutcome = evaluateAuditOutcome({
       screensChecked: geometryScreensChecked,
       evalErrors: geometryEvalErrors,
@@ -10112,26 +13319,32 @@ export async function runGateC_GeometryVisual({
           screensChecked: geometryScreensChecked,
           evalErrors: geometryEvalErrors,
           controlOverlapFindings: controlOverlapFindings.slice(0, 15),
+          headerBadgeOverlapFindings: headerBadgeOverlapFindings.slice(0, 10),
+          shortcutsDialogClipFindings: shortcutsDialogClipFindings.slice(0, 10),
           rowmateParityFindings: rowmateParityFindings.slice(0, 15),
           clickableTargetFindings: clickableTargetFindings.slice(0, 15),
           choiceCardParityFindings: choiceCardParityFindings.slice(0, 15),
           dividerClearanceFindings: dividerClearanceFindings.slice(0, 15),
           scrollSpyFindings: scrollSpyFindings.slice(0, 10),
+          settingsAlignFindings: settingsAlignFindings.slice(0, 10),
         },
         threshold:
-          "0 physical sibling control overlaps (>=2x2px, >=4px²), horizontal interactive rowmates match height & center-Y <= 2px, clickable targets >= 24x24px (>=23px tolerance), side-by-side ChoiceCards align height/bottom <= 2px, computed sibling dividers keep >= 4px clearance, and Settings #settings-app-device marks App & device active",
+          "0 physical sibling control overlaps (>=2x2px, >=4px²), 0 header badge-vs-label text overlaps, shortcuts dialog at 720p fades bottom scroll edge or keeps >= 8px clearance (S6), horizontal interactive rowmates match height & center-Y <= 2px, clickable targets >= 24x24px (>=23px tolerance), side-by-side ChoiceCards align height/bottom <= 2px, computed sibling dividers keep >= 4px clearance, Settings > Applying edges align <= 12px, and Settings #settings-app-device marks App & device active",
         detail:
           geometryEvalErrors.length > 0
             ? `Geometry/divider evaluation error(s): ${geometryEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
             : totalGeomIssues === 0
               ? `0 geometry/divider/overlap issues across [${geometryScreensChecked.join(", ")}]`
-              : `overlaps=${controlOverlapFindings.length}, rowmates=${rowmateParityFindings.length}, smallTargets=${clickableTargetFindings.length}, choiceCards=${choiceCardParityFindings.length}, dividers=${dividerClearanceFindings.length}, scrollSpy=${scrollSpyFindings.length} (${[
+              : `overlaps=${controlOverlapFindings.length}, headerBadgeOverlaps=${headerBadgeOverlapFindings.length}, shortcutsClips=${shortcutsDialogClipFindings.length}, rowmates=${rowmateParityFindings.length}, smallTargets=${clickableTargetFindings.length}, choiceCards=${choiceCardParityFindings.length}, dividers=${dividerClearanceFindings.length}, scrollSpy=${scrollSpyFindings.length}, settingsAlign=${settingsAlignFindings.length} (${[
                   ...controlOverlapFindings.slice(0, 2).map((f) => `${f.screen}:${f.controlA} overlaps ${f.controlB} (${f.overlapWidthPx}x${f.overlapHeightPx}px)`),
+                  ...headerBadgeOverlapFindings.slice(0, 2).map((f) => `${f.screen}:${f.button}["${f.badgeText}" overlaps "${f.labelText}" ${f.overlapWidthPx}x${f.overlapHeightPx}px]`),
+                  ...shortcutsDialogClipFindings.slice(0, 2).map((f) => `${f.screen}:shortcuts bottom clipped (clearance=${f.clearancePx}px, scrollClip=${f.scrollClipPx}px, mask=none)`),
                   ...rowmateParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.field}(${f.fieldHeight}px) vs ${f.button}(${f.buttonHeight}px, dH=${f.deltaH}px, dY=${f.deltaCenterY}px)`),
                   ...clickableTargetFindings.slice(0, 2).map((f) => `${f.screen}:${f.control}(${f.width}x${f.height}px)`),
                   ...choiceCardParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.groupA}/${f.groupB}(dH=${f.heightSpread}px,dB=${f.bottomSpread}px)`),
                   ...dividerClearanceFindings.slice(0, 2).map((f) => `${f.screen}:${f.control}(${f.side}, clearance=${f.clearancePx}px)`),
                   ...scrollSpyFindings.slice(0, 2).map((f) => `${f.screen}:expected=${f.expected},actual=${f.actual}`),
+                  ...settingsAlignFindings.slice(0, 2).map((f) => `${f.screen}:${f.section}(spread=${f.spreadPx}px)`),
                 ].join(" | ")})`,
       }),
     );
@@ -10153,17 +13366,18 @@ export async function runGateC_GeometryVisual({
           violations: contrastFindings.slice(0, 15),
         },
         threshold:
-          "visible UI text meets WCAG AA contrast (>= 4.5:1 normal text, >= 3.0:1 large text) across light and dark themes",
+          "visible UI text & enabled primary buttons meet WCAG AA contrast (>= 4.5:1 normal text/primary CTA, >= 3.0:1 large text/indicators) across light & dark themes at 1050x760 & 1280x720, and disabled primary buttons expose an accessible explanation (X1/C4)",
         detail:
           contrastEvalErrors.length > 0
             ? `Contrast evaluation error(s): ${contrastEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
             : contrastFindings.length === 0
-              ? `0 WCAG AA contrast violations across ${contrastScreensChecked.length} screen/theme check(s)`
-              : `${contrastFindings.length} contrast violation(s): ${contrastFindings
+              ? `0 WCAG AA contrast / primary-button violations across ${contrastScreensChecked.length} screen/theme check(s)`
+              : `${contrastFindings.length} contrast/primary-button violation(s): ${contrastFindings
                   .slice(0, 4)
-                  .map(
-                    (v) =>
-                      `${v.screen}[${v.theme}]:"${v.text}" ratio=${v.ratio} (<${v.threshold}, ${v.fg} on ${v.bg})`,
+                  .map((v) =>
+                    v.kind === "primary_button_unexplained_disabled"
+                      ? `${v.screen}[${v.theme}]:"${v.text}" disabled primary CTA missing accessible explanation (X1/C4)`
+                      : `${v.screen}[${v.theme}]:"${v.text}" ratio=${v.ratio} (<${v.threshold}, ${v.fg} on ${v.bg})`,
                   )
                   .join(" | ")}`,
       }),
@@ -10485,8 +13699,9 @@ async function clickProfileTab(page, pattern) {
 
 /**
  * Captures `evidence-onboarding-initial-1280x720.png` immediately after fresh-start
- * first boot (before Gate A/C navigates away), returning the manifest record so
- * `captureFullVisualEvidence` can include it without overwriting the Day-1 landing shot.
+ * first boot (before Gate A/C navigates away), waiting for the Day-1 guided
+ * setup route (`/profile/setup`) to open so the capture shows the real setup
+ * screen instead of a pre-redirect Home flash.
  */
 export async function captureOnboardingInitialEvidence({
   app,
@@ -10498,10 +13713,58 @@ export async function captureOnboardingInitialEvidence({
   await ensureAssistantClosed(page).catch(() => {});
   await setEvidenceTheme(app, page, "light").catch(() => {});
   await setWindowContentSize(app, page, 1280, 720);
+  // Wait for guided-setup auto-open redirect to land on `/profile/setup`.
+  const landedOnSetup = await page
+    .waitForFunction(
+      () =>
+        /\/profile\/setup\b/.test(
+          `${window.location.pathname}${window.location.hash}`,
+        ) ||
+        Boolean(
+          document.querySelector(
+            "main [data-profile-setup], main [data-guided-setup]",
+          ),
+        ),
+      null,
+      { timeout: 5_000 },
+    )
+    .then(() => true)
+    .catch(() => false);
+  if (!landedOnSetup) {
+    const setupCta = page
+      .locator("main button:visible, main a:visible")
+      .filter({
+        hasText: /^(?:Start setup|Continue setup|Set up Nestor|Finish setup)\b/i,
+      })
+      .first();
+    if ((await setupCta.count().catch(() => 0)) > 0) {
+      await setupCta.click({ timeout: 5_000 }).catch(() => {});
+      await page.waitForTimeout(500);
+    } else {
+      await page
+        .evaluate(() => {
+          window.location.hash = "#/job-finder/profile/setup";
+        })
+        .catch(() => {});
+      await page.waitForTimeout(500);
+    }
+  }
   await page.waitForTimeout(300);
+  await parkCursorNeutral(page);
+  await page.waitForTimeout(60);
+  const measuredViewport = await page
+    .evaluate(() => ({
+      w: Math.round(window.innerWidth || 0),
+      h: Math.round(window.innerHeight || 0),
+    }))
+    .catch(() => null);
+  const actualViewport =
+    measuredViewport && measuredViewport.w > 0 && measuredViewport.h > 0
+      ? `${measuredViewport.w}x${measuredViewport.h}`
+      : "1280x720";
   const absPath = path.join(
     screenshotsDir,
-    "evidence-onboarding-initial-1280x720.png",
+    `evidence-onboarding-initial-${actualViewport}.png`,
   );
   const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
   if (pngBuf) {
@@ -10519,12 +13782,259 @@ export async function captureOnboardingInitialEvidence({
     screen: "Onboarding",
     state: "guided-setup-initial",
     theme: "light",
-    viewport: "1280x720",
+    viewport: actualViewport,
+    ...(actualViewport !== "1280x720"
+      ? { requestedViewport: "1280x720", viewportCappedByDisplay: true }
+      : {}),
     relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
     absolutePath: absPath,
     bytes: statSync(absPath).size,
     sha256,
   };
+}
+
+/**
+ * Captures clean resting real-profile visual evidence BEFORE offline active-load
+ * Search stress mutates site-check status on `real_profile_clone` runs.
+ */
+export async function captureRealProfileRestingEvidence({
+  app,
+  page,
+  outDir,
+  screenshotsDir,
+  areas = null,
+  dataDir = null,
+}) {
+  mkdirSync(screenshotsDir, { recursive: true });
+  const activeAreas = new Set(
+    Array.isArray(areas) && areas.length > 0 ? areas : POPULATED_AREA_IDS,
+  );
+  const hasArea = (areaId) => activeAreas.has(areaId);
+  const records = [];
+
+  await ensureAssistantClosed(page).catch(() => {});
+  await setEvidenceTheme(app, page, "light").catch(() => {});
+  await setWindowContentSize(app, page, 1280, 720);
+
+  const captureRestingShot = async ({
+    area,
+    screen,
+    id,
+    fileName,
+    state = "resting-real-profile",
+    theme = "light",
+  }) => {
+    await prepareForEvidenceScreenshot(page);
+    await page
+      .evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+        document.documentElement.style.colorScheme = t;
+      }, theme)
+      .catch(() => {});
+    const measuredViewport = await page
+      .evaluate(() => ({
+        w: Math.round(window.innerWidth || 0),
+        h: Math.round(window.innerHeight || 0),
+      }))
+      .catch(() => null);
+    const actualViewport =
+      measuredViewport && measuredViewport.w > 0 && measuredViewport.h > 0
+        ? `${measuredViewport.w}x${measuredViewport.h}`
+        : "1280x720";
+    const effectiveFileName =
+      actualViewport !== "1280x720" && fileName.includes("1280x720")
+        ? fileName.replace("1280x720", actualViewport)
+        : fileName;
+    const absPath = path.join(screenshotsDir, effectiveFileName);
+    const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+    if (pngBuf) {
+      writeFileSync(absPath, pngBuf);
+    } else {
+      await captureWindowPng(app, page, absPath).catch(() => {});
+    }
+    if (!existsSync(absPath)) return;
+    const fileBytes = pngBuf ?? readFileSync(absPath);
+    records.push({
+      id,
+      area,
+      module: "job-finder",
+      screen,
+      state,
+      phase: "resting_real_state",
+      theme,
+      viewport: actualViewport,
+      ...(actualViewport !== "1280x720"
+        ? { requestedViewport: "1280x720", viewportCappedByDisplay: true }
+        : {}),
+      relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
+      absolutePath: absPath,
+      bytes: statSync(absPath).size,
+      sha256: createHash("sha256").update(fileBytes).digest("hex"),
+    });
+  };
+
+  try {
+    if (hasArea("home")) {
+      await navTo(page, "Home").catch(() => {});
+      await page.waitForTimeout(350);
+      await captureRestingShot({
+        area: "home",
+        screen: "Home",
+        id: "resting-home-1280x720",
+        fileName: "evidence-resting-home-1280x720.png",
+      });
+    }
+    if (hasArea("find-jobs")) {
+      await navTo(page, "Find jobs").catch(() => {});
+      await page.waitForTimeout(350);
+      await captureRestingShot({
+        area: "find-jobs",
+        screen: "Find jobs",
+        id: "resting-find-jobs-1280x720",
+        fileName: "evidence-resting-find-jobs-1280x720.png",
+      });
+    }
+    if (hasArea("job-sites")) {
+      await navTo(page, "Profile").catch(() => {});
+      await page.waitForTimeout(350);
+      if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+        await page.waitForTimeout(350);
+        await captureRestingShot({
+          area: "job-sites",
+          screen: "Profile",
+          id: "resting-profile-sources-1280x720",
+          state: "resting-real-profile-sources",
+          fileName: "evidence-resting-profile-sources-1280x720.png",
+        });
+      }
+    }
+    if (hasArea("applications")) {
+      await navTo(page, "Applications").catch(() => {});
+      await page.waitForTimeout(350);
+      await ensureApplicationsAllFilter(page);
+      await captureRestingShot({
+        area: "applications",
+        screen: "Applications",
+        id: "resting-applications-1280x720",
+        fileName: "evidence-resting-applications-1280x720.png",
+      });
+    }
+    if (hasArea("shortlisted")) {
+      await navTo(page, "Shortlisted").catch(() => {});
+      await page.waitForTimeout(400);
+      await ensureShortlistedPopulatedTab(page);
+      await findShortlistedReadyIframeTarget(page, { maxRows: 10, dataDir }).catch(() => {});
+      await captureRestingShot({
+        area: "shortlisted",
+        screen: "Shortlisted",
+        id: "resting-shortlisted-1280x720",
+        fileName: "evidence-resting-shortlisted-1280x720.png",
+      });
+    }
+    if (hasArea("needs-you")) {
+      await navTo(page, "Needs you").catch(() => {});
+      await page.waitForTimeout(350);
+      await captureRestingShot({
+        area: "needs-you",
+        screen: "Needs you",
+        id: "resting-needs-you-1280x720",
+        fileName: "evidence-resting-needs-you-1280x720.png",
+      });
+    }
+    if (hasArea("profile")) {
+      await navTo(page, "Profile").catch(() => {});
+      await page.waitForTimeout(350);
+      await clickProfileTab(page, /^Basics$/i);
+      await captureRestingShot({
+        area: "profile",
+        screen: "Profile",
+        id: "resting-profile-basics-1280x720",
+        fileName: "evidence-resting-profile-basics-1280x720.png",
+      });
+    }
+    if (hasArea("settings")) {
+      await navTo(page, "Settings").catch(() => {});
+      await page.waitForTimeout(350);
+      await resetPrimaryScrollTop(page);
+      await captureRestingShot({
+        area: "settings",
+        screen: "Settings",
+        id: "resting-settings-1280x720",
+        fileName: "evidence-resting-settings-1280x720.png",
+      });
+    }
+
+    // Pre-stress resting DARK real-profile sweep so dark mode is also graded
+    // before offline active-load Search stress marks live sites failed.
+    if (
+      hasArea("find-jobs") ||
+      hasArea("shortlisted") ||
+      hasArea("applications") ||
+      hasArea("job-sites")
+    ) {
+      await setEvidenceTheme(app, page, "dark").catch(() => {});
+      await page.waitForTimeout(250);
+      if (hasArea("find-jobs")) {
+        await navTo(page, "Find jobs").catch(() => {});
+        await page.waitForTimeout(350);
+        await captureRestingShot({
+          area: "find-jobs",
+          screen: "Find jobs",
+          id: "resting-dark-find-jobs-1280x720",
+          state: "resting-real-profile-dark",
+          theme: "dark",
+          fileName: "evidence-resting-dark-find-jobs-1280x720.png",
+        });
+      }
+      if (hasArea("shortlisted")) {
+        await navTo(page, "Shortlisted").catch(() => {});
+        await page.waitForTimeout(400);
+        await ensureShortlistedPopulatedTab(page);
+        await findShortlistedReadyIframeTarget(page, { maxRows: 10, dataDir }).catch(() => {});
+        await captureRestingShot({
+          area: "shortlisted",
+          screen: "Shortlisted",
+          id: "resting-dark-shortlisted-1280x720",
+          state: "resting-real-profile-dark",
+          theme: "dark",
+          fileName: "evidence-resting-dark-shortlisted-1280x720.png",
+        });
+      }
+      if (hasArea("applications")) {
+        await navTo(page, "Applications").catch(() => {});
+        await page.waitForTimeout(350);
+        await ensureApplicationsAllFilter(page);
+        await captureRestingShot({
+          area: "applications",
+          screen: "Applications",
+          id: "resting-dark-applications-1280x720",
+          state: "resting-real-profile-dark",
+          theme: "dark",
+          fileName: "evidence-resting-dark-applications-1280x720.png",
+        });
+      }
+      if (hasArea("job-sites")) {
+        await navTo(page, "Profile").catch(() => {});
+        await page.waitForTimeout(350);
+        if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+          await page.waitForTimeout(350);
+          await captureRestingShot({
+            area: "job-sites",
+            screen: "Profile",
+            id: "resting-dark-profile-sources-1280x720",
+            state: "resting-real-profile-sources-dark",
+            theme: "dark",
+            fileName: "evidence-resting-dark-profile-sources-1280x720.png",
+          });
+        }
+      }
+    }
+  } finally {
+    await setEvidenceTheme(app, page, "light").catch(() => {});
+    await navTo(page, "Home").catch(() => {});
+  }
+
+  return records;
 }
 
 // ============================================================================
@@ -10539,6 +14049,7 @@ export async function captureFullVisualEvidence({
   areas = null,
   dataDir = null,
   initialOnboardingRecord = null,
+  capturePhase = null,
 }) {
   mkdirSync(screenshotsDir, { recursive: true });
   const activeAreas = new Set(
@@ -10593,6 +14104,7 @@ export async function captureFullVisualEvidence({
     fileName,
     keepFocus = false,
     keepOverlay = false,
+    keepHover = false,
     resetApplicationsFilter = false,
     resetSearchInput = false,
     useCompositorCapture = false,
@@ -10601,6 +14113,7 @@ export async function captureFullVisualEvidence({
     await prepareForEvidenceScreenshot(page, {
       keepFocus,
       keepOverlay,
+      keepHover,
       resetApplicationsFilter,
       resetSearchInput,
     });
@@ -10612,17 +14125,34 @@ export async function captureFullVisualEvidence({
       }, theme)
       .catch(() => {});
     const visualTelemetry = await collectVisualTelemetry();
-    const absPath = path.join(screenshotsDir, fileName);
+    // Measure actual rendered logical viewport (e.g., macOS menu bar can cap
+    // a requested 1440x900 window to 1440x843) so manifests AND filenames never mislabel sizes.
+    const measuredViewport = await page
+      .evaluate(() => ({
+        w: Math.round(window.innerWidth || 0),
+        h: Math.round(window.innerHeight || 0),
+      }))
+      .catch(() => null);
+    const actualViewport =
+      measuredViewport && measuredViewport.w > 0 && measuredViewport.h > 0
+        ? `${measuredViewport.w}x${measuredViewport.h}`
+        : viewport;
+    const viewportCapped = actualViewport !== viewport;
+    const effectiveFileName =
+      viewportCapped && fileName.includes(viewport)
+        ? fileName.replace(viewport, actualViewport)
+        : fileName;
+    const absPath = path.join(screenshotsDir, effectiveFileName);
     const pngBuf = await (
       useCompositorCapture
-        ? captureCompositorWindowPngBuffer(app, page)
-        : captureWindowPngBuffer(app, page)
+        ? captureCompositorWindowPngBuffer(app, page, { keepHover })
+        : captureWindowPngBuffer(app, page, { keepHover })
     ).catch(() => null);
     if (pngBuf) {
       mkdirSync(path.dirname(absPath), { recursive: true });
       writeFileSync(absPath, pngBuf);
     } else {
-      await captureWindowPng(app, page, absPath).catch(() => {});
+      await captureWindowPng(app, page, absPath, { keepHover }).catch(() => {});
     }
     if (existsSync(absPath)) {
       const fileBytes = pngBuf ?? readFileSync(absPath);
@@ -10745,8 +14275,12 @@ export async function captureFullVisualEvidence({
         module,
         screen,
         state,
+        ...(capturePhase ? { phase: capturePhase } : {}),
         theme,
-        viewport,
+        viewport: actualViewport,
+        ...(viewportCapped
+          ? { requestedViewport: viewport, viewportCappedByDisplay: true }
+          : {}),
         relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
         absolutePath: absPath,
         bytes: statSync(absPath).size,
@@ -10788,6 +14322,144 @@ export async function captureFullVisualEvidence({
     return activeConfirmed;
   };
 
+  /**
+   * Captures a live `<HintTip>` hover screenshot preferring rich, informative
+   * non-Search triggers inside `<main>` (avoiding Playwright comma-selector DOM
+   * order picking header `"Search ⌘ K"` first). Falls back to non-Search chrome
+   * or header only when `<main>` has no visible `<HintTip>` trigger.
+   */
+  const captureRichHintTooltip = async ({
+    id,
+    area,
+    screen,
+    state,
+    theme,
+    fileName,
+    fallbackScreens = [],
+  }) => {
+    const collectCandidatesOnCurrentScreen = async () =>
+      page
+        .evaluate(() => {
+          const vw = window.innerWidth || 1280;
+          const vh = window.innerHeight || 720;
+          const isVis = (el) => {
+            if (!el) return false;
+            if (el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+              return false;
+            }
+            if (!(el.checkVisibility?.() ?? el.offsetParent !== null)) return false;
+            const r = el.getBoundingClientRect();
+            return (
+              r.width >= 12 &&
+              r.height >= 12 &&
+              r.left >= 4 &&
+              r.right <= vw - 4 &&
+              r.top >= 4 &&
+              r.bottom <= vh - 4
+            );
+          };
+          const describe = (el, tier) => {
+            const r = el.getBoundingClientRect();
+            const label = (
+              el.getAttribute("aria-label") ||
+              el.innerText ||
+              el.textContent ||
+              ""
+            )
+              .replace(/\s+/g, " ")
+              .trim();
+            return {
+              tier,
+              label: label.slice(0, 80),
+              isSearch: /^search(?:\s|$)/i.test(label),
+              cx: Math.round(r.left + r.width / 2),
+              cy: Math.round(r.top + r.height / 2),
+            };
+          };
+          const mainScope = document.querySelector("main");
+          const mainTriggers = mainScope
+            ? [...mainScope.querySelectorAll('[data-hint-trigger="true"]')]
+                .filter(isVis)
+                .map((el) => describe(el, "main"))
+                .filter((c) => !c.isSearch)
+            : [];
+          const chromeTriggers = [
+            ...document.querySelectorAll(
+              'aside[aria-label="Job Finder sidebar"] [data-hint-trigger="true"], header:not(main header) [data-hint-trigger="true"]',
+            ),
+          ]
+            .filter(isVis)
+            .map((el) => describe(el, "chrome"));
+          return {
+            main: mainTriggers,
+            chromeNonSearch: chromeTriggers.filter((c) => !c.isSearch),
+            chromeAny: chromeTriggers,
+          };
+        })
+        .catch(() => ({ main: [], chromeNonSearch: [], chromeAny: [] }));
+
+    const tryHoverCandidates = async (candidates, shotScreen, shotArea) => {
+      for (const cand of candidates.slice(0, 6)) {
+        await parkCursorNeutral(page);
+        await page.waitForTimeout(80);
+        await page.mouse.move(cand.cx, cand.cy, { steps: 3 }).catch(() => {});
+        const tipLoc = page.locator('[data-slot="tooltip-content"]:visible').first();
+        const visible = await tipLoc
+          .waitFor({ state: "visible", timeout: 900 })
+          .then(() => true)
+          .catch(() => false);
+        if (!visible) continue;
+        const tipText = (await tipLoc.innerText().catch(() => ""))
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!tipText) continue;
+        await recordShot({
+          id,
+          area: shotArea,
+          screen: shotScreen,
+          state,
+          theme,
+          viewport: "1280x720",
+          fileName,
+          keepFocus: true,
+          keepOverlay: true,
+          keepHover: true,
+          extra: {
+            tooltipTriggerTier: cand.tier,
+            tooltipTriggerLabel: cand.label,
+            tooltipContentPreview: tipText.slice(0, 120),
+          },
+        });
+        await parkCursorNeutral(page);
+        await page.waitForTimeout(100);
+        return true;
+      }
+      return false;
+    };
+
+    await setWindowContentSize(app, page, 1280, 720);
+    // 1) Try `<main>` non-Search `<HintTip>` triggers on the current screen first
+    const initial = await collectCandidatesOnCurrentScreen();
+    if (await tryHoverCandidates(initial.main, screen, area)) {
+      return true;
+    }
+    // 2) Try `<main>` non-Search `<HintTip>` triggers on fallback screens (e.g. Needs you, Applications, Settings)
+    for (const fb of fallbackScreens) {
+      if (!hasArea(fb.area)) continue;
+      await navTo(page, fb.screen).catch(() => {});
+      await page.waitForTimeout(300);
+      const found = await collectCandidatesOnCurrentScreen();
+      if (await tryHoverCandidates(found.main, fb.screen, fb.area)) {
+        return true;
+      }
+    }
+    // 3) Fall back to non-Search sidebar/header `<HintTip>`, then any header trigger
+    if (await tryHoverCandidates(initial.chromeNonSearch, screen, area)) {
+      return true;
+    }
+    return tryHoverCandidates(initial.chromeAny, screen, area);
+  };
+
   const viewports = [
     [1280, 720],
     [1440, 900],
@@ -10805,25 +14477,89 @@ export async function captureFullVisualEvidence({
       } else {
         await navTo(page, "Home").catch(() => {});
         await page.waitForTimeout(350);
-        const continueSetupBtn = page
-          .locator("main button:visible, main a:visible")
-          .filter({ hasText: /^(?:Continue setup|Start setup|Set up Nestor)$/i })
-          .first();
-        if ((await continueSetupBtn.count().catch(() => 0)) > 0) {
-          await continueSetupBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(350);
-        }
         await recordShot({
           id: "onboarding-initial-1280x720",
           area: "onboarding",
           screen: "Onboarding",
-          state: "guided-setup-initial",
+          state: "fresh-start-initial",
           theme: "light",
           viewport: "1280x720",
           fileName: "evidence-onboarding-initial-1280x720.png",
           keepOverlay: true,
         });
       }
+      // Advance from Step 1 (Import) into Step 2 (Basics) so `evidence-onboarding-setup-wizard`
+      // proves multi-step wizard rendering instead of duplicating `evidence-onboarding-initial`.
+      const advanceOnboardingWizardToStep2 = async () => {
+        const candidates = [
+          page
+            .locator("main button:visible")
+            .filter({
+              hasText:
+                /^(?:Continue to Basics|Save and go to Basics|Continue without importing)\b/i,
+            })
+            .first(),
+          page
+            .locator(
+              'main nav button:visible, main [role="tablist"] button:visible, main button:visible',
+            )
+            .filter({ hasText: /^(?:2[\s.·]+)?Basics\b/i })
+            .first(),
+        ];
+        for (const btn of candidates) {
+          if (
+            (await btn.count().catch(() => 0)) > 0 &&
+            (await btn.isVisible().catch(() => false))
+          ) {
+            await btn.click({ timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(450);
+            const reachedStep2 = await page
+              .evaluate(() => {
+                const main = document.querySelector("main");
+                if (!main) return false;
+                const activeStep = main.querySelector('[aria-current="step"]');
+                if (activeStep && /Basics/i.test(activeStep.textContent || "")) {
+                  return true;
+                }
+                const text = main.innerText || "";
+                return /\bFull name\b|\bEmail\b|\bHeadline\b/i.test(text);
+              })
+              .catch(() => false);
+            if (reachedStep2) return true;
+          }
+        }
+        return false;
+      };
+
+      await navTo(page, "Home").catch(() => {});
+      await page.waitForTimeout(300);
+      const continueSetupBtn = page
+        .locator("main button:visible, main a:visible")
+        .filter({ hasText: /^(?:Continue setup|Start setup|Set up Nestor|Finish setup)\b/i })
+        .first();
+      let enteredSetupWizard = false;
+      if ((await continueSetupBtn.count().catch(() => 0)) > 0) {
+        await continueSetupBtn.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(450);
+        enteredSetupWizard = await page
+          .evaluate(() => /\/profile\/setup\b/.test(window.location.hash || window.location.pathname))
+          .catch(() => false);
+      }
+      if (!enteredSetupWizard) {
+        await navTo(page, "Profile").catch(() => {});
+        await page.waitForTimeout(450);
+      }
+      await advanceOnboardingWizardToStep2();
+      await recordShot({
+        id: "onboarding-setup-wizard-1280x720",
+        area: "onboarding",
+        screen: "Onboarding",
+        state: "guided-setup-wizard-step2-basics",
+        theme: "light",
+        viewport: "1280x720",
+        fileName: "evidence-onboarding-setup-wizard-1280x720.png",
+        keepOverlay: true,
+      });
       for (const emptyNav of [
         { screen: "Home", id: "onboarding-home" },
         { screen: "Find jobs", id: "onboarding-find-jobs" },
@@ -10852,6 +14588,23 @@ export async function captureFullVisualEvidence({
         theme: "dark",
         viewport: "1280x720",
         fileName: "evidence-onboarding-dark-1280x720.png",
+      });
+      await page
+        .evaluate(() => {
+          window.location.hash = "#/job-finder/profile/setup";
+        })
+        .catch(() => {});
+      await page.waitForTimeout(450);
+      await advanceOnboardingWizardToStep2();
+      await recordShot({
+        id: "onboarding-setup-wizard-dark-1280x720",
+        area: "onboarding",
+        screen: "Onboarding",
+        state: "guided-setup-wizard-step2-basics-dark",
+        theme: "dark",
+        viewport: "1280x720",
+        fileName: "evidence-onboarding-setup-wizard-dark-1280x720.png",
+        keepOverlay: true,
       });
       return records;
     }
@@ -10922,13 +14675,31 @@ export async function captureFullVisualEvidence({
         await page.waitForTimeout(200);
       }
 
+      // Ensure Browser peek has a real rendered page loaded (e.g. a local replica
+      // job listing on Scale) rather than an empty localhost placeholder.
+      let openedListing = false;
+      if (hasArea("find-jobs")) {
+        await navTo(page, "Find jobs").catch(() => {});
+        await page.waitForTimeout(300);
+        const openListingBtn = page
+          .locator("main button:visible")
+          .filter({ hasText: /^Open listing$/i })
+          .first();
+        if ((await openListingBtn.count().catch(() => 0)) > 0) {
+          await openListingBtn.click({ timeout: 3_000 }).catch(() => {});
+          await page.waitForTimeout(650);
+          openedListing = true;
+        }
+      }
       const browserBtn = page
         .locator('header:not(main header) button:visible')
         .filter({ hasText: /^Browser\b/i })
         .first();
-      if ((await browserBtn.count().catch(() => 0)) > 0) {
-        await browserBtn.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(400);
+      if (openedListing || (await browserBtn.count().catch(() => 0)) > 0) {
+        if (!openedListing) {
+          await browserBtn.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(400);
+        }
         await recordShot({
           id: "shell-browser-peek-1280x720",
           area: "shell",
@@ -10944,6 +14715,8 @@ export async function captureFullVisualEvidence({
           await page.keyboard.press("Escape").catch(() => {});
         });
         await page.waitForTimeout(250);
+        await navTo(page, "Home").catch(() => {});
+        await page.waitForTimeout(200);
       }
 
       const railToggle = page
@@ -11050,6 +14823,7 @@ export async function captureFullVisualEvidence({
           module: "job-finder",
           screen: "Find jobs",
           state: "scrolled",
+          phase: "active",
           theme: "light",
           viewport: "1280x720",
           relativePath: path.relative(outDir, scrolledFindPath).replaceAll("\\", "/"),
@@ -11174,15 +14948,30 @@ export async function captureFullVisualEvidence({
         }
         await clickShortlistMode(/^Resume$/i);
       }
+
+      // Live <HintTip> hover tooltip capture in light mode (prefer rich non-Search `<main>` trigger)
+      await captureRichHintTooltip({
+        id: "tooltip-light-1280x720",
+        area: "shortlisted",
+        screen: "Shortlisted",
+        state: "live-hint-tooltip",
+        theme: "light",
+        fileName: "evidence-tooltip-light-1280x720.png",
+        fallbackScreens: [
+          { area: "needs-you", screen: "Needs you" },
+          { area: "applications", screen: "Applications" },
+          { area: "settings", screen: "Settings" },
+        ],
+      });
     }
 
-    // 4) Needs you — Workbench, By application, All items, Saved answers + uncertain sends receipts
+    // 4) Needs you — Workbench, By application, All items, Saved answers + uncertain sends list
     if (hasArea("needs-you")) {
       await navTo(page, "Needs you").catch(() => {});
       await page.waitForTimeout(450);
       const showReceiptsBtn = page
         .getByRole("region", { name: /Check uncertain sends/i })
-        .getByRole("button", { name: /Show receipts/i })
+        .getByRole("button", { name: /^(?:Show list|Show receipts)$/i })
         .first();
       if ((await showReceiptsBtn.count()) > 0 && (await showReceiptsBtn.isVisible())) {
         await showReceiptsBtn.click().catch(() => {});
@@ -11255,21 +15044,67 @@ export async function captureFullVisualEvidence({
         await firstAppRow.click().catch(() => {});
         await page.waitForTimeout(300);
       }
-      const appSelect = page.locator("main select:visible").first();
-      if ((await appSelect.count()) > 0) {
-        await appSelect.focus().catch(() => {});
-        await page.waitForTimeout(250);
+      // Open a real floating popover/dropdown menu (Filters or Radix menu/listbox trigger)
+      // so the screenshot captures an actual open floating surface instead of a native OS <select>.
+      const filtersTrigger = page
+        .locator("main button:visible")
+        .filter({ hasText: /^Filters\b/i })
+        .first();
+      const radixPopupTrigger = page
+        .locator(
+          'main button[aria-haspopup="menu"]:visible, main button[aria-haspopup="dialog"]:visible, main button[aria-haspopup="listbox"]:visible, main [role="combobox"]:visible',
+        )
+        .first();
+      let openedFloatingMenu = false;
+      if ((await filtersTrigger.count().catch(() => 0)) > 0) {
+        await filtersTrigger.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        openedFloatingMenu =
+          (await page
+            .locator('[role="dialog"]:visible, [role="menu"]:visible, [role="listbox"]:visible, [data-radix-popper-content-wrapper]:visible')
+            .count()
+            .catch(() => 0)) > 0;
+      }
+      if (!openedFloatingMenu && (await radixPopupTrigger.count().catch(() => 0)) > 0) {
+        await radixPopupTrigger.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        openedFloatingMenu =
+          (await page
+            .locator('[role="dialog"]:visible, [role="menu"]:visible, [role="listbox"]:visible, [data-radix-popper-content-wrapper]:visible')
+            .count()
+            .catch(() => 0)) > 0;
+      }
+      if (openedFloatingMenu) {
         await recordShot({
           id: "applications-dropdown-1280x720",
           area: "applications",
           screen: "Applications",
-          state: "status-dropdown-focused",
+          state: "open-filters-popover",
           theme: "light",
           viewport: "1280x720",
           fileName: "evidence-applications-dropdown-1280x720.png",
           keepFocus: true,
           keepOverlay: true,
         });
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(200);
+      } else {
+        const appSelect = page.locator("main select:visible").first();
+        if ((await appSelect.count()) > 0) {
+          await appSelect.focus().catch(() => {});
+          await page.waitForTimeout(250);
+          await recordShot({
+            id: "applications-dropdown-1280x720",
+            area: "applications",
+            screen: "Applications",
+            state: "status-dropdown-focused",
+            theme: "light",
+            viewport: "1280x720",
+            fileName: "evidence-applications-dropdown-1280x720.png",
+            keepFocus: true,
+            keepOverlay: true,
+          });
+        }
       }
       const boardBtn = page
         .locator('main button:visible, main [role="tab"]:visible')
@@ -11598,12 +15433,25 @@ export async function captureFullVisualEvidence({
       hasArea("find-jobs") ||
       hasArea("shortlisted") ||
       hasArea("applications") ||
-      hasArea("needs-you")
+      hasArea("needs-you") ||
+      hasArea("job-sites") ||
+      hasArea("settings")
     ) {
       await setWindowContentSize(app, page, 1050, 760);
       if (hasArea("find-jobs")) {
         await navTo(page, "Find jobs").catch(() => {});
-        await page.waitForTimeout(350);
+        await resetPrimaryScrollTop(page).catch(() => {});
+        await page
+          .waitForFunction(
+            () =>
+              [...document.querySelectorAll('main [data-detail-body-state="loaded"]')].some(
+                (el) => !el.closest('[data-kept-route="hidden"]'),
+              ),
+            null,
+            { timeout: 2_500 },
+          )
+          .catch(() => {});
+        await page.waitForTimeout(250);
         await recordShot({
           id: "find-jobs-narrow-1050x760",
           area: "find-jobs",
@@ -11629,6 +15477,25 @@ export async function captureFullVisualEvidence({
           fileName: "evidence-shortlisted-1050x760.png",
           keepOverlay: true,
         });
+        // Open a Shortlisted job into the narrow detail sheet so the council can
+        // inspect full detail title, notices, and resume paper at 1050x760!
+        const narrowSlRow = page.locator("main [data-list-row-id]:visible").first();
+        if ((await narrowSlRow.count().catch(() => 0)) > 0) {
+          await narrowSlRow.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(450);
+          await recordShot({
+            id: "shortlisted-detail-narrow-1050x760",
+            area: "shortlisted",
+            screen: "Shortlisted",
+            state: "narrow-detail-sheet",
+            theme: "light",
+            viewport: "1050x760",
+            fileName: "evidence-shortlisted-detail-1050x760.png",
+            keepOverlay: true,
+          });
+          await dismissDetailSheetIfCovering(page);
+          await page.waitForTimeout(200);
+        }
       }
       if (hasArea("applications")) {
         await navTo(page, "Applications").catch(() => {});
@@ -11643,6 +15510,49 @@ export async function captureFullVisualEvidence({
           viewport: "1050x760",
           fileName: "evidence-applications-1050x760.png",
           resetApplicationsFilter: true,
+        });
+      }
+      if (hasArea("needs-you")) {
+        await navTo(page, "Needs you").catch(() => {});
+        await page.waitForTimeout(400);
+        await recordShot({
+          id: "needs-you-narrow-1050x760",
+          area: "needs-you",
+          screen: "Needs you",
+          state: "narrow-layout",
+          theme: "light",
+          viewport: "1050x760",
+          fileName: "evidence-needs-you-1050x760.png",
+        });
+      }
+      if (hasArea("job-sites")) {
+        await navTo(page, "Profile").catch(() => {});
+        await page.waitForTimeout(350);
+        if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
+          await page.waitForTimeout(350);
+          await recordShot({
+            id: "profile-sources-narrow-1050x760",
+            area: "job-sites",
+            screen: "Profile",
+            state: "sources-narrow-layout",
+            theme: "light",
+            viewport: "1050x760",
+            fileName: "evidence-profile-sources-1050x760.png",
+          });
+        }
+      }
+      if (hasArea("settings")) {
+        await navTo(page, "Settings").catch(() => {});
+        await page.waitForTimeout(400);
+        await resetPrimaryScrollTop(page).catch(() => {});
+        await recordShot({
+          id: "settings-narrow-1050x760",
+          area: "settings",
+          screen: "Settings",
+          state: "narrow-layout",
+          theme: "light",
+          viewport: "1050x760",
+          fileName: "evidence-settings-1050x760.png",
         });
       }
     }
@@ -11662,6 +15572,9 @@ export async function captureFullVisualEvidence({
 
     for (const target of darkTargets) {
       await navTo(page, target.screen).catch(() => {});
+      if (target.screen === "Find jobs") {
+        await resetPrimaryScrollTop(page).catch(() => {});
+      }
       await page.waitForTimeout(400);
       if (target.screen === "Shortlisted") {
         await clickShortlistMode(/^Resume$/i);
@@ -11702,7 +15615,184 @@ export async function captureFullVisualEvidence({
             keepOverlay: true,
           });
         }
+        if (await clickShortlistMode(/^Cover letter\b/i)) {
+          await recordShot({
+            id: "shortlisted-cover-letter-dark-1280x720",
+            area: "shortlisted",
+            screen: "Shortlisted",
+            state: "cover-letter-dark-mode",
+            theme: "dark",
+            viewport: "1280x720",
+            fileName: "evidence-shortlisted-cover-letter-dark-1280x720.png",
+            keepOverlay: true,
+          });
+        }
         await clickShortlistMode(/^Resume$/i);
+      }
+      if (target.screen === "Applications") {
+        const boardBtn = page
+          .locator("main button:visible")
+          .filter({ hasText: /^Board$/i })
+          .first();
+        if ((await boardBtn.count().catch(() => 0)) > 0) {
+          await boardBtn.click({ timeout: 3_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          await recordShot({
+            id: "applications-board-dark-1280x720",
+            area: "applications",
+            screen: "Applications",
+            state: "board-dark-mode",
+            theme: "dark",
+            viewport: "1280x720",
+            fileName: "evidence-applications-board-dark-1280x720.png",
+          });
+          const listBtn = page
+            .locator("main button:visible")
+            .filter({ hasText: /^List$/i })
+            .first();
+          if ((await listBtn.count().catch(() => 0)) > 0) {
+            await listBtn.click({ timeout: 3_000 }).catch(() => {});
+            await page.waitForTimeout(250);
+          }
+        }
+      }
+      if (target.screen === "Profile") {
+        for (const tab of [
+          { re: /^Work history$/i, id: "profile-experience-dark-1280x720", state: "experience-dark-mode" },
+          { re: /^Background$/i, id: "profile-background-dark-1280x720", state: "background-dark-mode" },
+          { re: /^Preferences$/i, id: "profile-preferences-dark-1280x720", state: "preferences-dark-mode" },
+          { re: /^Files$/i, id: "profile-files-dark-1280x720", state: "files-dark-mode" },
+          { re: /^Answers$/i, id: "profile-answers-dark-1280x720", state: "answers-dark-mode" },
+        ]) {
+          if (await clickProfileTab(page, tab.re)) {
+            await page.waitForTimeout(300);
+            await recordShot({
+              id: tab.id,
+              area: "profile",
+              screen: "Profile",
+              state: tab.state,
+              theme: "dark",
+              viewport: "1280x720",
+              fileName: `evidence-${tab.id}.png`,
+            });
+          }
+        }
+        await clickProfileTab(page, /^Basics$/i);
+      }
+      if (target.screen === "Settings") {
+        for (const sub of [
+          { re: /^Resumes$/i, id: "settings-resumes-dark-1280x720", state: "resumes-dark-mode" },
+          { re: /^Applying$/i, id: "settings-applying-dark-1280x720", state: "applying-dark-mode" },
+          { re: /^App & device$/i, id: "settings-app-device-dark-1280x720", state: "app-device-dark-mode" },
+        ]) {
+          const subBtn = page
+            .locator("main button:visible, main a:visible")
+            .filter({ hasText: sub.re })
+            .first();
+          if ((await subBtn.count().catch(() => 0)) > 0) {
+            await subBtn.click({ timeout: 3_000 }).catch(() => {});
+            await page.waitForTimeout(300);
+            await recordShot({
+              id: sub.id,
+              area: "settings",
+              screen: "Settings",
+              state: sub.state,
+              theme: "dark",
+              viewport: "1280x720",
+              fileName: `evidence-${sub.id}.png`,
+            });
+          }
+        }
+      }
+    }
+
+    if (hasArea("shell")) {
+      await navTo(page, "Home").catch(() => {});
+      await page.waitForTimeout(250);
+      const cmdKShortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
+      await page.keyboard.press(cmdKShortcut).catch(() => {});
+      await page.waitForTimeout(300);
+      if ((await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0) {
+        await recordShot({
+          id: "shell-command-palette-dark-1280x720",
+          area: "shell",
+          screen: "Shell",
+          state: "command-palette-dark-mode",
+          theme: "dark",
+          viewport: "1280x720",
+          fileName: "evidence-shell-command-palette-dark-1280x720.png",
+          keepFocus: true,
+          keepOverlay: true,
+        });
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(200);
+      }
+
+      const actDarkBtn = page
+        .locator('header:not(main header) button:visible, aside button:visible')
+        .filter({ hasText: /^Activity\b/i })
+        .first();
+      if ((await actDarkBtn.count().catch(() => 0)) > 0) {
+        await actDarkBtn.click({ timeout: 3_000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        await recordShot({
+          id: "shell-activity-drawer-dark-1280x720",
+          area: "shell",
+          screen: "Shell",
+          state: "activity-drawer-dark-mode",
+          theme: "dark",
+          viewport: "1280x720",
+          fileName: "evidence-shell-activity-drawer-dark-1280x720.png",
+          keepOverlay: true,
+        });
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(200);
+      }
+
+      const shortcutsBtn = page
+        .locator('[data-job-finder-sidebar-shortcuts-entry]:visible')
+        .first();
+      if ((await shortcutsBtn.count().catch(() => 0)) > 0) {
+        await shortcutsBtn.click({ timeout: 3_000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        if ((await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0) {
+          await recordShot({
+            id: "shell-shortcuts-dark-1280x720",
+            area: "shell",
+            screen: "Shell",
+            state: "shortcuts-dialog-dark-mode",
+            theme: "dark",
+            viewport: "1280x720",
+            fileName: "evidence-shell-shortcuts-dark-1280x720.png",
+            keepOverlay: true,
+          });
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+      }
+
+      const browserDarkBtn = page
+        .locator('header:not(main header) button:visible')
+        .filter({ hasText: /^Browser\b/i })
+        .first();
+      if ((await browserDarkBtn.count().catch(() => 0)) > 0) {
+        await browserDarkBtn.click({ timeout: 3_000 }).catch(() => {});
+        await page.waitForTimeout(350);
+        await recordShot({
+          id: "shell-browser-peek-dark-1280x720",
+          area: "shell",
+          screen: "Shell",
+          state: "browser-peek-dark-mode",
+          theme: "dark",
+          viewport: "1280x720",
+          fileName: "evidence-shell-browser-peek-dark-1280x720.png",
+          keepOverlay: true,
+          useCompositorCapture: true,
+        });
+        await browserDarkBtn.click({ timeout: 3_000 }).catch(async () => {
+          await page.keyboard.press("Escape").catch(() => {});
+        });
+        await page.waitForTimeout(200);
       }
     }
 
@@ -11720,6 +15810,21 @@ export async function captureFullVisualEvidence({
           await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
           await page.waitForTimeout(400);
         }
+        await page
+          .evaluate(async () => {
+            const api = window.nestor?.assistant;
+            const list = await api?.listConversations?.();
+            const match = list?.conversations?.find(
+              (c) =>
+                c.id === "dogfood_conv_checked_openings" ||
+                /Regional job sites check/i.test(c.title ?? ""),
+            );
+            if (match?.id) {
+              await api?.selectConversation?.({ conversationId: match.id });
+            }
+          })
+          .catch(() => {});
+        await page.waitForTimeout(300);
         await recordShot({
           id: "assistant-dark-1280x720",
           area: "assistant",
@@ -11734,12 +15839,130 @@ export async function captureFullVisualEvidence({
       }
     }
 
-    if (hasArea("job-sites")) {
+    // Live <HintTip> hover tooltip capture in dark mode (prefer rich non-Search `<main>` trigger)
+    {
+      await setWindowContentSize(app, page, 1280, 720);
+      const darkStartScreen = hasArea("applications")
+        ? { area: "applications", screen: "Applications" }
+        : hasArea("shortlisted")
+          ? { area: "shortlisted", screen: "Shortlisted" }
+          : { area: "home", screen: "Home" };
+      await navTo(page, darkStartScreen.screen).catch(() => {});
+      await page.waitForTimeout(300);
+      await captureRichHintTooltip({
+        id: "tooltip-dark-1280x720",
+        area: darkStartScreen.area,
+        screen: darkStartScreen.screen,
+        state: "live-hint-tooltip-dark",
+        theme: "dark",
+        fileName: "evidence-tooltip-dark-1280x720.png",
+        fallbackScreens: [
+          { area: "shortlisted", screen: "Shortlisted" },
+          { area: "needs-you", screen: "Needs you" },
+          { area: "settings", screen: "Settings" },
+        ],
+      });
+    }
+
+    // Dark mode narrow 1050x760 key screens pass
+    if (
+      hasArea("find-jobs") ||
+      hasArea("shortlisted") ||
+      hasArea("applications") ||
+      hasArea("needs-you") ||
+      hasArea("settings")
+    ) {
+      await setWindowContentSize(app, page, 1050, 760);
+      const darkNarrowTargets = [
+        { area: "find-jobs", id: "find-jobs-dark-1050x760", screen: "Find jobs", fileName: "evidence-find-jobs-dark-1050x760.png" },
+        { area: "shortlisted", id: "shortlisted-dark-1050x760", screen: "Shortlisted", fileName: "evidence-shortlisted-dark-1050x760.png", keepOverlay: true },
+        { area: "applications", id: "applications-dark-1050x760", screen: "Applications", fileName: "evidence-applications-dark-1050x760.png", resetApplicationsFilter: true },
+        { area: "needs-you", id: "needs-you-dark-1050x760", screen: "Needs you", fileName: "evidence-needs-you-dark-1050x760.png" },
+        { area: "settings", id: "settings-dark-1050x760", screen: "Settings", fileName: "evidence-settings-dark-1050x760.png" },
+      ].filter((t) => hasArea(t.area));
+      for (const dt of darkNarrowTargets) {
+        await navTo(page, dt.screen).catch(() => {});
+        await page.waitForTimeout(350);
+        if (dt.screen === "Shortlisted") {
+          await ensureShortlistedPopulatedTab(page);
+          await clickShortlistMode(/^Resume$/i);
+        } else if (dt.screen === "Applications") {
+          await ensureApplicationsAllFilter(page);
+        } else if (dt.screen === "Settings" || dt.screen === "Find jobs") {
+          await resetPrimaryScrollTop(page).catch(() => {});
+        }
+        await recordShot({
+          id: dt.id,
+          area: dt.area,
+          screen: dt.screen,
+          state: "dark-narrow-layout",
+          theme: "dark",
+          viewport: "1050x760",
+          fileName: dt.fileName,
+          keepOverlay: Boolean(dt.keepOverlay),
+          resetApplicationsFilter: Boolean(dt.resetApplicationsFilter),
+        });
+      }
+    }
+
+    // Dark mode wide 1440x900 key screens pass (actual height reported honestly)
+    if (
+      hasArea("home") ||
+      hasArea("find-jobs") ||
+      hasArea("shortlisted") ||
+      hasArea("applications") ||
+      hasArea("settings")
+    ) {
       await setWindowContentSize(app, page, 1440, 900);
+      const darkWideTargets = [
+        { area: "home", id: "home-dark-1440x900", screen: "Home", fileName: "evidence-home-dark-1440x900.png" },
+        { area: "find-jobs", id: "find-jobs-dark-1440x900", screen: "Find jobs", fileName: "evidence-find-jobs-dark-1440x900.png" },
+        { area: "shortlisted", id: "shortlisted-dark-1440x900", screen: "Shortlisted", fileName: "evidence-shortlisted-dark-1440x900.png", keepOverlay: true },
+        { area: "applications", id: "applications-dark-1440x900", screen: "Applications", fileName: "evidence-applications-dark-1440x900.png", resetApplicationsFilter: true },
+        { area: "settings", id: "settings-dark-1440x900", screen: "Settings", fileName: "evidence-settings-dark-1440x900.png" },
+      ].filter((t) => hasArea(t.area));
+      for (const dw of darkWideTargets) {
+        await navTo(page, dw.screen).catch(() => {});
+        await page.waitForTimeout(350);
+        if (dw.screen === "Shortlisted") {
+          await ensureShortlistedPopulatedTab(page);
+          await clickShortlistMode(/^Resume$/i);
+        } else if (dw.screen === "Applications") {
+          await ensureApplicationsAllFilter(page);
+        } else if (dw.screen === "Settings" || dw.screen === "Find jobs") {
+          await resetPrimaryScrollTop(page).catch(() => {});
+        }
+        await recordShot({
+          id: dw.id,
+          area: dw.area,
+          screen: dw.screen,
+          state: "dark-wide-layout",
+          theme: "dark",
+          viewport: "1440x900",
+          fileName: dw.fileName,
+          keepOverlay: Boolean(dw.keepOverlay),
+          resetApplicationsFilter: Boolean(dw.resetApplicationsFilter),
+        });
+      }
+    }
+
+    if (hasArea("job-sites")) {
+      await setWindowContentSize(app, page, 1280, 720);
       await navTo(page, "Profile").catch(() => {});
       await page.waitForTimeout(400);
       if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
         await page.waitForTimeout(350);
+        await recordShot({
+          id: "profile-sources-dark-1280x720",
+          area: "job-sites",
+          screen: "Profile",
+          state: "sources-dark-mode",
+          theme: "dark",
+          viewport: "1280x720",
+          fileName: "evidence-profile-sources-dark-1280x720.png",
+        });
+        await setWindowContentSize(app, page, 1440, 900);
+        await page.waitForTimeout(300);
         await recordShot({
           id: "profile-sources-dark-1440x900",
           area: "job-sites",
@@ -11828,6 +16051,14 @@ export async function runGateD_SmoothnessClip({
   } else if (initialScreen === "Profile" && activeAreas?.has("job-sites")) {
     await clickProfileTab(page, /^(?:Job sites|Sources)$/i);
   }
+  if (wantShortlisted && initialScreen !== "Shortlisted") {
+    // Ensure Shortlisted isn't left in bulk Select mode from earlier gates
+    await navTo(page, "Shortlisted").catch(() => {});
+    await page.waitForTimeout(200);
+    await ensureShortlistedPopulatedTab(page);
+    await navTo(page, initialScreen).catch(() => {});
+    await page.waitForTimeout(200);
+  }
   await resetPrimaryScrollTop(page);
   await moveMouseToScrollableMain(page);
 
@@ -11847,10 +16078,16 @@ export async function runGateD_SmoothnessClip({
       `frame-${String(idx).padStart(5, "0")}.jpg`,
     );
     try {
-      writeFileSync(frameFile, Buffer.from(event.data, "base64"));
-      capturedFrames.push({ file: frameFile, tsMs, receivedAtMs });
+      // Buffer JPEG payloads in memory during the 10s capture so synchronous
+      // disk writes never stall CDP frame acks or wheel-step pacing mid-clip.
+      capturedFrames.push({
+        file: frameFile,
+        buf: Buffer.from(event.data, "base64"),
+        tsMs,
+        receivedAtMs,
+      });
     } catch {
-      /* ignore transient frame write error */
+      /* ignore transient frame decode error */
     }
     await cdp
       .send("Page.screencastFrameAck", { sessionId: event.sessionId })
@@ -11867,6 +16104,103 @@ export async function runGateD_SmoothnessClip({
   const targetMs = Math.max(8, Math.min(12, durationSeconds)) * 1000;
   const scrollMotionByScreen = [];
   const workloadDuringClip = [];
+  const inputEvents = [];
+  const routeSwitches = [];
+  const screenToRoutePath = {
+    Home: "/job-finder/home",
+    Profile: "/job-finder/profile",
+    "Find jobs": "/job-finder/discovery",
+    Shortlisted: "/job-finder/review-queue",
+    Applications: "/job-finder/applications",
+    "Needs you": "/job-finder/actions",
+    Settings: "/job-finder/settings",
+  };
+  const recordInputEvent = (kind, screen, detail = null) => {
+    const tsMs = Date.now();
+    inputEvents.push({
+      tsMs,
+      offsetMs: Math.max(0, tsMs - startedAt),
+      kind,
+      screen,
+      ...(detail ? { detail } : {}),
+    });
+    return tsMs;
+  };
+  let lastWheelEventTsMs = 0;
+  // Let Chromium's 250ms synthetic CDP wheel-latch gesture close before clicking
+  // a navigation or row button (matching realistic pointer movement off the list
+  // and preventing Chromium's Page.startScreencast from stalling 240-450ms while
+  // the actual window already painted in ~16ms).
+  const settleWheelLatch = async (screenLabel) => {
+    if (!lastWheelEventTsMs) return;
+    const elapsed = Date.now() - lastWheelEventTsMs;
+    if (elapsed < 280) {
+      const waitMs = 280 - elapsed;
+      recordInputEvent("wheel_settle", screenLabel, { waitMs });
+      await page.waitForTimeout(waitMs);
+    }
+  };
+  const runTimedNav = async (screenLabel, phaseDetail = null) => {
+    await settleWheelLatch(screenLabel);
+    let clickTsMs = null;
+    const navResult = await clickNavFast(page, screenLabel, {
+      cdp,
+      onBeforeClick: () => {
+        clickTsMs = recordInputEvent(
+          "nav_start",
+          screenLabel,
+          phaseDetail ? { phase: phaseDetail } : null,
+        );
+        return clickTsMs;
+      },
+    });
+    const navDoneTsMs = Date.now();
+    if (!navResult?.clicked || clickTsMs === null) {
+      return null;
+    }
+    const routePath = screenToRoutePath[screenLabel] ?? null;
+    let feedbackMs = null;
+    let meaningfulPaintMs = null;
+    if (routePath) {
+      const perfMarks = await page
+        .evaluate((p) => {
+          const starts = performance.getEntriesByName(
+            `job-finder:route:${p}:navigation-start`,
+          );
+          const feedbacks = performance.getEntriesByName(
+            `job-finder:route:${p}:feedback-committed`,
+          );
+          const paints = performance.getEntriesByName(
+            `job-finder:route:${p}:meaningful-paint`,
+          );
+          const s = starts.at(-1);
+          const f = feedbacks.at(-1);
+          const mp = paints.at(-1);
+          return {
+            feedbackMs:
+              s && f && f.startTime >= s.startTime
+                ? Math.round((f.startTime - s.startTime) * 10) / 10
+                : null,
+            meaningfulPaintMs:
+              s && mp && mp.startTime >= s.startTime
+                ? Math.round((mp.startTime - s.startTime) * 10) / 10
+                : null,
+          };
+        }, routePath)
+        .catch(() => ({ feedbackMs: null, meaningfulPaintMs: null }));
+      feedbackMs = perfMarks.feedbackMs;
+      meaningfulPaintMs = perfMarks.meaningfulPaintMs;
+    }
+    routeSwitches.push({
+      route: routePath ?? screenLabel,
+      screen: screenLabel,
+      clickTsMs,
+      navDoneTsMs,
+      feedbackMs,
+      ...(meaningfulPaintMs !== null ? { meaningfulPaintMs } : {}),
+    });
+    return clickTsMs;
+  };
   let wheelTransport = "cdp";
   const fallbackWorkload = () => ({
     running: false,
@@ -11884,6 +16218,7 @@ export async function runGateD_SmoothnessClip({
   const dispatchWheelStep = async (point, deltaY) => {
     const x = Math.round(point?.x ?? 640);
     const y = Math.round(point?.y ?? 360);
+    lastWheelEventTsMs = Date.now();
     if (wheelTransport === "cdp") {
       try {
         await cdp.send("Input.dispatchMouseEvent", {
@@ -11958,15 +16293,70 @@ export async function runGateD_SmoothnessClip({
       })
       .catch(() => ({ found: false, scrollTop: 0, maxScrollTop: 0, targetPoint: { x: 900, y: 420 } }));
 
+  const skippedEmptyPanes = [];
+
   const scrollSmoothlyUntil = async (
     screenLabel,
     deadlineMs,
     { readScroll = () => readPrimaryScrollTop(page) } = {},
   ) => {
     const startWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
-    const startSnap = await readScroll();
+    let startSnap = await readScroll();
+    // Skip no-op wheel loops on empty non-scrollable panes (e.g. Shortlisted
+    // on a real profile with 0 shortlisted jobs), which otherwise stall CDP
+    // screencast for seconds because zero pixels change on a static empty screen.
+    if (shouldSkipEmptySmoothnessPane(startSnap)) {
+      await page.waitForTimeout(100);
+      startSnap = await readScroll();
+    }
+    if (shouldSkipEmptySmoothnessPane(startSnap)) {
+      const endWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
+      skippedEmptyPanes.push(screenLabel);
+      scrollMotionByScreen.push({
+        screen: screenLabel,
+        wheelSteps: 0,
+        reversals: 0,
+        scrollable: false,
+        maxScrollablePx: 0,
+        minScrollTop: startSnap?.scrollTop ?? 0,
+        maxScrollTop: startSnap?.scrollTop ?? 0,
+        displacementPx: 0,
+        skippedEmpty: true,
+      });
+      workloadDuringClip.push({
+        screen: screenLabel,
+        start: startWorkload,
+        end: endWorkload,
+        activeDuringScreen: Boolean(
+          startWorkload.running ||
+            endWorkload.running ||
+            startWorkload.fitRunning ||
+            endWorkload.fitRunning ||
+            endWorkload.sourcesDone !== startWorkload.sourcesDone ||
+            endWorkload.found !== startWorkload.found ||
+            endWorkload.added !== startWorkload.added ||
+            endWorkload.scored !== startWorkload.scored ||
+            endWorkload.fitCounts.checking !== startWorkload.fitCounts.checking ||
+            endWorkload.fitCounts.rechecking !== startWorkload.fitCounts.rechecking,
+        ),
+        deltas: {
+          sourcesDone: endWorkload.sourcesDone - startWorkload.sourcesDone,
+          found: endWorkload.found - startWorkload.found,
+          added: endWorkload.added - startWorkload.added,
+          scored: endWorkload.scored - startWorkload.scored,
+          fitChecking: endWorkload.fitCounts.checking - startWorkload.fitCounts.checking,
+          fitRechecking:
+            endWorkload.fitCounts.rechecking - startWorkload.fitCounts.rechecking,
+        },
+      });
+      return { skippedEmpty: true };
+    }
     const wheelPoint = startSnap.targetPoint ?? { x: 640, y: 360 };
     await page.mouse.move(wheelPoint.x, wheelPoint.y).catch(() => {});
+    recordInputEvent("scroll_start", screenLabel, {
+      scrollTop: startSnap.scrollTop,
+      maxScrollTop: startSnap.maxScrollTop,
+    });
     let foundScrollable = Boolean(startSnap.found);
     let minScrollTop = startSnap.scrollTop;
     let maxScrollTopObserved = startSnap.scrollTop;
@@ -11994,6 +16384,10 @@ export async function runGateD_SmoothnessClip({
       });
       if (decision.reversed) {
         reversals += 1;
+        recordInputEvent("scroll_reversal", screenLabel, {
+          direction: decision.direction,
+          scrollTop: curScrollTop,
+        });
       }
       direction = decision.direction;
       await dispatchWheelStep(wheelPoint, decision.deltaY);
@@ -12005,7 +16399,7 @@ export async function runGateD_SmoothnessClip({
           curScrollTop + decision.deltaY,
         ),
       );
-      if (step % 2 === 0) {
+      if (step % 4 === 0) {
         const cur = await readScroll();
         if (cur.found) foundScrollable = true;
         curScrollTop = cur.scrollTop;
@@ -12028,13 +16422,23 @@ export async function runGateD_SmoothnessClip({
         prevSampledTop = cur.scrollTop;
       }
       const elapsed = Date.now() - tickStart;
-      const waitMs = Math.min(Math.max(0, 16 - elapsed), Math.max(0, deadlineMs - Date.now()));
+      // Steady ~30Hz cadence (33ms) with a 16ms floor after slow reads so wheel
+      // events align cleanly with 30fps playback instead of bursting 4-6× in one frame.
+      const waitMs = Math.min(
+        Math.max(16, 33 - elapsed),
+        Math.max(0, deadlineMs - Date.now()),
+      );
       if (waitMs > 0) {
         await page.waitForTimeout(waitMs);
       }
     }
 
     const endSnap = await readScroll();
+    recordInputEvent("scroll_end", screenLabel, {
+      steps: step,
+      reversals,
+      scrollTop: endSnap.scrollTop,
+    });
     const endWorkload = await readSearchSnapshot(page).catch(fallbackWorkload);
     if (endSnap.found) foundScrollable = true;
     minScrollTop = Math.min(minScrollTop, endSnap.scrollTop);
@@ -12078,6 +16482,7 @@ export async function runGateD_SmoothnessClip({
           endWorkload.fitCounts.rechecking - startWorkload.fitCounts.rechecking,
       },
     });
+    return { skippedEmpty: false };
   };
 
   const shortlistedSwitchDuringClip = {
@@ -12087,59 +16492,149 @@ export async function runGateD_SmoothnessClip({
     rowIds: [],
     settledRowIds: [],
   };
+  // Separate Shortlisted list and Shortlisted:paper with Applications so every
+  // scroll pane starts after a real click (resetting Chromium's 250ms synthetic
+  // CDP wheel-latch timer cleanly and leaving us right on Shortlisted for the
+  // 3 resume-switch clicks with zero extra navigation).
   const clipSegments = [];
   if (wantFindJobs) clipSegments.push("Find jobs");
-  if (wantShortlisted) {
-    clipSegments.push("Shortlisted");
-    clipSegments.push("Shortlisted:paper");
-  }
+  if (wantShortlisted) clipSegments.push("Shortlisted");
   if (wantApplications) clipSegments.push("Applications");
+  if (wantShortlisted) clipSegments.push("Shortlisted:paper");
   if (wantOnlyCustomScreen) clipSegments.push(initialScreen);
 
   try {
     const reserveSwitchMs = wantShortlisted ? 2_400 : 0;
     const scrollBudgetMs = Math.max(5_000, targetMs - reserveSwitchMs);
-    const perSegmentMs = Math.max(
-      1_400,
-      Math.floor(scrollBudgetMs / Math.max(1, clipSegments.length)),
-    );
+    let shortlistedEmpty = false;
+    let lastPopulatedSegment = null;
 
     for (let idx = 0; idx < clipSegments.length; idx += 1) {
       const seg = clipSegments[idx];
+      if (seg === "Shortlisted:paper" && shortlistedEmpty) {
+        skippedEmptyPanes.push("Shortlisted:paper");
+        scrollMotionByScreen.push({
+          screen: "Shortlisted:paper",
+          wheelSteps: 0,
+          reversals: 0,
+          scrollable: false,
+          maxScrollablePx: 0,
+          minScrollTop: 0,
+          maxScrollTop: 0,
+          displacementPx: 0,
+          skippedEmpty: true,
+        });
+        continue;
+      }
+      const remainingSegments = Math.max(1, clipSegments.length - idx);
+      const remainingBudgetMs = Math.max(0, startedAt + scrollBudgetMs - Date.now());
+      if (remainingBudgetMs <= 0) break;
+      const segBudgetMs = Math.max(
+        1_400,
+        Math.floor(remainingBudgetMs / remainingSegments),
+      );
       const segDeadline =
         idx === clipSegments.length - 1
           ? startedAt + scrollBudgetMs
-          : Math.min(startedAt + scrollBudgetMs, Date.now() + perSegmentMs);
+          : Math.min(startedAt + scrollBudgetMs, Date.now() + segBudgetMs);
       if (Date.now() >= segDeadline) break;
 
       if (seg === "Find jobs") {
         if (idx > 0) {
-          await clickNavFast(page, "Find jobs");
+          await runTimedNav("Find jobs");
           await ensureFindJobsScrollableFilter(page);
           await resetPrimaryScrollTop(page);
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
+          recordInputEvent("nav_done", "Find jobs");
         }
-        await scrollSmoothlyUntil("Find jobs", segDeadline);
+        const res = await scrollSmoothlyUntil("Find jobs", segDeadline);
+        if (!res?.skippedEmpty) lastPopulatedSegment = "Find jobs";
       } else if (seg === "Shortlisted") {
         if (idx > 0) {
-          await clickNavFast(page, "Shortlisted");
+          await runTimedNav("Shortlisted");
           await ensureShortlistedPopulatedTab(page);
           await resetPrimaryScrollTop(page);
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
+          recordInputEvent("nav_done", "Shortlisted");
         }
-        await scrollSmoothlyUntil("Shortlisted", segDeadline);
+        const res = await scrollSmoothlyUntil("Shortlisted", segDeadline);
+        if (res?.skippedEmpty) {
+          shortlistedEmpty = true;
+        } else {
+          lastPopulatedSegment = "Shortlisted";
+        }
       } else if (seg === "Shortlisted:paper") {
-        await scrollSmoothlyUntil("Shortlisted:paper", segDeadline, {
+        if (idx > 0 && clipSegments[idx - 1] !== "Shortlisted") {
+          await runTimedNav("Shortlisted", "paper");
+          await ensureShortlistedPopulatedTab(page);
+          await resetPrimaryScrollTop(page);
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
+          recordInputEvent("nav_done", "Shortlisted", { phase: "paper" });
+        }
+        const res = await scrollSmoothlyUntil("Shortlisted:paper", segDeadline, {
           readScroll: readResumePaperScrollTop,
         });
+        if (!res?.skippedEmpty) lastPopulatedSegment = "Shortlisted:paper";
       } else if (seg === "Applications") {
         if (idx > 0) {
-          await clickNavFast(page, "Applications");
+          await runTimedNav("Applications");
           await ensureApplicationsAllFilter(page);
           await resetPrimaryScrollTop(page);
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
+          recordInputEvent("nav_done", "Applications");
         }
-        await scrollSmoothlyUntil("Applications", segDeadline);
+        const res = await scrollSmoothlyUntil("Applications", segDeadline);
+        if (!res?.skippedEmpty) lastPopulatedSegment = "Applications";
       } else {
-        await scrollSmoothlyUntil(seg, segDeadline);
+        const res = await scrollSmoothlyUntil(seg, segDeadline);
+        if (!res?.skippedEmpty) {
+          lastPopulatedSegment = seg;
+        } else {
+          // Non-scrollable isolated screen (e.g. Needs you with <= 3 open cards on real data):
+          // exercise real sub-tab transitions and any scrollable sub-tab so the clip captures live motion.
+          const tabPatterns = [
+            /^Saved answers(?:\s|\d|$)/i,
+            /^By application(?:\s|\d|$)/i,
+            /^All items(?:\s|\d|$)/i,
+            /^Workbench(?:\s|\d|$)/i,
+          ];
+          for (const pat of tabPatterns) {
+            if (Date.now() >= segDeadline) break;
+            const tabLoc = page
+              .locator('main [role="radio"]:visible, main [role="tab"]:visible, main a:visible, main button:visible')
+              .filter({ hasText: pat })
+              .first();
+            if ((await tabLoc.count().catch(() => 0)) > 0) {
+              const tabText = (await tabLoc.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+              recordInputEvent("tab_click", seg, { tab: tabText });
+              await tabLoc.click({ timeout: 3_000 }).catch(() => {});
+              await page.waitForTimeout(350);
+              const subSnap = await readPrimaryScrollTop(page);
+              if (!shouldSkipEmptySmoothnessPane(subSnap)) {
+                if (Date.now() < segDeadline) {
+                  await scrollSmoothlyUntil(`${seg}:${tabText}`, segDeadline);
+                }
+              }
+            }
+          }
+        }
       }
+    }
+
+    // Reallocate any time saved by skipping empty panes into a populated pane
+    // so the clip still measures real continuous motion across the target window.
+    if (
+      Date.now() < startedAt + scrollBudgetMs - 300 &&
+      (lastPopulatedSegment || wantFindJobs || wantApplications)
+    ) {
+      const fillScreen =
+        lastPopulatedSegment && lastPopulatedSegment !== "Shortlisted:paper"
+          ? lastPopulatedSegment
+          : wantApplications
+            ? "Applications"
+            : "Find jobs";
+      await clickNavFast(page, fillScreen, { cdp });
+      await scrollSmoothlyUntil(fillScreen, startedAt + scrollBudgetMs);
     }
 
     if (wantShortlisted) {
@@ -12148,15 +16643,71 @@ export async function runGateD_SmoothnessClip({
         switchStartMs + reserveSwitchMs,
         startedAt + targetMs,
       );
-      await clickNavFast(page, "Shortlisted");
-      await ensureShortlistedPopulatedTab(page);
-      await resetPrimaryScrollTop(page);
-      const switchRows = page.locator("main [data-list-row-id]:visible");
-      const availSwitchRows = Math.min(3, await switchRows.count().catch(() => 0));
+      let availSwitchRows = 0;
+      let switchRows = page.locator("main [data-list-row-id]:visible");
+      let switchIndices = [];
+      if (!shortlistedEmpty) {
+        if (clipSegments[clipSegments.length - 1] !== "Shortlisted:paper") {
+          await runTimedNav("Shortlisted", "switch");
+          await ensureShortlistedPopulatedTab(page);
+          await resetPrimaryScrollTop(page, { skipResumeDesk: true });
+          recordInputEvent("nav_done", "Shortlisted", { phase: "switch" });
+        } else {
+          await exitListSelectModeIfActive(page);
+          // Leave `[data-resume-desk]` at its current page (e.g. Page 2 of Job 1)
+          // so the Shortlisted row click itself genuinely exercises synchronized
+          // page-indicator reset to Page 1 of Job 2.
+          await resetPrimaryScrollTop(page, { skipResumeDesk: true });
+        }
+        switchRows = page.locator("main [data-list-row-id]:visible");
+        const visibleCount = await switchRows.count().catch(() => 0);
+        // Pick up to 3 DISTINCT rows starting with a row DIFFERENT from the
+        // currently active row so Click 1 is a genuine job switch, not a no-op re-click!
+        const activeJobId = await page
+          .evaluate(() => {
+            const pane = [...document.querySelectorAll("main [data-resume-job-id]")].find(
+              (el) => !el.closest('[data-kept-route="hidden"]'),
+            );
+            return pane?.getAttribute("data-resume-job-id") ?? null;
+          })
+          .catch(() => null);
+        const visibleIds = [];
+        for (let k = 0; k < Math.min(6, visibleCount); k += 1) {
+          const rid = await switchRows.nth(k).getAttribute("data-list-row-id").catch(() => null);
+          visibleIds.push({ idx: k, rid });
+        }
+        const nonActive = visibleIds.filter((item) => item.rid !== activeJobId);
+        const activeEntry = visibleIds.find((item) => item.rid === activeJobId);
+        const ordered = [...nonActive, ...(activeEntry ? [activeEntry] : [])];
+        const seenIds = new Set();
+        for (const item of ordered) {
+          if (switchIndices.length >= 3) break;
+          if (item.rid && seenIds.has(item.rid)) continue;
+          if (item.rid) seenIds.add(item.rid);
+          switchIndices.push(item.idx);
+        }
+        availSwitchRows = switchIndices.length;
+      }
+      if (availSwitchRows === 0) {
+        const fallbackScreen =
+          lastPopulatedSegment &&
+          lastPopulatedSegment !== "Shortlisted" &&
+          lastPopulatedSegment !== "Shortlisted:paper"
+            ? lastPopulatedSegment
+            : wantApplications
+              ? "Applications"
+              : "Find jobs";
+        await runTimedNav(fallbackScreen, "fallback");
+        recordInputEvent("nav_done", fallbackScreen, { phase: "fallback" });
+        await scrollSmoothlyUntil(fallbackScreen, switchDeadline);
+      }
+      if (availSwitchRows > 0) {
+        await settleWheelLatch("Shortlisted");
+      }
       for (let i = 0; i < availSwitchRows; i += 1) {
         const isLastClick = i === availSwitchRows - 1;
         await dismissDetailSheetIfCovering(page);
-        const targetRow = switchRows.nth(i);
+        const targetRow = switchRows.nth(switchIndices[i]);
         const rid = await targetRow.getAttribute("data-list-row-id").catch(() => null);
         const expectedTitle = await targetRow
           .evaluate((el) => {
@@ -12169,6 +16720,7 @@ export async function runGateD_SmoothnessClip({
           .catch(() => "");
         let clickedOk = false;
         try {
+          recordInputEvent("row_click", "Shortlisted", { rowId: rid, index: i });
           await targetRow.click({ timeout: 3_000 });
           clickedOk = true;
         } catch {
@@ -12229,6 +16781,7 @@ export async function runGateD_SmoothnessClip({
             .then(() => true)
             .catch(() => false);
           if (settled) {
+            recordInputEvent("row_settled", "Shortlisted", { rowId: rid, index: i });
             shortlistedSwitchDuringClip.switchSettledCount += 1;
             if (rid) shortlistedSwitchDuringClip.settledRowIds.push(rid);
           }
@@ -12241,10 +16794,21 @@ export async function runGateD_SmoothnessClip({
           const paperSnap = await readResumePaperScrollTop();
           const pt = paperSnap.targetPoint ?? { x: 900, y: 420 };
           await page.mouse.move(pt.x, pt.y).catch(() => {});
+          recordInputEvent("scroll_start", "Shortlisted:paper", {
+            phase: "trailing_settle",
+            scrollTop: paperSnap.scrollTop,
+            maxScrollTop: paperSnap.maxScrollTop,
+          });
           for (let t = 0; t < 8; t += 1) {
             await dispatchWheelStep(pt, 24);
             await page.waitForTimeout(16);
           }
+          const trailingEnd = await readResumePaperScrollTop();
+          recordInputEvent("scroll_end", "Shortlisted:paper", {
+            phase: "trailing_settle",
+            steps: 8,
+            scrollTop: trailingEnd.scrollTop,
+          });
           await page.waitForTimeout(120);
         } else {
           const remainingForRest = switchDeadline - Date.now() - 750;
@@ -12256,6 +16820,17 @@ export async function runGateD_SmoothnessClip({
   } finally {
     await cdp.send("Page.stopScreencast").catch(() => {});
     await cdp.detach().catch(() => {});
+  }
+
+  for (const frame of capturedFrames) {
+    if (frame.buf) {
+      try {
+        writeFileSync(frame.file, frame.buf);
+      } catch {
+        /* ignore transient frame flush error */
+      }
+      frame.buf = null;
+    }
   }
 
   const endedAt = Date.now();
@@ -12282,6 +16857,22 @@ export async function runGateD_SmoothnessClip({
         ? 0
         : Math.max(0, Math.round((f.tsMs - sortedFrames[idx - 1].tsMs) * 100) / 100),
   }));
+  const gapBreakdown = classifySmoothnessGaps(
+    frameTimestamps,
+    inputEvents,
+    startedAt,
+  );
+  // Pair each route switch click timestamp with the FIRST compositor frame whose
+  // CAPTURE timestamp (`f.tsMs`) is `>= sw.clickTsMs` to report true `clickToPaintMs`.
+  const enrichedRouteSwitches = pairRouteSwitchesWithFrames(
+    routeSwitches,
+    sortedFrames,
+  );
+  const routeSwitchSummary = evaluateRouteSwitchTelemetry(enrichedRouteSwitches);
+  const routeSwitchTelemetry = {
+    ...routeSwitchSummary,
+    switches: enrichedRouteSwitches,
+  };
   writeFileSync(
     frameTimestampsPath,
     JSON.stringify(
@@ -12292,6 +16883,12 @@ export async function runGateD_SmoothnessClip({
         capturedSpanMs,
         trailingGapMs,
         wheelTransport,
+        midScrollMaxGapMs: gapBreakdown.midScrollMaxGapMs,
+        transitionMaxGapMs: gapBreakdown.transitionMaxGapMs,
+        midScrollOver100msCount: gapBreakdown.midScrollOver100msCount,
+        classifiedOver100ms: gapBreakdown.classifiedOver100ms,
+        routeSwitchTelemetry,
+        inputEvents,
         frames: frameTimestamps,
       },
       null,
@@ -12369,12 +16966,20 @@ export async function runGateD_SmoothnessClip({
         interFrameMaxGapMs,
         trailingGapMs,
         maxGapMs,
+        midScrollMaxGapMs: gapBreakdown.midScrollMaxGapMs,
+        transitionMaxGapMs: gapBreakdown.transitionMaxGapMs,
+        midScrollOver100msCount: gapBreakdown.midScrollOver100msCount,
+        classifiedOver100ms: gapBreakdown.classifiedOver100ms,
+        routeSwitchTelemetry,
+        inputEventsCount: inputEvents.length,
+        inputEvents,
         stutterFrames,
         stutterPct,
         perFrameGapsMs,
         wheelTransport,
         frameTimestampsPath,
         scrollMotionByScreen,
+        skippedEmptyPanes,
         shortlistedSwitchDuringClip,
         switchSettledCount: shortlistedSwitchDuringClip.switchSettledCount,
         workloadDuringClip,
@@ -12390,8 +16995,10 @@ export async function runGateD_SmoothnessClip({
   );
 
   const expectedPaneNames = new Set(clipSegments);
-  const targetPaneMotion = scrollMotionByScreen.filter((s) =>
-    expectedPaneNames.has(s.screen),
+  const targetPaneMotion = scrollMotionByScreen.filter(
+    (s) =>
+      expectedPaneNames.has(s.screen) ||
+      [...expectedPaneNames].some((name) => s.screen.startsWith(`${name}:`)),
   );
   const scrollableScreens = targetPaneMotion.filter((s) => s.scrollable);
   const stalledScrollableScreens = scrollableScreens.filter(
@@ -12410,6 +17017,8 @@ export async function runGateD_SmoothnessClip({
   } else if (stalledScrollableScreens.length > 0) {
     clipStatus = "FAIL";
   } else if (switchStuck) {
+    clipStatus = "FAIL";
+  } else if (routeSwitchTelemetry.ok === false) {
     clipStatus = "FAIL";
   } else if (
     sortedFrames.length < 30 ||
@@ -12432,8 +17041,11 @@ export async function runGateD_SmoothnessClip({
         maxGapMs,
         stutterPct,
         perFrameGapsMs,
+        classifiedOver100ms: gapBreakdown.classifiedOver100ms,
+        routeSwitchTelemetry,
         wheelTransport,
         scrollMotionByScreen,
+        skippedEmptyPanes,
         stalledScrollableScreens: stalledScrollableScreens.map((s) => s.screen),
         shortlistedSwitchDuringClip,
         switchSettledCount: shortlistedSwitchDuringClip.switchSettledCount,
@@ -12443,8 +17055,8 @@ export async function runGateD_SmoothnessClip({
         encodedMp4Bytes,
         ffmpegBin,
       },
-      threshold: `frames >= 30, capturedSpan >= ${minExpectedSpanMs}ms, maxGap (incl. trailing held gap) <= 1500ms, encodedMp4Bytes > 0, Shortlisted switch settles when clicked, and every scrollable pane among [${clipSegments.join(", ")}] moves (displacementPx > 0)`,
-      detail: `${sortedFrames.length} frames over ${capturedSpanMs}ms (wall ${wallDurationMs}ms, wheel=${wheelTransport}), gaps(p50=${perFrameGapsMs.p50Ms}ms, p95=${perFrameGapsMs.p95Ms}ms, max=${maxGapMs}ms, interFrame=${interFrameMaxGapMs}ms, trailing=${trailingGapMs}ms), stutter(>100ms)=${stutterPct}%, mp4Bytes=${encodedMp4Bytes}${wantShortlisted ? `, switchSettled=${shortlistedSwitchDuringClip.switchSettledCount}/${shortlistedSwitchDuringClip.clicks}` : ""}, scroll=[${scrollMotionByScreen.map((s) => `${s.screen}:${s.displacementPx}px(rev=${s.reversals})`).join(", ")}]${stalledScrollableScreens.length ? ` [STALLED: ${stalledScrollableScreens.map((s) => s.screen).join(", ")}]` : ""} (${encoderNote})`,
+      threshold: `frames >= 30, capturedSpan >= ${minExpectedSpanMs}ms, maxGap (incl. trailing held gap) <= 1500ms, routeSwitchTelemetry.ok (clickToPaint <= 150ms, feedback <= 50ms), encodedMp4Bytes > 0, Shortlisted switch settles when clicked, and every scrollable pane among [${clipSegments.join(", ")}] moves (displacementPx > 0)`,
+      detail: `${sortedFrames.length} frames over ${capturedSpanMs}ms (wall ${wallDurationMs}ms, wheel=${wheelTransport}), gaps(p50=${perFrameGapsMs.p50Ms}ms, p95=${perFrameGapsMs.p95Ms}ms, max=${maxGapMs}ms, interFrame=${interFrameMaxGapMs}ms, trailing=${trailingGapMs}ms), routeSwitch(count=${routeSwitchTelemetry.count}, maxClickToPaint=${routeSwitchTelemetry.maxClickToPaintMs ?? "n/a"}ms, maxFeedback=${routeSwitchTelemetry.maxFeedbackMs ?? "n/a"}ms, ok=${routeSwitchTelemetry.ok}), stutter(>100ms)=${stutterPct}%, mp4Bytes=${encodedMp4Bytes}${wantShortlisted ? `, switchSettled=${shortlistedSwitchDuringClip.switchSettledCount}/${shortlistedSwitchDuringClip.clicks}` : ""}, scroll=[${scrollMotionByScreen.map((s) => `${s.screen}:${s.displacementPx}px(rev=${s.reversals})`).join(", ")}]${skippedEmptyPanes.length ? `, skippedEmptyPanes=[${skippedEmptyPanes.join(", ")}]` : ""}${stalledScrollableScreens.length ? ` [STALLED: ${stalledScrollableScreens.map((s) => s.screen).join(", ")}]` : ""} (${encoderNote})`,
       evidence: encodedMp4 ? mp4Path : manifestPath,
     }),
   ];
@@ -12595,6 +17207,7 @@ export async function collectPdfEvidenceBundle({
   dataDir,
   outDir,
   runStartedAtMs = 0,
+  liveAi = false,
   maxPdfs = 8,
 }) {
   const { generated: dbGeneratedPaths, baseResumes: baseResumePaths } =
@@ -12613,7 +17226,7 @@ export async function collectPdfEvidenceBundle({
       return {
         path: p,
         mtimeMs,
-        fresh: mtimeMs >= runStartedAtMs,
+        fresh: Boolean(liveAi) && mtimeMs >= runStartedAtMs,
       };
     })
     .sort((a, b) => Number(b.fresh) - Number(a.fresh) || b.mtimeMs - a.mtimeMs);
@@ -12640,19 +17253,32 @@ export async function collectPdfEvidenceBundle({
     const textPath = path.join(pdfsDir, `${stem}.txt`);
     writeFileSync(textPath, text, "utf8");
     const audit = auditResumeText(text);
+    const ligatureSplits = detectPdfLigatureSplits(text);
     const rendered = renderPdfPagesToPngs(item.path, pdfsDir, stem, outDir);
     records.push({
       fileName: path.basename(item.path),
       sourcePath: item.path,
       fresh: item.fresh,
+      source: item.fresh ? "current_run" : "historical_db",
+      modifiedAt: item.mtimeMs ? new Date(item.mtimeMs).toISOString() : null,
       pageCount,
       textRelativePath: path.relative(outDir, textPath).replaceAll("\\", "/"),
       textAbsolutePath: textPath,
       extractionError,
       pagePngs: rendered.pagePngs,
       renderNote: rendered.renderNote,
-      hardFailures: audit.hardFailures,
+      hardFailures: item.fresh
+        ? [
+            ...audit.hardFailures,
+            ...ligatureSplits.map((l) => ({
+              rule: l.rule,
+              excerpt: l.excerpt,
+            })),
+          ]
+        : audit.hardFailures,
       councilFlags: audit.councilFlags,
+      ligatureSplits,
+      ligatureSplitCount: ligatureSplits.length,
     });
   }
   return records;
@@ -12692,6 +17318,7 @@ export async function runGateE_OutputAudit({
 
   const allFailures = [];
   const allFlags = [];
+  const allLigatureSplits = [];
   let extractedCount = 0;
   let renderedPageCount = 0;
 
@@ -12703,10 +17330,19 @@ export async function runGateE_OutputAudit({
       const { text, pageCount } = await extractPdfInfo(pdfPath);
       extractedCount += 1;
       const audit = auditResumeText(text);
+      const ligatureSplits = detectPdfLigatureSplits(text);
       const rendered = renderPdfPagesToPngs(pdfPath, pdfsDir, stem, outDir);
       renderedPageCount += rendered.pagePngs.length;
       for (const f of audit.hardFailures) {
         allFailures.push({ file: path.basename(pdfPath), ...f });
+      }
+      for (const ls of ligatureSplits) {
+        allLigatureSplits.push({ file: path.basename(pdfPath), ...ls });
+        allFailures.push({
+          file: path.basename(pdfPath),
+          rule: ls.rule,
+          excerpt: ls.excerpt,
+        });
       }
       for (const fl of audit.councilFlags) {
         allFlags.push({ file: path.basename(pdfPath), ...fl });
@@ -12716,6 +17352,7 @@ export async function runGateE_OutputAudit({
         "",
         `- Pages: ${pageCount}`,
         `- Hard failures: ${audit.hardFailures.length ? audit.hardFailures.map((f) => `${f.rule} ("${f.excerpt}")`).join(", ") : "none"}`,
+        `- Ligature splits (fi/fl/ffi/ffl): ${ligatureSplits.length ? ligatureSplits.map((l) => `"${l.excerpt}"`).join(", ") : "none"}`,
         `- Council review flags: ${audit.councilFlags.length ? audit.councilFlags.map((f) => `${f.rule} ("${f.excerpt}")`).join(", ") : "none"}`,
         `- Page PNGs: ${rendered.pagePngs.length ? rendered.pagePngs.map((p) => `\`${p.relativePath}\``).join(", ") : rendered.renderNote}`,
         "",
@@ -12755,16 +17392,17 @@ export async function runGateE_OutputAudit({
         extractedCount,
         renderedPageCount,
         hardFailures: allFailures.length,
+        ligatureSplitFailures: allLigatureSplits.length,
         councilFlags: allFlags.length,
       },
       threshold:
-        "freshPdfsScanned >= 1 (app-generated only, excluding imported base CVs), extractedCount >= 1, and 0 leaked internal prompt phrases or broken starts",
+        "freshPdfsScanned >= 1 (app-generated only, excluding imported base CVs), extractedCount >= 1, 0 leaked internal prompt phrases or broken starts, and 0 PDF fi/fl ligature splits",
       detail:
         allFailures.length > 0
-          ? `FAIL: ${allFailures.map((f) => `${f.file}: ${f.rule} ("${f.excerpt}")`).join("; ")}`
+          ? `FAIL: ${allFailures.slice(0, 6).map((f) => `${f.file}: ${f.rule} ("${f.excerpt}")`).join("; ")}`
           : freshPdfs.length === 0 || extractedCount === 0
             ? `UNEXERCISED: 0 fresh app-generated PDFs after run start (${generatedPdfs.length} older generated, ${allPdfs.length - generatedPdfs.length} imported/base ignored)`
-            : `Scanned ${extractedCount}/${freshPdfs.length} fresh app-generated PDFs (${renderedPageCount} page PNGs); 0 hard failures, ${allFlags.length} council review flag(s)`,
+            : `Scanned ${extractedCount}/${freshPdfs.length} fresh app-generated PDFs (${renderedPageCount} page PNGs); 0 hard failures, 0 ligature splits, ${allFlags.length} council review flag(s)`,
       evidence: samplesPath,
     }),
   ];
@@ -13028,23 +17666,26 @@ export async function runGateF_ShellAndCompanion({
         !settingsScrollSpy?.hasNav ||
         settingsScrollSpy.activeTab === "App & device";
       const staleCheckOk =
-        !isSyntheticSeed ||
-        (!stalePairError &&
-          staleConnected &&
-          staleBannerVisible === true &&
-          settingsCalloutVisible === true &&
-          lockedBannerGeometry.length > 0 &&
-          lockedBannerGeometry.every((g) => g.ok) &&
-          settingsScrollSpyOk);
-      const companionOk =
-        Boolean(status?.relayRunning) &&
-        buildInfoMatches &&
-        staleCheckOk;
+        !stalePairError &&
+        staleConnected &&
+        staleBannerVisible === true &&
+        settingsCalloutVisible === true &&
+        lockedBannerGeometry.length > 0 &&
+        lockedBannerGeometry.every((g) => g.ok) &&
+        settingsScrollSpyOk;
+      const companionOutcome = evaluateCompanionStalenessOutcome({
+        isSyntheticSeed,
+        relayRunning: Boolean(status?.relayRunning),
+        buildInfoMatches,
+        staleCheckOk,
+        staleConnected,
+      });
 
       results.push(
         makeGateResult("gate_f_companion_sync_and_staleness", {
-          status: companionOk ? "PASS" : "FAIL",
-          required: true,
+          status: companionOutcome.status,
+          required: companionOutcome.required,
+          ...(companionOutcome.reason ? { reason: companionOutcome.reason } : {}),
           metric: {
             getStatusMs,
             relayRunning: Boolean(status?.relayRunning),
@@ -13064,7 +17705,7 @@ export async function runGateF_ShellAndCompanion({
           },
           threshold:
             'companion.getStatus() resolves cleanly, <userData>/browser-extension/build-info.json matches bundled buildId, seeded stale browser shows the shell banner AND the Settings callout, the shell banner sits fully below the header with the locked <main> unscrolled and the screen inside the window on Shortlisted, Applications, Find jobs and Profile (S5), and programmatic scroll to the Settings update callout activates "App & device" (aria-current="location")',
-          detail: `relayRunning=${Boolean(status?.relayRunning)} (${getStatusMs}ms), buildId(bundle=${bundledBuildId ?? "none"}, userData=${userDataBuildId ?? "none"}, match=${buildInfoMatches}), staleAlert(connected=${staleConnected}, shellBanner=${staleBannerVisible}, settingsCallout=${settingsCalloutVisible}, settingsScrollSpy=${settingsScrollSpy?.activeTab ?? "none"}${!settingsScrollSpyOk ? " [expected App & device]" : ""}, lockedBanner=${lockedBannerGeometry.map((g) => `${g.screen}:${g.ok ? "ok" : `CLIPPED(top=${g.bannerTop}<clip=${g.clipTop}+4,scrollTop=${g.mainScrollTop},screenBottom=${g.screenBottom}>${g.mainBottom})`}`).join(",")}${stalePairError ? `, err=${stalePairError}` : ""})`,
+          detail: `relayRunning=${Boolean(status?.relayRunning)} (${getStatusMs}ms), buildId(bundle=${bundledBuildId ?? "none"}, userData=${userDataBuildId ?? "none"}, match=${buildInfoMatches}), staleAlert(${companionOutcome.status === "UNEXERCISED" ? "UNEXERCISED: companion not connected/seeded on real profile; " : ""}connected=${staleConnected}, shellBanner=${staleBannerVisible}, settingsCallout=${settingsCalloutVisible}, settingsScrollSpy=${settingsScrollSpy?.activeTab ?? "none"}${!settingsScrollSpyOk ? " [expected App & device]" : ""}, lockedBanner=${lockedBannerGeometry.map((g) => `${g.screen}:${g.ok ? "ok" : `CLIPPED(top=${g.bannerTop}<clip=${g.clipTop}+4,scrollTop=${g.mainScrollTop},screenBottom=${g.screenBottom}>${g.mainBottom})`}`).join(",")}${stalePairError ? `, err=${stalePairError}` : ""})`,
         }),
       );
     }
@@ -13230,7 +17871,7 @@ export async function runGateF_ShellAndCompanion({
               .filter((el) => el.checkVisibility?.() ?? el.offsetParent !== null)
               .map((el) => (el.innerText || el.textContent || "").trim());
             const hasStopBtn = buttons.some((b) => /^Stop$/i.test(b.text));
-            const checkBtn = buttons.find((b) => /^Check \d+ sites?$/i.test(b.text));
+            const checkBtn = buttons.find((b) => /^(?:Check|Retry) \d+ sites?$/i.test(b.text));
             const isChecking = statuses.some((s) => /^Checking\b/i.test(s));
             const isStopping = statuses.some((s) => /^Stopping\b/i.test(s));
             const isCleanlyFinished = statuses.some((s) => /^Checked \d+ sites?\./i.test(s));
@@ -13275,7 +17916,7 @@ export async function runGateF_ShellAndCompanion({
       } else {
         const checkBtn = page
           .locator("[data-bulk-site-check] button:visible")
-          .filter({ hasText: /^Check \d+ sites?$/i })
+          .filter({ hasText: /^(?:Check|Retry) \d+ sites?$/i })
           .first();
         await checkBtn.click({ timeout: 5_000 });
 

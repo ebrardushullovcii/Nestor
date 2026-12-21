@@ -11,12 +11,24 @@ import {
  */
 export type FitLevel = 0 | 1 | 2 | 3 | 4;
 
-/** The batch setting never limits an individual Apply. */
+/**
+ * The employer's weekly pacing in words: "Weekly limit 1 of 3", or
+ * "Weekly limit reached (3 of 3)". The batch setting never limits an
+ * individual Apply.
+ */
 export function describeEmployerPacing(row: JobRow): string | null {
   if (!row.employerPacing) return null;
   const { used, limit } = row.employerPacing;
-  if (used >= limit) return `Weekly batch limit reached (${used}/${limit})`;
-  return used ? `Weekly batch limit ${used}/${limit} used` : null;
+  if (used >= limit) return `Weekly limit reached (${used} of ${limit})`;
+  return used ? `Weekly limit ${used} of ${limit}` : null;
+}
+
+/** The hover explanation for `describeEmployerPacing`. */
+export function describeEmployerPacingHint(row: JobRow): string | null {
+  if (!row.employerPacing) return null;
+  const { used, limit } = row.employerPacing;
+  if (!used) return null;
+  return `${used} of ${limit} weekly ${limit === 1 ? "application" : "applications"} to this employer used. Batch Apply respects this limit; individual Apply is never blocked.`;
 }
 
 /** How a fit score reads: one label form and its step on the meter. */
@@ -60,6 +72,68 @@ export function describeAge(
   if (days < 14) return `${days} days ago`;
   if (days < 60) return `${Math.floor(days / 7)} weeks ago`;
   return `${Math.floor(days / 30)} months ago`;
+}
+
+const dayFormat = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+});
+const dayYearFormat = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+/**
+ * A day as people say it in a list or a header: "today", "yesterday", then
+ * "Dec 17" (with the year once it is not this year). One format for every
+ * job date, posted or found, so a column never mixes "4 weeks ago" with
+ * "Found 6 weeks ago".
+ */
+export function describeDay(
+  iso: string | null | undefined,
+  now = Date.now(),
+): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const at = new Date(ms);
+  const today = new Date(now);
+  const startOfToday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate(),
+  ).getTime();
+  if (ms >= startOfToday) return "today";
+  if (ms >= startOfToday - DAY) return "yesterday";
+  return at.getFullYear() === today.getFullYear()
+    ? dayFormat.format(at)
+    : dayYearFormat.format(at);
+}
+
+/** The full date for a hover title: "Dec 17, 2026". */
+export function describeFullDay(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? dayYearFormat.format(new Date(ms)) : null;
+}
+
+/**
+ * When a fit score was worked out, for the line beside it: "Scored 5 min
+ * ago", "Scored 2h ago", then "Scored yesterday" or "Scored Dec 17".
+ */
+export function describeScoredAt(
+  iso: string | null | undefined,
+  now = Date.now(),
+): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const minutes = Math.floor((now - ms) / 60_000);
+  if (minutes < 1) return "Scored just now";
+  if (minutes < 60) return `Scored ${minutes} min ago`;
+  if (minutes < 12 * 60) return `Scored ${Math.floor(minutes / 60)}h ago`;
+  return `Scored ${describeDay(iso, now)}`;
 }
 
 const WORK_MODE_LABEL: Record<WorkMode, string> = {

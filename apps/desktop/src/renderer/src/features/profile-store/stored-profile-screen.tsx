@@ -22,6 +22,7 @@ import { LockedScreenLayout } from "@renderer/features/job-finder/components/loc
 import { PageHeaderStack } from "@renderer/features/job-finder/components/page-header";
 import { siteSetupNeedsAttention } from "@renderer/features/job-finder/components/profile/profile-site-account-card";
 import { Button } from "@renderer/components/ui/button";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { ListReadError } from "@renderer/features/job-lists";
 import { ScreenReadWarning } from "./screen-read-warning";
 import { useStoredSettings } from "./use-stored-settings";
@@ -429,24 +430,121 @@ export function StoredProfileScreen() {
     enabledSites.blocked.length > 3
       ? ` +${enabledSites.blocked.length - 3} more`
       : "";
+  const widespreadSiteOutage =
+    enabledSites.total >= 10 &&
+    enabledSites.blocked.length / enabledSites.total >= 0.8;
+  const bulkCheckTargets: readonly BulkSiteCheckTarget[] =
+    enabledSites.unguided.length > 0
+      ? enabledSites.unguided
+      : widespreadSiteOutage
+        ? enabledSites.blocked.map((site) => ({
+            id: String(site.id),
+            label: site.label,
+          }))
+        : [];
+  const bulkCheckActionLabel =
+    enabledSites.unguided.length > 0
+      ? `Check ${enabledSites.unguided.length} ${enabledSites.unguided.length === 1 ? "site" : "sites"}`
+      : widespreadSiteOutage && enabledSites.blocked.length > 0
+        ? `Retry ${enabledSites.blocked.length} ${enabledSites.blocked.length === 1 ? "site" : "sites"}`
+        : "All sites verified";
+  const bulkCheckActionHint =
+    enabledSites.unguided.length > 0
+      ? widespreadSiteOutage
+        ? `Verify search rules on ${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} once your connection is back.`
+        : "Verify search rules on enabled sites that don't have saved rules yet."
+      : widespreadSiteOutage && enabledSites.blocked.length > 0
+        ? `Re-check ${enabledSites.blocked.length} unreachable ${enabledSites.blocked.length === 1 ? "site" : "sites"} once your connection is back.`
+        : "All enabled sites already have verified search rules.";
+  const widespreadOutageHint = [
+    `${enabledSites.blocked.length} of ${enabledSites.total} enabled sites couldn't be reached (${blockedNames}${blockedMore}).`,
+    enabledSites.unguided.length > 0
+      ? `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site needs" : "sites need"} search rules verified.`
+      : "All enabled sites already have saved search rules.",
+    "Use the Site filter below to view Needs attention or Unchecked sites.",
+  ].join(" ");
   const bulkSiteCheckBar =
     section === "sources" && (enabledSites.total > 0 || bulkCheck) ? (
       <section
         aria-label="Bulk site check"
-        className="mb-4 grid gap-1.5 rounded-(--radius-panel) border border-(--surface-panel-border) px-3.5 py-2.5 text-sm"
+        className="mb-2.5 grid gap-1.5 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-1.5 text-(length:--text-small)"
         data-bulk-site-check
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="min-w-0 flex-1 text-foreground">
-            {enabledSites.unguided.length > 0
-              ? `Nestor hasn’t verified how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"} yet`
-              : `Nestor has verified how to search ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"}`}
-            {enabledSites.blocked.length > 0 ? (
-              <span className="text-foreground-soft">
-                {` · ${enabledSites.blocked.length} ${enabledSites.blocked.length === 1 ? "site needs" : "sites need"} attention (${blockedNames}${blockedMore})`}
-              </span>
-            ) : null}
-          </p>
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-foreground">
+            {widespreadSiteOutage ? (
+              <HintTip content={widespreadOutageHint}>
+                <span className="min-w-0 text-foreground" tabIndex={0}>
+                  Couldn&apos;t reach most sites. Check your connection before
+                  retrying.
+                </span>
+              </HintTip>
+            ) : (
+              <>
+                {enabledSites.unguided.length > 0 ? (
+                  <>
+                    {enabledSites.total > enabledSites.unguided.length ? (
+                      <>
+                        <span className="shrink-0 text-foreground-soft tabular-nums">
+                          {`${enabledSites.total - enabledSites.unguided.length} verified`}
+                        </span>
+                        <span aria-hidden="true" className="text-foreground-muted">
+                          ·
+                        </span>
+                      </>
+                    ) : null}
+                    <HintTip
+                      content={`Enabled sites without verified search rules yet (${enabledSites.unguided.length} of ${enabledSites.total}). Rows showing Verified already have saved rules and aren't in this count. Click to filter to these ${enabledSites.unguided.length}.`}
+                    >
+                      <button
+                        className="inline-flex min-h-6 max-w-full items-center truncate rounded-(--radius-small) text-foreground underline decoration-foreground-muted/60 underline-offset-2 transition-colors hover:decoration-foreground focus-ring"
+                        data-filter-unchecked-sites
+                        onClick={() =>
+                          void navigate(
+                            "/job-finder/profile?section=sources&show=unchecked",
+                          )
+                        }
+                        type="button"
+                      >
+                        {enabledSites.total > enabledSites.unguided.length
+                          ? `${enabledSites.unguided.length} need search rules verified`
+                          : `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site needs" : "sites need"} search rules verified`}
+                      </button>
+                    </HintTip>
+                  </>
+                ) : (
+                  <HintTip content="Every enabled site has saved search rules.">
+                    <span className="truncate" tabIndex={0}>
+                      {`All ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"} verified`}
+                    </span>
+                  </HintTip>
+                )}
+                {enabledSites.blocked.length > 0 ? (
+                  <>
+                    <span aria-hidden="true" className="text-foreground-muted">
+                      ·
+                    </span>
+                    <HintTip
+                      content={`Filter list to ${enabledSites.blocked.length} enabled ${enabledSites.blocked.length === 1 ? "site" : "sites"} needing attention (${blockedNames}${blockedMore}).`}
+                    >
+                      <button
+                        className="inline-flex min-h-6 items-center rounded-(--radius-small) text-foreground-soft underline decoration-foreground-muted/60 underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground focus-ring"
+                        data-filter-attention-sites
+                        onClick={() =>
+                          void navigate(
+                            "/job-finder/profile?section=sources&show=needs_attention",
+                          )
+                        }
+                        type="button"
+                      >
+                        {`${enabledSites.blocked.length} ${enabledSites.blocked.length === 1 ? "needs" : "need"} attention`}
+                      </button>
+                    </HintTip>
+                  </>
+                ) : null}
+              </>
+            )}
+          </div>
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
             {bulkCheck?.running ? (
               <>
@@ -468,20 +566,20 @@ export function StoredProfileScreen() {
                 </Button>
               </>
             ) : (
-              <Button
-                disabled={
-                  enabledSites.loading || enabledSites.unguided.length === 0
-                }
-                onClick={() =>
-                  void workflow.checkEnabledSites(enabledSites.unguided)
-                }
-                size="toolbar"
-                variant="outline"
-              >
-                {enabledSites.unguided.length
-                  ? `Check ${enabledSites.unguided.length} ${enabledSites.unguided.length === 1 ? "site" : "sites"}`
-                  : "All sites checked"}
-              </Button>
+              <HintTip content={bulkCheckActionHint}>
+                <Button
+                  disabled={
+                    enabledSites.loading || bulkCheckTargets.length === 0
+                  }
+                  onClick={() =>
+                    void workflow.checkEnabledSites(bulkCheckTargets)
+                  }
+                  size="toolbar"
+                  variant="outline"
+                >
+                  {bulkCheckActionLabel}
+                </Button>
+              </HintTip>
             )}
           </div>
         </div>

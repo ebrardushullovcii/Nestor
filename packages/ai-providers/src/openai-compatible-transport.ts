@@ -727,6 +727,7 @@ const MODEL_CONTEXT_WINDOW_TOKENS: ReadonlyArray<{
       model === "deepseek-v4.1-flash" ||
       model === "deepseek-v4.1-flash-fast" ||
       model === "deepseek-v4.1-flash-ultra-fast" ||
+      model === "deepseek-v4-flash" ||
       model === "deepseek-v4-pro" ||
       model === "claude-opus-5-5",
     tokens: 1_000_000,

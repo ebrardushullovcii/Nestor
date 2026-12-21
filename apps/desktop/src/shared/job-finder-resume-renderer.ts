@@ -1889,7 +1889,9 @@ export function renderResumeTemplateHtml(
     }
     * { box-sizing: border-box; }
     html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    body { margin: 0; background: var(--resume-paper); color: var(--ink); font-family: var(--resume-font-family); }
+    /* Disable common fi/fl ligatures so exported PDFs extract clean ASCII
+       tokens in ATS parsers and pdftotext instead of "Of fi cer" / "work fl ow". */
+    body { margin: 0; background: var(--resume-paper); color: var(--ink); font-family: var(--resume-font-family); font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0; }
     .page { width: 8.5in; min-height: 11in; margin: 0 auto; background: var(--resume-paper); overflow-wrap: anywhere; }
     .page * { min-width: 0; }
     .page-classic { padding: var(--resume-page-padding-classic); }
@@ -2184,7 +2186,7 @@ export function renderResumeTemplateHtml(
        The lines it landed on stay marked until the edit is undone or the
        thread moves on, so the change is visible where it happened. */
     [data-resume-ai-edited="true"] { box-shadow: inset 3px 0 0 var(--resume-selected-shadow); background: var(--resume-hover-surface); }
-    [data-resume-section-id]:hover, [data-resume-entry-id]:hover, [data-resume-target-id]:hover, [data-resume-section-id]:focus-visible, [data-resume-entry-id]:focus-visible, [data-resume-target-id]:focus-visible { box-shadow: 0 0 0 1px var(--resume-hover-shadow); background: var(--resume-hover-surface); outline: none; }
+    [data-resume-section-id]:hover:not(:has([data-resume-entry-id]:hover, [data-resume-target-id]:hover)), [data-resume-entry-id]:hover:not(:has([data-resume-target-id]:hover)), [data-resume-target-id]:hover:not(:has([data-resume-target-id]:hover)), [data-resume-section-id]:focus-visible, [data-resume-entry-id]:focus-visible, [data-resume-target-id]:focus-visible { box-shadow: 0 0 0 1px var(--resume-hover-shadow); background: var(--resume-hover-surface); outline: none; }
       `
         : ""
     }

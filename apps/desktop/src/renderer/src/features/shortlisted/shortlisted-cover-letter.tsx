@@ -2,7 +2,6 @@ import type { JobCoverLetter, JobRow } from "@nestor/contracts";
 import { Download, Mail, PenLine, RefreshCw, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
@@ -335,8 +334,8 @@ function JobLetter(props: {
           {letter.authorship === "user_edited"
             ? "Your letter"
             : "Job Finder’s draft"}
-          , saved {formatDateTime(letter.savedAt)}. Saved cover letter is
-          automatically used if this application asks for one.
+          , saved {formatDateTime(letter.savedAt)}. Automatically attached if
+          this application asks for one.
         </p>
         <div
           className="max-w-prose text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground"
@@ -393,7 +392,6 @@ function JobLetter(props: {
       <div className="grid max-w-prose min-w-0 gap-3">
         <h3 className="flex items-center gap-2 text-sm font-medium text-foreground">
           Cover letter
-          {letter ? <Badge variant="status">Saved</Badge> : null}
         </h3>
         {body}
       </div>

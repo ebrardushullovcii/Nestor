@@ -9,6 +9,7 @@ import {
   type TestAiConnectionResult,
 } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { StatusBadge } from "../../components/status-badge";
 import { useEffectWhileKeptRouteShown } from "../../lib/kept-route-visibility";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
@@ -113,6 +114,7 @@ export function SettingsAiProviderSection() {
   >(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
+  const [spendExpandedWhenEmpty, setSpendExpandedWhenEmpty] = useState(false);
 
   const loadUsage = useCallback(async () => {
     if (!aiBridge) return;
@@ -443,48 +445,91 @@ export function SettingsAiProviderSection() {
     }
   };
 
-  const usingBundledDefaultRoute =
-    state?.effective.source === "default" &&
-    state.effective.providerId === "opencode_go";
-
   const activeEffectivePreset = state
     ? getAiProviderPreset(state.effective.providerId)
     : null;
+  const isUnconfigured = Boolean(state && !state.effective.hasApiKey);
+  const hasRecordedCalls = (usage?.last30d.calls ?? 0) > 0;
+  const collapseEmptySpend = isUnconfigured && !hasRecordedCalls;
 
-  return (
-    <section
-      className="surface-panel-shell scroll-mt-(--settings-subnav-offset) relative grid min-w-0 content-start gap-4 overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4 outline-none"
-      data-testid="settings-ai-provider"
-      id="settings-ai-provider"
-      tabIndex={-1}
-    >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="grid min-w-0 max-w-[72ch] flex-1 gap-1">
-          <h3 className="min-w-0 font-semibold text-(--text-headline)">
-            AI provider, routing &amp; spend
-          </h3>
-          <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-            Choose your provider, verify credits before running a batch, track
-            where spend goes, and optionally route individual stages to another
-            model or effort. Changes here stay pending until you save them.
-          </p>
-        </div>
-        {state ? (
-          <StatusBadge
-            tone={
-              state.effective.hasApiKey
-                ? "positive"
-                : usingBundledDefaultRoute
-                  ? "active"
-                  : "warning"
+  const providerFormNode =
+    state && draft ? (
+      <SettingsAiProviderForm
+        state={state}
+        draft={draft}
+        apiKeyInput={apiKeyInput}
+        dirty={hasDraftChanges}
+        saving={saving}
+        savingKey={savingKey}
+        testing={testing}
+        statusMessage={statusMessage}
+        errorMessage={errorMessage}
+        testResult={testResult}
+        onProviderChange={handleProviderChange}
+        onQuickSwitchPaid={handleQuickSwitchPaid}
+        onDraftChange={updateDraft}
+        onApiKeyInputChange={(value) => {
+          keyRevisionRef.current += 1;
+          setApiKeyInput(value);
+          setStatusMessage(null);
+          setErrorMessage(null);
+          setTestResult(null);
+        }}
+        onSaveKeyOnly={() => void handleSaveKeyOnly()}
+        onClearKey={() => void handleClearKey()}
+        onSaveSettings={() => void handleSaveSettings()}
+        onDiscardChanges={handleDiscardChanges}
+        onTestConnection={() => void handleTestConnection()}
+        onResetToEnv={() => void handleResetToEnv()}
+      />
+    ) : errorMessage ? (
+      <p role="alert" className="text-sm text-(--warning-text)">
+        {errorMessage}
+      </p>
+    ) : null;
+
+  const spendSummaryNode = state ? (
+    collapseEmptySpend ? (
+      <div
+        className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-3"
+        data-testid="settings-ai-spend-collapsed"
+      >
+        <button
+          aria-expanded={spendExpandedWhenEmpty}
+          className="flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-(--radius-small) px-1 py-1 text-left text-(length:--text-small) font-medium text-foreground-soft transition-colors hover:text-foreground focus-ring"
+          onClick={() => setSpendExpandedWhenEmpty((open) => !open)}
+          type="button"
+        >
+          <span>
+            Spend, remaining budget &amp; quota{" "}
+            <span className="font-normal text-foreground-muted">
+              · No calls yet
+            </span>
+          </span>
+          {spendExpandedWhenEmpty ? (
+            <ChevronUp aria-hidden="true" className="size-4 shrink-0" />
+          ) : (
+            <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
+          )}
+        </button>
+        {spendExpandedWhenEmpty ? (
+          <SettingsAiSpendSummary
+            usage={usage}
+            loading={usageLoading}
+            error={usageError}
+            onRefresh={() => void loadUsage()}
+            applicationsSent30d={applicationsSent30d}
+            providerQuota={testResult?.providerQuota ?? null}
+            testingConnection={testing}
+            onCheckLiveQuota={
+              draft ? () => void handleTestConnection() : undefined
             }
-          >
-            {activeEffectivePreset?.label ?? state.effective.providerId} ·{" "}
-            {state.effective.model}
-          </StatusBadge>
+            activeProviderLabel={activeEffectivePreset?.label}
+            billingUrl={activeEffectivePreset?.billingUrl ?? null}
+          />
         ) : null}
       </div>
-
+    ) : (
       <SettingsAiSpendSummary
         usage={usage}
         loading={usageLoading}
@@ -497,41 +542,49 @@ export function SettingsAiProviderSection() {
         activeProviderLabel={activeEffectivePreset?.label}
         billingUrl={activeEffectivePreset?.billingUrl ?? null}
       />
+    )
+  ) : null;
 
-      {state && draft ? (
-        <SettingsAiProviderForm
-          state={state}
-          draft={draft}
-          apiKeyInput={apiKeyInput}
-          dirty={hasDraftChanges}
-          saving={saving}
-          savingKey={savingKey}
-          testing={testing}
-          statusMessage={statusMessage}
-          errorMessage={errorMessage}
-          testResult={testResult}
-          onProviderChange={handleProviderChange}
-          onQuickSwitchPaid={handleQuickSwitchPaid}
-          onDraftChange={updateDraft}
-          onApiKeyInputChange={(value) => {
-            keyRevisionRef.current += 1;
-            setApiKeyInput(value);
-            setStatusMessage(null);
-            setErrorMessage(null);
-            setTestResult(null);
-          }}
-          onSaveKeyOnly={() => void handleSaveKeyOnly()}
-          onClearKey={() => void handleClearKey()}
-          onSaveSettings={() => void handleSaveSettings()}
-          onDiscardChanges={handleDiscardChanges}
-          onTestConnection={() => void handleTestConnection()}
-          onResetToEnv={() => void handleResetToEnv()}
-        />
-      ) : errorMessage ? (
-        <p role="alert" className="text-sm text-(--warning-text)">
-          {errorMessage}
-        </p>
-      ) : null}
+  return (
+    <section
+      className="surface-panel-shell scroll-mt-(--settings-subnav-offset) relative grid min-w-0 content-start gap-4 overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4 outline-none"
+      data-testid="settings-ai-provider"
+      id="settings-ai-provider"
+      tabIndex={-1}
+    >
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+        <div className="grid min-w-0 max-w-[70ch] flex-1 gap-1">
+          <h3 className="min-w-0 font-semibold text-(--text-headline)">
+            AI provider, routing &amp; spend
+          </h3>
+          <p className="text-(length:--text-description) leading-5 text-foreground-soft">
+            Choose your provider, verify credits before running a batch, track
+            where spend goes, and optionally route individual stages to another
+            model or effort. Changes here stay pending until you save them.
+          </p>
+        </div>
+        {state ? (
+          <StatusBadge
+            tone={state.effective.hasApiKey ? "positive" : "warning"}
+          >
+            {state.effective.hasApiKey
+              ? `${activeEffectivePreset?.label ?? state.effective.providerId} · ${state.effective.model}`
+              : `API key needed · ${activeEffectivePreset?.label ?? state.effective.providerId}`}
+          </StatusBadge>
+        ) : null}
+      </div>
+
+      {isUnconfigured ? (
+        <>
+          {providerFormNode}
+          {spendSummaryNode}
+        </>
+      ) : (
+        <>
+          {spendSummaryNode}
+          {providerFormNode}
+        </>
+      )}
     </section>
   );
 }

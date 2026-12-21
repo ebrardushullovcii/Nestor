@@ -14,7 +14,7 @@ export const FILTER_CHIP_CLASS = cn(
   "h-8 border-(--control-border) whitespace-nowrap outline-none focus-ring hover:bg-accent hover:text-foreground active:bg-pressed",
 );
 export const FILTER_CHIP_XS_CLASS = cn(
-  "inline-flex h-6 max-w-full items-center gap-1 rounded-full border border-(--control-border) bg-transparent px-2 text-xs text-foreground-soft whitespace-nowrap transition-[background-color,border-color,color] duration-(--duration-fast) outline-none focus-ring hover:bg-accent hover:text-foreground active:bg-pressed",
+  "inline-flex h-6 max-w-full items-center gap-1 rounded-full border border-(--control-border) bg-transparent px-1.5 text-xs text-foreground-soft whitespace-nowrap transition-[background-color,border-color,color] duration-(--duration-fast) outline-none focus-ring hover:bg-accent hover:text-foreground active:bg-pressed",
 );
 export const FILTER_CHIP_ACTIVE_CLASS =
   "border-(--row-selected-bar) bg-accent-tint font-medium text-foreground hover:bg-accent-tint";

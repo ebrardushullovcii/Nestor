@@ -1,4 +1,6 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
+  HOME_RECENT_DAYS,
   TRACKER_QUIET_DAYS,
   type AiAccountNeed,
   type AssistantTrackerView,
@@ -19,10 +21,11 @@ import {
   MailCheck,
   MessagesSquare,
 } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { AiConnectionStatus } from "@renderer/features/job-finder/components/ai-connection-status";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
 import {
@@ -54,6 +57,7 @@ import {
 } from "@renderer/features/find-jobs/paused-search";
 import { useSearchStatus } from "@renderer/features/find-jobs/use-search-status";
 import { useAiAccountNeeds } from "@renderer/features/needs-you/use-ai-account-needs";
+import { useNeedsYouCount } from "@renderer/features/needs-you/use-needs-you-count";
 
 const HOME_SHOWN_MARK = "job-finder:home:numbers-shown";
 
@@ -283,7 +287,7 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
   if (applyFailed > 0)
     steps.push({
       id: "shortlisted-apply-failed",
-      text: `Review ${plural(applyFailed, "shortlisted job")} Apply could not finish`,
+      text: `Review ${plural(applyFailed, "shortlisted job")} that Apply couldn’t finish`,
       detail:
         "An earlier application attempt stopped before sending. Open Shortlisted to inspect or retry.",
       action: "Review",
@@ -293,7 +297,7 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
   if (approvedFailed > 0)
     steps.push({
       id: "approved-apply-failed",
-      text: `Review ${plural(approvedFailed, "approved job")} Apply could not finish`,
+      text: `Review ${plural(approvedFailed, "approved job")} that Apply couldn’t finish`,
       detail: "Check what went wrong before trying again.",
       action: "Review",
       to: shortlistedViewHref({ tab: "approved", shortlistStatus: "apply_failed" }),
@@ -492,7 +496,7 @@ export function nextSteps(
     steps.push({
       id: "search-stopped",
       text: "Your search stopped early",
-      detail: `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} finished; ${plural(stopped.unfinished, "site")} left to read. Jobs found so far are kept.${pendingFit > 0 ? ` ${plural(pendingFit, "saved job")} also ${pendingFit === 1 ? "needs" : "need"} a fit score.` : ""} Open Find jobs to continue unfinished sites.`,
+      detail: `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} checked; ${plural(stopped.unfinished, "site")} left to check. Jobs found so far are kept.${pendingFit > 0 ? ` ${plural(pendingFit, "saved job")} also ${pendingFit === 1 ? "needs" : "need"} a fit score.` : ""} Open Find jobs to continue unfinished sites.`,
       action: "Open Find jobs",
       to: JOB_FINDER_ROUTE_PATHS.discovery,
     });
@@ -524,7 +528,10 @@ export function nextSteps(
   if (signIns > 0)
     steps.push({
       id: "needs-you-sign-ins",
-      text: `Sign in to ${plural(signInSites, "job site")}`,
+      text:
+        signInSites === signIns
+          ? `Sign in to ${plural(signInSites, "job site")}`
+          : `Sign in to ${plural(signInSites, "job site")} (${plural(signIns, "item")})`,
       detail:
         signInSites === signIns
           ? "Searching or applying there waits until you do."
@@ -543,7 +550,7 @@ export function nextSteps(
       text: `Sign back in to ${plural(signedOutBoards.length, "job board")}`,
       detail: `Reply checks found ${listed} signed out. Sign in under Job sites so Nestor can keep tracking your application history there.`,
       action: "Open Job sites",
-      to: JOB_FINDER_ROUTE_PATHS.profileSources,
+      to: `${JOB_FINDER_ROUTE_PATHS.profileSources}&show=needs_attention`,
     });
   }
   if (summary.needsYou.siteProfiles)
@@ -569,6 +576,17 @@ export function nextSteps(
       detail: "Open your saved answers and résumé in Needs you.",
       action: "Open",
       to: NEEDS_YOU_PATH,
+    });
+  // Filled-in forms waiting for Send count on the Needs you badge too: say
+  // so here, so this list never reads "Nothing is waiting on you" under it.
+  const readyToSend = summary.applyWaiting.ready;
+  if (readyToSend > 0)
+    steps.push({
+      id: "needs-you-ready",
+      text: `Send ${plural(readyToSend, "filled-in application")}`,
+      detail: "Review what went on each form, then send it.",
+      action: "Review",
+      to: `${NEEDS_YOU_PATH}?group=ready`,
     });
   if (summary.followUpsDue > 0)
     steps.push({
@@ -632,6 +650,7 @@ export function nextSteps(
  */
 export function HomeScreen() {
   const { summary, error, retry } = useHomeSummary();
+  const needsYouBadge = useNeedsYouCount();
   const setupStatus =
     useLaunchReads().context?.profileSetupState?.status ?? null;
   const searchStatus = useSearchStatus();
@@ -727,22 +746,23 @@ export function HomeScreen() {
           setupDone ? (
             <>
               {hasSentApplications ? (
-                <Button
-                  aria-busy={replyCheck.isRunning || undefined}
-                  data-check-replies
-                  disabled={replyCheck.isRunning}
-                  onClick={() => void replyCheck.checkReplies()}
-                  size="toolbar"
-                  title="Check your signed-in mailbox for employer replies, interviews and rejections"
-                  variant="outline"
-                >
-                  {replyCheck.isRunning ? (
-                    <Loader2 aria-hidden className="animate-spin" />
-                  ) : (
-                    <MailCheck aria-hidden />
-                  )}
-                  {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
-                </Button>
+                <HintTip content="Check mailbox for employer replies">
+                  <Button
+                    aria-busy={replyCheck.isRunning || undefined}
+                    data-check-replies
+                    disabled={replyCheck.isRunning}
+                    onClick={() => void replyCheck.checkReplies()}
+                    size="toolbar"
+                    variant="outline"
+                  >
+                    {replyCheck.isRunning ? (
+                      <Loader2 aria-hidden className="animate-spin" />
+                    ) : (
+                      <MailCheck aria-hidden />
+                    )}
+                    {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
+                  </Button>
+                </HintTip>
               ) : null}
               <Button
                 onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.discovery)}
@@ -758,10 +778,16 @@ export function HomeScreen() {
           summary.applyWorking ||
           summary.applyWaiting.parked ||
           !hasApplications
-            ? describeApply(summary)
-            : [
+            ? describeApply(summary, needsYouBadge)
+            : // The same follow-ups the Needs you list below offers:
+              // reminders that came due and applications gone quiet, never
+              // "No follow-ups due" above "Check 112 applications…".
+              [
                 summary.followUpsDue
                   ? `${plural(summary.followUpsDue, "follow-up")} due`
+                  : null,
+                summary.quietApplied
+                  ? `${plural(summary.quietApplied, "application")} with no news for ${TRACKER_QUIET_DAYS}+ days`
                   : null,
                 summary.interviewsThisWeek
                   ? `${plural(summary.interviewsThisWeek, "interview")} in the next 7 days`
@@ -769,6 +795,42 @@ export function HomeScreen() {
               ]
                 .filter(Boolean)
                 .join(" · ") || "No follow-ups due"
+        }
+        descriptionNode={
+          !summary.applyWorking &&
+          !summary.applyWaiting.parked &&
+          hasApplications &&
+          (summary.quietApplied ?? 0) > 0 ? (
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+              {summary.followUpsDue ? (
+                <>
+                  <span>{`${plural(summary.followUpsDue, "follow-up")} due`}</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              ) : null}
+              <button
+                className="-my-0.5 inline-flex min-h-6 items-center rounded-(--radius-small) underline decoration-current/35 underline-offset-2 transition-colors hover:text-foreground hover:decoration-current focus-ring"
+                onClick={() =>
+                  void navigate(
+                    applicationsViewHref({
+                      quietForDays: TRACKER_QUIET_DAYS,
+                      sort: "applied",
+                    }),
+                  )
+                }
+                title="Open applications with no news for 14+ days"
+                type="button"
+              >
+                {`${plural(summary.quietApplied ?? 0, "application")} with no news for ${TRACKER_QUIET_DAYS}+ days`}
+              </button>
+              {summary.interviewsThisWeek ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{`${plural(summary.interviewsThisWeek, "interview")} in the next 7 days`}</span>
+                </>
+              ) : null}
+            </span>
+          ) : undefined
         }
         title="Home"
       />
@@ -787,6 +849,7 @@ export function HomeScreen() {
       {hasApplications ? (
         <HomeDashboard
           heardBack={heardBack}
+          needsYouBadge={needsYouBadge}
           lastWeek={lastWeek}
           navigate={(to) => void navigate(to)}
           sentRecently={sentRecently}
@@ -813,13 +876,14 @@ export function HomeScreen() {
  * 1 waiting on you · 2 ready to send". Applications waiting on the person
  * are never counted as Apply's work.
  */
-export function describeApply(summary: HomeSummary): string {
+export function describeApply(summary: HomeSummary, badgeCount = 0): string {
   const {
     needsYou: waiting,
     ready,
     parked = 0,
     resumeApproval = 0,
   } = summary.applyWaiting;
+  const unconfirmed = summary.unconfirmed ?? 0;
   const needsYou = waiting - parked;
   const working = Math.max(
     0,
@@ -834,15 +898,21 @@ export function describeApply(summary: HomeSummary): string {
     working > 0
       ? `Apply is working on ${plural(working, "application")}`
       : null,
-    needsYou > 0 ? `${count(needsYou, working === 0)} waiting on you` : null,
+    badgeCount > 0 ? `${plural(badgeCount, "item")} waiting in Needs you` : null,
+    needsYou > 0
+      ? `${plural(needsYou, "paused application")}${badgeCount ? "" : " in Needs you"}`
+      : null,
     ready > 0
       ? `${count(ready, working === 0 && needsYou === 0)} ready to send`
       : null,
+    unconfirmed > 0
+      ? `${unconfirmed.toLocaleString()} ${unconfirmed === 1 ? "send" : "sends"} to check`
+      : null,
     resumeApproval > 0
-      ? `${count(resumeApproval, working + needsYou + ready === 0)} awaiting resume approval`
+      ? `${count(resumeApproval, working + needsYou + ready + unconfirmed === 0)} awaiting resume approval`
       : null,
     parked > 0
-      ? `${count(parked, working + needsYou + ready + resumeApproval === 0)} parked`
+      ? `${count(parked, working + needsYou + ready + unconfirmed + resumeApproval === 0)} parked`
       : null,
   ].filter(Boolean);
   return parts.length > 0
@@ -852,6 +922,7 @@ export function describeApply(summary: HomeSummary): string {
 
 /** Home once something was sent: next up, coming up, the week, the charts. */
 function HomeDashboard(props: {
+  needsYouBadge: number;
   steps: NextStep[];
   summary: HomeSummary;
   navigate: (to: string) => void;
@@ -871,6 +942,7 @@ function HomeDashboard(props: {
     "needs-you-site-profiles",
     "needs-you-checks",
     "needs-you-application-handoffs",
+    "needs-you-ready",
     "shortlisted-needs-approval",
     "reply-matches",
     "follow-ups",
@@ -882,6 +954,7 @@ function HomeDashboard(props: {
     return index < 0 ? order.length : index;
   };
   const queue = [...steps].sort((a, b) => priority(a) - priority(b));
+  const { needsYouBadge } = props;
   return (
     <>
       <div className={cn(PANEL, "@container/home")}>
@@ -919,24 +992,29 @@ function HomeDashboard(props: {
                   // above "0 replies received" read as a contradiction, so
                   // the line says what it counts and, when no answer came
                   // by email in the chart's window, says that too.
+                  // One window and one unit per sentence: of the applications
+                  // sent in the last 30 days, how many have any answer
+                  // recorded (a reply, assessment, interview, offer or
+                  // rejection, from mail, a job board or by hand). The chart
+                  // counts each logged reply on the day it arrived, and says
+                  // so, so the two never read as the same number.
                   <>
-                    <strong className="text-foreground">
-                      {formatHomePercent(heardBack, sentRecently)}
-                    </strong>{" "}
-                    response rate · {heardBack.toLocaleString()} of the{" "}
+                    <HintTip content={`Of applications sent in the last ${HOME_RECENT_DAYS} days, the share with a recorded reply, assessment, interview, offer or rejection. Each application counts once.`}>
+                      <span tabIndex={0} className="rounded-(--radius-small) tabular-nums focus-ring">
+                        <strong className="text-foreground">
+                          {formatHomePercent(heardBack, sentRecently)}
+                        </strong>{" "}
+                        answered
+                      </span>
+                    </HintTip>{" "}
+                    · {heardBack.toLocaleString()} of{" "}
                     {sentRecently.toLocaleString()}{" "}
                     {sentRecently === 1 ? "application" : "applications"} sent
-                    in the last 30 days{" "}
-                    {heardBack === 1 ? "has" : "have"} an answer recorded as a
-                    stage update, rejections included
-                    {heardBack > 0 &&
-                    summary.days.length > 0 &&
-                    summary.days.every((day) => day.replies === 0)
-                      ? ` · none arrived as an email reply in the last ${summary.days.length} days`
-                      : ""}
+                    in the last {HOME_RECENT_DAYS} days got a reply, interview
+                    or rejection
                   </>
                 ) : (
-                  "No applications recorded as sent in the last 30 days"
+                  `No applications recorded as sent in the last ${HOME_RECENT_DAYS} days`
                 )}
               </span>
             </div>
@@ -963,77 +1041,153 @@ function HomeDashboard(props: {
       <div className="@container/queues">
         <div className="grid min-w-0 items-start gap-4 @4xl/queues:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
           <section aria-labelledby="home-next" className={PANEL}>
-            <h2
-              className="mb-2 text-sm font-semibold text-(--text-headline)"
-              id="home-next"
-            >
-              Needs you
-            </h2>
-            {queue.length === 0 ? (
-              <p className="py-2 text-sm text-foreground-soft">
-                Nothing is waiting on you.
-                {summary.resumes.writing > 0
-                  ? ` ${plural(summary.resumes.writing, "resume")} being written.`
-                  : ""}
-              </p>
-            ) : (
-              <ul className="grid min-w-0">
-                {queue.map((step, index) => (
-                  <li
-                    // The text and its action share line one and wrap apart
-                    // before they ever touch; category links take their own
-                    // full-width line under both, so no button overlaps
-                    // another at any width (K2, S1).
-                    className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
-                    key={step.id}
-                  >
-                    <div className="min-w-0 flex-1 basis-56">
-                      <p className="break-words text-sm font-medium text-(--text-headline)">
-                        {step.text}
-                        {step.id === "follow-ups" ? (
-                          <span className="ml-2 inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
-                            <WarningDot />
-                            Due now
-                          </span>
-                        ) : null}
-                      </p>
-                      {step.detail &&
-                      !step.id.startsWith("needs-you-") &&
-                      step.id !== "shortlisted-needs-approval" ? (
-                        <p className="mt-0.5 break-words text-xs text-foreground-soft">
-                          {step.detail}
-                        </p>
+            {(() => {
+              // Keep genuine Needs you workbench items first and separate
+              // advisory/other next actions below so the Needs you count
+              // matches the header badge and never contradicts the rows listed.
+              type QueueStep = (typeof queue)[number];
+              const isNeedsYouStep = (step: QueueStep) =>
+                step.id.startsWith("needs-you-") ||
+                step.id === "unconfirmed" ||
+                step.id === "ai-account";
+              const needsYouSteps = queue.filter(isNeedsYouStep);
+              const otherSteps = queue.filter((step) => !isNeedsYouStep(step));
+              const orderedQueue = [...needsYouSteps, ...otherSteps];
+              const needsYouApplications =
+                Math.max(0, summary.applyWaiting.needsYou - (summary.applyWaiting.parked ?? 0)) +
+                summary.applyWaiting.ready +
+                (summary.unconfirmed ?? 0);
+              const subtitleParts = [
+                needsYouBadge > 0
+                  ? needsYouApplications > needsYouBadge
+                    ? `${plural(needsYouBadge, "item")} in Needs you (across ${plural(needsYouApplications, "application")})`
+                    : `${plural(needsYouBadge, "item")} in Needs you`
+                  : null,
+                otherSteps.length > 0
+                  ? needsYouBadge > 0
+                    ? `${otherSteps.length.toLocaleString()} other ${otherSteps.length === 1 ? "step" : "steps"}`
+                    : plural(otherSteps.length, "action")
+                  : null,
+              ].filter(Boolean);
+              const renderStepRow = (step: QueueStep, index: number) => (
+                <li
+                  // The text and its action share line one and wrap apart
+                  // before they ever touch; category links take their own
+                  // full-width line under both, so no button overlaps
+                  // another at any width (K2, S1).
+                  className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-(--surface-panel-border) py-2.5 first:border-t-0"
+                  key={step.id}
+                >
+                  <div className="min-w-0 flex-1 basis-56">
+                    <p className="break-words text-sm font-medium text-(--text-headline)">
+                      {step.text}
+                      {step.id === "follow-ups" ? (
+                        <span className="ml-2 inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
+                          <WarningDot />
+                          Due now
+                        </span>
                       ) : null}
-                    </div>
-                    {step.links && step.links.length > 0 ? (
-                      <div className="order-last flex w-full min-w-0 flex-wrap items-center gap-2">
-                        {step.links.map((link) => (
-                          <Button
-                            className="max-w-full min-w-0"
-                            key={link.to}
-                            onClick={() => navigate(link.to)}
-                            size="compact"
-                            title={link.label}
-                            variant="outline"
-                          >
-                            <span className="truncate">{link.label}</span>
-                          </Button>
-                        ))}
-                      </div>
+                    </p>
+                    {step.detail &&
+                    !step.id.startsWith("needs-you-") &&
+                    step.id !== "shortlisted-needs-approval" ? (
+                      <p className="mt-0.5 break-words text-xs text-foreground-soft">
+                        {step.detail}
+                      </p>
                     ) : null}
-                    <Button
-                      className="ml-auto shrink-0"
-                      onClick={() => navigate(step.to)}
-                      size="compact"
-                      variant={index === 0 ? "primary" : "outline"}
-                    >
-                      {step.action}
-                      <ArrowRight aria-hidden />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
+                  </div>
+                  {step.links && step.links.length > 0 ? (
+                    <div className="order-last flex w-full min-w-0 flex-wrap items-center gap-2">
+                      {step.links.map((link) => (
+                        <Button
+                          className="max-w-full min-w-0"
+                          key={link.to}
+                          onClick={() => navigate(link.to)}
+                          size="compact"
+                          title={link.label}
+                          variant="outline"
+                        >
+                          <span className="truncate">{link.label}</span>
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+                  <Button
+                    className="ml-auto shrink-0"
+                    onClick={() => navigate(step.to)}
+                    size="compact"
+                    variant={index === 0 ? "primary" : "outline"}
+                  >
+                    {step.action}
+                    <ArrowRight aria-hidden />
+                  </Button>
+                </li>
+              );
+              return (
+                <>
+                  <h2
+                    className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm font-semibold text-(--text-headline)"
+                    id="home-next"
+                  >
+                    Next up
+                    {subtitleParts.length > 0 ? (
+                      <span
+                        className="text-xs font-normal tabular-nums text-foreground-soft"
+                        title="Needs you count matches the Needs you button; other actions are listed below."
+                      >
+                        {subtitleParts.join(" · ")}
+                      </span>
+                    ) : null}
+                  </h2>
+                  {orderedQueue.length === 0 ? (
+                    <p className="py-2 text-sm text-foreground-soft">
+                      Nothing is waiting on you.
+                      {summary.resumes.writing > 0
+                        ? ` ${plural(summary.resumes.writing, "resume")} being written.`
+                        : ""}
+                    </p>
+                  ) : needsYouSteps.length > 0 && otherSteps.length > 0 ? (
+                    <div className="grid min-w-0">
+                      <ul className="grid min-w-0">
+                        {needsYouSteps.map((step, index) =>
+                          renderStepRow(step, index),
+                        )}
+                      </ul>
+                      {otherSteps.length > 3 ? (
+                        <div className="mt-2 border-t border-(--surface-panel-border) pt-2">
+                          <Disclosure
+                            summary={`Also worth checking (${otherSteps.length.toLocaleString()})`}
+                          >
+                            <ul className="grid min-w-0">
+                              {otherSteps.map((step, index) =>
+                                renderStepRow(step, needsYouSteps.length + index),
+                              )}
+                            </ul>
+                          </Disclosure>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="mt-2 border-t border-(--surface-panel-border) pt-2.5 pb-0.5 text-xs font-medium text-foreground-muted">
+                            Also worth checking
+                          </p>
+                          <ul className="grid min-w-0">
+                            {otherSteps.map((step, index) =>
+                              renderStepRow(step, needsYouSteps.length + index),
+                            )}
+                          </ul>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <ul className="grid min-w-0">
+                      {orderedQueue.map((step, index) =>
+                        renderStepRow(step, index),
+                      )}
+                    </ul>
+                  )}
+                </>
+              );
+            })()}
           </section>
 
           <div className="grid min-w-0 gap-4">
@@ -1041,13 +1195,9 @@ function HomeDashboard(props: {
               changes={summary.recentChanges ?? []}
               navigate={navigate}
             />
-            {/* With nothing coming up it is one quiet line beside Next up, not
-            a second card of the same weight holding a single sentence. */}
             <section
               aria-labelledby="home-upcoming"
-              className={
-                summary.upcoming.length === 0 ? "min-w-0 px-4 py-4" : PANEL
-              }
+              className={PANEL}
             >
               <h2
                 className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm font-semibold text-(--text-headline)"
@@ -1369,7 +1519,7 @@ function FirstRunHome(props: {
             </ol>
           </section>
         </div>
-        <section aria-labelledby="home-upcoming" className="min-w-0 px-4 py-4">
+        <section aria-labelledby="home-upcoming" className={PANEL}>
           <h2
             className="mb-2 text-sm font-semibold text-(--text-headline)"
             id="home-upcoming"
@@ -1381,36 +1531,20 @@ function FirstRunHome(props: {
           </p>
         </section>
       </div>
+      {/* One calm line instead of four empty "–" tiles and a note saying
+          they are empty: the numbers arrive with the first application. */}
       <section
         aria-label="Your numbers"
-        className={cn(PANEL, "grid min-w-0 p-0")}
+        className={cn(
+          PANEL,
+          "flex min-w-0 items-start gap-3 text-sm text-foreground-soft",
+        )}
       >
-        <div
-          className="grid min-w-0 @xl/firstrun:grid-cols-2 @4xl/firstrun:grid-cols-4"
-          role="group"
-          aria-label="This week"
-        >
-          <StatTile
-            detail="Counted from your first send"
-            label="Sent in the last 7 days"
-            value="–"
-          />
-          <StatTile
-            detail="Any answer within 30 days, rejections included"
-            label="Response rate"
-            value="–"
-          />
-          <StatTile
-            detail="Logged in Applications"
-            label="Assessments and interviews"
-            value="–"
-          />
-          <StatTile detail="Logged in Applications" label="Offers" value="–" />
-        </div>
-        <p className="flex items-center gap-2 border-t border-(--surface-panel-border) px-4 py-3 text-xs text-foreground-soft">
-          <ChartColumn aria-hidden className="size-4 shrink-0" />
-          Numbers and charts of what you send and who replies appear after your
-          first application.
+        <ChartColumn aria-hidden className="mt-0.5 size-4 shrink-0" />
+        <p className="min-w-0">
+          After your first application, this shows what you sent this week,
+          how many employers answered, and your assessments, interviews and
+          offers.
         </p>
       </section>
     </div>
@@ -1504,18 +1638,6 @@ function HomeSkeleton() {
         </div>
       </div>
     </section>
-  );
-}
-
-function StatTile(props: { label: string; value: string; detail: ReactNode }) {
-  return (
-    <div className="grid content-start gap-1 border-(--surface-panel-border) px-4 py-3 not-first:border-t @xl/firstrun:nth-2:border-t-0 @xl/firstrun:even:border-l @4xl/firstrun:not-first:border-t-0 @4xl/firstrun:not-first:border-l">
-      <span className="text-xs text-foreground-soft">{props.label}</span>
-      <span className="text-(length:--text-heading-2) font-semibold leading-tight text-(--text-headline)">
-        {props.value}
-      </span>
-      <span className="text-xs text-foreground-muted">{props.detail}</span>
-    </div>
   );
 }
 

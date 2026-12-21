@@ -58,7 +58,7 @@ export function OlderWaiting(props: {
       <header className="grid gap-1">
         <h2 className="text-lg font-medium">
           Older waiting items{" "}
-          <span className="text-foreground-muted">
+          <span className="text-foreground-muted tabular-nums">
             {props.count.toLocaleString()}
           </span>
         </h2>

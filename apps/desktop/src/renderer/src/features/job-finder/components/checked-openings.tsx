@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, ExternalLink } from "lucide-react";
 import type { JobCommandOutput } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
@@ -11,7 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@renderer/components/ui/select";
-import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   OPENINGS_PAGER_BUTTON_CLASS,
   openingKey,
@@ -28,6 +28,7 @@ type Props = {
   opening: ReturnType<typeof useOpeningActions>;
   busy: boolean;
   checking?: boolean;
+  siteActions?: ReactNode;
   onAsk?: ((selection: ReadonlyMap<string, string[]>) => void) | undefined;
   visit: (url: string) => void;
   perform: (action: string, operation: () => Promise<void>) => Promise<void>;
@@ -132,7 +133,13 @@ function collectOpenings(sites: Props["sites"], results: Props["results"]) {
     .join(" · ");
   // Sort once per set of previews. Do not pass an unreported date off as new.
   rows.sort((a, b) => (b.posted ?? 0) - (a.posted ?? 0));
-  return { rows, notes, summary, empty, seen, boards, repeated };
+  const siteStatus =
+    sites.length !== 1 || notes.length || empty
+      ? summary
+      : unchecked
+        ? "Unchecked"
+        : checking ? "Checking…" : "Verified";
+  return { rows, notes, siteStatus, empty, seen, boards, repeated };
 }
 
 function matchingOpenings(
@@ -207,6 +214,7 @@ export function CheckedOpenings({
   opening,
   busy,
   checking = false,
+  siteActions,
   onAsk,
   visit,
   perform,
@@ -227,7 +235,7 @@ export function CheckedOpenings({
     () => collectOpenings(sites, results),
     [sites, results],
   );
-  const { notes, summary, empty } = preview;
+  const { notes, siteStatus, empty } = preview;
   const rows = useMemo(() => {
     // Keep picked rows visible across failed checks or a changed board,
     // without sorting the whole inventory again for each checkbox click.
@@ -341,13 +349,14 @@ export function CheckedOpenings({
     <section
       aria-label="Openings across selected sites"
       data-checked-openings
-      className="grid min-w-0 gap-2 text-sm"
+      className="grid min-w-0 gap-1 text-sm"
     >
-      <div className="text-xs text-foreground-muted">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs text-foreground-muted tabular-nums">
+        {siteActions}
         {notes.length ? (
-          <details>
-            <summary className="cursor-pointer">
-              {summary} · Site details
+          <details className="min-w-0">
+            <summary className="min-h-6 cursor-pointer py-1">
+              {siteStatus} · Site details
             </summary>
             <ul className="mt-1 grid gap-1 wrap-anywhere">
               {notes.map((note, index) => (
@@ -356,7 +365,7 @@ export function CheckedOpenings({
             </ul>
           </details>
         ) : (
-          summary
+          <span>{siteStatus}</span>
         )}
       </div>
       {!rows.length ? (
@@ -371,12 +380,13 @@ export function CheckedOpenings({
         </p>
       ) : (
         <>
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5">
             <Input
               className="min-w-0"
+              size="toolbar"
               type="search"
               aria-label="Filter checked openings"
-              placeholder="Filter openings"
+              placeholder="Filter…"
               value={query}
               disabled={busy}
               onChange={(event) => {
@@ -386,13 +396,38 @@ export function CheckedOpenings({
             />
             <Select
               disabled={busy}
+              value={filter}
+              onValueChange={(next) => show(next as Filter)}
+            >
+              <SelectTrigger
+                aria-label="Show openings"
+                className="w-fit"
+                size="toolbar"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All</SelectItem>
+                <SelectItem value="unsaved">Unsaved</SelectItem>
+                <SelectItem value="saved">Saved</SelectItem>
+                <SelectItem disabled={!selected} value="selected">
+                  {`Selected (${selected})`}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <Select
+              disabled={busy}
               value={period}
               onValueChange={(next) => {
                 setPeriod(next);
                 setPage(0);
               }}
             >
-              <SelectTrigger aria-label="Date posted" className="w-fit">
+              <SelectTrigger
+                aria-label="Date posted"
+                className="w-fit"
+                size="toolbar"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -403,40 +438,25 @@ export function CheckedOpenings({
               </SelectContent>
             </Select>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <SegmentedControl<Filter>
-              label="Show openings"
-              className="flex-wrap"
-              size="toolbar"
-              value={filter}
-              onValueChange={show}
-              options={[
-                { value: "all", label: "All", disabled: busy },
-                { value: "unsaved", label: "Unsaved", disabled: busy },
-                { value: "saved", label: "Saved", disabled: busy },
-                {
-                  value: "selected",
-                  label: `Selected (${selected})`,
-                  disabled: busy || !selected,
-                },
-              ]}
-            />
-            <Button
-              size="sm"
-              pending={!!progress}
-              disabled={busy || checking || !selected}
-              onClick={save}
-            >
-              {progress ||
-                (selected && retry
-                  ? `Retry ${selected} selected`
-                  : selected
-                    ? `Save ${selected} to Found`
-                    : "Save to Found")}
-            </Button>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <HintTip content="Save jobs to Found without adding sites to future searches.">
+              <Button
+                size="xs"
+                pending={!!progress}
+                disabled={busy || checking || !selected}
+                onClick={save}
+              >
+                {progress ||
+                  (selected && retry
+                    ? `Retry ${selected} selected`
+                    : selected
+                      ? `Save ${selected} to Found`
+                      : "Save to Found")}
+              </Button>
+            </HintTip>
             {selected > 0 && onAsk && (
               <Button
-                size="sm"
+                size="xs"
                 variant="outline"
                 disabled={busy || checking}
                 onClick={() => onAsk(boards)}
@@ -464,9 +484,9 @@ export function CheckedOpenings({
           {/* The pager sits above the rows: a short last page then leaves
               no reserved blank below it, and Previous and Next never move. */}
           {list.length > 0 && (
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
               <span
-                className="min-w-0 flex-1 text-xs text-foreground-muted tabular-nums"
+                className="grow text-xs text-foreground-muted tabular-nums"
                 role="status"
               >
                 {/* The range never breaks across lines ("11–12 of 12"). */}
@@ -479,9 +499,9 @@ export function CheckedOpenings({
               </span>
               {list.length > PAGE && (
                 // Never split: Previous and Next stay put from page to page.
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1">
                   <Button
-                    size="sm"
+                    size="xs"
                     variant="outline"
                     className={OPENINGS_PAGER_BUTTON_CLASS}
                     disabled={busy || !current}
@@ -493,7 +513,7 @@ export function CheckedOpenings({
                     Previous openings
                   </Button>
                   <Button
-                    size="sm"
+                    size="xs"
                     variant="outline"
                     className={OPENINGS_PAGER_BUTTON_CLASS}
                     disabled={busy || end === list.length}
@@ -519,7 +539,10 @@ export function CheckedOpenings({
                     : "All these openings are already saved."}
             </p>
           ) : (
-            <ul className="content-start divide-y divide-(--surface-panel-border)">
+            <ul
+              ref={pager.listRef}
+              className="content-start divide-y divide-(--surface-panel-border)"
+            >
               {list.slice(start, end).map((group) => {
                 const { row, id, pick } = group[0]!;
                 const { key, title, site, url } = row;

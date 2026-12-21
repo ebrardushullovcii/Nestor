@@ -20,6 +20,10 @@ import {
 } from "../lib/job-finder-global-search";
 import { useJobFinderOverlayOwnership } from "../lib/job-finder-overlay-ownership";
 import {
+  JOB_FINDER_ROUTE_PATHS,
+  JOB_FINDER_SETTINGS_AI_HREF,
+} from "../lib/job-finder-route-hrefs";
+import {
   eventMatchesJobFinderShortcut,
   isImeComposingEvent,
 } from "../lib/job-finder-shortcuts";
@@ -73,6 +77,68 @@ function stillMatches(entry: JobFinderGlobalSearchEntry, query: string) {
 }
 
 const RECENT_KEY = "nestor.workspace-search.recent.v1";
+
+/**
+ * Every screen and the settings people reach for most, offered the moment
+ * ⌘K opens: an empty search is a launcher, never a blank box waiting for
+ * two characters.
+ */
+const GO_TO_ENTRIES: readonly JobFinderGlobalSearchEntry[] = [
+  ["home", "Home", "Your next step", "/job-finder/home"],
+  ["discovery", "Find jobs", "Search and triage", JOB_FINDER_ROUTE_PATHS.discovery],
+  ["review-queue", "Shortlisted", "Resumes and applying", JOB_FINDER_ROUTE_PATHS.reviewQueue],
+  ["needs-you", "Needs you", "Questions and steps waiting on you", "/job-finder/actions"],
+  ["applications", "Applications", "Where each application stands", JOB_FINDER_ROUTE_PATHS.applications],
+  ["profile", "Profile", "Experience and documents", JOB_FINDER_ROUTE_PATHS.profile],
+  ["job-sources", "Job sites", "Profile · Manage job sites", JOB_FINDER_ROUTE_PATHS.profileSources],
+  ["settings", "Settings", "Applying, AI, appearance", JOB_FINDER_ROUTE_PATHS.settings],
+  ["settings-ai", "AI behavior", "Settings · provider, model and API key", JOB_FINDER_SETTINGS_AI_HREF],
+].map(([id, title, subtitle, href]) => ({
+  href: href!,
+  id: `screen:go:${id}`,
+  kind: "screen" as const,
+  metadata: [],
+  subtitle: subtitle!,
+  title: title!,
+}));
+
+/** Quiet shortcuts for frequent scale workflows, shown only inside ⌘K. */
+const QUICK_ACTION_ENTRIES: readonly JobFinderGlobalSearchEntry[] = [
+  [
+    "sites-attention",
+    "Job sites needing attention",
+    "Failing or signed-out sites",
+    `${JOB_FINDER_ROUTE_PATHS.profileSources}&show=needs_attention`,
+  ],
+  [
+    "ready-to-send",
+    "Ready to send",
+    "Filled forms waiting for Send",
+    "/job-finder/actions?group=ready",
+  ],
+  [
+    "quiet-14",
+    "Quiet 14+ days",
+    "No reply for 14+ days",
+    `${JOB_FINDER_ROUTE_PATHS.applications}?applications=${encodeURIComponent(
+      JSON.stringify({
+        statuses: [],
+        tag: null,
+        text: "",
+        due: false,
+        quietForDays: 14,
+        archived: false,
+      }),
+    )}`,
+  ],
+].map(([id, title, subtitle, href]) => ({
+  href: href!,
+  id: `screen:quick:${id}`,
+  kind: "screen" as const,
+  metadata: [],
+  subtitle: subtitle!,
+  title: title!,
+}));
 const RECENT_MAX = 5;
 const entryKey = (entry: JobFinderGlobalSearchEntry) =>
   `${entry.kind}:${entry.id}`;
@@ -492,7 +558,7 @@ export function JobFinderGlobalSearch(props: {
         type="text"
         value={query}
       />
-      {!isQueryLongEnough ? (
+      {!isQueryLongEnough && query.trim() !== "" ? (
         <p className="px-1 text-xs text-foreground-muted">
           Type at least two characters to search.
         </p>
@@ -524,6 +590,67 @@ export function JobFinderGlobalSearch(props: {
               </span>
             </button>
           ))}
+        </section>
+      ) : null}
+      {!isPopupOpen &&
+      props.resultsLayout === "in-flow" &&
+      query.trim() === "" ? (
+        <section
+          aria-label="Go to"
+          className="grid gap-1 border-t border-(--surface-panel-border) pt-2"
+          data-job-finder-global-search-go-to
+        >
+          <p className="px-2 pt-1 text-xs font-semibold text-foreground-soft">
+            Go to
+          </p>
+          <div className="grid grid-cols-1 gap-x-1 sm:grid-cols-2">
+            {GO_TO_ENTRIES.map((entry) => (
+              <button
+                className="grid w-full min-w-0 rounded-(--radius-field) px-3 py-2 text-left transition-colors duration-(--duration-fast) hover:bg-accent focus-visible:outline-none focus-ring"
+                key={entry.id}
+                onClick={() => {
+                  props.onNavigate(entry);
+                  setQuery("");
+                  setActiveKey(null);
+                }}
+                type="button"
+              >
+                <strong className="min-w-0 truncate text-sm text-(--text-headline)">
+                  {entry.title}
+                </strong>
+                <span
+                  className="min-w-0 truncate text-xs text-foreground-muted"
+                  title={entry.subtitle}
+                >
+                  {entry.subtitle}
+                </span>
+              </button>
+            ))}
+          </div>
+          <p className="px-2 pt-2 text-xs font-semibold text-foreground-soft">
+            Quick views
+          </p>
+          <div className="grid grid-cols-1 gap-x-1 sm:grid-cols-2">
+            {QUICK_ACTION_ENTRIES.map((entry) => (
+              <button
+                className="grid w-full min-w-0 rounded-(--radius-field) px-3 py-2 text-left transition-colors duration-(--duration-fast) hover:bg-accent focus-visible:outline-none focus-ring"
+                key={entry.id}
+                onClick={() => {
+                  props.onNavigate(entry);
+                  setQuery("");
+                  setActiveKey(null);
+                }}
+                type="button"
+              >
+                <strong className="min-w-0 truncate text-sm text-(--text-headline)">
+                  {entry.title}
+                </strong>
+                <span className="min-w-0 truncate text-xs text-foreground-muted">
+                  {entry.subtitle}
+                </span>
+              </button>
+            ))}
+          </div>
         </section>
       ) : null}
       {isPopupOpen ? (

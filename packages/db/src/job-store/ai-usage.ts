@@ -53,6 +53,19 @@ CREATE TABLE IF NOT EXISTS ai_usage (
   UNIQUE (request_id, attempt)
 );
 CREATE INDEX IF NOT EXISTS ai_usage_created_at ON ai_usage (created_at DESC);
+CREATE INDEX IF NOT EXISTS ai_usage_summary_cover ON ai_usage (
+  created_at DESC,
+  status,
+  purpose,
+  provider,
+  model,
+  site_id,
+  input_tokens,
+  cached_input_tokens,
+  output_tokens,
+  reasoning_tokens,
+  estimated_cost_usd
+);
 CREATE INDEX IF NOT EXISTS ai_usage_purpose ON ai_usage (purpose, created_at DESC);
 CREATE INDEX IF NOT EXISTS ai_usage_model ON ai_usage (model, created_at DESC);
 CREATE INDEX IF NOT EXISTS ai_usage_site_id ON ai_usage (site_id, created_at DESC);
@@ -185,6 +198,87 @@ function buildStageBreakdown(
   );
 }
 
+type CombinedWindowTotalsRow = {
+  todayCalls: number;
+  todayOkCalls: number;
+  todayErrorCalls: number;
+  todayCancelledCalls: number;
+  todayInputTokens: number;
+  todayCachedInputTokens: number;
+  todayOutputTokens: number;
+  todayReasoningTokens: number;
+  todayEstimatedCostUsd: number;
+  d7Calls: number;
+  d7OkCalls: number;
+  d7ErrorCalls: number;
+  d7CancelledCalls: number;
+  d7InputTokens: number;
+  d7CachedInputTokens: number;
+  d7OutputTokens: number;
+  d7ReasoningTokens: number;
+  d7EstimatedCostUsd: number;
+  d7EarliestAt: number | null;
+  d30Calls: number;
+  d30OkCalls: number;
+  d30ErrorCalls: number;
+  d30CancelledCalls: number;
+  d30InputTokens: number;
+  d30CachedInputTokens: number;
+  d30OutputTokens: number;
+  d30ReasoningTokens: number;
+  d30EstimatedCostUsd: number;
+  d30EarliestAt: number | null;
+};
+
+type CombinedBreakdownRow = {
+  purpose: string;
+  provider: string;
+  model: string;
+  siteId: number | null;
+  calls: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  estimatedCostUsd: number;
+};
+
+interface CachedAiUsageSummary {
+  maxId: number;
+  rowCount: number;
+  dataVersion: number;
+  todayStartMs: number;
+  computedAtMs: number;
+  validUntilMs: number;
+  summary: AiUsageSummary;
+}
+
+const summaryCaches = new WeakMap<
+  JobStore["sql"],
+  Map<number, CachedAiUsageSummary>
+>();
+
+function cloneAiUsageSummary(
+  summary: AiUsageSummary,
+  nowMs: number,
+): AiUsageSummary {
+  return {
+    generatedAt: new Date(nowMs).toISOString(),
+    windowDays: summary.windowDays,
+    today: { ...summary.today },
+    last7d: { ...summary.last7d },
+    last30d: { ...summary.last30d },
+    byStage: summary.byStage.map((entry) => ({ ...entry })),
+    byPurpose: summary.byPurpose.map((entry) => ({ ...entry })),
+    byModel: summary.byModel.map((entry) => ({ ...entry })),
+    bySite: summary.bySite.map((entry) => ({ ...entry })),
+  };
+}
+
+function compareLex(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function startOfLocalDayMs(nowMs: number): number {
   const date = new Date(nowMs);
   return new Date(
@@ -196,6 +290,271 @@ function startOfLocalDayMs(nowMs: number): number {
 
 export function createAiUsageStore(store: JobStore) {
   const { sql } = store;
+
+  const queryCombinedWindowTotals = (
+    todayStartMs: number,
+    sevenDaysCutoffMs: number,
+    thirtyDaysCutoffMs: number,
+  ): {
+    today: AiUsageWindowTotals;
+    last7d: AiUsageWindowTotals;
+    last30d: AiUsageWindowTotals;
+    d7EarliestAt: number | null;
+    d30EarliestAt: number | null;
+  } => {
+    const minCutoff = Math.min(
+      todayStartMs,
+      sevenDaysCutoffMs,
+      thirtyDaysCutoffMs,
+    );
+    const row = sql(
+      `SELECT
+        COALESCE(SUM(CASE WHEN created_at >= ?2 THEN 1 ELSE 0 END), 0) AS todayCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?2 AND status = 'ok' THEN 1 ELSE 0 END), 0) AS todayOkCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?2 AND status = 'error' THEN 1 ELSE 0 END), 0) AS todayErrorCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?2 AND status = 'cancelled' THEN 1 ELSE 0 END), 0) AS todayCancelledCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?2 THEN input_tokens ELSE 0 END), 0) AS todayInputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?2 THEN cached_input_tokens ELSE 0 END), 0) AS todayCachedInputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?2 THEN output_tokens ELSE 0 END), 0) AS todayOutputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?2 THEN reasoning_tokens ELSE 0 END), 0) AS todayReasoningTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?2 THEN estimated_cost_usd ELSE 0 END), 0) AS todayEstimatedCostUsd,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 THEN 1 ELSE 0 END), 0) AS d7Calls,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 AND status = 'ok' THEN 1 ELSE 0 END), 0) AS d7OkCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 AND status = 'error' THEN 1 ELSE 0 END), 0) AS d7ErrorCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 AND status = 'cancelled' THEN 1 ELSE 0 END), 0) AS d7CancelledCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 THEN input_tokens ELSE 0 END), 0) AS d7InputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 THEN cached_input_tokens ELSE 0 END), 0) AS d7CachedInputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 THEN output_tokens ELSE 0 END), 0) AS d7OutputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 THEN reasoning_tokens ELSE 0 END), 0) AS d7ReasoningTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?3 THEN estimated_cost_usd ELSE 0 END), 0) AS d7EstimatedCostUsd,
+        MIN(CASE WHEN created_at >= ?3 THEN created_at END) AS d7EarliestAt,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 THEN 1 ELSE 0 END), 0) AS d30Calls,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 AND status = 'ok' THEN 1 ELSE 0 END), 0) AS d30OkCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 AND status = 'error' THEN 1 ELSE 0 END), 0) AS d30ErrorCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 AND status = 'cancelled' THEN 1 ELSE 0 END), 0) AS d30CancelledCalls,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 THEN input_tokens ELSE 0 END), 0) AS d30InputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 THEN cached_input_tokens ELSE 0 END), 0) AS d30CachedInputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 THEN output_tokens ELSE 0 END), 0) AS d30OutputTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 THEN reasoning_tokens ELSE 0 END), 0) AS d30ReasoningTokens,
+        COALESCE(SUM(CASE WHEN created_at >= ?4 THEN estimated_cost_usd ELSE 0 END), 0) AS d30EstimatedCostUsd,
+        MIN(CASE WHEN created_at >= ?4 THEN created_at END) AS d30EarliestAt
+      FROM ai_usage
+      WHERE created_at >= ?1`,
+    ).get(
+      minCutoff,
+      todayStartMs,
+      sevenDaysCutoffMs,
+      thirtyDaysCutoffMs,
+    ) as CombinedWindowTotalsRow | undefined;
+    return {
+      today: toWindowTotals(
+        row
+          ? {
+              calls: row.todayCalls,
+              okCalls: row.todayOkCalls,
+              errorCalls: row.todayErrorCalls,
+              cancelledCalls: row.todayCancelledCalls,
+              inputTokens: row.todayInputTokens,
+              cachedInputTokens: row.todayCachedInputTokens,
+              outputTokens: row.todayOutputTokens,
+              reasoningTokens: row.todayReasoningTokens,
+              estimatedCostUsd: row.todayEstimatedCostUsd,
+            }
+          : undefined,
+      ),
+      last7d: toWindowTotals(
+        row
+          ? {
+              calls: row.d7Calls,
+              okCalls: row.d7OkCalls,
+              errorCalls: row.d7ErrorCalls,
+              cancelledCalls: row.d7CancelledCalls,
+              inputTokens: row.d7InputTokens,
+              cachedInputTokens: row.d7CachedInputTokens,
+              outputTokens: row.d7OutputTokens,
+              reasoningTokens: row.d7ReasoningTokens,
+              estimatedCostUsd: row.d7EstimatedCostUsd,
+            }
+          : undefined,
+      ),
+      last30d: toWindowTotals(
+        row
+          ? {
+              calls: row.d30Calls,
+              okCalls: row.d30OkCalls,
+              errorCalls: row.d30ErrorCalls,
+              cancelledCalls: row.d30CancelledCalls,
+              inputTokens: row.d30InputTokens,
+              cachedInputTokens: row.d30CachedInputTokens,
+              outputTokens: row.d30OutputTokens,
+              reasoningTokens: row.d30ReasoningTokens,
+              estimatedCostUsd: row.d30EstimatedCostUsd,
+            }
+          : undefined,
+      ),
+      d7EarliestAt:
+        row?.d7EarliestAt === null || row?.d7EarliestAt === undefined
+          ? null
+          : Number(row.d7EarliestAt),
+      d30EarliestAt:
+        row?.d30EarliestAt === null || row?.d30EarliestAt === undefined
+          ? null
+          : Number(row.d30EarliestAt),
+    };
+  };
+
+  const queryWindowBreakdowns = (
+    windowCutoffMs: number,
+  ): {
+    byPurpose: AiUsagePurposeBreakdown[];
+    byModel: AiUsageModelBreakdown[];
+    bySite: AiUsageSiteBreakdown[];
+  } => {
+    const rows = sql(
+      `SELECT
+        purpose,
+        provider,
+        model,
+        site_id AS siteId,
+        COUNT(*) AS calls,
+        COALESCE(SUM(input_tokens), 0) AS inputTokens,
+        COALESCE(SUM(cached_input_tokens), 0) AS cachedInputTokens,
+        COALESCE(SUM(output_tokens), 0) AS outputTokens,
+        COALESCE(SUM(reasoning_tokens), 0) AS reasoningTokens,
+        COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd
+      FROM ai_usage
+      WHERE created_at >= ?
+      GROUP BY purpose, provider, model, site_id`,
+    ).all(windowCutoffMs) as CombinedBreakdownRow[];
+
+    const purposeMap = new Map<
+      string,
+      AiUsagePurposeBreakdown & { rawCost: number }
+    >();
+    const modelMap = new Map<
+      string,
+      AiUsageModelBreakdown & { rawCost: number }
+    >();
+    const siteMap = new Map<
+      number,
+      AiUsageSiteBreakdown & { rawCost: number }
+    >();
+
+    for (const row of rows) {
+      const calls = Number(row.calls);
+      const inputTokens = Number(row.inputTokens);
+      const cachedInputTokens = Number(row.cachedInputTokens);
+      const outputTokens = Number(row.outputTokens);
+      const reasoningTokens = Number(row.reasoningTokens);
+      const rawCost = Number(row.estimatedCostUsd ?? 0);
+
+      let p = purposeMap.get(row.purpose);
+      if (!p) {
+        p = {
+          purpose: row.purpose,
+          stage: classifyAiUsageStage(row.purpose),
+          calls: 0,
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+          estimatedCostUsd: 0,
+          rawCost: 0,
+        };
+        purposeMap.set(row.purpose, p);
+      }
+      p.calls += calls;
+      p.inputTokens += inputTokens;
+      p.cachedInputTokens += cachedInputTokens;
+      p.outputTokens += outputTokens;
+      p.reasoningTokens += reasoningTokens;
+      p.rawCost += rawCost;
+
+      const modelKey = `${row.provider}\0${row.model}`;
+      let m = modelMap.get(modelKey);
+      if (!m) {
+        m = {
+          provider: row.provider,
+          model: row.model,
+          calls: 0,
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+          estimatedCostUsd: 0,
+          rawCost: 0,
+        };
+        modelMap.set(modelKey, m);
+      }
+      m.calls += calls;
+      m.inputTokens += inputTokens;
+      m.cachedInputTokens += cachedInputTokens;
+      m.outputTokens += outputTokens;
+      m.reasoningTokens += reasoningTokens;
+      m.rawCost += rawCost;
+
+      if (row.siteId !== null && row.siteId !== undefined) {
+        const siteId = Number(row.siteId);
+        let s = siteMap.get(siteId);
+        if (!s) {
+          s = {
+            siteId,
+            calls: 0,
+            inputTokens: 0,
+            cachedInputTokens: 0,
+            outputTokens: 0,
+            reasoningTokens: 0,
+            estimatedCostUsd: 0,
+            rawCost: 0,
+          };
+          siteMap.set(siteId, s);
+        }
+        s.calls += calls;
+        s.inputTokens += inputTokens;
+        s.cachedInputTokens += cachedInputTokens;
+        s.outputTokens += outputTokens;
+        s.reasoningTokens += reasoningTokens;
+        s.rawCost += rawCost;
+      }
+    }
+
+    const byPurpose = [...purposeMap.values()]
+      .sort(
+        (a, b) =>
+          b.rawCost - a.rawCost ||
+          b.calls - a.calls ||
+          compareLex(a.purpose, b.purpose),
+      )
+      .map(({ rawCost, ...entry }) => ({
+        ...entry,
+        estimatedCostUsd: normalizeCost(rawCost),
+      }));
+
+    const byModel = [...modelMap.values()]
+      .sort(
+        (a, b) =>
+          b.rawCost - a.rawCost ||
+          b.calls - a.calls ||
+          compareLex(a.model, b.model) ||
+          compareLex(a.provider, b.provider),
+      )
+      .map(({ rawCost, ...entry }) => ({
+        ...entry,
+        estimatedCostUsd: normalizeCost(rawCost),
+      }));
+
+    const bySite = [...siteMap.values()]
+      .sort(
+        (a, b) =>
+          b.rawCost - a.rawCost || b.calls - a.calls || a.siteId - b.siteId,
+      )
+      .map(({ rawCost, ...entry }) => ({
+        ...entry,
+        estimatedCostUsd: normalizeCost(rawCost),
+      }));
+
+    return { byPurpose, byModel, bySite };
+  };
 
   const queryWindowTotals = (
     whereSql: string,
@@ -350,21 +709,99 @@ export function createAiUsageStore(store: JobStore) {
       });
       const nowMs = options.nowMs ?? Date.now();
       const todayStartMs = startOfLocalDayMs(nowMs);
+      const stateRow = sql(
+        `SELECT COALESCE(MAX(id), 0) AS maxId, COUNT(*) AS rowCount, data_version AS dataVersion
+         FROM ai_usage, pragma_data_version`,
+      ).get() as
+        | { maxId: number; rowCount: number; dataVersion: number }
+        | undefined;
+      const maxId = Number(stateRow?.maxId ?? 0);
+      const rowCount = Number(stateRow?.rowCount ?? 0);
+      const dataVersion = Number(stateRow?.dataVersion ?? 0);
+
+      let byWindow = summaryCaches.get(sql);
+      if (!byWindow) {
+        byWindow = new Map();
+        summaryCaches.set(sql, byWindow);
+      }
+      const cached = byWindow.get(windowDays);
+      if (
+        cached &&
+        cached.maxId === maxId &&
+        cached.rowCount === rowCount &&
+        cached.dataVersion === dataVersion &&
+        cached.todayStartMs === todayStartMs &&
+        nowMs >= cached.computedAtMs &&
+        nowMs <= cached.validUntilMs
+      ) {
+        return cloneAiUsageSummary(cached.summary, nowMs);
+      }
+
       const sevenDaysCutoffMs = nowMs - 7 * DAY_MS;
       const thirtyDaysCutoffMs = nowMs - 30 * DAY_MS;
       const windowCutoffMs = nowMs - windowDays * DAY_MS;
-      const byPurpose = queryByPurpose("created_at >= ?", windowCutoffMs);
-      return {
+      const totals = queryCombinedWindowTotals(
+        todayStartMs,
+        sevenDaysCutoffMs,
+        thirtyDaysCutoffMs,
+      );
+      const { byPurpose, byModel, bySite } =
+        queryWindowBreakdowns(windowCutoffMs);
+      let windowEarliestAt =
+        windowDays === 30
+          ? totals.d30EarliestAt
+          : windowDays === 7
+            ? totals.d7EarliestAt
+            : null;
+      if (windowDays !== 30 && windowDays !== 7) {
+        const earliestRow = sql(
+          "SELECT MIN(created_at) AS earliestAt FROM ai_usage WHERE created_at >= ?",
+        ).get(windowCutoffMs) as { earliestAt: number | null } | undefined;
+        windowEarliestAt =
+          earliestRow?.earliestAt === null ||
+          earliestRow?.earliestAt === undefined
+            ? null
+            : Number(earliestRow.earliestAt);
+      }
+
+      let validUntilMs = Number.POSITIVE_INFINITY;
+      if (totals.d7EarliestAt !== null) {
+        validUntilMs = Math.min(validUntilMs, totals.d7EarliestAt + 7 * DAY_MS);
+      }
+      if (totals.d30EarliestAt !== null) {
+        validUntilMs = Math.min(
+          validUntilMs,
+          totals.d30EarliestAt + 30 * DAY_MS,
+        );
+      }
+      if (windowEarliestAt !== null) {
+        validUntilMs = Math.min(
+          validUntilMs,
+          windowEarliestAt + windowDays * DAY_MS,
+        );
+      }
+
+      const computed: AiUsageSummary = {
         generatedAt: new Date(nowMs).toISOString(),
         windowDays,
-        today: queryWindowTotals("created_at >= ?", todayStartMs),
-        last7d: queryWindowTotals("created_at >= ?", sevenDaysCutoffMs),
-        last30d: queryWindowTotals("created_at >= ?", thirtyDaysCutoffMs),
+        today: totals.today,
+        last7d: totals.last7d,
+        last30d: totals.last30d,
         byStage: buildStageBreakdown(byPurpose),
         byPurpose,
-        byModel: queryByModel("created_at >= ?", windowCutoffMs),
-        bySite: queryBySite("created_at >= ?", windowCutoffMs),
+        byModel,
+        bySite,
       };
+      byWindow.set(windowDays, {
+        maxId,
+        rowCount,
+        dataVersion,
+        todayStartMs,
+        computedAtMs: nowMs,
+        validUntilMs,
+        summary: computed,
+      });
+      return cloneAiUsageSummary(computed, nowMs);
     },
 
     bySearchId(searchIdInput: string): AiUsageSearchSummary {

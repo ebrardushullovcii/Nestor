@@ -1053,24 +1053,83 @@ export function ResumeDiffPanel(props: {
               </div>
             ) : (
               <div className="grid gap-0.5 px-2.5 py-2">
-                <span className="flex items-center gap-1.5 font-semibold text-foreground">
-                  {totalAssumptions > keptCount ? (
-                    <span
-                      aria-hidden
-                      className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
-                      data-assumptions-unreviewed
-                    />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 font-semibold text-foreground">
+                    {totalAssumptions > keptCount ? (
+                      <span
+                        aria-hidden
+                        className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                        data-assumptions-unreviewed
+                      />
+                    ) : null}
+                    {totalAssumptions > 0
+                      ? keptCount > 0 && keptCount === totalAssumptions
+                        ? `All ${totalAssumptions.toLocaleString()} ${totalAssumptions === 1 ? "assumption" : "assumptions"} kept`
+                        : `Proposed assumptions (${totalAssumptions.toLocaleString()})${
+                            keptCount > 0
+                              ? ` · ${keptCount.toLocaleString()} kept`
+                              : ""
+                          }`
+                      : "No proposed assumptions left"}
+                  </span>
+                  {totalAssumptions > keptCount && !disabled ? (
+                    <div className="flex items-center gap-1.5">
+                      {groupedSummaryProposals.some(
+                        (group) =>
+                          !isKept(group.key, proposalFingerprint(group)) &&
+                          group.items.some((item) =>
+                            comparedFields.has(item.fieldId),
+                          ),
+                      ) ? (
+                        <Button
+                          onClick={() => {
+                            const nextUnkept = groupedSummaryProposals.find(
+                              (group) =>
+                                !isKept(group.key, proposalFingerprint(group)),
+                            );
+                            const targetItem = nextUnkept?.items.find((item) =>
+                              comparedFields.has(item.fieldId),
+                            );
+                            if (targetItem) jumpToProposal(targetItem, false);
+                          }}
+                          size="xs"
+                          title="Jump to the next unreviewed assumption in the diff below"
+                          type="button"
+                          variant="ghost"
+                        >
+                          Next unreviewed
+                        </Button>
+                      ) : null}
+                      {totalAssumptions >= 2 ? (
+                        <Button
+                          data-keep-all-assumptions
+                          onClick={() => {
+                            for (const group of groupedSummaryProposals) {
+                              setKept(
+                                group.key,
+                                proposalFingerprint(group),
+                                true,
+                              );
+                            }
+                            for (const skill of untrackedAddedSkills) {
+                              setKept(
+                                `untracked-skill:${skill.trim().toLowerCase()}`,
+                                skill.trim(),
+                                true,
+                              );
+                            }
+                          }}
+                          size="xs"
+                          title="Mark all proposed assumptions as kept for this draft"
+                          type="button"
+                          variant="outline"
+                        >
+                          Keep all
+                        </Button>
+                      ) : null}
+                    </div>
                   ) : null}
-                  {totalAssumptions > 0
-                    ? keptCount > 0 && keptCount === totalAssumptions
-                      ? `All ${totalAssumptions.toLocaleString()} ${totalAssumptions === 1 ? "assumption" : "assumptions"} kept`
-                      : `Proposed assumptions (${totalAssumptions.toLocaleString()})${
-                          keptCount > 0
-                            ? ` · ${keptCount.toLocaleString()} kept`
-                            : ""
-                        }`
-                    : "No proposed assumptions left"}
-                </span>
+                </div>
                 <p className="leading-relaxed text-foreground-muted">
                   {totalAssumptions > 0
                     ? "These suggestions are never saved to your Profile. Check each place they appear."
@@ -1250,12 +1309,31 @@ export function ResumeDiffPanel(props: {
                 <p className="font-medium text-foreground-soft">
                   {revisionLabel(draft, edit.fieldId)}
                 </p>
-                <p className="whitespace-pre-wrap text-foreground-muted">
-                  Before · {edit.before}
-                </p>
-                <p className="whitespace-pre-wrap text-foreground">
-                  After · {edit.after}
-                </p>
+                {/* Before and after read apart at a glance: the old words
+                    quiet on a hairline, the new ones on the paper well with
+                    the accent bar, each under its own small label. */}
+                <div
+                  className="grid gap-0.5 border-l-2 border-(--surface-panel-border) py-0.5 pl-2.5"
+                  data-revision-before
+                >
+                  <span className="text-(length:--text-tiny) font-semibold text-foreground-muted">
+                    Before
+                  </span>
+                  <p className="whitespace-pre-wrap text-foreground-soft">
+                    {edit.before}
+                  </p>
+                </div>
+                <div
+                  className="grid gap-0.5 rounded-r-(--radius-small) border-l-2 border-primary-fill bg-(--surface-well) py-1 pr-2 pl-2.5"
+                  data-revision-after
+                >
+                  <span className="text-(length:--text-tiny) font-semibold text-foreground-soft">
+                    After
+                  </span>
+                  <p className="whitespace-pre-wrap text-foreground">
+                    {edit.after}
+                  </p>
+                </div>
                 {!comparedFields.has(draftFieldId(edit.fieldId)) && (
                   <WriterSources
                     review={draft.writerReview}
