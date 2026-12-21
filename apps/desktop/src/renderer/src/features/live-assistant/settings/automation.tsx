@@ -57,7 +57,7 @@ export function AutomationSettings({
     <div
       key={name}
       data-focused={focus === name}
-      className="-mx-2 border-t border-(--surface-panel-border) px-2 py-3 first:border-t-0 data-[focused=true]:rounded-lg data-[focused=true]:bg-(--nav-active-surface)"
+      className="relative -mx-2 px-2 py-3 before:absolute before:inset-x-2 before:top-0 before:border-t before:border-(--surface-panel-border) first:before:hidden data-[focused=true]:rounded-lg data-[focused=true]:bg-(--nav-active-surface)"
       ref={(node) => {
         if (node && name === focus) node.scrollIntoView?.({ block: "nearest" });
       }}

@@ -5,8 +5,9 @@ import { cn } from "@renderer/lib/cn";
 /**
  * The one measure inside a settings card: a row's text (70ch), its gap and a
  * field-wide control (16rem). Choice cards and inline switch rows end here
- * too, so every card has one right edge for its controls; only the template
- * gallery, a picture, takes the card's width.
+ * too, so every card has one right edge for its controls. The Resumes card is
+ * the exception: its template gallery, a picture, takes the card's width, so
+ * everything in that card does.
  */
 export const SETTINGS_MEASURE_CLASS = "max-w-[calc(70ch+1.5rem+16rem)]";
 

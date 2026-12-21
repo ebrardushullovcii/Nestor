@@ -21,7 +21,7 @@ const tasks = [
   { value: "chat", label: "Chat" },
   { value: "technical", label: "Technical" },
   { value: "vision", label: "Screenshots" },
-  { value: "compaction", label: "Compaction" },
+  { value: "compaction", label: "Background" },
   { value: "summary", label: "Post-call" },
 ] as const;
 const hints = {

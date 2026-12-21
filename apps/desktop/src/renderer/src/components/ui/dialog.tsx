@@ -236,7 +236,9 @@ function Dialog({
           ) : null}
         </div>
         <div
-          className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1"
+          // The scrollbar's lane sits in the panel's right padding, so the
+          // fields end on the same edge as the header and footer.
+          className="-ml-1 -mr-3 min-h-0 overflow-y-auto overscroll-contain px-1"
           data-slot="dialog-body"
         >
           {shown.children}

@@ -107,16 +107,18 @@
     0 0 0 2px var(--surface-panel);
 }
 .browser-peek-trigger.is-needs-you .browser-trigger-badge {
-  top: -3px;
-  right: -4px;
-  width: 15px;
-  height: 15px;
+  /* Inside the button's 16px end padding, so neither the badge nor its ring
+     reaches the next tool (the Needs you pill when that page is open). */
+  top: 1px;
+  right: 1px;
+  width: 14px;
+  height: 14px;
   margin: 0;
   background: var(--warning-text);
   color: #1a1408;
   font-size: var(--text-tiny);
   font-weight: 800;
-  line-height: 15px;
+  line-height: 14px;
   text-align: center;
   /* The same knock-out ring as the quiet dot: the header at rest, the hover
      wash on hover. A warm-tinted ring only blended into the amber fill the

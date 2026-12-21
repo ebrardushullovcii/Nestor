@@ -18,7 +18,7 @@ export function InterviewOverview(props: OverviewProps) {
   const [calendar, show] = useState(false);
   const { schedule } = props;
   return (
-    <div className="screen-scroll-area min-h-0 flex-1 overflow-y-auto p-4">
+    <div className="screen-scroll-area min-h-0 flex-1 overflow-y-auto p-4 pr-2">
       <div className="mx-auto grid min-w-0 max-w-472 gap-5">
         <ScheduleHeader calendar={calendar} show={show} />
         {props.rail ? <InterviewSearch schedule={schedule} /> : null}

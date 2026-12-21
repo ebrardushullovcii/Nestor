@@ -77,7 +77,7 @@ function CallView(props: {
   const route = answerRoute(view);
   return (
     <div className="flex min-h-full flex-col min-[760px]:h-full">
-      <header className="flex shrink-0 items-center gap-3 border-b border-(--border-subtle) px-3 py-2">
+      <header className="flex shrink-0 items-center gap-3 border-b border-(--border-subtle) px-4 py-2">
         {props.rail || Object.keys(props.capture).length ? (
           <span className="text-xs text-muted-foreground">
             {Object.keys(props.capture).length
@@ -140,14 +140,14 @@ function AnswerPane() {
       aria-label="Answers"
       className="flex min-h-0 min-w-0 flex-col bg-(--surface-panel)"
     >
-      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) pr-3 pl-4">
+      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) px-4">
         <h2 className={PANE_TITLE}>
           <MessagesSquare className="size-4 text-primary" />
           Answers
         </h2>
         <AnswerContext />
       </header>
-      <div className="flex min-h-96 min-[760px]:min-h-0 flex-1 flex-col gap-2 p-3">
+      <div className="flex min-h-96 min-[760px]:min-h-0 flex-1 flex-col gap-2 p-4">
         <AnswerChat />
       </div>
     </section>

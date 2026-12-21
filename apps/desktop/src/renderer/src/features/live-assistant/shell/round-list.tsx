@@ -143,12 +143,14 @@ function ScheduledRound({
         navRowVariants({
           selected: !nav.reviewId && nav.selectedKey === key,
         }),
-        row,
+        "flex items-start gap-1.5",
       )}
       onClick={() => nav.open(item)}
     >
-      <CalendarDays className="size-3.5 shrink-0" />
-      <span className="truncate flex-1">{item.round || "Interview"}</span>
+      <CalendarDays className="mt-0.5 size-3.5 shrink-0" />
+      <span className="line-clamp-2 min-w-0 flex-1">
+        {item.round || "Interview"}
+      </span>
       <span className="shrink-0 tabular-nums">{label}</span>
     </button>
   );

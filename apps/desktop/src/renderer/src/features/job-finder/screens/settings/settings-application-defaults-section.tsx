@@ -16,8 +16,7 @@ import { FormSelect } from "../../components/form-select";
 import { ResumeThemePicker } from "../../components/resume-theme-picker";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
-import { cn } from "@renderer/lib/cn";
-import { SETTINGS_MEASURE_CLASS, SettingsRow } from "./settings-row";
+import { SettingsRow } from "./settings-row";
 import { SettingsWriteOnShortlist } from "./settings-write-on-shortlist";
 import { SettingsResumeLevel } from "./settings-resume-level";
 import {
@@ -202,11 +201,10 @@ export function SettingsApplicationDefaultsSection({
       </div>
 
       {onUpdateResumeApproach ? (
+        // This card's one right edge is its own: the template gallery takes
+        // the full width, so the level cards, dividers and controls do too.
         <div
-          className={cn(
-            "grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4",
-            SETTINGS_MEASURE_CLASS,
-          )}
+          className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4"
           id={SETTINGS_RESUME_LEVEL_ANCHOR_ID}
           tabIndex={-1}
         >
@@ -242,12 +240,7 @@ export function SettingsApplicationDefaultsSection({
         />
       </div>
 
-      <div
-        className={cn(
-          "grid min-w-0 border-t border-(--surface-panel-border) pt-4",
-          SETTINGS_MEASURE_CLASS,
-        )}
-      >
+      <div className="grid min-w-0 border-t border-(--surface-panel-border) pt-4">
         <SettingsRow
           control={
             <div className="w-64 max-w-full">
