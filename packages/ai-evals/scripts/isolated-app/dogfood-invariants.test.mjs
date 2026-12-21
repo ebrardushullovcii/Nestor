@@ -3562,4 +3562,12 @@ test("cross-screen needs_approval count parity and cold Shortlisted first-paint 
     canvasText: "Page 1 of 2 Click any line to edit it",
   });
   assert.equal(cleanPaint.ok, true);
+
+  // Regression: catch raw colon evidence IDs in assumption text without flagging prose
+  const leakHits = scanForRawDevText(
+    "supported by 7+ years overall (profile:yearsExperience, 2019-01 to present timeline)",
+  );
+  assert.ok(leakHits.some((h) => h.rule === "internal_evidence_id"));
+  const proseHits = scanForRawDevText("Profile: Senior Full-Stack Software Engineer");
+  assert.equal(proseHits.length, 0);
 });

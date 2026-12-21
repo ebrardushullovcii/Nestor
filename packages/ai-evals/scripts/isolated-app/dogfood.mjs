@@ -1618,6 +1618,20 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         null,
         { timeout: 60_000 },
       );
+      // Normalize Chromium zoom to 100% so real-profile clones inheriting a user's
+      // personal `main-window-state.json` zoomFactor (e.g., 110%) still render exact
+      // CSS viewport dimensions during automated geometry checks.
+      const launchedWin = await launchedApp
+        .browserWindow(launchedPage)
+        .catch(() => null);
+      if (launchedWin) {
+        await launchedWin
+          .evaluate((bw) => {
+            bw.webContents?.setZoomLevel?.(0);
+            bw.webContents?.setZoomFactor?.(1);
+          })
+          .catch(() => {});
+      }
       return { app: launchedApp, page: launchedPage };
     };
 
