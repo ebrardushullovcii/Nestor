@@ -807,6 +807,8 @@ async function setWindowContentSize(app, page, width, height) {
         browserWindow.unmaximize();
       }
       browserWindow.setMinimumSize(Math.min(w, 960), Math.min(h, 640));
+      browserWindow.webContents?.setZoomLevel?.(0);
+      browserWindow.webContents?.setZoomFactor?.(1);
       browserWindow.setContentSize(w, h);
     },
     { w: width, h: height },
@@ -2397,6 +2399,10 @@ const RAW_DEV_TEXT_PATTERNS = [
   {
     name: "internal_resume_field_key",
     re: /\b(?:section|entry|identity):[a-z_]+(?::[a-z0-9_]+)+\b/gi,
+  },
+  {
+    name: "internal_evidence_id",
+    re: /\b(?:profile|experience|proof|project|language|education|certification):[a-z][a-zA-Z0-9_.:-]*\b/g,
   },
   {
     name: "dev_env_file_leak",
@@ -21296,6 +21302,7 @@ export async function runGateF_RestartPersistence({
     // "Resume preview was superseded." / "Try again" or drops its iframe.
     let coldPreviewCheck = { ok: true, issues: [], tested: false };
     if (!isFreshStart && dbHygiene.dbShortlistedReadyCount > 0) {
+      await setWindowContentSize(activeApp, activePage, 1280, 720).catch(() => {});
       await ensureAssistantClosed(activePage).catch(() => {});
       await navTo(activePage, "Shortlisted").catch(() => {});
       await activePage.waitForTimeout(350);
@@ -21309,26 +21316,49 @@ export async function runGateF_RestartPersistence({
       ) {
         await resumeTab.click({ timeout: 5_000 }).catch(() => {});
       }
-      // Wait past the 120ms background prefetch window so any abort race surfaces.
-      await activePage.waitForTimeout(950);
-      const coldSnap = await activePage
-        .evaluate(() => {
-          const main = document.querySelector("main");
-          const iframeVisible =
-            document.querySelectorAll("main iframe").length > 0 &&
-            [...document.querySelectorAll("main iframe")].some(
-              (f) => f.checkVisibility?.() ?? f.offsetParent !== null,
+      // Wait past the 120ms background prefetch window so any abort race surfaces,
+      // then allow cold Windows Chromium print-to-PDF up to 3.5s to paint the iframe
+      // while failing immediately if any superseded/retry error text appears.
+      await activePage.waitForTimeout(600);
+      const readColdSnap = async () =>
+        activePage
+          .evaluate(() => {
+            const main = document.querySelector("main");
+            const iframeVisible =
+              document.querySelectorAll("main iframe").length > 0 &&
+              [...document.querySelectorAll("main iframe")].some(
+                (f) => f.checkVisibility?.() ?? f.offsetParent !== null,
+              );
+            const fullText = main?.innerText || "";
+            const hasExportOrApprove = /\b(Export|Approve|Click any line to edit)\b/i.test(
+              fullText,
             );
-          const hasExportOrApprove = Boolean(
-            main && /\b(Export|Approve|Click any line to edit)\b/i.test(main.innerText || ""),
-          );
-          return {
-            hasIframe: iframeVisible,
-            firstRowHasReadyDraft: hasExportOrApprove,
-            canvasText: (main?.innerText || "").slice(0, 1200),
-          };
-        })
-        .catch(() => ({ hasIframe: false, firstRowHasReadyDraft: false, canvasText: "" }));
+            const detailPane = [...document.querySelectorAll("main section, main article, main > div > div")]
+              .filter(
+                (el) =>
+                  !el.closest('[data-kept-route="hidden"]') &&
+                  !el.querySelector("[data-list-row-id]") &&
+                  (el.checkVisibility?.() ?? el.offsetParent !== null),
+              )
+              .sort((a, b) => (b.innerText?.length ?? 0) - (a.innerText?.length ?? 0))[0];
+            const canvasText = (detailPane?.innerText || fullText).slice(0, 1200);
+            return {
+              hasIframe: iframeVisible,
+              firstRowHasReadyDraft: hasExportOrApprove,
+              canvasText,
+            };
+          })
+          .catch(() => ({ hasIframe: false, firstRowHasReadyDraft: false, canvasText: "" }));
+      let coldSnap = await readColdSnap();
+      const pollDeadline = Date.now() + 3_500;
+      while (
+        !coldSnap.hasIframe &&
+        !COLD_PREVIEW_ERROR_PATTERN.test(coldSnap.canvasText) &&
+        Date.now() < pollDeadline
+      ) {
+        await activePage.waitForTimeout(150);
+        coldSnap = await readColdSnap();
+      }
       coldPreviewCheck = {
         tested: true,
         ...coldSnap,
