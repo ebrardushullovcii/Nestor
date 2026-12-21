@@ -11,18 +11,22 @@ import {
   type ResumePostingExclusionKind,
   type ShortlistStatus,
 } from "@nestor/contracts";
-import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import {
+  formatDate,
+  formatDateTime,
+} from "@renderer/features/job-finder/lib/format-date";
 import {
   ArrowRight,
   Check,
   CalendarClock,
   ChartColumn,
+  ClipboardList,
   Loader2,
   MailCheck,
   MessagesSquare,
 } from "lucide-react";
-import { useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { Fragment, useEffect } from "react";
+import { Link, useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
@@ -38,7 +42,9 @@ import { cn } from "@renderer/lib/cn";
 
 import {
   describeDue,
+  describeDueDateOnly,
   describeDueTime,
+  isDuePassed,
 } from "@renderer/features/applications/tracker-format";
 import { ReplyCheckNotice } from "@renderer/features/applications/reply-check-notice";
 import { useReplyCheck } from "@renderer/features/applications/use-reply-check";
@@ -592,12 +598,9 @@ export function nextSteps(
     steps.push({
       id: "follow-ups",
       text: `Follow up on ${plural(summary.followUpsDue, "application")}`,
-      detail:
-        summary.followUpsDue === 1
-          ? "A reminder or interview you set has come due. Log what happened, tick it done, or move its date."
-          : "Reminders or interviews you set have come due. Log what happened, tick them done, or move their dates.",
+      detail: "Review due interviews, assessments and reminders in Schedule.",
       action: "Follow up",
-      to: applicationsViewHref({ due: true, sort: "next" }),
+      to: JOB_FINDER_ROUTE_PATHS.schedule,
     });
   const quiet = summary.quietApplied ?? 0;
   if (quiet > 0)
@@ -739,6 +742,33 @@ export function HomeScreen() {
     sentRecently > 0 ||
     Object.values(summary.tracker).some((count) => count > 0);
 
+  const showHighlights =
+    hasApplications && !summary.applyWorking && !summary.applyWaiting.parked;
+  const highlights: { id: string; text: string; to: string }[] = [];
+  if (showHighlights) {
+    if (summary.followUpsDue)
+      highlights.push({
+        id: "follow-ups",
+        text: `${plural(summary.followUpsDue, "follow-up")} due`,
+        to: JOB_FINDER_ROUTE_PATHS.schedule,
+      });
+    if (summary.quietApplied)
+      highlights.push({
+        id: "quiet",
+        text: `${plural(summary.quietApplied, "application")} with no news for ${TRACKER_QUIET_DAYS}+ days`,
+        to: applicationsViewHref({
+          quietForDays: TRACKER_QUIET_DAYS,
+          sort: "applied",
+        }),
+      });
+    if (summary.interviewsThisWeek)
+      highlights.push({
+        id: "interviews",
+        text: `${plural(summary.interviewsThisWeek, "interview")} in the next 7 days`,
+        to: JOB_FINDER_ROUTE_PATHS.schedule,
+      });
+  }
+
   return (
     <section aria-label="Home" className="grid min-w-0 gap-4">
       <PageHeader
@@ -775,60 +805,24 @@ export function HomeScreen() {
           ) : null
         }
         description={
-          summary.applyWorking ||
-          summary.applyWaiting.parked ||
-          !hasApplications
-            ? describeApply(summary, needsYouBadge)
-            : // The same follow-ups the Needs you list below offers:
-              // reminders that came due and applications gone quiet, never
-              // "No follow-ups due" above "Check 112 applications…".
-              [
-                summary.followUpsDue
-                  ? `${plural(summary.followUpsDue, "follow-up")} due`
-                  : null,
-                summary.quietApplied
-                  ? `${plural(summary.quietApplied, "application")} with no news for ${TRACKER_QUIET_DAYS}+ days`
-                  : null,
-                summary.interviewsThisWeek
-                  ? `${plural(summary.interviewsThisWeek, "interview")} in the next 7 days`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(" · ") || "No follow-ups due"
+          showHighlights
+            ? highlights.map(({ text }) => text).join(" · ") || "No follow-ups due"
+            : describeApply(summary, needsYouBadge)
         }
         descriptionNode={
-          !summary.applyWorking &&
-          !summary.applyWaiting.parked &&
-          hasApplications &&
-          (summary.quietApplied ?? 0) > 0 ? (
-            <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
-              {summary.followUpsDue ? (
-                <>
-                  <span>{`${plural(summary.followUpsDue, "follow-up")} due`}</span>
-                  <span aria-hidden="true">·</span>
-                </>
-              ) : null}
-              <button
-                className="-my-0.5 inline-flex min-h-6 items-center rounded-(--radius-small) underline decoration-current/35 underline-offset-2 transition-colors hover:text-foreground hover:decoration-current focus-ring"
-                onClick={() =>
-                  void navigate(
-                    applicationsViewHref({
-                      quietForDays: TRACKER_QUIET_DAYS,
-                      sort: "applied",
-                    }),
-                  )
-                }
-                title="Open applications with no news for 14+ days"
-                type="button"
-              >
-                {`${plural(summary.quietApplied ?? 0, "application")} with no news for ${TRACKER_QUIET_DAYS}+ days`}
-              </button>
-              {summary.interviewsThisWeek ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{`${plural(summary.interviewsThisWeek, "interview")} in the next 7 days`}</span>
-                </>
-              ) : null}
+          highlights.length ? (
+            <span className="inline-flex flex-wrap items-baseline gap-x-2 tabular-nums">
+              {highlights.map(({ id, text, to }, index) => (
+                <Fragment key={id}>
+                  {index > 0 ? <span aria-hidden="true">·</span> : null}
+                  <Link
+                    className="inline-flex min-h-6 items-center rounded-(--radius-small) underline decoration-current/35 underline-offset-2 transition-colors hover:text-foreground hover:decoration-current focus-ring"
+                    to={to}
+                  >
+                    {text}
+                  </Link>
+                </Fragment>
+              ))}
             </span>
           ) : undefined
         }
@@ -979,7 +973,7 @@ function HomeDashboard(props: {
               {summary.sentTotal ? (
                 <span>{summary.sentTotal.toLocaleString()} sent in all</span>
               ) : null}
-              <span className="w-full">
+              <span className="w-full text-(length:--text-small) leading-5">
                 {sentRecently ? (
                   // Any answer counts here, rejections included; the
                   // pipeline's Heard back row is only the open replies.
@@ -1081,10 +1075,12 @@ function HomeDashboard(props: {
                   <div className="min-w-0 flex-1 basis-56">
                     <p className="break-words text-sm font-medium text-(--text-headline)">
                       {step.text}
+                      {/* Their times have passed, often hours or days ago:
+                          "Due", never "Due now". */}
                       {step.id === "follow-ups" ? (
                         <span className="ml-2 inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
                           <WarningDot />
-                          Due now
+                          Due
                         </span>
                       ) : null}
                     </p>
@@ -1199,22 +1195,33 @@ function HomeDashboard(props: {
               aria-labelledby="home-upcoming"
               className={PANEL}
             >
-              <h2
-                className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm font-semibold text-(--text-headline)"
-                id="home-upcoming"
-              >
-                <span>Coming up</span>
-                {summary.interviewsThisWeek > 0 ? (
-                  <span className="text-xs font-normal text-foreground-soft">
-                    {plural(summary.interviewsThisWeek, "interview")} in the
-                    next 7 days
-                  </span>
-                ) : null}
-              </h2>
+              <UpcomingHeader interviews={summary.interviewsThisWeek} />
               {summary.upcoming.length === 0 ? (
-                <p className="py-2 text-sm text-foreground-soft">
-                  No interviews or reminders in the next 7 days.
-                </p>
+                <div className="grid gap-1 py-2">
+                  <p className="text-sm text-foreground-soft">
+                    No interviews, assessments or reminders in the next 7 days.
+                  </p>
+                  {(summary.undatedScheduleCount ?? 0) > 0 ? (
+                    <p
+                      className="flex min-w-0 items-baseline gap-2 text-sm text-foreground"
+                      data-home-undated-schedule
+                    >
+                      <span className="min-w-0">
+                        {`${(summary.undatedScheduleCount ?? 0).toLocaleString()} active ${
+                          summary.undatedScheduleCount === 1
+                            ? "role needs"
+                            : "roles need"
+                        } a date`}
+                      </span>
+                      <Link
+                        className="inline-flex min-h-6 shrink-0 items-center rounded-(--radius-small) text-(length:--text-small) font-medium text-primary hover:underline focus-ring"
+                        to={JOB_FINDER_ROUTE_PATHS.schedule}
+                      >
+                        Set dates
+                      </Link>
+                    </p>
+                  ) : null}
+                </div>
               ) : (
                 <ul className="grid min-w-0">
                   {summary.upcoming.map((item) => (
@@ -1230,14 +1237,10 @@ function HomeDashboard(props: {
                   ))}
                 </ul>
               )}
-              {/* Coming up shows the first few; the rest are one press away, in
-              Applications sorted by what is next, never silently dropped. */}
               {(summary.upcomingTotal ?? 0) > summary.upcoming.length ? (
                 <Button
                   className="mt-1"
-                  onClick={() =>
-                    navigate(applicationsViewHref({ sort: "next" }))
-                  }
+                  onClick={() => navigate(JOB_FINDER_ROUTE_PATHS.schedule)}
                   size="compact"
                   variant="ghost"
                 >
@@ -1520,14 +1523,9 @@ function FirstRunHome(props: {
           </section>
         </div>
         <section aria-labelledby="home-upcoming" className={PANEL}>
-          <h2
-            className="mb-2 text-sm font-semibold text-(--text-headline)"
-            id="home-upcoming"
-          >
-            Coming up
-          </h2>
+          <UpcomingHeader />
           <p className="py-2 text-sm text-foreground-soft">
-            Interviews and reminders show here once you apply.
+            Interviews, assessments and reminders show here once you apply.
           </p>
         </section>
       </div>
@@ -1641,11 +1639,55 @@ function HomeSkeleton() {
   );
 }
 
+function UpcomingHeader({ interviews = 0 }: { interviews?: number }) {
+  return (
+    <div className="mb-2 flex items-start gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <h2
+          className="inline-flex min-h-6 items-center text-sm font-semibold text-(--text-headline)"
+          id="home-upcoming"
+        >
+          Coming up
+        </h2>
+        {interviews > 0 ? (
+          <Link
+            className="inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) tabular-nums text-foreground-soft hover:underline focus-ring"
+            to={JOB_FINDER_ROUTE_PATHS.schedule}
+          >
+            {plural(interviews, "interview")} in the next 7 days
+          </Link>
+        ) : null}
+      </div>
+      <Button asChild className="ml-auto" size="xs" variant="ghost">
+        <Link to={JOB_FINDER_ROUTE_PATHS.schedule}>
+          View schedule
+          <ArrowRight aria-hidden />
+        </Link>
+      </Button>
+    </div>
+  );
+}
+
+const UPCOMING_ICONS = {
+  interview: MessagesSquare,
+  assessment: ClipboardList,
+  reminder: CalendarClock,
+};
+
 function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
   const { item } = props;
   const at = new Date(item.at);
-  const overdue = at.getTime() < Date.now();
-  const Icon = item.kind === "interview" ? MessagesSquare : CalendarClock;
+  const now = Date.now();
+  const due = { kind: item.kind };
+  const day =
+    item.dueAtPrecision === "day"
+      ? describeDueDateOnly(item.at, now, due)
+      : null;
+  const passed = day?.overdue ?? isDuePassed(item.at, now, due);
+  // An interview that already happened awaits its outcome, calmly, as
+  // Schedule shows it; only a passed deadline or reminder carries the dot.
+  const overdue = passed && item.kind !== "interview";
+  const Icon = UPCOMING_ICONS[item.kind];
   return (
     <li className="min-w-0 border-t border-(--surface-panel-border) first:border-t-0">
       <button
@@ -1659,25 +1701,23 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
         />
         <span className="grid min-w-0 flex-1">
           <span
-            className="truncate text-sm font-medium text-(--text-headline)"
+            className="line-clamp-2 wrap-anywhere text-(length:--text-item) font-medium text-(--text-headline)"
             title={item.what}
           >
             {item.what}
           </span>
           <span
-            className="truncate text-xs text-foreground-soft"
+            className="truncate text-(length:--text-small) text-foreground-soft"
             title={`${item.company} · ${item.title}`}
           >
             {item.company} · {item.title}
           </span>
         </span>
-        {/* The Applications list's wording ("Today", "Tomorrow", "In 3
-            days", "Due now", "Due Nov 2"), with its time under it. */}
         <time
-          className="grid shrink-0 justify-items-end text-xs tabular-nums"
+          className="grid shrink-0 justify-items-end text-(length:--text-small) tabular-nums"
           data-upcoming-when
-          dateTime={item.at}
-          title={formatDateTime(at)}
+          dateTime={day?.date ?? item.at}
+          title={day ? formatDate(at) : formatDateTime(at)}
         >
           <span
             className={cn(
@@ -1687,11 +1727,13 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
             )}
           >
             {overdue ? <WarningDot /> : null}
-            {describeDue(item.at)}
+            {day?.label ?? describeDue(item.at, now, due)}
           </span>
-          <span className="text-foreground-soft">
-            {describeDueTime(item.at)}
-          </span>
+          {!day ? (
+            <span className="text-foreground-soft">
+              {describeDueTime(item.at, now, due)}
+            </span>
+          ) : null}
         </time>
       </button>
     </li>

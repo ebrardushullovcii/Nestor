@@ -94,7 +94,7 @@ Modes:
   --quick                Fast automated cross-app invariant smoke (video off by default; NEVER install-eligible)
   --area <id[,id...]>    Targeted full-fidelity verification for 1+ canonical areas (video ON by default; NEVER install-eligible)
   --full                 Full pre-install gate across all canonical areas + visual evidence + 30fps video + restart persistence (video ON by default)
-  --list-areas           Print all 12 canonical area IDs, default presets, and descriptions, then exit 0
+  --list-areas           Print all 13 canonical area IDs, default presets, and descriptions, then exit 0
   --open                 Launch an isolated interactive Nestor window in any preset state (network stays blocked; never touches real profile)
   --seed-only            Seed a synthetic preset workspace on disk and print its path without launching Electron
 
@@ -1231,6 +1231,8 @@ function buildEvidenceManifest({
           shortlistedJobs: seedInfo.shortlistedJobs,
           applications: seedInfo.applications,
           openNeedsYouTasks: seedInfo.openNeedsYouTasks,
+          scheduleEvents: seedInfo.scheduleEvents ?? 0,
+          scheduleUndated: seedInfo.scheduleUndated ?? 0,
           partialSearchSites: seedInfo.partialSearchSites,
           dailyRunEnabled: seedInfo.dailyRunEnabled,
           seedMs: seedInfo.seedMs,
@@ -1295,7 +1297,7 @@ async function runSeedOnly(options) {
       `  sqlite:      ${sqlitePath} (${Math.round((dbBytes / (1024 * 1024)) * 100) / 100} MB)\n` +
       `  jobs:        ${seedInfo.jobs} (unrated=${seedInfo.unratedJobs}, shortlisted=${seedInfo.shortlistedJobs})\n` +
       `  sites:       ${seedInfo.sites} (partial=${seedInfo.partialSearchSites})\n` +
-      `  apps:        ${seedInfo.applications} | open Needs you: ${seedInfo.openNeedsYouTasks}\n` +
+      `  apps:        ${seedInfo.applications} | open Needs you: ${seedInfo.openNeedsYouTasks} | schedule: ${seedInfo.scheduleEvents ?? 0} events, ${seedInfo.scheduleUndated ?? 0} undated\n` +
       `  summaryJson: ${summaryPath}\n`,
   );
   return { exitCode: 0, verdict: null, dataDir: targetDir, seedInfo };
@@ -2072,6 +2074,8 @@ export async function runDogfood(argv = process.argv.slice(2)) {
             shortlistedJobs: seedInfo.shortlistedJobs,
             applications: seedInfo.applications,
             openNeedsYouTasks: seedInfo.openNeedsYouTasks,
+            scheduleEvents: seedInfo.scheduleEvents ?? 0,
+            scheduleUndated: seedInfo.scheduleUndated ?? 0,
             partialSearchSites: seedInfo.partialSearchSites,
             seedMs: seedInfo.seedMs,
           },

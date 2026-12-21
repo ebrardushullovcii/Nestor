@@ -1,3 +1,5 @@
+import type { DatabaseSync } from "node:sqlite";
+
 export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   job_id INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
   status TEXT NOT NULL CHECK (status IN (
@@ -18,6 +20,122 @@ export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   -- ('board' for a signed-in job board; NULL or 'mailbox' for mail).
   status_reply_source TEXT CHECK (status_reply_source IN ('mailbox', 'board'))
 );`;
+
+export const TRACKER_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('status', 'reply', 'interview', 'assessment', 'reminder', 'note')),
+  at INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT,
+  due_at INTEGER,
+  done_at INTEGER,
+  place TEXT,
+  source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox')),
+  edited_at INTEGER,
+  message_fingerprint TEXT,
+  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
+  -- With source 'mailbox': which automatic check recorded the event ('board'
+  -- for a signed-in job board; NULL or 'mailbox' for mail).
+  reply_source TEXT CHECK (reply_source IN ('mailbox', 'board')),
+  -- Set to 'day' for date-only deadlines (NULL = exact timestamp).
+  due_at_precision TEXT CHECK (due_at_precision IN ('day')),
+  -- Prior due_at and timestamp when a mailbox reschedule updated this event in place.
+  previous_due_at INTEGER,
+  rescheduled_at INTEGER
+);`;
+
+export const TRACKER_EVENTS_INDEXES = `
+CREATE INDEX IF NOT EXISTS tracker_events_by_job ON tracker_events (job_id, at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS tracker_agenda ON tracker_events (due_at, id) WHERE due_at IS NOT NULL AND done_at IS NULL;
+CREATE INDEX IF NOT EXISTS tracker_events_open ON tracker_events (job_id, due_at)
+  WHERE due_at IS NOT NULL AND done_at IS NULL;
+-- Interviews and replies by day, for Home's charts.
+CREATE INDEX IF NOT EXISTS tracker_events_by_kind ON tracker_events (kind, at);
+-- Open interviews, assessments and reminders by when they are due, for Home and Schedule.
+CREATE INDEX IF NOT EXISTS tracker_events_due ON tracker_events (kind, due_at)
+  WHERE due_at IS NOT NULL AND done_at IS NULL;
+`;
+
+/**
+ * Idempotently widens `tracker_events.kind` CHECK constraint on existing
+ * databases to include `'assessment'` and adds Schedule columns while
+ * preserving exact row IDs, `sqlite_sequence`, and all 5 indexes.
+ */
+export function migrateTrackerEventsForAssessments(db: DatabaseSync): void {
+  const table = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tracker_events'",
+    )
+    .get() as { sql: string } | undefined;
+  if (!table || table.sql.includes("'assessment'")) return;
+  const ownTransaction = !db.isTransaction;
+  if (ownTransaction) {
+    db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+  }
+  try {
+    db.exec(
+      TRACKER_EVENTS_TABLE.replace(
+        "IF NOT EXISTS tracker_events",
+        "tracker_events_new",
+      ),
+    );
+    const prevSeqRow = db
+      .prepare("SELECT seq FROM sqlite_sequence WHERE name = 'tracker_events'")
+      .get() as { seq: number } | undefined;
+    const targetColumns = new Set(
+      (
+        db
+          .prepare("SELECT name FROM pragma_table_info('tracker_events_new')")
+          .all() as { name: string }[]
+      ).map((col) => col.name),
+    );
+    const sharedColumns = (
+      db
+        .prepare("SELECT name FROM pragma_table_info('tracker_events')")
+        .all() as { name: string }[]
+    )
+      .map((col) => col.name)
+      .filter((name) => targetColumns.has(name));
+    const columnList = sharedColumns.join(", ");
+    db.exec(`
+      INSERT INTO tracker_events_new (${columnList}) SELECT ${columnList} FROM tracker_events;
+      PRAGMA legacy_alter_table = ON;
+      DROP TABLE tracker_events;
+      ALTER TABLE tracker_events_new RENAME TO tracker_events;
+      PRAGMA legacy_alter_table = OFF;
+    `);
+    db.exec("DELETE FROM sqlite_sequence WHERE name = 'tracker_events_new'");
+    if (prevSeqRow) {
+      const currentSeqRow = db
+        .prepare(
+          "SELECT seq FROM sqlite_sequence WHERE name = 'tracker_events'",
+        )
+        .get() as { seq: number } | undefined;
+      if (currentSeqRow) {
+        if (currentSeqRow.seq < prevSeqRow.seq) {
+          db.prepare(
+            "UPDATE sqlite_sequence SET seq = ? WHERE name = 'tracker_events'",
+          ).run(prevSeqRow.seq);
+        }
+      } else {
+        db.prepare(
+          "INSERT INTO sqlite_sequence (name, seq) VALUES ('tracker_events', ?)",
+        ).run(prevSeqRow.seq);
+      }
+    }
+    db.exec(TRACKER_EVENTS_INDEXES);
+    if (ownTransaction) {
+      db.exec("COMMIT; PRAGMA foreign_keys = ON");
+    }
+  } catch (error) {
+    if (ownTransaction) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+    throw error;
+  }
+}
 
 /**
  * The Applications tracker, beside Apply's `applications` table: where each
@@ -63,34 +181,9 @@ WHEN OLD.status <> NEW.status OR (OLD.archived_at IS NULL) <> (NEW.archived_at I
   UPDATE tracker_counts SET n = n + 1 WHERE status = NEW.status AND NEW.archived_at IS NULL;
 END;
 
--- Replies, interviews, reminders, notes, and each status change.
-CREATE TABLE IF NOT EXISTS tracker_events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK (kind IN ('status', 'reply', 'interview', 'reminder', 'note')),
-  at INTEGER NOT NULL,
-  title TEXT NOT NULL,
-  body TEXT,
-  due_at INTEGER,
-  done_at INTEGER,
-  place TEXT,
-  source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'mailbox')),
-  edited_at INTEGER,
-  message_fingerprint TEXT,
-  at_precision TEXT CHECK (at_precision IN ('day', 'unknown')),
-  -- With source 'mailbox': which automatic check recorded the event ('board'
-  -- for a signed-in job board; NULL or 'mailbox' for mail).
-  reply_source TEXT CHECK (reply_source IN ('mailbox', 'board'))
-);
-CREATE INDEX IF NOT EXISTS tracker_events_by_job ON tracker_events (job_id, at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS tracker_agenda ON tracker_events (due_at, id) WHERE due_at IS NOT NULL AND done_at IS NULL;
-CREATE INDEX IF NOT EXISTS tracker_events_open ON tracker_events (job_id, due_at)
-  WHERE due_at IS NOT NULL AND done_at IS NULL;
--- Interviews and replies by day, for Home's charts.
-CREATE INDEX IF NOT EXISTS tracker_events_by_kind ON tracker_events (kind, at);
--- Open interviews and reminders by when they are due, for Home's Coming up.
-CREATE INDEX IF NOT EXISTS tracker_events_due ON tracker_events (kind, due_at)
-  WHERE due_at IS NOT NULL AND done_at IS NULL;
+-- Replies, interviews, assessments, reminders, notes, and each status change.
+${TRACKER_EVENTS_TABLE}
+${TRACKER_EVENTS_INDEXES}
 
 -- Privacy-safe latest reply check status (no raw email content, headers or codes).
 -- mailbox_url keeps only the webmail root that last worked (origin and account
@@ -283,33 +376,33 @@ WHEN OLD.state = 'submitted' AND NEW.state <> 'submitted' AND NOT EXISTS (
   WHERE id = NEW.job_id AND stage = 'applied';
 END;
 
--- The soonest open interview or reminder, so lists sort and Home counts by it.
+-- The soonest open interview, assessment or reminder, so lists sort and Home counts by it.
 DROP TRIGGER IF EXISTS tracker_next_insert;
 CREATE TRIGGER tracker_next_insert AFTER INSERT ON tracker_events
-WHEN NEW.kind IN ('interview', 'reminder') AND NEW.due_at IS NOT NULL BEGIN
+WHEN NEW.kind IN ('interview', 'assessment', 'reminder') AND NEW.due_at IS NOT NULL BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = NEW.job_id AND kind IN ('interview', 'reminder')
+    WHERE job_id = NEW.job_id AND kind IN ('interview', 'assessment', 'reminder')
       AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = NEW.job_id;
 END;
 DROP TRIGGER IF EXISTS tracker_next_update;
 CREATE TRIGGER tracker_next_update AFTER UPDATE OF due_at, done_at, title, kind ON tracker_events
-WHEN OLD.kind IN ('interview', 'reminder') OR NEW.kind IN ('interview', 'reminder') BEGIN
+WHEN OLD.kind IN ('interview', 'assessment', 'reminder') OR NEW.kind IN ('interview', 'assessment', 'reminder') BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = NEW.job_id AND kind IN ('interview', 'reminder')
+    WHERE job_id = NEW.job_id AND kind IN ('interview', 'assessment', 'reminder')
       AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = NEW.job_id;
 END;
 DROP TRIGGER IF EXISTS tracker_next_delete;
 CREATE TRIGGER tracker_next_delete AFTER DELETE ON tracker_events
-WHEN OLD.kind IN ('interview', 'reminder') AND OLD.due_at IS NOT NULL BEGIN
+WHEN OLD.kind IN ('interview', 'assessment', 'reminder') AND OLD.due_at IS NOT NULL BEGIN
   UPDATE tracker SET (next_at, next_title) = (
     SELECT due_at, title FROM tracker_events
-    WHERE job_id = OLD.job_id AND kind IN ('interview', 'reminder')
+    WHERE job_id = OLD.job_id AND kind IN ('interview', 'assessment', 'reminder')
       AND due_at IS NOT NULL AND done_at IS NULL
     ORDER BY due_at, id LIMIT 1
   ) WHERE job_id = OLD.job_id;
@@ -319,14 +412,14 @@ END;
 -- Only repair derived dates still pointing at one of those events.
 UPDATE tracker SET (next_at, next_title) = (
   SELECT due_at, title FROM tracker_events
-  WHERE job_id = tracker.job_id AND kind IN ('interview', 'reminder')
+  WHERE job_id = tracker.job_id AND kind IN ('interview', 'assessment', 'reminder')
     AND due_at IS NOT NULL AND done_at IS NULL
   ORDER BY due_at, id LIMIT 1
 )
 WHERE next_at IS NOT NULL AND EXISTS (
   SELECT 1 FROM tracker_events e
   WHERE e.job_id = tracker.job_id AND e.due_at = tracker.next_at
-    AND e.done_at IS NULL AND e.kind NOT IN ('interview', 'reminder')
+    AND e.done_at IS NULL AND e.kind NOT IN ('interview', 'assessment', 'reminder')
     AND e.title = tracker.next_title
 );
 `;

@@ -11,11 +11,16 @@ import {
   type HomeSummaryInput,
   type HomeUpcoming,
   type ResumePostingExclusionKind,
+  type TrackerEventDuePrecision,
   type TrackerStatus,
 } from "@nestor/contracts";
 
 import type { JobStore } from "./job-store";
-import { toIso } from "./job-list";
+import {
+  SCHEDULE_NOT_PASSED_SQL,
+  scheduleNotPassedParams,
+  toIso,
+} from "./job-list";
 import { readNeedsYouWorkload } from "./needs-you-bulk";
 import { readSiteProfileSteps } from "./job-sites";
 import { createResumeStore } from "./resumes";
@@ -23,6 +28,7 @@ import { APPLICATION_AWAITS_APPROVAL, SHORTLIST_STATUS } from "./shortlist-statu
 import {
   createTrackerStore,
   HELD_UP_BY_NEEDS_YOU,
+  SCHEDULE_NEEDS_A_DATE,
   UNCONFIRMED_SEND,
 } from "./tracker";
 
@@ -225,31 +231,31 @@ export function createHomeStore(store: JobStore) {
         return [...hosts];
       })();
 
-      // Every open interview and reminder, not just each application's next
-      // one: an overdue reminder must not hide an interview on the same job.
-      // Interviews from today on come first so a pile of overdue reminders,
-      // or past interviews never ticked done, can't push today's interview
-      // off the list. Archived applications are out of the active queue
-      // here as in Applications, so Home never counts what the list hides.
-      const startOfToday = today * DAY_MS - offset;
+      // Every open interview, assessment and reminder, not just each
+      // application's next one: an overdue reminder must not hide an upcoming
+      // commitment on the same job. Entries still ahead (or still going on)
+      // come first in chronological order so Today/Tomorrow never appear after
+      // later days, and overdue reminders can't push upcoming commitments off.
+      const notPassed = scheduleNotPassedParams(now);
       const openDue = `FROM tracker_events e JOIN jobs j ON j.id = e.job_id
            JOIN tracker t ON t.job_id = e.job_id AND t.archived_at IS NULL
-           WHERE e.kind IN ('interview', 'reminder') AND e.due_at IS NOT NULL
+           WHERE e.kind IN ('interview', 'assessment', 'reminder') AND e.due_at IS NOT NULL
              AND e.done_at IS NULL AND e.due_at <= ?`;
       const upcoming = (
         sql(
           `SELECT e.job_id AS jobId, j.company, j.title, e.due_at AS at, e.title AS what,
-             e.kind, e.place
+             e.kind, e.due_at_precision AS dueAtPrecision, e.place
            ${openDue}
-           ORDER BY (e.kind = 'interview' AND e.due_at >= ?) DESC, e.due_at, e.id
+           ORDER BY (${SCHEDULE_NOT_PASSED_SQL}) DESC, e.due_at, e.id
            LIMIT ${UPCOMING_LIMIT}`,
-        ).all(now + UPCOMING_MS, startOfToday) as {
+        ).all(now + UPCOMING_MS, ...notPassed) as {
           jobId: number;
           company: string;
           title: string;
           at: number;
           what: string;
           kind: string | null;
+          dueAtPrecision: TrackerEventDuePrecision | null;
           place: string | null;
         }[]
       ).map(
@@ -257,11 +263,19 @@ export function createHomeStore(store: JobStore) {
           jobId: row.jobId,
           company: row.company,
           title: row.title,
-          kind: row.kind === "interview" ? "interview" : "reminder",
+          kind:
+            row.kind === "interview" || row.kind === "assessment"
+              ? row.kind
+              : "reminder",
           what: row.what,
           at: toIso(row.at),
+          ...(row.dueAtPrecision ? { dueAtPrecision: row.dueAtPrecision } : {}),
           place: row.place,
         }),
+      );
+
+      const undatedScheduleCount = count(
+        `SELECT COUNT(*) AS n FROM tracker t WHERE ${SCHEDULE_NEEDS_A_DATE}`,
       );
 
       return {
@@ -298,14 +312,17 @@ export function createHomeStore(store: JobStore) {
           ),
         },
         ...(signedOutBoards.length > 0 ? { signedOutBoards } : {}),
+        // Only interviews still ahead, or going on now: one that ended this
+        // morning is waiting for an outcome, not "in the next 7 days".
         interviewsThisWeek: count(
           `SELECT COUNT(*) AS n FROM tracker_events e
            JOIN tracker t ON t.job_id = e.job_id AND t.archived_at IS NULL
            WHERE e.kind = 'interview' AND e.due_at IS NOT NULL AND e.done_at IS NULL
-             AND e.due_at >= ? AND e.due_at <= ?`,
-          startOfToday,
+             AND ${SCHEDULE_NOT_PASSED_SQL} AND e.due_at <= ?`,
+          ...notPassed,
           now + UPCOMING_MS,
         ),
+        ...(undatedScheduleCount ? { undatedScheduleCount } : {}),
         // The rows Applications' "Follow-ups due" and "Quiet" filters list.
         unconfirmed: count(
           `SELECT COUNT(*) AS n FROM tracker t JOIN applications a ON a.job_id = t.job_id

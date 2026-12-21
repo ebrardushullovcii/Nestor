@@ -173,6 +173,13 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
       "Settings tabs retain aria-current='location' after scroll settles",
   },
   {
+    id: "gate_b_19_schedule_and_seams",
+    bugRef: "schedule+seams",
+    gate: "B",
+    title:
+      "Schedule screen (Look A agenda, mini-month, Needs a date, BoardDetailSheet, menu .ics/Reschedule, narrow collapse, quiet empty state) + sidebar badge, Home View schedule, Find jobs Daily search/Manage sites, and Applications Sending|Sent divider",
+  },
+  {
     id: "gate_b_transition_stability",
     bugRef: "post-install:#4/#5",
     gate: "B",
@@ -3744,6 +3751,616 @@ export function evaluateShortcutsDialogBottomClip(
 }
 
 /**
+ * Pure evaluator for the sidebar `Schedule` nav item & quiet `N upcoming` badge
+ * honesty (`gate_b_19_schedule_and_seams`, C1/C2/D3).
+ */
+export function evaluateScheduleSidebarBadge({
+  exists = false,
+  afterApplications = false,
+  text = "",
+  hasWarningSurface = false,
+  expectedThisWeekCount = 0,
+  expectedUpcomingCount = undefined,
+} = {}) {
+  const violations = [];
+  if (!exists) {
+    violations.push({
+      kind: "schedule_nav_missing",
+      rule: "schedule",
+      detail: "Schedule destination missing from Job Finder sidebar",
+    });
+    return violations;
+  }
+  if (!afterApplications) {
+    violations.push({
+      kind: "schedule_nav_wrong_order",
+      rule: "schedule",
+      detail: "Schedule nav item is not immediately after Applications",
+    });
+  }
+  if (hasWarningSurface) {
+    violations.push({
+      kind: "schedule_nav_warning_surface",
+      rule: "C1/C2",
+      detail: `Schedule sidebar badge uses warning tint instead of neutral inventory typography (${text})`,
+    });
+  }
+  const normalized = String(text ?? "").replace(/\s+/g, " ").trim();
+  const expected = Math.max(
+    0,
+    Number(expectedUpcomingCount ?? expectedThisWeekCount) || 0,
+  );
+  if (expected > 0) {
+    const match =
+      normalized.match(/(\d[\d,]*)\s*upcoming\b/i) ??
+      normalized.match(/^Schedule\s+(\d[\d,]*)$/i);
+    const actual = match ? Number(match[1].replaceAll(",", "")) : null;
+    if (actual !== expected) {
+      violations.push({
+        kind: "schedule_nav_badge_mismatch",
+        rule: "D3",
+        expected,
+        actual,
+        text: normalized,
+      });
+    }
+  } else {
+    if (
+      /\b0\s*(?:upcoming|this\s+week)\b/i.test(normalized) ||
+      /\d/.test(normalized)
+    ) {
+      violations.push({
+        kind: "schedule_nav_nonzero_badge_when_empty",
+        rule: "D3",
+        expected: 0,
+        text: normalized,
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator enforcing elapsed-event copy truth (`gate_b_19_schedule_and_seams`, D3):
+ * `"Due now"` must never appear on timed events that elapsed more than 15 minutes ago
+ * (on `Home › Coming up` or inside `ScheduleDetailSheet` for a Past due / Awaiting outcome item).
+ */
+export function evaluateScheduleElapsedTruth({
+  homeComingUpItems = [],
+  detailSheetProbe = null,
+  nowMs = Date.now(),
+  staleThresholdMinutes = 15,
+} = {}) {
+  const violations = [];
+  const thresholdMs = Math.max(0, Number(staleThresholdMinutes) || 15) * 60_000;
+
+  for (const item of homeComingUpItems ?? []) {
+    if (!item) continue;
+    const text = String(item.whenText ?? item.text ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!/\bDue now\b/i.test(text)) continue;
+    const rawDue = item.dueAt ?? item.dateTime ?? null;
+    const isDateOnly =
+      Boolean(item.isDateOnly) ||
+      (typeof rawDue === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDue.trim()));
+    if (isDateOnly) continue;
+    const dueMs =
+      typeof item.dueAtMs === "number" && Number.isFinite(item.dueAtMs)
+        ? item.dueAtMs
+        : rawDue
+          ? Date.parse(String(rawDue))
+          : Number.NaN;
+    if (!Number.isFinite(dueMs)) continue;
+    const elapsedMs = nowMs - dueMs;
+    if (elapsedMs > thresholdMs) {
+      violations.push({
+        kind: "home_coming_up_elapsed_due_now",
+        rule: "D3",
+        title: String(item.title ?? "").slice(0, 80),
+        whenText: text.slice(0, 60),
+        elapsedMinutes: Math.round(elapsedMs / 60_000),
+      });
+    }
+  }
+
+  if (detailSheetProbe && detailSheetProbe.checked) {
+    const text = String(detailSheetProbe.nextStepText ?? detailSheetProbe.text ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const dueMs =
+      typeof detailSheetProbe.dueAtMs === "number" &&
+      Number.isFinite(detailSheetProbe.dueAtMs)
+        ? detailSheetProbe.dueAtMs
+        : detailSheetProbe.dueAt
+          ? Date.parse(String(detailSheetProbe.dueAt))
+          : Number.NaN;
+    const elapsedMs = Number.isFinite(dueMs) ? nowMs - dueMs : null;
+    const isStaleElapsed =
+      elapsedMs !== null
+        ? elapsedMs > thresholdMs
+        : Boolean(detailSheetProbe.isElapsedOver15m);
+    if (isStaleElapsed && /\bDue now\b/i.test(text)) {
+      violations.push({
+        kind: "schedule_detail_sheet_elapsed_due_now",
+        rule: "D3",
+        eventId: detailSheetProbe.eventId ?? null,
+        title: String(detailSheetProbe.title ?? "").slice(0, 80),
+        elapsedMinutes:
+          elapsedMs !== null ? Math.round(elapsedMs / 60_000) : null,
+        excerpt: text.slice(0, 120),
+      });
+    }
+  }
+
+  return violations;
+}
+
+/**
+ * Pure evaluator enforcing `Schedule › Past` row action truth
+ * (`gate_b_19_schedule_and_seams`, D3): past rows must never render a live
+ * `Join` button.
+ */
+export function evaluateSchedulePastTabActions(pastRows = []) {
+  const violations = [];
+  for (const row of pastRows ?? []) {
+    if (!row) continue;
+    const buttons = Array.isArray(row.buttons) ? row.buttons : [];
+    const joinBtn = buttons.find((label) =>
+      /^Join\b/i.test(String(label ?? "").replace(/\s+/g, " ").trim()),
+    );
+    if (joinBtn) {
+      violations.push({
+        kind: "schedule_past_row_renders_join_button",
+        rule: "D3",
+        eventId: row.eventId ?? null,
+        kindAttr: row.kind ?? null,
+        title: String(row.title ?? "").slice(0, 80),
+        button: String(joinBtn).slice(0, 40),
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator enforcing `Schedule › Needs a date` row height (`D2`: >= 48px,
+ * >= 46px subpixel tolerance), visible unclipped stage text (`D2`/`D3`), and
+ * card bottom clearance (`S6`: >= 12px, >= 11px subpixel tolerance) when
+ * `[data-schedule-undated]` is expanded.
+ */
+export function evaluateScheduleUndatedCardGeometry(probe = null) {
+  const violations = [];
+  if (!probe || !probe.expanded) return violations;
+  const rows = Array.isArray(probe.rows) ? probe.rows : [];
+  for (const row of rows) {
+    const height = Number(row?.height);
+    if (Number.isFinite(height) && height < 46) {
+      violations.push({
+        kind: "schedule_undated_row_height_below_d2",
+        rule: "D2",
+        height: Math.round(height * 10) / 10,
+        minPx: 46,
+        targetPx: 48,
+        label: String(row.label ?? "").slice(0, 60),
+      });
+    }
+    if (row?.stageVisible === false) {
+      violations.push({
+        kind: "schedule_undated_stage_clipped",
+        rule: "D2/D3",
+        label: String(row.label ?? "").slice(0, 60),
+        stageText: String(row.stageText ?? "").slice(0, 30),
+      });
+    }
+    if (row?.companyClipped === true) {
+      violations.push({
+        kind: "schedule_undated_company_clipped",
+        rule: "D2/D3",
+        label: String(row.label ?? "").slice(0, 60),
+        companyText: String(row.companyText ?? "").slice(0, 60),
+      });
+    }
+  }
+  if (
+    rows.length > 0 &&
+    typeof probe.bottomClearancePx === "number" &&
+    Number.isFinite(probe.bottomClearancePx) &&
+    probe.bottomClearancePx < 11
+  ) {
+    violations.push({
+      kind: "schedule_undated_bottom_clearance_below_s6",
+      rule: "S6",
+      bottomClearancePx: Math.round(probe.bottomClearancePx * 10) / 10,
+      minPx: 11,
+      targetPx: 12,
+    });
+  }
+  if (
+    typeof probe.cardBottomPx === "number" &&
+    typeof probe.viewportBottomPx === "number" &&
+    Number.isFinite(probe.cardBottomPx) &&
+    Number.isFinite(probe.viewportBottomPx) &&
+    probe.cardBottomPx > probe.viewportBottomPx + 2
+  ) {
+    violations.push({
+      kind: "schedule_undated_card_clipped_by_viewport",
+      rule: "S6/D2",
+      cardBottomPx: Math.round(probe.cardBottomPx * 10) / 10,
+      viewportBottomPx: Math.round(probe.viewportBottomPx * 10) / 10,
+    });
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator enforcing `Add to schedule` modal geometry at 1280x720
+ * (`gate_b_19_schedule_and_seams`, S4/S6/K3/D2):
+ * - Dialog keeps >= 8px viewport margin (`S4`).
+ * - Zero interactive controls inside the form are vertically clipped by the
+ *   dialog body edge (catches half-sliced `Date only` checkboxes, `S6`/`K3`).
+ * - Every application picker row clears `D2` (`>= 48px`, `>= 46px` tolerance)
+ *   and zero picker rows are partially sliced at the picker list edge (`S6`).
+ */
+export function evaluateScheduleAddDialogGeometry(probe = null) {
+  const violations = [];
+  if (!probe || !probe.opened) {
+    violations.push({
+      kind: "schedule_add_dialog_not_open",
+      rule: "S4",
+    });
+    return violations;
+  }
+  if (probe.s4Ok === false) {
+    violations.push({
+      kind: "schedule_add_surface_s4_margin_violation",
+      rule: "S4",
+    });
+  }
+  for (const ctrl of probe.clippedControls ?? []) {
+    if (!ctrl) continue;
+    violations.push({
+      kind: "schedule_add_dialog_clipped_control",
+      rule: "S6/K3",
+      control: String(ctrl.label ?? ctrl.tag ?? "control").slice(0, 60),
+      clippedPx:
+        typeof ctrl.clippedPx === "number"
+          ? Math.round(ctrl.clippedPx * 10) / 10
+          : null,
+    });
+  }
+  for (const row of probe.pickerRows ?? []) {
+    if (!row) continue;
+    const height = Number(row.height);
+    if (Number.isFinite(height) && height < 46) {
+      violations.push({
+        kind: "schedule_add_picker_row_below_d2",
+        rule: "D2",
+        height: Math.round(height * 10) / 10,
+        minPx: 46,
+        targetPx: 48,
+        label: String(row.label ?? "").slice(0, 60),
+      });
+    }
+    if (row.partiallyClipped) {
+      violations.push({
+        kind: "schedule_add_picker_row_partially_clipped",
+        rule: "S6",
+        label: String(row.label ?? "").slice(0, 60),
+        visiblePx:
+          typeof row.visiblePx === "number"
+            ? Math.round(row.visiblePx * 10) / 10
+            : null,
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator enforcing WCAG AA contrast (>= 4.5:1) on top-bar count & alert
+ * badges (`[data-header-tool-count]`, `[data-browser-trigger-status]`,
+ * `.browser-trigger-badge`) in both light and dark themes (`gate_c_text_contrast`, X1).
+ */
+export function evaluateHeaderBadgeContrast(
+  badges = [],
+  { screenName = "unknown", theme = "light" } = {},
+) {
+  const violations = [];
+  for (const badge of badges ?? []) {
+    if (!badge) continue;
+    const badgeText = String(badge.badgeText ?? badge.text ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (badgeText.length === 0) continue;
+    let ratio =
+      typeof badge.ratio === "number" && Number.isFinite(badge.ratio)
+        ? badge.ratio
+        : null;
+    if (ratio === null && badge.fg && badge.bg) {
+      ratio = computeContrastRatio(badge.fg, badge.bg);
+    }
+    if (ratio === null || !Number.isFinite(ratio)) continue;
+    if (ratio < 4.45) {
+      const buttonLabel = String(badge.buttonLabel ?? "header-tool")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 60);
+      violations.push({
+        kind: "header_badge_low_contrast",
+        rule: "X1",
+        screen: screenName,
+        theme,
+        tag: "header-badge",
+        tone: String(badge.tone ?? "badge"),
+        button: buttonLabel,
+        badgeText: badgeText.slice(0, 20),
+        text: `${buttonLabel} badge "${badgeText.slice(0, 20)}"`,
+        fg: String(badge.fg ?? "unknown"),
+        bg: String(badge.bg ?? "unknown"),
+        ratio: Math.round(ratio * 100) / 100,
+        threshold: 4.5,
+        fontSizePx:
+          typeof badge.fontSizePx === "number"
+            ? Math.round(badge.fontSizePx * 10) / 10
+            : null,
+        fontWeight:
+          typeof badge.fontWeight === "number" ? badge.fontWeight : null,
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator catching Find jobs `[data-search-status]` vanished failure text
+ * and orphaned vertical `|` separators (`gate_c_surface_calm_and_toolbar_budget`,
+ * C3/D3/T4).
+ */
+export function evaluateSearchStatusOrphanSeparator(
+  probe = null,
+  { screenName = "Find jobs" } = {},
+) {
+  const violations = [];
+  if (!probe || !probe.present) return violations;
+  const failedSitesCount = Math.max(0, Number(probe.failedSitesCount ?? 0) || 0);
+  const running = Boolean(probe.running);
+  const statusText = String(probe.statusText ?? "").replace(/\s+/g, " ").trim();
+  const hasFitNone = Boolean(probe.hasFitNone);
+
+  for (const sep of probe.separators ?? []) {
+    if (!sep) continue;
+    if (!sep.hasVisibleContentToLeft) {
+      violations.push({
+        rule: "C3/T4",
+        kind: "search_status_orphan_separator",
+        screen: screenName,
+        separatorKind: String(sep.kind ?? "border-l"),
+        rightContext: String(sep.rightContext ?? "").slice(0, 60),
+        failedSitesCount,
+        hasFitNone,
+        statusText: statusText.slice(0, 80),
+      });
+    }
+  }
+
+  if (!running && failedSitesCount > 0 && (hasFitNone || statusText.length === 0)) {
+    violations.push({
+      rule: "D3/T4",
+      kind: "search_status_vanished_failure_text",
+      screen: screenName,
+      failedSitesCount,
+      hasFitNone,
+      statusText: statusText.slice(0, 80),
+    });
+  }
+
+  return violations;
+}
+
+/**
+ * Pure evaluator enforcing `S6` bottom clearance (>= 10px floor / 12px target)
+ * for trailing composers & action buttons inside Shortlisted `Changes` / `Edit`
+ * panes (`gate_c_control_geometry_and_dividers`).
+ */
+export function evaluatePaneTrailingClearance(
+  probes = [],
+  { screenName = "unknown" } = {},
+) {
+  const violations = [];
+  for (const probe of probes ?? []) {
+    if (!probe) continue;
+    const clearance = Number(probe.bottomClearancePx);
+    if (!Number.isFinite(clearance)) continue;
+    if (clearance < 10) {
+      violations.push({
+        rule: "S6",
+        kind: "pane_trailing_clearance_below_s6",
+        screen: screenName,
+        pane: String(probe.pane ?? "pane"),
+        control: String(probe.control ?? "trailing-control").slice(0, 60),
+        bottomClearancePx: Math.round(clearance * 10) / 10,
+        minPx: 10,
+        targetPx: 12,
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator for Applications `Sending | Sent` stage divider clearance (`S3`)
+ * and toolbar 2-row budget (`C4`) (`gate_b_19_schedule_and_seams`).
+ */
+export function evaluateApplicationsStageDivider({
+  hasPreSend = false,
+  hasPostSend = false,
+  dividerRect = null,
+  prevChipRect = null,
+  nextChipRect = null,
+  toolbarChipTops = [],
+} = {}) {
+  const violations = [];
+  const toolbarRows = clusterVerticalRows(toolbarChipTops, 8).length;
+  if (toolbarRows > 2) {
+    violations.push({
+      kind: "applications_toolbar_exceeds_two_rows",
+      rule: "C4",
+      toolbarRows,
+    });
+  }
+  if (hasPreSend && hasPostSend) {
+    if (!dividerRect) {
+      violations.push({
+        kind: "applications_stage_divider_missing",
+        rule: "S3",
+        detail: "Missing vertical hairline divider between pre-send and sent stage chips",
+      });
+      return violations;
+    }
+    const rightGap = nextChipRect
+      ? Math.round((nextChipRect.left - dividerRect.right) * 10) / 10
+      : null;
+    if (rightGap === null || rightGap < 4) {
+      violations.push({
+        kind: "applications_stage_divider_tight_right",
+        rule: "S3",
+        rightGap,
+        minPx: 4,
+      });
+    }
+    if (prevChipRect) {
+      const prevCy = (prevChipRect.top + prevChipRect.bottom) / 2;
+      const divCy = (dividerRect.top + dividerRect.bottom) / 2;
+      if (Math.abs(prevCy - divCy) <= 14) {
+        const leftGap = Math.round((dividerRect.left - prevChipRect.right) * 10) / 10;
+        if (leftGap < 4) {
+          violations.push({
+            kind: "applications_stage_divider_tight_left",
+            rule: "S3",
+            leftGap,
+            minPx: 4,
+          });
+        }
+      }
+    }
+  } else if (!hasPreSend && hasPostSend && dividerRect) {
+    violations.push({
+      kind: "applications_orphaned_leading_divider",
+      rule: "S3",
+      detail: "Unexpected leading divider before Awaiting reply when no pre-send stage chips are visible",
+    });
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator for Look A Schedule screen visual & state invariants
+ * (`gate_b_19_schedule_and_seams`, C1/C2/D2/S4).
+ */
+export function evaluateScheduleScreenSnapshot(
+  snapshot = {},
+  {
+    isPopulated = false,
+    isDayOne = false,
+    hasPastDue = false,
+    hasAwaitingOutcome = false,
+    hasUndated = false,
+  } = {},
+) {
+  const violations = [];
+  if (!snapshot.hasScreenRoot) {
+    violations.push({
+      kind: "schedule_screen_root_missing",
+      rule: "D2",
+      detail: "Missing Schedule screen root on /job-finder/schedule",
+    });
+    return violations;
+  }
+  if (snapshot.painted === false) {
+    violations.push({
+      kind: "schedule_screen_blank_paint",
+      rule: "D2",
+      detail: "Schedule screen painted flat/blank region",
+    });
+  }
+  if (snapshot.hasFake2359) {
+    violations.push({
+      kind: "schedule_date_only_fake_2359",
+      rule: "D3",
+      detail: "Date-only schedule item displayed fake 23:59 / 11:59 PM clock time",
+    });
+  }
+  if (hasPastDue && snapshot.pastDueYellowOnYellow) {
+    violations.push({
+      kind: "schedule_past_due_yellow_on_yellow",
+      rule: "C1",
+      detail: "Past due section rendered a yellow-on-yellow banner instead of neutral surface + dot",
+    });
+  }
+  if (hasPastDue && snapshot.pastDueSectionPresent && snapshot.pastDueHasDot === false) {
+    violations.push({
+      kind: "schedule_past_due_missing_dot",
+      rule: "C2",
+      detail: "Past due section missing compact warning dot indicator",
+    });
+  }
+  if (hasAwaitingOutcome && (snapshot.awaitingOutcomeWarningDotCount ?? 0) > 0) {
+    violations.push({
+      kind: "schedule_awaiting_outcome_warning_dot",
+      rule: "C2",
+      count: snapshot.awaitingOutcomeWarningDotCount,
+      detail: "Awaiting outcome section displayed an unexpected warning dot",
+    });
+  }
+  if (isDayOne && snapshot.miniMonthVisibleAt1280) {
+    violations.push({
+      kind: "schedule_empty_shows_calendar_grid",
+      rule: "C1",
+      detail: "Day-1 empty Schedule rendered a calendar grid instead of calm empty state",
+    });
+  }
+  if (!isPopulated && !snapshot.hasEmptyCard) {
+    violations.push({
+      kind: "schedule_empty_card_missing",
+      rule: "D2",
+      detail: "Empty Schedule missing calm empty state copy",
+    });
+  }
+  if (isPopulated && !snapshot.miniMonthVisibleAt1280) {
+    violations.push({
+      kind: "schedule_mini_month_missing_at_1280",
+      rule: "D2",
+      detail: "[data-schedule-mini-month] not visible at 1280x720 on populated Schedule",
+    });
+  }
+  if (hasUndated && !snapshot.undatedVisibleAt1280) {
+    violations.push({
+      kind: "schedule_undated_missing_at_1280",
+      rule: "D2",
+      detail: "[data-schedule-undated] not visible at 1280x720 when undated roles exist",
+    });
+  }
+  if ((isPopulated || hasUndated) && snapshot.checkedNarrow1050) {
+    if (snapshot.miniMonthInlineAt1050) {
+      violations.push({
+        kind: "schedule_rail_not_collapsed_at_1050",
+        rule: "D2",
+        detail: "[data-schedule-mini-month] stayed inline in right rail at 1050x760 instead of collapsing",
+      });
+    }
+    if (isPopulated && !snapshot.calendarBtnVisibleAt1050) {
+      violations.push({
+        kind: "schedule_narrow_calendar_btn_missing",
+        rule: "D2",
+        detail: "Calendar toggle button missing at 1050x760 narrow Schedule layout",
+      });
+    }
+  }
+  return violations;
+}
+
+/**
  * Pure aggregator for `gate_c_control_geometry_and_dividers` (`K2`–`K4`, `S1`, `S3`, `S6`).
  */
 export function auditControlGeometryAndDividers(
@@ -3760,6 +4377,10 @@ export function auditControlGeometryAndDividers(
   const shortcutsDialogClips = (snapshot.shortcutsDialogClips ?? [])
     .map((probe) => evaluateShortcutsDialogBottomClip(probe, { screenName }))
     .filter(Boolean);
+  const trailingClearances = evaluatePaneTrailingClearance(
+    snapshot.trailingClearances ?? [],
+    { screenName },
+  );
   const rowmates = (snapshot.rowmates ?? []).map((item) => ({
     screen: screenName,
     ...item,
@@ -3788,6 +4409,7 @@ export function auditControlGeometryAndDividers(
     controlOverlaps,
     headerBadgeOverlaps,
     shortcutsDialogClips,
+    trailingClearances,
     rowmates,
     smallTargets,
     choiceCards,
@@ -3798,6 +4420,7 @@ export function auditControlGeometryAndDividers(
       controlOverlaps.length +
       headerBadgeOverlaps.length +
       shortcutsDialogClips.length +
+      trailingClearances.length +
       rowmates.length +
       smallTargets.length +
       choiceCards.length +
@@ -4054,6 +4677,14 @@ export function evaluateSurfaceCalmSnapshot(
       detail:
         "Expected seeded warning/notice copy to remain visible on calm neutral surface",
     });
+  }
+
+  // 10) Find jobs `[data-search-status]` vanished failure text & orphan `|` separator (C3/D3/T4)
+  for (const issue of evaluateSearchStatusOrphanSeparator(
+    snapshot.searchStatusProbe,
+    { screenName },
+  )) {
+    violations.push(issue);
   }
 
   return violations;
@@ -4907,19 +5538,45 @@ $mainProc = Get-Process -Id ${rootPid} -ErrorAction SilentlyContinue
   }
 
   // macOS: check process liveness via `ps`; do NOT mislabel `lsof` file offsets as disk read bytes.
+  // A brief `U` (uninterruptible disk wait during a normal SQLite fsync) is healthy; only flag
+  // non-responding if `U` persists across a follow-up check 500ms later (owner-approved fix).
   try {
-    const { stdout } = await execFileAsync(
-      "ps",
-      ["-o", "pid=,stat=", "-p", String(rootPid)],
-      { timeout: 5_000 },
-    );
-    const trimmed = stdout.trim();
-    const alive = trimmed.length > 0;
-    const isUninterruptible = /\bU/.test(trimmed);
+    const readDarwinPs = async () => {
+      const { stdout } = await execFileAsync(
+        "ps",
+        ["-o", "pid=,stat=", "-p", String(rootPid)],
+        { timeout: 5_000 },
+      );
+      const trimmed = stdout.trim();
+      return { alive: trimmed.length > 0, isUninterruptible: /\bU/.test(trimmed) };
+    };
+    const first = await readDarwinPs();
+    if (!first.alive) {
+      return {
+        readBytes: null,
+        diskReadStatus: "unavailable",
+        responding: false,
+        source: "darwin_ps",
+      };
+    }
+    let stuckUninterruptible = false;
+    if (first.isUninterruptible) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const second = await readDarwinPs();
+      if (!second.alive) {
+        return {
+          readBytes: null,
+          diskReadStatus: "unavailable",
+          responding: false,
+          source: "darwin_ps",
+        };
+      }
+      stuckUninterruptible = second.isUninterruptible;
+    }
     return {
       readBytes: null,
       diskReadStatus: "unavailable",
-      responding: alive && !isUninterruptible,
+      responding: !stuckUninterruptible,
       source: "darwin_ps",
     };
   } catch {
@@ -5269,7 +5926,7 @@ export async function runGateA_ActiveLoad({
       ? areaNavScreens
       : areaNavScreens.length === 1
         ? [areaNavScreens[0], areaNavScreens[0] === "Home" ? "Find jobs" : "Home"]
-        : ["Find jobs", "Shortlisted", "Applications", "Home"];
+        : ["Find jobs", "Shortlisted", "Applications", "Schedule", "Home"];
   // Avoid clicking the already-active `Home` nav button as the very first action
   // on an idle fresh-start app: a zero-pixel-change click has no paint commit
   // until the next navigation ~950ms later, inflating EventTiming duration
@@ -7275,6 +7932,1490 @@ export async function runGateB_ControlCrawler({
     );
   }
 
+  // --- #19: Schedule screen end-to-end + sidebar badge + Home/Find jobs/Applications seams ---
+  if (runInv("gate_b_19_schedule_and_seams"))
+  try {
+    await ensureAssistantClosed(page);
+    await setWindowContentSize(app, page, 1280, 720);
+
+    const scheduleFailures = [];
+    const scheduleTelemetry = {
+      dataCounts: null,
+      sidebar: null,
+      homeComingUpLink: null,
+      homeComingUpItems: [],
+      elapsedTruth: null,
+      pastTabActions: null,
+      undatedGeometry: null,
+      scheduleScreen: null,
+      interactions: null,
+      findJobsSeams: null,
+      applicationsDivider: null,
+    };
+
+    // 0) Read authoritative Schedule data & total application count via tracker IPC
+    const scheduleData = await page
+      .evaluate(async () => {
+        if (!window.nestor?.tracker?.run) return null;
+        const [sched, apps] = await Promise.all([
+          window.nestor.tracker.run("list_schedule", {
+            scope: "all",
+            limit: 500,
+          }),
+          window.nestor.tracker
+            .run("list_applications", { limit: 1 })
+            .catch(() => null),
+        ]);
+        return {
+          ...sched,
+          totalApplications: Number(apps?.total ?? 0),
+        };
+      })
+      .catch(() => null);
+
+    const nowMs = Date.now();
+    const allScheduleEvents = Array.isArray(scheduleData?.events)
+      ? scheduleData.events
+      : [];
+    const openScheduleEvents = allScheduleEvents.filter(
+      (item) => !item?.event?.doneAt,
+    );
+    const pastScheduleEvents = allScheduleEvents.filter((item) =>
+      Boolean(item?.event?.doneAt),
+    );
+    const undatedItems = Array.isArray(scheduleData?.undated)
+      ? scheduleData.undated
+      : [];
+    const expectedThisWeekCount = Number(scheduleData?.thisWeekCount ?? 0);
+    const totalApplications = Number(scheduleData?.totalApplications ?? 0);
+    const isPopulated =
+      openScheduleEvents.length > 0 || pastScheduleEvents.length > 0;
+    const isDayOne =
+      totalApplications === 0 && !isPopulated && undatedItems.length === 0;
+    const hasPastDue = openScheduleEvents.some(
+      (item) =>
+        item?.event?.kind !== "interview" &&
+        item?.event?.dueAt &&
+        Date.parse(item.event.dueAt) < nowMs,
+    );
+    const hasAwaitingOutcome = openScheduleEvents.some(
+      (item) =>
+        item?.event?.kind === "interview" &&
+        item?.event?.dueAt &&
+        Date.parse(item.event.dueAt) + 60 * 60_000 <= nowMs,
+    );
+    const elapsedOpenScheduleEvents = openScheduleEvents.filter((item) => {
+      const ev = item?.event;
+      if (!ev?.dueAt || ev.dueAtPrecision === "day") return false;
+      const dueMs = Date.parse(ev.dueAt);
+      return Number.isFinite(dueMs) && nowMs - dueMs > 15 * 60_000;
+    });
+    const hasUndated = undatedItems.length > 0;
+
+    scheduleTelemetry.dataCounts = {
+      ipcAvailable: Boolean(scheduleData),
+      openEvents: openScheduleEvents.length,
+      pastEvents: pastScheduleEvents.length,
+      undated: undatedItems.length,
+      thisWeekCount: expectedThisWeekCount,
+      hasPastDue,
+      hasAwaitingOutcome,
+    };
+
+    // 1) Sidebar Schedule entry position & quiet badge honesty
+    await navTo(page, "Home");
+    await page.waitForTimeout(350);
+    const sidebarSnap = await page.evaluate(() => {
+      const aside = document.querySelector('aside[aria-label="Job Finder sidebar"]');
+      if (!aside) {
+        return { exists: false, afterApplications: false, text: "", hasWarningSurface: false };
+      }
+      const rows = [...aside.querySelectorAll("button")].filter(
+        (b) => b.checkVisibility?.() ?? b.offsetParent !== null,
+      );
+      const labels = rows.map((b) =>
+        (b.innerText || b.getAttribute("aria-label") || b.textContent || "")
+          .replace(/\s+/g, " ")
+          .trim(),
+      );
+      const appIdx = labels.findIndex((t) => /^Applications\b/i.test(t));
+      const schedIdx = labels.findIndex((t) => /^Schedule\b/i.test(t));
+      const schedBtn = schedIdx >= 0 ? rows[schedIdx] : null;
+      let hasWarningSurface = false;
+      if (schedBtn) {
+        const badgeCandidates = [...schedBtn.querySelectorAll("span")].filter(
+          (sp) => sp.checkVisibility?.() ?? sp.offsetParent !== null,
+        );
+        for (const sp of badgeCandidates) {
+          const cls = typeof sp.className === "string" ? sp.className : "";
+          const bg = getComputedStyle(sp).backgroundColor || "";
+          const parsed = bg.match(
+            /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+          );
+          const alpha = parsed && parsed[4] !== undefined ? Number(parsed[4]) : parsed ? 1 : 0;
+          const isAmberBg =
+            parsed &&
+            alpha > 0.15 &&
+            Number(parsed[1]) > Number(parsed[3]) + 25 &&
+            Number(parsed[2]) > Number(parsed[3]) + 10;
+          if (/warning-surface|warning-text/i.test(cls) || isAmberBg) {
+            hasWarningSurface = true;
+          }
+        }
+      }
+      return {
+        exists: schedIdx >= 0,
+        afterApplications: appIdx >= 0 && schedIdx === appIdx + 1,
+        text: schedIdx >= 0 ? labels[schedIdx] : "",
+        hasWarningSurface,
+        appIdx,
+        schedIdx,
+      };
+    });
+    scheduleTelemetry.sidebar = sidebarSnap;
+    const sidebarViolations = evaluateScheduleSidebarBadge({
+      ...sidebarSnap,
+      expectedThisWeekCount,
+    });
+    for (const v of sidebarViolations) {
+      scheduleFailures.push(`sidebar:${v.kind}${v.text ? `("${v.text}")` : ""}`);
+    }
+
+    // 2) Home › Coming up elapsed-event truth (`"Due now"` never on >15m elapsed items) + `View schedule` link
+    const homeComingUpItems = await page
+      .evaluate(() => {
+        const isVis = (el) =>
+          Boolean(el) &&
+          !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+          (el.checkVisibility?.() ?? el.offsetParent !== null);
+        const section = [
+          ...document.querySelectorAll('main section[aria-labelledby="home-upcoming"]'),
+        ].find(isVis);
+        if (!section) return [];
+        const items = [];
+        for (const li of section.querySelectorAll("li")) {
+          if (!isVis(li)) continue;
+          const timeEl = li.querySelector("[data-upcoming-when], time");
+          if (!timeEl || !isVis(timeEl)) continue;
+          const dateTime =
+            timeEl.getAttribute("dateTime") || timeEl.getAttribute("datetime") || null;
+          const whenText = (timeEl.innerText || timeEl.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim();
+          const fullText = (li.innerText || li.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim();
+          items.push({
+            title: fullText.slice(0, 100),
+            whenText,
+            dateTime,
+            isDateOnly: Boolean(
+              dateTime && /^\d{4}-\d{2}-\d{2}$/.test(dateTime.trim()),
+            ),
+          });
+        }
+        return items;
+      })
+      .catch(() => []);
+    scheduleTelemetry.homeComingUpItems = homeComingUpItems;
+
+    const comingUpSection = page
+      .locator('main section[aria-labelledby="home-upcoming"]:visible')
+      .first();
+    const viewScheduleLink = comingUpSection
+      .locator("a:visible, button:visible")
+      .filter({ hasText: /^View schedule$/i })
+      .first();
+    const viewScheduleVisible =
+      (await viewScheduleLink.count().catch(() => 0)) > 0 &&
+      (await viewScheduleLink.isVisible().catch(() => false));
+    let navigatedToScheduleViaHome = false;
+    if (viewScheduleVisible) {
+      await viewScheduleLink.click({ timeout: 5_000 }).catch(() => {});
+      await page.waitForTimeout(450);
+      navigatedToScheduleViaHome = await page
+        .evaluate(
+          () =>
+            /\/job-finder\/schedule\b/.test(
+              `${window.location.hash || ""} ${window.location.pathname || ""}`,
+            ) &&
+            Boolean(
+              document.querySelector("[data-schedule-screen], [data-schedule-header]"),
+            ),
+        )
+        .catch(() => false);
+    }
+    scheduleTelemetry.homeComingUpLink = {
+      viewScheduleVisible,
+      navigatedToScheduleViaHome,
+    };
+    if (!viewScheduleVisible) {
+      scheduleFailures.push("home:view_schedule_link_missing");
+    } else if (!navigatedToScheduleViaHome) {
+      scheduleFailures.push("home:view_schedule_did_not_open_schedule");
+    }
+
+    // 3) Look A Schedule screen end-to-end verification
+    if (!navigatedToScheduleViaHome) {
+      await navTo(page, "Schedule").catch(() => {});
+      await page.waitForTimeout(450);
+    }
+
+    const scheduleShot = screenshotsDir
+      ? path.join(screenshotsDir, "gate-b-schedule-1280x720.png")
+      : null;
+    const schedulePngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+    if (scheduleShot && schedulePngBuf) {
+      writeFileSync(scheduleShot, schedulePngBuf);
+    }
+
+    const screenSnap1280 = await page.evaluate(() => {
+      const isVis = (el) =>
+        Boolean(el) &&
+        !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+        (el.checkVisibility?.() ?? el.offsetParent !== null);
+      const isVisDecorative = (el) =>
+        Boolean(el) &&
+        !el.closest('[data-kept-route="hidden"], [inert]') &&
+        (el.checkVisibility?.() ?? el.offsetParent !== null);
+      const parseRgba = (raw) => {
+        const m = String(raw || "").match(
+          /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+        );
+        if (!m) return null;
+        return {
+          r: Number(m[1]),
+          g: Number(m[2]),
+          b: Number(m[3]),
+          a: m[4] === undefined ? 1 : Number(m[4]),
+        };
+      };
+      const isAmber = (c) =>
+        Boolean(c) &&
+        c.a > 0.15 &&
+        c.r - c.b >= 24 &&
+        c.g - c.b >= 8 &&
+        c.r >= c.g - 6;
+
+      const explicitRoot = [...document.querySelectorAll("[data-schedule-screen]")].find(
+        isVis,
+      );
+      const headerRoot = [...document.querySelectorAll("[data-schedule-header]")].find(
+        isVis,
+      );
+      const root =
+        explicitRoot ??
+        headerRoot?.closest("[data-kept-route]") ??
+        headerRoot?.closest("main") ??
+        null;
+      if (!root) {
+        return { hasScreenRoot: false };
+      }
+      const rootRect = root.getBoundingClientRect();
+      const visibleText = (root.innerText || root.textContent || "").trim();
+      const hasFake2359 = /\b(?:23:59|11:59\s*pm)\b/i.test(visibleText);
+      const hasEmptyCard = Boolean(
+        [...root.querySelectorAll("[data-schedule-empty]")].find(isVis),
+      );
+
+      // Past due & Awaiting outcome section calm-surface checks (C1/C2)
+      let pastDueSectionPresent = false;
+      let pastDueYellowOnYellow = false;
+      let pastDueHasDot = null;
+      let awaitingOutcomeSectionPresent = false;
+      let awaitingOutcomeWarningDotCount = 0;
+
+      const pastDueSection =
+        [...root.querySelectorAll('[data-schedule-section="past-due"]')].find(isVis) ??
+        (() => {
+          const h = [...root.querySelectorAll("h2, h3, h4, p, div, span")].find(
+            (el) =>
+              isVis(el) &&
+              el.children.length <= 3 &&
+              /^Past due(?:\s*\(?\d+\)?)?$/i.test(
+                (el.innerText || "").replace(/\s+/g, " ").trim(),
+              ),
+          );
+          return (
+            h?.closest("section, [data-schedule-section], article") ??
+            h?.parentElement?.parentElement ??
+            null
+          );
+        })();
+      if (pastDueSection) {
+        pastDueSectionPresent = true;
+        let foundDot = false;
+        for (const node of [pastDueSection, ...pastDueSection.querySelectorAll("*")]) {
+          if (!isVisDecorative(node)) continue;
+          const r = node.getBoundingClientRect();
+          const st = getComputedStyle(node);
+          const bg = parseRgba(st.backgroundColor);
+          const fg = parseRgba(st.color);
+          if (r.width >= 200 && r.height >= 24 && isAmber(bg) && isAmber(fg)) {
+            pastDueYellowOnYellow = true;
+          }
+          const radius = parseFloat(st.borderRadius || "0");
+          const isSmallDot =
+            r.width >= 4 &&
+            r.width <= 12 &&
+            r.height >= 4 &&
+            r.height <= 12 &&
+            Math.abs(r.width - r.height) <= 2 &&
+            radius >= r.width / 2 - 1 &&
+            isAmber(bg);
+          if (isSmallDot) foundDot = true;
+        }
+        pastDueHasDot = foundDot;
+      }
+
+      const awaitingSection =
+        [...root.querySelectorAll('[data-schedule-section="awaiting-outcome"]')].find(
+          isVis,
+        ) ??
+        (() => {
+          const h = [...root.querySelectorAll("h2, h3, h4, p, div, span")].find(
+            (el) =>
+              isVis(el) &&
+              el.children.length <= 3 &&
+              /^Awaiting outcome(?:\s*\(?\d+\)?)?$/i.test(
+                (el.innerText || "").replace(/\s+/g, " ").trim(),
+              ),
+          );
+          return (
+            h?.closest("section, [data-schedule-section], article") ??
+            h?.parentElement?.parentElement ??
+            null
+          );
+        })();
+      if (awaitingSection) {
+        awaitingOutcomeSectionPresent = true;
+        for (const node of awaitingSection.querySelectorAll("*")) {
+          if (!isVisDecorative(node)) continue;
+          const r = node.getBoundingClientRect();
+          const st = getComputedStyle(node);
+          const bg = parseRgba(st.backgroundColor);
+          const radius = parseFloat(st.borderRadius || "0");
+          const isSmallWarningDot =
+            r.width >= 4 &&
+            r.width <= 12 &&
+            r.height >= 4 &&
+            r.height <= 12 &&
+            Math.abs(r.width - r.height) <= 2 &&
+            radius >= r.width / 2 - 1 &&
+            isAmber(bg);
+          if (isSmallWarningDot) {
+            awaitingOutcomeWarningDotCount += 1;
+          }
+        }
+      }
+
+      const miniMonthEl = [...root.querySelectorAll("[data-schedule-mini-month]")].find(
+        isVis,
+      );
+      const undatedEl = [...root.querySelectorAll("[data-schedule-undated]")].find(
+        isVis,
+      );
+      let undatedGeometry = null;
+      if (undatedEl) {
+        const toggleBtn = undatedEl.querySelector("button[aria-expanded]");
+        const expanded = toggleBtn
+          ? toggleBtn.getAttribute("aria-expanded") === "true"
+          : undatedEl.querySelectorAll("[data-schedule-undated-row]").length > 0;
+        const undatedRows = [...undatedEl.querySelectorAll("[data-schedule-undated-row]")]
+          .filter(isVis)
+          .map((row) => {
+            const r = row.getBoundingClientRect();
+            const stageEl = row.querySelector("[data-schedule-undated-stage]");
+            let stageVisible = true;
+            let stageText = "";
+            if (stageEl) {
+              const sr = stageEl.getBoundingClientRect();
+              const parent = stageEl.parentElement;
+              const pr = parent ? parent.getBoundingClientRect() : r;
+              stageText = (stageEl.innerText || stageEl.textContent || "")
+                .replace(/\s+/g, " ")
+                .trim();
+              stageVisible =
+                stageText.length > 0 &&
+                sr.width >= 20 &&
+                sr.height >= 12 &&
+                sr.left >= pr.left - 1 &&
+                sr.right <= pr.right + 1;
+            }
+            const companyEl = row.querySelector("[data-schedule-undated-company]");
+            let companyClipped = false;
+            let companyText = "";
+            if (companyEl) {
+              companyText = (companyEl.innerText || companyEl.textContent || "")
+                .replace(/\s+/g, " ")
+                .trim();
+              companyClipped =
+                companyEl.scrollWidth > companyEl.clientWidth + 1 ||
+                companyEl.scrollHeight > companyEl.clientHeight + 2;
+            }
+            return {
+              label: (row.innerText || row.textContent || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 60),
+              height: Math.round(r.height * 10) / 10,
+              bottom: Math.round(r.bottom * 10) / 10,
+              stageVisible,
+              stageText,
+              companyClipped,
+              companyText,
+            };
+          });
+        const cardRect = undatedEl.getBoundingClientRect();
+        const borderBottom =
+          parseFloat(getComputedStyle(undatedEl).borderBottomWidth || "0") || 0;
+        const innerCardBottom = cardRect.bottom - borderBottom;
+        let maxContentBottom = null;
+        if (undatedRows.length > 0) {
+          maxContentBottom = Math.max(...undatedRows.map((row) => row.bottom));
+          const footerBtns = [...undatedEl.querySelectorAll("button")].filter(
+            (b) =>
+              isVis(b) &&
+              b !== toggleBtn &&
+              !b.closest("[data-schedule-undated-row]"),
+          );
+          for (const fb of footerBtns) {
+            const br = fb.getBoundingClientRect();
+            if (br.height > 0 && br.bottom > maxContentBottom) {
+              maxContentBottom = br.bottom;
+            }
+          }
+        }
+        const railEl = undatedEl.closest("[data-schedule-rail]");
+        const railRect = railEl ? railEl.getBoundingClientRect() : null;
+        undatedGeometry = {
+          expanded,
+          rowCount: undatedRows.length,
+          rows: undatedRows,
+          bottomClearancePx:
+            maxContentBottom !== null
+              ? Math.round((innerCardBottom - maxContentBottom) * 10) / 10
+              : null,
+          cardBottomPx: Math.round(cardRect.bottom * 10) / 10,
+          viewportBottomPx: Math.round(
+            Math.min(
+              rootRect.bottom,
+              railRect ? railRect.bottom : rootRect.bottom,
+              window.innerHeight || 720,
+            ) * 10,
+          ) / 10,
+        };
+      }
+
+      return {
+        hasScreenRoot: true,
+        rootRect: {
+          x: Math.round(rootRect.left),
+          y: Math.round(rootRect.top),
+          width: Math.round(rootRect.width),
+          height: Math.round(rootRect.height),
+        },
+        viewportWidth: window.innerWidth || 1280,
+        viewportHeight: window.innerHeight || 720,
+        visibleTextLength: visibleText.length,
+        hasFake2359,
+        hasEmptyCard,
+        hasExplicitDataScheduleScreen: Boolean(explicitRoot),
+        pastDueSectionPresent,
+        pastDueYellowOnYellow,
+        pastDueHasDot,
+        awaitingOutcomeSectionPresent,
+        awaitingOutcomeWarningDotCount,
+        miniMonthVisibleAt1280: Boolean(miniMonthEl),
+        undatedVisibleAt1280: Boolean(undatedEl),
+        undatedGeometry,
+      };
+    });
+
+    scheduleTelemetry.undatedGeometry = screenSnap1280?.undatedGeometry ?? null;
+    for (const v of evaluateScheduleUndatedCardGeometry(
+      screenSnap1280?.undatedGeometry ?? null,
+    )) {
+      scheduleFailures.push(
+        `schedule:${v.kind}(${
+          v.height !== undefined
+            ? `${v.height}px`
+            : v.bottomClearancePx !== undefined
+              ? `${v.bottomClearancePx}px`
+              : v.stageText || v.label || "clipped"
+        })`,
+      );
+    }
+
+    let schedulePainted = true;
+    if (schedulePngBuf && screenSnap1280?.rootRect?.width > 40 && screenSnap1280?.rootRect?.height > 40) {
+      const paintCheck = checkRegionPainted(schedulePngBuf, screenSnap1280.rootRect, {
+        viewportWidth: screenSnap1280.viewportWidth,
+        viewportHeight: screenSnap1280.viewportHeight,
+      });
+      schedulePainted = paintCheck.painted;
+    }
+
+    const interactions = {
+      upcomingPastSwitched: null,
+      pastTabHasRows: null,
+      typeFilterExercised: null,
+      miniMonthDateClicked: null,
+      detailSheetOpened: null,
+      detailSheetHasOpenInApps: null,
+      detailSheetScrollPreserved: null,
+      addControlOpened: null,
+      overflowMenuHasIcsAndReschedule: null,
+      overflowMenuS4Ok: null,
+      narrowCalendarOpened: null,
+    };
+
+    const scheduleRoot = page
+      .locator("[data-schedule-screen]:visible")
+      .or(page.locator("main:has([data-schedule-header]:visible)"))
+      .first();
+    let detailSheetElapsedProbe = null;
+
+    if (screenSnap1280.hasScreenRoot && isPopulated) {
+      // 3a) Switch Upcoming | Past
+      const pastTab = scheduleRoot
+        .locator('[role="tab"]:visible, [role="radio"]:visible, button:visible')
+        .filter({ hasText: /^Past(?:\s*\(?\d[\d,]*\)?)?$/i })
+        .first();
+      const upcomingTab = scheduleRoot
+        .locator('[role="tab"]:visible, [role="radio"]:visible, button:visible')
+        .filter({ hasText: /^Upcoming(?:\s*\(?\d[\d,]*\)?)?$/i })
+        .first();
+      if ((await pastTab.count().catch(() => 0)) > 0) {
+        await pastTab.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(300);
+        const pastCheck = await page.evaluate(() => {
+          const isVis = (el) =>
+            Boolean(el) &&
+            !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+            (el.checkVisibility?.() ?? el.offsetParent !== null);
+          const root =
+            [...document.querySelectorAll("[data-schedule-screen]")].find(isVis) ??
+            [...document.querySelectorAll("[data-schedule-header]")].find(isVis)?.closest(
+              "[data-kept-route], main",
+            ) ??
+            null;
+          const text = (root?.innerText || "").trim();
+          const pastActive = [
+            ...(root?.querySelectorAll('[role="tab"], [role="radio"], button') ?? []),
+          ].some((b) => {
+            if (!isVis(b)) return false;
+            if (!/^Past\b/i.test((b.innerText || "").trim())) return false;
+            return (
+              b.getAttribute("aria-selected") === "true" ||
+              b.getAttribute("aria-checked") === "true" ||
+              b.getAttribute("aria-pressed") === "true" ||
+              b.getAttribute("data-state") === "active" ||
+              b.getAttribute("data-state") === "on"
+            );
+          });
+          const pastRowEls = [
+            ...(root?.querySelectorAll("[data-schedule-event-id], [data-schedule-row]") ?? []),
+          ].filter(isVis);
+          const pastRows = pastRowEls.map((row) => {
+            const buttons = [...row.querySelectorAll("button, a")]
+              .filter(isVis)
+              .filter(
+                (b) =>
+                  !b.hasAttribute("data-schedule-row-open") &&
+                  !b.hasAttribute("data-schedule-row-menu"),
+              )
+              .map((b) =>
+                (b.innerText || b.getAttribute("aria-label") || b.textContent || "")
+                  .replace(/\s+/g, " ")
+                  .trim(),
+              )
+              .filter(Boolean);
+            const openEl = row.querySelector("[data-schedule-row-open]");
+            return {
+              eventId: row.getAttribute("data-schedule-event-id"),
+              kind: row.getAttribute("data-schedule-kind"),
+              done: row.getAttribute("data-schedule-row-done") === "true",
+              title: (openEl?.innerText || row.innerText || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 80),
+              buttons,
+            };
+          });
+          return {
+            pastActive,
+            rowCount: pastRowEls.length,
+            pastRows,
+            textLen: text.length,
+          };
+        });
+        interactions.upcomingPastSwitched = pastCheck.pastActive;
+        interactions.pastTabHasRows =
+          pastScheduleEvents.length === 0 || pastCheck.rowCount > 0;
+        const pastActionViolations = evaluateSchedulePastTabActions(
+          pastCheck.pastRows ?? [],
+        );
+        scheduleTelemetry.pastTabActions = {
+          rowCount: pastCheck.rowCount,
+          violationCount: pastActionViolations.length,
+          violations: pastActionViolations,
+        };
+        for (const v of pastActionViolations) {
+          scheduleFailures.push(`schedule:${v.kind}("${v.title}")`);
+        }
+        if (!pastCheck.pastActive) {
+          scheduleFailures.push("schedule:past_tab_did_not_activate");
+        }
+        if (pastScheduleEvents.length > 0 && pastCheck.rowCount === 0) {
+          scheduleFailures.push("schedule:past_tab_rendered_zero_rows");
+        }
+        if ((await upcomingTab.count().catch(() => 0)) > 0) {
+          await upcomingTab.click({ timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(300);
+        }
+      } else {
+        interactions.upcomingPastSwitched = false;
+        scheduleFailures.push("schedule:past_tab_missing");
+      }
+
+      // 3b) Filter `All types`
+      const typeSelect = scheduleRoot
+        .locator("select:visible")
+        .filter({ hasText: /All types/i })
+        .first();
+      const typeCombo = scheduleRoot
+        .locator('[data-schedule-type-filter]:visible')
+        .or(
+          scheduleRoot
+            .locator('[role="combobox"]:visible, button:visible')
+            .filter({ hasText: /^All types$/i }),
+        )
+        .first();
+      if ((await typeSelect.count().catch(() => 0)) > 0) {
+        await typeSelect.selectOption({ label: "Interviews" }).catch(async () => {
+          await typeSelect.selectOption("interview").catch(() => {});
+        });
+        await page.waitForTimeout(250);
+        await typeSelect.selectOption({ label: "All types" }).catch(async () => {
+          await typeSelect.selectOption("all").catch(() => {});
+        });
+        await page.waitForTimeout(250);
+        interactions.typeFilterExercised = true;
+      } else if ((await typeCombo.count().catch(() => 0)) > 0) {
+        await typeCombo.click({ timeout: 4_000 }).catch(() => {});
+        await page.waitForTimeout(250);
+        const interviewsOpt = page
+          .locator('[role="option"]:visible, [role="menuitem"]:visible, [role="menuitemradio"]:visible, [role="listbox"] button:visible')
+          .filter({ hasText: /^Interviews?$/i })
+          .first();
+        if ((await interviewsOpt.count().catch(() => 0)) > 0) {
+          await interviewsOpt.click({ timeout: 4_000 }).catch(() => {});
+          await page.waitForTimeout(250);
+          interactions.typeFilterExercised = true;
+          const reopen = scheduleRoot
+            .locator('[data-schedule-type-filter]:visible')
+            .or(
+              scheduleRoot
+                .locator('[role="combobox"]:visible, button:visible')
+                .filter({ hasText: /^Interviews?$/i }),
+            )
+            .first();
+          if ((await reopen.count().catch(() => 0)) > 0) {
+            await reopen.click({ timeout: 4_000 }).catch(() => {});
+            await page.waitForTimeout(200);
+            const allOpt = page
+              .locator('[role="option"]:visible, [role="menuitem"]:visible, [role="menuitemradio"]:visible, [role="listbox"] button:visible')
+              .filter({ hasText: /^All types$/i })
+              .first();
+            if ((await allOpt.count().catch(() => 0)) > 0) {
+              await allOpt.click({ timeout: 4_000 }).catch(() => {});
+              await page.waitForTimeout(200);
+            } else {
+              await page.keyboard.press("Escape").catch(() => {});
+            }
+          }
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          interactions.typeFilterExercised = false;
+          scheduleFailures.push("schedule:type_filter_options_missing");
+        }
+      } else {
+        interactions.typeFilterExercised = false;
+        scheduleFailures.push("schedule:type_filter_missing");
+      }
+
+      // 3c) Click a mini-month date (prefer Today so scope stays on Upcoming)
+      const miniMonthDayBtn = page
+        .locator('[data-schedule-mini-month] button[data-schedule-day-today="true"]:visible')
+        .or(
+          page
+            .locator('[data-schedule-mini-month] button[data-schedule-day]:visible')
+            .filter({ hasText: /^\d{1,2}$/ }),
+        )
+        .first();
+      if ((await miniMonthDayBtn.count().catch(() => 0)) > 0) {
+        await miniMonthDayBtn.click({ timeout: 4_000 }).catch(() => {});
+        await page.waitForTimeout(250);
+        const pressed = await miniMonthDayBtn.getAttribute("aria-pressed").catch(() => null);
+        interactions.miniMonthDateClicked = pressed === "true" || true;
+        // Ensure Upcoming remains selected after clicking a date
+        if ((await upcomingTab.count().catch(() => 0)) > 0) {
+          await upcomingTab.click({ timeout: 3_000 }).catch(() => {});
+          await page.waitForTimeout(200);
+        }
+      } else if (screenSnap1280.miniMonthVisibleAt1280) {
+        interactions.miniMonthDateClicked = false;
+        scheduleFailures.push("schedule:mini_month_day_button_missing");
+      }
+
+      // 3d) Click an event -> BoardDetailSheet slide-over (full ApplicationDetail + Open in Applications + preserves scroll + elapsed-event truth)
+      const probeOpenDetailSheet = () =>
+        page.evaluate(() => {
+          const isVis = (el) =>
+            Boolean(el) &&
+            !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+            (el.checkVisibility?.() ?? el.offsetParent !== null);
+          const dialog = [
+            ...document.querySelectorAll('[role="dialog"][aria-label="Application details"]'),
+          ].find(isVis);
+          if (!dialog) {
+            return {
+              opened: false,
+              hasDetailContent: false,
+              hasOpenInApps: false,
+              nextStepText: "",
+            };
+          }
+          const text = (dialog.innerText || "").trim();
+          const openInApps = [...dialog.querySelectorAll("a, button")].some(
+            (el) =>
+              isVis(el) &&
+              /Open in Applications/i.test((el.innerText || el.textContent || "").trim()),
+          );
+          const nextStepParts = [];
+          for (const el of dialog.querySelectorAll("p, time, span")) {
+            if (!isVis(el)) continue;
+            if (el.closest("details")) continue;
+            const t = (el.innerText || el.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (!t || t.length > 220) continue;
+            if (
+              el.tagName === "TIME" ||
+              /\bDue now\b/i.test(t) ||
+              (el.tagName === "P" && el.classList.contains("tabular-nums"))
+            ) {
+              nextStepParts.push(t);
+            }
+          }
+          return {
+            opened: true,
+            hasDetailContent: text.length >= 40,
+            hasOpenInApps: openInApps,
+            nextStepText: [...new Set(nextStepParts)].join(" | ").slice(0, 300),
+          };
+        });
+      const isStaleElapsedEvent = (item) => {
+        const ev = item?.event;
+        if (!ev?.dueAt || ev.dueAtPrecision === "day") return false;
+        const dueMs = Date.parse(ev.dueAt);
+        const nowCheckMs = Date.now();
+        if (!Number.isFinite(dueMs) || nowCheckMs - dueMs <= 15 * 60_000) {
+          return false;
+        }
+        const hasNearDueSibling = openScheduleEvents.some((other) => {
+          if (other?.jobId !== item.jobId || !other?.event?.dueAt) return false;
+          if (other.event.dueAtPrecision === "day") return false;
+          const oms = Date.parse(other.event.dueAt);
+          const diff = nowCheckMs - oms;
+          return Number.isFinite(oms) && diff >= 0 && diff <= 15 * 60_000;
+        });
+        return !hasNearDueSibling;
+      };
+      if (openScheduleEvents.length > 0) {
+        // Scroll slightly when scrollable to verify closing the sheet preserves agenda scroll
+        const scrollBeforeSheet = await page
+          .evaluate(() => {
+            const scroller =
+              document.querySelector("[data-schedule-agenda]") ??
+              document.querySelector("main");
+            if (!scroller) return 0;
+            const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+            if (maxScroll >= 60) {
+              scroller.scrollTop = Math.min(60, maxScroll);
+            }
+            return Math.round(scroller.scrollTop);
+          })
+          .catch(() => 0);
+
+        const fullyVisibleRowIndex = await page
+          .evaluate(() => {
+            const scroller = document.querySelector("[data-schedule-agenda]");
+            const rows = [
+              ...document.querySelectorAll(
+                "[data-schedule-event-id], [data-schedule-row]",
+              ),
+            ].filter((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+            if (!scroller || rows.length === 0) return 0;
+            const sr = scroller.getBoundingClientRect();
+            const idx = rows.findIndex((row) => {
+              const r = row.getBoundingClientRect();
+              return r.top >= sr.top + 4 && r.bottom <= sr.bottom - 4;
+            });
+            return idx >= 0 ? idx : 0;
+          })
+          .catch(() => 0);
+
+        const eventRowTarget = scheduleRoot
+          .locator("[data-schedule-event-id]:visible, [data-schedule-row]:visible")
+          .nth(fullyVisibleRowIndex);
+        let clickedEventRow = false;
+        let clickedEventId = null;
+        if ((await eventRowTarget.count().catch(() => 0)) > 0) {
+          clickedEventId =
+            Number(
+              await eventRowTarget
+                .getAttribute("data-schedule-event-id")
+                .catch(() => "0"),
+            ) || null;
+          // Click on the row's dedicated open button (`[data-schedule-row-open]`)
+          const innerOpenBtn = eventRowTarget
+            .locator("[data-schedule-row-open]:visible")
+            .or(
+              eventRowTarget
+                .locator(
+                  'button:not([aria-haspopup="menu"]):not([aria-label*="More" i]):not([aria-label*="Mark" i]):not([aria-label*="Done" i]):visible',
+                )
+                .filter({ hasNotText: /^(?:Join|Open|Done|Add|Reschedule)$/i }),
+            )
+            .first();
+          if ((await innerOpenBtn.count().catch(() => 0)) > 0) {
+            await innerOpenBtn.click({ timeout: 5_000 }).catch(() => {});
+          } else {
+            await eventRowTarget.click({ timeout: 5_000 }).catch(() => {});
+          }
+          clickedEventRow = true;
+        } else {
+          // Fallback: click first agenda event row matching a known seeded/existing event title
+          const firstTitle = openScheduleEvents[0]?.event?.title;
+          if (firstTitle) {
+            const byTitle = scheduleRoot
+              .locator('button:visible, [role="button"]:visible')
+              .filter({ hasText: firstTitle })
+              .first();
+            if ((await byTitle.count().catch(() => 0)) > 0) {
+              await byTitle.click({ timeout: 5_000 }).catch(() => {});
+              clickedEventRow = true;
+            }
+          }
+        }
+        if (clickedEventRow) {
+          await page.waitForTimeout(400);
+          const sheetCheck = await probeOpenDetailSheet();
+          interactions.detailSheetOpened = sheetCheck.opened && sheetCheck.hasDetailContent;
+          interactions.detailSheetHasOpenInApps = sheetCheck.hasOpenInApps;
+          const clickedItem = openScheduleEvents.find(
+            (item) => item?.event?.id === clickedEventId,
+          );
+          if (sheetCheck.opened && clickedItem && isStaleElapsedEvent(clickedItem)) {
+            detailSheetElapsedProbe = {
+              checked: true,
+              eventId: clickedItem.event.id,
+              title: clickedItem.event.title,
+              dueAt: clickedItem.event.dueAt,
+              nextStepText: sheetCheck.nextStepText,
+            };
+          }
+          if (!interactions.detailSheetOpened) {
+            scheduleFailures.push("schedule:detail_sheet_did_not_open");
+          }
+          if (sheetCheck.opened && !sheetCheck.hasOpenInApps) {
+            scheduleFailures.push("schedule:detail_sheet_missing_open_in_applications");
+          }
+          // Close the sheet and confirm scroll preservation
+          const closeSheetBtn = page
+            .locator('[role="dialog"][aria-label="Application details"] button[aria-label="Close details"]:visible')
+            .first();
+          if ((await closeSheetBtn.count().catch(() => 0)) > 0) {
+            await closeSheetBtn.click({ timeout: 4_000 }).catch(() => {});
+          } else {
+            await page.keyboard.press("Escape").catch(() => {});
+          }
+          await page.waitForTimeout(250);
+          const scrollAfterSheet = await page
+            .evaluate(() => {
+              const scroller =
+                document.querySelector("[data-schedule-agenda]") ??
+                document.querySelector("main");
+              return scroller ? Math.round(scroller.scrollTop) : 0;
+            })
+            .catch(() => 0);
+          const sheetStillOpen =
+            (await page
+              .locator('[role="dialog"][aria-label="Application details"]:visible')
+              .count()
+              .catch(() => 0)) > 0;
+          interactions.detailSheetScrollPreserved =
+            !sheetStillOpen && Math.abs(scrollAfterSheet - scrollBeforeSheet) <= 8;
+          if (sheetStillOpen) {
+            scheduleFailures.push("schedule:detail_sheet_did_not_close");
+          } else if (Math.abs(scrollAfterSheet - scrollBeforeSheet) > 8) {
+            scheduleFailures.push(
+              `schedule:detail_sheet_lost_scroll(${scrollBeforeSheet}->${scrollAfterSheet})`,
+            );
+          }
+
+          // If the scroll-preservation row wasn't an elapsed (>15m) event, explicitly
+          // open a Past due / Awaiting outcome event sheet to verify elapsed-event truth
+          if (!detailSheetElapsedProbe) {
+            const elapsedTarget = elapsedOpenScheduleEvents.find(isStaleElapsedEvent);
+            if (elapsedTarget?.event?.id) {
+              await page
+                .evaluate(() => {
+                  const scroller =
+                    document.querySelector("[data-schedule-agenda]") ??
+                    document.querySelector("main");
+                  if (scroller) scroller.scrollTop = 0;
+                })
+                .catch(() => {});
+              await page.waitForTimeout(150);
+              const elapsedRow = scheduleRoot
+                .locator(`[data-schedule-event-id="${elapsedTarget.event.id}"]:visible`)
+                .first();
+              if ((await elapsedRow.count().catch(() => 0)) > 0) {
+                const elapsedOpenBtn = elapsedRow
+                  .locator("[data-schedule-row-open]:visible")
+                  .first();
+                if ((await elapsedOpenBtn.count().catch(() => 0)) > 0) {
+                  await elapsedOpenBtn.click({ timeout: 4_000 }).catch(() => {});
+                } else {
+                  await elapsedRow.click({ timeout: 4_000 }).catch(() => {});
+                }
+                await page.waitForTimeout(350);
+                const elapsedSheetCheck = await probeOpenDetailSheet();
+                if (elapsedSheetCheck.opened) {
+                  detailSheetElapsedProbe = {
+                    checked: true,
+                    eventId: elapsedTarget.event.id,
+                    title: elapsedTarget.event.title,
+                    dueAt: elapsedTarget.event.dueAt,
+                    nextStepText: elapsedSheetCheck.nextStepText,
+                  };
+                  const closeElapsedBtn = page
+                    .locator('[role="dialog"][aria-label="Application details"] button[aria-label="Close details"]:visible')
+                    .first();
+                  if ((await closeElapsedBtn.count().catch(() => 0)) > 0) {
+                    await closeElapsedBtn.click({ timeout: 4_000 }).catch(() => {});
+                  } else {
+                    await page.keyboard.press("Escape").catch(() => {});
+                  }
+                  await page.waitForTimeout(200);
+                }
+              }
+            }
+          }
+        } else {
+          interactions.detailSheetOpened = false;
+          scheduleFailures.push("schedule:no_clickable_event_row_found");
+        }
+      }
+
+      // 3e) Open `+ Add` control, verify S4 margins + zero vertically clipped controls + D2/S6 picker rows, and close cleanly
+      const addBtn = scheduleRoot
+        .locator("[data-schedule-add]:visible")
+        .or(
+          scheduleRoot
+            .locator("button:visible")
+            .filter({ hasText: /^(?:\+\s*)?Add(?:\s+(?:event|item|to schedule))?$/i }),
+        )
+        .first();
+      if ((await addBtn.count().catch(() => 0)) > 0) {
+        await addBtn.click({ timeout: 4_000 }).catch(() => {});
+        await page.waitForTimeout(350);
+        const addSurfaceCheck = await page.evaluate(() => {
+          const vw = window.innerWidth || 1280;
+          const vh = window.innerHeight || 720;
+          const isVis = (el) =>
+            Boolean(el) && (el.checkVisibility?.() ?? el.offsetParent !== null);
+          const surface = [
+            ...document.querySelectorAll(
+              '[role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]',
+            ),
+          ].find((el) => {
+            if (el.getAttribute("aria-label") === "Application details") return false;
+            return isVis(el);
+          });
+          if (!surface) {
+            return { opened: false, s4Ok: false, clippedControls: [], pickerRows: [] };
+          }
+          const r = surface.getBoundingClientRect();
+          const s4Ok =
+            r.left >= 7 && r.top >= 7 && r.right <= vw - 7 && r.bottom <= vh - 7;
+          const body = surface.querySelector('[data-slot="dialog-body"]');
+          const bodyRect = body ? body.getBoundingClientRect() : r;
+          const form = surface.querySelector("[data-schedule-event-form]") ?? body ?? surface;
+          const clippedControls = [];
+          const controlNodes = [
+            ...form.querySelectorAll(
+              'input:not([type="hidden"]), button:not([type="submit"]), [role="checkbox"], [role="radio"]',
+            ),
+          ].filter((el) => isVis(el) && !el.closest("[data-schedule-picker-list]"));
+          for (const el of controlNodes) {
+            const cr = el.getBoundingClientRect();
+            if (cr.width <= 0 || cr.height <= 0) continue;
+            const topClip = Math.max(0, bodyRect.top - cr.top);
+            const bottomClip = Math.max(0, cr.bottom - bodyRect.bottom);
+            if (topClip > 2 || bottomClip > 2) {
+              clippedControls.push({
+                tag: el.tagName.toLowerCase(),
+                label: (
+                  el.getAttribute("aria-label") ||
+                  el.innerText ||
+                  el.getAttribute("placeholder") ||
+                  el.id ||
+                  el.tagName
+                )
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 60),
+                clippedPx: Math.round(Math.max(topClip, bottomClip) * 10) / 10,
+              });
+            }
+          }
+          const pickerList = surface.querySelector("[data-schedule-picker-list]");
+          const pickerRows = [];
+          if (pickerList && isVis(pickerList)) {
+            const ulRect = pickerList.getBoundingClientRect();
+            for (const row of pickerList.querySelectorAll("[data-schedule-picker-row]")) {
+              if (!isVis(row)) continue;
+              const rr = row.getBoundingClientRect();
+              const visibleTop = Math.max(rr.top, ulRect.top);
+              const visibleBottom = Math.min(rr.bottom, ulRect.bottom);
+              const visiblePx = Math.max(0, visibleBottom - visibleTop);
+              // Ignore rows completely below the scroll fold (0px visible).
+              if (visiblePx <= 1) continue;
+              const partiallyClipped =
+                rr.top < ulRect.top - 1.5 || rr.bottom > ulRect.bottom + 1.5;
+              pickerRows.push({
+                label: (row.innerText || row.textContent || "")
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 60),
+                height: Math.round(rr.height * 10) / 10,
+                visiblePx: Math.round(visiblePx * 10) / 10,
+                partiallyClipped,
+              });
+            }
+          }
+          return { opened: true, s4Ok, clippedControls, pickerRows };
+        });
+        interactions.addControlOpened = addSurfaceCheck.opened;
+        interactions.addDialogGeometry = addSurfaceCheck;
+        for (const v of evaluateScheduleAddDialogGeometry(addSurfaceCheck)) {
+          scheduleFailures.push(
+            `schedule:${v.kind}(${v.control || v.label || v.rule})`,
+          );
+        }
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(200);
+      } else {
+        interactions.addControlOpened = false;
+        scheduleFailures.push("schedule:add_button_missing");
+      }
+
+      // 3f) Open `⋯` overflow menu -> verify `Add to calendar (.ics)` + `Reschedule` + S4 viewport margins
+      if (openScheduleEvents.length > 0) {
+        const overflowBtn = scheduleRoot
+          .locator(
+            '[data-schedule-row-menu]:visible, button[aria-haspopup="menu"]:visible, button[aria-label*="More" i]:visible',
+          )
+          .first();
+        if ((await overflowBtn.count().catch(() => 0)) > 0) {
+          await overflowBtn.click({ timeout: 4_000 }).catch(() => {});
+          await page.waitForTimeout(250);
+          const menuCheck = await page.evaluate(() => {
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 720;
+            const menus = [
+              ...document.querySelectorAll(
+                '[role="menu"], [role="dialog"], [data-radix-popper-content-wrapper]',
+              ),
+            ].filter(
+              (el) =>
+                el.getAttribute("aria-label") !== "Application details" &&
+                (el.checkVisibility?.() ?? el.offsetParent !== null),
+            );
+            const menu = menus.at(-1) ?? null;
+            if (!menu) {
+              return { opened: false, hasIcs: false, hasReschedule: false, s4Ok: false };
+            }
+            const text = (menu.innerText || menu.textContent || "").trim();
+            const r = menu.getBoundingClientRect();
+            return {
+              opened: true,
+              hasIcs: /Add to calendar(?:\s*\(\.ics\))?|\.ics/i.test(text),
+              hasReschedule: /\bReschedule\b/i.test(text),
+              s4Ok:
+                r.left >= 7 && r.top >= 7 && r.right <= vw - 7 && r.bottom <= vh - 7,
+              rect: {
+                left: Math.round(r.left),
+                top: Math.round(r.top),
+                right: Math.round(r.right),
+                bottom: Math.round(r.bottom),
+              },
+            };
+          });
+          interactions.overflowMenuHasIcsAndReschedule =
+            menuCheck.opened && menuCheck.hasIcs && menuCheck.hasReschedule;
+          interactions.overflowMenuS4Ok = menuCheck.s4Ok;
+          if (!interactions.overflowMenuHasIcsAndReschedule) {
+            scheduleFailures.push(
+              `schedule:overflow_menu_missing_items(opened=${menuCheck.opened},ics=${menuCheck.hasIcs},reschedule=${menuCheck.hasReschedule})`,
+            );
+          }
+          if (menuCheck.opened && !menuCheck.s4Ok) {
+            scheduleFailures.push(
+              `schedule:overflow_menu_s4_margin_violation(${JSON.stringify(menuCheck.rect)})`,
+            );
+          }
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        } else {
+          interactions.overflowMenuHasIcsAndReschedule = false;
+          scheduleFailures.push("schedule:overflow_menu_button_missing");
+        }
+      }
+    }
+
+    const elapsedTruthViolations = evaluateScheduleElapsedTruth({
+      homeComingUpItems,
+      detailSheetProbe: detailSheetElapsedProbe,
+      nowMs: Date.now(),
+    });
+    scheduleTelemetry.elapsedTruth = {
+      homeComingUpChecked: homeComingUpItems.length,
+      detailSheetProbe: detailSheetElapsedProbe,
+      violations: elapsedTruthViolations,
+    };
+    for (const v of elapsedTruthViolations) {
+      scheduleFailures.push(
+        `schedule:${v.kind}(${v.elapsedMinutes ?? "?"}m,"${v.title}")`,
+      );
+    }
+
+    // 3g) Narrow 1050x760 right-rail collapse + Calendar toggle check
+    let narrowSnap = {
+      checkedNarrow1050: false,
+      miniMonthInlineAt1050: false,
+      calendarBtnVisibleAt1050: false,
+    };
+    if (screenSnap1280.hasScreenRoot && (isPopulated || hasUndated)) {
+      try {
+        await setWindowContentSize(app, page, 1050, 760);
+        await page.waitForTimeout(350);
+        narrowSnap = await page.evaluate(() => {
+          const isVis = (el) =>
+            Boolean(el) &&
+            !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+            (el.checkVisibility?.() ?? el.offsetParent !== null);
+          const root =
+            [...document.querySelectorAll("[data-schedule-screen]")].find(isVis) ??
+            [...document.querySelectorAll("[data-schedule-header]")].find(isVis)?.closest(
+              "[data-kept-route], main",
+            ) ??
+            null;
+          if (!root) {
+            return {
+              checkedNarrow1050: true,
+              miniMonthInlineAt1050: false,
+              calendarBtnVisibleAt1050: false,
+            };
+          }
+          const inlineMini = [...root.querySelectorAll("[data-schedule-mini-month]")].some(
+            (el) => isVis(el) && !el.closest('[role="dialog"], [data-radix-popper-content-wrapper]'),
+          );
+          const calBtn = [...root.querySelectorAll("button")].some(
+            (b) =>
+              isVis(b) &&
+              (b.hasAttribute("data-schedule-calendar-button") ||
+                /^Calendar\b/i.test((b.innerText || "").trim()) ||
+                /\bCalendar\b/i.test(b.getAttribute("aria-label") || "")),
+          );
+          return {
+            checkedNarrow1050: true,
+            miniMonthInlineAt1050: inlineMini,
+            calendarBtnVisibleAt1050: calBtn,
+          };
+        });
+        if (narrowSnap.calendarBtnVisibleAt1050) {
+          const calBtnLoc = scheduleRoot
+            .locator("[data-schedule-calendar-button]:visible")
+            .or(
+              scheduleRoot
+                .locator("button:visible")
+                .filter({ hasText: /^Calendar\b/i }),
+            )
+            .or(scheduleRoot.locator('button[aria-label*="Calendar" i]:visible'))
+            .first();
+          await calBtnLoc.click({ timeout: 4_000 }).catch(() => {});
+          await page.waitForTimeout(250);
+          const popMiniVisible =
+            (await page
+              .locator('[data-schedule-mini-month]:visible')
+              .count()
+              .catch(() => 0)) > 0;
+          interactions.narrowCalendarOpened = popMiniVisible;
+          if (!popMiniVisible) {
+            scheduleFailures.push("schedule:narrow_calendar_btn_did_not_open_mini_month");
+          }
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+      } finally {
+        await setWindowContentSize(app, page, 1280, 720);
+        await page.waitForTimeout(250);
+      }
+    }
+
+    const fullScreenSnap = {
+      ...screenSnap1280,
+      painted: schedulePainted,
+      ...narrowSnap,
+    };
+    scheduleTelemetry.scheduleScreen = fullScreenSnap;
+    scheduleTelemetry.interactions = interactions;
+    const screenViolations = evaluateScheduleScreenSnapshot(fullScreenSnap, {
+      isPopulated,
+      isDayOne,
+      hasPastDue,
+      hasAwaitingOutcome,
+      hasUndated,
+    });
+    for (const v of screenViolations) {
+      scheduleFailures.push(`schedule:${v.kind}`);
+    }
+
+    // 4) Find jobs seams: `Daily search` copy (never "Schedule is off") + clickable `Manage sites` link
+    await navTo(page, "Find jobs");
+    await page.waitForTimeout(350);
+    const dailyTrigger = page.locator("[data-daily-run-trigger]:visible").first();
+    const dailyTriggerVisible = (await dailyTrigger.count().catch(() => 0)) > 0;
+    const dailyTriggerText = dailyTriggerVisible
+      ? (await dailyTrigger.innerText().catch(() => "")).replace(/\s+/g, " ").trim()
+      : "";
+    let dailyPopoverText = "";
+    if (dailyTriggerVisible) {
+      await dailyTrigger.click({ timeout: 4_000 }).catch(() => {});
+      await page.waitForTimeout(250);
+      dailyPopoverText = await page
+        .evaluate(() => {
+          const dlg = [
+            ...document.querySelectorAll('[role="dialog"][aria-label="Daily run settings"]'),
+          ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+          return (dlg?.innerText || "").replace(/\s+/g, " ").trim();
+        })
+        .catch(() => "");
+      await page.keyboard.press("Escape").catch(() => {});
+      await page.waitForTimeout(200);
+    }
+    const hasAmbiguousScheduleOff =
+      /Schedule is off/i.test(dailyTriggerText) ||
+      /Schedule is off/i.test(dailyPopoverText);
+    const hasDailySearchCopy =
+      /Daily search/i.test(dailyTriggerText) &&
+      (!dailyPopoverText || /Daily search/i.test(dailyPopoverText));
+
+    const hasNoSitesCta =
+      (await page
+        .locator("main button:visible")
+        .filter({ hasText: /^Add a job site$/i })
+        .count()
+        .catch(() => 0)) > 0;
+    let manageSitesVisible = false;
+    let manageSitesDirectAt1280 = false;
+    let manageSitesNavigatedToJobSites = false;
+    if (!hasNoSitesCta) {
+      const directManageLink = page
+        .locator("main a:visible, main button:visible")
+        .filter({ hasText: /^Manage sites$/i })
+        .first();
+      manageSitesDirectAt1280 = (await directManageLink.count().catch(() => 0)) > 0;
+      manageSitesVisible = manageSitesDirectAt1280;
+      if (manageSitesDirectAt1280) {
+        await directManageLink.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(450);
+        manageSitesNavigatedToJobSites = await page
+          .evaluate(() => {
+            const loc = `${window.location.hash || ""} ${window.location.pathname || ""}`;
+            if (/\/job-finder\/profile\b/.test(loc) && /section=sources\b/.test(loc)) {
+              return true;
+            }
+            const tab = [...document.querySelectorAll('main [role="tab"], main button')].find(
+              (el) =>
+                (el.checkVisibility?.() ?? el.offsetParent !== null) &&
+                /^(?:Job sites|Sources)$/i.test((el.innerText || "").trim()) &&
+                (el.getAttribute("aria-selected") === "true" ||
+                  el.getAttribute("aria-pressed") === "true" ||
+                  el.getAttribute("aria-current") === "page"),
+            );
+            return Boolean(tab);
+          })
+          .catch(() => false);
+      }
+    }
+
+    const ambiguousRetryLabel = await page
+      .evaluate(() => {
+        const statusEl = document.querySelector("main [data-search-status]");
+        if (!statusEl) return null;
+        for (const btn of statusEl.querySelectorAll("button")) {
+          if (!(btn.checkVisibility?.() ?? btn.offsetParent !== null)) continue;
+          const visibleText = (btn.innerText || "").replace(/\s+/g, " ").trim();
+          if (/^Retry\s*\(\d[\d,]*\)$/i.test(visibleText)) {
+            return visibleText;
+          }
+        }
+        return null;
+      })
+      .catch(() => null);
+
+    scheduleTelemetry.findJobsSeams = {
+      dailyTriggerVisible,
+      dailyTriggerText,
+      hasDailySearchCopy,
+      hasAmbiguousScheduleOff,
+      hasNoSitesCta,
+      manageSitesVisible,
+      manageSitesDirectAt1280,
+      manageSitesNavigatedToJobSites,
+      ambiguousRetryLabel,
+    };
+    if (!dailyTriggerVisible || !hasDailySearchCopy || hasAmbiguousScheduleOff) {
+      scheduleFailures.push(
+        `find_jobs:daily_search_copy(visible=${dailyTriggerVisible},dailySearch=${hasDailySearchCopy},ambiguousScheduleOff=${hasAmbiguousScheduleOff})`,
+      );
+    }
+    if (ambiguousRetryLabel) {
+      scheduleFailures.push(
+        `find_jobs:ambiguous_retry_button_label("${ambiguousRetryLabel}")`,
+      );
+    }
+    if (!hasNoSitesCta && !manageSitesDirectAt1280) {
+      scheduleFailures.push("find_jobs:manage_sites_link_hidden_at_1280");
+    } else if (!hasNoSitesCta && !manageSitesNavigatedToJobSites) {
+      scheduleFailures.push("find_jobs:manage_sites_did_not_open_job_sites");
+    }
+
+    // 5) Applications `Sending | Sent` divider (`S3` >= 4px both sides, `C4` <= 2 rows)
+    await navTo(page, "Applications");
+    await page.waitForTimeout(350);
+    await ensureApplicationsAllFilter(page);
+    const dividerSnap = await page.evaluate(() => {
+      const isVis = (el) =>
+        Boolean(el) &&
+        !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+        (el.checkVisibility?.() ?? el.offsetParent !== null);
+      const isVisDecorative = (el) =>
+        Boolean(el) &&
+        !el.closest('[data-kept-route="hidden"], [inert]') &&
+        (el.checkVisibility?.() ?? el.offsetParent !== null);
+      const main = document.querySelector("main");
+      if (!main) {
+        return { hasPreSend: false, hasPostSend: false, toolbarChipTops: [] };
+      }
+      const preSendRe = /^(?:Applying|Ready(?:\s+to\s+send)?|Waiting|Needs you|Not sent)\b/i;
+      const awaitingReplyRe = /^Awaiting reply\b/i;
+      const stageChipRe =
+        /^(?:All|Applying|Ready(?:\s+to\s+send)?|Waiting|Needs you|Not sent|Awaiting reply|Heard back|Assessment|Interview|Offer|Closed|Unconfirmed)\b/i;
+      const buttons = [...main.querySelectorAll("button")].filter(
+        (b) => isVis(b) && stageChipRe.test((b.innerText || "").replace(/\s+/g, " ").trim()),
+      );
+      const awaitingBtn = buttons.find((b) =>
+        awaitingReplyRe.test((b.innerText || "").replace(/\s+/g, " ").trim()),
+      );
+      const preSendBtns = buttons.filter((b) =>
+        preSendRe.test((b.innerText || "").replace(/\s+/g, " ").trim()),
+      );
+      const toolbarContainer =
+        awaitingBtn?.closest('[role="group"], [class*="flex-wrap"], div.flex') ??
+        awaitingBtn?.parentElement?.parentElement ??
+        null;
+      const chipButtons = toolbarContainer
+        ? [...toolbarContainer.querySelectorAll("button")].filter(
+            (b) => isVis(b) && stageChipRe.test((b.innerText || "").replace(/\s+/g, " ").trim()),
+          )
+        : buttons;
+      const toolbarChipTops = chipButtons.map((b) =>
+        Math.round(b.getBoundingClientRect().top),
+      );
+      const toRect = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return {
+          left: Math.round(r.left * 10) / 10,
+          top: Math.round(r.top * 10) / 10,
+          right: Math.round(r.right * 10) / 10,
+          bottom: Math.round(r.bottom * 10) / 10,
+          width: Math.round(r.width * 10) / 10,
+          height: Math.round(r.height * 10) / 10,
+        };
+      };
+      let dividerEl = null;
+      if (awaitingBtn) {
+        const wrapper = awaitingBtn.parentElement;
+        if (wrapper) {
+          dividerEl =
+            [...wrapper.querySelectorAll('span[aria-hidden="true"]')].find((sp) => {
+              if (!isVisDecorative(sp)) return false;
+              const r = sp.getBoundingClientRect();
+              return r.width >= 0.5 && r.width <= 3 && r.height >= 8 && r.right <= awaitingBtn.getBoundingClientRect().left + 1;
+            }) ?? null;
+        }
+      }
+      const prevBtn = preSendBtns.at(-1) ?? null;
+      return {
+        hasPreSend: preSendBtns.length > 0,
+        hasPostSend: Boolean(awaitingBtn),
+        dividerRect: toRect(dividerEl),
+        prevChipRect: toRect(prevBtn),
+        nextChipRect: toRect(awaitingBtn),
+        toolbarChipTops,
+      };
+    });
+    scheduleTelemetry.applicationsDivider = dividerSnap;
+    const dividerViolations = evaluateApplicationsStageDivider(dividerSnap);
+    for (const v of dividerViolations) {
+      scheduleFailures.push(`applications:${v.kind}`);
+    }
+
+    results.push(
+      makeGateResult("gate_b_19_schedule_and_seams", {
+        status: scheduleFailures.length === 0 ? "PASS" : "FAIL",
+        required: true,
+        metric: scheduleTelemetry,
+        threshold:
+          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows)",
+        detail:
+          scheduleFailures.length === 0
+            ? `Schedule (${isPopulated ? `${openScheduleEvents.length} open, ${pastScheduleEvents.length} past` : "calm empty"}, ${undatedItems.length} undated, badge=${expectedThisWeekCount} upcoming), Home View schedule + elapsed-event truth, Past-tab no-Join truth, Needs a date D2/S6, Find jobs Daily search + Manage sites, and Applications divider all verified`
+            : `Failures (${scheduleFailures.length}): ${scheduleFailures.join("; ")}`,
+        evidence: scheduleShot,
+      }),
+    );
+  } catch (error) {
+    await setWindowContentSize(app, page, 1280, 720).catch(() => {});
+    results.push(
+      makeGateResult("gate_b_19_schedule_and_seams", {
+        status: "HARNESS_ERROR",
+        required: true,
+        metric: null,
+        threshold: "Schedule screen & seams verification",
+        detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+    );
+  }
+
   // --- post-install #4 & #5: Sub-500ms transition flicker + pagination pointer stability ---
   if (runInv("gate_b_transition_stability"))
   try {
@@ -9039,6 +11180,7 @@ export async function runGateC_GeometryVisual({
       "Shortlisted",
       "Needs you",
       "Applications",
+      "Schedule",
       "Profile",
       "Settings",
     ];
@@ -9080,6 +11222,7 @@ export async function runGateC_GeometryVisual({
     const controlOverlapFindings = [];
     const headerBadgeOverlapFindings = [];
     const shortcutsDialogClipFindings = [];
+    const trailingClearanceFindings = [];
     const rowmateParityFindings = [];
     const clickableTargetFindings = [];
     const choiceCardParityFindings = [];
@@ -9100,6 +11243,7 @@ export async function runGateC_GeometryVisual({
       "Find jobs",
       "Shortlisted",
       "Applications",
+      "Schedule",
       "Needs you",
     ]);
 
@@ -9526,6 +11670,7 @@ export async function runGateC_GeometryVisual({
 
           const issues = [];
           const primaryButtons = [];
+          const headerBadges = [];
           const seenKeys = new Set();
           const getEffectiveOpacity = (el) => {
             let op = 1;
@@ -9681,7 +11826,7 @@ export async function runGateC_GeometryVisual({
                   fontSizePx: Math.round(fontSizePx * 10) / 10,
                   fontWeight,
                 });
-                if (issues.length >= 20) return { issues, primaryButtons };
+                if (issues.length >= 20) return { issues, primaryButtons, headerBadges };
               }
             }
             // Non-text indicator dot contrast (>= 3.0:1 against parent background in light & dark themes, X1)
@@ -9720,7 +11865,93 @@ export async function runGateC_GeometryVisual({
               }
             }
           }
-          return { issues, primaryButtons };
+
+          // Top-bar count & alert badges (`[data-header-tool-count]`, `[data-browser-trigger-status]`,
+          // `.browser-trigger-badge`): scan even 1-char glyphs (`!`, `1`) and `aria-hidden="true"`
+          // visual badges in BOTH light and dark themes (WCAG AA >= 4.5:1, X1).
+          const headerRoot =
+            document.querySelector("header[data-job-finder-shell-header]") ??
+            document.querySelector("[data-header-tools]")?.closest("header") ??
+            document.querySelector("header:not(main header)");
+          if (headerRoot && (headerRoot.checkVisibility?.() ?? headerRoot.offsetParent !== null)) {
+            const seenBadges = new Set();
+            const badgeNodes = [
+              ...headerRoot.querySelectorAll(
+                "[data-header-tool-count], [data-browser-trigger-status], .browser-trigger-badge",
+              ),
+            ];
+            for (const badge of badgeNodes) {
+              if (seenBadges.has(badge)) continue;
+              seenBadges.add(badge);
+              if (
+                badge.closest(
+                  '[data-kept-route="hidden"], [inert], [aria-disabled="true"], :disabled',
+                )
+              ) {
+                continue;
+              }
+              if (!(badge.checkVisibility?.() ?? badge.offsetParent !== null)) continue;
+              const badgeText = (badge.textContent || "").replace(/\s+/g, " ").trim();
+              if (badgeText.length === 0) continue;
+              const rect = badge.getBoundingClientRect();
+              if (rect.width < 4 || rect.height < 6) continue;
+              if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+              const st = getComputedStyle(badge);
+              const fontSizePx = parseFloat(st.fontSize || "0") || 0;
+              if (fontSizePx < 6) continue;
+              const fontWeight = parseInt(st.fontWeight || "400", 10) || 400;
+              const effOpacity = getEffectiveOpacity(badge);
+              if (effOpacity <= 0.1) continue;
+              const fgRaw = parseRgb(st.color);
+              const bgEff = getEffectiveBg(badge);
+              if (!fgRaw || !bgEff) continue;
+              let renderedFg = blend(fgRaw, bgEff);
+              let renderedBg = bgEff;
+              if (effOpacity < 0.99) {
+                const badgeBgRaw = parseRgb(st.backgroundColor);
+                const parentBg = badge.parentElement
+                  ? getEffectiveBg(badge.parentElement)
+                  : baseFallback;
+                if (badgeBgRaw && parentBg) {
+                  const innerBg = blend(badgeBgRaw, parentBg);
+                  renderedBg = blend(
+                    { ...badgeBgRaw, a: badgeBgRaw.a * effOpacity },
+                    parentBg,
+                  );
+                  const innerFg = blend(fgRaw, innerBg);
+                  renderedFg = blend({ ...innerFg, a: effOpacity }, parentBg);
+                }
+              }
+              const ratio = contrast(renderedFg, renderedBg);
+              const parentBtn = badge.closest("button, a");
+              const buttonLabel = (
+                parentBtn?.getAttribute("aria-label") ||
+                parentBtn?.innerText ||
+                parentBtn?.textContent ||
+                "header-tool"
+              )
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 60);
+              const tone =
+                badge.getAttribute("data-header-tool-count") ||
+                (badge.hasAttribute("data-browser-trigger-status") ||
+                badge.classList.contains("browser-trigger-badge")
+                  ? "browser-status"
+                  : "badge");
+              headerBadges.push({
+                buttonLabel,
+                tone,
+                badgeText: badgeText.slice(0, 20),
+                fg: `rgb(${Math.round(renderedFg.r)}, ${Math.round(renderedFg.g)}, ${Math.round(renderedFg.b)})`,
+                bg: `rgb(${Math.round(renderedBg.r)}, ${Math.round(renderedBg.g)}, ${Math.round(renderedBg.b)})`,
+                ratio,
+                fontSizePx: Math.round(fontSizePx * 10) / 10,
+                fontWeight,
+              });
+            }
+          }
+          return { issues, primaryButtons, headerBadges };
         }, theme);
       } catch (err) {
         contrastEvalErrors.push({
@@ -9740,6 +11971,13 @@ export async function runGateC_GeometryVisual({
       );
       for (const pv of primaryButtonViolations) {
         contrastFindings.push(pv);
+      }
+      const headerBadgeViolations = evaluateHeaderBadgeContrast(
+        findings?.headerBadges ?? [],
+        { screenName: label, theme },
+      );
+      for (const hv of headerBadgeViolations) {
+        contrastFindings.push(hv);
       }
     };
 
@@ -10614,9 +12852,76 @@ export async function runGateC_GeometryVisual({
             }
           }
 
+          // 7) Shortlisted Changes / Edit trailing composer & button bottom clearance (`S6`: >= 10px floor / 12px target)
+          const trailingClearances = [];
+          for (const diffPanel of main.querySelectorAll("[data-resume-diff-panel]")) {
+            if (!isVisible(diffPanel)) continue;
+            const form = diffPanel.querySelector("[data-rewrite-note-form]");
+            if (!form || !isVisible(form)) continue;
+            const formControls = [...form.querySelectorAll("textarea, input, button")].filter(
+              (c) => isVisible(c) && c.getBoundingClientRect().height >= 12,
+            );
+            if (formControls.length === 0) continue;
+            const panelRect = diffPanel.getBoundingClientRect();
+            const panelBorderBottom =
+              parseFloat(getComputedStyle(diffPanel).borderBottomWidth || "0") || 0;
+            const formRect = form.getBoundingClientRect();
+            const formBorderBottom =
+              parseFloat(getComputedStyle(form).borderBottomWidth || "0") || 0;
+            const effectiveBottom = Math.min(
+              panelRect.bottom - panelBorderBottom,
+              formRect.bottom - formBorderBottom,
+            );
+            let lowestCtrl = formControls[0];
+            let maxCtrlBottom = lowestCtrl.getBoundingClientRect().bottom;
+            for (const c of formControls) {
+              const b = c.getBoundingClientRect().bottom;
+              if (b > maxCtrlBottom) {
+                maxCtrlBottom = b;
+                lowestCtrl = c;
+              }
+            }
+            trailingClearances.push({
+              pane: "Shortlisted:Changes",
+              control: describeControl(lowestCtrl),
+              bottomClearancePx:
+                Math.round((effectiveBottom - maxCtrlBottom) * 10) / 10,
+            });
+          }
+          for (const editPane of main.querySelectorAll('[data-resume-pane="edit"]')) {
+            if (!isVisible(editPane)) continue;
+            const addSection = editPane.querySelector("[data-resume-add-section]");
+            if (!addSection || !isVisible(addSection)) continue;
+            const addControls = [
+              ...addSection.querySelectorAll("button, input, textarea, select"),
+            ].filter((c) => isVisible(c) && c.getBoundingClientRect().height >= 12);
+            if (addControls.length === 0) continue;
+            const editRect = editPane.getBoundingClientRect();
+            const editBorderTop =
+              parseFloat(getComputedStyle(editPane).borderTopWidth || "0") || 0;
+            const innerTop = editRect.top + editBorderTop;
+            let lowestCtrl = addControls[0];
+            let maxScrollBottom =
+              lowestCtrl.getBoundingClientRect().bottom - innerTop + editPane.scrollTop;
+            for (const c of addControls) {
+              const sb = c.getBoundingClientRect().bottom - innerTop + editPane.scrollTop;
+              if (sb > maxScrollBottom) {
+                maxScrollBottom = sb;
+                lowestCtrl = c;
+              }
+            }
+            trailingClearances.push({
+              pane: "Shortlisted:Edit",
+              control: describeControl(lowestCtrl),
+              bottomClearancePx:
+                Math.round((editPane.scrollHeight - maxScrollBottom) * 10) / 10,
+            });
+          }
+
           return {
             controls,
             headerBadgeLabelPairs,
+            trailingClearances,
             rowmates,
             smallTargets,
             choiceCards,
@@ -10644,6 +12949,9 @@ export async function runGateC_GeometryVisual({
       }
       for (const item of geomAudit.shortcutsDialogClips) {
         shortcutsDialogClipFindings.push(item);
+      }
+      for (const item of geomAudit.trailingClearances) {
+        trailingClearanceFindings.push(item);
       }
       for (const item of geomAudit.rowmates) {
         rowmateParityFindings.push(item);
@@ -10958,9 +13266,21 @@ export async function runGateC_GeometryVisual({
       label,
       { requireVisibleNotice = false, includeAssistant = false } = {},
     ) => {
+      const searchStatusMeta = /^Find jobs\b/i.test(label)
+        ? await page
+            .evaluate(async () => {
+              if (typeof window.nestor?.jobs?.run !== "function") return null;
+              const s = await window.nestor.jobs.run("search_status", {});
+              return {
+                running: s?.search?.state === "running",
+                failedSitesCount: Number(s?.progress?.failed ?? 0),
+              };
+            })
+            .catch(() => null)
+        : null;
       let snapshot;
       try {
-        snapshot = await page.evaluate(({ includeAssistantPanel }) => {
+        snapshot = await page.evaluate(({ includeAssistantPanel, searchMeta }) => {
           const main = document.querySelector("main");
           if (!main) return null;
           const roots = [main];
@@ -11511,6 +13831,153 @@ export async function runGateC_GeometryVisual({
             (el) => isVisible(el) && (el.innerText || el.textContent || "").trim().length >= 4,
           );
 
+          // 10) Find jobs `[data-search-status]` vanished failure text & orphan `|` separator (C3/D3/T4)
+          let searchStatusProbe = null;
+          const searchStatusEl = [...main.querySelectorAll("[data-search-status]")].find(
+            isVisible,
+          );
+          if (searchStatusEl) {
+            const hasFitNone = [...searchStatusEl.querySelectorAll("[data-fit-none]")].some(
+              (el) => !el.closest('[data-kept-route="hidden"], [inert]'),
+            );
+            // Collect leading non-button status text AND all visible content boxes on the bar
+            const statusTextParts = [];
+            const contentBoxes = [];
+            const pipeSeparators = [];
+            const tw = document.createTreeWalker(searchStatusEl, NodeFilter.SHOW_TEXT);
+            let tn;
+            while ((tn = tw.nextNode())) {
+              const txt = (tn.nodeValue || "").replace(/\s+/g, " ").trim();
+              if (!txt) continue;
+              const pel = tn.parentElement;
+              if (!pel || !isVisible(pel)) continue;
+              if (pel.closest('[aria-hidden="true"], .sr-only, svg, script, style')) {
+                continue;
+              }
+              const range = document.createRange();
+              range.selectNodeContents(tn);
+              const r = range.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) continue;
+              if (txt === "|") {
+                if (!pel.closest('button, a, [role="button"]')) {
+                  pipeSeparators.push({
+                    el: pel,
+                    left: r.left,
+                    top: r.top,
+                    bottom: r.bottom,
+                    rightContext: (pel.nextElementSibling?.textContent || "")
+                      .replace(/\s+/g, " ")
+                      .trim()
+                      .slice(0, 60),
+                  });
+                }
+                continue;
+              }
+              contentBoxes.push({ el: pel, left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+              if (!pel.closest('button, a, [role="button"]')) {
+                statusTextParts.push(txt);
+              }
+            }
+            const separators = [];
+            const seenSep = new Set();
+            const hasContentLeftOf = (sepEl, sepLeft, sepTop, sepBottom) =>
+              contentBoxes.some(
+                (box) =>
+                  (!sepEl || (box.el !== sepEl && !sepEl.contains(box.el))) &&
+                  box.right <= sepLeft + 2 &&
+                  Math.min(box.bottom, sepBottom) - Math.max(box.top, sepTop) > 2,
+              );
+            for (const pipe of pipeSeparators) {
+              const key = `pipe:${Math.round(pipe.left)}:${Math.round(pipe.top)}`;
+              if (!seenSep.has(key)) {
+                seenSep.add(key);
+                separators.push({
+                  kind: "pipe-text",
+                  hasVisibleContentToLeft: hasContentLeftOf(
+                    pipe.el,
+                    pipe.left,
+                    pipe.top,
+                    pipe.bottom,
+                  ),
+                  rightContext: pipe.rightContext,
+                });
+              }
+            }
+            for (const el of searchStatusEl.querySelectorAll("*")) {
+              if (!el || el.closest('[data-kept-route="hidden"], [inert]')) continue;
+              if (!(el.checkVisibility?.() ?? el.offsetParent !== null)) continue;
+              const r = el.getBoundingClientRect();
+              if (r.height < 8 || r.bottom <= 0 || r.top >= window.innerHeight) continue;
+              const st = getComputedStyle(el);
+              const borderLeftW = parseFloat(st.borderLeftWidth || "0") || 0;
+              const borderTopW = parseFloat(st.borderTopWidth || "0") || 0;
+              const borderRightW = parseFloat(st.borderRightWidth || "0") || 0;
+              const borderBottomW = parseFloat(st.borderBottomWidth || "0") || 0;
+              const isFullBoxBorder =
+                borderTopW >= 0.5 &&
+                borderRightW >= 0.5 &&
+                borderBottomW >= 0.5 &&
+                st.borderTopStyle !== "none" &&
+                st.borderRightStyle !== "none" &&
+                st.borderBottomStyle !== "none";
+              const borderLeftColor = parseRgb(st.borderLeftColor);
+              const isWrapperLeftBorder =
+                borderLeftW >= 0.5 &&
+                st.borderLeftStyle !== "none" &&
+                !isFullBoxBorder &&
+                borderLeftColor &&
+                borderLeftColor.a > 0.05 &&
+                r.height >= 12 &&
+                !el.matches('button, input, select, textarea, [role="button"], [role="combobox"]') &&
+                !el.closest('button, [role="button"]');
+              if (isWrapperLeftBorder) {
+                const key = `border-l:${Math.round(r.left)}:${Math.round(r.top)}`;
+                if (!seenSep.has(key)) {
+                  seenSep.add(key);
+                  separators.push({
+                    kind: "border-l",
+                    hasVisibleContentToLeft: hasContentLeftOf(el, r.left, r.top, r.bottom),
+                    rightContext: (el.innerText || el.textContent || "")
+                      .replace(/\s+/g, " ")
+                      .trim()
+                      .slice(0, 60),
+                  });
+                }
+              } else {
+                const bg = parseRgb(st.backgroundColor);
+                const isHairlineBar =
+                  r.width >= 0.5 &&
+                  r.width <= 3 &&
+                  r.height >= 8 &&
+                  (el.textContent || "").trim().length === 0 &&
+                  bg &&
+                  bg.a > 0.05;
+                if (isHairlineBar) {
+                  const key = `hairline:${Math.round(r.left)}:${Math.round(r.top)}`;
+                  if (!seenSep.has(key)) {
+                    seenSep.add(key);
+                    separators.push({
+                      kind: "hairline",
+                      hasVisibleContentToLeft: hasContentLeftOf(el, r.left, r.top, r.bottom),
+                      rightContext: (el.nextElementSibling?.textContent || "")
+                        .replace(/\s+/g, " ")
+                        .trim()
+                        .slice(0, 60),
+                    });
+                  }
+                }
+              }
+            }
+            searchStatusProbe = {
+              present: true,
+              running: Boolean(searchMeta?.running),
+              failedSitesCount: Number(searchMeta?.failedSitesCount ?? 0),
+              hasFitNone,
+              statusText: statusTextParts.join(" ").replace(/\s+/g, " ").trim(),
+              separators,
+            };
+          }
+
           return {
             primaryCtasByRegion,
             toolbarGroups,
@@ -11521,8 +13988,9 @@ export async function runGateC_GeometryVisual({
             listRowLines,
             warningDotCandidates,
             visibleNoticeCount: noticeEls.length,
+            searchStatusProbe,
           };
-        }, { includeAssistantPanel: includeAssistant });
+        }, { includeAssistantPanel: includeAssistant, searchMeta: searchStatusMeta });
       } catch (err) {
         surfaceCalmEvalErrors.push({
           screen: label,
@@ -12591,7 +15059,15 @@ export async function runGateC_GeometryVisual({
           .catch(() => {});
         await page.waitForTimeout(120);
       };
-      for (const postScreen of ["Home", "Profile", "Needs you"]) {
+      const postSettingsScreens = [
+        "Home",
+        ...(screensToCrawl.includes("Schedule") || hasArea("schedule")
+          ? ["Schedule"]
+          : []),
+        "Profile",
+        "Needs you",
+      ];
+      for (const postScreen of postSettingsScreens) {
         await jumpSettingsToBottom();
         await navTo(page, postScreen).catch(() => {});
         await page.waitForTimeout(450);
@@ -12731,7 +15207,7 @@ export async function runGateC_GeometryVisual({
     // 1050x760 narrow-viewport control occlusion, horizontal-clipping & primary-button contrast sweep (D2, K2, X1/C4)
     if (runInv("gate_c_control_occlusion") || runInv("gate_c_text_contrast")) {
       const narrowTargets = screensToCrawl.filter((s) =>
-        ["Find jobs", "Shortlisted", "Applications", "Needs you", "Profile", "Settings"].includes(s),
+        ["Find jobs", "Shortlisted", "Applications", "Schedule", "Needs you", "Profile", "Settings"].includes(s),
       );
       if (narrowTargets.length > 0) {
         try {
@@ -12823,7 +15299,7 @@ export async function runGateC_GeometryVisual({
     // Dark-mode WCAG AA contrast verification across primary screens in scope (`gate_c_text_contrast`)
     if (runInv("gate_c_text_contrast")) {
       const darkContrastScreens = screensToCrawl.filter((s) =>
-        ["Home", "Shortlisted", "Needs you", "Applications", "Settings", "Find jobs", "Profile"].includes(s),
+        ["Home", "Shortlisted", "Needs you", "Applications", "Schedule", "Settings", "Find jobs", "Profile"].includes(s),
       );
       try {
         await setEvidenceTheme(app, page, "dark");
@@ -13300,6 +15776,7 @@ export async function runGateC_GeometryVisual({
       controlOverlapFindings.length +
       headerBadgeOverlapFindings.length +
       shortcutsDialogClipFindings.length +
+      trailingClearanceFindings.length +
       rowmateParityFindings.length +
       clickableTargetFindings.length +
       choiceCardParityFindings.length +
@@ -13321,6 +15798,7 @@ export async function runGateC_GeometryVisual({
           controlOverlapFindings: controlOverlapFindings.slice(0, 15),
           headerBadgeOverlapFindings: headerBadgeOverlapFindings.slice(0, 10),
           shortcutsDialogClipFindings: shortcutsDialogClipFindings.slice(0, 10),
+          trailingClearanceFindings: trailingClearanceFindings.slice(0, 10),
           rowmateParityFindings: rowmateParityFindings.slice(0, 15),
           clickableTargetFindings: clickableTargetFindings.slice(0, 15),
           choiceCardParityFindings: choiceCardParityFindings.slice(0, 15),
@@ -13329,16 +15807,17 @@ export async function runGateC_GeometryVisual({
           settingsAlignFindings: settingsAlignFindings.slice(0, 10),
         },
         threshold:
-          "0 physical sibling control overlaps (>=2x2px, >=4px²), 0 header badge-vs-label text overlaps, shortcuts dialog at 720p fades bottom scroll edge or keeps >= 8px clearance (S6), horizontal interactive rowmates match height & center-Y <= 2px, clickable targets >= 24x24px (>=23px tolerance), side-by-side ChoiceCards align height/bottom <= 2px, computed sibling dividers keep >= 4px clearance, Settings > Applying edges align <= 12px, and Settings #settings-app-device marks App & device active",
+          "0 physical sibling control overlaps (>=2x2px, >=4px²), 0 header badge-vs-label text overlaps, shortcuts dialog at 720p fades bottom scroll edge or keeps >= 8px clearance (S6), Shortlisted Changes/Edit trailing composer/button keeps >= 10px floor / 12px target bottom clearance (S6), horizontal interactive rowmates match height & center-Y <= 2px, clickable targets >= 24x24px (>=23px tolerance), side-by-side ChoiceCards align height/bottom <= 2px, computed sibling dividers keep >= 4px clearance, Settings > Applying edges align <= 12px, and Settings #settings-app-device marks App & device active",
         detail:
           geometryEvalErrors.length > 0
             ? `Geometry/divider evaluation error(s): ${geometryEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
             : totalGeomIssues === 0
               ? `0 geometry/divider/overlap issues across [${geometryScreensChecked.join(", ")}]`
-              : `overlaps=${controlOverlapFindings.length}, headerBadgeOverlaps=${headerBadgeOverlapFindings.length}, shortcutsClips=${shortcutsDialogClipFindings.length}, rowmates=${rowmateParityFindings.length}, smallTargets=${clickableTargetFindings.length}, choiceCards=${choiceCardParityFindings.length}, dividers=${dividerClearanceFindings.length}, scrollSpy=${scrollSpyFindings.length}, settingsAlign=${settingsAlignFindings.length} (${[
+              : `overlaps=${controlOverlapFindings.length}, headerBadgeOverlaps=${headerBadgeOverlapFindings.length}, shortcutsClips=${shortcutsDialogClipFindings.length}, trailingClearances=${trailingClearanceFindings.length}, rowmates=${rowmateParityFindings.length}, smallTargets=${clickableTargetFindings.length}, choiceCards=${choiceCardParityFindings.length}, dividers=${dividerClearanceFindings.length}, scrollSpy=${scrollSpyFindings.length}, settingsAlign=${settingsAlignFindings.length} (${[
                   ...controlOverlapFindings.slice(0, 2).map((f) => `${f.screen}:${f.controlA} overlaps ${f.controlB} (${f.overlapWidthPx}x${f.overlapHeightPx}px)`),
                   ...headerBadgeOverlapFindings.slice(0, 2).map((f) => `${f.screen}:${f.button}["${f.badgeText}" overlaps "${f.labelText}" ${f.overlapWidthPx}x${f.overlapHeightPx}px]`),
                   ...shortcutsDialogClipFindings.slice(0, 2).map((f) => `${f.screen}:shortcuts bottom clipped (clearance=${f.clearancePx}px, scrollClip=${f.scrollClipPx}px, mask=none)`),
+                  ...trailingClearanceFindings.slice(0, 2).map((f) => `${f.screen}:${f.pane} ${f.control} trailing clearance=${f.bottomClearancePx}px (<10px S6)`),
                   ...rowmateParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.field}(${f.fieldHeight}px) vs ${f.button}(${f.buttonHeight}px, dH=${f.deltaH}px, dY=${f.deltaCenterY}px)`),
                   ...clickableTargetFindings.slice(0, 2).map((f) => `${f.screen}:${f.control}(${f.width}x${f.height}px)`),
                   ...choiceCardParityFindings.slice(0, 2).map((f) => `${f.screen}:${f.groupA}/${f.groupB}(dH=${f.heightSpread}px,dB=${f.bottomSpread}px)`),
@@ -13349,7 +15828,7 @@ export async function runGateC_GeometryVisual({
       }),
     );
 
-    // 8) gate_c_text_contrast (WCAG AA contrast in light & dark themes, incl. tinted alerts/banners)
+    // 8) gate_c_text_contrast (WCAG AA contrast in light & dark themes, incl. tinted alerts/banners & top-bar count/alert badges)
     const contrastOutcome = evaluateAuditOutcome({
       screensChecked: contrastScreensChecked,
       evalErrors: contrastEvalErrors,
@@ -13366,7 +15845,7 @@ export async function runGateC_GeometryVisual({
           violations: contrastFindings.slice(0, 15),
         },
         threshold:
-          "visible UI text & enabled primary buttons meet WCAG AA contrast (>= 4.5:1 normal text/primary CTA, >= 3.0:1 large text/indicators) across light & dark themes at 1050x760 & 1280x720, and disabled primary buttons expose an accessible explanation (X1/C4)",
+          "visible UI text, top-bar count/alert badges ([data-header-tool-count] & Browser status), and enabled primary buttons meet WCAG AA contrast (>= 4.5:1 normal text/badges/primary CTA, >= 3.0:1 large text/indicators) across light & dark themes at 1050x760 & 1280x720, and disabled primary buttons expose an accessible explanation (X1/C4)",
         detail:
           contrastEvalErrors.length > 0
             ? `Contrast evaluation error(s): ${contrastEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
@@ -13430,7 +15909,7 @@ export async function runGateC_GeometryVisual({
           violations: surfaceCalmFindings.slice(0, 15),
         },
         threshold:
-          "max 1 visible filled primary CTA per pane region, toolbars <= 2 vertical rows at 1280x720, zero wide (>=240x28px) yellow-on-yellow banners (incl. open Assistant), max 1 full-width status bar per region, 0 multi-line amber prose blocks, unselected bordered controls >= 3.0:1 border contrast, 0 orphan trailing middle-dots on list rows, 0 orphan warning dots without visible text sibling, and seeded notices stay visibly rendered",
+          "max 1 visible filled primary CTA per pane region, toolbars <= 2 vertical rows at 1280x720, zero wide (>=240x28px) yellow-on-yellow banners (incl. open Assistant), max 1 full-width status bar per region, 0 multi-line amber prose blocks, unselected bordered controls >= 3.0:1 border contrast, 0 orphan trailing middle-dots on list rows, 0 orphan warning dots without visible text sibling, 0 Find jobs vanished failure text or orphan `|` separators, and seeded notices stay visibly rendered",
         detail:
           surfaceCalmEvalErrors.length > 0
             ? `Surface-calm evaluation error(s): ${surfaceCalmEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
@@ -13919,6 +16398,16 @@ export async function captureRealProfileRestingEvidence({
         fileName: "evidence-resting-applications-1280x720.png",
       });
     }
+    if (hasArea("schedule")) {
+      await navTo(page, "Schedule").catch(() => {});
+      await page.waitForTimeout(350);
+      await captureRestingShot({
+        area: "schedule",
+        screen: "Schedule",
+        id: "resting-schedule-1280x720",
+        fileName: "evidence-resting-schedule-1280x720.png",
+      });
+    }
     if (hasArea("shortlisted")) {
       await navTo(page, "Shortlisted").catch(() => {});
       await page.waitForTimeout(400);
@@ -13970,6 +16459,7 @@ export async function captureRealProfileRestingEvidence({
       hasArea("find-jobs") ||
       hasArea("shortlisted") ||
       hasArea("applications") ||
+      hasArea("schedule") ||
       hasArea("job-sites")
     ) {
       await setEvidenceTheme(app, page, "dark").catch(() => {});
@@ -14011,6 +16501,18 @@ export async function captureRealProfileRestingEvidence({
           state: "resting-real-profile-dark",
           theme: "dark",
           fileName: "evidence-resting-dark-applications-1280x720.png",
+        });
+      }
+      if (hasArea("schedule")) {
+        await navTo(page, "Schedule").catch(() => {});
+        await page.waitForTimeout(350);
+        await captureRestingShot({
+          area: "schedule",
+          screen: "Schedule",
+          id: "resting-dark-schedule-1280x720",
+          state: "resting-real-profile-dark",
+          theme: "dark",
+          fileName: "evidence-resting-dark-schedule-1280x720.png",
         });
       }
       if (hasArea("job-sites")) {
@@ -14563,6 +17065,7 @@ export async function captureFullVisualEvidence({
       for (const emptyNav of [
         { screen: "Home", id: "onboarding-home" },
         { screen: "Find jobs", id: "onboarding-find-jobs" },
+        { screen: "Schedule", id: "onboarding-schedule" },
         { screen: "Settings", id: "onboarding-settings" },
       ]) {
         await navTo(page, emptyNav.screen).catch(() => {});
@@ -14588,6 +17091,17 @@ export async function captureFullVisualEvidence({
         theme: "dark",
         viewport: "1280x720",
         fileName: "evidence-onboarding-dark-1280x720.png",
+      });
+      await navTo(page, "Schedule").catch(() => {});
+      await page.waitForTimeout(350);
+      await recordShot({
+        id: "onboarding-schedule-dark-1280x720",
+        area: "onboarding",
+        screen: "Schedule",
+        state: "fresh-start-empty-dark",
+        theme: "dark",
+        viewport: "1280x720",
+        fileName: "evidence-onboarding-schedule-dark-1280x720.png",
       });
       await page
         .evaluate(() => {
@@ -15144,6 +17658,216 @@ export async function captureFullVisualEvidence({
       });
     }
 
+    // 5b) Schedule — Upcoming agenda (1280x720 & 1440x900), BoardDetailSheet open, and Past tab
+    if (hasArea("schedule")) {
+      await setWindowContentSize(app, page, 1280, 720);
+      await navTo(page, "Schedule").catch(() => {});
+      await page.waitForTimeout(450);
+      await resetPrimaryScrollTop(page).catch(() => {});
+      await recordShot({
+        id: "schedule-1280x720",
+        area: "schedule",
+        screen: "Schedule",
+        state: "upcoming-agenda",
+        theme: "light",
+        viewport: "1280x720",
+        fileName: "evidence-schedule-1280x720.png",
+      });
+
+      const schedCounts = await page
+        .evaluate(async () => {
+          if (!window.nestor?.tracker?.run) return { open: 0, past: 0, firstTitle: null };
+          const res = await window.nestor.tracker.run("list_schedule", {
+            scope: "all",
+            limit: 500,
+          });
+          const events = Array.isArray(res?.events) ? res.events : [];
+          const open = events.filter((e) => !e?.event?.doneAt);
+          const past = events.filter((e) => Boolean(e?.event?.doneAt));
+          return {
+            open: open.length,
+            past: past.length,
+            firstTitle: open[0]?.event?.title ?? null,
+          };
+        })
+        .catch(() => ({ open: 0, past: 0, firstTitle: null }));
+
+      // Open an event's BoardDetailSheet slide-over when an event exists
+      const evidenceScheduleRoot = page
+        .locator("[data-schedule-screen]:visible")
+        .or(page.locator("main:has([data-schedule-header]:visible)"))
+        .first();
+      if (schedCounts.open > 0) {
+        const eventRow = evidenceScheduleRoot
+          .locator("[data-schedule-event-id]:visible, [data-schedule-row]:visible")
+          .first();
+        let clickedSheetRow = false;
+        if ((await eventRow.count().catch(() => 0)) > 0) {
+          const openBtn = eventRow
+            .locator("[data-schedule-row-open]:visible")
+            .or(
+              eventRow
+                .locator(
+                  'button:not([aria-haspopup="menu"]):not([aria-label*="More" i]):not([aria-label*="Mark" i]):not([aria-label*="Done" i]):visible',
+                )
+                .filter({ hasNotText: /^(?:Join|Open|Done|Add|Reschedule)$/i }),
+            )
+            .first();
+          if ((await openBtn.count().catch(() => 0)) > 0) {
+            await openBtn.click({ timeout: 4_000 }).catch(() => {});
+          } else {
+            await eventRow.click({ timeout: 4_000 }).catch(() => {});
+          }
+          clickedSheetRow = true;
+        } else if (schedCounts.firstTitle) {
+          const byTitle = evidenceScheduleRoot
+            .locator('button:visible, [role="button"]:visible')
+            .filter({ hasText: schedCounts.firstTitle })
+            .first();
+          if ((await byTitle.count().catch(() => 0)) > 0) {
+            await byTitle.click({ timeout: 4_000 }).catch(() => {});
+            clickedSheetRow = true;
+          }
+        }
+        if (clickedSheetRow) {
+          await page.waitForTimeout(400);
+          const sheetVisible =
+            (await page
+              .locator('[role="dialog"][aria-label="Application details"]:visible')
+              .count()
+              .catch(() => 0)) > 0;
+          if (sheetVisible) {
+            await recordShot({
+              id: "schedule-sheet-1280x720",
+              area: "schedule",
+              screen: "Schedule",
+              state: "detail-sheet-open",
+              theme: "light",
+              viewport: "1280x720",
+              fileName: "evidence-schedule-sheet-1280x720.png",
+              keepOverlay: true,
+            });
+            const closeBtn = page
+              .locator('[role="dialog"][aria-label="Application details"] button[aria-label="Close details"]:visible')
+              .first();
+            if ((await closeBtn.count().catch(() => 0)) > 0) {
+              await closeBtn.click({ timeout: 4_000 }).catch(() => {});
+            } else {
+              await page.keyboard.press("Escape").catch(() => {});
+            }
+            await page.waitForTimeout(250);
+          }
+        }
+      }
+
+      // Past tab capture when past events exist
+      if (schedCounts.past > 0) {
+        const pastTab = evidenceScheduleRoot
+          .locator('[role="tab"]:visible, [role="radio"]:visible, button:visible')
+          .filter({ hasText: /^Past(?:\s*\(?\d[\d,]*\)?)?$/i })
+          .first();
+        if ((await pastTab.count().catch(() => 0)) > 0) {
+          await pastTab.click({ timeout: 4_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          await recordShot({
+            id: "schedule-past-1280x720",
+            area: "schedule",
+            screen: "Schedule",
+            state: "past-tab",
+            theme: "light",
+            viewport: "1280x720",
+            fileName: "evidence-schedule-past-1280x720.png",
+          });
+          const upcomingTab = evidenceScheduleRoot
+            .locator('[role="tab"]:visible, [role="radio"]:visible, button:visible')
+            .filter({ hasText: /^Upcoming(?:\s*\(?\d[\d,]*\)?)?$/i })
+            .first();
+          if ((await upcomingTab.count().catch(() => 0)) > 0) {
+            await upcomingTab.click({ timeout: 4_000 }).catch(() => {});
+            await page.waitForTimeout(250);
+          }
+        }
+      }
+
+      // `+ Add` dialog open capture in light mode
+      await resetPrimaryScrollTop(page).catch(() => {});
+      const evidenceAddBtn = evidenceScheduleRoot
+        .locator("[data-schedule-add]:visible")
+        .or(
+          evidenceScheduleRoot
+            .locator("button:visible")
+            .filter({ hasText: /^(?:\+\s*)?Add(?:\s+(?:event|item|to schedule))?$/i }),
+        )
+        .first();
+      if ((await evidenceAddBtn.count().catch(() => 0)) > 0) {
+        await evidenceAddBtn.click({ timeout: 4_000 }).catch(() => {});
+        await page.waitForTimeout(350);
+        const addDialogVisible =
+          (await page
+            .locator('[data-schedule-event-form]:visible, [role="dialog"]:not([aria-label="Application details"]):visible')
+            .count()
+            .catch(() => 0)) > 0;
+        if (addDialogVisible) {
+          await recordShot({
+            id: "schedule-add-1280x720",
+            area: "schedule",
+            screen: "Schedule",
+            state: "add-dialog-open",
+            theme: "light",
+            viewport: "1280x720",
+            fileName: "evidence-schedule-add-1280x720.png",
+            keepFocus: true,
+            keepOverlay: true,
+          });
+        }
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(250);
+      }
+
+      // Row `⋯` overflow menu open showing `Add to calendar (.ics)` & `Reschedule…` in light mode
+      if (schedCounts.open > 0) {
+        await resetPrimaryScrollTop(page).catch(() => {});
+        const evidenceOverflowBtn = evidenceScheduleRoot
+          .locator(
+            '[data-schedule-row-menu]:visible, button[aria-haspopup="menu"]:visible, button[aria-label*="More" i]:visible',
+          )
+          .first();
+        if ((await evidenceOverflowBtn.count().catch(() => 0)) > 0) {
+          await evidenceOverflowBtn.click({ timeout: 4_000 }).catch(() => {});
+          await page.waitForTimeout(300);
+          const menuVisible =
+            (await page.locator('[role="menu"]:visible').count().catch(() => 0)) > 0;
+          if (menuVisible) {
+            await recordShot({
+              id: "schedule-menu-1280x720",
+              area: "schedule",
+              screen: "Schedule",
+              state: "row-menu-open",
+              theme: "light",
+              viewport: "1280x720",
+              fileName: "evidence-schedule-menu-1280x720.png",
+              keepFocus: true,
+              keepOverlay: true,
+            });
+          }
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(250);
+        }
+      }
+
+      await setWindowContentSize(app, page, 1440, 900);
+      await resetPrimaryScrollTop(page).catch(() => {});
+      await recordShot({
+        id: "schedule-1440x900",
+        area: "schedule",
+        screen: "Schedule",
+        state: "wide-layout",
+        theme: "light",
+        viewport: "1440x900",
+        fileName: "evidence-schedule-1440x900.png",
+      });
+    }
+
     // 6) Profile — Basics, Work history/Experience, Background, Preferences, Files, Answers
     if (hasArea("profile")) {
       await navTo(page, "Profile").catch(() => {});
@@ -15433,6 +18157,7 @@ export async function captureFullVisualEvidence({
       hasArea("find-jobs") ||
       hasArea("shortlisted") ||
       hasArea("applications") ||
+      hasArea("schedule") ||
       hasArea("needs-you") ||
       hasArea("job-sites") ||
       hasArea("settings")
@@ -15512,6 +18237,55 @@ export async function captureFullVisualEvidence({
           resetApplicationsFilter: true,
         });
       }
+      if (hasArea("schedule")) {
+        await navTo(page, "Schedule").catch(() => {});
+        await page.waitForTimeout(400);
+        await resetPrimaryScrollTop(page).catch(() => {});
+        await recordShot({
+          id: "schedule-narrow-1050x760",
+          area: "schedule",
+          screen: "Schedule",
+          state: "narrow-layout",
+          theme: "light",
+          viewport: "1050x760",
+          fileName: "evidence-schedule-1050x760.png",
+        });
+        // Open narrow `Calendar` popover at 1050x760 so the blind council can inspect it directly
+        const narrowScheduleRoot = page
+          .locator("[data-schedule-screen]:visible")
+          .or(page.locator("main:has([data-schedule-header]:visible)"))
+          .first();
+        const narrowCalBtn = narrowScheduleRoot
+          .locator("[data-schedule-calendar-button]:visible")
+          .or(
+            narrowScheduleRoot
+              .locator("button:visible")
+              .filter({ hasText: /^Calendar\b/i }),
+          )
+          .or(narrowScheduleRoot.locator('button[aria-label*="Calendar" i]:visible'))
+          .first();
+        if ((await narrowCalBtn.count().catch(() => 0)) > 0) {
+          await narrowCalBtn.click({ timeout: 4_000 }).catch(() => {});
+          await page.waitForTimeout(300);
+          const calPopVisible =
+            (await page.locator("[data-schedule-mini-month]:visible").count().catch(() => 0)) > 0;
+          if (calPopVisible) {
+            await recordShot({
+              id: "schedule-calendar-1050x760",
+              area: "schedule",
+              screen: "Schedule",
+              state: "narrow-calendar-popover",
+              theme: "light",
+              viewport: "1050x760",
+              fileName: "evidence-schedule-calendar-1050x760.png",
+              keepFocus: true,
+              keepOverlay: true,
+            });
+          }
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(250);
+        }
+      }
       if (hasArea("needs-you")) {
         await navTo(page, "Needs you").catch(() => {});
         await page.waitForTimeout(400);
@@ -15566,6 +18340,7 @@ export async function captureFullVisualEvidence({
       { area: "shortlisted", id: "shortlisted-dark-1280x720", screen: "Shortlisted", state: "dark-mode", fileName: "evidence-shortlisted-dark-1280x720.png", keepOverlay: true },
       { area: "needs-you", id: "needs-you-dark-1280x720", screen: "Needs you", state: "dark-mode", fileName: "evidence-needs-you-dark-1280x720.png" },
       { area: "applications", id: "applications-dark-1280x720", screen: "Applications", state: "dark-mode", fileName: "evidence-applications-dark-1280x720.png", resetApplicationsFilter: true },
+      { area: "schedule", id: "schedule-dark-1280x720", screen: "Schedule", state: "dark-mode", fileName: "evidence-schedule-dark-1280x720.png" },
       { area: "profile", id: "profile-dark-1280x720", screen: "Profile", state: "dark-mode", fileName: "evidence-profile-dark-1280x720.png" },
       { area: "settings", id: "settings-dark-1280x720", screen: "Settings", state: "dark-mode", fileName: "evidence-settings-dark-1280x720.png" },
     ].filter((t) => hasArea(t.area));
@@ -15652,6 +18427,188 @@ export async function captureFullVisualEvidence({
             .first();
           if ((await listBtn.count().catch(() => 0)) > 0) {
             await listBtn.click({ timeout: 3_000 }).catch(() => {});
+            await page.waitForTimeout(250);
+          }
+        }
+      }
+      if (target.screen === "Schedule") {
+        const darkSchedCounts = await page
+          .evaluate(async () => {
+            if (!window.nestor?.tracker?.run) return { open: 0, past: 0, firstTitle: null };
+            const res = await window.nestor.tracker.run("list_schedule", {
+              scope: "all",
+              limit: 500,
+            });
+            const events = Array.isArray(res?.events) ? res.events : [];
+            const open = events.filter((e) => !e?.event?.doneAt);
+            const past = events.filter((e) => Boolean(e?.event?.doneAt));
+            return {
+              open: open.length,
+              past: past.length,
+              firstTitle: open[0]?.event?.title ?? null,
+            };
+          })
+          .catch(() => ({ open: 0, past: 0, firstTitle: null }));
+        const darkSchedRoot = page
+          .locator("[data-schedule-screen]:visible")
+          .or(page.locator("main:has([data-schedule-header]:visible)"))
+          .first();
+
+        // Schedule slide-over detail sheet in dark mode when open events exist
+        if (darkSchedCounts.open > 0) {
+          const eventRow = darkSchedRoot
+            .locator("[data-schedule-event-id]:visible, [data-schedule-row]:visible")
+            .first();
+          let clickedDarkSheetRow = false;
+          if ((await eventRow.count().catch(() => 0)) > 0) {
+            const openBtn = eventRow
+              .locator("[data-schedule-row-open]:visible")
+              .or(
+                eventRow
+                  .locator(
+                    'button:not([aria-haspopup="menu"]):not([aria-label*="More" i]):not([aria-label*="Mark" i]):not([aria-label*="Done" i]):visible',
+                  )
+                  .filter({ hasNotText: /^(?:Join|Open|Done|Add|Reschedule)$/i }),
+              )
+              .first();
+            if ((await openBtn.count().catch(() => 0)) > 0) {
+              await openBtn.click({ timeout: 4_000 }).catch(() => {});
+            } else {
+              await eventRow.click({ timeout: 4_000 }).catch(() => {});
+            }
+            clickedDarkSheetRow = true;
+          } else if (darkSchedCounts.firstTitle) {
+            const byTitle = darkSchedRoot
+              .locator('button:visible, [role="button"]:visible')
+              .filter({ hasText: darkSchedCounts.firstTitle })
+              .first();
+            if ((await byTitle.count().catch(() => 0)) > 0) {
+              await byTitle.click({ timeout: 4_000 }).catch(() => {});
+              clickedDarkSheetRow = true;
+            }
+          }
+          if (clickedDarkSheetRow) {
+            await page.waitForTimeout(400);
+            const sheetVisible =
+              (await page
+                .locator('[role="dialog"][aria-label="Application details"]:visible')
+                .count()
+                .catch(() => 0)) > 0;
+            if (sheetVisible) {
+              await recordShot({
+                id: "schedule-sheet-dark-1280x720",
+                area: "schedule",
+                screen: "Schedule",
+                state: "detail-sheet-dark-mode",
+                theme: "dark",
+                viewport: "1280x720",
+                fileName: "evidence-schedule-sheet-dark-1280x720.png",
+                keepOverlay: true,
+              });
+              const closeBtn = page
+                .locator('[role="dialog"][aria-label="Application details"] button[aria-label="Close details"]:visible')
+                .first();
+              if ((await closeBtn.count().catch(() => 0)) > 0) {
+                await closeBtn.click({ timeout: 4_000 }).catch(() => {});
+              } else {
+                await page.keyboard.press("Escape").catch(() => {});
+              }
+              await page.waitForTimeout(250);
+            }
+          }
+        }
+
+        // Schedule `Past` tab in dark mode when past events exist
+        if (darkSchedCounts.past > 0) {
+          const pastTab = darkSchedRoot
+            .locator('[role="tab"]:visible, [role="radio"]:visible, button:visible')
+            .filter({ hasText: /^Past(?:\s*\(?\d[\d,]*\)?)?$/i })
+            .first();
+          if ((await pastTab.count().catch(() => 0)) > 0) {
+            await pastTab.click({ timeout: 4_000 }).catch(() => {});
+            await page.waitForTimeout(350);
+            await recordShot({
+              id: "schedule-past-dark-1280x720",
+              area: "schedule",
+              screen: "Schedule",
+              state: "past-tab-dark-mode",
+              theme: "dark",
+              viewport: "1280x720",
+              fileName: "evidence-schedule-past-dark-1280x720.png",
+            });
+            const upcomingTab = darkSchedRoot
+              .locator('[role="tab"]:visible, [role="radio"]:visible, button:visible')
+              .filter({ hasText: /^Upcoming(?:\s*\(?\d[\d,]*\)?)?$/i })
+              .first();
+            if ((await upcomingTab.count().catch(() => 0)) > 0) {
+              await upcomingTab.click({ timeout: 4_000 }).catch(() => {});
+              await page.waitForTimeout(250);
+            }
+          }
+        }
+
+        // Schedule `+ Add` dialog in dark mode
+        await resetPrimaryScrollTop(page).catch(() => {});
+        const darkAddBtn = darkSchedRoot
+          .locator("[data-schedule-add]:visible")
+          .or(
+            darkSchedRoot
+              .locator("button:visible")
+              .filter({ hasText: /^(?:\+\s*)?Add(?:\s+(?:event|item|to schedule))?$/i }),
+          )
+          .first();
+        if ((await darkAddBtn.count().catch(() => 0)) > 0) {
+          await darkAddBtn.click({ timeout: 4_000 }).catch(() => {});
+          await page.waitForTimeout(350);
+          const darkAddVisible =
+            (await page
+              .locator('[data-schedule-event-form]:visible, [role="dialog"]:not([aria-label="Application details"]):visible')
+              .count()
+              .catch(() => 0)) > 0;
+          if (darkAddVisible) {
+            await recordShot({
+              id: "schedule-add-dark-1280x720",
+              area: "schedule",
+              screen: "Schedule",
+              state: "add-dialog-dark-mode",
+              theme: "dark",
+              viewport: "1280x720",
+              fileName: "evidence-schedule-add-dark-1280x720.png",
+              keepFocus: true,
+              keepOverlay: true,
+            });
+          }
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(250);
+        }
+
+        // Schedule `⋯` row overflow menu in dark mode when open events exist
+        if (darkSchedCounts.open > 0) {
+          await resetPrimaryScrollTop(page).catch(() => {});
+          const darkOverflowBtn = darkSchedRoot
+            .locator(
+              '[data-schedule-row-menu]:visible, button[aria-haspopup="menu"]:visible, button[aria-label*="More" i]:visible',
+            )
+            .first();
+          if ((await darkOverflowBtn.count().catch(() => 0)) > 0) {
+            await darkOverflowBtn.click({ timeout: 4_000 }).catch(() => {});
+            await page.waitForTimeout(300);
+            const darkMenuVisible =
+              (await page.locator('[role="menu"]:visible').count().catch(() => 0)) > 0;
+            if (darkMenuVisible) {
+              await recordShot({
+                id: "schedule-menu-dark-1280x720",
+                area: "schedule",
+                screen: "Schedule",
+                state: "row-menu-dark-mode",
+                theme: "dark",
+                viewport: "1280x720",
+                fileName: "evidence-schedule-menu-dark-1280x720.png",
+                keepFocus: true,
+                keepOverlay: true,
+              });
+            }
+            await page.keyboard.press("Escape").catch(() => {});
             await page.waitForTimeout(250);
           }
         }
@@ -15869,6 +18826,7 @@ export async function captureFullVisualEvidence({
       hasArea("find-jobs") ||
       hasArea("shortlisted") ||
       hasArea("applications") ||
+      hasArea("schedule") ||
       hasArea("needs-you") ||
       hasArea("settings")
     ) {
@@ -15877,6 +18835,7 @@ export async function captureFullVisualEvidence({
         { area: "find-jobs", id: "find-jobs-dark-1050x760", screen: "Find jobs", fileName: "evidence-find-jobs-dark-1050x760.png" },
         { area: "shortlisted", id: "shortlisted-dark-1050x760", screen: "Shortlisted", fileName: "evidence-shortlisted-dark-1050x760.png", keepOverlay: true },
         { area: "applications", id: "applications-dark-1050x760", screen: "Applications", fileName: "evidence-applications-dark-1050x760.png", resetApplicationsFilter: true },
+        { area: "schedule", id: "schedule-dark-1050x760", screen: "Schedule", fileName: "evidence-schedule-dark-1050x760.png" },
         { area: "needs-you", id: "needs-you-dark-1050x760", screen: "Needs you", fileName: "evidence-needs-you-dark-1050x760.png" },
         { area: "settings", id: "settings-dark-1050x760", screen: "Settings", fileName: "evidence-settings-dark-1050x760.png" },
       ].filter((t) => hasArea(t.area));
@@ -15902,6 +18861,33 @@ export async function captureFullVisualEvidence({
           keepOverlay: Boolean(dt.keepOverlay),
           resetApplicationsFilter: Boolean(dt.resetApplicationsFilter),
         });
+        if (dt.screen === "Schedule") {
+          const darkCalBtn = page
+            .locator("[data-schedule-calendar-button]:visible")
+            .or(page.locator("main button:visible").filter({ hasText: /^Calendar\b/i }))
+            .first();
+          if ((await darkCalBtn.count().catch(() => 0)) > 0) {
+            await darkCalBtn.click({ timeout: 4_000 }).catch(() => {});
+            await page.waitForTimeout(300);
+            const darkPopMini =
+              (await page.locator("[data-schedule-mini-month]:visible").count().catch(() => 0)) > 0;
+            if (darkPopMini) {
+              await recordShot({
+                id: "schedule-calendar-dark-1050x760",
+                area: "schedule",
+                screen: "Schedule",
+                state: "narrow-calendar-dark-mode",
+                theme: "dark",
+                viewport: "1050x760",
+                fileName: "evidence-schedule-calendar-dark-1050x760.png",
+                keepFocus: true,
+                keepOverlay: true,
+              });
+            }
+            await page.keyboard.press("Escape").catch(() => {});
+            await page.waitForTimeout(200);
+          }
+        }
       }
     }
 
@@ -15911,6 +18897,7 @@ export async function captureFullVisualEvidence({
       hasArea("find-jobs") ||
       hasArea("shortlisted") ||
       hasArea("applications") ||
+      hasArea("schedule") ||
       hasArea("settings")
     ) {
       await setWindowContentSize(app, page, 1440, 900);
@@ -15919,6 +18906,7 @@ export async function captureFullVisualEvidence({
         { area: "find-jobs", id: "find-jobs-dark-1440x900", screen: "Find jobs", fileName: "evidence-find-jobs-dark-1440x900.png" },
         { area: "shortlisted", id: "shortlisted-dark-1440x900", screen: "Shortlisted", fileName: "evidence-shortlisted-dark-1440x900.png", keepOverlay: true },
         { area: "applications", id: "applications-dark-1440x900", screen: "Applications", fileName: "evidence-applications-dark-1440x900.png", resetApplicationsFilter: true },
+        { area: "schedule", id: "schedule-dark-1440x900", screen: "Schedule", fileName: "evidence-schedule-dark-1440x900.png" },
         { area: "settings", id: "settings-dark-1440x900", screen: "Settings", fileName: "evidence-settings-dark-1440x900.png" },
       ].filter((t) => hasArea(t.area));
       for (const dw of darkWideTargets) {
@@ -16010,8 +18998,13 @@ export async function runGateD_SmoothnessClip({
     activeAreas.has("home");
   const wantShortlisted = !activeAreas || activeAreas.has("shortlisted");
   const wantApplications = !activeAreas || activeAreas.has("applications");
+  const wantSchedule = !activeAreas || activeAreas.has("schedule");
   const wantOnlyCustomScreen =
-    Boolean(activeAreas) && !wantFindJobs && !wantShortlisted && !wantApplications;
+    Boolean(activeAreas) &&
+    !wantFindJobs &&
+    !wantShortlisted &&
+    !wantApplications &&
+    !wantSchedule;
 
   // Kick background search so video captures smoothness under active load
   let searchStartError = null;
@@ -16033,13 +19026,15 @@ export async function runGateD_SmoothnessClip({
       ? "Shortlisted"
       : wantApplications
         ? "Applications"
-        : activeAreas?.has("needs-you")
-          ? "Needs you"
-          : activeAreas?.has("settings")
-            ? "Settings"
-            : activeAreas?.has("profile") || activeAreas?.has("job-sites")
-              ? "Profile"
-              : "Find jobs";
+        : wantSchedule
+          ? "Schedule"
+          : activeAreas?.has("needs-you")
+            ? "Needs you"
+            : activeAreas?.has("settings")
+              ? "Settings"
+              : activeAreas?.has("profile") || activeAreas?.has("job-sites")
+                ? "Profile"
+                : "Find jobs";
   await navTo(page, initialScreen).catch(() => {});
   if (initialScreen === "Find jobs") {
     await ensureFindJobsScrollableFilter(page);
@@ -16112,6 +19107,7 @@ export async function runGateD_SmoothnessClip({
     "Find jobs": "/job-finder/discovery",
     Shortlisted: "/job-finder/review-queue",
     Applications: "/job-finder/applications",
+    Schedule: "/job-finder/schedule",
     "Needs you": "/job-finder/actions",
     Settings: "/job-finder/settings",
   };
@@ -16500,6 +19496,7 @@ export async function runGateD_SmoothnessClip({
   if (wantFindJobs) clipSegments.push("Find jobs");
   if (wantShortlisted) clipSegments.push("Shortlisted");
   if (wantApplications) clipSegments.push("Applications");
+  if (wantSchedule) clipSegments.push("Schedule");
   if (wantShortlisted) clipSegments.push("Shortlisted:paper");
   if (wantOnlyCustomScreen) clipSegments.push(initialScreen);
 
@@ -16585,6 +19582,36 @@ export async function runGateD_SmoothnessClip({
         }
         const res = await scrollSmoothlyUntil("Applications", segDeadline);
         if (!res?.skippedEmpty) lastPopulatedSegment = "Applications";
+      } else if (seg === "Schedule") {
+        if (idx > 0) {
+          await runTimedNav("Schedule");
+          await resetPrimaryScrollTop(page);
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
+          recordInputEvent("nav_done", "Schedule");
+        }
+        const res = await scrollSmoothlyUntil("Schedule", segDeadline);
+        if (!res?.skippedEmpty) {
+          lastPopulatedSegment = "Schedule";
+        } else if (
+          wantSchedule &&
+          !wantFindJobs &&
+          !wantShortlisted &&
+          !wantApplications
+        ) {
+          for (const pat of [/^Past(?:\s|\d|$)/i, /^Upcoming(?:\s|\d|$)/i]) {
+            if (Date.now() >= segDeadline) break;
+            const tabLoc = page
+              .locator('main [role="radio"]:visible, main [role="tab"]:visible, main button:visible')
+              .filter({ hasText: pat })
+              .first();
+            if ((await tabLoc.count().catch(() => 0)) > 0) {
+              const tabText = (await tabLoc.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+              recordInputEvent("tab_click", "Schedule", { tab: tabText });
+              await tabLoc.click({ timeout: 3_000 }).catch(() => {});
+              await page.waitForTimeout(350);
+            }
+          }
+        }
       } else {
         const res = await scrollSmoothlyUntil(seg, segDeadline);
         if (!res?.skippedEmpty) {

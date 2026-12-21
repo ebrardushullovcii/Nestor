@@ -50,15 +50,25 @@ import {
   evaluateCompanionStalenessOutcome,
   evaluateCrossScreenCounts,
   evaluateActivityDrawerBottomClipping,
+  evaluateApplicationsStageDivider,
   evaluateAuditOutcome,
   evaluateDenseActionRowBudget,
   evaluateDetailAtomicFrames,
   evaluateDetailHorizontalOverflow,
+  evaluateHeaderBadgeContrast,
   evaluateHeaderBadgeLabelOverlaps,
   evaluateHonestSiteStatusCopy,
+  evaluateScheduleAddDialogGeometry,
   evaluateNeedsYouFirstOpenTaskAboveFold,
+  evaluatePaneTrailingClearance,
   evaluatePrimaryButtonHealth,
   evaluateRouteSwitchTelemetry,
+  evaluateScheduleElapsedTruth,
+  evaluateSchedulePastTabActions,
+  evaluateScheduleScreenSnapshot,
+  evaluateScheduleSidebarBadge,
+  evaluateScheduleUndatedCardGeometry,
+  evaluateSearchStatusOrphanSeparator,
   evaluateShortcutsDialogBottomClip,
   evaluateSurfaceCalmSnapshot,
   evaluateTitleTruncationSnapshot,
@@ -464,11 +474,12 @@ test("buildFfmpegSmoothnessArgs adds even-dimension scale filter right before li
 test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
   assert.equal(DOGFOOD_INVARIANTS.length, DOGFOOD_INVARIANT_IDS.length);
   assert.equal(new Set(DOGFOOD_INVARIANT_IDS).size, DOGFOOD_INVARIANT_IDS.length);
-  assert.equal(DOGFOOD_INVARIANTS.length, 37);
+  assert.equal(DOGFOOD_INVARIANTS.length, 38);
   for (const requiredId of [
     "gate_a_memory_and_process_ceiling",
     "gate_a_no_focus_theft",
     "gate_a_cls_and_header_stability",
+    "gate_b_19_schedule_and_seams",
     "gate_b_transition_stability",
     "gate_c_no_raw_dev_text",
     "gate_c_count_agreement_and_banners",
@@ -1115,12 +1126,30 @@ test("checkRegionPainted detects blank/flat regions and painted regions across P
   );
 });
 
-test("DOGFOOD_AREAS registry covers all 12 canonical areas and maps every invariant with zero orphans", () => {
-  assert.equal(DOGFOOD_AREAS.length, 12);
-  assert.equal(DOGFOOD_AREA_IDS.length, 12);
-  assert.equal(POPULATED_AREA_IDS.length, 11);
+test("DOGFOOD_AREAS registry covers all 13 canonical areas and maps every invariant with zero orphans", () => {
+  assert.equal(DOGFOOD_AREAS.length, 13);
+  assert.equal(DOGFOOD_AREA_IDS.length, 13);
+  assert.equal(POPULATED_AREA_IDS.length, 12);
   assert.equal(POPULATED_AREA_IDS.includes("onboarding"), false);
+  assert.equal(POPULATED_AREA_IDS.includes("schedule"), true);
+  assert.equal(
+    DOGFOOD_AREA_IDS.indexOf("schedule"),
+    DOGFOOD_AREA_IDS.indexOf("applications") + 1,
+  );
   assert.equal(VISUAL_CRAFT_RUBRIC.length, 6);
+
+  // Onboarding includes Schedule so Day-1 fresh-start captures the calm empty Schedule state
+  const onboardingArea = DOGFOOD_AREAS.find((a) => a.id === "onboarding");
+  assert.ok(onboardingArea?.screens.includes("Schedule"));
+
+  // gate_b_19_schedule_and_seams is registered on schedule, home, find-jobs, and applications
+  for (const areaId of ["schedule", "home", "find-jobs", "applications"]) {
+    const area = DOGFOOD_AREAS.find((a) => a.id === areaId);
+    assert.ok(
+      area?.invariants.includes("gate_b_19_schedule_and_seams"),
+      `Area "${areaId}" must include gate_b_19_schedule_and_seams`,
+    );
+  }
 
   // Every invariant in DOGFOOD_INVARIANT_IDS is mapped by at least one area
   const allMapped = getInScopeInvariantIds(DOGFOOD_AREA_IDS);
@@ -1142,8 +1171,8 @@ test("DOGFOOD_AREAS registry covers all 12 canonical areas and maps every invari
 
   // Deduplication, comma splitting, and validation
   assert.deepEqual(
-    resolveDogfoodAreas(["shortlisted,applications", "shortlisted", "job-sites"]),
-    ["shortlisted", "applications", "job-sites"],
+    resolveDogfoodAreas(["shortlisted,applications", "schedule", "shortlisted", "job-sites"]),
+    ["shortlisted", "applications", "schedule", "job-sites"],
   );
   assert.throws(() => resolveDogfoodAreas("nonexistent-area"), /Unknown --area/);
   assert.throws(() => resolveDogfoodAreas(" , "), /requires at least one/);
@@ -1152,11 +1181,13 @@ test("DOGFOOD_AREAS registry covers all 12 canonical areas and maps every invari
   assert.equal(resolveDefaultPresetForAreas(["onboarding"]), "fresh-start");
   assert.equal(resolveDefaultPresetForAreas(["needs-you"]), "needs-you-storm");
   assert.equal(resolveDefaultPresetForAreas(["shortlisted"]), "scale");
+  assert.equal(resolveDefaultPresetForAreas(["schedule"]), "scale");
   assert.equal(resolveDefaultPresetForAreas(["settings"]), "quick");
   assert.equal(resolveDefaultPresetForAreas(["settings", "shortlisted"]), "scale");
 
-  // --list-areas formatter lists all 12 areas
+  // --list-areas formatter lists all 13 areas
   const listText = formatDogfoodAreasList();
+  assert.match(listText, /13 total/);
   for (const id of DOGFOOD_AREA_IDS) {
     assert.ok(listText.includes(id), `formatDogfoodAreasList missing ${id}`);
   }
@@ -1178,18 +1209,19 @@ test("parseDogfoodArgs supports --area, --list-areas, --no-video, --replica-dela
   assert.equal(targeted.replicaDelayMs, 120);
   assert.equal(targeted.preset, "scale");
 
-  // --full defaults video=true and includes all 12 areas on synthetic runs
+  // --full defaults video=true and includes all 13 areas on synthetic runs
   const fullSynth = parseDogfoodArgs(["--full"]);
   assert.equal(fullSynth.mode, "full");
   assert.equal(fullSynth.scope, "full");
   assert.equal(fullSynth.video, true);
-  assert.equal(fullSynth.areas.length, 12);
+  assert.equal(fullSynth.areas.length, 13);
+  assert.ok(fullSynth.areas.includes("schedule"));
   assert.ok(fullSynth.areas.includes("onboarding"));
 
   // --full --no-onboarding skips onboarding sub-session
   const fullNoOnboarding = parseDogfoodArgs(["--full", "--no-onboarding"]);
   assert.equal(fullNoOnboarding.noOnboarding, true);
-  assert.equal(fullNoOnboarding.areas.length, 11);
+  assert.equal(fullNoOnboarding.areas.length, 12);
   assert.equal(fullNoOnboarding.areas.includes("onboarding"), false);
 
   // --full --no-video opts out of video
@@ -1266,9 +1298,9 @@ test("reconcileVerdictGates reconciles 100% of registered invariants and compute
     liveAi: false,
     videoIncluded: true,
   });
-  assert.equal(fullRec.registeredInvariantCount, 37);
-  assert.equal(fullRec.inScopeInvariantCount, 37);
-  assert.equal(fullRec.gates.length, 37);
+  assert.equal(fullRec.registeredInvariantCount, 38);
+  assert.equal(fullRec.inScopeInvariantCount, 38);
+  assert.equal(fullRec.gates.length, 38);
   assert.equal(fullRec.outOfScopeInvariants.length, 0);
   const gateE = fullRec.gates.find((g) => g.id === "gate_e_resume_copy_audit");
   assert.equal(gateE?.status, "UNEXERCISED");
@@ -2948,4 +2980,548 @@ test("evaluateShortcutsDialogBottomClip enforces bottom fade mask or >= 8px clea
   );
   assert.equal(agg.shortcutsDialogClips.length, 1);
   assert.equal(agg.totalIssues, 1);
+});
+
+test("gate_b_19_schedule_and_seams evaluators enforce sidebar badge honesty, Schedule screen calm states, and Applications stage divider clearance", () => {
+  // 1) Sidebar Schedule entry & quiet `N upcoming` badge honesty
+  assert.deepEqual(
+    evaluateScheduleSidebarBadge({
+      exists: true,
+      afterApplications: true,
+      text: "Schedule 5 upcoming",
+      hasWarningSurface: false,
+      expectedThisWeekCount: 5,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    evaluateScheduleSidebarBadge({
+      exists: true,
+      afterApplications: true,
+      text: "Schedule",
+      hasWarningSurface: false,
+      expectedThisWeekCount: 0,
+    }),
+    [],
+  );
+  // Stale `this week` noun MUST fail mismatch now that Schedule uses `N upcoming`
+  const staleNoun = evaluateScheduleSidebarBadge({
+    exists: true,
+    afterApplications: true,
+    text: "Schedule 5 this week",
+    hasWarningSurface: false,
+    expectedThisWeekCount: 5,
+  });
+  assert.equal(staleNoun.length, 1);
+  assert.equal(staleNoun[0].kind, "schedule_nav_badge_mismatch");
+  assert.equal(staleNoun[0].expected, 5);
+  assert.equal(staleNoun[0].actual, null);
+
+  const badBadge = evaluateScheduleSidebarBadge({
+    exists: true,
+    afterApplications: false,
+    text: "Schedule 0 upcoming",
+    hasWarningSurface: true,
+    expectedThisWeekCount: 0,
+  });
+  const badBadgeKinds = new Set(badBadge.map((v) => v.kind));
+  assert.ok(badBadgeKinds.has("schedule_nav_wrong_order"));
+  assert.ok(badBadgeKinds.has("schedule_nav_warning_surface"));
+  assert.ok(badBadgeKinds.has("schedule_nav_nonzero_badge_when_empty"));
+
+  // 2) Applications Sending | Sent divider (S3 >= 4px both sides, C4 <= 2 rows)
+  assert.deepEqual(
+    evaluateApplicationsStageDivider({
+      hasPreSend: true,
+      hasPostSend: true,
+      dividerRect: { left: 310, right: 311, top: 104, bottom: 118 },
+      prevChipRect: { left: 220, right: 300, top: 96, bottom: 126 },
+      nextChipRect: { left: 321, right: 440, top: 96, bottom: 126 },
+      toolbarChipTops: [96, 96, 96, 134, 134],
+    }),
+    [],
+  );
+  // No pre-send chips visible -> no divider expected
+  assert.deepEqual(
+    evaluateApplicationsStageDivider({
+      hasPreSend: false,
+      hasPostSend: true,
+      dividerRect: null,
+      prevChipRect: null,
+      nextChipRect: { left: 100, right: 220, top: 96, bottom: 126 },
+      toolbarChipTops: [96, 96, 96],
+    }),
+    [],
+  );
+  const tightDivider = evaluateApplicationsStageDivider({
+    hasPreSend: true,
+    hasPostSend: true,
+    dividerRect: { left: 302, right: 303, top: 104, bottom: 118 },
+    prevChipRect: { left: 220, right: 300, top: 96, bottom: 126 },
+    nextChipRect: { left: 305, right: 420, top: 96, bottom: 126 },
+    toolbarChipTops: [96, 134, 172],
+  });
+  const dividerKinds = new Set(tightDivider.map((v) => v.kind));
+  assert.ok(dividerKinds.has("applications_toolbar_exceeds_two_rows"));
+  assert.ok(dividerKinds.has("applications_stage_divider_tight_left"));
+  assert.ok(dividerKinds.has("applications_stage_divider_tight_right"));
+
+  // 3) Schedule screen snapshot evaluator (populated + calm empty + narrow collapse)
+  assert.deepEqual(
+    evaluateScheduleScreenSnapshot(
+      {
+        hasScreenRoot: true,
+        painted: true,
+        hasFake2359: false,
+        pastDueSectionPresent: true,
+        pastDueYellowOnYellow: false,
+        pastDueHasDot: true,
+        awaitingOutcomeWarningDotCount: 0,
+        miniMonthVisibleAt1280: true,
+        undatedVisibleAt1280: true,
+        checkedNarrow1050: true,
+        miniMonthInlineAt1050: false,
+        calendarBtnVisibleAt1050: true,
+      },
+      {
+        isPopulated: true,
+        hasPastDue: true,
+        hasAwaitingOutcome: true,
+        hasUndated: true,
+      },
+    ),
+    [],
+  );
+  // Calm Day-1 empty Schedule (0 apps, 0 events, 0 undated): calm empty card & no empty calendar grid!
+  assert.deepEqual(
+    evaluateScheduleScreenSnapshot(
+      {
+        hasScreenRoot: true,
+        painted: true,
+        hasFake2359: false,
+        hasEmptyCard: true,
+        miniMonthVisibleAt1280: false,
+        undatedVisibleAt1280: false,
+      },
+      {
+        isPopulated: false,
+        isDayOne: true,
+        hasPastDue: false,
+        hasAwaitingOutcome: false,
+        hasUndated: false,
+      },
+    ),
+    [],
+  );
+  // Real-profile empty Schedule (apps exist, 0 events): calm empty card + mini-month rail allowed!
+  assert.deepEqual(
+    evaluateScheduleScreenSnapshot(
+      {
+        hasScreenRoot: true,
+        painted: true,
+        hasFake2359: false,
+        hasEmptyCard: true,
+        miniMonthVisibleAt1280: true,
+        undatedVisibleAt1280: false,
+      },
+      {
+        isPopulated: false,
+        isDayOne: false,
+        hasPastDue: false,
+        hasAwaitingOutcome: false,
+        hasUndated: false,
+      },
+    ),
+    [],
+  );
+  const brokenEmpty = evaluateScheduleScreenSnapshot(
+    {
+      hasScreenRoot: true,
+      painted: true,
+      hasFake2359: false,
+      hasEmptyCard: true,
+      miniMonthVisibleAt1280: true,
+    },
+    { isPopulated: false, isDayOne: true, hasUndated: false },
+  );
+  assert.equal(brokenEmpty.length, 1);
+  assert.equal(brokenEmpty[0].kind, "schedule_empty_shows_calendar_grid");
+
+  const brokenPopulated = evaluateScheduleScreenSnapshot(
+    {
+      hasScreenRoot: true,
+      painted: true,
+      hasFake2359: true,
+      pastDueSectionPresent: true,
+      pastDueYellowOnYellow: true,
+      pastDueHasDot: false,
+      awaitingOutcomeWarningDotCount: 2,
+      miniMonthVisibleAt1280: true,
+      undatedVisibleAt1280: true,
+      checkedNarrow1050: true,
+      miniMonthInlineAt1050: true,
+      calendarBtnVisibleAt1050: false,
+    },
+    {
+      isPopulated: true,
+      hasPastDue: true,
+      hasAwaitingOutcome: true,
+      hasUndated: true,
+    },
+  );
+  const popKinds = new Set(brokenPopulated.map((v) => v.kind));
+  assert.ok(popKinds.has("schedule_date_only_fake_2359"));
+  assert.ok(popKinds.has("schedule_past_due_yellow_on_yellow"));
+  assert.ok(popKinds.has("schedule_past_due_missing_dot"));
+  assert.ok(popKinds.has("schedule_awaiting_outcome_warning_dot"));
+  assert.ok(popKinds.has("schedule_rail_not_collapsed_at_1050"));
+  assert.ok(popKinds.has("schedule_narrow_calendar_btn_missing"));
+});
+
+test("Schedule elapsed-event truth, Past-tab no-Join truth, and Needs a date D2/S6 geometry guards catch blind council regressions", () => {
+  const nowMs = Date.parse("2026-12-20T22:00:00.000Z");
+
+  // 1) Elapsed-event truth: `"Due now"` allowed only within <= 15 min, NEVER > 15 min ago
+  assert.deepEqual(
+    evaluateScheduleElapsedTruth({
+      nowMs,
+      homeComingUpItems: [
+        // 5 minutes ago -> "Due now" is still truthful
+        {
+          title: "Imminent follow-up",
+          whenText: "Due now 9:55 PM",
+          dateTime: "2026-12-20T21:55:00.000Z",
+        },
+        // 18 hours ago -> honest copy ("Overdue" / "Past due" / "Due Dec 20") passes
+        {
+          title: "Frontend take-home challenge",
+          whenText: "Overdue 4:00 AM",
+          dateTime: "2026-12-20T04:00:00.000Z",
+        },
+        // Date-only item -> never flagged as timed >15m elapsed
+        {
+          title: "Architecture brief",
+          whenText: "Due today",
+          dateTime: "2026-12-20",
+          isDateOnly: true,
+        },
+      ],
+      detailSheetProbe: {
+        checked: true,
+        eventId: 101,
+        title: "Hiring manager conversation",
+        dueAt: "2026-12-20T00:00:00.000Z",
+        nextStepText: "Past due: Hiring manager conversation · Dec 20, 1:00 AM",
+      },
+    }),
+    [],
+  );
+
+  // Regression: >15m elapsed event still labeled "Due now" on BOTH Home › Coming up AND ScheduleDetailSheet
+  const elapsedHits = evaluateScheduleElapsedTruth({
+    nowMs,
+    homeComingUpItems: [
+      {
+        title: "Frontend take-home challenge",
+        whenText: "Due now 4:00 AM",
+        dateTime: "2026-12-20T04:00:00.000Z",
+      },
+    ],
+    detailSheetProbe: {
+      checked: true,
+      eventId: 102,
+      title: "Hiring manager conversation",
+      dueAt: "2026-12-20T00:00:00.000Z",
+      nextStepText: "Due now: Hiring manager conversation · Dec 20, 1:00 AM",
+    },
+  });
+  const elapsedKinds = new Set(elapsedHits.map((v) => v.kind));
+  assert.equal(elapsedHits.length, 2);
+  assert.ok(elapsedKinds.has("home_coming_up_elapsed_due_now"));
+  assert.ok(elapsedKinds.has("schedule_detail_sheet_elapsed_due_now"));
+
+  // 2) Schedule › Past tab action truth: NO past row renders a live `Join` button
+  assert.deepEqual(
+    evaluateSchedulePastTabActions([
+      {
+        eventId: "201",
+        kind: "interview",
+        done: true,
+        title: "Northwind · Initial recruiter screen",
+        buttons: [],
+      },
+      {
+        eventId: "202",
+        kind: "assessment",
+        done: true,
+        title: "Nimbus · Code review exercise",
+        buttons: [],
+      },
+    ]),
+    [],
+  );
+  const pastJoinHits = evaluateSchedulePastTabActions([
+    {
+      eventId: "203",
+      kind: "interview",
+      done: false,
+      title: "Helios · Hiring manager conversation",
+      buttons: ["Join"],
+    },
+  ]);
+  assert.equal(pastJoinHits.length, 1);
+  assert.equal(pastJoinHits[0].kind, "schedule_past_row_renders_join_button");
+  assert.equal(pastJoinHits[0].rule, "D3");
+
+  // 3) Schedule › Needs a date (`[data-schedule-undated]`) D2 row height & S6 bottom clearance
+  assert.deepEqual(
+    evaluateScheduleUndatedCardGeometry({
+      expanded: true,
+      rows: [
+        { label: "Aurora Systems Interview Set date", height: 48 },
+        { label: "Nimbus Cloud Assessment Set date", height: 46.5 },
+      ],
+      bottomClearancePx: 12,
+    }),
+    [],
+  );
+  // Subpixel tolerance floor (>= 46px height, >= 11px bottom clearance) passes cleanly
+  assert.deepEqual(
+    evaluateScheduleUndatedCardGeometry({
+      expanded: true,
+      rows: [{ label: "Aurora Systems", height: 46 }],
+      bottomClearancePx: 11,
+    }),
+    [],
+  );
+  // Collapsed card does not fail
+  assert.deepEqual(
+    evaluateScheduleUndatedCardGeometry({
+      expanded: false,
+      rows: [],
+      bottomClearancePx: 4,
+    }),
+    [],
+  );
+  // Regression: 36px tight row (< 46px D2) and 8px p-2 bottom padding (< 11px S6)
+  const undatedHits = evaluateScheduleUndatedCardGeometry({
+    expanded: true,
+    rows: [
+      { label: "Aurora Systems Interview Set date", height: 36 },
+      { label: "Nimbus Cloud Assessment Set date", height: 48 },
+    ],
+    bottomClearancePx: 8,
+  });
+  const undatedKinds = new Set(undatedHits.map((v) => v.kind));
+  assert.equal(undatedHits.length, 2);
+  assert.ok(undatedKinds.has("schedule_undated_row_height_below_d2"));
+  assert.ok(undatedKinds.has("schedule_undated_bottom_clearance_below_s6"));
+});
+
+test("Gate C non-Schedule P1 guards catch low-contrast header badges, Find jobs orphan `|` / vanished failure text, and Shortlisted S6 trailing clearance", () => {
+  // 1) Header badge WCAG AA contrast (`[data-header-tool-count]` & `Browser (!)`) in light & dark modes
+  // Light mode compliant: #f2f0ec on #8a5a00 (~5.12:1) + neutral #1c1917 on #ebe8e2
+  assert.deepEqual(
+    evaluateHeaderBadgeContrast(
+      [
+        {
+          buttonLabel: "Needs you: 5",
+          tone: "attention",
+          badgeText: "5",
+          fg: "rgb(242, 240, 236)",
+          bg: "rgb(138, 90, 0)",
+          fontSizePx: 12,
+          fontWeight: 500,
+        },
+        {
+          buttonLabel: "Browser · Needs you",
+          tone: "browser-status",
+          badgeText: "!",
+          fg: "rgb(242, 240, 236)",
+          bg: "rgb(138, 90, 0)",
+          fontSizePx: 10,
+          fontWeight: 800,
+        },
+      ],
+      { screenName: "Home", theme: "light" },
+    ),
+    [],
+  );
+  // Dark mode compliant: #151413 on #e2a84b (~8.6:1)
+  assert.deepEqual(
+    evaluateHeaderBadgeContrast(
+      [
+        {
+          buttonLabel: "Browser · Needs you",
+          tone: "browser-status",
+          badgeText: "!",
+          fg: "rgb(21, 20, 19)",
+          bg: "rgb(226, 168, 75)",
+          fontSizePx: 10,
+          fontWeight: 800,
+        },
+      ],
+      { screenName: "Home", theme: "dark" },
+    ),
+    [],
+  );
+  // Regression: 3.07:1 dark-on-dark-amber `#1a1408` on `#8a5a00` light-mode Browser `(!)` badge
+  const lowBadgeLight = evaluateHeaderBadgeContrast(
+    [
+      {
+        buttonLabel: "Browser · Needs you",
+        tone: "browser-status",
+        badgeText: "!",
+        fg: "rgb(26, 20, 8)",
+        bg: "rgb(138, 90, 0)",
+        fontSizePx: 10,
+        fontWeight: 800,
+      },
+    ],
+    { screenName: "Home", theme: "light" },
+  );
+  assert.equal(lowBadgeLight.length, 1);
+  assert.equal(lowBadgeLight[0].kind, "header_badge_low_contrast");
+  assert.equal(lowBadgeLight[0].rule, "X1");
+  assert.ok(lowBadgeLight[0].ratio < 3.5);
+  // Regression in dark mode: white text on bright amber `#e2a84b` (~2.1:1)
+  const lowBadgeDark = evaluateHeaderBadgeContrast(
+    [
+      {
+        buttonLabel: "Needs you: 5",
+        tone: "attention",
+        badgeText: "5",
+        fg: "rgb(255, 255, 255)",
+        bg: "rgb(226, 168, 75)",
+        fontSizePx: 12,
+        fontWeight: 600,
+      },
+    ],
+    { screenName: "Home", theme: "dark" },
+  );
+  assert.equal(lowBadgeDark.length, 1);
+  assert.equal(lowBadgeDark[0].theme, "dark");
+
+  // 2) Find jobs `[data-search-status]` vanished failure text + orphan `|` separator
+  assert.deepEqual(
+    evaluateSearchStatusOrphanSeparator(
+      {
+        present: true,
+        running: false,
+        failedSitesCount: 48,
+        hasFitNone: false,
+        statusText: "48 failed",
+        separators: [
+          {
+            kind: "border-l",
+            hasVisibleContentToLeft: true,
+            rightContext: "Score 260 jobs",
+          },
+        ],
+      },
+      { screenName: "Find jobs" },
+    ),
+    [],
+  );
+  // Regression: FitText collapsed to [data-fit-none], leaving orphan `|` before `Score 260 jobs`
+  const searchCalmHits = evaluateSurfaceCalmSnapshot(
+    {
+      searchStatusProbe: {
+        present: true,
+        running: false,
+        failedSitesCount: 48,
+        hasFitNone: true,
+        statusText: "",
+        separators: [
+          {
+            kind: "border-l",
+            hasVisibleContentToLeft: false,
+            rightContext: "Score 260 jobs",
+          },
+        ],
+      },
+    },
+    { screenName: "Find jobs" },
+  );
+  const searchCalmKinds = new Set(searchCalmHits.map((v) => v.kind));
+  assert.ok(searchCalmKinds.has("search_status_orphan_separator"));
+  assert.ok(searchCalmKinds.has("search_status_vanished_failure_text"));
+
+  // 3) Shortlisted Changes / Edit S6 trailing composer/button bottom clearance (>= 10px floor / 12px target)
+  assert.deepEqual(
+    evaluatePaneTrailingClearance(
+      [
+        { pane: "Shortlisted:Changes", control: "textarea(Rewrite note)", bottomClearancePx: 12 },
+        { pane: "Shortlisted:Edit", control: "button(Add section)", bottomClearancePx: 16 },
+      ],
+      { screenName: "Shortlisted:Changes" },
+    ),
+    [],
+  );
+  // Wired through auditControlGeometryAndDividers: py-2 (8px) tight composer fails S6 (< 10px floor)
+  const tightClearanceAgg = auditControlGeometryAndDividers(
+    {
+      trailingClearances: [
+        { pane: "Shortlisted:Changes", control: "button(Revise draft)", bottomClearancePx: 8 },
+      ],
+    },
+    { screenName: "Shortlisted:Changes" },
+  );
+  assert.equal(tightClearanceAgg.trailingClearances.length, 1);
+  assert.equal(tightClearanceAgg.trailingClearances[0].kind, "pane_trailing_clearance_below_s6");
+  assert.equal(tightClearanceAgg.trailingClearances[0].rule, "S6");
+  assert.equal(tightClearanceAgg.totalIssues, 1);
+});
+
+test("evaluateScheduleAddDialogGeometry and evaluateScheduleUndatedCardGeometry catch sliced dialog controls, compact picker rows, and clipped Needs-a-date stages", () => {
+  // Clean Add dialog: S4 ok, zero clipped controls, 48px unclipped picker rows
+  assert.deepEqual(
+    evaluateScheduleAddDialogGeometry({
+      opened: true,
+      s4Ok: true,
+      clippedControls: [],
+      pickerRows: [
+        { label: "Meridian Cloud · Frontend Platform Engineer", height: 48, visiblePx: 48, partiallyClipped: false },
+        { label: "Redwood Analytics · Product Systems Engineer", height: 48, visiblePx: 48, partiallyClipped: false },
+      ],
+    }),
+    [],
+  );
+
+  // Regression: sliced `Date only` checkbox + 44px picker row + clipped 4th picker row
+  const badAdd = evaluateScheduleAddDialogGeometry({
+    opened: true,
+    s4Ok: true,
+    clippedControls: [{ tag: "button", label: "Date only", clippedPx: 11.5 }],
+    pickerRows: [
+      { label: "Meridian Cloud · Frontend", height: 44, visiblePx: 44, partiallyClipped: false },
+      { label: "Quarry Labs · Staff Architect", height: 48, visiblePx: 26, partiallyClipped: true },
+    ],
+  });
+  const badKinds = new Set(badAdd.map((v) => v.kind));
+  assert.ok(badKinds.has("schedule_add_dialog_clipped_control"));
+  assert.ok(badKinds.has("schedule_add_picker_row_below_d2"));
+  assert.ok(badKinds.has("schedule_add_picker_row_partially_clipped"));
+
+  // Regression: Needs a date stage suffix or company name clipped behind ellipsis
+  const clippedStage = evaluateScheduleUndatedCardGeometry({
+    expanded: true,
+    bottomClearancePx: 14,
+    cardBottomPx: 748,
+    viewportBottomPx: 708,
+    rows: [
+      {
+        label: "Northwind Cloud · Senior Frontend Eng...",
+        height: 52,
+        stageVisible: false,
+        stageText: "Assessment",
+        companyClipped: true,
+        companyText: "Northwind Cloud Infrastructure Holdings",
+      },
+    ],
+  });
+  const clippedKinds = new Set(clippedStage.map((v) => v.kind));
+  assert.ok(clippedKinds.has("schedule_undated_stage_clipped"));
+  assert.ok(clippedKinds.has("schedule_undated_company_clipped"));
+  assert.ok(clippedKinds.has("schedule_undated_card_clipped_by_viewport"));
 });

@@ -216,11 +216,20 @@ export const trackerEventKindValues = [
   "status",
   "reply",
   "interview",
+  "assessment",
   "reminder",
   "note",
 ] as const;
 export const TrackerEventKindSchema = z.enum(trackerEventKindValues);
 export type TrackerEventKind = z.infer<typeof TrackerEventKindSchema>;
+
+export const trackerEventDuePrecisionValues = ["day"] as const;
+export const TrackerEventDuePrecisionSchema = z.enum(
+  trackerEventDuePrecisionValues,
+);
+export type TrackerEventDuePrecision = z.infer<
+  typeof TrackerEventDuePrecisionSchema
+>;
 
 /** One thing that happened, or is due, on an application. */
 export const TrackerEventSchema = z.object({
@@ -229,11 +238,11 @@ export const TrackerEventSchema = z.object({
   at: z.string(),
   title: z.string(),
   body: z.string().nullable(),
-  /** Interviews and reminders: when. */
+  /** Interviews, assessments and reminders: when. */
   dueAt: z.string().nullable(),
-  /** Interviews and reminders: when it was done or dropped. */
+  /** Interviews, assessments and reminders: when it was done or dropped. */
   doneAt: z.string().nullable(),
-  /** Interviews: where, or the meeting link. */
+  /** Interviews and assessments: where, or the meeting/submission link. */
   place: z.string().nullable(),
   /** Honest attribution: entered manually, detected from the signed-in mailbox, or shown by a signed-in job board. */
   source: TrackerEventSourceSchema.optional(),
@@ -246,6 +255,12 @@ export const TrackerEventSchema = z.object({
    * unknown, and `at` is when Nestor recorded the entry.
    */
   atPrecision: TrackerEventAtPrecisionSchema.optional(),
+  /** Set to "day" for date-only deadlines (omitted for exact timestamps). */
+  dueAtPrecision: TrackerEventDuePrecisionSchema.optional(),
+  /** Prior due time when a mailbox reschedule updated this event in place. */
+  previousDueAt: z.string().nullable().optional(),
+  /** When the mailbox reschedule occurred, if updated in place. */
+  rescheduledAt: z.string().nullable().optional(),
 });
 export type TrackerEvent = z.infer<typeof TrackerEventSchema>;
 
@@ -272,10 +287,11 @@ export type TrackerSelectionInput = z.input<typeof TrackerSelectionSchema>;
 export const AddTrackerEventInputSchema = z
   .object({
     jobId: JobIdSchema,
-    kind: z.enum(["reply", "interview", "reminder", "note"]),
+    kind: z.enum(["reply", "interview", "assessment", "reminder", "note"]),
     title: z.string().trim().min(1).max(200),
     body: z.string().max(5000).nullable().default(null),
     dueAt: z.string().datetime({ offset: true }).nullable().default(null),
+    dueAtPrecision: TrackerEventDuePrecisionSchema.nullable().optional(),
     place: z.string().max(500).nullable().default(null),
   })
   .strict();
@@ -287,6 +303,7 @@ export const UpdateTrackerEventInputSchema = z
     title: z.string().trim().min(1).max(200).optional(),
     body: z.string().max(5000).nullable().optional(),
     dueAt: z.string().datetime({ offset: true }).nullable().optional(),
+    dueAtPrecision: TrackerEventDuePrecisionSchema.nullable().optional(),
     place: z.string().max(500).nullable().optional(),
     done: z.boolean().optional(),
   })
@@ -294,6 +311,45 @@ export const UpdateTrackerEventInputSchema = z
 export type UpdateTrackerEventInput = z.input<
   typeof UpdateTrackerEventInputSchema
 >;
+
+export const ScheduleQuerySchema = z
+  .object({
+    scope: z.enum(["upcoming", "past", "all"]).default("all"),
+    kind: z.enum(["interview", "assessment", "reminder"]).nullable().optional(),
+    from: z.string().datetime({ offset: true }).nullable().optional(),
+    to: z.string().datetime({ offset: true }).nullable().optional(),
+    limit: z.number().int().min(1).max(1000).default(500),
+  })
+  .strict();
+export type ScheduleQuery = z.infer<typeof ScheduleQuerySchema>;
+export type ScheduleQueryInput = z.input<typeof ScheduleQuerySchema>;
+
+export interface ScheduleEventItem {
+  jobId: number;
+  company: string;
+  title: string;
+  status: TrackerStatus;
+  event: TrackerEvent;
+}
+
+export interface ScheduleUndatedItem {
+  jobId: number;
+  company: string;
+  title: string;
+  status: "interview" | "assessment" | "offer";
+  statusAt: string;
+}
+
+export interface ScheduleResponse {
+  events: ScheduleEventItem[];
+  undated: ScheduleUndatedItem[];
+  /**
+   * Open dated entries on active applications that have not passed yet, as
+   * the Schedule's sidebar count reads them (`JobStageCounts.scheduleThisWeek`).
+   * Named before it covered every day ahead.
+   */
+  thisWeekCount: number;
+}
 
 export const TrackerViewSchema = z.object({
   id: z.number().int().positive(),
@@ -603,13 +659,19 @@ export const TRACKER_COMMANDS = {
   list_tracker_agenda: {
     effect: "read",
     description:
-      "Open interviews and reminders on active applications due by the next days, earliest first, including overdue entries (archived applications excluded). Each entry has its jobId and an ISO date with timezone; display dates in the person's timezone.",
+      "Open interviews, assessments and reminders on active applications due by the next days, earliest first, including overdue entries (archived applications excluded). Each entry has its jobId and an ISO date with timezone; display dates in the person's timezone.",
     input: z
       .object({
         days: z.number().int().min(1).max(60).default(14),
         limit: z.number().int().min(1).max(100).default(40),
       })
       .strict(),
+  },
+  list_schedule: {
+    effect: "read",
+    description:
+      "Dated interviews, assessments and reminders on active applications, plus undated active interview/assessment/offer roles.",
+    input: ScheduleQuerySchema,
   },
   list_applications: {
     effect: "read",
@@ -731,6 +793,7 @@ export interface TrackerCommandOutputs {
   get_reply_check_status: ReplyCheckState;
   export_applications: TrackerExportResult;
   list_tracker_agenda: { jobId: number; job: string; event: TrackerEvent }[];
+  list_schedule: ScheduleResponse;
   list_reply_changes: TrackerReplyChange[];
   resolve_possible_match: { resolved: boolean; update: ReplyCheckUpdateSummary | null } & TrackerChange;
   list_applications: TrackerPage;

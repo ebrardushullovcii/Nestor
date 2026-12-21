@@ -126,20 +126,26 @@ export function ActivityChart(props: {
           onHover={setHovered}
           pick={(day) => day.replies}
         />
-        <div className="relative h-4 text-xs text-foreground-muted">
+        {/* Share the exact mr-8 plot width as Columns (pr-8) so every date
+            label sits directly under its plotted daily bar (T1, D3). */}
+        <div className="relative mr-8 h-4 text-xs text-foreground-muted">
           {days.map((day, index) =>
             index === days.length - 1 ||
             (index % 7 === 0 && days.length - 1 - index >= 4) ? (
               <span
                 className={cn(
                   "absolute top-0 whitespace-nowrap tabular-nums",
-                  index === days.length - 1 && "right-0",
+                  index === days.length - 1
+                    ? "right-0"
+                    : index > 0 && "-translate-x-1/2",
                 )}
                 key={day.day}
                 style={
                   index === days.length - 1
                     ? undefined
-                    : { left: `${(index / days.length) * 100}%` }
+                    : index === 0
+                      ? { left: 0 }
+                      : { left: `${((index + 0.5) / days.length) * 100}%` }
                 }
               >
                 {index === days.length - 1 ? "Today" : formatDay(day.day)}

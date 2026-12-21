@@ -62,6 +62,13 @@ export const SCREEN_ENTRIES: readonly JobFinderGlobalSearchEntry[] = [
     ["tracker", "interviews"],
   ),
   screen(
+    "schedule",
+    "Schedule",
+    "Interviews, assignments and follow-ups",
+    JOB_FINDER_ROUTE_PATHS.schedule,
+    ["calendar", "assessments", "reminders", "deadlines", "follow ups"],
+  ),
+  screen(
     "settings",
     "Settings",
     "Applying, AI, appearance",

@@ -27,6 +27,7 @@ export function screenForPathname(pathname: string): AssistantScreen {
     discovery: "discovery",
     "review-queue": "review_queue",
     applications: "applications",
+    schedule: "applications",
     actions: "actions",
     settings: "settings",
   };
@@ -54,7 +55,7 @@ export function focusFromLocation(
   );
   if (jobId)
     return {
-      kind: pathname === "/job-finder/applications" ? "application" : "job",
+      kind: screenForPathname(pathname) === "applications" ? "application" : "job",
       id: jobId,
       label: null,
     };
@@ -125,7 +126,7 @@ export function composeContextReference(input: {
       ? "browser"
       : screenForPathname(input.pathname),
     route: `${input.pathname}${input.search}`.slice(0, 4000),
-    sectionLabel: null,
+    sectionLabel: input.pathname === "/job-finder/schedule" ? "Schedule" : null,
     focus: focusFromLocation(input.pathname, input.search),
     list: null,
     editor: null,

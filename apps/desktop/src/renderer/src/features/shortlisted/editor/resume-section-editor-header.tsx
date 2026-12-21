@@ -81,7 +81,7 @@ export function ResumeSectionHeaderActions(
           <button
             aria-controls={bodyId}
             aria-expanded={isExpanded}
-            className="flex min-w-0 items-center gap-1.5 rounded-(--radius-field) font-display text-(length:--text-item) font-semibold text-(--text-headline) outline-none focus-ring"
+            className="flex min-h-6 min-w-0 items-center gap-1.5 rounded-(--radius-field) font-display text-(length:--text-item) font-semibold text-(--text-headline) outline-none focus-ring"
             data-resume-section-toggle={section.id}
             onClick={onToggleExpanded}
             type="button"

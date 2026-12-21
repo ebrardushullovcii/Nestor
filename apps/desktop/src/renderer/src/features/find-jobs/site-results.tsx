@@ -183,6 +183,8 @@ export function SiteResults(props: {
   revision: number;
   /** Some sites failed: the report opens on them, and the button says so. */
   showFailures?: boolean;
+  /** Trim horizontal button padding slightly when multiple recovery actions share the status row. */
+  compact?: boolean;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const surface = useRef<HTMLDivElement>(null);
@@ -271,7 +273,7 @@ export function SiteResults(props: {
       <Button
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="gap-1.5"
+        className={cn("shrink-0 gap-1.5", props.compact && "px-2")}
         onClick={() => {
           if (open) {
             setPlacement(null);

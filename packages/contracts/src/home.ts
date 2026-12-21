@@ -2,7 +2,12 @@ import { z } from "zod";
 
 import type { JobStageCounts, ShortlistStatus } from "./jobs";
 import type { ResumePostingExclusionKind } from "./resumes";
-import type { TrackerReplyChange, TrackerStatus, TrackerStatusCounts } from "./tracker";
+import type {
+  TrackerEventDuePrecision,
+  TrackerReplyChange,
+  TrackerStatus,
+  TrackerStatusCounts,
+} from "./tracker";
 
 /** How many days Home's activity chart covers, today included. */
 export const HOME_ACTIVITY_DAYS = 30;
@@ -27,14 +32,15 @@ export interface HomeActivityDay {
   replies: number;
 }
 
-/** An interview or reminder that is due, soonest (or most overdue) first. */
+/** An interview, assessment or reminder that is due, soonest (or most overdue) first. */
 export interface HomeUpcoming {
   jobId: number;
   company: string;
   title: string;
-  kind: "interview" | "reminder";
+  kind: "interview" | "assessment" | "reminder";
   what: string;
   at: string;
+  dueAtPrecision?: TrackerEventDuePrecision;
   place: string | null;
 }
 
@@ -101,8 +107,17 @@ export interface HomeSummary {
    * (distinct hosts, excluding hosts already tracked in `needsYou.signInSites`).
    */
   signedOutBoards?: string[];
-  /** Open interviews from the start of today through the next 7 days. */
+  /**
+   * Open interviews still ahead (or going on now, for an hour after they
+   * start) through the next 7 days. One that already ended is waiting for an
+   * outcome, never counted here.
+   */
   interviewsThisWeek: number;
+  /**
+   * Active applications at the interview, assessment or offer stage with no
+   * open dated entry: Schedule's "Needs a date" rows. Omitted when 0.
+   */
+  undatedScheduleCount?: number;
   /**
    * Applications whose next interview or reminder is due: the same rows as
    * Applications' "Follow-ups due" filter (archived ones excluded).

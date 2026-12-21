@@ -651,6 +651,7 @@ export const PINNED_DOGFOOD_INVARIANT_IDS = Object.freeze([
   "gate_b_09_shortlisted_changes_persistence",
   "gate_b_12_profile_suggestions_clean_and_focus",
   "gate_b_18_settings_tab_scroll_spy",
+  "gate_b_19_schedule_and_seams",
   "gate_b_transition_stability",
   "gate_c_10_shortlisted_paper_height",
   "gate_c_11_applications_stage_pills",
@@ -1542,9 +1543,9 @@ export async function checkDogfoodInvariants(cwd = rootDir) {
 
   const areas = areasMod.DOGFOOD_AREAS;
   const areaIds = areasMod.DOGFOOD_AREA_IDS;
-  if (!Array.isArray(areas) || areas.length !== 12) {
+  if (!Array.isArray(areas) || areas.length !== 13) {
     problems.push(
-      `${areasRelPath}: DOGFOOD_AREAS must export all 12 canonical areas (found ${Array.isArray(areas) ? areas.length : 0})`,
+      `${areasRelPath}: DOGFOOD_AREAS must export all 13 canonical areas (found ${Array.isArray(areas) ? areas.length : 0})`,
     );
   } else {
     const seenAreaIds = new Set();

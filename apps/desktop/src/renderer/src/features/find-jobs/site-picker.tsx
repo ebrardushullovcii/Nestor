@@ -3,7 +3,7 @@ import { cn } from "@renderer/lib/cn";
 import type { JobSiteSelection } from "@nestor/contracts";
 import { ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
@@ -12,11 +12,25 @@ import {
   Popover,
   type PopoverPlacement,
 } from "@renderer/components/ui/popover";
+import { TextLink } from "@renderer/components/ui/text-link";
 
 import { useSitePage } from "@renderer/features/job-lists/use-site-page";
 import { SiteIcon } from "@renderer/features/job-finder/components/site-icon";
 import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
+
+export function ManageSitesLink({ onClick }: { onClick?: () => void }) {
+  return (
+    <TextLink
+      asChild
+      className="inline-flex h-8 shrink-0 items-center whitespace-nowrap text-(length:--text-small) font-medium"
+    >
+      <Link onClick={onClick} to={JOB_FINDER_ROUTE_PATHS.profileSources}>
+        Manage sites
+      </Link>
+    </TextLink>
+  );
+}
 
 /**
  * Which sites a search looks at: all of them, or the ones ticked. Only the
@@ -98,6 +112,7 @@ export function SitePicker(props: {
       <Button
         aria-expanded={open}
         aria-haspopup="dialog"
+        data-site-picker-trigger
         onClick={() => {
           if (open) {
             setPlacement(null);
@@ -225,9 +240,12 @@ export function SitePicker(props: {
                 Next sites
               </Button>
             </div>
-            <p className="text-(length:--text-tiny) text-foreground-muted">
-              Sites you turned off in Profile are not listed.
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-(length:--text-small) text-foreground-muted">
+                Only enabled sites are shown.
+              </p>
+              <ManageSitesLink onClick={() => setPlacement(null)} />
+            </div>
           </>
         )}
       </Popover>

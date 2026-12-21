@@ -357,7 +357,7 @@ describe("check-structure documented pnpm scripts and dogfood invariants", () =>
 
 describe("check-structure UI design rules & globals.css contract", () => {
   test("passes doc hooks and restored globals.css scale + WCAG contrast contract on the real repo", () => {
-    expect(PINNED_DOGFOOD_INVARIANT_IDS).toHaveLength(37);
+    expect(PINNED_DOGFOOD_INVARIANT_IDS).toHaveLength(38);
     expect(checkUiDesignRuleDocHooks()).toEqual([]);
     expect(checkGlobalsCssContract()).toEqual([]);
   });

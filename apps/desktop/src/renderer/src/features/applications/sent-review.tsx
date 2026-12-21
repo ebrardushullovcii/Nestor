@@ -124,7 +124,7 @@ const RESUME_PROVENANCE_LABEL = {
   verified_sent_docx: "Archived Word file matches the form attachment",
   archived_attachment_unconfirmed: "Archived résumé — attachment unconfirmed",
   archived_no_pdf_upload_recorded: "Archived résumé — no PDF upload recorded",
-  unavailable: "Archived PDF unavailable",
+  unavailable: "Archived PDF unavailable on this computer",
 } satisfies Record<SentResume["provenance"], string>;
 
 function isDocxFileName(fileName: string | null | undefined): boolean {
@@ -136,7 +136,7 @@ function resumeProvenanceLabel(
   isWordFile: boolean,
 ): string {
   if (isWordFile && provenance === "unavailable") {
-    return "Archived Word file unavailable";
+    return "Archived Word file unavailable on this computer";
   }
   if (isWordFile && provenance === "archived_no_pdf_upload_recorded") {
     return "Archived Word résumé — no upload recorded";
@@ -340,16 +340,18 @@ function ResumeFile(props: {
                 ) : null}
               </div>
             ) : null}
-            <StatusBadge
-              className="justify-self-start text-left"
-              tone={isVerified ? "positive" : "neutral"}
-            >
-              {preparedCopy || (siteCopy && available)
-                ? "Copy prepared by Nestor"
-                : siteCopy
-                  ? "Nestor’s prepared copy unavailable"
-                  : resumeProvenanceLabel(displayProvenance, isWordFile)}
-            </StatusBadge>
+            <div role="status">
+              <StatusBadge
+                className="text-left"
+                tone={isVerified ? "positive" : "neutral"}
+              >
+                {preparedCopy || (siteCopy && available)
+                  ? "Copy prepared by Nestor"
+                  : siteCopy
+                    ? "Nestor’s prepared copy unavailable"
+                    : resumeProvenanceLabel(displayProvenance, isWordFile)}
+              </StatusBadge>
+            </div>
             {props.attachment ? (
               <AttachmentEvidence file={props.attachment} />
             ) : null}
@@ -371,13 +373,6 @@ function ResumeFile(props: {
                 {isWordFile
                   ? "This Word file matches the resume selected before submission."
                   : "This PDF matches the resume selected before submission."}
-              </p>
-            ) : null}
-            {!available && !siteCopy ? (
-              <p role="status" className="text-xs text-foreground-soft">
-                {isWordFile
-                  ? "The archived Word file is unavailable on this computer."
-                  : "The archived PDF is unavailable on this computer."}
               </p>
             ) : null}
             {props.earlierPdfUpload ? (
@@ -1431,7 +1426,7 @@ function SendReceipt({
         <li
           // Long confirmation quotes and URLs wrap inside the pane
           // instead of pushing it wider than the detail (D1/D2).
-          className="min-w-0 wrap-anywhere text-xs text-foreground-soft"
+          className="min-w-0 wrap-anywhere text-(length:--text-small) leading-5 text-foreground-soft"
           key={entry.id}
           data-evidence-kind={entry.kind}
         >
@@ -1511,7 +1506,7 @@ function SendReceipt({
         ) : null}
       </div>
       {!omitRequestLine && hasFinalSubmitRequest(receipt) ? (
-        <p className="text-xs text-foreground-soft">
+        <p className="text-(length:--text-small) leading-5 text-foreground-soft">
           The browser recorded a submission request. Receipt is unconfirmed.
         </p>
       ) : null}
@@ -1776,7 +1771,14 @@ export function EvidenceReview({
         <HintTip content={verifiedAttachment
           ? "The archived file matches the résumé selected for this submission. Delivery is tracked separately."
           : null}>
-          <Badge tabIndex={verifiedAttachment ? 0 : undefined}>{attachment}</Badge>
+          <span
+            className="inline-flex max-w-full rounded-(--radius-badge) focus-ring"
+            tabIndex={verifiedAttachment ? 0 : undefined}
+          >
+            <StatusBadge tone={verifiedAttachment ? "positive" : "neutral"}>
+              {attachment}
+            </StatusBadge>
+          </span>
         </HintTip>
         {jumps ? null : review}
       </div>
@@ -1826,7 +1828,7 @@ export function EvidenceReview({
                   originalSentAt={originalSentAtForReceipt(details, receipt)}
                 />
               ) : (
-                <p className="text-xs text-foreground-soft">
+                <p className="text-(length:--text-small) leading-5 text-foreground-soft">
                   {record?.sent
                     ? "Marked as sent without a saved receipt."
                     : "The site did not confirm delivery. Check before retrying."}
@@ -1959,7 +1961,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
   const recordedHost = card ? pageHost(card.pageUrl) : null;
   const filledLine =
     card && hasFormContent ? (
-      <p className="text-xs text-foreground-soft" data-fields-recorded-for>
+      <p className="text-(length:--text-small) leading-5 text-foreground-soft" data-fields-recorded-for>
         {[
           `Fields recorded for ${
             title.trim() && company.trim()

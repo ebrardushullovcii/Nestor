@@ -89,6 +89,7 @@ const GO_TO_ENTRIES: readonly JobFinderGlobalSearchEntry[] = [
   ["review-queue", "Shortlisted", "Resumes and applying", JOB_FINDER_ROUTE_PATHS.reviewQueue],
   ["needs-you", "Needs you", "Questions and steps waiting on you", "/job-finder/actions"],
   ["applications", "Applications", "Where each application stands", JOB_FINDER_ROUTE_PATHS.applications],
+  ["schedule", "Schedule", "Interviews, assignments and follow-ups", JOB_FINDER_ROUTE_PATHS.schedule],
   ["profile", "Profile", "Experience and documents", JOB_FINDER_ROUTE_PATHS.profile],
   ["job-sources", "Job sites", "Profile · Manage job sites", JOB_FINDER_ROUTE_PATHS.profileSources],
   ["settings", "Settings", "Applying, AI, appearance", JOB_FINDER_ROUTE_PATHS.settings],

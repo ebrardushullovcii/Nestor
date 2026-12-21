@@ -13,6 +13,7 @@ export type JobFinderScreen =
   | "discovery"
   | "review-queue"
   | "applications"
+  | "schedule"
   | "actions"
   | "settings";
 

@@ -19,6 +19,7 @@ import {
 } from "react";
 import {
   BellRing,
+  CalendarDays,
   ClipboardCheck,
   Compass,
   FileText,
@@ -125,6 +126,7 @@ const screenRouteMap: Record<Exclude<JobFinderScreen, "profile">, string> = {
   discovery: "/job-finder/discovery",
   "review-queue": "/job-finder/review-queue",
   applications: "/job-finder/applications",
+  schedule: "/job-finder/schedule",
   actions: "/job-finder/actions",
   settings: "/job-finder/settings",
 };
@@ -135,6 +137,7 @@ const screenLabelMap: Record<JobFinderScreen, string> = {
   discovery: "Find jobs",
   "review-queue": "Shortlisted",
   applications: "Applications",
+  schedule: "Schedule",
   actions: "Needs you",
   settings: "Settings",
 };
@@ -144,6 +147,8 @@ export const LOCKED_LAYOUT_SCREENS: readonly JobFinderScreen[] = [
   "discovery",
   "review-queue",
   "applications",
+  // The agenda and calendar own their scrolling within the visible viewport.
+  "schedule",
   "actions",
 ];
 
@@ -494,6 +499,10 @@ function getActiveScreen(pathname: string): JobFinderScreen {
     return "applications";
   }
 
+  if (pathname.endsWith("/schedule")) {
+    return "schedule";
+  }
+
   if (pathname.endsWith("/actions")) {
     return "actions";
   }
@@ -697,6 +706,18 @@ export function JobFinderShell({
         icon: FileText,
       },
       {
+        id: "schedule",
+        label: "Schedule",
+        // Every open entry still ahead, the agenda's dated rows: "this week"
+        // misread on a Sunday night, and passed ones are never counted.
+        count: toDestinationBadgeCount(stageCounts?.scheduleThisWeek ?? 0),
+        countKind: "inventory",
+        countNoun: "upcoming",
+        carriesCount: true,
+        countScoped: true,
+        icon: CalendarDays,
+      },
+      {
         id: "actions",
         label: "Needs you",
         count: toDestinationBadgeCount(needsYouCount),
@@ -727,6 +748,7 @@ export function JobFinderShell({
           "discovery",
           "review-queue",
           "applications",
+          "schedule",
         ].includes(screen.id),
       ),
     [screenDefinitions],
