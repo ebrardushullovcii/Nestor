@@ -314,7 +314,23 @@ function ResumeFile(props: {
       {/* A quiet well, not a third box: the panel is the only frame. */}
       {showPreparedCopy ? (
       <div className="grid min-w-0 gap-3 rounded-(--radius-field) bg-(--surface-well) p-3">
-        <div className="flex min-w-0 items-start gap-3">
+        <div
+          className={cn(
+            "flex min-w-0 gap-3",
+            resume?.fileName ||
+              resume?.level ||
+              props.attachment ||
+              !siteCopy && attachmentReceipt ||
+              preparedCopy ||
+              (siteCopy && available) ||
+              (resume &&
+                "matchesPreflightHash" in resume &&
+                resume.matchesPreflightHash) ||
+              props.earlierPdfUpload
+              ? "items-start"
+              : "items-center",
+          )}
+        >
           <span
             aria-hidden="true"
             className="flex size-9 shrink-0 items-center justify-center rounded-(--radius-small) bg-(--surface-panel-raised) text-foreground-soft"

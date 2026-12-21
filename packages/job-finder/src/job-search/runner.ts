@@ -950,10 +950,12 @@ export function createJobSearchRunner(
       )
         return;
       source.counted = true;
-      const hasAnyReadProgress =
-        source.row.related > 0 ||
-        source.row.unrelated > 0 ||
-        source.row.seen > 0 ||
+      // Only outcomes that actually received live data from the site count as
+      // live network progress. Carried-over cards from a previous run can hit
+      // local SQLite URL dedup (`seen`) or offline screening (`related` /
+      // `unrelated`) before every network read fails; when collection itself
+      // also failed (`source.failure`), zero bytes were read from the site.
+      const hasLiveNetworkRead =
         (source.row.fullReads ?? 0) > 0 ||
         (source.row.partialReads ?? 0) > 0 ||
         (source.row.outsideWindow ?? 0) > 0 ||
@@ -961,6 +963,12 @@ export function createJobSearchRunner(
         source.row.added > 0 ||
         (source.row.merged ?? 0) > 0 ||
         source.row.hidden > 0;
+      const hasAnyReadProgress =
+        hasLiveNetworkRead ||
+        (!source.failure &&
+          (source.row.seen > 0 ||
+            source.row.unrelated > 0 ||
+            source.row.related > source.row.failedReads));
       if (!settledState(source.row.state)) {
         source.row.state =
           source.row.failedReads && !hasAnyReadProgress
@@ -970,12 +978,14 @@ export function createJobSearchRunner(
               : "done";
       } else if (
         source.row.state === "partial" &&
-        !hasAnyReadProgress &&
-        (source.row.failedReads > 0 || Boolean(source.failure))
+        !hasLiveNetworkRead &&
+        (Boolean(source.failure) ||
+          (!hasAnyReadProgress && source.row.failedReads > 0))
       ) {
         // Restored/queued cards whose collection and detail reads ALL failed
-        // (0 listings actually read or seen) are a failed site, matching
-        // job_sites.health = "failed" and Activity/Find jobs failure counts.
+        // (even if local SQLite dedup marked some cached URLs `seen`) are a
+        // failed site, matching job_sites.health = "failed" and keeping
+        // Activity, Find jobs, and Profile › Job sites in exact agreement.
         source.row.state = "failed";
       }
       // Inventory alone is not proof of access or health: both collection and

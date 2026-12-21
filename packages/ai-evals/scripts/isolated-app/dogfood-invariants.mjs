@@ -21426,11 +21426,33 @@ export async function runGateF_RestartPersistence({
         activePage
           .evaluate(() => {
             const main = document.querySelector("main");
-            const iframeVisible =
-              document.querySelectorAll("main iframe").length > 0 &&
-              [...document.querySelectorAll("main iframe")].some(
-                (f) => f.checkVisibility?.() ?? f.offsetParent !== null,
-              );
+            const visibleIframe = [...document.querySelectorAll("main iframe")].find(
+              (f) => f.checkVisibility?.() ?? f.offsetParent !== null,
+            );
+            const iframeVisible = Boolean(visibleIframe);
+            const pageCountText =
+              document
+                .querySelector("main [data-resume-page-count]")
+                ?.textContent?.trim() ?? "";
+            let iframeMeasuredPages = null;
+            try {
+              const doc = visibleIframe?.contentDocument;
+              const pageEl = doc?.querySelector(".page") ?? doc?.body ?? null;
+              if (pageEl) {
+                const measuredHeight = Math.max(
+                  pageEl.scrollHeight || 0,
+                  Math.ceil(pageEl.getBoundingClientRect().height || 0),
+                );
+                if (measuredHeight > 0) {
+                  iframeMeasuredPages = Math.max(
+                    1,
+                    Math.ceil((measuredHeight - 8) / 1056),
+                  );
+                }
+              }
+            } catch {
+              iframeMeasuredPages = null;
+            }
             const fullText = main?.innerText || "";
             const hasExportOrApprove = /\b(Export|Approve|Click any line to edit)\b/i.test(
               fullText,
@@ -21448,9 +21470,17 @@ export async function runGateF_RestartPersistence({
               hasIframe: iframeVisible,
               firstRowHasReadyDraft: hasExportOrApprove,
               canvasText,
+              pageCountText,
+              iframeMeasuredPages,
             };
           })
-          .catch(() => ({ hasIframe: false, firstRowHasReadyDraft: false, canvasText: "" }));
+          .catch(() => ({
+            hasIframe: false,
+            firstRowHasReadyDraft: false,
+            canvasText: "",
+            pageCountText: "",
+            iframeMeasuredPages: null,
+          }));
       let coldSnap = await readColdSnap();
       const pollDeadline = Date.now() + 3_500;
       while (
@@ -21469,6 +21499,8 @@ export async function runGateF_RestartPersistence({
           firstRowHasReadyDraft: coldSnap.firstRowHasReadyDraft,
           hasIframe: coldSnap.hasIframe,
           canvasText: coldSnap.canvasText,
+          pageCountText: coldSnap.pageCountText,
+          iframeMeasuredPages: coldSnap.iframeMeasuredPages,
         }),
       };
     }

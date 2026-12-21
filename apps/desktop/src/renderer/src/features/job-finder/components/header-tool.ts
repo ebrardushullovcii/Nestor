@@ -51,14 +51,14 @@ export const HEADER_TOOL_INLINE_COUNT_CLASS =
  * instead of under its ring.
  */
 export const HEADER_TOOL_CORNER_COUNT_CLASS =
-  "pointer-events-none absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-(length:--text-tiny) leading-none font-semibold tabular-nums";
+  "pointer-events-none absolute -top-1 -right-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-(length:--text-tiny) leading-none font-semibold tabular-nums";
 /**
  * End padding of a tool that carries a corner count, at every count (0 too),
  * so the button keeps one width and the header never drifts as work starts
- * and ends: 14px, so the 16px pill drawn 4px past the edge starts 2px after
- * the label (or, icon only, after the icon).
+ * and ends: 16px, so the 16px pill drawn 6px past the edge leaves 6px clear
+ * after the label (or, icon only, after the icon) without touching glyphs (`S1`).
  */
-export const HEADER_TOOL_CORNER_COUNT_END_PAD_CLASS = "pr-3.5";
+export const HEADER_TOOL_CORNER_COUNT_END_PAD_CLASS = "pr-4";
 export const HEADER_TOOL_COUNT_NEUTRAL_CLASS =
   "border border-(--border-strong) bg-(--shell-header-bg) text-foreground";
 export const HEADER_TOOL_COUNT_ATTENTION_CLASS =

@@ -272,19 +272,22 @@ function createPreviewPageCounter(maxConcurrentPdfRenders: () => number) {
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
-    let onMeasurementAbort: (() => void) | undefined;
-    const aborted = new Promise<never>((_, reject) => {
-      onMeasurementAbort = () =>
+    // Keep a generous ceiling on the background PDF measurement so a slow cold
+    // Chromium print finishes and warms `counts` instead of discarding 80% of
+    // its work, while bounding caller wait at 2.5s so live edits never stall.
+    const measureTimer = setTimeout(() => controller.abort(), 6000);
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    const waitExpired = new Promise<null>((resolve) => {
+      waitTimer = setTimeout(() => resolve(null), 2500);
+    });
+    let onCallerAbort: (() => void) | undefined;
+    const callerAborted = new Promise<never>((_, reject) => {
+      onCallerAbort = () =>
         reject(
           new DOMException("Page count measurement stopped.", "AbortError"),
         );
-      controller.signal.addEventListener("abort", onMeasurementAbort, {
-        once: true,
-      });
+      signal?.addEventListener("abort", onCallerAbort, { once: true });
     });
-    // Includes time in the queue and PDF parsing; a slow measurement leaves
-    // the count unknown instead of delaying the HTML by seconds.
-    const timer = setTimeout(() => controller.abort(), 750);
     const measurement = queue.then(async () => {
       throwIfPreviewAborted(controller.signal);
       // A preceding preview may have measured the same HTML while we waited.
@@ -313,21 +316,21 @@ function createPreviewPageCounter(maxConcurrentPdfRenders: () => number) {
         if (counts.size > 64) counts.delete(counts.keys().next().value!);
         return pageCount;
       } finally {
+        clearTimeout(measureTimer);
         await rm(directory, { recursive: true, force: true });
       }
     });
     // Keep all preview windows serial, including cleanup after cancellation.
     queue = measurement.catch(() => {});
     try {
-      return await Promise.race([measurement, aborted]);
+      return await Promise.race([measurement, waitExpired, callerAborted]);
     } catch {
       throwIfPreviewAborted(signal);
       return null;
     } finally {
-      clearTimeout(timer);
+      if (waitTimer) clearTimeout(waitTimer);
       signal?.removeEventListener("abort", onAbort);
-      if (onMeasurementAbort)
-        controller.signal.removeEventListener("abort", onMeasurementAbort);
+      if (onCallerAbort) signal?.removeEventListener("abort", onCallerAbort);
     }
   };
 }

@@ -14,6 +14,7 @@ export interface PausedSearch {
 export interface StoppedSearch {
   sourcesDone: number;
   sourcesTotal: number;
+  sourcesFailed: number;
   unfinished: number;
 }
 
@@ -23,7 +24,10 @@ export interface StoppedSearch {
  * visible and resumable across screens and restarts.
  */
 export function stoppedSearch(
-  status: Pick<JobSearchStatus, "search"> | null | undefined,
+  status:
+    | (Pick<JobSearchStatus, "search"> & Partial<Pick<JobSearchStatus, "progress">>)
+    | null
+    | undefined,
 ): StoppedSearch | null {
   const search = status?.search;
   if (!search || search.state !== "stopped") return null;
@@ -35,9 +39,14 @@ export function stoppedSearch(
     search.sourcesDone >= search.sourcesTotal
   )
     return null;
+  const rawFailed = status?.progress?.failed ?? 0;
+  const sourcesFailed = Number.isFinite(rawFailed)
+    ? Math.max(0, Math.min(search.sourcesDone, Math.trunc(rawFailed)))
+    : 0;
   return {
     sourcesDone: search.sourcesDone,
     sourcesTotal: search.sourcesTotal,
+    sourcesFailed,
     unfinished: search.sourcesTotal - search.sourcesDone,
   };
 }

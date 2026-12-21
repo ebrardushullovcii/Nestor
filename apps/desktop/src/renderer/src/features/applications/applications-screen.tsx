@@ -1646,7 +1646,7 @@ function FilterChip(props: {
         aria-pressed={props.active}
         className={cn(
           props.toolbar ? FILTER_CHIP_CLASS : FILTER_CHIP_XS_CLASS,
-          !props.toolbar && "@max-[62rem]/filters:gap-0.5 @max-[62rem]/filters:px-1",
+          !props.toolbar && "@max-[62rem]/filters:gap-1 @max-[62rem]/filters:px-1.5",
           props.active && FILTER_CHIP_ACTIVE_CLASS,
         )}
         onClick={props.onClick}
