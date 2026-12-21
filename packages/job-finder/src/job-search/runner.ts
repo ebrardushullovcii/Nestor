@@ -1429,12 +1429,20 @@ export function createJobSearchRunner(
           };
         } else if (!source.healthRecorded) {
           // Zero collected listings without explicit empty confirmation or
-          // prior/filtered postings is not proof of a healthy site.
+          // prior/filtered postings is not proof of a healthy site. Keep the
+          // search-source row in sync with job_sites.health = "failed" so
+          // Activity, Find jobs, and Profile › Job sites report identical
+          // failure counts.
           const existing = siteRows.get(siteId);
           if (
             existing?.health !== "needs_sign_in" &&
             existing?.health !== "blocked"
           ) {
+            source.row.state = "failed";
+            if (!source.row.message) {
+              source.row.message =
+                "No listings found; this site could not be verified.";
+            }
             siteRows.record(
               siteId,
               {

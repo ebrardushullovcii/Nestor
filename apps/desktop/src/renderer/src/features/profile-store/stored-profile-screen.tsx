@@ -52,6 +52,7 @@ interface EnabledSitesSummary {
   total: number;
   unguided: readonly BulkSiteCheckTarget[];
   blocked: readonly Pick<JobSite, "id" | "label" | "health">[];
+  unreachable: readonly Pick<JobSite, "id" | "label" | "health">[];
 }
 
 const EMPTY_ENABLED_SITES: EnabledSitesSummary = {
@@ -59,6 +60,7 @@ const EMPTY_ENABLED_SITES: EnabledSitesSummary = {
   total: 0,
   unguided: [],
   blocked: [],
+  unreachable: [],
 };
 
 /** Reads all enabled job sites (paged) while Profile › Job sites is open. */
@@ -106,11 +108,13 @@ function useEnabledSitesSummary(active: boolean): EnabledSitesSummary {
             label: site.label,
             health: site.health,
           }));
+        const unreachable = blocked.filter((site) => site.health === "failed");
         setSummary({
           loading: false,
           total: enabled.length,
           unguided,
           blocked,
+          unreachable,
         });
       } catch {
         if (live) setSummary((current) => ({ ...current, loading: false }));
@@ -430,14 +434,22 @@ export function StoredProfileScreen() {
     enabledSites.blocked.length > 3
       ? ` +${enabledSites.blocked.length - 3} more`
       : "";
+  const unreachableNames = enabledSites.unreachable
+    .slice(0, 3)
+    .map((site) => site.label)
+    .join(", ");
+  const unreachableMore =
+    enabledSites.unreachable.length > 3
+      ? ` +${enabledSites.unreachable.length - 3} more`
+      : "";
   const widespreadSiteOutage =
     enabledSites.total >= 10 &&
-    enabledSites.blocked.length / enabledSites.total >= 0.8;
+    enabledSites.unreachable.length / enabledSites.total >= 0.8;
   const bulkCheckTargets: readonly BulkSiteCheckTarget[] =
     enabledSites.unguided.length > 0
       ? enabledSites.unguided
       : widespreadSiteOutage
-        ? enabledSites.blocked.map((site) => ({
+        ? enabledSites.unreachable.map((site) => ({
             id: String(site.id),
             label: site.label,
           }))
@@ -445,24 +457,33 @@ export function StoredProfileScreen() {
   const bulkCheckActionLabel =
     enabledSites.unguided.length > 0
       ? `Check ${enabledSites.unguided.length} ${enabledSites.unguided.length === 1 ? "site" : "sites"}`
-      : widespreadSiteOutage && enabledSites.blocked.length > 0
-        ? `Retry ${enabledSites.blocked.length} ${enabledSites.blocked.length === 1 ? "site" : "sites"}`
+      : widespreadSiteOutage && enabledSites.unreachable.length > 0
+        ? `Retry ${enabledSites.unreachable.length} ${enabledSites.unreachable.length === 1 ? "site" : "sites"}`
         : "All sites verified";
   const bulkCheckActionHint =
     enabledSites.unguided.length > 0
       ? widespreadSiteOutage
         ? `Verify search rules on ${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} once your connection is back.`
         : "Verify search rules on enabled sites that don't have saved rules yet."
-      : widespreadSiteOutage && enabledSites.blocked.length > 0
-        ? `Re-check ${enabledSites.blocked.length} unreachable ${enabledSites.blocked.length === 1 ? "site" : "sites"} once your connection is back.`
+      : widespreadSiteOutage && enabledSites.unreachable.length > 0
+        ? `Re-check ${enabledSites.unreachable.length} unreachable ${enabledSites.unreachable.length === 1 ? "site" : "sites"} once your connection is back.`
         : "All enabled sites already have verified search rules.";
+  const otherAttentionCount = Math.max(
+    0,
+    enabledSites.blocked.length - enabledSites.unreachable.length,
+  );
   const widespreadOutageHint = [
-    `${enabledSites.blocked.length} of ${enabledSites.total} enabled sites couldn't be reached (${blockedNames}${blockedMore}).`,
+    `${enabledSites.unreachable.length} of ${enabledSites.total} enabled sites couldn't be reached (${unreachableNames}${unreachableMore}).`,
+    otherAttentionCount > 0
+      ? `${otherAttentionCount} other enabled ${otherAttentionCount === 1 ? "site needs" : "sites need"} sign-in or setup.`
+      : null,
     enabledSites.unguided.length > 0
       ? `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site needs" : "sites need"} search rules verified.`
       : "All enabled sites already have saved search rules.",
     "Use the Site filter below to view Needs attention or Unchecked sites.",
-  ].join(" ");
+  ]
+    .filter(Boolean)
+    .join(" ");
   const bulkSiteCheckBar =
     section === "sources" && (enabledSites.total > 0 || bulkCheck) ? (
       <section
@@ -484,7 +505,7 @@ export function StoredProfileScreen() {
                       className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
                     />
                     <span className="min-w-0 tabular-nums">
-                      {`Couldn't reach ${enabledSites.blocked.length} of ${enabledSites.total} sites — check your connection`}
+                      {`Couldn't reach ${enabledSites.unreachable.length} of ${enabledSites.total} sites — check your connection`}
                     </span>
                   </span>
                 </HintTip>
