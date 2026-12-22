@@ -1,10 +1,8 @@
 import type { LiveImageInput } from "@nestor/contracts";
-import type { LiveSharedViews } from "@nestor/live-assistant";
-import { ShareFrames, makeSampler, preview } from "./share-frames";
+import { ShareFrames, makeSampler } from "./share-frames";
 
 type Capture = () => Promise<LiveImageInput>;
 type Run = {
-  lifetime: AbortController;
   frames: ShareFrames;
   sample: ReturnType<typeof makeSampler>;
   changed: () => void;
@@ -33,7 +31,6 @@ function next(run: Run, signal: AbortSignal, ms: number) {
 export class ShareTracker {
   private run: Run | undefined;
   private busy = false;
-  private sequence = 0;
   constructor(
     private readonly capture: Capture,
     private readonly sharing: () => boolean,
@@ -47,15 +44,12 @@ export class ShareTracker {
     this.run = undefined;
     if (!run) return;
     clearTimeout(run.timer);
-    run.lifetime.abort();
     wake(run);
   }
   sync(enabled: boolean, changed: () => void) {
     if (!enabled) return this.stop();
     if (this.run) return;
-    this.sequence++;
     const run = {
-      lifetime: new AbortController(),
       frames: new ShareFrames(),
       sample: makeSampler(),
       changed,
@@ -100,57 +94,43 @@ export class ShareTracker {
       }
     }
   }
-  private requireRun(after?: string) {
-    if (!this.run)
-      throw new Error(
-        "No active share. Choose the current window or tab again.",
-      );
-    if (after && !after.startsWith(this.sequence + "."))
-      throw new Error("Share changed. Try again.");
-    return this.run;
+  private live(run: Run) {
+    return this.run === run && this.sharing();
   }
-  async collect(options: {
+  /** The clear view that was on screen at that moment, or the newest one. */
+  view(at: number) {
+    const { run } = this;
+    return run && this.live(run) ? run.frames.at(at, Date.now()) : undefined;
+  }
+  /** The clear views in order, for a task that scrolls or keeps growing. */
+  async collect({
+    signal,
+    unfolding,
+  }: {
     signal: AbortSignal;
-    after?: string;
     unfolding: boolean;
-  }): Promise<LiveSharedViews> {
-    const run = this.requireRun(options.after);
-    const { signal, after, unfolding } = options;
+  }): Promise<readonly LiveImageInput[]> {
+    const { run } = this;
+    if (!run) throw new Error("Nothing is shared.");
     signal.throwIfAborted();
     const start = Date.now();
-    const earliest = start + (unfolding ? 1750 : 0);
-    const deadline = start + 6500;
+    // A moving share never settles, so a question waits only this long for it.
+    const [settle, limit] = unfolding ? [1750, 6500] : [0, 4000];
+    const deadline = start + limit;
     const { frames } = run;
-    const sequence = this.sequence;
-    const revision = () => sequence + "." + frames.revision;
     // Require a fresh sample after the request even when a prior slide was stable.
     if (!this.busy) this.schedule(run, 0);
-    do {
+    while (Date.now() < deadline) {
       await next(run, signal, Math.max(1, deadline - Date.now()));
-      if (signal.aborted || this.run !== run || !this.sharing()) break;
+      if (signal.aborted || !this.live(run)) break;
       const now = Date.now();
-      if (now >= deadline) break;
-      if (
-        now >= earliest &&
-        revision() !== after &&
-        frames.settled(now, unfolding)
-      ) {
-        const version = revision();
-        return {
-          lifetime: run.lifetime.signal,
-          images: frames.images(),
-          version,
-          current: () =>
-            this.run === run &&
-            this.sharing() &&
-            frames.ready &&
-            revision() === version,
-          preview,
-        };
-      }
-    } while (Date.now() < deadline);
-    throw new Error(
-      "No clear, stable view yet. Try again when the shared content is visible.",
-    );
+      if (now < start + settle || now >= deadline) continue;
+      if (frames.settled(now, unfolding)) return frames.images();
+    }
+    signal.throwIfAborted();
+    const latest = frames.latest(Date.now());
+    if (!this.live(run) || !latest.length)
+      throw new Error("No clear view of the shared content yet.");
+    return latest;
   }
 }

@@ -29,11 +29,9 @@ test("speech worker requires complete PCM frames and a valid capture time", () =
     LiveSpeechWorkerOutputSchema.safeParse({
       chunk: { ...chunk, bytes: new Uint8Array() },
       text: "Hi",
+      phase: "settled",
     }).success,
   ).toBe(true);
-  expect(LiveSpeechWorkerInputSchema.safeParse({ pauseMs: -1 }).success).toBe(
-    false,
-  );
 });
 test("overlap accepts one mixture or two separate clips and returns a pair or no result", () => {
   const clip = new Float32Array(16000);

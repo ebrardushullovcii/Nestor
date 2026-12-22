@@ -5,6 +5,7 @@ import {
   type LiveExportInput,
   type LiveExportResult,
   type LiveNote,
+  type LiveOverview,
   type LiveHistoryQuery,
   type LiveReviewPage,
   type LiveLinkJob,
@@ -21,6 +22,7 @@ export interface SessionReview {
   readonly linkJob: (input: LiveLinkJob) => void;
   readonly summarize: (sessionId: string) => void;
   readonly completedRounds: () => Set<string>;
+  readonly overview: () => LiveOverview;
   readonly listSessions: (query?: LiveHistoryQuery) => LiveSession[];
   readonly getSession: (
     sessionId: string,
@@ -51,6 +53,12 @@ export function createSessionReview(
   };
   return {
     completedRounds: () => services.store.completedRounds(),
+    overview() {
+      const now = services.clock();
+      const today = new Date(now);
+      const month = new Date(today.getFullYear(), today.getMonth(), 1);
+      return services.store.overview(month.toISOString(), now);
+    },
     listSessions: (query) => services.store.listSessions(query),
     getSession: summaries.read,
     summarize: summaries.start,

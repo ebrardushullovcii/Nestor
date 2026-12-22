@@ -24,7 +24,8 @@ import {
 import { historyQuery, pageBounds, previousSummaries } from "./history";
 import { contextBatch, tailQuery } from "./context-batch";
 import { interviewReview, lookupSession } from "./call-reflections";
-import { prepChat } from "./prep-chat";
+import { callPrep, prepChat } from "./prep-chat";
+import { callOverview } from "./call-overview";
 import { inTransaction, openLiveAssistantDatabase } from "./schema";
 
 /**
@@ -37,6 +38,7 @@ export interface LiveAssistantStore {
   readonly previousSummaries: ReturnType<typeof previousSummaries>;
   readonly contextBatch: ReturnType<typeof contextBatch>;
   readonly prepChat: ReturnType<typeof prepChat>;
+  readonly overview: ReturnType<typeof callOverview>;
   readSettings(): LiveAssistantSettings;
   writeSettings(settings: LiveAssistantSettings): void;
   insertSession(session: LiveSession): void;
@@ -100,7 +102,8 @@ function prepareStatements(database: DatabaseSync) {
       "INSERT INTO transcript_lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ),
     insertTurn: sql(
-      "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      // An answer can take the place of one that began on half a question.
+      "INSERT OR REPLACE INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ),
     finishTurn: sql(
       "UPDATE turns SET answer = ?, status = ?, error = ?, first_token_ms = ?, total_ms = ? WHERE id = ?",
@@ -153,6 +156,15 @@ const rows = (
   ...args: Array<string | number>
 ) => statement.all(...args) as Row[];
 
+const recordPage = (
+  q: ReturnType<typeof prepareStatements>,
+  id: string,
+  page: Parameters<typeof pageBounds>[0],
+) => ({
+  lines: rows(q.allLines, id, ...pageBounds(page, "lines")).map(toLine),
+  turns: rows(q.allTurns, id, ...pageBounds(page, "turns")).map(toTurn),
+});
+
 export function createLiveAssistantStore(
   options: LiveAssistantStoreOptions,
 ): LiveAssistantStore {
@@ -162,10 +174,12 @@ export function createLiveAssistantStore(
   const q = prepareStatements(database);
   const interviews = interviewReview(database);
   const getSession = lookupSession(q.getSession);
+  const prep = prepChat(database);
   return {
     interviews,
     previousSummaries: previousSummaries(database),
-    prepChat: prepChat(database),
+    prepChat: prep,
+    overview: callOverview(database, SESSION_SELECT),
     contextBatch: contextBatch(database),
     readSettings: () => readSettings(q.readSettings.get() as Row | undefined),
     writeSettings: (settings) =>
@@ -210,25 +224,19 @@ export function createLiveAssistantStore(
       return inTransaction(database, () => {
         const session = getSession(id);
         if (!session) return null;
-        const lines = rows(q.allLines, id, ...pageBounds(page, "lines")).map(
-          toLine,
-        );
-        const turns = rows(q.allTurns, id, ...pageBounds(page, "turns")).map(
-          toTurn,
-        );
-        const saved = q.summary.get(id);
-        const reflection = interviews.reflection(id);
         return {
-          ...readSummary(saved),
-          ...(reflection.goal || reflection.result ? { reflection } : {}),
+          ...readSummary(q.summary.get(id)),
+          ...interviews.afterwards(id),
           session,
-          lines,
-          turns,
+          ...recordPage(q, id, page),
           notes: rows(q.allNotes, id).map(toNote),
         };
       });
     },
-    deleteSession: (id) => void q.deleteSession.run(id),
+    deleteSession: (id) => {
+      prep.clear(callPrep(id));
+      q.deleteSession.run(id);
+    },
     close: () => database.close(),
   };
 }

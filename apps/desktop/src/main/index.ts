@@ -1,5 +1,12 @@
 import { registerNeedsYouRoutes } from "./routes/needs-you";
-import { app, BaseWindow, BrowserWindow, ipcMain } from "electron";
+import {
+  app,
+  BaseWindow,
+  type BrowserWindow,
+  dialog,
+  ipcMain,
+  powerMonitor,
+} from "electron";
 import { appendFileSync, existsSync, statSync, truncateSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +24,8 @@ import {
   startupDiagnosticsPath,
 } from "./setup/desktop-startup";
 import { resolveBrandIconPaths } from "./setup/brand-icons";
+import { createAppTray } from "./setup/app-tray";
+import { hideWindow, showWindow } from "./setup/background-window";
 import { createMainWindow } from "./setup/window-shell";
 import { registerFinishedWorkWindow } from "./setup/finished-work-notifier-instance";
 import { createDeferredBackgroundInitController } from "./setup/deferred-background-init";
@@ -117,6 +126,26 @@ let liveAssistantHost: typeof LiveAssistantHost | null = null;
 const FIRST_SCREEN_FALLBACK_MS = 2_500;
 const mainWindows = new Set<BrowserWindow>();
 
+const mainWindow = () => mainWindows.values().next().value;
+const currentCall = () => liveAssistantHost?.liveAssistantCall() ?? null;
+let tray: ReturnType<typeof createAppTray> = null;
+/** Set when the computer shuts down or logs out: no questions then. */
+let systemStopping = false;
+
+async function confirmCallEnd(): Promise<boolean> {
+  app.focus({ steal: true });
+  const { response } = await dialog.showMessageBox({
+    type: "question",
+    message: "End the call and quit Nestor?",
+    detail: "A call is running. Its transcript and answers so far are saved.",
+    buttons: ["End call and quit", "Keep the call"],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  return response === 0;
+}
+
 function destroyRemainingWindows(): void {
   for (const win of BaseWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
@@ -157,7 +186,21 @@ const quitLifecycle = createQuitLifecycleController({
   firstScreenFallbackMs: FIRST_SCREEN_FALLBACK_MS,
   shutdownTimeoutMs: jobFinderShutdownTimeoutMs,
   deferredBackgroundInit,
-  getMainWindowCloseGuard,
+  getMainWindowCloseGuard: () => {
+    const guard = getMainWindowCloseGuard();
+    return {
+      needsQuitConfirmation: () => guard.needsQuitConfirmation(),
+      confirmQuit: () => {
+        // Its question is asked inside the window, which may be hidden.
+        showWindow(mainWindow());
+        return guard.confirmQuit();
+      },
+    };
+  },
+  call: {
+    running: () => !systemStopping && !!currentCall(),
+    confirmEnd: confirmCallEnd,
+  },
   countOpenAppWindows: () => {
     let open = 0;
     for (const win of mainWindows) {
@@ -247,6 +290,7 @@ function loadLiveAssistantRoutes(): Promise<void> {
     import("./live-assistant/live-assistant-host"),
   ]).then(([{ registerLiveAssistantRoutes }, hostModule]) => {
     liveAssistantHost = hostModule;
+    hostModule.onLiveAssistantCall(() => tray?.update());
     registerLiveAssistantRoutes(ipcMain, currentDir);
     recordStartupDiagnostic("Live Assistant routes registered");
   });
@@ -254,7 +298,13 @@ function loadLiveAssistantRoutes(): Promise<void> {
 
 function createMainWindowSafely(): BrowserWindow | null {
   try {
-    const window = createMainWindow(currentDir);
+    const window = createMainWindow(currentDir, (closing, event) => {
+      // Without an icon to bring it back, closing still quits.
+      if (!tray || quitLifecycle.quitting()) return false;
+      event.preventDefault();
+      hideWindow(closing, !!currentCall());
+      return true;
+    });
     attachEmbeddedBrowserWhenLoaded(window);
     registerFinishedWorkWindow(window);
     return window;
@@ -324,16 +374,7 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on("second-instance", () => {
-  const existingWindow = mainWindows.values().next().value;
-  if (!existingWindow) {
-    return;
-  }
-
-  if (existingWindow.isMinimized()) {
-    existingWindow.restore();
-  }
-  existingWindow.show();
-  existingWindow.focus();
+  showWindow(mainWindow());
 });
 
 void app
@@ -348,8 +389,15 @@ void app
       if (brandIcons) app.dock?.setIcon(brandIcons.appIcon);
     }
     recordStartupDiagnostic("creating main window");
-    const mainWindow = createMainWindowSafely();
-    if (!mainWindow) {
+    tray = createAppTray({
+      open: () => showWindow(mainWindow()),
+      call: currentCall,
+    });
+    powerMonitor.on("shutdown", () => {
+      systemStopping = true;
+    });
+    const firstWindow = createMainWindowSafely();
+    if (!firstWindow) {
       return;
     }
     recordStartupDiagnostic("main window created");
@@ -365,7 +413,7 @@ void app
     ipcMain.on("system:first-screen-shown", () =>
       deferredBackgroundInit.schedule(),
     );
-    armBackgroundServices(mainWindow);
+    armBackgroundServices(firstWindow);
     // Start the lightweight SQLite Daily run scheduler after the main window
     // exists (only reads 1 row and arms a timer unless a catch-up run is due).
     scheduleDailyRunStartup(250);
@@ -390,10 +438,13 @@ void app
     configureMediaPermissions();
 
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        const window = createMainWindowSafely();
-        if (window) armBackgroundServices(window);
+      const existing = mainWindow();
+      if (existing) {
+        if (!existing.isVisible()) showWindow(existing);
+        return;
       }
+      const window = createMainWindowSafely();
+      if (window) armBackgroundServices(window);
     });
   })
   .catch((error) => {

@@ -136,6 +136,7 @@ export function activeShortcut(
 
 export function shortcutConflict(reason: LiveHotkeyConflict["reason"]) {
   if (reason === "duplicate") return "Already used by another action.";
-  if (reason === "in_use") return "Another app holds this shortcut.";
+  if (reason === "system") return "macOS uses this shortcut.";
+  if (reason === "in_use") return "Another app uses this shortcut.";
   return "Invalid shortcut. Try " + editableShortcut("Alt+Shift+A") + ".";
 }

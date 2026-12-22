@@ -1,0 +1,74 @@
+import { ChevronDown, ChevronUp } from "lucide-react";
+import { Popover } from "radix-ui";
+import { useState } from "react";
+import { Button } from "@renderer/components/ui/button";
+import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/utils";
+import { callStatus, LISTENING } from "../session/call-status";
+import { useLiveValue } from "../state/live-store";
+import { dragRegion } from "./popup-view";
+import { RecentTranscript } from "./recent-transcript";
+
+/** The call's name, and whether Nestor is listening: press that to read the last lines. */
+export function PopupHeader({ title }: { title: string }) {
+  const status = useLiveValue(callStatus);
+  const [open, setOpen] = useState(false);
+  const Chevron = open ? ChevronUp : ChevronDown;
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Anchor asChild>
+        <header className="flex shrink-0 items-center gap-2">
+          <HintTip content={title}>
+            <h1
+              style={dragRegion}
+              className="min-w-0 flex-1 truncate py-1 text-(length:--text-small) font-semibold"
+            >
+              {title}
+            </h1>
+          </HintTip>
+          <HintTip
+            content={open ? "Hide the transcript" : "Read the latest lines"}
+            align="end"
+          >
+            <Popover.Trigger asChild>
+              <Button
+                size="xs"
+                variant="ghost"
+                // The chevron ends where the conversation does.
+                className="-mr-1.5"
+                aria-label={status + ". Latest transcript"}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-2 rounded-full",
+                    status && LISTENING.has(status)
+                      ? "bg-primary"
+                      : "bg-(--warning-text)",
+                  )}
+                />
+                {status}
+                <Chevron />
+              </Button>
+            </Popover.Trigger>
+          </HintTip>
+        </header>
+      </Popover.Anchor>
+      <Popover.Portal>
+        <Popover.Content
+          aria-label="Latest transcript"
+          align="start"
+          sideOffset={4}
+          collisionPadding={8}
+          className={cn(
+            POPOVER_SURFACE_CLASS,
+            "static w-(--radix-popover-trigger-width) p-2.5",
+          )}
+        >
+          <RecentTranscript off={status === "Audio off"} />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}

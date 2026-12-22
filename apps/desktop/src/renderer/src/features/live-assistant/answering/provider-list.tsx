@@ -20,7 +20,7 @@ import { useProviders } from "./use-providers";
 type Providers = ReturnType<typeof useProviders>;
 
 export const PROVIDER_NOTE =
-  "Add an API key to use that provider's models. Keys are encrypted on this device and only sent to that provider.";
+  "Add an API key to use that provider's models. The provider may charge you for what Nestor asks it. Keys are encrypted on this device and only sent to that provider.";
 
 function statusLine(item: LiveProviderStatus) {
   const models = item.models ? ` · ${item.models} models` : "";

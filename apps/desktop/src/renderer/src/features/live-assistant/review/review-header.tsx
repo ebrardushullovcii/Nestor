@@ -1,7 +1,5 @@
 import { LIVE_INTERVIEWS, type LiveSessionRecord } from "@nestor/contracts";
-import { useState } from "react";
-import { Button } from "@renderer/components/ui/button";
-import { Settings2 } from "lucide-react";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { ReviewActions } from "./review-actions";
 import { JobPicker } from "../prep/job-picker";
 
@@ -13,43 +11,30 @@ type HeaderProps = {
 };
 
 export function ReviewHeader({ session, run, onLink, onDelete }: HeaderProps) {
-  const [details, setDetails] = useState(false);
   return (
-    <>
-      <header className="flex flex-wrap items-center justify-between gap-2">
+    <header className="grid gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <CallType session={session} />
-        <Button
-          size="xs"
-          variant="ghost"
-          aria-expanded={details}
-          onClick={() => setDetails(!details)}
-        >
-          <Settings2 />
-          {details ? "Close details" : "Call details"}
-        </Button>
-      </header>
-      {details ? (
-        <div className="grid gap-2">
-          {session.context ? (
-            <p className="text-sm text-muted-foreground">{session.context}</p>
-          ) : null}
-          {session.endedAt && session.job ? (
-            <LinkCall session={session} run={run} onLink={onLink} />
-          ) : null}
-          <ReviewActions sessionId={session.id} run={run} onDelete={onDelete} />
-        </div>
-      ) : null}
-      {session.endedAt && !session.job ? (
+        <ReviewActions sessionId={session.id} run={run} onDelete={onDelete} />
+      </div>
+      {session.endedAt ? (
         <LinkCall session={session} run={run} onLink={onLink} />
       ) : null}
-    </>
+      {session.context ? (
+        <Disclosure summary="Your notes for this call" className="-ml-2">
+          <p className="max-h-60 overflow-y-auto px-2 text-sm whitespace-pre-wrap text-foreground-soft">
+            {session.context}
+          </p>
+        </Disclosure>
+      ) : null}
+    </header>
   );
 }
 
 function CallType({ session }: { session: LiveSessionRecord["session"] }) {
   return (
     <p className="text-xs text-muted-foreground">
-      {session.status === "interrupted" ? "Interrupted" : "Saved"} ·{" "}
+      {session.status === "interrupted" ? "Cut off" : "Saved"} ·{" "}
       {new Date(session.startedAt).toLocaleString(undefined, {
         dateStyle: "medium",
         timeStyle: "short",

@@ -1,63 +1,46 @@
-import { RoundProgress } from "./round-progress";
-import { InterviewTimeline } from "./call-timeline";
-import { ReviewHeader } from "./review-header";
-import type { LiveSessionRecord } from "@nestor/contracts";
-import { useReview } from "./use-history";
-import { memo, useState } from "react";
-import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { MeetingSummary } from "./meeting-summary";
-import { useLiveValue } from "../state/live-store";
-
+import type { LiveJobLink, LiveSessionRecord } from "@nestor/contracts";
+import { CalendarPlus } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { TranscriptList } from "../session/transcript-list";
-import { TurnCard } from "../session/turn-card";
-import { NoteForm } from "./note-form";
+import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { hasInterviewer } from "../answering/asked-by";
 import { CALL_TAB, CALL_TABS } from "../shell/call-styles";
 import { LoadingNote } from "../shell/loading-note";
+import { Conversation } from "./conversation";
+import { FollowUp } from "./follow-up";
+import { MeetingSummary } from "./meeting-summary";
+import { NextTime } from "./next-time";
+import { NoteForm } from "./note-form";
+import { ReviewHeader } from "./review-header";
+import { useReview } from "./use-history";
 
-const Answer = memo(TurnCard);
-const Transcript = memo(TranscriptList);
-function ReviewAnswers({ record }: { record: LiveSessionRecord }) {
-  return (
-    <section aria-label="Answers" className="grid gap-3">
-      {record.turns.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          No questions were answered.
-        </p>
-      ) : null}
-      {record.turns.map((turn) => (
-        <Answer review key={turn.id} turn={turn} />
-      ))}
-    </section>
-  );
-}
+const TABS = ["Summary", "Conversation", "Notes"] as const;
+type Run = (action: () => Promise<unknown>) => void;
 
-/** One past call: its answers, notes and transcript, with export and delete. */
-export function SessionReview(props: {
+interface ReviewProps {
   sessionId: string;
   historyVersion: number;
-  justEnded: boolean;
   onDelete: () => void;
   onLink: (session: LiveSessionRecord["session"]) => void;
-}) {
-  const auto = useLiveValue((view) => view.settings.autoSummary);
-  const [tab, select] = useState<
-    "Timeline" | "Transcript" | "Answers" | "Notes" | "Summary"
-  >(props.justEnded ? (auto ? "Summary" : "Timeline") : "Transcript");
-  const { record, error, setError, reload, more, busy } = useReview(
-    props.sessionId,
-    props.historyVersion,
-  );
-  const run = (action: () => Promise<unknown>) => {
+  addRound: (job: LiveJobLink) => void;
+}
+
+/** One past call: its summary and next steps, the conversation, and notes. */
+export function SessionReview(props: ReviewProps) {
+  const review = useReview(props.sessionId, props.historyVersion);
+  const { record, error, setError } = review;
+  const run: Run = (action) => {
     setError(null);
     action().catch((reason: unknown) =>
       setError(reason instanceof Error ? reason.message : String(reason)),
     );
   };
-  if (!record) return <LoadingCall error={error} reload={reload} />;
+  if (!record) return <LoadingCall error={error} reload={review.reload} />;
+  const { lineCount, turnCount } = record.session;
+  const empty = !lineCount && !turnCount && !record.notes.length;
   return (
     <article
-      className="grid min-w-0 content-start gap-3 p-4 [overflow-wrap:anywhere]"
+      className="grid min-w-0 content-start gap-4 p-4 [overflow-wrap:anywhere]"
       aria-label={record.session.title}
     >
       <ReviewHeader
@@ -71,6 +54,33 @@ export function SessionReview(props: {
           {error}
         </p>
       ) : null}
+      {empty ? (
+        <p className="text-sm text-foreground-soft">
+          Nothing was said, asked or noted in this call, so there is nothing to
+          review.
+        </p>
+      ) : (
+        <ReviewTabs
+          record={record}
+          review={review}
+          run={run}
+          addRound={props.addRound}
+        />
+      )}
+    </article>
+  );
+}
+
+function ReviewTabs(props: {
+  record: LiveSessionRecord;
+  review: ReturnType<typeof useReview>;
+  run: Run;
+  addRound: ReviewProps["addRound"];
+}) {
+  const { record, review, run, addRound } = props;
+  const [tab, select] = useState<(typeof TABS)[number]>("Summary");
+  return (
+    <>
       <SegmentedControl
         label="Review sections"
         value={tab}
@@ -78,100 +88,75 @@ export function SessionReview(props: {
         variant="tabs"
         className={`${CALL_TABS} -mx-4 w-[calc(100%+2rem)]`}
         segmentClassName={CALL_TAB}
-        options={(
-          ["Timeline", "Transcript", "Answers", "Notes", "Summary"] as const
-        ).map((value) => ({ value, label: value }))}
+        options={TABS.map((value) => ({ value, label: value }))}
       />
-      {tab === "Timeline" ? <InterviewTimeline record={record} /> : null}
+      {/* Kept mounted, so an unsaved draft survives a look at the conversation. */}
       <div hidden={tab !== "Summary"}>
-        <RoundProgress key={record.session.id} record={record} />
+        <div className="grid gap-6">
+          <MeetingSummary record={record} run={run} />
+          <NextSteps record={record} addRound={addRound} />
+        </div>
       </div>
-      {tab === "Summary" ? <MeetingSummary record={record} run={run} /> : null}
-      <ReviewContent
-        tab={tab}
-        record={record}
-        busy={busy}
-        more={more}
-        reload={reload}
-      />
-    </article>
-  );
-}
-
-function ReviewContent({
-  tab,
-  record,
-  busy,
-  more,
-  reload,
-}: { tab: string; record: LiveSessionRecord } & Pick<
-  ReturnType<typeof useReview>,
-  "busy" | "more" | "reload"
->) {
-  return (
-    <>
-      <div hidden={tab !== "Answers"}>
-        <ReviewAnswers record={record} />
-        {record.turns.length < record.session.turnCount ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => more("turns")}
-          >
-            Load more answers
-          </Button>
-        ) : null}
-      </div>
+      {tab === "Conversation" ? (
+        <Conversation record={record} busy={review.busy} more={review.more} />
+      ) : null}
       <div hidden={tab !== "Notes"}>
-        <section aria-label="Notes" className="grid gap-2">
-          <h3 className="sr-only">Notes</h3>
-          <ul className="grid gap-1 text-sm">
-            {record.notes.map((note) => (
-              <li key={note.id}>{note.body}</li>
-            ))}
-          </ul>
-          <NoteForm sessionId={record.session.id} onAdded={reload} />
-        </section>
-      </div>
-      <div hidden={tab !== "Transcript"}>
-        <section aria-label="Transcript" className="grid gap-2">
-          <h3 className="sr-only">Transcript</h3>
-          <Transcript lines={record.lines} empty="Nothing was transcribed." />
-          {record.lines.length < record.session.lineCount ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => more("lines")}
-            >
-              Load more transcript
-            </Button>
+        <section aria-label="Notes" className="grid max-w-[75ch] gap-3">
+          {record.notes.length ? (
+            <ul className="grid gap-2 text-sm leading-6">
+              {record.notes.map((note) => (
+                <li key={note.id}>{note.body}</li>
+              ))}
+            </ul>
           ) : null}
+          <NoteForm sessionId={record.session.id} onAdded={review.reload} />
         </section>
       </div>
     </>
   );
 }
 
-function LoadingCall({
-  error,
-  reload,
-}: {
-  error: string | null;
-  reload: () => void;
+/** What usually follows an interview. Nothing to do after a general call. */
+function NextSteps(props: {
+  record: LiveSessionRecord;
+  addRound: ReviewProps["addRound"];
 }) {
-  if (!error)
+  const { record, addRound } = props;
+  const { session } = record;
+  if (!session.endedAt || !hasInterviewer(session)) return null;
+  const { job } = session;
+  return (
+    <section aria-label="Next steps" className="grid gap-4">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) pt-4">
+        <h2 className="text-(length:--text-title) font-semibold text-(--text-headline)">
+          Next steps
+        </h2>
+        {job ? (
+          <Button size="sm" variant="outline" onClick={() => addRound(job)}>
+            <CalendarPlus />
+            Prepare the next round
+          </Button>
+        ) : null}
+      </div>
+      {session.lineCount ? <FollowUp record={record} /> : null}
+      <NextTime record={record} />
+    </section>
+  );
+}
+
+function LoadingCall(props: { error: string | null; reload: () => void }) {
+  if (!props.error)
     return (
-      <LoadingNote className="text-sm text-muted-foreground">
+      <LoadingNote className="p-4 text-sm text-muted-foreground">
         Loading call…
       </LoadingNote>
     );
   return (
-    <p role="status" className="text-sm text-muted-foreground">
-      <Button variant="outline" onClick={reload}>
-        Retry loading call
+    <div role="alert" className="flex items-center gap-2 p-4 text-sm">
+      {props.error}
+      <Button size="sm" variant="outline" onClick={props.reload}>
+        Retry
       </Button>
-    </p>
+    </div>
   );
 }

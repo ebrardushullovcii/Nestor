@@ -1,216 +1,204 @@
-import { screenshotLabel } from "../session/screenshot-label";
 import {
-  GripHorizontal,
-  MousePointerClick,
-  PanelLeftClose,
-  PanelLeftOpen,
-  ExternalLink,
-  PanelRight,
-  SlidersHorizontal,
-  CircleStop,
   Camera,
-  Contrast,
-  Sun,
+  CircleStop,
+  Ellipsis,
+  Minus,
   Pause,
   Play,
   Sparkles,
-  Minus,
 } from "lucide-react";
+import { Popover } from "radix-ui";
+import { useRef, useState } from "react";
 import type { LiveHotkeyAction, LivePopupView } from "@nestor/contracts";
-import { useLiveValue } from "../state/live-store";
-import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
-import { Button } from "@renderer/components/ui/button";
+import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
-import { PopupSettings, type PopupControls } from "./popup-settings";
-import { toolbarVariants } from "./popup-view";
+import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
+import type { LiveViewState } from "../state/apply-live-event";
+import { MoreMenu } from "./more-menu";
+import { RestoreToolbar, ToolbarGrip } from "./strip-window";
+import { StripButton } from "./strip-button";
+import { popupCommand, toolbarVariants } from "./popup-view";
 
 type Props = {
-  toolOnly: boolean;
+  /** The strip is a window of its own. */
+  floating: boolean;
   collapsed: boolean;
-  view: PopupControls;
+  /** The floating strip's menu is open, on this side of it. */
+  menu: "left" | "right" | undefined;
+  view: Pick<LiveViewState, "settings" | "session" | "status">;
   appearance: LivePopupView;
-  error: (message: string) => void;
+  /** Shows a failed action in the popup. */
+  problem: (message: string) => void;
 };
 
-function useCameraHint() {
-  return (
-    useLiveValue((state) => screenshotLabel(state.meeting)) ??
-    "Screenshot and answer"
-  );
-}
-
-export function PopupToolbar({
-  view,
-  appearance,
-  error,
-  toolOnly,
-  collapsed,
-}: Props) {
-  const cameraHint = useCameraHint();
-  if (toolOnly && appearance === "click-through") return <RestoreToolbar />;
-  const paused = view.session?.status === "paused";
-  const { run, hint } = actions(view, error);
-  const pause = paused ? "Resume transcription" : "Pause transcription";
-  return (
-    <aside
-      aria-label="Popup controls"
-      role="toolbar"
-      aria-orientation="vertical"
-      className={toolbarVariants({ layout: toolOnly ? "floating" : "docked" })}
-    >
-      {toolOnly ? <ToolbarGrip /> : null}
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        aria-label="Hide popup"
-        title={hint("Hide popup and toolbar. Keep pins.", "toggle_popup")}
-        onClick={() => run("toggle_popup")}
-      >
-        <Minus />
-      </Button>
-      <LayoutButton action={collapsed ? "expand" : "collapse"} />
-      <LayoutButton action={toolOnly ? "dock" : "detach"} />
-      {toolOnly ? (
-        <LayoutButton action="settings" />
-      ) : (
-        <PopupSettings view={view} />
-      )}
-      <div className="my-1 h-px w-5 bg-(--surface-panel-border)" />
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        aria-label="Screenshot and answer"
-        title={hint(cameraHint, "screenshot_and_answer")}
-        onClick={() => run("screenshot_and_answer")}
-      >
-        <Camera />
-      </Button>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        aria-label="Answer now"
-        title={hint("Answer the live question now", "answer_now")}
-        onClick={() => run("answer_now")}
-      >
-        <Sparkles />
-      </Button>
-      <Button
-        size="icon-sm"
-        variant={paused ? "secondary" : "ghost"}
-        aria-label={pause}
-        title={hint(pause, "toggle_pause")}
-        onClick={() => run("toggle_pause")}
-      >
-        {paused ? <Play /> : <Pause />}
-      </Button>
-      <VisibilityButton appearance={appearance} />
-      <LayoutButton action="end" />
-    </aside>
-  );
-}
-
-function ToolbarGrip() {
-  return (
-    <div
-      className="grid w-full place-items-center py-1"
-      style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
-      title="Drag toolbar"
-    >
-      <GripHorizontal className="size-4" />
-    </div>
-  );
-}
-function RestoreToolbar() {
-  return (
-    <aside className="flex w-full flex-col items-center gap-3 py-2">
-      <ToolbarGrip />
-      <button
-        type="button"
-        aria-label="Turn off click-through"
-        title="Restore popup controls"
-        className="focus-ring mx-1 flex flex-1 flex-col items-center justify-center gap-3 rounded-lg bg-primary-fill px-2 text-primary-fill-foreground"
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={() => void window.nestor.liveAssistant.setPopupView("restore")}
-      >
-        <MousePointerClick className="size-5" />
-        <span className="text-sm font-semibold [writing-mode:vertical-rl]">
-          Restore popups
-        </span>
-      </button>
-    </aside>
-  );
-}
-
-function VisibilityButton({ appearance }: Pick<Props, "appearance">) {
-  const dim = appearance === "normal";
-  const label = dim ? "Dim all popups" : "Show all popups";
-  return (
-    <Button
-      size="icon-sm"
-      variant="ghost"
-      onPointerDown={(event) => event.stopPropagation()}
-      aria-label={label}
-      title={dim ? label : "Restore full opacity · Esc"}
-      onClick={() =>
-        void window.nestor.liveAssistant.setPopupView(dim ? "dim" : "restore")
-      }
-    >
-      {dim ? <Contrast /> : <Sun />}
-    </Button>
-  );
-}
-
-const layouts = {
-  collapse: [
-    "Collapse answers",
-    PanelLeftClose,
-    "Collapse answers and keep the toolbar visible",
-  ],
-  expand: ["Show answers", PanelLeftOpen, "Show the answers window"],
-  detach: ["Detach toolbar", ExternalLink, "Detach into a floating toolbar"],
-  dock: ["Dock toolbar", PanelRight, "Dock beside answers"],
-  settings: ["Quick settings", SlidersHorizontal, "Quick settings"],
-  end: [
-    "End call",
-    CircleStop,
-    "End Live Assistant and save this interview for review",
-  ],
-} as const;
-function LayoutButton({ action }: { action: keyof typeof layouts }) {
-  const [label, Icon, description] = layouts[action];
-  return (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      className={cn(
-        action === "end" && "mt-auto text-destructive hover:text-destructive",
-      )}
-      title={description}
-      aria-label={label}
-      onClick={() =>
-        void window.nestor.liveAssistant.setPopupView({ toolbar: action })
-      }
-    >
-      <Icon />
-    </Button>
-  );
-}
-
-function actions(view: PopupControls, error: Props["error"]) {
-  const run = (action: LiveHotkeyAction) => {
-    error("");
-    void window.nestor.liveAssistant
-      .runAction(action)
-      .catch((reason: unknown) => {
-        error(
-          reason instanceof Error
-            ? reason.message
-            : "Couldn’t run this action.",
-        );
-      });
+function useStrip({ view, problem }: Props) {
+  const attempt = (action: Promise<void>) => {
+    problem("");
+    void action.catch((reason: unknown) =>
+      problem(reason instanceof Error ? reason.message : "That didn’t work."),
+    );
   };
-  function hint(label: string, action: LiveHotkeyAction) {
-    return shortcutHint(label, activeShortcut(view, action));
-  }
-  return { run, hint };
+  const shortcut = (action: LiveHotkeyAction) => activeShortcut(view, action);
+  return {
+    run: (action: LiveHotkeyAction) =>
+      attempt(window.nestor.liveAssistant.runAction(action)),
+    addScreenshot: () => attempt(window.nestor.liveAssistant.addScreenshot()),
+    shortcut,
+    hint: (label: string, action: LiveHotkeyAction) =>
+      shortcutHint(label, shortcut(action)),
+  };
+}
+type Strip = ReturnType<typeof useStrip>;
+
+/** The call: take a picture, get an answer, pause. */
+function CallButtons({ strip, ...props }: Props & { strip: Strip }) {
+  const { floating, view } = props;
+  const paused = view.session?.status === "paused";
+  return (
+    <>
+      <StripButton
+        icon={Camera}
+        name="Screenshot"
+        label="Add a screenshot to the chat box"
+        hint={
+          "Adds a picture of your screen to the chat box. " +
+          strip.hint("Answer it right away", "screenshot_and_answer")
+        }
+        floating={floating}
+        onClick={strip.addScreenshot}
+      />
+      <StripButton
+        look="main"
+        icon={Sparkles}
+        name="Answer"
+        label="Answer now"
+        hint={strip.hint("Answer what they said so far", "answer_now")}
+        floating={floating}
+        onClick={() => strip.run("answer_now")}
+      />
+      <StripButton
+        icon={paused ? Play : Pause}
+        name={paused ? "Resume" : "Pause"}
+        label={paused ? "Resume listening" : "Pause listening"}
+        aria-pressed={paused}
+        hint={strip.hint(
+          paused ? "Resume listening" : "Pause listening",
+          "toggle_pause",
+        )}
+        floating={floating}
+        onClick={() => strip.run("toggle_pause")}
+      />
+    </>
+  );
+}
+
+function More({ strip, ...props }: Props & { strip: Strip }) {
+  const { floating, collapsed, appearance } = props;
+  const [open, setOpen] = useState(false);
+  const chosen = useRef(false);
+  const button = (
+    <StripButton
+      icon={Ellipsis}
+      name="More"
+      label="More popup actions"
+      aria-haspopup="menu"
+      aria-expanded={floating ? !!props.menu : open}
+      hint="Job notes, dim, move and settings"
+      floating={floating}
+      {...(floating ? { onClick: () => popupCommand("menu") } : {})}
+    />
+  );
+  if (floating) return button;
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger asChild>{button}</Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          side="left"
+          align="end"
+          sideOffset={8}
+          collisionPadding={8}
+          // Back to the button after Escape, but not over what an item opened.
+          onCloseAutoFocus={(event) => {
+            if (chosen.current) event.preventDefault();
+            chosen.current = false;
+          }}
+          className={cn(
+            POPOVER_SURFACE_CLASS,
+            "static max-h-(--radix-popover-content-available-height) w-60",
+          )}
+        >
+          <MoreMenu
+            {...strip}
+            collapsed={collapsed}
+            notes={!!props.view.session?.job}
+            detached={false}
+            appearance={appearance}
+            close={(picked) => {
+              chosen.current = picked;
+              setOpen(false);
+            }}
+          />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+export function PopupToolbar(props: Props) {
+  const { floating, menu, collapsed, appearance } = props;
+  const strip = useStrip(props);
+  if (floating && appearance === "click-through") return <RestoreToolbar />;
+  return (
+    <>
+      <aside
+        aria-label="Popup controls"
+        role="toolbar"
+        aria-orientation="vertical"
+        className={cn(
+          toolbarVariants({ layout: floating ? "floating" : "docked" }),
+          menu === "left" && "order-last",
+        )}
+      >
+        {floating ? <ToolbarGrip /> : null}
+        <CallButtons {...props} strip={strip} />
+        <div className="min-h-1 flex-1" />
+        <StripButton
+          icon={Minus}
+          name="Hide"
+          label="Hide popup"
+          hint={strip.hint("Hide the popup", "toggle_popup")}
+          floating={floating}
+          onClick={() => strip.run("toggle_popup")}
+        />
+        <More {...props} strip={strip} />
+        <StripButton
+          look="end"
+          icon={CircleStop}
+          name="End"
+          label="End call"
+          hint="End the call and save it"
+          floating={floating}
+          onClick={() => popupCommand("end")}
+        />
+      </aside>
+      {floating && menu ? (
+        <div
+          className={cn(
+            "min-w-0 flex-1 overflow-y-auto border-(--surface-panel-border)",
+            menu === "left" ? "border-r" : "border-l",
+          )}
+        >
+          <MoreMenu
+            {...strip}
+            collapsed={collapsed}
+            notes={!!props.view.session?.job}
+            detached
+            appearance={appearance}
+            close={() => popupCommand("menu")}
+          />
+        </div>
+      ) : null}
+    </>
+  );
 }

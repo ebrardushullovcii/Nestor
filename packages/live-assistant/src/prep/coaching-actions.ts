@@ -1,4 +1,5 @@
 import {
+  LiveFollowUpSchema,
   LiveSpeakerEditSchema,
   LiveReflectionSchema,
   LiveStartSessionInputSchema,
@@ -27,6 +28,7 @@ export function coaching({
   | "startSession"
   | "practice"
   | "draftEmail"
+  | "saveFollowUp"
   | "markPart"
   | "compactContext"
   | "editSpeaker"
@@ -45,10 +47,17 @@ export function coaching({
         throw new Error("End the call before starting practice.");
       return coach.practice(input);
     },
-    draftEmail(id) {
+    async draftEmail(sessionId) {
       if (session.current())
         throw new Error("End the call before drafting an email.");
-      return coach.draftEmail(id);
+      const text = await coach.draftEmail(sessionId);
+      interviews.saveFollowUp({ sessionId, text });
+      services.emit({ type: "history" });
+      return text;
+    },
+    saveFollowUp(input) {
+      interviews.saveFollowUp(LiveFollowUpSchema.parse(input));
+      services.emit({ type: "history" });
     },
     markPart: (input) => pipelines.parts.mark(input),
     compactContext() {

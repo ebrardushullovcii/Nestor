@@ -2,6 +2,7 @@ import { memo } from "react";
 import { InterviewJobs, type JobNavigation } from "./job-list";
 import {
   Plus,
+  LayoutDashboard,
   PanelLeft,
   AudioLines,
   Settings,
@@ -17,7 +18,13 @@ import {
 import type { useWorkspaceSidebar } from "@renderer/components/workspace/use-workspace-sidebar";
 import { useWorkspaceShortcuts } from "@renderer/components/workspace/use-workspace-shortcuts";
 
-export type LiveTab = "interviews" | "prep" | "call" | "review" | "settings";
+export type LiveTab =
+  | "interviews"
+  | "schedule"
+  | "prep"
+  | "call"
+  | "review"
+  | "settings";
 
 export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
   tab: LiveTab;
@@ -69,6 +76,13 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
         />
       }
     >
+      <SidebarDestination
+        rail={rail}
+        active={props.tab === "interviews"}
+        icon={LayoutDashboard}
+        label="Overview"
+        onSelect={() => props.select("interviews")}
+      />
       {rail && props.nav.active ? (
         <SidebarDestination
           rail

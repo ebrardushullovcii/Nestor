@@ -1,5 +1,7 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import type {
   AiReasoningEffort,
+  LiveLocalModel,
   LiveModelChoice,
   LiveModelSettings,
 } from "@nestor/contracts";
@@ -28,11 +30,22 @@ const SURFACE = cn(
   // Radix places the content's own wrapper, so the shared shell stays in flow.
   "static @container h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(32rem,calc(100vw-1rem))] overflow-hidden",
 );
+/** With nothing to list there is no empty space for a list. */
+const surface = (choices: readonly LiveModelChoice[] | undefined) =>
+  cn(SURFACE, choices?.length === 0 && "h-auto");
 const PANES =
   "grid h-full grid-cols-[auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] [grid-template-areas:'rail_list'_'rail_effort'] @min-[28rem]:grid-cols-[auto_minmax(0,1fr)_10rem] @min-[28rem]:grid-rows-1 @min-[28rem]:[grid-template-areas:'rail_list_effort']";
 
-/** The catalog decides where and in which format the model is called. */
-function choose(item: LiveModelChoice) {
+/**
+ * The catalog decides where and in which format the model is called. `local`
+ * is the development proxy's current model, which saved settings never hold.
+ */
+function choose(item: LiveModelChoice, local: LiveLocalModel | undefined) {
+  if (local)
+    return void window.nestor.liveAssistant.chooseLocalModel({
+      ...local,
+      model: item.model,
+    });
   void window.nestor.liveAssistant.updateSettings({
     answer: {
       providerId: item.providerId,
@@ -43,7 +56,15 @@ function choose(item: LiveModelChoice) {
   });
 }
 
-function chooseEffort(reasoningEffort: AiReasoningEffort) {
+function chooseEffort(
+  reasoningEffort: AiReasoningEffort,
+  local: LiveLocalModel | undefined,
+) {
+  if (local)
+    return void window.nestor.liveAssistant.chooseLocalModel({
+      ...local,
+      reasoningEffort,
+    });
   void window.nestor.liveAssistant.updateSettings({
     answer: { reasoningEffort },
   });
@@ -99,52 +120,67 @@ function Trigger(props: {
     (level) => level.value === props.current.reasoningEffort,
   );
   return (
-    <Popover.Trigger asChild>
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        className="max-w-52 min-w-0 shrink-0 gap-1 px-1 text-xs font-medium text-foreground-soft"
-        title={
-          props.note ??
-          "Answer model and effort. The whole call so far goes to the model you pick."
-        }
-      >
-        {props.note ? (
-          <TriangleAlert aria-hidden className="size-3 shrink-0 text-warning" />
-        ) : null}
-        <span className="truncate">
-          {props.saved?.label ?? modelLabel(props.current.model)}
-        </span>
-        {props.saved?.reasoning !== false && effort ? (
-          <span className="shrink-0 font-normal text-muted-foreground">
-            {effort.label}
+    <HintTip
+      content={
+        props.note ??
+        "Answer model and effort. The whole call so far goes to the model you pick."
+      }
+      side="top"
+    >
+      <Popover.Trigger asChild>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          className="-ml-1 max-w-52 min-w-0 shrink gap-1 px-1 text-xs font-medium text-foreground-soft"
+        >
+          {props.note ? (
+            <TriangleAlert
+              aria-hidden
+              className="size-3 shrink-0 text-warning"
+            />
+          ) : null}
+          <span className="truncate">
+            {props.saved?.label ?? modelLabel(props.current.model)}
           </span>
-        ) : null}
-        <ChevronDown aria-hidden className="size-3 shrink-0" />
-      </Button>
-    </Popover.Trigger>
+          {props.saved?.reasoning !== false && effort ? (
+            <span className="shrink-0 font-normal text-muted-foreground">
+              {effort.label}
+            </span>
+          ) : null}
+          <ChevronDown aria-hidden className="size-3 shrink-0" />
+        </Button>
+      </Popover.Trigger>
+    </HintTip>
   );
 }
 
 /** Switch the answer model or its effort mid-call; the whole call so far goes to the new model. */
 export function ModelSwitch() {
-  const current = useLiveValue((view) => view.settings.answer);
+  const answer = useLiveValue((view) => view.settings.answer);
+  const local = useLiveValue((view) => view.status.answer.local);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [maker, setMaker] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const { choices, failed } = useModelChoices(open);
-  if (!current) return null;
+  if (!answer) return null;
+  const current: LiveModelSettings = local
+    ? { ...answer, ...local, providerId: "custom" }
+    : answer;
   const saved = choices?.find(
     (item) =>
       item.providerId === current.providerId && item.model === current.model,
   );
   const notice = retired(current, choices);
+  const addProvider = () => {
+    setOpen(false);
+    setAdding(true);
+  };
   const pick = (item: LiveModelChoice) => {
     setOpen(false);
     setQuery("");
-    choose(item);
+    choose(item, local);
   };
   return (
     <>
@@ -158,17 +194,14 @@ export function ModelSwitch() {
             align="start"
             sideOffset={4}
             collisionPadding={8}
-            className={SURFACE}
+            className={surface(choices)}
           >
             <div className={PANES}>
               <ModelRail
                 makers={[...new Set(choices?.map((item) => item.maker))]}
                 maker={maker}
                 pick={setMaker}
-                addProvider={() => {
-                  setOpen(false);
-                  setAdding(true);
-                }}
+                addProvider={addProvider}
               />
               <ModelList
                 choices={choices}
@@ -178,6 +211,7 @@ export function ModelSwitch() {
                 setQuery={setQuery}
                 current={current}
                 choose={pick}
+                addProvider={addProvider}
                 notice={
                   notice ? <RetiredNotice notice={notice} pick={pick} /> : null
                 }
@@ -186,7 +220,7 @@ export function ModelSwitch() {
                 model={saved?.label ?? modelLabel(current.model)}
                 reasoning={saved?.reasoning ?? true}
                 value={current.reasoningEffort}
-                pick={chooseEffort}
+                pick={(level) => chooseEffort(level, local)}
               />
             </div>
           </Popover.Content>

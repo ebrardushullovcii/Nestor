@@ -5,6 +5,7 @@ import type {
 } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Draft } from "../setup/call-details";
+import { callType } from "../setup/call-type";
 import { entryKey, resolveRound, type RoundEntry } from "../schedule/schedule";
 import type { LiveTab } from "../shell/workspace-navigation";
 import { useInterviews, type Interviews } from "./use-interviews";
@@ -16,18 +17,12 @@ function initialDraft(entry?: LiveInterviewEntry): Draft {
     title: entry?.round?.slice(0, 200) ?? "",
     context: "",
     job: entry?.job ?? null,
-    interview: "general",
+    interview: entry ? callType(entry.round) : "general",
     resume: false,
     posting: true,
     prep: false,
     summaries: false,
   };
-}
-
-function landingTab(active: boolean, schedule: Interviews): LiveTab {
-  if (active || (schedule.status === "ready" && !schedule.entries.length))
-    return "call";
-  return "interviews";
 }
 
 function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
@@ -81,6 +76,15 @@ function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
 
   return { key, draft, entry, choose, update, startedKey };
 }
+const newRound = (job: LiveJobLink) => ({
+  job,
+  localKey: crypto.randomUUID(),
+  round: "New round",
+  dueAt: null,
+  eventId: null,
+  place: null,
+});
+
 function useNavigation(
   schedule: Interviews,
   session: LiveSession | null,
@@ -93,6 +97,7 @@ function useNavigation(
   const [reviewed, setReviewed] = useState<LiveSession>();
   const [past, history] = useState<LiveJobLink | null>(null);
   const [preparing, prepare] = useState(false);
+  const [starting, setStarting] = useState(false);
   const select = useCallback((next: LiveTab) => {
     showDrawer(false);
     history(null);
@@ -117,16 +122,17 @@ function useNavigation(
     },
     [session, choose, select],
   );
+  /** Opens the round and starts its call, with whatever was prepared for it. */
+  const begin = useCallback(
+    (item: RoundEntry) => {
+      open(item);
+      setStarting(true);
+    },
+    [open],
+  );
   const add = useCallback(
     (job: LiveJobLink) => {
-      const item = {
-        job,
-        localKey: crypto.randomUUID(),
-        round: "New round",
-        dueAt: null,
-        eventId: null,
-        place: null,
-      };
+      const item = newRound(job);
       setLocal((old) => [...old, item]);
       open(item);
     },
@@ -135,12 +141,15 @@ function useNavigation(
   useEffect(() => {
     if (session?.id) select("call");
   }, [session?.id, select]);
-  const tab = page ?? landingTab(!!session, schedule);
+  const tab = page ?? (session ? "call" : "interviews");
   return {
     select,
     review,
     reviewed,
     open,
+    begin,
+    starting,
+    setStarting,
     add,
     past,
     history,
@@ -166,7 +175,8 @@ export function useCallWorkspace(
     session,
   );
   const navigation = useNavigation(schedule, session, choose);
-  const { open, review, add, tab, reviewed, select, preparing } = navigation;
+  const { open, begin, review, add, tab, reviewed, select, preparing } =
+    navigation;
   const showingCall = tab === "call" && active;
   const selected = selectedJob(
     showingCall ? session : null,
@@ -179,11 +189,15 @@ export function useCallWorkspace(
     active,
     session,
     open,
+    begin,
     review,
     add,
     status,
     historyVersion,
-    agenda: () => select("interviews"),
+    agenda: (day: number | null) => {
+      schedule.setDay(day);
+      select("schedule");
+    },
     showingLive: showingCall && !preparing,
     selectedKey: showingCall ? startedKey : key,
     reviewId: tab === "review" ? reviewed?.id : undefined,

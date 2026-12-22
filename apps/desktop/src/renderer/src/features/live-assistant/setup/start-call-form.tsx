@@ -1,215 +1,130 @@
-import { PreparationTools } from "../prep/preparation-tools";
 import { LIVE_TECHNICAL_INTERVIEWS } from "@nestor/contracts";
-import type {
-  LiveInterviewBrief,
-  LiveStartSessionInput,
-} from "@nestor/contracts";
-import { SetupFooter } from "./setup-footer";
-import { useEffect, useState } from "react";
-
-import { SetupHeader } from "./setup-footer";
-import type { CallWorkspace } from "../state/use-call-workspace";
-import { RoundSetup } from "./round-setup";
-import { CallDetails } from "./call-details";
+import { AudioLines } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/cn";
 import { InterviewBrief } from "../prep/job-brief";
-import { type SaveSettings } from "../settings/setting-fields";
-import { CallOverview, audioLabel } from "./call-overview";
+import { PrepTools } from "../prep/preparation-tools";
+import { JoinMeeting } from "../schedule/meeting-place";
+import { CallDetails } from "./call-details";
+import { SetupAnswers, SetupAudio } from "./call-setup";
+import { FirstCall } from "./first-call";
+import { PrepBar } from "./prep-bar";
+import { RoundHeader } from "./round-header";
+import { usePrep, useStart, type FormProps } from "./use-call-setup";
 
-import {
-  steps,
-  SetupAudio,
-  SetupAnswers,
-  type SetupProps,
-  type Step,
-} from "./call-setup";
+type Call = ReturnType<typeof useStart>;
 
-async function startCall(acknowledged: boolean, input: LiveStartSessionInput) {
-  const bridge = window.nestor.liveAssistant;
-  if (!acknowledged)
-    await bridge.updateSettings({ acknowledgedAt: new Date().toISOString() });
-  await bridge.startSession(input);
-}
-
-type FormProps = SetupProps & {
-  workspace: CallWorkspace;
-  visible?: boolean;
-  brief?: LiveInterviewBrief | null | undefined;
-};
-function useSetup(props: FormProps) {
-  const [step, setStep] = useState<Step>("Details");
-  const [visited, setVisited] = useState<Step[]>([]);
-  const { draft, change } = props.workspace;
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
-  const jobId = draft.job?.id;
-  const { interview } = draft;
-  const browse = props.workspace.nav.active;
-  useEffect(() => {
-    if (props.visible === false || (browse && !jobId)) return;
-    let current = true;
-    void window.nestor.liveAssistant
-      .prepare(
-        jobId
-          ? {
-              action: "select",
-              jobId,
-              interview,
-              ...(browse ? { browse: true } : {}),
-            }
-          : { action: "clear" },
-      )
-      .catch(() => {
-        if (current && jobId)
-          setError("Couldn’t load the selected job. Try linking it again.");
-      });
-    return () => {
-      current = false;
-    };
-  }, [jobId, interview, browse, props.visible]);
-  const brief =
-    props.brief?.facts.job.id === jobId && props.brief?.interview === interview
-      ? props.brief
-      : null;
-  const acknowledged = props.settings.acknowledgedAt !== null;
-  const select = (next: Step) => {
-    setVisited((old) => (old.includes(step) ? old : [...old, step]));
-    setStep(next);
-  };
-  const save: SaveSettings = (patch) => {
-    setError("");
-    return window.nestor.liveAssistant
-      .updateSettings(patch)
-      .then(() => undefined)
-      .catch(() => setError("Couldn’t save your call preferences."));
-  };
-  const start = () => {
-    setError("");
-    setPending(true);
-    void startCall(acknowledged, callInput(props.workspace)).catch(
-      (reason: unknown) => {
-        setPending(false);
-        setError(reason instanceof Error ? reason.message : String(reason));
-      },
-    );
-  };
-  return {
-    step,
-    visited,
-    select,
-    draft,
-    change,
-    save,
-    brief,
-    jobId,
-    acknowledged,
-    pending,
-    start,
-    error,
-  };
-}
-export function StartCallForm(props: FormProps) {
-  const setup = useSetup(props);
-  if (props.workspace.entry) return <RoundSetup {...props} {...setup} />;
-  return <Unscheduled {...props} setup={setup} />;
-}
-function Unscheduled(
-  props: FormProps & { setup: ReturnType<typeof useSetup> },
-) {
-  const { setup } = props;
-  const {
-    step,
-    visited,
-    select,
-    draft,
-    change,
-    save,
-    brief,
-    jobId,
-    acknowledged,
-    pending,
-    start,
-    error,
-  } = setup;
-  const status = answerStatus(props, draft);
+function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
+  const { draft, entry, nav } = workspace;
   return (
-    <div className="mx-auto flex min-h-full max-w-472 flex-col gap-3 px-4 pt-4">
-      <SetupHeader
-        draft={draft}
-        active={props.workspace.nav.active}
-        step={step}
-        visited={visited}
-        select={select}
-      />
-      <PreparationTools {...props} />
-      <div className="grid min-w-0 flex-1 content-start items-start gap-3 min-[53rem]:grid-cols-[minmax(0,1fr)_minmax(18rem,39%)]">
-        <div className="grid min-w-0 gap-3">
-          {step === "Details" ? (
-            <CallDetails
-              draft={draft}
-              change={change}
-              entry={props.workspace.entry}
-              history={props.workspace.history}
-            />
-          ) : null}
-          {step === "Audio" && props.visible !== false && !pending ? (
-            <SetupAudio {...props} save={save} />
-          ) : null}
-          {step === "Answers" ? (
-            <SetupAnswers {...props} status={status} save={save} />
-          ) : null}
-        </div>
-        <div className="grid min-w-0 gap-3">
-          {brief ? (
-            <aside className="min-w-0 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) p-4">
-              <InterviewBrief
-                context={draft.context}
-                key={jobId}
-                browse={props.workspace.nav.active}
-                brief={brief}
-                ready={props.status.answer.ready}
-              />
-            </aside>
-          ) : null}
-          {!props.workspace.nav.active ? (
-            <CallOverview {...props} status={status} select={select} />
-          ) : null}
-        </div>
+    <RoundHeader
+      company={draft.job?.company}
+      title={draft.title || draft.job?.title || "New call"}
+    >
+      <div className="flex shrink-0 items-center gap-2">
+        <JoinMeeting place={entry?.place ?? null} />
+        {!nav.active ? (
+          <Button size="sm" onClick={call.start} pending={call.pending}>
+            <AudioLines />
+            Start call
+          </Button>
+        ) : null}
       </div>
-      {!props.workspace.nav.active ? (
-        <SetupFooter
-          next={steps[steps.indexOf(step) + 1]}
-          audio={audioLabel(props)}
-          acknowledged={acknowledged}
-          pending={pending}
-          start={start}
-          select={select}
-          error={error}
+    </RoundHeader>
+  );
+}
+
+/** Audio and answers for the coming call, beside a linked job's details. */
+function SetupPanel(props: FormProps & { call: Call; details: ReactNode }) {
+  const { call, details, workspace } = props;
+  if (workspace.nav.active)
+    return details ? (
+      <div className="border-b border-(--border-subtle) p-4">{details}</div>
+    ) : null;
+  return (
+    <div className="grid shrink-0 items-start gap-3 border-b border-(--border-subtle) p-4 md:grid-cols-2">
+      {details}
+      <div className={details ? "grid gap-3" : "contents"}>
+        {props.visible !== false && !call.pending ? (
+          <SetupAudio {...props} save={call.save} />
+        ) : null}
+        <SetupAnswers
+          {...props}
+          status={answerStatus(props)}
+          save={call.save}
         />
-      ) : error ? (
-        <p role="alert">{error}</p>
+      </div>
+    </div>
+  );
+}
+
+/** Prep for one call, with or without a job, and the button that starts it. */
+export function StartCallForm(props: FormProps) {
+  const { draft, change, entry, history, nav } = props.workspace;
+  const prep = usePrep(props);
+  const call = useStart(props);
+  const [setup, showSetup] = useState(false);
+  const linked = !!draft.job;
+  const error =
+    call.error || (prep.failed && "Couldn’t load this job. Pick it again.");
+  const details = (
+    <CallDetails
+      draft={draft}
+      change={change}
+      entry={entry}
+      history={history}
+    />
+  );
+  return (
+    <div className="flex min-h-full min-w-0 flex-col min-[53rem]:h-full">
+      <PrepHeader {...props} call={call} />
+      <PrepBar {...props} setup={setup} showSetup={showSetup} />
+      {error ? (
+        <p role="alert" className="px-4 pt-3 text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+      {setup ? (
+        <SetupPanel {...props} call={call} details={linked ? details : null} />
+      ) : null}
+      <div
+        className={cn(
+          "min-h-0 flex-1",
+          linked
+            ? "flex flex-col"
+            : "grid content-start gap-4 p-4 min-[53rem]:grid-cols-2 min-[53rem]:content-stretch",
+        )}
+      >
+        {linked ? null : details}
+        {prep.brief ? (
+          <InterviewBrief
+            full
+            context={draft.context}
+            browse={nav.active}
+            brief={prep.brief}
+            ready={props.status.answer.ready}
+            tools={
+              nav.active ? null : (
+                <PrepTools
+                  workspace={props.workspace}
+                  settings={props.settings}
+                />
+              )
+            }
+          />
+        ) : null}
+      </div>
+      {call.asking ? (
+        <FirstCall close={() => call.ask(false)} agree={call.run} />
       ) : null}
     </div>
   );
 }
 
-function answerStatus(props: FormProps, draft: CallWorkspace["draft"]) {
-  const answers = LIVE_TECHNICAL_INTERVIEWS.includes(draft.interview)
-    ? props.status.overrides?.technical
-    : null;
-  const status = answers ? { ...props.status, answer: answers } : props.status;
-  return status;
-}
-
-function callInput({ draft, key }: CallWorkspace): LiveStartSessionInput {
-  return {
-    title: draft.title,
-    context: draft.context,
-    jobId: draft.job?.id,
-    interview: draft.interview,
-    includeResume: draft.resume,
-    includePosting: draft.posting,
-    includePrep: draft.prep,
-    includeSummaries: draft.summaries,
-    ...(key ? { roundKey: key } : {}),
-  };
+function answerStatus({ status, workspace }: FormProps) {
+  const technical =
+    LIVE_TECHNICAL_INTERVIEWS.includes(workspace.draft.interview) &&
+    status.overrides?.technical;
+  return technical ? { ...status, answer: technical } : status;
 }

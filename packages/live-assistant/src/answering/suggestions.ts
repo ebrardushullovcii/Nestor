@@ -1,8 +1,11 @@
-import type { LiveSuggestion } from "@nestor/contracts";
+import type { LiveSuggestion, LiveSuggestionPicture } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/utterance-grouper";
 
 export type Suggestions = ReturnType<typeof createSuggestions>;
+
+/** Older questions drop off; the newest stays on top. */
+export const MAX_WAITING_QUESTIONS = 3;
 
 /** Preserve the card identity and any open editor when a question grows. */
 export function createSuggestions(services: LiveServices) {
@@ -18,55 +21,28 @@ export function createSuggestions(services: LiveServices) {
     find,
     add(
       utterance: Utterance,
-      flags: Pick<
-        LiveSuggestion,
-        "update" | "visual" | "continued" | "closing"
-      > = {},
+      flags: Pick<LiveSuggestion, "update" | "continued" | "closing"> = {},
       replace?: string,
     ) {
-      const max = services.settings().questions.maxSuggestions;
       const id = replace ?? services.newId();
       publish(
         [
-          {
-            id,
-            ...utterance,
-            ...flags,
-            ...(replace && find(replace)?.includeWindow
-              ? { includeWindow: true }
-              : {}),
-          },
+          { ...utterance, ...flags, id },
           ...pending.filter((entry) => entry.id !== id),
-        ].slice(0, max),
+        ].slice(0, MAX_WAITING_QUESTIONS),
       );
       return id;
     },
-    attach(id: string, include: boolean) {
-      const item = find(id);
-      if (!item?.visual || (include && !services.meeting?.selected()))
-        throw new Error("Choose a meeting window for this question.");
+    picture(id: string, picture?: LiveSuggestionPicture) {
+      if (!find(id)) return;
       publish(
-        pending.map((entry) =>
-          entry.id === id ? { ...entry, includeWindow: include } : entry,
-        ),
+        pending.map((entry) => {
+          if (entry.id !== id) return entry;
+          const next = { ...entry };
+          delete next.picture;
+          return picture ? { ...next, picture } : next;
+        }),
       );
-    },
-    detach(hideVisuals = false) {
-      if (
-        pending.some(
-          (item) => item.includeWindow || (hideVisuals && item.visual),
-        )
-      )
-        publish(
-          pending.map((item) => ({
-            ...item,
-            includeWindow: false,
-            ...(hideVisuals ? { visual: false } : {}),
-          })),
-        );
-    },
-    limit(max: number) {
-      if (pending.length > max) publish(pending.slice(0, max));
     },
     take(id?: string) {
       const found = find(id);

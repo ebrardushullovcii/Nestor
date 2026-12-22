@@ -1,10 +1,11 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
-import type { LiveTabCounts, LiveTabResponse } from "./meeting";
-import type { LiveAnswerDraft } from "./commands";
+import type { LiveTabResponse } from "./meeting";
+import type { LiveAnswerDraft, LiveImageInput } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type {
   LiveAssistantSettings,
   LiveHotkeyAction,
+  LiveLocalModel,
   LiveModelTask,
 } from "./settings";
 import type {
@@ -25,7 +26,10 @@ export interface LiveLaneState {
 export interface LiveHotkeyConflict {
   readonly action: LiveHotkeyAction;
   readonly accelerator: string;
-  readonly reason: "duplicate" | "invalid" | "in_use";
+  /** `system`: macOS keeps this shortcut for itself. */
+  readonly reason: "duplicate" | "invalid" | "in_use" | "system";
+  /** A shortcut nothing here is known to use. */
+  readonly alternative?: string;
 }
 
 /** Whether each route can work, and why not. */
@@ -35,20 +39,36 @@ export interface LiveAssistantStatus {
     label: string;
     detail: string | null;
   };
-  readonly answer: { ready: boolean; label: string; detail: string | null };
+  readonly answer: {
+    ready: boolean;
+    label: string;
+    detail: string | null;
+    /** Development only: the local proxy's model answers instead of the saved one. */
+    local?: LiveLocalModel;
+  };
   readonly overrides?: Partial<
     Record<Exclude<LiveModelTask, "chat">, LiveAssistantStatus["answer"]>
   >;
   readonly hotkeyConflicts: readonly LiveHotkeyConflict[];
 }
 
+/** The meeting picture that goes with a question about the screen. */
+export type LiveSuggestionPicture =
+  | { readonly state: "taking" }
+  /** `id` reads the pictures through `readTurnImages`. */
+  | { readonly state: "ready"; readonly id: string }
+  /** The question still sends, as text. */
+  | ({ readonly state: "missing" } & LiveSightProblem);
+
 /** Something they finished saying, offered to the person to send, edit or dismiss. Never stored. */
 export interface LiveSuggestion {
+  /** The recognizer was unsure; it may not have been English. */
+  readonly unclear?: boolean;
   readonly closing?: boolean;
   readonly speakerName?: string;
   readonly mixed?: boolean;
-  readonly visual?: boolean;
-  readonly includeWindow?: boolean;
+  /** Set when the question is about the screen and pictures are on. */
+  readonly picture?: LiveSuggestionPicture;
   readonly update?: boolean;
   readonly continued?: boolean;
   /** Identifies the same stretch of call audio across chunks, edits and replies. */
@@ -114,14 +134,36 @@ export interface LiveAnswerContext {
   };
 }
 
+/** A one-click way out when there is no picture. */
+export type LiveScreenshotFix = "choose-source" | "reconnect" | "whole-tab";
+/** Why Nestor can't take a picture of the meeting, and the button that helps. */
+export interface LiveSightProblem {
+  readonly message: string;
+  readonly fix?: LiveScreenshotFix;
+}
+
 export interface LiveMeetingOptions {
-  readonly suggestions: readonly LiveMeetingWindow[];
-  readonly tabs?: LiveTabCounts;
-  readonly pairingUntil: number | null;
+  /** A meeting found during this call: "Use this meeting?" */
+  readonly offer: LiveMeetingOffer | null;
+  /** Looking for the meeting and taking a test picture. */
+  readonly connecting: boolean;
+  /** Why connecting didn't work, in words. */
+  readonly problem?: string;
+  /** Call audio is set to the meeting tab, which needs a click in the browser. */
+  readonly soundHint?: string;
+}
+interface LiveMeetingOffer {
+  /** "Google Meet", never the page title, which can name people. */
+  readonly title: string;
 }
 export interface LiveMeetingWindow {
   readonly token: string;
   readonly title: string;
+  readonly app?: string;
+  /** Set when the title names a meeting. */
+  readonly meeting?: "Meet" | "Teams" | "Zoom";
+  /** Stays above other windows, like a meeting's picture-in-picture. */
+  readonly floating?: boolean;
 }
 export type LiveMeetingDetails = Pick<
   Extract<LiveTabResponse, { type: "signals" }>,
@@ -131,11 +173,15 @@ export interface LiveMeetingState extends LiveMeetingDetails {
   readonly mixed?: boolean;
   readonly viewCount?: number | undefined;
   readonly kind?: "window" | "tab";
-  readonly disconnected?: boolean;
   readonly title: string;
   readonly sharing: boolean;
   readonly speaker: string | null;
-  readonly detail: string | null;
+  /** Can't be seen right now. The status, cards, chat box and sends all use this. */
+  readonly blocked?: LiveSightProblem;
+  /** No picture has worked yet, so it isn't called connected. */
+  readonly checking?: boolean;
+  /** What happened on the way, such as using the window instead of the tab. */
+  readonly note?: string;
 }
 
 /** What a window reads once before it applies events. */
@@ -147,7 +193,12 @@ export interface LiveAssistantState {
   readonly toolbar?: {
     detached: boolean;
     collapsed: boolean;
-    panel?: "settings" | "end";
+    /** The settings window beside the popup is open. */
+    settings?: boolean;
+    /** The detached strip's menu is open, on this side of the strip. */
+    menu?: "left" | "right";
+    /** Shown inside the popup: settings without room beside it, ending the call, or the job notes. */
+    panel?: "settings" | "end" | "notes";
   };
   readonly questionPreview?: string;
   readonly pendingQuestion?: string;
@@ -183,7 +234,15 @@ export type LiveAssistantEvent =
   | { readonly type: "meeting"; readonly meeting: LiveMeetingState | null }
   | { readonly type: "answer-context"; readonly context: LiveAnswerContext }
   | { readonly type: "window-visibility"; readonly hidden: boolean }
-  | { readonly type: "screenshot-error"; readonly message: string | null }
+  | {
+      readonly type: "screenshot-error";
+      readonly message: string | null;
+      readonly fix?: LiveScreenshotFix;
+      /** The question the picture was for, so a fix can send it again. */
+      readonly question?: string;
+    }
+  /** A screenshot for the chat box of the window that receives it. Not sent yet. */
+  | { readonly type: "draft-image"; readonly image: LiveImageInput }
   | { readonly type: "layer"; readonly hidden: boolean }
   | {
       readonly type: "toolbar";

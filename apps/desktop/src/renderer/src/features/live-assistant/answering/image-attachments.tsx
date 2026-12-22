@@ -1,7 +1,8 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { shortcutHint } from "../settings/shortcut-labels";
 import { LIVE_IMAGE_MAX_BYTES, type LiveImageInput } from "@nestor/contracts";
 import { ImageOff, ImagePlus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Attachment,
   AttachmentAction,
@@ -13,7 +14,7 @@ import {
 import { InputGroupButton } from "@renderer/components/ui/input-group";
 import { Dialog } from "@renderer/components/ui/dialog";
 
-type DraftImage = { id: number; file: File; input: LiveImageInput };
+type DraftImage = { id: number; file: Blob; input: LiveImageInput };
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
@@ -48,7 +49,14 @@ export function useImages() {
     queue.current = read.catch(() => {});
     return read.finally(() => setPending((count) => count - 1));
   }
-  return { images, setImages, attach, reading: pending > 0 };
+  const add = useCallback((input: LiveImageInput) => {
+    // A copy: the event's bytes may be a view on a larger buffer.
+    const file = new Blob([new Uint8Array(input.bytes)], {
+      type: input.mimeType,
+    });
+    setImages((all) => [...all, { id: nextId.current++, file, input }]);
+  }, []);
+  return { images, setImages, attach, add, reading: pending > 0 };
 }
 
 export function AttachedImages(props: {
@@ -60,7 +68,7 @@ export function AttachedImages(props: {
     <AttachmentGroup
       role="list"
       aria-label="Attached images"
-      className="gap-2 px-1.5 pt-1.5 pb-0.5"
+      className="gap-2 px-0 pt-1.5 pb-0.5"
     >
       {props.images.map((image, index) => (
         <ImageTile
@@ -113,18 +121,19 @@ function ImageTile({
           />
         ) : null}
       </AttachmentMedia>
-      <AttachmentTrigger
-        aria-label={failed ? "Cannot preview " + name : "Preview " + name}
-        title={failed ? "Cannot preview " + name : name}
-        disabled={!url || failed}
-        onClick={() => setOpen(true)}
-        onKeyDown={(event) => {
-          if (event.key !== "Delete" && event.key !== "Backspace") return;
-          event.preventDefault();
-          focusAfterRemoval(event.currentTarget);
-          remove();
-        }}
-      />
+      <HintTip content={failed ? "Cannot preview " + name : name}>
+        <AttachmentTrigger
+          aria-label={failed ? "Cannot preview " + name : "Preview " + name}
+          disabled={!url || failed}
+          onClick={() => setOpen(true)}
+          onKeyDown={(event) => {
+            if (event.key !== "Delete" && event.key !== "Backspace") return;
+            event.preventDefault();
+            focusAfterRemoval(event.currentTarget);
+            remove();
+          }}
+        />
+      </HintTip>
       <AttachmentActions>
         <RemoveImage name={name} remove={remove} />
       </AttachmentActions>
@@ -150,18 +159,19 @@ function ImageTile({
 /** A 16 px badge on the corner inside a 24 px target. */
 function RemoveImage({ name, remove }: { name: string; remove: () => void }) {
   return (
-    <AttachmentAction
-      aria-label={"Remove " + name}
-      title={"Remove " + name}
-      onClick={(event) => {
-        if (event.detail === 0) focusAfterRemoval(event.currentTarget);
-        remove();
-      }}
-    >
-      <span className="grid size-4 place-items-center rounded-full border border-(--control-border) bg-(--surface-panel) shadow-sm group-hover/attachment-action:bg-accent">
-        <X className="size-2.5" strokeWidth={2.25} />
-      </span>
-    </AttachmentAction>
+    <HintTip content={"Remove " + name}>
+      <AttachmentAction
+        aria-label={"Remove " + name}
+        onClick={(event) => {
+          if (event.detail === 0) focusAfterRemoval(event.currentTarget);
+          remove();
+        }}
+      >
+        <span className="grid size-4 place-items-center rounded-full border border-(--control-border) bg-(--surface-panel) shadow-sm group-hover/attachment-action:bg-accent">
+          <X className="size-2.5" strokeWidth={2.25} />
+        </span>
+      </AttachmentAction>
+    </HintTip>
   );
 }
 
@@ -192,19 +202,20 @@ export function AttachImageButton(props: {
           event.target.value = "";
         }}
       />
-      <InputGroupButton
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Attach image"
-        title={shortcutHint(
-          "Attach an image or paste in the question box",
-          "CmdOrCtrl+V",
-        )}
-        disabled={props.disabled}
-        onClick={() => fileInput.current?.click()}
+      <HintTip
+        content={shortcutHint("Attach an image, or paste one", "CmdOrCtrl+V")}
+        side="top"
       >
-        <ImagePlus />
-      </InputGroupButton>
+        <InputGroupButton
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Attach image"
+          disabled={props.disabled}
+          onClick={() => fileInput.current?.click()}
+        >
+          <ImagePlus />
+        </InputGroupButton>
+      </HintTip>
     </>
   );
 }

@@ -3,6 +3,8 @@ import { LiveSpeakerSchema } from "./session";
 import type {
   LiveAudioApplication,
   LiveConnectProvider,
+  LiveHotkeyAction,
+  LiveLocalModel,
   LiveModelChoice,
   LiveModelTask,
   LiveProviderStatus,
@@ -41,6 +43,12 @@ export interface LiveDiagnosticBridge {
   ): Promise<{ latencyMs: number; firstTextMs: number | null }>;
   /** Models from every provider with a saved key, suggested ones first. */
   listModels(): Promise<readonly LiveModelChoice[]>;
+  /** Development only: switches the local proxy's model for this run. */
+  chooseLocalModel(input: LiveLocalModel): Promise<void>;
+  /** Waits up to ten seconds for a shortcut: the action it reached, or null. */
+  testHotkeys(): Promise<LiveHotkeyAction | null>;
+  /** Looks for shortcut clashes again; the result arrives in the status. */
+  checkHotkeys(): Promise<void>;
   /** Every provider the app can call, and whether a key is saved for it. */
   listProviders(): Promise<readonly LiveProviderStatus[]>;
   /** Checks the key with the provider, then saves it encrypted; rejects a key the provider refuses. */

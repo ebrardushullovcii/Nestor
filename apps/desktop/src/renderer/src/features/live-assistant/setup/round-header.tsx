@@ -18,27 +18,25 @@ export function RoundHeader({
         data-page-title
         className="flex min-w-0 items-center gap-2 text-(length:--text-page-title-compact) font-semibold tracking-(--tracking-page-title-compact)"
       >
-        <span
-          className="max-w-[44%] truncate font-sans text-(length:--text-small) font-medium tracking-normal text-primary"
-          title={company}
-        >
-          {company ?? "Unlinked call"}
-        </span>
-        <ChevronRight
-          aria-hidden
-          className="size-4 shrink-0 text-muted-foreground"
-        />
+        {company ? (
+          <>
+            <span
+              className="max-w-[44%] truncate font-sans text-(length:--text-small) font-medium tracking-normal text-primary"
+              title={company}
+            >
+              {company}
+            </span>
+            <ChevronRight
+              aria-hidden
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+          </>
+        ) : null}
         <span className="truncate" title={title}>
           {title}
         </span>
       </h1>
-      {children ?? (
-        <span className="rounded-lg bg-(--segment-track) p-0.5">
-          <span className="block rounded-md bg-(--surface-panel) px-3 py-1.5 text-xs font-semibold text-primary shadow-sm">
-            Prep
-          </span>
-        </span>
-      )}
+      {children}
     </header>
   );
 }

@@ -118,6 +118,8 @@ export interface LiveNote {
 /** A whole session for review and export. */
 export interface LiveSessionRecord {
   readonly reflection?: { goal: string; result: string };
+  /** The follow-up email, as last edited. */
+  readonly followUp?: string;
   readonly summary?: { text: string; error: string | null; pending: boolean };
   readonly session: LiveSession;
   readonly lines: readonly LiveTranscriptLine[];

@@ -23,7 +23,7 @@ async function desktopModule(file) {
   return (await runnerImport(path, { ssr: { noExternal: [/^@nestor/] } }))
     .module;
 }
-const { pairTab } = await desktopModule("meeting/tab-pairing.ts");
+const { callLink } = await desktopModule("meeting/call-link.ts");
 const { meetingTab } = await desktopModule("meeting/meeting-tab.ts");
 const { CompanionRelay } = await desktopModule(
   "../services/browser/companion/companion-relay.ts",
@@ -88,11 +88,14 @@ let peak = 0,
   chunks = 0,
   disconnected = false;
 const observations = [];
-async function preparePairing(audio, app) {
+const showing = [];
+async function openCall(audio, app, everywhere) {
+  cancel?.();
   disconnected = false;
-  const arm = pairTab(relay, audio, {
-    connected(link, title) {
-      assert.ok(title.startsWith(app + " · "));
+  const call = callLink(relay, audio, {
+    connected(link, tab) {
+      assert.equal(tab.app, app);
+      assert.equal(tab.everywhere, everywhere.shift());
       client = link;
       bridge = meetingTab(
         {
@@ -110,6 +113,7 @@ async function preparePairing(audio, app) {
             chunks++;
             peak = Math.max(peak, ...samples.map(Math.abs));
           },
+          showing: (value) => showing.push(value),
           disconnected: () => {
             disconnected = true;
           },
@@ -117,13 +121,16 @@ async function preparePairing(audio, app) {
       );
       bridge.configure(settings);
     },
-    expired() {
+    ended() {
       disconnected = true;
     },
   });
-  cancel = arm.close;
-  await arm.ready;
+  cancel = call.close;
+  await call.ready;
+  return call;
 }
+const NOW = { sample: false, whole: false };
+const SAMPLE = { sample: true, whole: false };
 const waitFor = async (fn, reason, ms = 5500) => {
   const start = Date.now();
   while (Date.now() - start < ms) {
@@ -189,8 +196,51 @@ try {
   await page.goto("https://meet.google.com/abc-defg-hij");
   const browserCDP = await context.browser().newBrowserCDPSession();
   async function connect(audio = false, app = "Meet") {
-    await preparePairing(audio, app);
+    await openCall(audio, app, [true]);
     await clickToolbar();
+  }
+  // One button in Nestor and no toolbar click: pictures work while the meeting
+  // is the tab showing, and no other tab is ever sent in its place.
+  async function checkWithoutClick() {
+    const call = await openCall(false, "Meet", [false, true]);
+    await call.connect();
+    await waitFor(() => showing.at(-1) === true, "Tab not reported as showing");
+    const capture = () => bridge.capture(NOW);
+    const picture = await capture();
+    assert.equal(picture.subarray(0, 2).toString("hex"), "ffd8");
+    assert.equal(
+      await worker.evaluate(() => chrome.offscreen.hasDocument()),
+      false,
+    );
+    const other = await context.newPage();
+    await other.setContent('<body style="background:red">Decoy</body>');
+    await other.bringToFront();
+    await waitFor(() => showing.at(-1) === false, "Switch was not reported");
+    await assert.rejects(capture, /Another tab is in front/);
+    await page.bringToFront();
+    await waitFor(() => showing.at(-1) === true, "Return was not reported");
+    await sleep(600);
+    await capture();
+    // The toolbar click upgrades the same call, with nothing pressed in Nestor.
+    await clickToolbar();
+    await waitFor(
+      () => worker.evaluate(() => chrome.offscreen.hasDocument()),
+      "The click did not start tab capture",
+    );
+    await other.bringToFront();
+    await waitFor(
+      () => capture().catch(() => false),
+      "No picture from behind another tab after the click",
+    );
+    await other.close();
+    await page.bringToFront();
+    packets.length = observations.length = 0;
+    call.close();
+    await waitFor(
+      async () =>
+        !(await worker.evaluate(() => chrome.offscreen.hasDocument())),
+      "Tab capture survived the end of the call",
+    );
   }
   async function clickToolbar() {
     const { targetInfos } = await browserCDP.send("Target.getTargets", {
@@ -202,6 +252,7 @@ try {
       targetId: targetInfo.targetId,
     });
   }
+  await checkWithoutClick();
   await connect();
   const first = await waitFor(
     () => packets.find((i) => i.type === "signals"),
@@ -229,17 +280,17 @@ try {
     shareId: 1,
   });
   const request = (value) => bridge.configure(value);
-  const capture = async () => (await bridge.capture()).toString("base64");
+  const capture = async () => (await bridge.capture(NOW)).toString("base64");
   const shot = await capture();
   assert.equal(packets.find((item) => item.type === "image").sample, undefined);
-  const frame = await bridge.capture(true);
+  const frame = await bridge.capture(SAMPLE);
   const sample = bridge.sampleFor(frame);
   assert.equal(sample.length, 160 * 96);
   assert.ok(sample[48 * 160 + 80] > 0);
   assert.equal(bridge.sampleFor(new Uint8Array()), undefined);
   // A still view is not encoded again: the tab answers "unchanged" and the
   // app reuses the frame it kept, along with its sample.
-  const again = await bridge.capture(true);
+  const again = await bridge.capture(SAMPLE);
   assert.equal(again, frame);
   assert.ok(packets.some((item) => item.type === "unchanged"));
 
@@ -270,7 +321,7 @@ try {
         ),
       change,
     );
-    const next = await bridge.capture(true);
+    const next = await bridge.capture(SAMPLE);
     assert.notEqual(next, kept);
     kept = next;
     await page.evaluate(() => document.getElementById("view-change").remove());
@@ -310,7 +361,7 @@ try {
     "No highlighted speaker",
   );
   request({ ...settings, paused: true });
-  await assert.rejects(bridge.capture());
+  await assert.rejects(bridge.capture(NOW));
   const blocked = randomUUID();
   client.send({ type: "capture", id: blocked, sample: false });
   await waitFor(
@@ -437,7 +488,10 @@ try {
     "Offscreen did not close after toolbar disconnect",
   );
   packets.length = 0;
-  await connect();
+  // No step in Nestor first: the call is still open, so the click is enough.
+  disconnected = false;
+  await openCall(false, "Meet", [true]);
+  await clickToolbar();
   await waitFor(
     () => packets.some((i) => i.type === "signals"),
     "Reconnect after toolbar disconnect failed",
@@ -450,7 +504,7 @@ try {
     "Offscreen did not close after desktop disconnected",
   );
   process.stdout.write(
-    "PASS: selected inactive tab, role labels, captions, CSS borders, pause/resume, tab sound, Job Finder concurrency, unpin & cleanup\n",
+    "PASS: no-click pictures, other tab refused, selected inactive tab, role labels, captions, CSS borders, pause/resume, tab sound, Job Finder concurrency, unpin & cleanup\n",
   );
 } finally {
   bridge?.close();

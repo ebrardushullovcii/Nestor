@@ -8,7 +8,9 @@ import {
   type LiveAssistantState,
   type LiveAudioChunkInput,
   type LiveHotkeyConflict,
+  type LiveImageInput,
   type LiveSendSuggestionInput,
+  type LiveSuggestionPictureInput,
   type LiveSession,
   type LivePrepare,
   type LiveStartSessionInput,
@@ -45,10 +47,11 @@ export interface LiveAssistant
   readonly editSpeaker: (
     input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
   ) => void;
+  readonly saveFollowUp: LiveAssistantStore["interviews"]["saveFollowUp"];
   readonly progress: LiveAssistantStore["interviews"]["progress"];
   readonly reflect: LiveAssistantStore["interviews"]["reflect"];
   readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn>;
-  readonly attachMeetingWindow: (id: string, include: boolean) => void;
+  readonly suggestionPicture: (input: LiveSuggestionPictureInput) => void;
   readonly meetingChanged: () => void;
   readonly getState: () => LiveAssistantState;
   readonly subscribe: (
@@ -74,7 +77,12 @@ export interface LiveAssistant
   ) => Promise<LiveTurn>;
   /** Dismisses one suggestion, or the newest when none is named. */
   readonly dismissSuggestion: (id?: string) => void;
-  readonly screenshotAndAnswer: (question: string) => Promise<LiveTurn>;
+  /** `wholeTab` sends the full meeting tab once, whatever the crop setting. */
+  readonly screenshotAndAnswer: (
+    question: string,
+    wholeTab?: boolean,
+  ) => Promise<LiveTurn>;
+  readonly turnImages: (turnId: string) => readonly LiveImageInput[];
   readonly shutdown: () => void;
 }
 
@@ -152,7 +160,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       stopCall("ended");
       return settings.autoSummary ? summaries.start : undefined;
     }),
-    ...callActions(pipelines, session, deps),
+    ...callActions(pipelines, { services, session }, deps),
     shutdown() {
       stopCall("interrupted");
       coach.cancel();

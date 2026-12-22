@@ -1,20 +1,15 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import type { LiveAnswerContext } from "@nestor/contracts";
-import {
-  Layers,
-  History,
-  LoaderCircle,
-  CircleAlert,
-  Layers2,
-} from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { AutomationLink } from "../settings/automation";
+import { cn } from "@renderer/lib/utils";
 import { useLiveValue } from "../state/live-store";
 import {
-  ContextMeter,
-  SummarizeNow,
+  CompactContext,
+  ContextRing,
   WindowCount,
+  contextShare,
   nearing,
 } from "./context-meter";
 
@@ -54,64 +49,40 @@ function ContextSources({ context }: { context: LiveAnswerContext }) {
   ].filter(Boolean);
   return (
     <p className="text-foreground-soft">
-      {sources.join(" · ") || "No additional context selected"}
+      {sources.join(" · ") || "Nothing else"}
     </p>
   );
 }
 
-function SummaryProgress({
-  context,
-  close,
-}: {
-  context: LiveAnswerContext;
-  close: () => void;
-}) {
+function SummaryProgress({ context }: { context: LiveAnswerContext }) {
   const { compaction, last } = context;
   const descriptions = {
     waiting:
-      "Summarizes the oldest part in the background when a long call nears the limit.",
-    updating: "Updating in the background. You can keep asking questions.",
-    ready: "Summary ready for live answers.",
-    failed: "Update failed. The next update will retry after a short delay.",
+      "The oldest part is shortened in the background when a long call nears the limit.",
+    updating: "Compacting in the background. You can keep asking.",
+    ready: "The older part is shortened and ready.",
+    failed: "Compacting failed. It tries again shortly.",
     unavailable: "Set up a model under AI model › Background.",
   };
   return (
     <div className="grid gap-1 border-t border-(--border) pt-3">
-      <p className="font-medium">Live summary</p>
+      <p className="font-medium">Older part of the call</p>
       <div role="status" className="text-foreground-soft">
         {compaction
           ? descriptions[compaction.state]
-          : "Off. When a long call passes the limit, the oldest part is left out."}
+          : "Not shortened by itself, so the oldest part is left out when a long call passes the limit. Turn on “Compact long calls” in Settings › Automation."}
         {compaction && (compaction.lines > 0 || compaction.turns > 0) ? (
           <p>
-            Summarized · {compaction.lines} lines · {compaction.turns} Q&As
+            Shortened · {compaction.lines} lines · {compaction.turns} Q&As
           </p>
         ) : null}
-        {last?.usedSummary ? <p>Included in the last request.</p> : null}
+        {last?.usedSummary ? <p>Used in the last answer.</p> : null}
       </div>
-      <SummarizeNow context={context} />
-      <AutomationLink name="autoCompact" onOpen={close} />
     </div>
   );
 }
 
-function contextIndicator(context: LiveAnswerContext) {
-  const state = context.compaction?.state;
-  if (state === "updating") return { label: "Summarizing", Icon: LoaderCircle };
-  if (state === "failed" || state === "unavailable")
-    return { label: "Summary issue", Icon: CircleAlert };
-  if (state === "ready") return { label: "Summary ready", Icon: Layers2 };
-  if (hasEarlier(context)) return { label: "Recent context", Icon: History };
-  return { label: "Context", Icon: Layers };
-}
-
-function ContextDetails({
-  context,
-  close,
-}: {
-  context: LiveAnswerContext;
-  close: () => void;
-}) {
+function ContextDetails({ context }: { context: LiveAnswerContext }) {
   const { last } = context;
   return (
     <div className="grid gap-3 text-(length:--text-small) leading-5">
@@ -129,13 +100,13 @@ function ContextDetails({
       </p>
       <p className="text-foreground-soft">
         {context.includeMySpeech
-          ? "Live AI context includes microphone speech."
-          : "Microphone speech stays out of live AI context."}
+          ? "What you say yourself is sent too."
+          : "What you say yourself is not sent."}
       </p>
-      <SummaryProgress context={context} close={close} />
+      <SummaryProgress context={context} />
       <div className="grid gap-1 border-t border-(--border) pt-3">
         <p className="font-medium">
-          {last ? "Additional context" : "Selected for live answers"}
+          {last ? "Also sent" : "Sent with each answer"}
         </p>
         <ContextSources context={context} />
       </div>
@@ -147,66 +118,51 @@ function ContextDetails({
   );
 }
 
-function triggerTone(label: string, last: LiveAnswerContext["last"]) {
-  if (last && nearing(last)) return "text-(--warning-text)";
-  return label !== "Context" ? "text-primary" : "text-muted-foreground";
-}
-
-/** The header button: state icon, and how full the live window is. */
-function ContextTrigger({
-  context,
-  compact,
-  open,
-}: {
-  context: LiveAnswerContext;
-  compact: boolean;
-  open: () => void;
-}) {
-  const { label, Icon } = contextIndicator(context);
-  const { last } = context;
-  const spinning = Icon === LoaderCircle;
-  const usage = last ? ` · ${Math.round(last.chars / 1000)}k characters` : "";
-  return (
-    <Button
-      type="button"
-      size={compact && !last ? "icon-xs" : "xs"}
-      variant="ghost"
-      className={triggerTone(label, last)}
-      aria-label="Live answer context"
-      aria-haspopup="dialog"
-      title={label + usage + " · View live answer context"}
-      onClick={open}
-    >
-      {compact && last && !spinning ? null : (
-        <Icon className={spinning ? "motion-safe:animate-spin" : undefined} />
-      )}
-      {compact ? null : label}
-      {last ? <ContextMeter usage={last} full={!compact} /> : null}
-    </Button>
-  );
-}
-
-export function AnswerContext({ compact = false }: { compact?: boolean }) {
+/**
+ * How full the answer model's context is, and the button that shortens it.
+ * One line under the chat box; the ring opens what the last answer was sent.
+ */
+export function AnswerContext() {
   const context = useLiveValue((view) => view.answerContext);
   const [open, show] = useState(false);
   if (!context) return null;
+  const share = context.last ? contextShare(context.last) : 0;
+  const busy = context.compaction?.state === "updating";
+  const label = busy
+    ? "Compacting the older part of the call"
+    : `${share}% of the context used. Click for details`;
   return (
-    <>
-      <ContextTrigger
-        context={context}
-        compact={compact}
-        open={() => show(true)}
-      />
+    <div className="ml-auto flex shrink-0 items-center">
+      <HintTip content={label} side="top">
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          // The focus line stays inside, clear of the name beside it.
+          className={cn(
+            "focus-visible:-outline-offset-2",
+            context.last && nearing(context.last)
+              ? "text-(--warning-text)"
+              : "text-primary",
+          )}
+          aria-label={label}
+          aria-haspopup="dialog"
+          onClick={() => show(true)}
+        >
+          <ContextRing share={share} busy={busy} />
+        </Button>
+      </HintTip>
+      <CompactContext context={context} />
       {open ? (
         <Dialog
-          title="Live answer context"
+          title="What the AI is given"
           size="sm"
           open
           onClose={() => show(false)}
         >
-          <ContextDetails context={context} close={() => show(false)} />
+          <ContextDetails context={context} />
         </Dialog>
       ) : null}
-    </>
+    </div>
   );
 }

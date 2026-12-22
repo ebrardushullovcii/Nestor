@@ -189,12 +189,39 @@ describe("createQuitLifecycleController", () => {
     const event = { preventDefault: vi.fn() };
     controller.handleBeforeQuit(event);
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(deferredBackgroundInit.releaseQuitLatch).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(deferredBackgroundInit.releaseQuitLatch).toHaveBeenCalledTimes(1),
+    );
     expect(deps.runAsyncShutdown).not.toHaveBeenCalled();
     expect(deps.closeJobStore).not.toHaveBeenCalled();
+    controller.disposeTimersForTests();
+  });
+
+  it("asks before quitting during a call, once per attempt", async () => {
+    let answer = false;
+    const confirmEnd = vi.fn(() => Promise.resolve(answer));
+    const { controller, deps, deferredBackgroundInit } = createHarness({
+      call: { running: () => true, confirmEnd },
+    });
+    const event = () => ({ preventDefault: vi.fn() });
+
+    controller.handleBeforeQuit(event());
+    const repeated = event();
+    controller.handleBeforeQuit(repeated);
+    expect(repeated.preventDefault).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(deferredBackgroundInit.releaseQuitLatch).toHaveBeenCalledTimes(1),
+    );
+    expect(confirmEnd).toHaveBeenCalledTimes(1);
+    expect(deps.requestQuit).not.toHaveBeenCalled();
+    expect(controller.quitting()).toBe(false);
+
+    answer = true;
+    controller.handleBeforeQuit(event());
+    await vi.waitFor(() => expect(deps.requestQuit).toHaveBeenCalledTimes(1));
+    controller.handleBeforeQuit(event());
+    await vi.waitFor(() => expect(controller.quitting()).toBe(true));
+    expect(confirmEnd).toHaveBeenCalledTimes(2);
     controller.disposeTimersForTests();
   });
 });

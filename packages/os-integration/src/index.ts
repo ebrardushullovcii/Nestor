@@ -13,8 +13,12 @@ export { recoverOverlap } from "./overlap";
 export { createParakeetDecoder, transcribePair } from "./parakeet";
 export {
   meetingWindows,
+  MeetingUnavailable,
   meetingImage,
+  lookedAtImage,
+  takenShortcuts,
   watchMeeting,
   type MeetingLabels,
+  type MeetingProblem,
   type MeetingTarget,
 } from "./meeting-window";

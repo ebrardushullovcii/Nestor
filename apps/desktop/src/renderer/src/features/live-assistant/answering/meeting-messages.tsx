@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useLiveValue } from "../state/live-store";
 
 export function MeetingMessages({
@@ -20,16 +21,19 @@ export function MeetingMessages({
           const value = [draft, message].filter(Boolean).join("\n");
           const full = value.length > 16000;
           return (
-            <button
-              type="button"
+            <HintTip
               key={index}
-              title={full ? "Shorten your draft first" : "Add to draft"}
-              className="whitespace-pre-wrap rounded p-1.5 text-left hover:bg-foreground/10 disabled:opacity-50"
-              disabled={full}
-              onClick={() => edit(value)}
+              content={full ? "Shorten your draft first" : "Add to draft"}
             >
-              {message}
-            </button>
+              <button
+                type="button"
+                className="whitespace-pre-wrap rounded p-1.5 text-left hover:bg-foreground/10 disabled:opacity-50"
+                disabled={full}
+                onClick={() => edit(value)}
+              >
+                {message}
+              </button>
+            </HintTip>
           );
         })}
       </div>

@@ -59,6 +59,10 @@ const MIGRATIONS: readonly string[] = [
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     goal TEXT NOT NULL, result TEXT NOT NULL
   );`,
+  `CREATE TABLE follow_ups (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    body TEXT NOT NULL
+  );`,
 ];
 
 function migrate(database: DatabaseSync): void {

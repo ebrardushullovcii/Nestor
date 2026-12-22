@@ -2,23 +2,10 @@ import type { LiveAssistantSettings } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import {
-  AI_REQUESTS,
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
-
-export function SummaryOption(props: { checked: boolean; save: SaveSettings }) {
-  return (
-    <ToggleSetting
-      label="Summarize after each call"
-      checked={props.checked}
-      hint="Writes notes and feedback on your replies from the full transcript, ready in Review."
-      tags={[AI_REQUESTS]}
-      onChange={(autoSummary) => props.save({ autoSummary })}
-    />
-  );
-}
 
 /** The one local speech model: Parakeet, downloaded and verified once. */
 export function SpeechModel(props: { ready: boolean }) {
@@ -82,18 +69,16 @@ export function SpeechContext(props: {
   const { speechContext } = props.settings;
   return (
     <SettingsSection
-      title="Include my speech in live AI context"
-      detail="Whether what you said is sent along with their words for live answers. Your voice never triggers an answer, and post-call notes always use the full transcript."
+      title="Send what I say"
+      detail="Live answers can also use your own words. Your voice never triggers an answer. Summaries always use the whole transcript."
     >
       <ToggleSetting
         label="Interviews"
-        hint="All interview rounds and job-linked calls."
         checked={speechContext.interviews}
         onChange={(interviews) => props.save({ speechContext: { interviews } })}
       />
       <ToggleSetting
-        label="General calls"
-        hint="General calls without a linked job."
+        label="Other calls"
         checked={speechContext.general}
         onChange={(general) => props.save({ speechContext: { general } })}
       />

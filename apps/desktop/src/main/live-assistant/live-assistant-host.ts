@@ -1,8 +1,4 @@
-import type {
-  LiveAssistantEvent,
-  LiveAssistantSettings,
-  LiveHotkeyAction,
-} from "@nestor/contracts";
+import type { LiveHotkeyAction } from "@nestor/contracts";
 import { createLiveAssistantStore } from "@nestor/db";
 import {
   createLiveAssistant,
@@ -13,16 +9,18 @@ import {
 import { app } from "electron";
 import path from "node:path";
 import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
-import { finishApplication } from "./transcription/application-audio";
-import { runAction } from "./hotkeys/call-actions";
+import { followCore, type HostParts } from "./follow-core";
+import { runAction, runningCall } from "./hotkeys/call-actions";
 import { createAudioTest } from "./transcription/test-audio";
 import { buildAnswerRoute } from "./answering/answer-route";
 import { onAiProviderKeysChange } from "../services/ai-provider-control";
 import { onModelCatalogChange } from "../services/model-catalog";
 import { createEventBroadcast, type EventBroadcast } from "./event-broadcast";
 import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
+import { openWorkspace } from "./round-reminders";
 import { MeetingWindow } from "./meeting/meeting-window";
 import { captureScreen } from "./meeting/screen-capture";
+import { hotkeyArming } from "./hotkeys/arm-hotkeys";
 import {
   createSessionHotkeys,
   type SessionHotkeys,
@@ -48,16 +46,13 @@ export interface LiveAssistantHost {
   readonly installSpeechModel: () => Promise<void>;
   readonly broadcast: EventBroadcast;
   readonly runAction: (action: LiveHotkeyAction) => Promise<void>;
-}
-
-interface HostParts {
-  readonly broadcast: EventBroadcast;
-  readonly core: LiveAssistant;
-  readonly popup: PopupWindow;
+  readonly testHotkeys: () => Promise<LiveHotkeyAction | null>;
   readonly hotkeys: SessionHotkeys;
+  readonly armHotkeys: () => void;
 }
 
 let host: (LiveAssistantHost & HostParts) | null = null;
+let callChanged: () => void = () => undefined;
 
 function openCore(
   meeting: MeetingWindow,
@@ -81,110 +76,42 @@ function openCore(
   });
 }
 
-function followCore(parts: HostParts): LiveAssistantHost["endSession"] {
-  let ending: { closePins: boolean } | undefined;
-  let settings: LiveAssistantSettings = parts.core.getState().settings;
-  let inCall = false;
-  const armHotkeys = () => {
-    const plan = planHotkeys(settings.hotkeys);
-    const refused = inCall ? parts.hotkeys.register(plan.bindings) : [];
-    if (!inCall) parts.hotkeys.release();
-    parts.core.reportHotkeyConflicts([...plan.conflicts, ...refused]);
-  };
-  const applySettings = (next: LiveAssistantSettings) => {
-    const previous = settings;
-    settings = next;
-    parts.popup.apply(settings.popup);
-    if (
-      previous.popup.hideFromScreenShare !== settings.popup.hideFromScreenShare
-    )
-      parts.broadcast.protect(settings.popup.hideFromScreenShare);
-    if (JSON.stringify(previous.hotkeys) !== JSON.stringify(settings.hotkeys))
-      armHotkeys();
-  };
-  const react = (event: LiveAssistantEvent) => {
-    if (event.type === "settings") {
-      applySettings(event.settings);
-    } else if (
-      event.type === "turn" &&
-      event.turn.trigger === "screenshot" &&
-      event.turn.status === "streaming"
-    ) {
-      parts.popup.show();
-    } else if (
-      event.type === "session" &&
-      inCall !== (event.session !== null)
-    ) {
-      inCall = event.session !== null;
-      armHotkeys();
-      if (inCall && settings.popup.showOnStart) parts.popup.show();
-      if (!inCall) {
-        parts.popup.endCall(ending?.closePins);
-        parts.broadcast.send({ type: "layer", hidden: false });
-        parts.broadcast.minimize(false);
-      }
-    }
-  };
-  parts.core.subscribe((event) => {
-    parts.broadcast.send(event);
-    react(event);
-  });
-  armHotkeys();
-  return async (sessionId, closePins) => {
-    const { session } = parts.core.getState();
-    if (session?.id !== sessionId) throw new Error("The call changed.");
-    if (ending) return;
-    ending = { closePins };
-    try {
-      await parts.core.endSession(
-        session.status === "active"
-          ? () => {
-              finishApplication(sessionId);
-              return parts.broadcast.finishCapture(sessionId);
-            }
-          : undefined,
-      );
-    } finally {
-      ending = undefined;
-    }
-  };
-}
-
 export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   if (host) return host;
   const home = resolveDesktopUserDataDirectory(app);
-  const transcription: LiveRouteFactories["transcription"] = (settings) =>
-    streamingRoute(currentDir, {
-      folder: speechModelFolder(home),
-      pauseMs: settings.questions.waitForPauseMs,
-    });
+  const transcription: LiveRouteFactories["transcription"] = () =>
+    streamingRoute(currentDir, { folder: speechModelFolder(home) });
   const meeting = new MeetingWindow({ dir: currentDir, home });
-  const core = openCore(meeting, transcription, async () => {
-    const hidden = popup.hidden();
-    try {
-      return await captureScreen(popup);
-    } finally {
-      if (!hidden && popup.hidden()) broadcast.minimize(true);
-    }
-  });
+  const core = openCore(meeting, transcription, () =>
+    captureScreen(popup.bounds()),
+  );
   const popupSettings = core.getState().settings.popup;
   const broadcast = createEventBroadcast(popupSettings.hideFromScreenShare);
-  meeting.watch(
-    core.getState().settings,
-    (event) => broadcast.send(event),
-    () => core.meetingChanged(),
-  );
-  core.subscribe((event) => meeting.event(event));
+  meeting.watch(core.getState().settings, {
+    emit: (event) => broadcast.send(event),
+    changed: () => core.meetingChanged(),
+    allowPictures: () => {
+      if (!core.getState().settings.questions.screenQuestions)
+        core.updateSettings({ questions: { screenQuestions: true } });
+    },
+  });
+  core.subscribe((event) => {
+    meeting.event(event);
+    if (event.type === "session") callChanged();
+  });
   const popup = createPopupWindow({
     currentDir,
     settings: popupSettings,
     onBounds: (bounds) => core.updateSettings({ popup: { bounds } }),
+    openSettings: () => openWorkspace({ settings: true }),
   });
+  const hotkeys = createSessionHotkeys((action) => void run(action));
   const parts: HostParts = {
     broadcast,
     core,
     popup,
-    hotkeys: createSessionHotkeys((action) => void run(action)),
+    hotkeys,
+    armHotkeys: hotkeyArming(core, hotkeys),
   };
   const run = (action: LiveHotkeyAction) =>
     runAction(parts, action).catch(() => undefined);
@@ -208,8 +135,23 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
       if (host?.core === core) core.updateSettings({});
     },
     runAction: (action) => runAction(parts, action),
+    testHotkeys: () =>
+      parts.hotkeys.test(
+        planHotkeys(core.getState().settings.hotkeys).bindings,
+      ),
   };
   return host;
+}
+
+/** Runs whenever a call starts, pauses, resumes or ends. */
+export function onLiveAssistantCall(listener: () => void): void {
+  callChanged = listener;
+}
+
+/** The running call, for the menu bar and tray. */
+export function liveAssistantCall() {
+  if (!host) return null;
+  return runningCall(host, host.endSession);
 }
 
 export function closeLiveAssistantPopup(): void {

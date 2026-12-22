@@ -17,99 +17,96 @@ interface FlowDeps {
 export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   const { suggestions } = deps;
   let last: Utterance | null = null;
-  const image = visualQuestion(
-    services,
-    { ...deps, vision: () => deps.routes.model("vision") },
-    {
-      clear(id) {
-        if (last?.utteranceId === id) last = null;
-      },
-      restore: (id) => thread.defer(id),
-    },
-  );
-  const { interrupt, offer } = image;
+  const image = visualQuestion(services, deps, (card) => thread.asked(card));
   const thread = questionThread(services, {
-    offer,
-    busy: image.busy,
+    image,
     model: () => deps.routes.model("compaction"),
     sessionId: deps.sessionId,
   });
   const send = suggestionSender(deps, image, thread);
+  const listening = () => services.settings().questions.mode !== "manual";
+  function stop() {
+    image.interrupt();
+    thread.invalidate();
+  }
+  function clear() {
+    pause();
+    suggestions.clear();
+    image.cards.clear();
+  }
+  function dismiss(id?: string) {
+    const removed = suggestions.take(id);
+    if (!removed) return;
+    image.cancelCard(removed.id);
+    thread.dismiss(removed.id);
+    if (removed.utteranceId === last?.utteranceId) last = null;
+  }
   function pause(keepManualQuestion = false) {
-    interrupt();
     thread.reset();
+    image.interrupt();
     if (!keepManualQuestion) last = null;
   }
   return {
+    speaking: thread.speaking,
+    settled: (speech: Utterance) =>
+      listening() ? thread.settled(speech) : undefined,
     finished: (speech: Utterance) => {
-      image.defer();
       last = speech;
-      if (services.settings().questions.mode !== "manual") thread.queue(speech);
+      if (listening()) thread.finished(speech);
+      else image.heard(speech);
     },
     send,
-    ...deferAutomation(image, thread),
-    answerNow: immediateAnswer(deps, send, {
-      pending: thread.pending,
-      speech: (open) => thread.complete(open ?? thread.pendingSpeech() ?? last),
-      consume() {
-        interrupt();
-        thread.invalidate();
-        last = null;
+    ...automation(services, image),
+    answerNow: immediateAnswer(
+      deps,
+      { send, image, thread },
+      {
+        last: () => last,
+        consume() {
+          stop();
+          last = null;
+        },
       },
-    }),
+    ),
     reserve: () => {
       thread.invalidate();
       return image.reserve();
     },
-    attach: image.attach,
-    interrupt: () => {
-      interrupt();
-      thread.invalidate();
-    },
+    changePicture: image.cards.change,
+    cardImages: image.cards.read,
+    interrupt: stop,
     pause,
     recentQuestion: () => recentQuestion(services, suggestions, last),
     pendingQuestion: thread.pending,
-    dismiss: (id?: string) => {
-      const removed = suggestions.take(id);
-      if (!removed) return;
-      image.cancelCard(removed.id);
-      thread.dismiss(removed.id);
-      if (removed.utteranceId === last?.utteranceId) last = null;
-    },
+    dismiss,
     changeMode(mode: string) {
       const pending =
         thread.complete(thread.pendingSpeech() ?? null) ??
         groupedSpeech(last, suggestions);
-      pause();
-      suggestions.clear();
+      clear();
       if (mode === "manual") last = pending;
       return last?.text ?? "";
     },
     reset() {
       image.composing(false);
-      pause();
-      suggestions.clear();
+      clear();
     },
   };
 }
-// Preserve speech for review while invalidating any old image request.
-function deferAutomation(
+function automation(
+  services: LiveServices,
   image: ReturnType<typeof visualQuestion>,
-  thread: ReturnType<typeof questionThread>,
 ) {
-  function hold() {
-    image.defer();
-    thread.defer();
-  }
   return {
-    speechStarted: hold,
+    /** The meeting came back, was replaced or is gone. */
     sourceChanged() {
-      hold();
-      image.interrupt();
+      if (!services.meeting?.selected()) image.interrupt();
+      image.cards.refresh();
     },
+    picturesOff: image.cards.clear,
     drafting(value: boolean) {
       image.composing(value);
-      if (value) hold();
+      if (value) image.auto.giveUp();
     },
   };
 }
@@ -135,18 +132,18 @@ function suggestionSender(
     thread.invalidate();
     const request = image.reserve(suggestion.id);
     try {
-      if (suggestion.includeWindow) {
-        ask = await image.withWindow(ask, request);
+      if (suggestion.picture) {
+        ask = await image.forCard(ask, suggestion.id);
         if (!request.current())
-          throw new Error("Question changed. No image sent.");
+          throw new Error("Another question went out first.");
       }
       // A continuation can replace the visible card during capture. Send
       // the original edit and leave the new text available for review.
       return answers.ask(ask, () => {
-        if (suggestions.find(suggestion.id) !== suggestion) return;
+        const now = suggestions.find(suggestion.id);
+        if (!now || now.text !== suggestion.text) return;
         suggestions.take(suggestion.id);
         thread.sent(suggestion.id);
-        image.clear(suggestion.utteranceId);
       });
     } finally {
       request.release();
@@ -156,28 +153,49 @@ function suggestionSender(
 
 function immediateAnswer(
   { answers, suggestions }: FlowDeps,
-  send: ReturnType<typeof suggestionSender>,
+  {
+    send,
+    image,
+    thread,
+  }: {
+    send: ReturnType<typeof suggestionSender>;
+    image: ReturnType<typeof visualQuestion>;
+    thread: ReturnType<typeof questionThread>;
+  },
   context: {
-    pending: () => string;
-    speech: (open: Utterance | null) => Utterance | null;
+    last: () => Utterance | null;
     consume(): void;
   },
 ) {
-  return (open: Utterance | null) => {
-    if (!open && !context.pending() && suggestions.list().length) return send();
-    const speech = context.speech(open);
+  return async (open: Utterance | null) => {
+    const ready = open ? null : await image.auto.now();
+    if (ready) return ready;
+    if (!open && !thread.pending() && suggestions.list().length) return send();
+    const speech = thread.complete(
+      open ?? thread.pendingSpeech() ?? context.last(),
+    );
     if (!speech?.text.trim())
-      return Promise.reject(
-        new Error("Waiting for a new interviewer question."),
-      );
+      throw new Error("Nothing to answer yet. Waiting for them to speak.");
     context.consume();
-    return answers.ask({
-      trigger: "answer_now",
-      question: speech.text,
-      heard: speech.text,
-      utteranceId: speech.utteranceId,
-      images: [],
-    });
+    const request = image.reserve();
+    try {
+      const ask = await image.forNow(
+        {
+          trigger: "answer_now",
+          question: speech.text,
+          heard: speech.text,
+          utteranceId: speech.utteranceId,
+          images: [],
+        },
+        speech,
+        request.signal,
+      );
+      if (!request.current())
+        throw new Error("Another question went out first.");
+      return answers.ask(ask);
+    } finally {
+      request.release();
+    }
   };
 }
 

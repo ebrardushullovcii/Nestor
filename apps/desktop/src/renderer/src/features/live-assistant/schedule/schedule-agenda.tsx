@@ -14,7 +14,8 @@ import {
   ItemDescription,
   ItemTitle,
 } from "@renderer/components/ui/item";
-import { entryKey } from "./schedule";
+import { meetingPlace } from "./meeting-place";
+import { dateLabel, entryKey } from "./schedule";
 
 const NEAR_DAYS: Record<number, string> = {
   [-1]: "Yesterday",
@@ -46,11 +47,14 @@ function dayHeading(key: number, today: number) {
 function InterviewRow({
   entry,
   nav,
+  dated,
 }: {
   entry: LiveInterviewEntry;
   nav: JobNavigation;
+  dated: boolean;
 }) {
-  const { job, round, dueAt, place } = entry;
+  const { job, round, dueAt } = entry;
+  const place = meetingPlace(entry.place)?.label;
 
   return (
     // Job Finder's Schedule row: its inset, height, divider and time face.
@@ -65,11 +69,20 @@ function InterviewRow({
             dateTime={dueAt}
             className="w-24 shrink-0 text-(length:--text-small) leading-5 font-medium tabular-nums text-foreground"
           >
+            {dated ? (
+              <span className="block text-foreground-soft">
+                {dateLabel(dueAt)}
+              </span>
+            ) : null}
             {new Date(dueAt).toLocaleTimeString(undefined, {
               hour: "numeric",
               minute: "2-digit",
             })}
           </time>
+        ) : dated ? (
+          <span className="w-24 shrink-0 text-(length:--text-small) leading-5 text-foreground-soft">
+            No date yet
+          </span>
         ) : null}
         <ItemContent>
           <ItemTitle className="font-normal">
@@ -85,6 +98,26 @@ function InterviewRow({
         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
       </button>
     </Item>
+  );
+}
+
+/** `dated` rows stand outside a day heading, so each says its own day. */
+export function InterviewList(props: {
+  rows: LiveInterviewEntry[];
+  nav: JobNavigation;
+  dated?: boolean;
+}) {
+  return (
+    <div className="surface-panel-shell grid min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">
+      {props.rows.map((entry) => (
+        <InterviewRow
+          key={entryKey(entry)}
+          entry={entry}
+          nav={props.nav}
+          dated={!!props.dated}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -110,11 +143,7 @@ function RoundGroup({
           </span>
         ) : null}
       </h2>
-      <div className="surface-panel-shell grid min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">
-        {rows.map((entry) => (
-          <InterviewRow key={entryKey(entry)} entry={entry} nav={nav} />
-        ))}
-      </div>
+      <InterviewList rows={rows} nav={nav} />
     </section>
   );
 }
@@ -168,7 +197,7 @@ export function Agenda({
     <>
       {upcoming.map(group)}
       {waiting.length ? (
-        <RoundGroup nav={nav} title="Awaiting date" rows={waiting} />
+        <RoundGroup nav={nav} title="No date yet" rows={waiting} />
       ) : null}
       {past.length ? (
         <details open={!upcoming.length && !waiting.length}>

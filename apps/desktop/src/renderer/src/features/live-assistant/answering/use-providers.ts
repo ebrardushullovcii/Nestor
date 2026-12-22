@@ -3,15 +3,6 @@ import { useEffect, useState } from "react";
 
 type Problem = { providerId: string; message: string };
 
-/** The message a main-process error carries, without Electron's wrapper. */
-function plain(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.replace(
-    /^Error invoking remote method '[^']+': (Error: )?/u,
-    "",
-  );
-}
-
 /** The Providers list: which keys are saved, and adding or removing one. */
 export function useProviders() {
   const bridge = window.nestor.liveAssistant;
@@ -20,9 +11,16 @@ export function useProviders() {
   const [problem, setProblem] = useState<Problem | null>(null);
   useEffect(() => {
     let live = true;
-    void bridge.listProviders().then((list) => live && setProviders(list));
+    const read = () =>
+      void bridge.listProviders().then((list) => live && setProviders(list));
+    read();
+    // A key added or removed in another list or window.
+    const unsubscribe = bridge.onEvent((event) => {
+      if (event.type === "status") read();
+    });
     return () => {
       live = false;
+      unsubscribe();
     };
   }, [bridge]);
   const run = async (
@@ -35,7 +33,10 @@ export function useProviders() {
       setProviders(await work());
       return true;
     } catch (error) {
-      setProblem({ providerId, message: plain(error) });
+      setProblem({
+        providerId,
+        message: error instanceof Error ? error.message : String(error),
+      });
       return false;
     } finally {
       setBusy(null);

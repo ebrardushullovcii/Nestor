@@ -139,7 +139,7 @@ export function CallApplications({ capture, save }: Props) {
         onOpen={() => void refresh()}
         hint={
           selected?.id === LIVE_TAB_AUDIO.id
-            ? "After starting the call, connect a tab in Quick settings. Other apps stay out of the transcript."
+            ? "Only the meeting tab is heard. Once the call has started, click the Nestor icon on that tab in your browser."
             : applicationHint(!!missing)
         }
         options={[{ value: defaultDevice, label: "All apps" }, ...options]}

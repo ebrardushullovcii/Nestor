@@ -22,7 +22,6 @@ import { HotkeySettings } from "./hotkey-settings";
 import { PopupSettings } from "./popup-settings";
 import { QuestionSettings } from "./question-settings";
 import { AutomationSettings } from "./automation";
-import type { AutomationKey } from "./automation-options";
 import { Settings2 } from "lucide-react";
 import { SettingsSection, type SaveSettings } from "./setting-fields";
 import { SettingsNavigation } from "./settings-navigation";
@@ -47,7 +46,6 @@ const groups = sections.map(({ value, label, Icon }) => ({
 export type SettingsSectionId = (typeof groups)[number]["value"];
 interface SettingsProps {
   modal?: boolean;
-  focus?: AutomationKey | undefined;
   active: boolean;
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
@@ -61,7 +59,6 @@ function SettingsGroup({
   section,
   active,
   save,
-  focus,
 }: SettingsProps & { save: SaveSettings }) {
   const { popup } = settings;
   switch (section) {
@@ -77,9 +74,7 @@ function SettingsGroup({
     case "questions":
       return <QuestionSettings settings={settings} save={save} />;
     case "automation":
-      return (
-        <AutomationSettings settings={settings} save={save} focus={focus} />
-      );
+      return <AutomationSettings settings={settings} save={save} />;
     case "model":
       return (
         <>

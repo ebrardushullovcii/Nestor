@@ -1,0 +1,108 @@
+import type { LiveTurn } from "@nestor/contracts";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+
+type Pane = RefObject<HTMLDivElement | null>;
+const MARGIN = 8;
+const NEAR = 24;
+
+/** Where the pane rests: the newest question at the top, or the end while its answer still fits. */
+function restingPlace(pane: HTMLElement, id: string | undefined) {
+  const end = pane.scrollHeight - pane.clientHeight;
+  const item = id
+    ? pane.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
+    : null;
+  if (!item) return { end, target: end, offset: 0 };
+  const offset =
+    item.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  const target = Math.min(offset + pane.scrollTop - MARGIN, end);
+  return { end, target: Math.max(0, target), offset };
+}
+
+/** Lines cut by an edge fade out; a question resting at the top keeps its box sharp. */
+function paintEdges(pane: HTMLElement, place: ReturnType<typeof restingPlace>) {
+  const at = pane.scrollTop;
+  const resting = place.target < place.end && Math.abs(at - place.target) < 2;
+  const fade = (cut: boolean) => (cut ? "20px" : "0px");
+  pane.style.setProperty("--fade-top", fade(at > MARGIN && !resting));
+  pane.style.setProperty("--fade-bottom", fade(place.end - at > MARGIN));
+}
+
+/**
+ * Shows the start of the newest answer under its question and holds it there
+ * while text streams in, so the reader never chases moving words. Someone who
+ * scrolled away to read is left alone, and `behind` says there is a new answer.
+ */
+export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
+  const [behind, setBehind] = useState(false);
+  const view = useRef({ following: true, atEnd: true, placed: 0, seen: "" });
+  const id = newest?.id;
+  const mine = newest?.trigger === "typed" || newest?.trigger === "screenshot";
+
+  const settle = useCallback(() => {
+    const pane = list.current;
+    // A hidden pane has no size; it settles when it is shown again.
+    if (!pane?.clientHeight) return;
+    const state = view.current;
+    const place = restingPlace(pane, id);
+    if (state.following) {
+      pane.scrollTop = place.target;
+      state.placed = pane.scrollTop;
+      state.seen = id ?? "";
+      state.atEnd = place.end - pane.scrollTop < NEAR;
+      paintEdges(pane, place);
+      return setBehind(false);
+    }
+    paintEdges(pane, place);
+    const below = place.offset > pane.clientHeight - NEAR * 2;
+    if (!below) state.seen = id ?? "";
+    setBehind(below && state.seen !== id);
+  }, [list, id]);
+
+  useLayoutEffect(() => {
+    const state = view.current;
+    if (mine || state.atEnd) state.following = true;
+    settle();
+  }, [mine, settle]);
+
+  useEffect(() => {
+    const pane = list.current;
+    if (!pane) return;
+    let size = "";
+    const sized = () => {
+      size = pane.clientWidth + "x" + pane.clientHeight;
+      settle();
+    };
+    const moved = () => {
+      const state = view.current;
+      // A resized popup moves its own scroll place; nobody scrolled.
+      if (size !== pane.clientWidth + "x" + pane.clientHeight) return sized();
+      if (Math.abs(pane.scrollTop - state.placed) <= 1) return;
+      const { target, end } = restingPlace(pane, id);
+      state.placed = pane.scrollTop;
+      state.following = Math.abs(pane.scrollTop - target) < NEAR;
+      state.atEnd = end - pane.scrollTop < NEAR;
+      settle();
+    };
+    const observer = new ResizeObserver(sized);
+    observer.observe(pane);
+    for (const child of pane.children) observer.observe(child);
+    pane.addEventListener("scroll", moved, { passive: true });
+    return () => {
+      observer.disconnect();
+      pane.removeEventListener("scroll", moved);
+    };
+  }, [list, id, settle]);
+
+  const catchUp = useCallback(() => {
+    view.current.following = true;
+    settle();
+  }, [settle]);
+  return { behind, catchUp };
+}

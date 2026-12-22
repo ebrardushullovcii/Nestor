@@ -1,7 +1,8 @@
 import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
+import { Search } from "lucide-react";
+import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
-import { OptionalAction } from "../settings/automation";
-import { useLiveValue } from "../state/live-store";
+import { AiAction } from "../shell/ai-action";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { useState } from "react";
 import { PostingLink } from "./posting-link";
@@ -17,44 +18,41 @@ export function OtherRoles({
 }) {
   const { facts, openings, searching, searchError, interview } = brief;
   const [region, setRegion] = useState(openings?.region ?? "");
-
-  const auto = useLiveValue((view) => view.settings.autoCompare);
   const find = () =>
     run({ action: "openings", jobId: facts.job.id, interview, region });
   return (
     <div className="grid min-w-0 gap-2 text-sm">
       <p className="text-xs leading-5 text-foreground-soft">
         {facts.board
-          ? "Check the employer’s public " + facts.board + " board."
-          : "No supported public board linked. Search saved jobs at this company."}{" "}
-        Filter by a listed location. Figures show advertised pay only.
+          ? "Looks on the employer’s public " + facts.board + " board."
+          : "Looks through your saved jobs at this company."}{" "}
+        Pay is what the listing says. No AI is used.
       </p>
       <form
-        className="grid w-full max-w-[27rem] min-w-0 gap-3"
+        className="flex w-full max-w-[27rem] min-w-0 gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!searching)
-            run({ action: "openings", jobId: facts.job.id, interview, region });
+          if (!searching) find();
         }}
       >
         <Input
-          aria-label="Region"
+          aria-label="Location"
+          size="toolbar"
           maxLength={120}
           placeholder="All locations"
           value={region}
           onChange={(e) => setRegion(e.target.value)}
         />
-        <OptionalAction
-          name="autoRoles"
+        <Button
+          type="submit"
+          size="sm"
+          variant="outline"
           pending={!!searching}
-          result={!!openings}
-          onClick={find}
-          hint={
-            auto
-              ? "Listing search is free. Automatic comparison is on and may use AI credits."
-              : undefined
-          }
-        />
+          disabled={!!searching}
+        >
+          <Search />
+          {openings ? "Search again" : "Find roles"}
+        </Button>
       </form>
       <RoleComparison brief={brief} ready={ready} run={run} />
       {searchError ? <p role="alert">{searchError}</p> : null}
@@ -106,25 +104,25 @@ function RoleComparison({
   run,
 }: Parameters<typeof OtherRoles>[0]) {
   const { openings, searching, generating, facts, interview } = brief;
-  const hasListings = !!openings?.roles.length;
+  // Nothing to compare yet: the button would only sit there disabled.
+  if (!openings?.roles.length && !brief.comparison) return null;
   return (
     <>
       {brief.comparison ? (
-        <AssistantMarkdown content={brief.comparison} />
+        <div className="max-w-[75ch] text-sm leading-6">
+          <AssistantMarkdown content={brief.comparison} />
+        </div>
       ) : null}
-      <OptionalAction
-        name="autoCompare"
+      <AiAction
+        label="Compare with this job"
+        again="Compare again"
+        note="Your AI reads the posting and the roles found."
         ready={ready}
-        disabled={!!generating || !!searching || !hasListings}
+        disabled={!!generating || !!searching || !openings?.roles.length}
         pending={generating === "compare"}
-        result={!!brief.comparison}
+        done={!!brief.comparison}
         onClick={() =>
           run({ action: "compare", jobId: facts.job.id, interview })
-        }
-        hint={
-          !hasListings
-            ? "Find roles first. AI comparison may use credits."
-            : undefined
         }
       />
       {brief.error ? <p role="alert">{brief.error}</p> : null}

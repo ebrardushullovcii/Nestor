@@ -25,6 +25,7 @@ function viewFor(id: number, state: Appearance, idle: boolean): LivePopupView {
 export function createPopupLayer(settings: Settings) {
   const windows = new Map<number, BrowserWindow>();
   const ignored = new WeakSet<BrowserWindow>();
+  const solid = new WeakSet<BrowserWindow>();
   const state: Appearance = { focus: null, controls: null };
   const idle = createPopupIdle(settings.autoDim, () => windows.forEach(paint));
 
@@ -39,8 +40,14 @@ export function createPopupLayer(settings: Settings) {
       if (through) ignored.add(window);
       else ignored.delete(window);
     }
-    window.setOpacity(view === "dimmed" ? settings.dimOpacity / 100 : 1);
+    window.setOpacity(opacity(view, solid.has(window)) / 100);
     window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, view);
+  }
+  function opacity(view: LivePopupView, always: boolean) {
+    if (always) return 100;
+    return view === "dimmed"
+      ? Math.min(settings.dimOpacity, settings.opacity)
+      : settings.opacity;
   }
   function select(focus: Appearance["focus"], controls: number | null = null) {
     idle.wake();
@@ -50,7 +57,9 @@ export function createPopupLayer(settings: Settings) {
     windows.forEach(paint);
   }
   return {
-    track(window: BrowserWindow) {
+    /** `opaque`: readable whatever the opacity being chosen in it. */
+    track(window: BrowserWindow, opaque: boolean) {
+      if (opaque) solid.add(window);
       const id = window.webContents.id;
       windows.set(id, window);
       window.once("closed", () => {
@@ -63,7 +72,9 @@ export function createPopupLayer(settings: Settings) {
     },
     visibility: idle.visibility,
     apply(next: Settings) {
-      const changed = settings.dimOpacity !== next.dimOpacity;
+      const changed =
+        settings.dimOpacity !== next.dimOpacity ||
+        settings.opacity !== next.opacity;
       settings = next;
       idle.enable(next.autoDim);
       if (changed) windows.forEach(paint);

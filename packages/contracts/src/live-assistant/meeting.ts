@@ -1,9 +1,10 @@
 import { z } from "zod";
 
 export const LiveMeetingTabActionSchema = z.enum([
+  /** Finds the meeting and uses the first way to see it that works. */
   "connect",
-  "cancel",
-  "folder",
+  /** "Not now": stops offering a meeting for this call. */
+  "dismiss",
 ]);
 export type LiveMeetingTabAction = z.infer<typeof LiveMeetingTabActionSchema>;
 
@@ -26,10 +27,32 @@ const pcm = z
 export type LiveTabCommand =
   | { type: "arm"; audio: boolean }
   | { type: "stop" }
+  /** Pictures of the meeting tab while it shows, without a toolbar click. */
+  | { type: "connect" }
+  /** Lets go of the tab. The call stays ready for another. */
+  | { type: "release" }
   | ({ type: "settings" } & LiveTabSettings)
   // `since` names the last frame the app kept. The tab answers "unchanged"
   // when its view still matches that frame, without encoding a new one.
-  | { type: "capture"; id: string; sample: boolean; since?: string };
+  // `whole` overrides `cropPresentation` for one deliberate request.
+  // `reasons` asks why a capture failed. Companion 0.3.0 ignores both.
+  | {
+      type: "capture";
+      id: string;
+      sample: boolean;
+      since?: string;
+      whole?: true;
+      reasons: true;
+    };
+
+const LiveTabFailureSchema = z.enum([
+  "loading",
+  "no-presentation",
+  "moved",
+  "no-frame",
+  "not-showing",
+]);
+export type LiveTabFailure = z.infer<typeof LiveTabFailureSchema>;
 
 const speaker = z.string().trim().min(1).max(70).optional();
 const person = z
@@ -56,8 +79,11 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("connected"),
       app: z.enum(["Meet", "Teams", "Zoom"]),
+      /** Connected by the toolbar click: sound, and pictures from any tab. */
+      everywhere: z.boolean().optional(),
     })
     .strict(),
+  z.object({ type: z.literal("showing"), showing: z.boolean() }).strict(),
   z.object({ type: z.literal("closed") }).strict(),
   z
     .object({
@@ -91,7 +117,13 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
       loading: z.boolean().optional(),
     })
     .strict(),
-  z.object({ type: z.literal("failed"), id: z.string().uuid() }).strict(),
+  z
+    .object({
+      type: z.literal("failed"),
+      id: z.string().uuid(),
+      reason: LiveTabFailureSchema.optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("unchanged"), id: z.string().uuid() }).strict(),
   z
     .object({

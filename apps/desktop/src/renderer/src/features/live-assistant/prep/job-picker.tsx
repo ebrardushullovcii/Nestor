@@ -140,7 +140,7 @@ export function JobPicker(props: {
           onClick={() => setOpen(!open)}
         >
           <BriefcaseBusiness />
-          {open ? "Cancel" : "Link a Job Finder job"}
+          {open ? "Cancel" : "Pick a job from Job Finder"}
         </Button>
         {open ? (
           <JobResults

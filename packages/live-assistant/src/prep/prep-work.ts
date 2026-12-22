@@ -1,6 +1,7 @@
 import type {
   LiveInterviewBrief,
   LiveJobFacts,
+  LiveJobLink,
   LiveOpening,
 } from "@nestor/contracts";
 
@@ -12,6 +13,27 @@ export interface JobPreparation {
   openings: (
     signal: AbortSignal,
   ) => Promise<{ roles: LiveOpening[]; source: string; partial: boolean }>;
+}
+
+/** A call without a linked job: the person's notes are all there is to go on. */
+export function withoutJob(chat: LiveJobLink): JobPreparation {
+  return {
+    facts: {
+      job: chat,
+      location: "",
+      pay: null,
+      url: null,
+      postedAt: null,
+      submittedAt: null,
+      team: "",
+      overview: "",
+      skills: [],
+      board: null,
+      source: "",
+    },
+    posting: "",
+    openings: () => Promise.reject(new Error("Link a job to find roles.")),
+  };
 }
 type Update = Partial<LiveInterviewBrief>;
 type Publish = (patch: Update) => void;

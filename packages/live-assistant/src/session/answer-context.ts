@@ -24,7 +24,7 @@ export function createAnswerContext(
   let interview = false;
   const includeSpeech = () =>
     services.settings().speechContext[interview ? "interviews" : "general"];
-  let linked: ReturnType<ResolveJob> | undefined;
+  let linked: Source | undefined;
   function publish(context: LiveAnswerContext) {
     snapshot = context;
     services.emit({ type: "answer-context", context });
@@ -45,7 +45,10 @@ export function createAnswerContext(
       input: typeof LiveStartSessionInputSchema._output,
       job?: ReturnType<ResolveJob>,
     ) {
-      linked = job;
+      const { prepChat } = services.store;
+      linked = job ?? { job: prepChat.ofCall(sessionId) };
+      // Prep for this very call always counts; prep for a job is a choice.
+      const ownPrep = !job && prepChat.recent(linked.job).length > 0;
       interview = !!job || input.interview !== "general";
       compaction = new CallCompaction(
         sessionId,
@@ -60,7 +63,7 @@ export function createAnswerContext(
         includeMySpeech: includeSpeech(),
         posting: !!job && input.includePosting,
         resume: !!job && input.includeResume,
-        prep: !!job && input.includePrep,
+        prep: job ? input.includePrep : ownPrep,
         summaries: !!job && input.includeSummaries,
       });
       compaction.configure(!includeSpeech());
@@ -89,6 +92,7 @@ export function createAnswerContext(
 }
 
 type Store = LiveServices["store"];
+type Source = Pick<ReturnType<ResolveJob>, "job"> & { context?: string };
 function combinedContext({
   posting,
   prep,
@@ -122,7 +126,7 @@ type Request = Omit<
 >;
 function jobMemory(
   store: Store,
-  linked: ReturnType<ResolveJob> | undefined,
+  linked: Source | undefined,
   snapshot: LiveAnswerContext,
 ) {
   const prep = linked && snapshot.prep ? store.prepChat.recent(linked.job) : [];

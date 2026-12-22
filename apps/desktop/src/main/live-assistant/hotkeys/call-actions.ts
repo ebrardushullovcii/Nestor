@@ -36,21 +36,27 @@ const ACTIONS: Record<
   answer_now: (parts) => parts.core.answerNow(),
   send_suggestion: (parts) => parts.core.sendSuggestion(),
   dismiss_suggestion: (parts) => parts.core.dismissSuggestion(),
-  async screenshot_and_answer({ core, broadcast }) {
-    const id = core.getState().session?.id;
-    broadcast.send({ type: "screenshot-error", message: null });
-    try {
-      await core.screenshotAndAnswer("");
-    } catch (reason) {
-      if (id && id === core.getState().session?.id) {
-        const message =
-          reason instanceof Error ? reason.message : "Screenshot failed.";
-        broadcast.send({ type: "screenshot-error", message });
-      }
-      throw reason;
-    }
-  },
+  screenshot_and_answer: (parts) => parts.core.screenshotAndAnswer(""),
 };
+
+/** The running call as the menu bar and tray show it. */
+export function runningCall(
+  parts: CallActions,
+  end: (sessionId: string, closePins: boolean) => Promise<void>,
+) {
+  const { core, popup, broadcast } = parts;
+  const { session } = core.getState();
+  if (!session) return null;
+  const run = (action: LiveHotkeyAction) =>
+    void runAction(parts, action).catch(() => broadcast.reveal());
+  return {
+    paused: session.status === "paused",
+    popupShown: popup.visible(),
+    togglePopup: () => run(popup.hidden() ? "toggle_layer" : "toggle_popup"),
+    togglePause: () => run("toggle_pause"),
+    end: () => void end(session.id, true).catch(() => undefined),
+  };
+}
 
 export async function runAction(
   parts: CallActions,

@@ -477,7 +477,14 @@ export function buildMainWindowMenuTemplate(
   ];
 }
 
-export function createMainWindow(currentDir: string) {
+/** `keepRunning` hides the window instead of closing it, unless Nestor is quitting. */
+export function createMainWindow(
+  currentDir: string,
+  keepRunning: (
+    window: BrowserWindow,
+    event: { preventDefault(): void },
+  ) => boolean = () => false,
+) {
   // Fail closed before any window exists when the optional tester geometry
   // environment is invalid: createMainWindowSafely logs the error and quits
   // instead of launching with unpredictable window/zoom test conditions.
@@ -549,7 +556,8 @@ export function createMainWindow(currentDir: string) {
   // window's renderer only, never window-enumeration order.
   closeGuard.attachMainWindow(mainWindow.webContents);
   mainWindow.on("close", (event) => {
-    closeGuard.handleWindowClose(event);
+    // A hidden window keeps its unsaved edits, so there is nothing to ask.
+    if (!keepRunning(mainWindow, event)) closeGuard.handleWindowClose(event);
   });
   mainWindow.webContents.on("render-process-gone", () => {
     closeGuard.markRendererUnavailable();

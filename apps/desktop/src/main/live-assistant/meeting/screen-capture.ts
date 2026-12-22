@@ -1,90 +1,85 @@
 import type { LiveImageInput } from "@nestor/contracts";
-import { BrowserWindow, desktopCapturer, screen, type Display } from "electron";
-import { setTimeout as delay } from "node:timers/promises";
-import type { PopupWindow } from "../popup/popup-window";
-import { isWorkspace } from "../event-broadcast";
+import { CaptureProblem } from "@nestor/live-assistant";
+import { lookedAtImage, MeetingUnavailable } from "@nestor/os-integration";
+import {
+  BrowserWindow,
+  desktopCapturer,
+  screen,
+  type Display,
+  type Rectangle,
+} from "electron";
+import { meetingHelper } from "./meeting-choices";
 
 const MAX_EDGE = 1920;
+const ALLOW =
+  "To take screenshots, allow Screen Recording for Nestor in System Settings, under Privacy & Security.";
 
-async function readDisplay(display: Display): Promise<LiveImageInput> {
+const picture = (name: string, bytes: Uint8Array): LiveImageInput => ({
+  name: name.slice(0, 200) + ".jpg",
+  mimeType: "image/jpeg",
+  bytes,
+});
+
+// The helpers count the way their system does: Windows in physical pixels.
+function areaOf({ bounds }: Display) {
+  const { x, y, width, height } =
+    process.platform === "win32"
+      ? screen.dipToScreenRect(null, bounds)
+      : bounds;
+  return [x, y, width, height];
+}
+
+async function readDisplay({ id, size, scaleFactor }: Display) {
   const scale = Math.min(
-    display.scaleFactor,
-    MAX_EDGE / Math.max(display.size.width, display.size.height),
+    scaleFactor,
+    MAX_EDGE / Math.max(size.width, size.height),
   );
   const sources = await desktopCapturer.getSources({
     types: ["screen"],
     thumbnailSize: {
-      width: Math.round(display.size.width * scale),
-      height: Math.round(display.size.height * scale),
+      width: Math.round(size.width * scale),
+      height: Math.round(size.height * scale),
     },
   });
-  const source = sources.find(
-    (entry) => entry.display_id === String(display.id),
+  const source = sources.find((entry) => entry.display_id === String(id));
+  if (!source || source.thumbnail.isEmpty()) throw new CaptureProblem(ALLOW);
+  return picture("Screen", new Uint8Array(source.thumbnail.toJPEG(85)));
+}
+
+/** Without the helper: the whole display, with Nestor's windows left out of it. */
+async function wholeDisplay(display: Display) {
+  const exposed = BrowserWindow.getAllWindows().filter(
+    (window) => window.isVisible() && !window.isContentProtected(),
   );
-  if (!source || source.thumbnail.isEmpty())
-    throw new Error(
-      "Couldn’t capture the selected display. Check Screen Recording permission.",
-    );
-  return {
-    name: `screen-${new Date().toISOString().slice(11, 19)}.jpg`,
-    mimeType: "image/jpeg",
-    bytes: new Uint8Array(source.thumbnail.toJPEG(85)),
-  };
-}
-
-function visible(window: BrowserWindow) {
-  return !window.isDestroyed() && window.isVisible() && !window.isMinimized();
-}
-
-function checkHidden() {
-  for (const window of BrowserWindow.getAllWindows()) {
-    if (!visible(window)) continue;
-    const { webContents } = window;
-    if (
-      isWorkspace(webContents) ||
-      URL.parse(webContents.getURL())?.hash.startsWith("#/live-assistant/popup")
-    )
-      throw new Error(
-        "Live Assistant was still visible. No screenshot was sent.",
-      );
+  for (const window of exposed) window.setContentProtection(true);
+  try {
+    return await readDisplay(display);
+  } finally {
+    for (const window of exposed)
+      if (!window.isDestroyed()) window.setContentProtection(false);
   }
 }
 
-function restoreWorkspace(window: BrowserWindow) {
-  if (!window.isDestroyed() && !window.isMinimized() && !window.isVisible())
-    window.showInactive();
-}
-
-/** Hide the actual windows even on systems where content protection is ignored. */
+/**
+ * What the person is looking at: the front window on the popup's display, or
+ * the focused window while the popup is hidden. Nestor stays on screen and is
+ * never in the picture.
+ */
 export async function captureScreen(
-  popup: Pick<PopupWindow, "hidden" | "suspendForCapture">,
+  popup: Rectangle | undefined,
 ): Promise<LiveImageInput> {
-  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const focused = BrowserWindow.getFocusedWindow();
-  const workspaces = BrowserWindow.getAllWindows().filter(
-    (window) => visible(window) && isWorkspace(window.webContents),
-  );
-  const restore = popup.suspendForCapture();
+  const display = popup && screen.getDisplayMatching(popup);
   try {
-    for (const window of workspaces) window.hide();
-    // Let the desktop compositor present the unobstructed display.
-    await delay(100);
-    checkHidden();
-    const image = await readDisplay(display);
-    checkHidden();
-    return image;
-  } finally {
-    try {
-      for (const window of workspaces) restoreWorkspace(window);
-    } finally {
-      restore();
-    }
-    if (
-      focused &&
-      visible(focused) &&
-      !BrowserWindow.getFocusedWindow() &&
-      !popup.hidden()
-    )
-      focused.focus();
+    const { app, bytes } = await lookedAtImage(
+      meetingHelper(),
+      display && areaOf(display),
+    );
+    return picture(app?.replace(/[\\/:]/g, " ").trim() || "Screen", bytes);
+  } catch (error) {
+    if (error instanceof MeetingUnavailable && error.problem === "permission")
+      throw new CaptureProblem(ALLOW);
+    return wholeDisplay(
+      display ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()),
+    );
   }
 }

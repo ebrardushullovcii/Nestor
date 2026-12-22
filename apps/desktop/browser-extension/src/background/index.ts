@@ -2,7 +2,7 @@
 // and the onboarding/settings pages together. Every listener is registered synchronously at startup, as MV3 requires
 // for events to wake a suspended worker.
 
-import { installMeetings, meetingClick, stopMeeting } from "../meeting/worker"
+import { endMeetings, installMeetings, meetingClick } from "../meeting/worker"
 import { STORAGE } from "../shared/state"
 import { connect, initConnection, isConnected, nudge, RECONNECT_ALARM, sendMeeting, setupReconnectAlarm } from "./connection"
 import * as DebuggerHub from "./debugger-hub"
@@ -49,7 +49,7 @@ initConnection({
   statusChanged: pushStatus,
   pagesOpen,
   onLost: () => {
-    stopMeeting()
+    endMeetings()
     // Nestor is gone: its waiting cards and badges would promise a handover nobody receives. The attachments stay, so
     // a quick reconnect finds its tabs as they were.
     clearAllPageStatuses()

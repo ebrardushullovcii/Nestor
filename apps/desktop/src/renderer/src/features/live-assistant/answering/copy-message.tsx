@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { Check, Copy, AlertCircle } from "lucide-react";
 import { useState, useEffect } from "react";
 import { cva } from "class-variance-authority";
@@ -35,25 +36,26 @@ export function CopyMessage({
   const label = "Copy " + kind;
   const Icon = !result ? Copy : result === "Copied" ? Check : AlertCircle;
   return (
-    <button
-      type="button"
-      title={result || label}
-      aria-label={label}
-      data-copied={result ? "" : undefined}
-      className={copyMessageVariants({ reveal })}
-      onClick={() =>
-        void (async () => {
-          try {
-            await navigator.clipboard.writeText(text);
-            set("Copied");
-          } catch {
-            set("Copy failed");
-          }
-        })()
-      }
-    >
-      <Icon className="size-3.5" />
-      <span role="status">{result}</span>
-    </button>
+    <HintTip content={result || label}>
+      <button
+        type="button"
+        aria-label={label}
+        data-copied={result ? "" : undefined}
+        className={copyMessageVariants({ reveal })}
+        onClick={() =>
+          void (async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              set("Copied");
+            } catch {
+              set("Copy failed");
+            }
+          })()
+        }
+      >
+        <Icon className="size-3.5" />
+        <span role="status">{result}</span>
+      </button>
+    </HintTip>
   );
 }

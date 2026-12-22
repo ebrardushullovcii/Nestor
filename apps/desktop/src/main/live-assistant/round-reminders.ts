@@ -2,7 +2,7 @@ import {
   LIVE_ASSISTANT_CHANNELS as CHANNEL,
   LiveInterviewKey,
   type LiveInterviewEntry,
-  type LiveRoundTarget,
+  type LiveOpenTarget,
 } from "@nestor/contracts";
 import {
   getRegisteredMainWindow,
@@ -16,7 +16,7 @@ const CHECK_MS = 60_000;
 
 interface Reminder {
   entry: LiveInterviewEntry;
-  target: LiveRoundTarget;
+  target: LiveOpenTarget;
   key: string;
   minutes: number;
   title: string;
@@ -64,7 +64,7 @@ function dueReminders(
   });
 }
 
-function openRound(target: LiveRoundTarget) {
+export function openWorkspace(target: LiveOpenTarget) {
   const window = getRegisteredMainWindow();
   if (!window || window.isDestroyed()) return;
   if (window.isMinimized()) window.restore();
@@ -91,7 +91,11 @@ function startReminderChecks(
       sent.add(reminder.key.replace(/:15$/, ":60"));
     }
     for (const reminder of await allowed(due))
-      showAppNotification(reminder, () => openRound(reminder.target), false);
+      showAppNotification(
+        reminder,
+        () => openWorkspace(reminder.target),
+        false,
+      );
   };
   const timer = setInterval(() => {
     // A busy or closing database skips one check; the next minute retries.

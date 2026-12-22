@@ -2,6 +2,7 @@ import type { LiveAnswerContext } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Progress } from "@renderer/components/ui/progress";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 
 /** How much of the answer model's live window the last request used. */
@@ -14,45 +15,42 @@ export const nearing = (usage: Usage) => windowShare(usage) >= 0.7;
 const percent = (usage: Usage) => Math.round(windowShare(usage) * 100) + "%";
 const thousands = (chars: number) => Math.round(chars / 1000) + "k";
 
-function ContextRing({ usage }: { usage: Usage }) {
+export const contextShare = (usage: Usage) =>
+  Math.round(windowShare(usage) * 100);
+
+/** A small pie of the context used; it spins while the older part is compacted. */
+export function ContextRing({ share, busy }: { share: number; busy: boolean }) {
   const r = 5;
   const length = 2 * Math.PI * r;
-  const filled = Math.min(windowShare(usage), 1);
+  const filled = busy ? 0.3 : Math.min(share / 100, 1);
   return (
-    <svg viewBox="0 0 14 14" className="size-3.5 -rotate-90" aria-hidden>
+    <svg
+      viewBox="0 0 14 14"
+      className={cn("size-4! -rotate-90", busy && "motion-safe:animate-spin")}
+      aria-hidden
+    >
       <circle
         cx="7"
         cy="7"
         r={r}
         fill="none"
         stroke="currentColor"
-        strokeOpacity="0.25"
-        strokeWidth="2"
+        strokeOpacity="0.3"
+        strokeWidth="2.5"
       />
-      <circle
-        cx="7"
-        cy="7"
-        r={r}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeDasharray={length}
-        strokeDashoffset={length * (1 - filled)}
-      />
-    </svg>
-  );
-}
-
-/** The ring, and the share once it nears the limit (always when `full`). */
-export function ContextMeter({ usage, full }: { usage: Usage; full: boolean }) {
-  return (
-    <>
-      <ContextRing usage={usage} />
-      {full || nearing(usage) ? (
-        <span className="tabular-nums">{percent(usage)}</span>
+      {filled > 0 ? (
+        <circle
+          cx="7"
+          cy="7"
+          r={r}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeDasharray={length}
+          strokeDashoffset={length * (1 - filled)}
+        />
       ) : null}
-    </>
+    </svg>
   );
 }
 
@@ -88,39 +86,50 @@ export function WindowCount({ usage }: { usage: Usage }) {
   );
 }
 
-/** Summarizes the older part now instead of waiting for the limit. */
-export function SummarizeNow({ context }: { context: LiveAnswerContext }) {
-  const [note, setNote] = useState("");
+/** Below this there is nothing older to shorten. */
+const ENOUGH = 4_000;
+
+/** Shortens the older part of the call now, instead of near the limit. */
+export function CompactContext({ context }: { context: LiveAnswerContext }) {
+  const [failed, setFailed] = useState("");
   const busy = context.compaction?.state === "updating";
-  const chars = context.last?.chars ?? 0;
+  const enough = (context.last?.chars ?? 0) >= ENOUGH;
   const run = () => {
-    setNote("");
+    setFailed("");
     window.nestor.liveAssistant
       .compactContext()
-      .then(() => setNote("The next answer uses the summary once it’s ready."))
       .catch((reason: unknown) =>
-        setNote(
-          reason instanceof Error ? reason.message : "Couldn’t summarize.",
+        setFailed(
+          reason instanceof Error
+            ? reason.message
+            : "Couldn’t compact. Try again.",
         ),
       );
   };
+  const hint = enough
+    ? "Shortens the older part of the call for the AI. Your transcript stays whole."
+    : "Nothing to compact yet. The call is still short.";
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <HintTip content={failed || hint} side="top" align="end">
       <Button
+        type="button"
         size="xs"
-        variant="outline"
-        disabled={busy || chars < 4_000}
+        variant="ghost"
+        // With the ring button's own margin this leaves 6px between ring and name.
+        className={cn("px-0.5", failed && "text-destructive")}
+        disabled={!enough}
         pending={busy}
+        aria-label="Compact context"
         onClick={run}
       >
-        Summarize now
+        {failed ? (
+          "Couldn’t compact"
+        ) : (
+          <span>
+            Compact<span className="@max-[18rem]:hidden"> context</span>
+          </span>
+        )}
       </Button>
-      <span role="status" className="text-xs text-muted-foreground">
-        {note ||
-          (chars < 4_000
-            ? "Available once the call has more to summarize."
-            : "")}
-      </span>
-    </div>
+    </HintTip>
   );
 }

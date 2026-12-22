@@ -12,6 +12,7 @@ import {
 } from "@nestor/contracts";
 import { resolveAiProviderCredential } from "../../services/ai-provider-control";
 import { modelCatalog } from "../../services/model-catalog";
+import { proxyActive, proxyChoices } from "./cli-proxy-route";
 import { customEndpoint } from "./model-connection";
 
 const CUSTOM_LIST_MS = 5 * 60_000;
@@ -81,8 +82,15 @@ const rank = (choice: LiveModelChoice) => {
   return at < 0 ? MODEL_MAKERS.length : at;
 };
 
+const byMaker = (choices: LiveModelChoice[]) =>
+  choices.sort(
+    (a, b) =>
+      rank(a) - rank(b) || (b.released ?? "").localeCompare(a.released ?? ""),
+  );
+
 /** Every model the saved keys reach, grouped by maker and newest first within each. */
 export async function liveModelChoices(): Promise<LiveModelChoice[]> {
+  if (proxyActive()) return byMaker(await proxyChoices(process.env));
   const catalog = modelCatalog();
   const keyed = AI_PROVIDER_PRESETS.filter(
     (preset) =>
@@ -93,8 +101,5 @@ export async function liveModelChoices(): Promise<LiveModelChoice[]> {
     ...keyed.flatMap((preset) => catalogChoices(catalog, preset)),
     ...(await customChoices(catalog)),
   ];
-  return choices.sort(
-    (a, b) =>
-      rank(a) - rank(b) || (b.released ?? "").localeCompare(a.released ?? ""),
-  );
+  return byMaker(choices);
 }

@@ -98,7 +98,8 @@ export function createSessionController(
       if (input.jobId && !linked) throw new Error("Job Finder is unavailable.");
       const next = newSession(services, input, linked);
       services.store.insertSession(next);
-      prep.bind(linked?.prep, input.interview);
+      if (linked) prep.bind(linked.prep, input.interview);
+      else prep.adopt(next.id, input.interview);
       services.emit({ type: "history" });
       replace(next);
       context.start(next.id, input, linked);

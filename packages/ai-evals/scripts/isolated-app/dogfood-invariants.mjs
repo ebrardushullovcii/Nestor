@@ -18796,31 +18796,76 @@ export async function captureFullVisualEvidence({
           if (!popup) return;
           await popup.waitForLoadState("domcontentloaded").catch(() => {});
           await popup.waitForTimeout(1_500);
-          for (const theme of ["light", "dark"]) {
-            await popup.evaluate((t) => {
-              document.documentElement.dataset.theme = t;
-              document.documentElement.style.colorScheme = t;
-            }, theme);
-            await popup.waitForTimeout(250);
-            const fileName = `evidence-live-assistant-popup${theme === "dark" ? "-dark" : ""}.png`;
-            const absPath = path.join(screenshotsDir, fileName);
-            await popup.screenshot({ path: absPath });
-            const size = await popup.evaluate(() => `${innerWidth}x${innerHeight}`);
-            const bytes = readFileSync(absPath);
-            records.push({
-              id: `live-assistant-popup-${theme}`,
-              area: "live-assistant",
-              module: "live-assistant",
-              screen: "Live Assistant › Call popup",
-              state: "popup-window",
-              theme,
-              viewport: size,
-              relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
-              absolutePath: absPath,
-              bytes: bytes.length,
-              sha256: createHash("sha256").update(bytes).digest("hex"),
+          const shotPopup = async (slug, state) => {
+            for (const theme of ["light", "dark"]) {
+              await popup.evaluate((t) => {
+                document.documentElement.dataset.theme = t;
+                document.documentElement.style.colorScheme = t;
+              }, theme);
+              await popup.waitForTimeout(250);
+              const id = `live-assistant-popup${slug}-${theme}`;
+              const fileName = `evidence-live-assistant-popup${slug}${theme === "dark" ? "-dark" : ""}.png`;
+              const absPath = path.join(screenshotsDir, fileName);
+              await popup.screenshot({ path: absPath });
+              const size = await popup.evaluate(() => `${innerWidth}x${innerHeight}`);
+              const bytes = readFileSync(absPath);
+              records.push({
+                id,
+                area: "live-assistant",
+                module: "live-assistant",
+                screen: "Live Assistant › Call popup",
+                state,
+                theme,
+                viewport: size,
+                relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
+                absolutePath: absPath,
+                bytes: bytes.length,
+                sha256: createHash("sha256").update(bytes).digest("hex"),
+              });
+            }
+          };
+          await shotPopup("", "popup-window");
+          // Owner escapes from the 2026-12-22 call: tips hidden behind the
+          // popup, and a sent picture missing from the chat. The smallest
+          // popup is where a tip is most likely to be clipped.
+          await app.evaluate(({ BrowserWindow }) => {
+            for (const w of BrowserWindow.getAllWindows())
+              if (/popup/.test(w.webContents.getURL())) w.setSize(320, 340);
+          });
+          await popup.waitForTimeout(400);
+          await step(async () => {
+            await popup.getByRole("button", { name: "Hide popup" }).hover({ timeout: 4_000 });
+            await popup.getByRole("tooltip").first().waitFor({ state: "attached", timeout: 4_000 });
+            await shotPopup("-tooltip", "smallest-popup-tooltip");
+          });
+          await step(async () => {
+            await popup.evaluate(async () => {
+              const canvas = document.createElement("canvas");
+              canvas.width = 640;
+              canvas.height = 360;
+              const ctx = canvas.getContext("2d");
+              ctx.fillStyle = "#246";
+              ctx.fillRect(0, 0, 640, 360);
+              const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+              // The turn shows its picture even when the model can't answer.
+              void window.nestor.liveAssistant
+                .ask({
+                  question: "What does this picture show?",
+                  images: [
+                    {
+                      name: "sample.png",
+                      mimeType: "image/png",
+                      bytes: new Uint8Array(await blob.arrayBuffer()),
+                    },
+                  ],
+                })
+                .catch(() => undefined);
             });
-          }
+            await popup
+              .getByRole("button", { name: "Enlarge image sent" })
+              .waitFor({ state: "visible", timeout: 5_000 });
+            await shotPopup("-sent-image", "sent-image-thumbnail");
+          });
         });
         const sessionId = await page.evaluate(() =>
           window.nestor.liveAssistant.getState().then((s) => s.session?.id ?? null),

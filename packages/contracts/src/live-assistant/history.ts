@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { NonEmptyStringSchema } from "../base";
+import type { LiveSession } from "./session";
 
 export const LIVE_HISTORY_LIMITS = {
   sessions: 25,
@@ -30,3 +31,19 @@ export const LiveReviewRequestSchema = z.object({
   sessionId: NonEmptyStringSchema,
   page: page.optional(),
 });
+
+/** What a finished call still lacks. */
+export type LiveCallNeed = "cut-off" | "summary" | "follow-up";
+
+/** Counts and recent calls for the landing page, without any transcript. */
+export interface LiveOverview {
+  readonly month: {
+    readonly interviews: number;
+    readonly minutes: number;
+    readonly answers: number;
+  };
+  readonly attention: ReadonlyArray<{
+    readonly call: LiveSession;
+    readonly need: LiveCallNeed;
+  }>;
+}

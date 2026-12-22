@@ -1,5 +1,5 @@
+import { readVerdict } from "./answer-verdict";
 import {
-  LIVE_NO_ANSWER_MARKER,
   LIVE_TECHNICAL_INTERVIEWS,
   type LiveTurn,
   type LiveSession,
@@ -22,6 +22,7 @@ export function streamText(
   signal: AbortSignal,
   state: {
     started: number;
+    visible: () => boolean;
     read: () => LiveTurn;
     write: (turn: LiveTurn) => void;
   },
@@ -32,7 +33,7 @@ export function streamText(
     if (restart) {
       const turn = { ...current, answer: "" };
       state.write(turn);
-      services.emit({ type: "turn", turn });
+      if (state.visible()) services.emit({ type: "turn", turn });
       return;
     }
     state.write({
@@ -40,17 +41,20 @@ export function streamText(
       answer: current.answer + text,
       firstTokenMs: current.firstTokenMs ?? services.clock() - state.started,
     });
-    services.emit({ type: "turn-delta", turnId: current.id, text });
+    if (state.visible())
+      services.emit({ type: "turn-delta", turnId: current.id, text });
   };
 }
 
 /** A finished answer; the model's "no answer needed" reply becomes a short skipped turn. */
 export function answered(turn: LiveTurn, answer: string): LiveTurn {
   const text = answer.trim();
-  if (!text.startsWith(LIVE_NO_ANSWER_MARKER))
-    return { ...turn, answer, status: "done" };
-  const reason = text.slice(LIVE_NO_ANSWER_MARKER.length).trim();
-  return { ...turn, answer: reason, status: "skipped" };
+  const verdict = readVerdict(text);
+  if (verdict === "ignore" || verdict === "wait" || verdict === "look") {
+    const reason = text.slice(text.indexOf(":") + 1).trim();
+    return { ...turn, answer: reason, status: "skipped" };
+  }
+  return { ...turn, answer, status: "done" };
 }
 
 /** A turn that ended without an answer: cancelled keeps its partial text. */

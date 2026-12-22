@@ -5,7 +5,7 @@ import { cn } from "@renderer/lib/cn";
 import type { JobNavigation } from "./job-list";
 import { SavedCall, MoreCalls } from "../review/history-screen";
 import { useHistory } from "../review/use-history";
-import { entryKey, dateLabel, dayKey } from "../schedule/schedule";
+import { entryKey, rowTime } from "../schedule/schedule";
 import { navRowVariants } from "./nav-row";
 
 /** The call in progress, pinned at the top of the sidebar; amber while paused. */
@@ -129,10 +129,7 @@ function ScheduledRound({
   if (nav.session?.roundKey === key)
     return <ActiveRound nav={nav} compact={false} />;
   const date = item.dueAt ? new Date(item.dueAt) : null;
-  const today = date && dayKey(date) === nav.schedule.today;
-  const label = today
-    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : dateLabel(item.dueAt);
+  const label = rowTime(item.dueAt, nav.schedule.today);
   return (
     <button
       type="button"

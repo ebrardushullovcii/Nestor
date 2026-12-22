@@ -1,99 +1,89 @@
 import { interviewTimeline } from "@nestor/live-assistant";
-import type { LiveSessionRecord, LiveTurn } from "@nestor/contracts";
+import type { LiveSessionRecord } from "@nestor/contracts";
 import { useEffect, useMemo, useState } from "react";
-import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { Button } from "@renderer/components/ui/button";
+import { hasInterviewer, heardLabel } from "../answering/asked-by";
 import { CopyMessage } from "../answering/copy-message";
+import { HeardQuestion } from "../answering/heard-question";
+import { TurnCard } from "../session/turn-card";
+import { clockTime } from "../shell/clock-time";
 import { LoadingNote } from "../shell/loading-note";
 
 type Exchange = ReturnType<typeof interviewTimeline>[number];
-const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
-function Time({ at }: { at: string }) {
+type Session = LiveSessionRecord["session"];
+
+/** One name only when everyone who spoke here has that name. */
+function speakerName({ them }: Exchange) {
+  const name = them[0]?.speakerName;
+  return them.every((line) => line.speakerName === name) ? name : undefined;
+}
+
+function spokenText({ them }: Exchange, name: string | undefined) {
+  return them
+    .map((line) =>
+      !name && line.speakerName
+        ? line.speakerName + ": " + line.text
+        : line.text,
+    )
+    .join(" ");
+}
+
+function Theirs({ entry, session }: { entry: Exchange; session: Session }) {
+  const first = entry.them[0];
+  if (!first) return null;
+  const name = speakerName(entry);
+  const asked = entry.ai.some((turn) => turn.status !== "skipped");
+  const text = spokenText(entry, name);
   return (
-    <time
-      dateTime={at}
-      className="text-xs font-normal tabular-nums text-muted-foreground"
-    >
-      {clock.format(new Date(at))}
-    </time>
+    <HeardQuestion
+      label={
+        asked
+          ? heardLabel(name, hasInterviewer(session))
+          : (name ?? "They") + " said"
+      }
+      at={first.startedAt}
+      text={text}
+      aside={<CopyMessage text={text} kind="question" reveal />}
+    />
   );
 }
 
-function promptText(turn: LiveTurn) {
+function Mine({ entry }: { entry: Exchange }) {
+  const first = entry.me[0];
+  if (!first) return null;
   return (
-    turn.question ||
-    turn.heard ||
-    (turn.trigger === "screenshot" ? "Screenshot" : "Attached image")
-  );
-}
-
-function Response({ turn, paired }: { turn: LiveTurn; paired: boolean }) {
-  const skipped = turn.status === "skipped";
-  return (
-    <div className="grid min-w-0 gap-1.5 rounded-lg bg-(--surface-muted) p-3">
-      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-        {skipped ? "AI skipped" : "AI suggestion"} <Time at={turn.createdAt} />
-        {turn.answer && !skipped ? (
-          <CopyMessage text={turn.answer} kind="reply" />
-        ) : null}
-      </div>
-      {!paired || turn.sentAs === "edited" ? (
-        <p className="text-foreground-soft">
-          <span className="font-medium">
-            {turn.sentAs === "edited" ? "Edited prompt" : "Prompt"}
-          </span>{" "}
-          · {promptText(turn)}
-        </p>
-      ) : null}
-      {turn.answer ? <AssistantMarkdown content={turn.answer} /> : null}
-      {turn.status === "failed" ? (
-        <p className="text-destructive">Answer failed</p>
-      ) : null}
-      {turn.status === "cancelled" ? <p>Stopped before completion</p> : null}
-      {skipped && !turn.answer ? <p>No answer needed</p> : null}
+    <div className="grid gap-0.5 text-(length:--text-small) leading-5">
+      <p className="text-xs text-foreground-soft">
+        <span className="font-semibold">You said</span>{" "}
+        <time dateTime={first.startedAt} className="tabular-nums">
+          {"· " + clockTime(first.startedAt)}
+        </time>
+      </p>
+      <p>{entry.me.map((line) => line.text).join(" ")}</p>
     </div>
   );
 }
 
-function ExchangeCard({ entry }: { entry: Exchange }) {
-  const first = entry.them[0];
-  const reply = entry.me[0];
+function ExchangeCard({
+  entry,
+  session,
+}: {
+  entry: Exchange;
+  session: Session;
+}) {
   return (
-    <li className="grid min-w-0 gap-3 border-b border-(--surface-panel-border) py-4 first:pt-1 last:border-0">
-      {first ? (
-        <div className="grid gap-1">
-          <h3 className="flex items-center gap-2 text-xs font-semibold text-primary">
-            {first.speakerName &&
-            entry.them.every((line) => line.speakerName === first.speakerName)
-              ? first.speakerName + " said"
-              : "They said"}{" "}
-            <Time at={first.startedAt} />
-          </h3>
-          <p className="font-medium">
-            {entry.them
-              .map((l) =>
-                l.speakerName &&
-                entry.them.some(
-                  (line) => line.speakerName !== first.speakerName,
-                )
-                  ? l.speakerName + " · " + l.text
-                  : l.text,
-              )
-              .join(" ")}
-          </p>
-        </div>
-      ) : null}
+    <li className="grid min-w-0 gap-3">
+      <Theirs entry={entry} session={session} />
       {entry.ai.map((turn) => (
-        <Response key={turn.id} turn={turn} paired={!!first} />
+        <TurnCard
+          key={turn.id}
+          review
+          turn={turn}
+          asked={!!entry.them.length && turn.sentAs !== "edited"}
+          interviewer={hasInterviewer(session)}
+        />
       ))}
-      {reply ? (
-        <div className="grid gap-1">
-          <h3 className="flex items-center gap-2 text-xs font-semibold">
-            You said <Time at={reply.startedAt} />
-          </h3>
-          <p>{entry.me.map((l) => l.text).join(" ")}</p>
-        </div>
-      ) : null}
+      <Mine entry={entry} />
     </li>
   );
 }
@@ -130,26 +120,16 @@ export function InterviewTimeline({ record }: { record: LiveSessionRecord }) {
   if (!data)
     return failed ? (
       <Button variant="outline" onClick={() => setFailed(false)}>
-        Retry loading timeline
+        Retry loading the conversation
       </Button>
     ) : (
-      <LoadingNote>Loading timeline…</LoadingNote>
-    );
-  if (!entries.length)
-    return (
-      <p className="text-sm text-muted-foreground">
-        No speech or AI replies were saved for this call.
-      </p>
+      <LoadingNote>Loading the conversation…</LoadingNote>
     );
   return (
-    <section aria-label="Interview timeline" className="grid gap-3">
-      <p className="text-xs text-muted-foreground">
-        Each exchange shows what you said after the other person started
-        speaking.
-      </p>
-      <ol className="grid min-w-0 text-sm leading-relaxed">
+    <section aria-label="Everything" className="grid gap-4">
+      <ol className="grid min-w-0 gap-6">
         {entries.slice(0, limit).map((entry) => (
-          <ExchangeCard key={entry.id} entry={entry} />
+          <ExchangeCard key={entry.id} entry={entry} session={record.session} />
         ))}
       </ol>
       {entries.length > limit ? (
@@ -158,7 +138,7 @@ export function InterviewTimeline({ record }: { record: LiveSessionRecord }) {
           variant="outline"
           onClick={() => setLimit((n) => n + pageSize)}
         >
-          Show more exchanges
+          Show more
         </Button>
       ) : null}
     </section>

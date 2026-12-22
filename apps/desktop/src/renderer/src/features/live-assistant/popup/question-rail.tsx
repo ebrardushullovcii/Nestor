@@ -5,7 +5,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@renderer/components/ui/tooltip";
-import { useMessageScroller } from "@renderer/components/ui/message-scroller";
 
 type Pane = RefObject<HTMLDivElement | null>;
 
@@ -43,41 +42,26 @@ function useActiveTurn(list: Pane, count: number) {
   return active;
 }
 
-/**
- * Brings a question to the top. One the list cannot lift that far goes to the
- * end instead, which resumes following and leaves no blank space below it.
- */
-function useJump(list: Pane) {
-  const { scrollToEnd, scrollToMessage } = useMessageScroller();
-  return (id: string) => {
-    const pane = list.current;
-    const item = pane?.querySelector<HTMLElement>(
-      `[data-message-id="${CSS.escape(id)}"]`,
-    );
-    if (!pane || !item) return;
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const behavior: ScrollBehavior = reduce ? "auto" : "smooth";
-    const options = { behavior, scrollMargin: 4 };
-    const content = getComputedStyle(item.parentElement ?? pane);
-    const top =
-      item.getBoundingClientRect().top -
-      pane.getBoundingClientRect().top +
-      pane.scrollTop -
-      (parseFloat(content.paddingTop) || 0) -
-      options.scrollMargin;
-    if (top >= pane.scrollHeight - pane.clientHeight - 1) scrollToEnd(options);
-    else scrollToMessage(id, { ...options, align: "start" });
-  };
+/** Brings a question to the top of the chat; the end is as far as it goes. */
+function jump(list: Pane, id: string) {
+  const pane = list.current;
+  const item = pane?.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+  if (!pane || !item) return;
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const from = pane.getBoundingClientRect().top + 8;
+  pane.scrollBy({
+    top: item.getBoundingClientRect().top - from,
+    behavior: reduce ? "auto" : "smooth",
+  });
 }
 
 const title = (turn: LiveTurn) =>
   turn.question || turn.heard || "Image question";
 
-/** Questions this rail lists; it shows from two on. */
-export const railTurns = (turns: readonly LiveTurn[]) =>
-  turns.filter((turn) => turn.status !== "skipped");
-
-/** One line per question on the chat's edge: hover to read it, click to go there. */
+/**
+ * One line per question in a lane of its own past the scrollbar: point at it to
+ * read the question, click to go there. A small popup keeps the width for text.
+ */
 export function QuestionRail({
   turns,
   list,
@@ -85,14 +69,13 @@ export function QuestionRail({
   turns: readonly LiveTurn[];
   list: Pane;
 }) {
-  const asked = railTurns(turns);
+  const asked = turns.filter((turn) => turn.status !== "skipped");
   const active = useActiveTurn(list, asked.length);
-  const jump = useJump(list);
   if (asked.length < 2) return null;
   return (
     <nav
       aria-label="Questions"
-      className="absolute inset-y-2 right-0 flex w-5 flex-col items-end justify-center overflow-hidden"
+      className="group/rail absolute inset-y-2 -right-3 flex w-3 flex-col justify-center popup-small:hidden"
     >
       {asked.map((turn, index) => (
         <Tooltip key={turn.id} delayDuration={150}>
@@ -101,10 +84,10 @@ export function QuestionRail({
               type="button"
               aria-label={`Question ${index + 1}: ${title(turn)}`}
               aria-current={active === turn.id ? "location" : undefined}
-              onClick={() => jump(turn.id)}
-              className="group/rail flex max-h-3 min-h-1 w-5 flex-1 items-center justify-end rounded-sm focus-ring"
+              onClick={() => jump(list, turn.id)}
+              className="group/line flex max-h-3 min-h-1 w-3 flex-1 items-center justify-end rounded-sm focus-ring"
             >
-              <span className="h-0.5 w-2.5 rounded-full bg-muted-foreground/45 transition-[width,background-color] duration-150 group-hover/rail:w-4 group-hover/rail:bg-foreground-soft group-aria-[current]/rail:w-4 group-aria-[current]/rail:bg-primary" />
+              <span className="h-0.5 w-1.5 rounded-full bg-muted-foreground/40 transition-[width,background-color] duration-150 group-hover/rail:w-2.5 group-aria-[current]/line:w-2.5 group-aria-[current]/line:bg-muted-foreground group-hover/line:w-3 group-hover/line:bg-foreground-soft" />
             </button>
           </TooltipTrigger>
           <TooltipContent

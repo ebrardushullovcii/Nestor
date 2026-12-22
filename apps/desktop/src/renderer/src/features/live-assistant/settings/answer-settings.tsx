@@ -31,7 +31,7 @@ const hints = {
   vision:
     "For screenshots and attached images in any call. Choose a model that can read images.",
   compaction:
-    "Handles Smart questions and long-call summaries when enabled. A fast, low-cost text model works well here.",
+    "Decides whether unclear speech was a question, and shortens long calls. Clear questions don’t wait for it.",
   summary:
     "Creates notes from the full transcript after a call. Choose a model that handles long conversations.",
 };
@@ -62,12 +62,7 @@ function ModelTest({
       setResult(`${label}${first} · ${latencyMs} ms total`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setProblem(
-        message.replace(
-          /^Error invoking remote method '[^']+': (Error: )?/,
-          "",
-        ),
-      );
+      setProblem(message);
     } finally {
       setBusy(false);
     }

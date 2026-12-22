@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   LIVE_TAB_AUDIO,
   LIVE_TECHNICAL_INTERVIEWS,
+  type LiveInterview,
   type LiveAssistantSettings,
   type LiveAssistantStatus,
   type LiveReadiness,
 } from "@nestor/contracts";
-import { BookOpenText, ClipboardCheck, MessageSquareText } from "lucide-react";
+import { ClipboardCheck, type LucideIcon } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { AudioTest } from "../settings/audio-test";
@@ -14,59 +15,77 @@ import type { CallWorkspace } from "../state/use-call-workspace";
 import { StoryLibrary } from "./story-library";
 import { PracticeRound } from "./practice-round";
 
-interface Props {
-  workspace: CallWorkspace;
+type Props = {
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
-}
-const titles = ["Readiness check", "My examples", "Mock interview"] as const;
-const icons = {
-  "Readiness check": ClipboardCheck,
-  "My examples": BookOpenText,
-  "Mock interview": MessageSquareText,
 };
-export function PreparationTools({ workspace, settings, status }: Props) {
-  const [active, choose] = useState<(typeof titles)[number]>();
-  if (workspace.nav.active) return null;
-  const { draft, change } = workspace;
+
+function Tool(props: {
+  icon?: LucideIcon;
+  label: string;
+  children: ReactNode;
+}) {
+  const { icon: Icon, label } = props;
+  const [open, show] = useState(false);
   return (
-    <div className="flex flex-wrap gap-2">
-      {titles.map((label) => {
-        const Icon = icons[label];
-        return (
-          <Button
-            key={label}
-            variant="ghost"
-            size="sm"
-            type="button"
-            className="text-xs"
-            onClick={() => choose(label)}
-          >
-            <Icon />
-            {label}
-          </Button>
-        );
-      })}
-      {active ? (
-        <Dialog open title={active} size="md" onClose={() => choose(undefined)}>
-          {active === "Readiness check" ? (
-            <Readiness
-              settings={settings}
-              status={status}
-              technical={LIVE_TECHNICAL_INTERVIEWS.includes(draft.interview)}
-            />
-          ) : null}
-          {active === "My examples" ? (
-            <StoryLibrary
-              stories={settings.interviewTools.stories}
-              draft={draft}
-              change={change}
-            />
-          ) : null}
-          {active === "Mock interview" ? <PracticeRound draft={draft} /> : null}
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        type="button"
+        onClick={() => show(true)}
+      >
+        {Icon ? <Icon /> : null}
+        {label}
+      </Button>
+      {open ? (
+        <Dialog open title={label} size="md" onClose={() => show(false)}>
+          {props.children}
         </Dialog>
       ) : null}
-    </div>
+    </>
+  );
+}
+
+/** Beside the call's audio and setup, which it checks. */
+export function ReadinessCheck({
+  settings,
+  status,
+  interview,
+}: Props & { interview: LiveInterview }) {
+  return (
+    <Tool icon={ClipboardCheck} label="Readiness check">
+      <Readiness
+        settings={settings}
+        status={status}
+        technical={LIVE_TECHNICAL_INTERVIEWS.includes(interview)}
+      />
+    </Tool>
+  );
+}
+
+/** With the prep chat's own suggestions: practise answers, and pick examples to use. */
+export function PrepTools({
+  workspace,
+  settings,
+}: {
+  workspace: CallWorkspace;
+  settings: LiveAssistantSettings;
+}) {
+  const { draft, change } = workspace;
+  return (
+    <>
+      <Tool label="Practice with me">
+        <PracticeRound draft={draft} />
+      </Tool>
+      <Tool label="My examples">
+        <StoryLibrary
+          stories={settings.interviewTools.stories}
+          draft={draft}
+          change={change}
+        />
+      </Tool>
+    </>
   );
 }
 
@@ -87,7 +106,7 @@ function Readiness({
   settings,
   status,
   technical,
-}: Pick<Props, "settings" | "status"> & { technical: boolean }) {
+}: Props & { technical: boolean }) {
   const [result, report] = useState("");
   const [busy, pending] = useState(false);
   const [ai, answer] = useState("");
@@ -119,9 +138,9 @@ function Readiness({
       <section className="grid gap-1">
         <h3 className="font-semibold">Connection and shortcuts</h3>
         <p>{route.ready ? route.label : route.detail}</p>
-        <p className="text-xs text-muted-foreground">
-          Checks system permissions and shortcut availability. Sends one short
-          AI test if configured. No call content is sent.
+        <p className="text-xs text-foreground-soft">
+          Checks permissions and shortcuts, and asks your AI one short test
+          question.
         </p>
         <Button
           variant="outline"
@@ -141,10 +160,7 @@ function Readiness({
   );
 }
 
-function AudioReadiness({
-  settings,
-  status,
-}: Pick<Props, "settings" | "status">) {
+function AudioReadiness({ settings, status }: Props) {
   const tab = settings.capture.application?.id === LIVE_TAB_AUDIO.id;
   return (
     <section className="grid gap-1">
@@ -158,7 +174,10 @@ function AudioReadiness({
         <p>Audio is off. Only typed questions and images are available.</p>
       ) : null}
       {tab && settings.capture.systemAudio ? (
-        <p>Connect the meeting tab after starting to check tab audio.</p>
+        <p>
+          Tab audio starts when you click the Nestor icon on the meeting tab
+          during the call.
+        </p>
       ) : null}
       {status.transcription.ready ? (
         <AudioTest

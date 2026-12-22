@@ -1,5 +1,8 @@
-import { DimOpacity } from "./dim-opacity";
-import type { LiveAssistantSettings } from "@nestor/contracts";
+import { OpacitySlider } from "./opacity-slider";
+import {
+  LIVE_MIN_OPACITY,
+  type LiveAssistantSettings,
+} from "@nestor/contracts";
 import {
   SettingRow,
   SettingsSection,
@@ -17,60 +20,57 @@ export function PopupSettings({
 }) {
   return (
     <SettingsSection
-      title="Call popups"
-      detail="The live popup shows answers as they come in. Pin keeps a copy of an answer, brief or list of roles in its own window."
+      title="Popup"
+      detail="The small window with your answers during a call, and the notes you pin from it."
     >
+      <SettingRow
+        label="Opacity"
+        hint="Always applies, so you can see the meeting behind it."
+      >
+        <OpacitySlider
+          label="Popup opacity"
+          value={popup.opacity}
+          min={LIVE_MIN_OPACITY}
+          save={(opacity) => save({ popup: { opacity } })}
+        />
+      </SettingRow>
       <ToggleSetting
-        label="Show the live popup when a call starts"
-        checked={popup.showOnStart}
-        onChange={(showOnStart) => save({ popup: { showOnStart } })}
-      />
-      <ToggleSetting
-        label="Keep all popups on top"
-        hint="Popups stay above the meeting window, also when it is full screen."
+        label="Always on top"
+        hint="Stays above the meeting, also in full screen."
         checked={popup.alwaysOnTop}
         onChange={(alwaysOnTop) => save({ popup: { alwaysOnTop } })}
       />
       <ToggleSetting
-        label="Request screen sharing protection"
-        hint="Asks the system to hide Nestor from screen shares. Some Mac sharing tools still capture it, so check your share preview."
+        label="Hide from screen share"
+        hint="Asks your computer to leave Nestor out of what you share. Some apps still show it, so check your share preview."
         checked={popup.hideFromScreenShare}
         onChange={(hideFromScreenShare) =>
           save({ popup: { hideFromScreenShare } })
         }
       />
-      <AdvancedSettings
-        note={turnedOn([popup.autoDim, popup.keepPinsAfterCall])}
-      >
+      <AdvancedSettings note={turnedOn([popup.showOnStart, popup.autoDim])}>
         <ToggleSetting
-          label="Dim after 10 seconds of inactivity"
-          hint="Fades popups you aren’t using. Point at one or type in it to bring it back."
+          label="Open when a call starts"
+          checked={popup.showOnStart}
+          onChange={(showOnStart) => save({ popup: { showOnStart } })}
+        />
+        <ToggleSetting
+          label="Dim after 10 seconds without use"
+          hint="Point at it to bring it back."
           checked={popup.autoDim}
           onChange={(autoDim) => save({ popup: { autoDim } })}
         />
         <SettingRow
           label="Dimmed opacity"
-          hint="How faint dimmed answers and pins get. The window you’re using stays fully visible."
+          hint="How faint it gets when dimmed, by itself or from the popup’s menu."
         >
-          <DimOpacity
+          <OpacitySlider
+            label="Dimmed opacity"
             value={popup.dimOpacity}
+            min={20}
             save={(dimOpacity) => save({ popup: { dimOpacity } })}
           />
         </SettingRow>
-        <ToggleSetting
-          label="Group new pins in one window"
-          hint="Stacks new pins together. You can still open any pin in its own window."
-          checked={popup.groupPins}
-          onChange={(groupPins) => save({ popup: { groupPins } })}
-        />
-        <ToggleSetting
-          label="Keep pins after the call"
-          hint="Pinned windows stay open until you close them."
-          checked={popup.keepPinsAfterCall}
-          onChange={(keepPinsAfterCall) =>
-            save({ popup: { keepPinsAfterCall } })
-          }
-        />
       </AdvancedSettings>
     </SettingsSection>
   );

@@ -8,7 +8,6 @@ import { Button } from "@renderer/components/ui/button";
 import { Link } from "react-router-dom";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
-import { Textarea } from "@renderer/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -18,6 +17,8 @@ import {
 } from "@renderer/components/ui/select";
 import { SettingsSection, ToggleSetting } from "../settings/setting-fields";
 import { JobPicker } from "../prep/job-picker";
+import { meetingPlace } from "../schedule/meeting-place";
+import { CallNotes } from "./call-notes";
 
 export interface Draft {
   interview: LiveInterview;
@@ -37,12 +38,24 @@ type DetailProps = {
 };
 export function CallDetails({ draft, change, entry, history }: DetailProps) {
   const { job, title, context } = draft;
+  const notes = (
+    <CallNotes
+      main={!job}
+      value={context}
+      change={(value) => change({ context: value })}
+    />
+  );
   return (
     <SettingsSection
       title="Call details"
-      detail="Add context or link a job to tailor answers to the role."
+      detail={
+        job
+          ? null
+          : "Prep and live answers use what you put here. All optional."
+      }
     >
-      <div className="grid gap-3 lg:gap-4">
+      <div className="grid gap-4">
+        {job ? null : notes}
         <JobPicker
           job={job}
           select={(job) =>
@@ -63,7 +76,6 @@ export function CallDetails({ draft, change, entry, history }: DetailProps) {
             history={history}
           />
         ) : null}
-        {!entry ? <CallType draft={draft} change={change} /> : null}
         <Field>
           <FieldLabel htmlFor="call-name">Call name</FieldLabel>
           <Input
@@ -78,17 +90,7 @@ export function CallDetails({ draft, change, entry, history }: DetailProps) {
             onChange={(event) => change({ title: event.target.value })}
           />
         </Field>
-        <Field>
-          <FieldLabel htmlFor="call-context">About this call</FieldLabel>
-          <Textarea
-            id="call-context"
-            maxLength={4000}
-            className="min-h-16 lg:min-h-24"
-            value={context}
-            onChange={(event) => change({ context: event.target.value })}
-            placeholder="Who are you meeting and what will you discuss?"
-          />
-        </Field>
+        {job ? notes : null}
       </div>
     </SettingsSection>
   );
@@ -113,8 +115,8 @@ function JobActions({
                   dateStyle: "medium",
                   timeStyle: "short",
                 })
-              : "Awaiting date",
-            entry.place,
+              : "No date yet",
+            meetingPlace(entry.place)?.label,
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -172,7 +174,7 @@ function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
   return (
     <details className="text-sm">
       <summary className="cursor-pointer font-medium">
-        Live answer context ·{" "}
+        Used in live answers ·{" "}
         {[
           draft.posting && "Job posting",
           resume && "Résumé",
@@ -182,9 +184,8 @@ function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
           .filter(Boolean)
           .join(", ") || "No job details"}
       </summary>
-      <p className="my-2 text-xs text-muted-foreground">
-        Your AI provider receives the selected material with live questions for
-        this call. Review keeps the role and company.
+      <p className="my-2 text-xs text-foreground-soft">
+        Sent to your AI provider with each question in this call.
       </p>
       <ToggleSetting
         label="Job posting"
@@ -199,13 +200,13 @@ function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
       />
       <ToggleSetting
         label="Prep chat"
-        hint="Last six exchanges"
+        hint="The last six questions and answers."
         checked={draft.prep}
         onChange={(prep) => change({ prep })}
       />
       <ToggleSetting
-        label="Previous interview summaries"
-        hint="Last three saved summaries"
+        label="Earlier interview summaries"
+        hint="The last three for this job."
         checked={draft.summaries}
         onChange={(summaries) => change({ summaries })}
       />

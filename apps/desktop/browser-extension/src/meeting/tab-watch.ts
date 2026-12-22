@@ -8,11 +8,7 @@ import type {
   ToWatcher,
 } from "./types";
 
-// Discovery discloses provider counts only. Never forward URLs, meeting codes,
-// window titles or browser tab identifiers to the renderer.
-export async function candidates(): Promise<{
-  counts: Partial<Record<MeetingApp, number>>;
-}> {
+async function meetingTabs() {
   const tabs = await chrome.tabs.query({
     url: [
       "https://meet.google.com/*",
@@ -23,9 +19,8 @@ export async function candidates(): Promise<{
       "https://*.zoom.com/*",
     ],
   });
-  const counts: Partial<Record<MeetingApp, number>> = {};
-  for (const tab of tabs) {
-    if (tab.incognito || tab.discarded || !tab.url) continue;
+  return tabs.flatMap((tab) => {
+    if (tab.incognito || tab.discarded || !tab.url) return [];
     const app = provider(tab.url);
     const path = new URL(tab.url).pathname;
     if (
@@ -38,10 +33,31 @@ export async function candidates(): Promise<{
             ) || /\bmeeting\b/i.test(tab.title ?? "")
           : /^\/(?:wc|j|meeting)\//i.test(path))
     )
-      continue;
+      return [];
+    return [{ tab, app }];
+  });
+}
+
+// Discovery discloses provider counts only. Never forward URLs, meeting codes,
+// window titles or browser tab identifiers to the renderer.
+export async function candidates(): Promise<{
+  counts: Partial<Record<MeetingApp, number>>;
+}> {
+  const counts: Partial<Record<MeetingApp, number>> = {};
+  for (const { app } of await meetingTabs())
     counts[app] = (counts[app] ?? 0) + 1;
-  }
   return { counts };
+}
+
+/** With several meeting tabs open: the one with sound, then showing, then used last. */
+export async function likelyMeeting(): Promise<chrome.tabs.Tab | undefined> {
+  const rank = (tab: chrome.tabs.Tab) =>
+    (tab.audible ? 2 : 0) + (tab.active ? 1 : 0);
+  const tabs = (await meetingTabs()).map(({ tab }) => tab);
+  return tabs.sort(
+    (a, b) =>
+      rank(b) - rank(a) || (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0),
+  )[0];
 }
 
 export function listen(
@@ -100,10 +116,10 @@ export function update(current: MeetingSession): void {
 export async function documentView(
   current: MeetingSession,
 ): Promise<MeetingView | undefined> {
-  const tab = await chrome.tabs.get(current.tabId!);
+  const tab = await chrome.tabs.get(current.tabId);
   if (tab.pendingUrl || tab.url !== current.url) throw new Error("Tab changed");
   const [result] = await chrome.scripting.executeScript({
-    target: { tabId: current.tabId!, documentIds: [current.documentId!] },
+    target: { tabId: current.tabId, documentIds: [current.documentId!] },
     func: () => globalThis.nestorMeetingView?.() ?? {},
   });
   if (result?.documentId !== current.documentId)

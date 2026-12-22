@@ -40,6 +40,15 @@ export async function transcribePair(
   }
 }
 
+export interface Heard {
+  text: string;
+  final: boolean;
+  confidence?: number | undefined;
+  /** started: a voice, no words yet. settled: a pause, the phrase may go on. */
+  phase?: "started" | "settled";
+  durationMs?: number;
+}
+
 type Handle = { model: TranscribeModel; session: Session };
 
 // A transcribe.cpp model permits just one active stream across all sessions.
@@ -55,9 +64,20 @@ export function createParakeetDecoder(options: SpeechOptions) {
   }
   return {
     create: () =>
-      speaker(createSpeechActivity(options, detector.load), acquire, (handle) =>
-        idle.push(handle),
-      ),
+      speaker(createSpeechActivity(detector.load), {
+        acquire,
+        release: (handle) => idle.push(handle),
+        endAfterMs: options.endAfterMs,
+      }),
+    /** Reads the models from disk now, so the first words do not wait for it. */
+    async warm() {
+      const handle = await acquire();
+      const silence = new Float32Array(8000);
+      const vad = (await detector.load()).createVadSession();
+      await vad.streamFeed(silence.subarray(0, 512));
+      await handle.session.run(silence, { timestamps: "none" });
+      idle.push(handle);
+    },
     dispose() {
       for (const { model, session } of handles) {
         session.dispose();
@@ -70,81 +90,177 @@ export function createParakeetDecoder(options: SpeechOptions) {
   };
 }
 
+/** The decoder's own average certainty about the words it chose, 0 to 1. */
+function certainty(tokens: readonly { p: number }[]) {
+  if (!tokens.length) return;
+  return tokens.reduce((sum, { p }) => sum + p, 0) / tokens.length;
+}
+
+type Read = { text: string; confidence: number | undefined };
+
+/** The whole phrase read once with full context, more accurate than the stream. */
+async function readWhole(
+  session: Session,
+  audio: Float32Array,
+): Promise<Read | undefined> {
+  const result = await session.run(audio, {
+    // Same text as "none". Only token timestamps expose certainty.
+    timestamps: "token",
+  });
+  const text = result.text.trim();
+  if (result.truncated || result.aborted || !text) return;
+  return { text, confidence: certainty(result.tokens) };
+}
+
+interface SpeakerDeps {
+  acquire: () => Promise<Handle>;
+  release: (handle: Handle) => void;
+  endAfterMs: SpeechOptions["endAfterMs"];
+}
+
+const RATE = 16;
+/** One full-context pass reads at most this much; it grows with the length. */
+const LONGEST_READ = 30_000 * RATE;
+/** Past this, what a pause has read is kept and the next words start afresh. */
+const LONG_ENOUGH = 20_000 * RATE;
+/** Soft first sounds before the voice was noticed again. */
+const LEAD = 320 * RATE;
+
+const joined = (before: string, text: string) =>
+  before && text ? before + " " + text : before || text;
+
+/** Audio of the current phrase, in memory until it has been read. */
+function phraseAudio() {
+  const audio = new Float32Array(LONGEST_READ);
+  let length = 0;
+  let total = 0;
+  return {
+    add(frame: Float32Array) {
+      total += frame.length;
+      length += frame.length;
+      if (length <= audio.length) audio.set(frame, length - frame.length);
+    },
+    /** Undefined when it is too long to read at once. */
+    whole: () =>
+      length <= audio.length ? audio.subarray(0, length) : undefined,
+    tail: () => audio.slice(Math.max(0, length - LEAD), length),
+    long: () => length > LONG_ENOUGH,
+    durationMs: () => total / RATE,
+    forget() {
+      audio.fill(0, 0, length);
+      length = 0;
+    },
+    clear() {
+      this.forget();
+      total = 0;
+    },
+  };
+}
+
+// A draft comes from the stream while they speak. At every pause the phrase is
+// read again as a whole, which is more accurate, and the stream starts over if
+// they go on: the runtime allows one of the two at a time.
 function speaker(
   activity: ReturnType<typeof createSpeechActivity>,
-  acquire: () => Promise<Handle>,
-  release: (handle: Handle) => void,
+  { acquire, release, endAfterMs }: SpeakerDeps,
 ) {
-  let active: { stream: Stream; handle: Handle } | undefined;
+  const audio = phraseAudio();
+  let handle: Handle | undefined;
+  let stream: Stream | undefined;
+  /** Text shown last, so an unchanged draft is not sent again. */
   let previous = "";
-  // A short utterance gets one full-context pass at the pause. Long turns
-  // retain only incremental state, without periodic cuts or repeated audio.
-  const audio = new Float32Array(16_000 * 15);
-  let length = 0;
+  /** Read at an earlier pause: shown before the draft of what follows. */
+  let before = "";
+  /** Read earlier and no longer in `audio`. */
+  let kept = "";
+  let settled: Read | undefined;
 
-  async function finish() {
-    if (!active) return;
-    const { stream, handle } = active;
-    active = undefined;
-    await stream.finalize();
-    let text = stream.text.full.trim();
-    stream.reset();
-    if (length <= audio.length) {
-      const result = await handle.session.run(audio.subarray(0, length), {
-        timestamps: "none",
-      });
-      if (!result.truncated && !result.aborted)
-        text = result.text.trim() || text;
+  async function read({ session }: Handle): Promise<Read> {
+    const whole = audio.whole();
+    if (stream) await stream.finalize();
+    const drafted = stream ? stream.text.full.trim() : "";
+    stream?.reset();
+    stream = undefined;
+    const result = whole && (await readWhole(session, whole));
+    return result
+      ? { ...result, text: joined(kept, result.text) }
+      : { text: joined(before, drafted), confidence: undefined };
+  }
+  async function settle(current: Handle) {
+    settled = await read(current);
+    before = previous = settled.text;
+    activity.endAfter(endAfterMs(settled.text));
+    const durationMs = audio.durationMs();
+    if (audio.long()) {
+      kept = settled.text;
+      audio.forget();
     }
-    const durationMs = length / 16;
-    audio.fill(0, 0, length);
-    length = 0;
-    previous = "";
-    release(handle);
-    return { text, final: true, durationMs };
+    return { ...settled, final: false, phase: "settled" as const, durationMs };
+  }
+  function clear() {
+    stream?.reset();
+    if (handle) release(handle);
+    handle = stream = settled = undefined;
+    audio.clear();
+    previous = before = kept = "";
+  }
+  async function finish(): Promise<Heard | undefined> {
+    if (!handle) return;
+    const result = settled ?? (await read(handle));
+    const durationMs = audio.durationMs();
+    clear();
+    return { ...result, final: true, durationMs };
+  }
+  async function draft(
+    current: Handle,
+    frames: readonly Float32Array[],
+  ): Promise<Heard | undefined> {
+    let changed = false;
+    if (!stream) {
+      stream = await openStream(current);
+      if (before) await stream.feed(audio.tail());
+    }
+    for (const frame of frames) {
+      audio.add(frame);
+      changed = (await stream.feed(frame)).resultChanged || changed;
+    }
+    // Text changes once per chunk, not on every 32 ms frame.
+    if (!changed) return;
+    const text = joined(before, stream.text.full.trim());
+    if (text === previous) return;
+    previous = text;
+    return { text, final: false };
   }
 
   return {
-    async push(samples: Float32Array) {
-      const speech = await activity(samples);
+    async push(samples: Float32Array): Promise<Heard | undefined> {
+      const speech = await activity.hear(samples);
       if (!speech) return;
-      if (!active) {
-        const handle = await acquire();
-        const stream = await handle.session.stream({
-          commitPolicy: "stable_prefix",
-          timestamps: "none",
-          family: {
-            kind: "parakeet_buffered",
-            leftMs: 5600,
-            chunkMs: 560,
-            rightMs: 160,
-          },
-        });
-        active = { handle, stream };
+      const { frames, phase, still } = speech;
+      handle ??= await acquire();
+      if (settled && still) {
+        for (const frame of frames) audio.add(frame);
+        return phase === "ended" ? finish() : undefined;
       }
-      let changed = false;
-      for (const frame of speech.frames) {
-        length += frame.length;
-        if (length <= audio.length) audio.set(frame, length - frame.length);
-        changed = (await active.stream.feed(frame)).resultChanged || changed;
-      }
-      if (speech.final) return finish();
-      // Text changes once per 560 ms chunk, not on every 32 ms frame.
-      if (!changed) return;
-      const text = active.stream.text.full.trim();
-      if (text === previous) return;
-      previous = text;
-      return { text, final: false };
+      settled = undefined;
+      const result = await draft(handle, frames);
+      if (phase === "ended") return finish();
+      if (phase === "settled") return settle(handle);
+      return phase === "started" ? { text: "", final: false, phase } : result;
     },
-    discard() {
-      if (!active) return;
-      active.stream.reset();
-      release(active.handle);
-      active = undefined;
-      audio.fill(0, 0, length);
-      length = 0;
-      previous = "";
-    },
+    discard: clear,
     finish,
   };
 }
+
+const openStream = ({ session }: Handle) =>
+  session.stream({
+    commitPolicy: "stable_prefix",
+    timestamps: "none",
+    family: {
+      kind: "parakeet_buffered",
+      leftMs: 5600,
+      chunkMs: 560,
+      rightMs: 160,
+    },
+  });

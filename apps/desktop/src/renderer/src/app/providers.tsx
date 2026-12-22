@@ -5,11 +5,15 @@ import { TooltipProvider } from '../components/ui/tooltip'
 import { appRouter } from './router'
 
 export function AppProviders() {
-  // A clicked interview reminder opens its round in Live Assistant.
+  // A clicked interview reminder opens its round; the call popup opens settings.
   useEffect(
     () =>
-      window.nestor?.liveAssistant?.onOpenRound?.(({ jobId, eventId }) => {
-        const round = `${jobId}:${eventId ?? 'waiting'}`
+      window.nestor?.liveAssistant?.onOpenRound?.((target) => {
+        if ('settings' in target) {
+          void appRouter.navigate('/live-assistant?settings=1')
+          return
+        }
+        const round = `${target.jobId}:${target.eventId ?? 'waiting'}`
         void appRouter.navigate(`/live-assistant?round=${encodeURIComponent(round)}`)
       }),
     [],

@@ -1,4 +1,5 @@
 import type { LiveTranscriptLine } from "@nestor/contracts";
+import { clockTime } from "../shell/clock-time";
 import { SpeakerEdit } from "./speaker-edit";
 import { memo, useEffect, useRef } from "react";
 import { cva } from "class-variance-authority";
@@ -90,10 +91,6 @@ const FinishedLine = memo(function FinishedLine({
   );
 });
 
-const clock = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-});
 function Speaker({
   name,
   speaker,
@@ -103,18 +100,18 @@ function Speaker({
   name?: string | undefined;
   at?: string;
 }) {
-  const time = at ? Date.parse(at) : NaN;
+  const time = clockTime(at);
   return (
     <div className="flex items-baseline gap-2 text-xs">
       <span className={speakerVariants({ speaker })}>
         {name ?? SPEAKER_LABEL[speaker]}
       </span>
-      {Number.isFinite(time) ? (
+      {time ? (
         <time
           dateTime={at}
           className="text-xs text-muted-foreground tabular-nums"
         >
-          {clock.format(time)}
+          {time}
         </time>
       ) : null}
     </div>

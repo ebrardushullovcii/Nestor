@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { LiveSession } from "@nestor/contracts";
-import { LIVE_INTERVIEWS } from "@nestor/contracts";
+import { LIVE_INTERVIEWS, LIVE_NO_JOB } from "@nestor/contracts";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import type { LiveViewState } from "../state/apply-live-event";
@@ -59,9 +59,9 @@ export function CallScreens(props: Props) {
             key={reviewed.id}
             sessionId={reviewed.id}
             historyVersion={view.historyVersion}
-            justEnded={!reviewed.endedAt}
             onDelete={() => workspace.select("interviews")}
             onLink={workspace.review}
+            addRound={workspace.add}
           />
         </div>
       ) : null}
@@ -111,17 +111,23 @@ function SessionPrep({
   current: LiveSession;
   view: LiveViewState;
 }) {
-  const { job, context, interview = "general" } = current;
+  const { id, job, context, interview = "general" } = current;
   const [failed, setFailed] = useState(false);
   const own = current.id === view.session?.id;
   const browse = !!view.session && !own;
   const brief = browse ? view.browsing : view.brief;
   useEffect(() => {
-    if (own || !job) return;
+    if (own) return;
     void window.nestor.liveAssistant
-      .prepare({ action: "select", jobId: job.id, interview, browse })
+      .prepare({
+        action: "select",
+        jobId: job?.id ?? LIVE_NO_JOB,
+        ...(job ? {} : { sessionId: id }),
+        interview,
+        browse,
+      })
       .catch(() => setFailed(true));
-  }, [own, job, interview, browse]);
+  }, [own, id, job, interview, browse]);
   return (
     <section
       data-scroll-gutter="none"
@@ -178,7 +184,8 @@ function matchesRound(
   current: LiveSession,
 ) {
   return (
-    brief.facts.job.id === current.job?.id &&
+    brief.facts.job.id === (current.job?.id ?? LIVE_NO_JOB) &&
+    (!!current.job || brief.sessionId === current.id) &&
     brief.interview === (current.interview ?? "general")
   );
 }

@@ -24,6 +24,17 @@ function listen<T>(
   return () => ipc.removeListener(channel, receive);
 }
 
+/** Electron prefixes every refusal with the channel; people see the reason. */
+function plainError(reason: unknown) {
+  const message = reason instanceof Error ? reason.message : String(reason);
+  return new Error(
+    message.replace(
+      /^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u,
+      "",
+    ),
+  );
+}
+
 function listenForFinish(
   ipc: LiveIpc,
   listener: (id: string) => Promise<void>,
@@ -48,13 +59,19 @@ export function createLiveAssistantBridge(
       listener(payload as LiveAssistantEvent);
   };
   let subscribed: Promise<unknown> | null = null;
-  const call = <T>(channel: string, input?: unknown) =>
-    ipc.invoke(channel, input) as Promise<T>;
+  const call = async <T>(channel: string, input?: unknown) => {
+    try {
+      return (await ipc.invoke(channel, input)) as T;
+    } catch (reason) {
+      throw plainError(reason);
+    }
+  };
 
   return {
     ...coachingBridge(call),
     ...scheduleBridge(ipc, call),
     ...modelBridge(call),
+    ...meetingBridge(call),
     cancelAudioTest: () => call(CHANNEL.cancelAudioTest),
     testAudio: (input) => call(CHANNEL.testAudio, input),
     listAudioApplications: () => call(CHANNEL.listAudioApplications),
@@ -68,7 +85,7 @@ export function createLiveAssistantBridge(
       void call(CHANNEL.captureApplication, input).catch((reason: unknown) => {
         listener({
           token,
-          error: reason instanceof Error ? reason.message : String(reason),
+          error: plainError(reason).message,
         });
       });
       return () => {
@@ -104,10 +121,6 @@ export function createLiveAssistantBridge(
     updateDraft: (input) => call(CHANNEL.updateDraft, input),
     ask: (input) => call(CHANNEL.ask, input),
     sendAudio: (input) => call(CHANNEL.sendAudio, input),
-    attachMeetingWindow: (input) => call(CHANNEL.attachMeetingWindow, input),
-    meetingTab: (action) => call(CHANNEL.meetingTab, action),
-    listMeetingWindows: () => call(CHANNEL.listMeetingWindows),
-    selectMeetingWindow: (token) => call(CHANNEL.selectMeetingWindow, token),
     sendSuggestion: (input) => call(CHANNEL.sendSuggestion, input),
     dismissSuggestion: (id) => call(CHANNEL.dismissSuggestion, id),
     listSessions: (query) => call(CHANNEL.listSessions, query),
@@ -119,6 +132,31 @@ export function createLiveAssistantBridge(
   };
 }
 
+/** Choosing the meeting and the pictures taken from it. */
+function meetingBridge(
+  call: <T>(channel: string, input?: unknown) => Promise<T>,
+): Pick<
+  DesktopLiveAssistantBridge,
+  | "suggestionPicture"
+  | "addScreenshot"
+  | "meetingTab"
+  | "listMeetingWindows"
+  | "selectMeetingWindow"
+  | "screenshotWholeTab"
+  | "readTurnImages"
+> {
+  return {
+    suggestionPicture: (input) => call(CHANNEL.suggestionPicture, input),
+    addScreenshot: () => call(CHANNEL.addScreenshot),
+    meetingTab: (action) => call(CHANNEL.meetingTab, action),
+    listMeetingWindows: () => call(CHANNEL.listMeetingWindows),
+    selectMeetingWindow: (token) => call(CHANNEL.selectMeetingWindow, token),
+    screenshotWholeTab: (question) =>
+      call(CHANNEL.screenshotWholeTab, question),
+    readTurnImages: (turnId) => call(CHANNEL.readTurnImages, turnId),
+  };
+}
+
 /** Models, their test call and the provider keys that unlock them. */
 function modelBridge(
   call: <T>(channel: string, input?: unknown) => Promise<T>,
@@ -126,6 +164,9 @@ function modelBridge(
   DesktopLiveAssistantBridge,
   | "testModel"
   | "listModels"
+  | "chooseLocalModel"
+  | "testHotkeys"
+  | "checkHotkeys"
   | "listProviders"
   | "connectProvider"
   | "disconnectProvider"
@@ -134,6 +175,9 @@ function modelBridge(
   return {
     testModel: (task) => call(CHANNEL.testModel, task),
     listModels: () => call(CHANNEL.listModels),
+    chooseLocalModel: (input) => call(CHANNEL.chooseLocalModel, input),
+    testHotkeys: () => call(CHANNEL.testHotkeys),
+    checkHotkeys: () => call(CHANNEL.checkHotkeys),
     listProviders: () => call(CHANNEL.listProviders),
     connectProvider: (input) => call(CHANNEL.connectProvider, input),
     disconnectProvider: (id) => call(CHANNEL.disconnectProvider, id),
@@ -149,6 +193,9 @@ function scheduleBridge(
   DesktopLiveAssistantBridge,
   | "linkJob"
   | "listInterviews"
+  | "overview"
+  | "openMeeting"
+  | "readLink"
   | "searchJobs"
   | "sentApplication"
   | "onOpenRound"
@@ -156,6 +203,9 @@ function scheduleBridge(
   return {
     linkJob: (input) => call(CHANNEL.linkJob, input),
     listInterviews: () => call(CHANNEL.listInterviews),
+    overview: () => call(CHANNEL.overview),
+    openMeeting: (url) => call(CHANNEL.openMeeting, url),
+    readLink: (url) => call(CHANNEL.readLink, url),
     searchJobs: (input) => call(CHANNEL.searchJobs, input),
     sentApplication: (jobId) => call(CHANNEL.sentApplication, jobId),
     onOpenRound: (listener) => listen(ipc, CHANNEL.openRound, listener),
@@ -174,6 +224,7 @@ function coachingBridge(
     reflect: (input) => call(CHANNEL.reflect, input),
     progress: () => call(CHANNEL.progress),
     draftEmail: (input) => call(CHANNEL.draftEmail, input),
+    saveFollowUp: (input) => call(CHANNEL.saveFollowUp, input),
     readiness: () => call(CHANNEL.readiness),
   };
 }

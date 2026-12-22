@@ -3,19 +3,13 @@ import type {
   LiveAudioChunkInput,
   LiveImageInput,
   LiveAssistantSettings,
+  LiveSightProblem,
 } from "@nestor/contracts";
 import type { LiveAssistantStore } from "@nestor/db";
 
 import type { LiveRouteFactories } from "./live-routes";
 import type { ResolveJob } from "./session/session-controller";
 
-export interface LiveSharedViews {
-  readonly images: readonly LiveImageInput[];
-  readonly version: string;
-  readonly lifetime: AbortSignal;
-  readonly current: () => boolean;
-  readonly preview: (image: LiveImageInput) => LiveImageInput;
-}
 interface MeetingSource {
   overlapping?(start: string, end: string): readonly string[] | undefined;
   readonly overlap?: {
@@ -29,14 +23,19 @@ interface MeetingSource {
       readonly { text: string; speakerName?: string | undefined }[] | undefined
     >;
   };
-  collect?(options: {
+  /** The shared views in order, for a task that scrolls or is still unfolding. */
+  collect(options: {
     signal: AbortSignal;
-    after?: string;
     unfolding: boolean;
-  }): Promise<LiveSharedViews>;
+  }): Promise<readonly LiveImageInput[]>;
+  /** The clear shared view on screen at that moment, when one was kept. */
+  view?(at: number): LiveImageInput | undefined;
+  /** Why there can be no picture right now. Every part of a call uses this answer. */
+  blocked(): LiveSightProblem | undefined;
   selected(): boolean;
   sharing(): boolean;
-  capture(): Promise<LiveImageInput>;
+  /** `wholeTab` ignores `cropPresentation` for this one picture. */
+  capture(wholeTab?: boolean): Promise<LiveImageInput>;
   /** Unknown evidence is distinct from competing speaker signals. */
   speaker(
     start: string,

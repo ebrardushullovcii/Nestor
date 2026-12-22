@@ -29,8 +29,8 @@ export async function waitForSpeechWorkers() {
   );
 }
 
-function launch(file: string, { folder, pauseMs }: SpeechConfig) {
-  const worker = utilityProcess.fork(file, [folder, String(pauseMs)], {
+function launch(file: string, { folder }: SpeechConfig) {
+  const worker = utilityProcess.fork(file, [folder], {
     serviceName: "Live captions",
   });
   running.add(worker);
@@ -137,8 +137,7 @@ function streamingEngine(file: string, config: SpeechConfig): StreamingEngine {
         if (!message) return stop(false);
         if (message === "ready") return queue.ready();
         if ("error" in message) return fail(message.error);
-        if (queue.caption(message.chunk))
-          onCaption(message.chunk, message.text);
+        if (queue.caption(message.chunk)) onCaption(message.chunk, message);
       });
       worker.once("exit", () =>
         fail(
@@ -150,9 +149,6 @@ function streamingEngine(file: string, config: SpeechConfig): StreamingEngine {
       return {
         resetMicrophone() {
           if (!stopped && !finishing) queue.resetMicrophone();
-        },
-        setPause(pauseMs) {
-          if (!stopped && !finishing) send(worker, { pauseMs });
         },
         write(chunk) {
           if (!stopped) queue.write(chunk);

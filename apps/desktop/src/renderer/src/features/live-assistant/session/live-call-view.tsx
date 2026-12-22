@@ -1,4 +1,3 @@
-import { AnswerContext } from "../answering/answer-context";
 import { memo, useContext } from "react";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
@@ -13,6 +12,7 @@ import { AnswerChat } from "../popup/popup-chat";
 
 import type { CaptureProblems } from "../transcription/use-call-capture";
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
+import { SightFix } from "../meeting/sight-fix";
 import { CallReference } from "./call-reference";
 import { CallControls } from "./call-controls";
 import { TranscriptList } from "./transcript-list";
@@ -32,14 +32,26 @@ function Problems(props: { view: LiveViewState; capture: CaptureProblems }) {
         : null);
     return detail ? [`${SOURCE[speaker]}: ${detail}`] : [];
   });
-  if (props.view.screenshotError) problems.push(props.view.screenshotError);
-  if (problems.length === 0) return null;
+  const screenshot = props.view.screenshotProblem;
+  if (problems.length === 0 && !screenshot) return null;
   return (
-    <ul role="alert" className="grid gap-1 px-4 py-1 text-sm text-destructive">
-      {problems.map((problem) => (
-        <li key={problem}>{problem}</li>
-      ))}
-    </ul>
+    <div className="grid gap-1 px-4 py-2">
+      {problems.length ? (
+        <ul role="alert" className="grid gap-1 text-sm text-destructive">
+          {problems.map((problem) => (
+            <li key={problem}>{problem}</li>
+          ))}
+        </ul>
+      ) : null}
+      {screenshot ? (
+        <SightFix
+          problem={screenshot}
+          wholeTab={() =>
+            window.nestor.liveAssistant.screenshotWholeTab(screenshot.question)
+          }
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -64,6 +76,36 @@ function RouteNotice(props: { detail: string }) {
   );
 }
 
+/** Beside the empty transcript, where the missing sound is noticed. */
+function AudioFix() {
+  const open = useContext(OpenSettings);
+  return open ? (
+    <Button
+      size="sm"
+      variant="secondary"
+      className="mt-3"
+      onClick={() => open("audio")}
+    >
+      Open audio settings
+    </Button>
+  ) : null;
+}
+
+/** Said here only when the sidebar isn't showing it, or something is wrong. */
+function HeaderStatus(props: {
+  rail: boolean;
+  view: LiveViewState;
+  capture: CaptureProblems;
+}) {
+  const problem = Object.keys(props.capture).length > 0;
+  if (!props.rail && !problem) return null;
+  return (
+    <span className="text-xs text-muted-foreground">
+      {problem ? "Audio issue" : callStatus(props.view)}
+    </span>
+  );
+}
+
 /** The running call: transcript on one side, answers and the ask box on the other. */
 function CallView(props: {
   visible: boolean;
@@ -75,33 +117,29 @@ function CallView(props: {
   const session = view.session;
   if (!session) return null;
   const route = answerRoute(view);
+  const silent = callStatus(view) === "Audio off";
   return (
     <div className="flex min-h-full flex-col min-[760px]:h-full">
       <header className="flex shrink-0 items-center gap-3 border-b border-(--border-subtle) px-4 py-2">
-        {props.rail || Object.keys(props.capture).length ? (
-          <span className="text-xs text-muted-foreground">
-            {Object.keys(props.capture).length
-              ? "Audio issue"
-              : callStatus(view)}
-          </span>
-        ) : null}
+        <HeaderStatus {...props} />
         <CallControls view={view} />
       </header>
       <Problems view={view} capture={props.capture} />
       {!route.ready && route.detail ? (
         <RouteNotice detail={route.detail} />
       ) : null}
-      <div className="grid min-h-0 flex-1 min-[760px]:grid-cols-[minmax(17rem,43fr)_minmax(0,57fr)]">
+      <div className="grid min-h-0 flex-1 min-[760px]:grid-cols-[minmax(18rem,34fr)_minmax(0,66fr)]">
         <section
-          aria-label={view.brief ? "Call reference" : "Transcript"}
+          aria-label={session.job ? "Call reference" : "Transcript"}
           className="flex max-h-72 min-h-0 min-w-0 flex-col border-b border-(--border-subtle) bg-(--surface-muted) min-[760px]:max-h-none min-[760px]:border-r min-[760px]:border-b-0"
         >
           <CallReference
             brief={view.brief}
             context={session.context}
             ready={view.status.answer.ready}
+            quiet={silent}
           >
-            {!view.brief ? (
+            {!view.brief?.facts.job.id ? (
               <h2
                 className={cn(
                   PANE_TITLE,
@@ -118,11 +156,12 @@ function CallView(props: {
                 speakerName={captionSpeaker(view)}
                 captions={view.captions}
                 empty={
-                  callStatus(view) === "Audio off"
-                    ? "Audio is off. You can still type a question or take a screenshot."
-                    : "Waiting for speech…"
+                  silent
+                    ? "Nestor isn’t listening, so there is no transcript. You can still type a question or add a screenshot."
+                    : "Waiting for someone to speak…"
                 }
               />
+              {silent && !view.lines.length ? <AudioFix /> : null}
             </div>
           </CallReference>
         </section>
@@ -140,14 +179,14 @@ function AnswerPane() {
       aria-label="Answers"
       className="flex min-h-0 min-w-0 flex-col bg-(--surface-panel)"
     >
-      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) px-4">
-        <h2 className={PANE_TITLE}>
+      <header className="flex h-10 shrink-0 border-b border-(--border-subtle)">
+        <h2 className={cn(PANE_TITLE, "mx-auto w-full max-w-200 px-5")}>
           <MessagesSquare className="size-4 text-primary" />
           Answers
         </h2>
-        <AnswerContext />
       </header>
-      <div className="flex min-h-96 min-[760px]:min-h-0 flex-1 flex-col gap-2 p-4">
+      {/* One column, so the question, its answer and the box share both edges. */}
+      <div className="mx-auto flex min-h-96 w-full max-w-200 flex-1 flex-col gap-2 px-5 py-4 min-[760px]:min-h-0">
         <AnswerChat />
       </div>
     </section>

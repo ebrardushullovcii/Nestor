@@ -1,9 +1,8 @@
 import { z } from "zod";
 import { LiveAudioChunkInputSchema } from "./commands";
 
-const pauseMs = z.number().int().min(200).max(30000);
 const folder = z.string().min(1);
-export const LiveSpeechWorkerOptionsSchema = z.object({ folder, pauseMs });
+export const LiveSpeechWorkerOptionsSchema = z.object({ folder });
 export type LiveSpeechWorkerOptions = z.infer<
   typeof LiveSpeechWorkerOptionsSchema
 >;
@@ -17,7 +16,6 @@ export const LiveSpeechWorkerInputSchema = z.union([
       bytes.byteLength % 2 === 0 &&
       bytes.byteOffset % 2 === 0,
   ),
-  z.object({ pauseMs }).strict(),
   z.literal("reset-microphone"),
   z.literal("cancel"),
   z.null(),
@@ -26,7 +24,15 @@ export type LiveSpeechWorkerInput = z.infer<typeof LiveSpeechWorkerInputSchema>;
 export const LiveSpeechWorkerOutputSchema = z.union([
   z.literal("ready"),
   z.null(),
-  z.object({ chunk: pcm, text: z.string() }),
+  z.object({
+    chunk: pcm,
+    text: z.string(),
+    // The recognizer's average certainty. Long turns have none.
+    confidence: z.number().min(0).max(1).optional(),
+    // started: a voice, before its first words. settled: a short silence, with
+    // the whole phrase so far read again. The phrase may still go on.
+    phase: z.enum(["started", "settled"]).optional(),
+  }),
   z.object({ error: z.string() }),
 ]);
 export type LiveSpeechWorkerOutput = z.infer<

@@ -1,40 +1,43 @@
-import { questionTopics, type Question, type Topic } from "./question-topics";
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import type { LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/utterance-grouper";
+import type { AutoAnswer } from "./auto-answer";
+import type { visualQuestion } from "./visual-question";
+import { speechQueue, type Said } from "./speech-queue";
+import { pendingPreview, shareCue } from "./question-cues";
 import {
   classify,
-  localIntent,
   fallbackIntent,
+  plainRequest,
   type Intent,
 } from "./question-intent";
+import { soundsLikeRequest } from "../transcription/phrase-end";
+import {
+  belongs,
+  questionTopics,
+  type Question,
+  type Topic,
+} from "./question-topics";
 
 interface Options {
-  model: () => LiveAnswerModel | null;
-  sessionId: () => string;
-  offer: (
-    question: Question,
-    replace?: string,
-    hold?: boolean,
-  ) => string | undefined;
-  busy: () => boolean;
+  readonly model: () => LiveAnswerModel | null;
+  readonly sessionId: () => string;
+  readonly image: ReturnType<typeof visualQuestion>;
 }
 
-function parentTopic(previous: Topic | null, decision: Intent) {
-  return decision.kind === "continue" ||
-    (previous?.incomplete && decision.kind === "wait")
-    ? previous
-    : null;
-}
+// A slow check leaves the local cues to decide. It never shares its time with
+// anything a person can set.
+const CHECK_MS = 4000;
+
 function combine(
   speech: Utterance,
   intent: Intent,
   topic: Topic | null,
 ): Question {
-  const continued = !!topic;
   return {
     ...speech,
-    continued,
+    plain: soundsLikeRequest(speech.text) || !!topic?.speech.plain,
+    continued: !!topic,
     update: !!topic?.sent || !!topic?.speech.update,
     scope: intent.scope ?? topic?.speech.scope,
     visual: intent.visual || !!topic?.speech.visual,
@@ -44,166 +47,150 @@ function combine(
   };
 }
 
-/** Serialize only the optional classifier. Streaming an answer never blocks hearing the next question. */
-export function questionThread(services: LiveServices, options: Options) {
-  const preview = pendingPreview(services);
-  const topics = questionTopics(services);
-  const { recent } = topics;
-  function apply(speech: Utterance, decision: Intent, hold = false) {
-    const { smart } = services.settings().questions;
-    const previous = recent(speech);
-    if (smart && decision.kind === "ignore") return;
-    const parent = parentTopic(previous, decision);
-    const next = combine(speech, decision, parent);
-    const incomplete = smart && decision.kind === "wait";
-    if (incomplete) preview.replace(speech, next);
-    const card = incomplete
-      ? undefined
-      : options.offer(next, parent?.card, hold);
-    topics.remember(next, card, incomplete);
+/** The rest of a sentence that was still open, with its beginning. */
+function completed(speech: Utterance, prior: Topic | null): Utterance {
+  return prior?.incomplete && prior.speech.utteranceId !== speech.utteranceId
+    ? combine(speech, { kind: "continue", visual: false }, prior)
+    : speech;
+}
+
+/** What their words mean next to what they said before. */
+function meaning(
+  services: LiveServices,
+  auto: AutoAnswer,
+  topics: ReturnType<typeof questionTopics>,
+) {
+  const sharing = shareCue(services);
+  /** What this belongs to, counting what is still being answered. */
+  function parent(speech: Utterance, intent: Intent) {
+    const topic = topics.recent(speech);
+    if (!topic) return null;
+    // Two questions before either is answered go out as one.
+    const both = topic.sent && auto.waiting();
+    return both || belongs(topic, speech, intent) ? topic : null;
   }
-  const classifier = classifySpeech(services, options, {
-    preview,
-    previous: recent,
-    apply,
-  });
+  /** The Background model reads the words and the question before them. */
+  function check(
+    { speech, signal }: Pick<Said, "speech" | "signal">,
+    { model, sessionId }: Options,
+  ) {
+    const topic = topics.recent(speech);
+    const input = {
+      timeoutMs: CHECK_MS,
+      previous: topic?.speech ?? null,
+      incomplete: topic?.incomplete ?? false,
+      sharing: sharing.active(),
+      speech,
+      sessionId: sessionId(),
+    };
+    return classify(model(), input, signal);
+  }
+  /** Only the check can tell that "what does it print?" means their screen. */
+  async function look(card: string, next: Question, options: Options) {
+    const { image } = options;
+    if (next.visual || !sharing.active() || !image.canLook()) return;
+    const signal = AbortSignal.timeout(CHECK_MS);
+    const { visual } = await check({ speech: next, signal }, options);
+    if (visual) image.attach(card, { ...next, visual });
+  }
   return {
-    queue(speech: Utterance) {
-      if (!speech.mixed) return classifier.queue(speech);
-      // One mixed audio track can splice two questions together. Keep it
-      // editable without sending a model request or replacing a named card.
-      classifier.hold();
-      options.offer(
-        combine(speech, { kind: "new", visual: false }, null),
-        undefined,
-        true,
-      );
+    sharing,
+    parent,
+    check,
+    look,
+    read: (speech: Utterance): Intent => {
+      const topic = topics.recent(speech);
+      return fallbackIntent(topic?.speech ?? null, speech, {
+        incomplete: !!topic?.incomplete || auto.unfinished(),
+        sharing: sharing.active(),
+      });
     },
+    /** A request, or the rest of one still open: no check has to confirm it. */
+    plain: (speech: Utterance, intent: Intent) =>
+      plainRequest(intent, speech, !!parent(speech, intent)),
+    question: (speech: Utterance, intent: Intent) =>
+      combine(speech, intent, parent(speech, intent)),
+  };
+}
+
+/** Turns what they say into questions: answers in Automatic, cards otherwise. */
+export function questionThread(services: LiveServices, options: Options) {
+  const { image } = options;
+  const { auto } = image;
+  const preview = pendingPreview(services);
+  const topics = questionTopics();
+  const words = meaning(services, auto, topics);
+
+  function start(said: Said) {
+    const { speech } = said;
+    words.sharing.hear(speech.text);
+    image.heard(speech);
+    const intent = words.read(speech);
+    if (
+      !words.plain(speech, intent) &&
+      services.settings().questions.skipSmallTalk
+    )
+      return void words
+        .check(said, options)
+        .then((verdict) => queue.decide(said, verdict));
+    said.verdict = intent;
+    if (image.automatic() && /new|continue/.test(intent.kind))
+      auto.prepare(words.question(speech, intent));
+  }
+  function present(next: Question, card: string | undefined) {
+    const { unclear, mixed } = next;
+    // Maybe another language or two voices at once: a person looks first.
+    if (image.automatic() && !unclear && !mixed) {
+      auto.accept(next);
+      return undefined;
+    }
+    const id = image.card(next, card);
+    void words.look(id, next, options);
+    return id;
+  }
+  function decided(speech: Utterance, intent: Intent) {
+    preview.finish(speech, false);
+    if (intent.kind === "ignore") return;
+    // Kept apart, where it can't spoil the question before it.
+    if (speech.unclear || speech.mixed)
+      return void present(combine(speech, intent, null), undefined);
+    const topic = words.parent(speech, intent);
+    const next = combine(speech, intent, topic);
+    if (intent.kind === "wait") {
+      preview.start(next);
+      return topics.remember(next, undefined, true);
+    }
+    topics.remember(next, present(next, topic?.card), false);
+  }
+  const queue = speechQueue({
+    start,
+    decided,
+    changed: auto.dropEarly,
+    undecided: preview.start,
+    busy: auto.talking,
+  });
+  const clear = () => {
+    preview.clear();
+    queue.clear();
+    auto.clear();
+  };
+  const { speaking, settled, finished } = queue;
+  return {
+    speaking,
+    settled,
+    finished,
     pending: preview.read,
-    pendingSpeech: preview.speech,
-    complete(speech: Utterance | null) {
-      if (!speech) return null;
-      const prior = recent(speech);
-      if (!prior?.incomplete || prior.speech.utteranceId === speech.utteranceId)
-        return speech;
-      return combine(speech, { kind: "continue", visual: false }, prior);
-    },
-    invalidate: classifier.invalidate,
-    defer(card?: string) {
-      classifier.hold();
-      if (card) topics.restore(card);
-    },
+    pendingSpeech: () => preview.speech() ?? queue.last() ?? auto.waiting(),
+    complete: (speech: Utterance | null) =>
+      speech && completed(speech, topics.recent(speech)),
+    invalidate: clear,
+    /** The automatic answer became a card for the person to send. */
+    asked: topics.restore,
     sent: topics.sent,
     dismiss: topics.dismiss,
-    reset() {
-      classifier.invalidate();
+    reset: () => {
+      clear();
       topics.clear();
-    },
-  };
-}
-
-function pendingPreview(services: LiveServices) {
-  let current: Utterance | undefined;
-  function publish(speech?: Utterance) {
-    if (speech === current) return;
-    current = speech;
-    services.emit({ type: "pending-question", text: speech?.text ?? "" });
-  }
-  return {
-    read: () => current?.text ?? "",
-    start: publish,
-    replace: (speech: Utterance, next: Utterance) => {
-      if (current === speech) publish(next);
-    },
-    speech: () => current,
-    clear: () => publish(),
-    finish: (speech: Utterance, wait: boolean) => {
-      if (speech === current && !wait) publish();
-    },
-  };
-}
-
-function classifySpeech(
-  services: LiveServices,
-  options: Options,
-  context: {
-    preview: ReturnType<typeof pendingPreview>;
-    previous: (speech: Utterance) => Topic | null;
-    apply: (speech: Utterance, intent: Intent, hold: boolean) => void;
-  },
-) {
-  const { preview, previous, apply } = context;
-  let controller: AbortController | undefined;
-  let latest:
-    | { speech: Utterance; hold: boolean; deadline: number }
-    | undefined;
-  function local(speech: Utterance, hold = false) {
-    const prior = previous(speech);
-    const topic = prior?.speech ?? null;
-    const decision = services.settings().questions.smart
-      ? fallbackIntent(topic, speech, !!prior?.incomplete)
-      : localIntent(topic, speech);
-    apply(speech, decision, hold);
-  }
-  function input(speech: Utterance, deadline: number) {
-    const prior = previous(speech);
-    return {
-      timeoutMs: deadline - services.clock(),
-      previous: prior?.speech ?? null,
-      incomplete: prior?.incomplete ?? false,
-      sharing: services.meeting?.sharing() ?? false,
-      speech,
-      sessionId: options.sessionId(),
-    };
-  }
-  async function run() {
-    while (latest) {
-      controller = new AbortController();
-      const item = latest;
-      const speech = item.speech;
-      const decision = await classify(
-        options.model(),
-        input(speech, item.deadline),
-        controller.signal,
-      );
-      if (latest !== item) continue;
-      latest = undefined;
-      preview.finish(speech, decision.kind === "wait");
-      if (decision.kind === "ignore" && previous(speech)?.incomplete)
-        preview.start(previous(speech)?.speech);
-      apply(speech, decision, item.hold);
-    }
-    controller = undefined;
-  }
-  function queue(speech: Utterance) {
-    if (!services.settings().questions.smart) return local(speech);
-    // At most one inference and one waiting utterance. Fold superseded speech
-    // into the thread locally, without sending a stale automatic answer.
-    const previous = latest;
-    // Time spent behind the previous decision counts against this pause too.
-    const deadline =
-      services.clock() +
-      Math.min(services.settings().questions.waitForPauseMs, 2000);
-    latest = { speech, hold: options.busy(), deadline };
-    preview.start(speech);
-    if (previous) {
-      local(previous.speech, true);
-      // Interrupt the stale decision. The same loop picks up only the
-      // newest speech after a burst, without spending its pause waiting.
-      controller?.abort();
-    }
-    if (!controller) void run();
-  }
-  function invalidate() {
-    preview.clear();
-    controller?.abort();
-    latest = undefined;
-  }
-  return {
-    queue,
-    invalidate,
-    hold() {
-      if (latest) latest.hold = true;
     },
   };
 }

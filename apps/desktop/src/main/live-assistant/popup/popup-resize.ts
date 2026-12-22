@@ -22,7 +22,8 @@ export function resizePopup(
   window: BrowserWindow,
   action: LiveResizeEdge | "move" | "end",
 ) {
-  if (process.platform !== "win32") return;
+  if (process.platform !== "win32" && process.platform !== "darwin") return;
+  if (!window.isResizable()) return;
   const drag = drags.get(window);
   if (action === "end" || !window.isVisible()) drags.delete(window);
   if (!window.isVisible()) return;

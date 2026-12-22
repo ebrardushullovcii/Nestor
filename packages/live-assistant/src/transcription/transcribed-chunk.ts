@@ -4,6 +4,8 @@ import type { LiveAudioChunkInput } from "@nestor/contracts";
 export interface TranscribedChunk {
   readonly recovered?: { speakerName?: string | undefined };
   readonly mixed?: boolean;
+  /** The recognizer was unsure of its own words, as with another language. */
+  readonly unclear?: boolean;
   readonly utteranceId?: string;
   readonly chunk: LiveAudioChunkInput;
   /** null: the chunk held no speech. */

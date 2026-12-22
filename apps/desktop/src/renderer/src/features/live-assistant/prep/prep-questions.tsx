@@ -4,17 +4,18 @@ import type {
   LivePrepTurn,
 } from "@nestor/contracts";
 import {
+  ANSWER_TEXT,
   ChatQuestion,
   ChatReply,
   ReplyFooter,
-  SendNote,
 } from "../answering/chat-parts";
 import { SendHorizontal } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { PinButton } from "../popup/pin-button";
+import { ClearChat } from "./clear-chat";
+import { prepSuggestions } from "./prep-suggestions";
 
 import { Button } from "@renderer/components/ui/button";
-import { Dialog } from "@renderer/components/ui/dialog";
 import {
   InputGroup,
   InputGroupAddon,
@@ -27,7 +28,10 @@ export function PrepQuestions({
   ready,
   run,
   context,
+  tools,
 }: {
+  /** More ways to prepare, beside the suggestions. */
+  tools: ReactNode;
   context: string;
   brief: LiveInterviewBrief;
   ready: boolean;
@@ -41,18 +45,39 @@ export function PrepQuestions({
       action: "ask",
       question,
     });
+  const started = !!brief.chat?.length || !!brief.pendingChat;
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
-      <PrepResults brief={brief} run={run} />
+      <div className="flex flex-wrap items-center gap-2">
+        {ready && !started
+          ? prepSuggestions(brief, context).map(({ label, question }) => (
+              <Button
+                key={label}
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!!brief.generating}
+                className="max-w-full"
+                onClick={() => ask(question)}
+              >
+                <span className="truncate">{label}</span>
+              </Button>
+            ))
+          : null}
+        {tools}
+        {brief.chat?.length ? <ClearChat brief={brief} run={run} /> : null}
+      </div>
+      {started ? <PrepResults brief={brief} /> : null}
       <PrepAsk brief={brief} ready={ready} ask={ask} />
       {ready ? (
-        <SendNote>
-          Chat is saved locally. Your provider receives the posting, call
-          context, role results and recent chat.
-        </SendNote>
+        <p className="text-xs text-foreground-soft">
+          Saved on this computer. Your AI sees{" "}
+          {brief.facts.job.id ? "the posting and " : ""}your notes for this
+          call.
+        </p>
       ) : (
         <p className="text-xs text-muted-foreground">
-          Set up an AI model in Settings to summarize or ask about the job.
+          Set up an AI model in Settings to ask about this call.
         </p>
       )}
       {brief.error ? (
@@ -77,6 +102,7 @@ function PrepAsk(props: {
     if (response)
       setQuestion((value) => (value.trim() === response.question ? "" : value));
   }, [response]);
+  const about = facts.job.company || "this call";
   const disabled = !props.ready || !question.trim() || !!generating;
   return (
     <form
@@ -88,8 +114,8 @@ function PrepAsk(props: {
     >
       <InputGroup size="composer">
         <InputGroupInput
-          aria-label="Ask about this job"
-          placeholder={"Ask about " + facts.job.company}
+          aria-label={"Ask about " + about}
+          placeholder={"Ask about " + about}
           value={question}
           maxLength={2000}
           onChange={(event) => setQuestion(event.target.value)}
@@ -99,8 +125,8 @@ function PrepAsk(props: {
             type="submit"
             variant="primary"
             size="icon-sm"
-            aria-label="Ask about the role"
-            title="Ask about the role"
+            aria-label="Ask"
+            title="Ask"
             pending={generating === "ask"}
             disabled={disabled}
           >
@@ -112,86 +138,29 @@ function PrepAsk(props: {
   );
 }
 
-type ResultsProps = {
-  brief: LiveInterviewBrief;
-  run: (input: LivePrepare) => void;
-};
-function PrepResults({ brief, run }: ResultsProps) {
+function PrepResults({ brief }: { brief: LiveInterviewBrief }) {
   const { chat, pendingChat } = brief;
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [chat?.length, pendingChat]);
-  if (!chat?.length && !pendingChat)
-    return (
-      <p className="pt-2 text-muted-foreground">
-        Ask about the role or practise an interview question.
-      </p>
-    );
   return (
-    <>
-      <div className="flex justify-end">
-        <ClearChat brief={brief} run={run} />
-      </div>
-      <div
-        ref={log}
-        data-scroll-gutter="none"
-        role="log"
-        aria-label="Prep chat"
-        className="grid min-h-0 min-w-0 content-start gap-4 overflow-y-auto overscroll-contain"
-      >
-        {chat?.length ? <CompletedPrep chat={chat} /> : null}
-        {pendingChat ? (
-          <div className="grid gap-2" aria-busy="true">
-            <ChatQuestion text={pendingChat.question} />
-            <p className="whitespace-pre-wrap">
-              {pendingChat.answer || "Thinking…"}
-            </p>
-          </div>
-        ) : null}
-      </div>
-    </>
-  );
-}
-
-function ClearChat({ brief, run }: ResultsProps) {
-  const [open, setOpen] = useState(false);
-  const clear = () => {
-    run({
-      action: "clearChat",
-      jobId: brief.facts.job.id,
-      interview: brief.interview,
-    });
-    setOpen(false);
-  };
-  return (
-    <>
-      <Button
-        size="xs"
-        variant="ghost"
-        disabled={!!brief.generating}
-        onClick={() => setOpen(true)}
-      >
-        Clear chat
-      </Button>
-      <Dialog
-        title="Clear this prep chat?"
-        description="This deletes all prep questions and answers for this job on this computer. Your calls, notes and pins stay available."
-        open={open}
-        size="sm"
-        onClose={() => setOpen(false)}
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="destructive" onClick={clear}>
-              Delete chat
-            </Button>
-          </>
-        }
-      />
-    </>
+    <div
+      ref={log}
+      role="log"
+      aria-label="Prep chat"
+      className="-mr-2 grid min-h-0 min-w-0 content-start gap-6 overflow-y-auto overscroll-contain pt-1"
+    >
+      {chat?.length ? <CompletedPrep chat={chat} /> : null}
+      {pendingChat ? (
+        <div className="grid gap-2" aria-busy="true">
+          <ChatQuestion text={pendingChat.question} />
+          <p className={ANSWER_TEXT + " max-w-[75ch] whitespace-pre-wrap"}>
+            {pendingChat.answer || "Thinking…"}
+          </p>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -202,16 +171,18 @@ const CompletedPrep = memo(function CompletedPrep({
   chat: LivePrepTurn[];
 }) {
   return chat.map(({ question, answer }, index) => (
-    <div key={index} className="grid min-w-0 gap-2">
+    <div key={index} className="group/turn grid min-w-0 gap-2">
       <ChatQuestion text={question} />
-      <ChatReply answer={answer}>
-        <ReplyFooter answer={answer}>
-          <PinButton
-            label="Pin prep answer"
-            snapshot={() => ({ kind: "prep", title: question, answer })}
-          />
-        </ReplyFooter>
-      </ChatReply>
+      <div className="max-w-[75ch]">
+        <ChatReply answer={answer}>
+          <ReplyFooter answer={answer}>
+            <PinButton
+              label="Pin prep answer"
+              snapshot={() => ({ kind: "prep", title: question, answer })}
+            />
+          </ReplyFooter>
+        </ChatReply>
+      </div>
     </div>
   ));
 });

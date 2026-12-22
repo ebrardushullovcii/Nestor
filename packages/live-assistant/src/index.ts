@@ -4,8 +4,13 @@ export type {
   LiveRouteFactories,
   StreamingEngine,
 } from "./live-routes";
-export { planHotkeys, type HotkeyBinding } from "./hotkeys/hotkey-plan";
+export {
+  otherShortcuts,
+  planHotkeys,
+  type HotkeyBinding,
+} from "./hotkeys/hotkey-plan";
 export { buildAnswerPrompt } from "./answering/answer-prompt";
 export { questionParts, closingInvitation } from "./answering/question-parts";
+export { phraseEndMs } from "./transcription/phrase-end";
 export { interviewTimeline } from "./review/call-timeline";
-export type { LiveSharedViews } from "./live-services";
+export { CaptureProblem, sightProblem } from "./answering/capture-problem";

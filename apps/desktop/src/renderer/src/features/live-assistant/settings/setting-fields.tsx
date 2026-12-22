@@ -27,7 +27,7 @@ import {
 } from "@renderer/components/ui/card";
 
 /** What a setting costs or needs, shown beside its name. */
-export interface SettingTag {
+interface SettingTag {
   kind: "ai" | "download" | "needs" | "permission";
   label: string;
 }
@@ -128,6 +128,8 @@ export function TextSetting(
     multiline?: boolean;
     placeholder?: string;
     invalid?: boolean;
+    /** What puts an invalid value right, under the field. */
+    fix?: ReactNode;
     onSave: (value: string) => Promise<void>;
   },
 ) {
@@ -161,6 +163,7 @@ export function TextSetting(
           }
         />
       )}
+      {props.fix}
     </SettingRow>
   );
 }
@@ -203,6 +206,8 @@ export type SaveSettings = (patch: LiveAssistantSettingsPatch) => Promise<void>;
 export function SettingsSection(props: {
   title: string;
   detail?: string | null;
+  /** Its content takes the card's whole height, as a chat does. */
+  fill?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -215,8 +220,14 @@ export function SettingsSection(props: {
           <CardDescription>{props.detail}</CardDescription>
         ) : null}
       </CardHeader>
-      <CardContent>
-        <div className={SETTINGS_MEASURE_CLASS}>{props.children}</div>
+      <CardContent
+        className={props.fill ? "flex min-h-0 flex-1 flex-col" : undefined}
+      >
+        {props.fill ? (
+          props.children
+        ) : (
+          <div className={SETTINGS_MEASURE_CLASS}>{props.children}</div>
+        )}
       </CardContent>
     </Card>
   );

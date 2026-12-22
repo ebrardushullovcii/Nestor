@@ -5,16 +5,18 @@ import {
   LiveSpeechWorkerInputSchema,
   LiveSpeechWorkerOptionsSchema,
 } from "@nestor/contracts";
+import { phraseEndMs } from "@nestor/live-assistant";
 import { createParakeetDecoder } from "@nestor/os-integration";
 
 // The Parakeet binding owns process-wide native callbacks, so each call gets
 // its own Electron utility process.
 type Packet = Extract<LiveSpeechWorkerInput, { speaker: LiveSpeaker }>;
-const options = LiveSpeechWorkerOptionsSchema.parse({
+const { folder } = LiveSpeechWorkerOptionsSchema.parse({
   folder: process.argv[2]!,
-  pauseMs: Number(process.argv[3]),
 });
-const parakeet = createParakeetDecoder(options);
+const parakeet = createParakeetDecoder({ folder, endAfterMs: phraseEndMs });
+// A failed load shows up again, with its reason, on the first words.
+const warm = parakeet.warm().catch(() => undefined);
 const create = parakeet.create;
 
 function publishToHost(message: LiveSpeechWorkerOutput) {
@@ -31,12 +33,20 @@ function speakerStream() {
       ...last,
       bytes: new Uint8Array(),
       startedAt:
-        "durationMs" in result && typeof result.durationMs === "number"
-          ? new Date(Date.parse(last.endedAt) - result.durationMs).toISOString()
-          : start,
+        result.durationMs === undefined
+          ? start
+          : new Date(
+              Date.parse(last.endedAt) - result.durationMs,
+            ).toISOString(),
       endOfUtterance: result.final,
     };
-    publishToHost({ chunk, text: result.text });
+    const { confidence, phase } = result;
+    publishToHost({
+      chunk,
+      text: result.text,
+      ...(confidence === undefined ? {} : { confidence }),
+      ...(phase ? { phase } : {}),
+    });
     if (result.final) start = undefined;
   }
   return {
@@ -91,15 +101,12 @@ function receive(input: unknown) {
     if (!busy) close();
     return;
   }
-  if (chunk && "pauseMs" in chunk) {
-    options.pauseMs = chunk.pauseMs;
-    return;
-  }
   void processAudio(chunk);
 }
 
 async function processAudio(chunk: Packet | null) {
   busy = true;
+  await warm;
   try {
     if (chunk) {
       await (speakers[chunk.speaker] ??= speakerStream()).write(chunk);

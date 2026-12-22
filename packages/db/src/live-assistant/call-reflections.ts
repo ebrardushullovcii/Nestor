@@ -1,4 +1,5 @@
 import type {
+  LiveFollowUp,
   LiveSpeakerEdit,
   LiveReflection,
   LiveProgress,
@@ -27,7 +28,18 @@ export function interviewReview(db: DatabaseSync) {
     (SELECT count(*) FROM turns WHERE session_id=c.id AND status='done') questions
     FROM calls c LEFT JOIN interview_reflections r ON r.session_id=c.id
     ORDER BY started_at DESC,id DESC`);
+  const reflection = db.prepare(
+    "SELECT goal,result FROM interview_reflections WHERE session_id=?",
+  );
+  const followUp = db.prepare("SELECT body FROM follow_ups WHERE session_id=?");
+  const saveFollowUp = db.prepare(`INSERT INTO follow_ups
+    SELECT id,? FROM sessions WHERE id=? AND ended_at IS NOT NULL
+    ON CONFLICT(session_id) DO UPDATE SET body=excluded.body`);
   return {
+    saveFollowUp({ sessionId, text }: LiveFollowUp) {
+      if (!saveFollowUp.run(text, sessionId).changes)
+        throw new Error("Select a finished call.");
+    },
     turn(sessionId: string, id: string) {
       const row = turn.get(sessionId, id);
       return row && toTurn(row);
@@ -43,15 +55,15 @@ export function interviewReview(db: DatabaseSync) {
       if (!reflect.run(goal, result, sessionId).changes)
         throw new Error("Select a finished interview.");
     },
-    reflection(sessionId: string) {
-      const row = db
-        .prepare(
-          "SELECT goal,result FROM interview_reflections WHERE session_id=?",
-        )
-        .get(sessionId);
+    /** What was written after the call, for its saved record. */
+    afterwards(sessionId: string) {
+      const row = reflection.get(sessionId);
+      const goal = String(row?.goal ?? "");
+      const result = String(row?.result ?? "");
+      const text = String(followUp.get(sessionId)?.body ?? "");
       return {
-        goal: String(row?.goal ?? ""),
-        result: String(row?.result ?? ""),
+        ...(goal || result ? { reflection: { goal, result } } : {}),
+        ...(text ? { followUp: text } : {}),
       };
     },
     progress(): LiveProgress[] {

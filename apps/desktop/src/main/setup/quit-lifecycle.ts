@@ -22,6 +22,12 @@ export interface QuitLifecycleCloseGuard {
   confirmQuit(): Promise<boolean>;
 }
 
+/** Quitting ends a running call, so it asks first. */
+export interface QuitLifecycleCall {
+  running(): boolean;
+  confirmEnd(): Promise<boolean>;
+}
+
 export interface QuitLifecycleControllerDeps {
   platform: NodeJS.Platform;
   firstScreenFallbackMs: number;
@@ -29,6 +35,7 @@ export interface QuitLifecycleControllerDeps {
   postWillQuitExitMs?: number;
   deferredBackgroundInit: QuitLifecycleDeferredInit;
   getMainWindowCloseGuard: () => QuitLifecycleCloseGuard;
+  call?: QuitLifecycleCall;
   countOpenAppWindows: () => number;
   destroyRemainingWindows: () => void;
   closeLiveAssistantPopup: () => void;
@@ -54,6 +61,8 @@ export function createQuitLifecycleController(
   let shutdownInFlight = false;
   let shutdownCompleted = false;
   let quitApprovedByCloseGuard = false;
+  let callEndApproved = false;
+  let asking = false;
   let finalized = false;
   let postWillQuitTimer: ReturnType<typeof setTimeout> | null = null;
   const fallbackTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -74,6 +83,25 @@ export function createQuitLifecycleController(
     deps.releaseLiveAssistantHotkeys();
   };
 
+  /** The next thing to ask before quitting, or null when nothing is left. */
+  const nextQuestion = () => {
+    const { call } = deps;
+    if (call && !callEndApproved && call.running())
+      return () =>
+        call.confirmEnd().then((ok) => {
+          callEndApproved = ok;
+          return ok;
+        });
+    const closeGuard = deps.getMainWindowCloseGuard();
+    if (!quitApprovedByCloseGuard && closeGuard.needsQuitConfirmation())
+      return () =>
+        closeGuard.confirmQuit().then((ok) => {
+          quitApprovedByCloseGuard = ok;
+          return ok;
+        });
+    return null;
+  };
+
   const beginNonMacLastWindowQuit = () => {
     deps.deferredBackgroundInit.beginQuitTeardown();
     deps.stopRegisteredServices();
@@ -83,6 +111,9 @@ export function createQuitLifecycleController(
   };
 
   return {
+    /** Windows close for real only once shutdown is done. */
+    quitting: () => shutdownCompleted,
+
     armMainWindow(window: QuitLifecycleMainWindow): void {
       deps.deferredBackgroundInit.rearm();
       let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -128,17 +159,26 @@ export function createQuitLifecycleController(
 
       deps.deferredBackgroundInit.beginQuitTeardown();
 
-      const closeGuard = deps.getMainWindowCloseGuard();
-      if (!quitApprovedByCloseGuard && closeGuard.needsQuitConfirmation()) {
+      if (asking) {
         event.preventDefault();
-        void closeGuard.confirmQuit().then((proceed) => {
-          if (!proceed) {
-            deps.deferredBackgroundInit.releaseQuitLatch();
-            return;
-          }
-          quitApprovedByCloseGuard = true;
-          deps.requestQuit();
-        });
+        return;
+      }
+      const ask = nextQuestion();
+      if (ask) {
+        event.preventDefault();
+        asking = true;
+        void ask()
+          .catch(() => true)
+          .then((proceed) => {
+            asking = false;
+            if (!proceed) {
+              callEndApproved = false;
+              quitApprovedByCloseGuard = false;
+              deps.deferredBackgroundInit.releaseQuitLatch();
+              return;
+            }
+            deps.requestQuit();
+          });
         return;
       }
 

@@ -1,0 +1,74 @@
+import type { LiveSuggestion } from "@nestor/contracts";
+import { Sparkles } from "lucide-react";
+import { useState, type KeyboardEvent } from "react";
+import { Button } from "@renderer/components/ui/button";
+import { Textarea } from "@renderer/components/ui/textarea";
+
+/** A waiting question being reworded before it is answered. */
+export function EditSuggestion(props: {
+  suggestion: LiveSuggestion;
+  onDone: () => void;
+}) {
+  const [original] = useState(props.suggestion.text);
+  const [draft, setDraft] = useState(props.suggestion.text);
+  const [problem, setProblem] = useState("");
+  const send = () => {
+    if (!draft.trim()) return;
+    setProblem("");
+    void window.nestor.liveAssistant
+      .sendSuggestion({ id: props.suggestion.id, question: draft })
+      .then(props.onDone, () =>
+        setProblem("Couldn’t send it. Your edit is still here. Try again."),
+      );
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      send();
+    }
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      props.onDone();
+    }
+  };
+  return (
+    <div className="grid gap-1.5">
+      {original !== props.suggestion.text ? (
+        <p className="text-xs">
+          They said more. Your edit is kept.{" "}
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="px-0"
+            onClick={() => setDraft(props.suggestion.text)}
+          >
+            Use the new wording
+          </Button>
+        </p>
+      ) : null}
+      {problem ? (
+        <p role="alert" className="text-xs text-destructive">
+          {problem}
+        </p>
+      ) : null}
+      <Textarea
+        autoFocus
+        aria-label="Edit question"
+        className="field-sizing-content max-h-28 min-h-14 text-sm popup-short:max-h-14"
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      <div className="flex justify-end gap-1.5">
+        <Button type="button" size="xs" variant="ghost" onClick={props.onDone}>
+          Cancel
+        </Button>
+        <Button type="button" size="xs" disabled={!draft.trim()} onClick={send}>
+          <Sparkles />
+          Answer
+        </Button>
+      </div>
+    </div>
+  );
+}

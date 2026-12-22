@@ -1,191 +1,122 @@
-import { BrowserOptions } from "../meeting/browser-options";
-import { ShareSettings } from "../meeting/share-settings";
-import {
-  LIVE_DEFAULT_PAUSE_MS,
-  type LiveAssistantSettings,
-} from "@nestor/contracts";
+import type { LiveAssistantSettings } from "@nestor/contracts";
 import {
   AI_REQUESTS,
-  ChoiceSetting,
   download,
   needs,
   screenPermission,
+  SettingRow,
   SettingsSection,
-  TextSetting,
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
 import { AdvancedSettings, turnedOn } from "./advanced-settings";
-
 import { QuestionMode } from "../session/question-mode";
 
 type Questions = LiveAssistantSettings["questions"];
-type SaveQuestions = (patch: Partial<Questions>) => Promise<void>;
 
 /** What happens when the other side finishes saying something. */
 export function QuestionSettings(props: {
   settings: LiveAssistantSettings;
   save: SaveSettings;
 }) {
-  const { questions, interviewTools } = props.settings;
-  const save: SaveQuestions = (patch) => props.save({ questions: patch });
+  const { questions, capture } = props.settings;
+  const save = (patch: Partial<Questions>) => props.save({ questions: patch });
   return (
     <SettingsSection
       title="Questions"
-      detail="What Nestor does when the other person asks something."
+      detail="What Nestor does when someone asks you something."
     >
-      <QuestionMode mode={questions.mode} smart={questions.smart} showHint />
+      <SettingRow label="Answer mode">
+        <QuestionMode mode={questions.mode} />
+      </SettingRow>
       <ToggleSetting
-        label="Smart questions"
-        hint="Skips small talk and spots follow-ups by sending short speech excerpts to your Background model."
-        tags={[AI_REQUESTS]}
-        checked={questions.smart}
-        onChange={(smart) => save({ smart })}
-      />
-      <ToggleSetting
-        label="Group follow-ups"
-        hint="Adds a clarification to the question before it, within 20 seconds (a minute with Smart questions)."
-        checked={questions.joinFollowUps}
-        onChange={(joinFollowUps) => save({ joinFollowUps })}
-      />
-      <ChoiceSetting
-        label="Visual questions"
-        value={questions.visuals}
-        options={[
-          { value: "manual", label: "Manual" },
-          { value: "suggest", label: "Suggest screenshot" },
-          { value: "automatic", label: "Automatic" },
-        ]}
-        hint="Whether a screenshot of the shared window goes with questions about the screen. Pick the window in Quick settings each call."
+        label="Screen questions"
+        hint="When they ask about something on screen, a picture of the connected meeting goes to your AI with the question."
         tags={screenPermission()}
-        onChange={(visuals) => void save({ visuals })}
+        checked={questions.screenQuestions}
+        onChange={(screenQuestions) => save({ screenQuestions })}
       />
-      <ToggleSetting
-        label="Show speaker names"
-        hint="Labels lines with the meeting’s names instead of Them. Names are saved with the transcript."
-        tags={[needs("call audio")]}
-        checked={questions.speakerNames}
-        onChange={(speakerNames) => save({ speakerNames })}
-      />
-      <ToggleSetting
-        label="Track multi-part questions"
-        hint="Shows a checklist when one question has several parts, and answers them in order."
-        checked={interviewTools.trackParts}
-        onChange={(trackParts) =>
-          props.save({ interviewTools: { trackParts } })
-        }
-      />
-      <ToggleSetting
-        label="Questions to ask back"
-        hint="Suggests two questions of your own when they invite them."
-        tags={[AI_REQUESTS]}
-        checked={interviewTools.closingQuestions}
-        onChange={(closingQuestions) =>
-          props.save({ interviewTools: { closingQuestions } })
-        }
-      />
-      <AdvancedQuestions questions={questions} save={save} />
+      {capture.systemAudio ? (
+        <ToggleSetting
+          label="Speaker names"
+          hint="Uses the names the meeting shows for who is talking. Unsure ones stay “Interviewer” or “Them”."
+          tags={[needs("a connected meeting")]}
+          checked={questions.speakerNames}
+          onChange={(speakerNames) => save({ speakerNames })}
+        />
+      ) : (
+        <SettingRow
+          label="Speaker names"
+          hint="Turn on Call audio first. Without it there is nobody else’s speech to name."
+        >
+          {null}
+        </SettingRow>
+      )}
+      <AdvancedQuestions {...props} save={save} saveAll={props.save} />
     </SettingsSection>
   );
 }
 
-/** Browser, screen-share, name-finding and timing options, folded away. */
+/** Chat, picture and checking details most calls never need. */
 function AdvancedQuestions({
-  questions,
+  settings,
   save,
+  saveAll,
 }: {
-  questions: Questions;
-  save: SaveQuestions;
+  settings: LiveAssistantSettings;
+  save: (patch: Partial<Questions>) => Promise<void>;
+  saveAll: SaveSettings;
 }) {
+  const { questions, interviewTools } = settings;
   return (
     <AdvancedSettings
       note={turnedOn([
-        questions.visuals !== "manual" && questions.followShare,
-        questions.participants,
+        questions.skipSmallTalk,
+        interviewTools.closingQuestions,
         questions.meetingChat,
         questions.cropPresentation,
-        questions.discoverMeetings,
-        questions.captionNames,
-        questions.visualSpeaker,
-        questions.recoverOverlap,
+        questions.speakerNames && questions.recoverOverlap,
       ])}
     >
-      <ShareSettings questions={questions} save={(patch) => void save(patch)} />
-      <BrowserOptions
-        questions={questions}
-        save={(patch) => void save(patch)}
+      <ToggleSetting
+        label="Check unclear questions"
+        hint="When it isn’t clear whether they asked something, your AI decides. Off, only clear questions count."
+        tags={[AI_REQUESTS]}
+        checked={questions.skipSmallTalk}
+        onChange={(skipSmallTalk) => save({ skipSmallTalk })}
       />
       <ToggleSetting
-        label="Suggest meeting sources"
-        hint="Points out the likely meeting window or tab when a call starts. You still choose."
-        checked={questions.discoverMeetings}
-        onChange={(discoverMeetings) => save({ discoverMeetings })}
+        label="Questions to ask them"
+        hint="Suggests two when they ask if you have any questions."
+        tags={[AI_REQUESTS]}
+        checked={interviewTools.closingQuestions}
+        onChange={(closingQuestions) =>
+          saveAll({ interviewTools: { closingQuestions } })
+        }
       />
-      <NameSources questions={questions} save={save} />
-      <TextSetting
-        label="Pause before sending or suggesting (ms)"
-        hint={`How long a silence ends their question. Default ${LIVE_DEFAULT_PAUSE_MS} ms; raise it if they pause mid-sentence. Answer now never waits.`}
-        value={String(questions.waitForPauseMs)}
-        onSave={(value) => save({ waitForPauseMs: Number(value) })}
+      <ToggleSetting
+        label="Send only the shared screen"
+        hint="Cuts people and chat out of meeting pictures. If its edges aren’t clear, Nestor asks before sending the whole tab."
+        tags={[needs("the browser extension")]}
+        checked={questions.cropPresentation}
+        onChange={(cropPresentation) => save({ cropPresentation })}
       />
-      <TextSetting
-        label="Suggestions to keep"
-        hint="Older suggestions drop off; the newest stays on top."
-        value={String(questions.maxSuggestions)}
-        onSave={(value) => save({ maxSuggestions: Number(value) })}
+      <ToggleSetting
+        label="Meeting chat"
+        hint="Shows the last three chat messages above the chat box, so you can add one to your question."
+        tags={[needs("the browser extension")]}
+        checked={questions.meetingChat}
+        onChange={(meetingChat) => save({ meetingChat })}
       />
+      {questions.speakerNames ? (
+        <ToggleSetting
+          label="Separate overlapping voices"
+          hint="Splits moments when two people talk at once. Experimental, so check those lines."
+          tags={[download("20 MB")]}
+          checked={questions.recoverOverlap}
+          onChange={(recoverOverlap) => save({ recoverOverlap })}
+        />
+      ) : null}
     </AdvancedSettings>
-  );
-}
-
-/** Extra ways to find a speaker’s name; each one turns speaker names on. */
-function NameSources({
-  questions,
-  save,
-}: {
-  questions: Questions;
-  save: SaveQuestions;
-}) {
-  const withNames = (patch: Partial<Questions>, on: boolean) =>
-    save(
-      on && !questions.speakerNames ? { ...patch, speakerNames: true } : patch,
-    );
-  const turnsOn = questions.speakerNames ? "" : " Turns on Show speaker names.";
-  return (
-    <>
-      <ToggleSetting
-        label="Caption names"
-        hint={
-          "Reads the speaker from the meeting’s live captions when no tile is labeled. Turn captions on in the meeting app." +
-          turnsOn
-        }
-        checked={questions.captionNames}
-        onChange={(captionNames) => withNames({ captionNames }, captionNames)}
-      />
-      <ToggleSetting
-        label="Active tile border"
-        hint={
-          "As a last resort, uses the one highlighted video tile. Looks at the meeting window locally and keeps nothing." +
-          turnsOn
-        }
-        tags={screenPermission()}
-        checked={questions.visualSpeaker}
-        onChange={(visualSpeaker) =>
-          withNames({ visualSpeaker }, visualSpeaker)
-        }
-      />
-      <ToggleSetting
-        label="Separate overlapping voices"
-        hint={
-          "Experimental. Splits short moments when two people talk at once. Review those lines before sending." +
-          turnsOn
-        }
-        tags={[download("20 MB")]}
-        checked={questions.recoverOverlap}
-        onChange={(recoverOverlap) =>
-          withNames({ recoverOverlap }, recoverOverlap)
-        }
-      />
-    </>
   );
 }

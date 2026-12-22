@@ -3,18 +3,32 @@ import type {
   LiveAudioChunkInput,
   LiveAssistantSettings,
   LiveAssistantStatus,
+  LiveLocalModel,
   LiveModelTask,
   LiveModelSettings,
 } from "@nestor/contracts";
 
 /** A transcription engine or answer model built from settings, or why it can't be. */
 export type LiveRoute<T> =
-  | { readonly ok: true; readonly value: T; readonly label: string }
+  | {
+      readonly ok: true;
+      readonly value: T;
+      readonly label: string;
+      readonly local?: LiveLocalModel;
+    }
   | { readonly ok: false; readonly label: string; readonly detail: string };
+
+/** What the recognizer has of the current phrase. */
+export interface Heard {
+  readonly text: string;
+  /** Its average certainty, 0 to 1, when known. */
+  readonly confidence?: number | undefined;
+  /** started: a voice, no words yet. settled: a pause, the phrase may go on. */
+  readonly phase?: "started" | "settled" | undefined;
+}
 
 export interface SpeechStream {
   resetMicrophone?(): void;
-  setPause?(ms: number): void;
   write(chunk: LiveAudioChunkInput): void;
   finish(): Promise<void>;
   close(): void;
@@ -23,7 +37,7 @@ export interface SpeechStream {
 export interface StreamingEngine {
   label: string;
   open(
-    onCaption: (chunk: LiveAudioChunkInput, text: string) => void,
+    onCaption: (chunk: LiveAudioChunkInput, heard: Heard) => void,
     onError: (message: string) => void,
   ): SpeechStream;
 }
@@ -47,7 +61,12 @@ export interface LiveRoutes {
 
 function describe<T>(route: LiveRoute<T>) {
   return route.ok
-    ? { ready: true, label: route.label, detail: null }
+    ? {
+        ready: true,
+        label: route.label,
+        detail: null,
+        ...(route.local ? { local: route.local } : {}),
+      }
     : { ready: false, label: route.label, detail: route.detail };
 }
 

@@ -1,5 +1,5 @@
 import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
-import { OptionalAction } from "../settings/automation";
+import { AiAction } from "../shell/ai-action";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 
 import { PinButton } from "../popup/pin-button";
@@ -59,7 +59,9 @@ export function CompanyInfo({
       {companySummary ? (
         <div className="grid gap-1" aria-live="polite">
           <strong>Company overview</strong>
-          <AssistantMarkdown content={companySummary} />
+          <div className="max-w-[75ch] text-sm leading-6">
+            <AssistantMarkdown content={companySummary} />
+          </div>
         </div>
       ) : (
         <p className="text-foreground-soft">
@@ -69,11 +71,13 @@ export function CompanyInfo({
         </p>
       )}
       <div>
-        <OptionalAction
-          name="autoCompany"
+        <AiAction
+          label="Summarize the company"
+          again="Summarize again"
+          note="Your AI reads the posting and the listings found."
           ready={ready}
           pending={generating === "company"}
-          result={!!companySummary}
+          done={!!companySummary}
           disabled={!!generating}
           onClick={() =>
             run({ action: "company", jobId: facts.job.id, interview })

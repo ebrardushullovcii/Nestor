@@ -1,6 +1,7 @@
 import { Download, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { HintTip } from "@renderer/components/ui/tooltip";
 function download(file: {
   fileName: string;
   mimeType: string;
@@ -33,16 +34,20 @@ export function ReviewActions(props: {
     );
   return (
     <div className="flex flex-wrap gap-2">
-      <Button
-        size="sm"
-        variant="secondary"
-        onClick={() => exportAs("markdown")}
-      >
-        <Download /> Markdown
-      </Button>
-      <Button size="sm" variant="secondary" onClick={() => exportAs("json")}>
-        <Download /> JSON
-      </Button>
+      <HintTip content="The whole call as text">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => exportAs("markdown")}
+        >
+          <Download /> Export
+        </Button>
+      </HintTip>
+      <HintTip content="The whole call as data, for other programs">
+        <Button size="sm" variant="ghost" onClick={() => exportAs("json")}>
+          Export JSON
+        </Button>
+      </HintTip>
       <Button
         size="sm"
         variant={confirmDelete ? "destructive" : "ghost"}

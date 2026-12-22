@@ -69,6 +69,13 @@ export const LiveModelSettingsSchema = z.object({
 });
 export type LiveModelSettings = z.infer<typeof LiveModelSettingsSchema>;
 
+/** Development only: the model and effort the local proxy override runs. */
+export const LiveLocalModelSchema = LiveModelSettingsSchema.pick({
+  model: true,
+  reasoningEffort: true,
+}).required();
+export type LiveLocalModel = z.infer<typeof LiveLocalModelSchema>;
+
 /** A model the person can switch answers to, from the models.dev catalog or their custom endpoint. */
 export interface LiveModelChoice {
   readonly providerId: LiveModelSettings["providerId"];
@@ -117,37 +124,36 @@ const AnswerSettingsSchema = LiveModelSettingsSchema.extend({
   instructions: z.string().max(4_000).default(""),
 });
 
-export const LiveWindowChoiceSchema = z.object({
-  id: z.string().min(1),
-  include: z.boolean(),
-});
-export type LiveWindowChoice = z.infer<typeof LiveWindowChoiceSchema>;
-export const LIVE_DEFAULT_PAUSE_MS = 500;
-/** The pause is measured in captured audio, independently of transcription speed. */
 const QuestionSettingsSchema = z.object({
-  /** suggest: offer it to send, edit or dismiss; automatic: answer at once; manual: neither. */
+  /** One choice for spoken and on-screen questions. suggest: offer it to send, edit or dismiss; automatic: answer at once; manual: only when asked. */
   mode: z.enum(["suggest", "automatic", "manual"]).default("suggest"),
-  joinFollowUps: z.boolean().default(true),
-  smart: z.boolean().default(false),
-  visuals: z.enum(["manual", "suggest", "automatic"]).default("manual"),
-  followShare: z.boolean().default(false),
-  checkViews: z.boolean().default(false),
-  participants: z.boolean().default(false),
+  /** A picture of the connected meeting goes with questions about the screen. */
+  screenQuestions: z.boolean().default(true),
+  /** Reads short speech excerpts with the Background model to keep only questions. */
+  skipSmallTalk: z.boolean().default(true),
   meetingChat: z.boolean().default(false),
   cropPresentation: z.boolean().default(false),
-  discoverMeetings: z.boolean().default(false),
-  captionNames: z.boolean().default(false),
-  visualSpeaker: z.boolean().default(false),
   speakerNames: z.boolean().default(false),
   recoverOverlap: z.boolean().default(false),
-  waitForPauseMs: z
-    .number()
-    .int()
-    .min(200)
-    .max(30_000)
-    .default(LIVE_DEFAULT_PAUSE_MS),
-  maxSuggestions: z.number().int().min(1).max(10).default(3),
 });
+
+/**
+ * Settings saved when on-screen questions had a mode of their own. The merged
+ * switch is on only where pictures were already as automatic as the one mode
+ * would now make them, so nobody starts sending more than they chose.
+ */
+function oneAnswerMode(saved: unknown): unknown {
+  if (!saved || typeof saved !== "object" || "screenQuestions" in saved)
+    return saved;
+  if (!("visuals" in saved)) return saved;
+  const spoken = "mode" in saved ? saved.mode : "suggest";
+  return {
+    ...saved,
+    screenQuestions:
+      saved.visuals === "automatic" ||
+      (saved.visuals === "suggest" && spoken !== "automatic"),
+  };
+}
 
 const HotkeySettingsSchema = z.object({
   answer_now: AcceleratorSchema.default("Alt+Shift+A"),
@@ -159,11 +165,13 @@ const HotkeySettingsSchema = z.object({
   dismiss_suggestion: AcceleratorSchema.default("Alt+Shift+D"),
 });
 
+/** Below this, answers stop being readable over a bright meeting. */
+export const LIVE_MIN_OPACITY = 60;
 const PopupSettingsSchema = z.object({
+  /** Always applies, also to the window in use. */
+  opacity: z.number().int().min(LIVE_MIN_OPACITY).max(100).default(100),
   dimOpacity: z.number().int().min(20).max(100).default(42),
   autoDim: z.boolean().default(false),
-  groupPins: z.boolean().default(true),
-  keepPinsAfterCall: z.boolean().default(false),
   showOnStart: z.boolean().default(true),
   alwaysOnTop: z.boolean().default(true),
   /** Best effort only. Some screen recorders ignore content protection. */
@@ -202,7 +210,6 @@ const InterviewToolsSchema = z.object({
     .max(50)
     .default([]),
   closingQuestions: z.boolean().default(true),
-  trackParts: z.boolean().default(true),
   /** System notifications an hour and 15 minutes before a scheduled round. */
   reminders: z.boolean().default(true),
 });
@@ -220,7 +227,7 @@ export const LiveAssistantSettingsSchema = z.object({
   autoCompare: z.boolean().default(false),
   capture: CaptureSettingsSchema.default({}),
   answer: AnswerSettingsSchema.default({}),
-  questions: QuestionSettingsSchema.default({}),
+  questions: z.preprocess(oneAnswerMode, QuestionSettingsSchema).default({}),
   hotkeys: HotkeySettingsSchema.default({}),
   popup: PopupSettingsSchema.default({}),
 });

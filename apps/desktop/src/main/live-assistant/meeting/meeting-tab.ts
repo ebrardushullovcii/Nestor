@@ -1,11 +1,13 @@
 import type {
   LiveMeetingDetails,
+  LiveTabFailure,
   LiveTabResponse,
   LiveTabSettings,
 } from "@nestor/contracts";
 import type { MeetingLabels } from "@nestor/os-integration";
 import { randomUUID } from "node:crypto";
-import type { MeetingLink } from "./tab-pairing";
+import { tabProblem } from "./meeting-problems";
+import type { MeetingLink } from "./call-link";
 
 function normalize(
   data: Extract<LiveTabResponse, { type: "signals" }>,
@@ -63,10 +65,17 @@ function jpeg(
   return bytes;
 }
 
+type Frame = Extract<
+  LiveTabResponse,
+  { type: "image" | "unchanged" | "failed" }
+>;
+const isFrame = (data: LiveTabResponse): data is Frame =>
+  data.type === "image" || data.type === "unchanged" || data.type === "failed";
+
 type Kept = { id: string; bytes: Buffer };
 /** A still view answers "unchanged", so the frame kept for it is reused. */
 function readFrame(
-  data: Extract<LiveTabResponse, { type: "image" | "unchanged" | "failed" }>,
+  data: Frame,
   kept: Kept | undefined,
   samples: WeakMap<Uint8Array, Uint8Array>,
 ): { bytes?: Buffer | undefined; kept: Kept | undefined } {
@@ -101,40 +110,45 @@ function wantsSignals(settings: LiveTabSettings) {
   );
 }
 
-export function meetingTab(
-  client: MeetingLink,
-  events: {
-    read: (signal: MeetingLabels & LiveMeetingDetails) => void;
-    audio: (samples: Float32Array) => void;
-    track?: (name: string, samples: Float32Array) => void;
-    disconnected: () => void;
-  },
-) {
+interface TabEvents {
+  read: (signal: MeetingLabels & LiveMeetingDetails) => void;
+  audio: (samples: Float32Array) => void;
+  track?: (name: string, samples: Float32Array) => void;
+  showing: (showing: boolean) => void;
+  disconnected: () => void;
+}
+
+export function meetingTab(client: MeetingLink, events: TabEvents) {
   const samples = new WeakMap<Uint8Array, Uint8Array>();
   let settings: LiveTabSettings | undefined;
-  let request: { id: string; finish: (bytes?: Buffer) => void } | undefined;
+  let request:
+    | {
+        id: string;
+        finish: (bytes?: Buffer, reason?: LiveTabFailure) => void;
+      }
+    | undefined;
   // The last shared-view frame kept. The tab skips encoding a still slide
   // again and answers "unchanged" for it.
   let kept: Kept | undefined;
+  function receive(data: LiveTabResponse, current: LiveTabSettings) {
+    if (data.type === "participantAudio")
+      return readTrack(data, current, events.track);
+    if (data.type === "audio") return events.audio(decodeAudio(data.pcm));
+    if (data.type === "signals") return readSignal(data, current, events.read);
+    if (!isFrame(data) || request?.id !== data.id) return;
+    const frame = readFrame(data, kept, samples);
+    kept = frame.kept;
+    request.finish(
+      frame.bytes,
+      data.type === "failed" ? data.reason : undefined,
+    );
+  }
   client.listen((data) => {
     if (data.type === "closed") {
       request?.finish();
       events.disconnected();
-      return;
-    }
-    if (settings?.paused !== false || data.type === "connected") return;
-    if (data.type === "participantAudio") {
-      readTrack(data, settings, events.track);
-      return;
-    }
-    if (data.type === "audio") return events.audio(decodeAudio(data.pcm));
-    if (data.type === "signals") {
-      readSignal(data, settings, events.read);
-    } else if (request?.id === data.id) {
-      const frame = readFrame(data, kept, samples);
-      kept = frame.kept;
-      request.finish(frame.bytes);
-    }
+    } else if (data.type === "showing") events.showing(data.showing);
+    else if (settings?.paused === false) receive(data, settings);
   });
   return {
     close() {
@@ -150,24 +164,26 @@ export function meetingTab(
       client.send({ type: "settings", ...next });
     },
     sampleFor: (bytes: Uint8Array) => samples.get(bytes),
-    capture(sample = false) {
+    capture({ sample, whole }: { sample: boolean; whole: boolean }) {
       return new Promise<Buffer>((resolve, reject) => {
         if (!settings || settings.paused || request)
           return reject(new Error("Check your meeting tab and try again."));
         const id = randomUUID();
+        const cropped = !!settings.cropPresentation;
         const timer = setTimeout(() => finish(), 3500);
-        function finish(bytes?: Buffer) {
+        function finish(bytes?: Buffer, reason?: LiveTabFailure) {
           clearTimeout(timer);
           request = undefined;
           if (bytes) resolve(bytes);
-          else
-            reject(new Error("No image from the meeting tab. Nothing sent."));
+          else reject(tabProblem(reason, { cropped, whole }));
         }
         request = { id, finish };
         client.send({
           type: "capture",
           id,
           sample,
+          reasons: true,
+          ...(whole ? { whole } : {}),
           ...(sample && kept ? { since: kept.id } : {}),
         });
       });

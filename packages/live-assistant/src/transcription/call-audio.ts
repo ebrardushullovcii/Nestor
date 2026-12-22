@@ -14,7 +14,6 @@ import { createUtteranceGrouper, type Utterance } from "./utterance-grouper";
 /** Audio in; transcript lines and finished utterances from them out. */
 export interface CallAudio {
   readonly resetMicrophone: () => void;
-  readonly setPause: (ms: number) => void;
   readonly showPending: (text: string) => void;
   readonly preview: () => string;
   readonly receive: (chunk: LiveAudioChunkInput) => void;
@@ -27,7 +26,10 @@ export interface CallAudio {
 interface CallAudioDeps {
   readonly session: SessionController;
   readonly routes: LiveRoutes;
-  readonly onSpeech: () => void;
+  /** They started, or stopped, making a sound. */
+  readonly onSpeaking: (active: boolean) => void;
+  /** A pause: the same words as the utterance, unless they go on. */
+  readonly onSettled: (utterance: Utterance) => void;
   readonly onUtterance: (utterance: Utterance) => void;
 }
 
@@ -92,12 +94,30 @@ export function createCallAudio(
     const line = storeLine(services, deps.session, { result, link });
     if (!skipQuestion && result.recovered)
       recovered(line, services, { preview, onUtterance });
-    else if (!skipQuestion) utterances.hear(chunk, text, speaker);
+    else if (!skipQuestion)
+      utterances.hear(chunk, text, { speaker, unclear: result.unclear });
     else if (endingRemote && chunk.endOfUtterance) utterances.stop();
   }
 
   const output = overlapOutput(services, onResult);
-  const captions = createLiveCaptions(services, output.append, preview);
+  // Work starts on what they said before it is certain they are done.
+  function settled(input: TranscribedChunk) {
+    const { text, chunk, unclear } = correct(input);
+    if (!text) return;
+    const { speaker } = speechLink(input, utterances.identify, services);
+    deps.onSettled(
+      utterances.soFar(chunk, text, {
+        speaker,
+        ...(unclear ? { unclear } : {}),
+      }),
+    );
+  }
+  const captions = createLiveCaptions(services, {
+    append: output.append,
+    settled,
+    preview,
+    speaking: deps.onSpeaking,
+  });
 
   return {
     receive(chunk) {
@@ -108,17 +128,16 @@ export function createCallAudio(
       captions.push(engine, chunk);
     },
     resetMicrophone: () => captions.resetMicrophone(),
-    setPause: captions.setPause,
     showPending,
     preview: read,
     takeOpen() {
       output.flush();
       preview("");
-      return captions.takeOpen() ?? utterances.takeOpen();
+      utterances.stop();
+      return captions.takeOpen();
     },
     async finish(finishCapture) {
       finishing = true;
-      utterances.drain();
       if (finishCapture) await finishCapture();
       await captions.finish();
       await output.finish();
@@ -165,7 +184,6 @@ function questionPreview(services: LiveServices, deps: CallAudioDeps) {
   let question = "";
   function publish(text: string) {
     if (text === question) return;
-    if (!question && text) deps.onSpeech();
     question = text;
     services.emit({ type: "question-preview", text });
   }

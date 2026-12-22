@@ -179,7 +179,7 @@ function inline<T>(text: string, element: ElementBuilder<T>): (T | string)[] {
       nodes.push(
         element(
           "code",
-          "rounded-(--radius-small) border border-border/35 bg-background/80 px-1.5 py-0.5 font-mono text-(length:--text-small) break-all text-foreground",
+          "rounded-(--radius-small) border border-border/35 bg-background/80 px-1.5 py-0.5 font-mono text-(length:--text-small) break-words text-foreground",
           [code],
         ),
       );

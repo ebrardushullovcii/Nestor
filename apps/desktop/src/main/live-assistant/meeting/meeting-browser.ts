@@ -5,20 +5,24 @@ import {
   type LiveTabSettings,
 } from "@nestor/contracts";
 import type { MeetingLabels } from "@nestor/os-integration";
+import type { ConnectedTab, MeetingLink } from "./call-link";
+import { tabLost } from "./meeting-problems";
 import { meetingTab } from "./meeting-tab";
-import type { MeetingLink } from "./tab-pairing";
+import { friendlyName } from "./window-details";
 
-// A disconnected source stays selected, so a screenshot shortcut cannot
-// accidentally send the entire desktop when the tab or browser goes away.
+/** The connected meeting tab. A lost one stays selected until replaced. */
 export class MeetingBrowser {
   private tab: ReturnType<typeof meetingTab> | undefined;
   private listener: ((samples: Float32Array) => void) | undefined;
   title: string | undefined;
+  /** Call audio comes from the meeting tab. */
   audio = false;
+  /** Connected by the click in the browser, which also allows its sound. */
+  everywhere = false;
   constructor(
     private readonly events: {
       read: (data: MeetingLabels & LiveMeetingDetails) => void;
-      changed: () => void;
+      sight: (state: "gone" | "behind" | "showing") => void;
       track: (name: string, samples: Float32Array) => void;
     },
   ) {}
@@ -30,39 +34,33 @@ export class MeetingBrowser {
     };
   };
 
-  // A new audio permission requires another deliberate toolbar click.
   updateAudio({ capture }: LiveAssistantSettings) {
     const enabled =
       capture.systemAudio && capture.application?.id === LIVE_TAB_AUDIO.id;
     if (this.audio === enabled) return false;
     this.audio = enabled;
-    if (this.tab) {
-      this.tab.close();
-      this.disconnect();
-    }
     return true;
   }
-  private disconnect() {
-    this.tab = undefined;
-    this.events.changed();
-  }
-  connect(client: MeetingLink, title: string) {
-    this.title = title;
+  connect(client: MeetingLink, { app, everywhere }: ConnectedTab) {
+    this.title = friendlyName(app);
+    this.everywhere = !!everywhere;
     this.tab = meetingTab(client, {
       track: this.events.track,
       audio: (samples) => this.listener?.(samples),
       read: this.events.read,
-      disconnected: () => this.disconnect(),
+      showing: (showing) => this.events.sight(showing ? "showing" : "behind"),
+      disconnected: () => {
+        this.tab = undefined;
+        this.everywhere = false;
+        this.events.sight("gone");
+      },
     });
-    this.events.changed();
   }
   clear() {
     this.tab?.close();
     this.tab = undefined;
     this.title = undefined;
-  }
-  get disconnected() {
-    return !!this.title && !this.tab;
+    this.everywhere = false;
   }
   configure(settings: LiveTabSettings) {
     this.tab?.configure(settings);
@@ -70,8 +68,19 @@ export class MeetingBrowser {
   sampleFor(bytes: Uint8Array) {
     return this.tab?.sampleFor(bytes);
   }
-  capture(sample: boolean) {
-    if (!this.tab) throw new Error("Reconnect your meeting source first.");
-    return this.tab.capture(sample);
+  capture(options: { sample: boolean; whole: boolean }) {
+    if (!this.tab) throw tabLost();
+    return this.tab.capture(options);
   }
+}
+
+/** What is still needed to hear a call through its tab. */
+export function soundHint(
+  { audio, everywhere }: MeetingBrowser,
+  paired: boolean,
+) {
+  if (!audio || everywhere) return;
+  return paired
+    ? "To hear the call, click the Nestor icon on the meeting tab once."
+    : "Nestor can’t hear the meeting tab until your browser is paired in Settings.";
 }

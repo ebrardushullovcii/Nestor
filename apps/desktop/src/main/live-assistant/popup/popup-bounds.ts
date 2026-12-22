@@ -73,3 +73,33 @@ export function resizedBounds(
     height,
   };
 }
+
+const GAP = 8;
+/**
+ * A window of this width next to another, on the side that has room. The far
+ * side is taken by the detached strip when there is one, so `clear` is what
+ * both sides must stay off.
+ */
+export function besideBounds(
+  anchor: Rectangle,
+  { width, height }: Size,
+  clear: Rectangle = anchor,
+): Rectangle | null {
+  const area = screen.getDisplayMatching(anchor).workArea;
+  const right = Math.max(anchor.x + anchor.width, clear.x + clear.width) + GAP;
+  const left = Math.min(anchor.x, clear.x) - GAP - width;
+  const x =
+    right + width <= area.x + area.width
+      ? right
+      : left >= area.x
+        ? left
+        : undefined;
+  if (x === undefined) return null;
+  const tall = Math.min(height, area.height);
+  return {
+    x,
+    width,
+    height: tall,
+    y: Math.max(area.y, Math.min(anchor.y, area.y + area.height - tall)),
+  };
+}

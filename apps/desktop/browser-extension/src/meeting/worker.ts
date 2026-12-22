@@ -1,9 +1,18 @@
 import { isJsonObject, type JsonObject } from "../shared/protocol";
 import { provider, parseCommand } from "./protocol";
-import { candidates, documentView, listen, update } from "./tab-watch";
+import {
+  candidates,
+  documentView,
+  likelyMeeting,
+  listen,
+  update,
+} from "./tab-watch";
+import { countSwitches, visibleFrame } from "./visible-tab";
 import type {
+  CaptureFailure,
   FromOffscreen,
   MeetingSession,
+  MeetingView,
   TabCapture,
   TabSettings,
   ToDesktop,
@@ -13,6 +22,8 @@ import type {
 type Reply = Extract<ToDesktop, { type: "failed" | "image" | "unchanged" }>;
 
 let transport: (id: string, payload: ToDesktop) => boolean;
+/** The call in Nestor. While it is set, a toolbar click connects a meeting tab. */
+let armed: { id: string; audio: boolean } | undefined;
 let session: MeetingSession | undefined;
 let closing = Promise.resolve();
 
@@ -24,7 +35,19 @@ function toMedia(current: MeetingSession, message: ToOffscreen) {
   current.port!.postMessage(message);
 }
 
-export function stopMeeting(): void {
+/** Nestor or its call is gone. */
+export function endMeetings(): void {
+  armed = undefined;
+  stopMeeting();
+}
+
+function stopMeeting(): void {
+  const old = session;
+  release();
+  if (old) transport(old.id, { type: "closed" });
+}
+
+function release(): void {
   const old = session;
   if (!old) return;
   session = undefined;
@@ -33,23 +56,20 @@ export function stopMeeting(): void {
   clearTimeout(old.captureTimer);
   old.port?.disconnect();
   old.signals?.disconnect();
-  if (old.tabId !== undefined) {
-    void chrome.action
-      .setBadgeText({ tabId: old.tabId, text: "" })
-      .catch(() => {});
-    void chrome.action
-      .setTitle({ tabId: old.tabId, title: "" })
-      .catch(() => {});
-  }
+  badge(old, "", "");
   if (old.opening)
     closing = old.opening
       .then(() => chrome.offscreen.closeDocument())
       .catch(() => {});
-  transport(old.id, { type: "closed" });
 }
 
-// Only the toolbar gesture selects a tab. No URL or tab id from the desktop
-// is accepted, and no meeting tab is added to Job Finder's debugger or groups.
+function badge({ tabId }: MeetingSession, text: string, title: string) {
+  void chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  void chrome.action.setTitle({ tabId, title }).catch(() => {});
+}
+
+// The desktop can ask for "the meeting tab", never for a tab by URL or id, and
+// no meeting tab is added to Job Finder's debugger or groups.
 export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
   const { id } = request;
   const command = isJsonObject(request.command) ? request.command : undefined;
@@ -57,20 +77,21 @@ export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
   if (typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id))
     throw new Error("Invalid meeting.");
   if (command?.type === "arm") {
-    if (session || typeof command.audio !== "boolean")
-      throw new Error("Meeting busy.");
-    session = {
-      id,
-      audio: command.audio,
-      deadline: setTimeout(stopMeeting, 120000),
-    };
+    if (typeof command.audio !== "boolean") throw new Error("Invalid meeting.");
+    release();
+    armed = { id, audio: command.audio };
     return { ok: true };
   }
-  if (!session || session.id !== id) throw new Error("Meeting ended.");
-  if (command?.type === "stop") stopMeeting();
-  else {
+  if (armed?.id !== id) throw new Error("Meeting ended.");
+  if (command?.type === "stop") endMeetings();
+  else if (command?.type === "release") release();
+  else if (command?.type === "connect") {
+    const tab = await likelyMeeting();
+    if (tab?.id === undefined) throw new Error("No meeting tab.");
+    attach(tab.id, tab.url, "visible");
+  } else {
     const parsed = parseCommand(JSON.stringify(command));
-    if (!session.started || !parsed)
+    if (!session?.started || !parsed)
       throw new Error("Invalid meeting command.");
     if (parsed.type === "settings") configure(session, parsed);
     else void capture(session, parsed);
@@ -78,30 +99,55 @@ export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
   return { ok: true };
 }
 
+/**
+ * The toolbar click during a call. It connects this meeting tab, or adds what
+ * only a click allows to one already connected. A second click disconnects.
+ */
 export function meetingClick(tabId: number, url: string | undefined): boolean {
-  if (!session) return false;
-  if (session.tabId === tabId) {
+  if (!armed) return false;
+  if (session?.tabId === tabId && session.mode === "stream") {
     stopMeeting();
     return true;
   }
+  return attach(tabId, url, "stream");
+}
+
+function attach(
+  tabId: number,
+  url: string | undefined,
+  mode: MeetingSession["mode"],
+) {
   const app = provider(url);
-  if (!app || session.tabId !== undefined) return false;
-  const current = session;
-  Object.assign(current, { tabId, app, url });
-  clearTimeout(current.deadline);
-  current.deadline = setTimeout(stopMeeting, 10000);
-  void connect(current).catch(() => {
-    if (current === session) stopMeeting();
-  });
+  if (!app || !armed) return false;
+  release();
+  const current: MeetingSession = {
+    ...armed,
+    mode,
+    tabId,
+    app,
+    url,
+    deadline: setTimeout(() => stopIf(current), 10000),
+  };
+  session = current;
+  void connect(current).catch(() => stopIf(current));
   return true;
+}
+
+function stopIf(current: MeetingSession) {
+  if (current === session) stopMeeting();
 }
 
 async function connect(current: MeetingSession) {
   await closing;
   if (current !== session) return;
-  const tabId = current.tabId!;
+  const { tabId, mode } = current;
   const tab = await chrome.tabs.get(tabId);
-  if (!tab.active || tab.incognito || tab.pendingUrl || tab.url !== current.url)
+  if (
+    (mode === "stream" && !tab.active) ||
+    tab.incognito ||
+    tab.pendingUrl ||
+    tab.url !== current.url
+  )
     throw new Error("Meeting tab changed.");
   const [probe] = await chrome.scripting.executeScript({
     target: { tabId },
@@ -115,6 +161,7 @@ async function connect(current: MeetingSession) {
     files: ["meeting-watch.js"],
   });
   if (current !== session) return;
+  if (mode === "visible") return started(current);
   current.opening = chrome.offscreen.createDocument({
     url: "offscreen.html",
     reasons: ["USER_MEDIA"],
@@ -127,89 +174,178 @@ async function connect(current: MeetingSession) {
 function configure(current: MeetingSession, settings: TabSettings) {
   current.settings = settings;
   clearInterval(current.monitor);
-  toMedia(current, { type: "pause", paused: settings.paused });
+  if (current.port)
+    toMedia(current, { type: "pause", paused: settings.paused });
   if (current.pending) reply(current, { type: "failed", id: current.pending });
   update(current);
-  const tabId = current.tabId!;
-  void chrome.action
-    .setBadgeText({ tabId, text: settings.paused ? "II" : "LIVE" })
-    .catch(() => {});
-  void chrome.action
-    .setTitle({ tabId, title: "Disconnect this meeting from Nestor" })
-    .catch(() => {});
+  showState(current);
+}
+
+// LIVE is a promise that pictures work, so it waits for the first one.
+function showState(current: MeetingSession) {
+  const text = current.settings?.paused ? "II" : current.live ? "LIVE" : "";
+  badge(
+    current,
+    text,
+    current.mode === "stream"
+      ? "Disconnect this meeting from Nestor"
+      : "Let Nestor see and hear this meeting from any tab",
+  );
 }
 
 function reply(current: MeetingSession, message: Reply) {
   if (session !== current || message.id !== current.pending) return;
   clearTimeout(current.captureTimer);
   current.pending = null;
+  const live = message.type !== "failed";
+  if (live !== !!current.live) {
+    if (live) current.live = true;
+    else delete current.live;
+    showState(current);
+  }
   send(message);
 }
 
-async function capture(
+function fail(current: MeetingSession, reason: CaptureFailure) {
+  if (!current.pending) return;
+  reply(current, {
+    type: "failed",
+    id: current.pending,
+    ...(current.request?.reasons ? { reason } : {}),
+  });
+}
+
+const boxOf = (view: MeetingView | undefined) =>
+  view?.media && "box" in view.media ? view.media : undefined;
+const cropping = (current: MeetingSession) =>
+  !!current.settings?.cropPresentation && !current.request?.whole;
+
+function problemWith(
+  current: MeetingSession,
+  view: MeetingView | undefined,
+): CaptureFailure | undefined {
+  const crop = cropping(current);
+  if (
+    view?.media &&
+    "loading" in view.media &&
+    (crop || current.request?.sample)
+  )
+    return "loading";
+  if (crop && !boxOf(view)) return "no-presentation";
+}
+
+// Meeting pages rebuild their layout when a share starts or a panel opens.
+// Look again for a second before saying there is no presentation.
+async function readyView(current: MeetingSession, id: string) {
+  for (let attempt = 0; ; attempt++) {
+    const view = await documentView(current);
+    if (current !== session || current.pending !== id) return;
+    const problem = problemWith(current, view);
+    if (!problem) return { view };
+    if (attempt === 3) return void fail(current, problem);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+}
+
+// Subpixel layout shifts keep the same picture. A new share, or a crop over
+// another part of the page, does not.
+function steady(current: MeetingSession, after: MeetingView | undefined) {
+  const before = current.frameView;
+  if (before?.shareId !== after?.shareId) return false;
+  if (!cropping(current)) return true;
+  const was = boxOf(before)?.box,
+    now = boxOf(after)?.box;
+  return (
+    !!was && !!now && was.every((edge, i) => Math.abs(edge - now[i]!) < 0.01)
+  );
+}
+
+async function capture(current: MeetingSession, request: TabCapture) {
+  if (current.pending || current.settings?.paused !== false)
+    return send({ type: "failed", id: request.id });
+  current.pending = request.id;
+  current.request = request;
+  current.retried = false;
+  current.captureTimer = setTimeout(() => fail(current, "no-frame"), 3200);
+  await captureFrame(current, request);
+}
+
+// A page can move once while its frame is read. Take that frame again.
+function moved(current: MeetingSession) {
+  if (current.retried || !current.request) return fail(current, "moved");
+  current.retried = true;
+  void captureFrame(current, current.request);
+}
+
+async function captureFrame(
   current: MeetingSession,
   { id, sample, since }: TabCapture,
 ) {
-  if (current.pending || current.settings?.paused !== false)
-    return send({ type: "failed", id });
-  current.pending = id;
-  current.captureTimer = setTimeout(
-    () => reply(current, { type: "failed", id }),
-    3200,
-  );
   try {
-    const view = await documentView(current);
-    if (current !== session || current.pending !== id) return;
-    const media = view?.media;
-    const box = media && "box" in media ? media : undefined;
-    if (
-      (media && "loading" in media) ||
-      (current.settings.cropPresentation && !box)
-    )
-      return reply(current, { type: "failed", id });
-    const crop = current.settings.cropPresentation ? box : undefined;
-    current.frameView = JSON.stringify(view);
-    toMedia(current, {
-      type: "capture",
+    const ready = await readyView(current, id);
+    if (!ready) return;
+    const crop = cropping(current) ? boxOf(ready.view) : undefined;
+    current.frameView = ready.view;
+    const frame = {
       id,
       ...(sample && { sample }),
       ...(since && { since }),
       crop,
-    });
+    };
+    if (current.mode === "stream")
+      toMedia(current, { type: "capture", ...frame });
+    else
+      await fromMedia(
+        current,
+        await visibleFrame(current.tabId, frame).catch(
+          () => ({ type: "failed", id, reason: "no-frame" }) as const,
+        ),
+      );
   } catch {
     if (current === session) stopMeeting();
   }
 }
 
+async function started(current: MeetingSession) {
+  await documentView(current);
+  if (session !== current) return;
+  current.started = true;
+  clearTimeout(current.deadline);
+  const everywhere = current.mode === "stream";
+  send({ type: "connected", app: current.app, everywhere });
+  if (!everywhere) await reportShowing(current);
+}
+
+// Say that another tab is in front before a question needs the picture.
+async function reportShowing(current: MeetingSession) {
+  const { active } = await chrome.tabs.get(current.tabId);
+  if (current === session) send({ type: "showing", showing: active });
+}
+
 async function fromMedia(current: MeetingSession, message: FromOffscreen) {
   if (current !== session) return;
-  if (message.type === "ready") {
-    await documentView(current);
-    if (session !== current) return;
-    current.started = true;
-    clearTimeout(current.deadline);
-    send({ type: "connected", app: current.app! });
-    return;
-  }
+  if (message.type === "ready") return started(current);
   if (current.settings?.paused !== false) return;
   if (message.type === "audio") {
     if (current.audio) send(message);
     return;
   }
   if (!current.pending || message.id !== current.pending) return;
-  if (
-    (message.type === "image" || message.type === "unchanged") &&
-    JSON.stringify(await documentView(current)) !== current.frameView
-  )
-    return reply(current, { type: "failed", id: message.id });
+  if (message.type === "failed")
+    return message.reason === "moved"
+      ? moved(current)
+      : fail(current, message.reason ?? "no-frame");
+  const after = await documentView(current);
+  if (message.id !== current.pending) return;
+  if (!steady(current, after)) return moved(current);
   reply(current, message);
 }
 
 function openMedia(port: chrome.runtime.Port) {
   const current = session;
-  function stop() {
-    if (current === session) stopMeeting();
-  }
+  const stop = () => {
+    if (current) stopIf(current);
+  };
   if (port.name === "meeting-signals")
     return listen(
       current,
@@ -232,7 +368,7 @@ function openMedia(port: chrome.runtime.Port) {
     (message) => void fromMedia(current, message as FromOffscreen).catch(stop),
   );
   chrome.tabCapture
-    .getMediaStreamId({ targetTabId: current.tabId! })
+    .getMediaStreamId({ targetTabId: current.tabId })
     .then((streamId) => {
       if (session === current)
         toMedia(current, { type: "start", streamId, audio: current.audio });
@@ -252,6 +388,15 @@ export function installMeetings(
     )
       stopMeeting();
   });
+  const shown = () => {
+    if (session?.started && session.mode === "visible")
+      void reportShowing(session).catch(() => {});
+  };
+  chrome.tabs.onActivated.addListener(({ windowId }) => {
+    countSwitches(windowId);
+    shown();
+  });
+  chrome.tabs.onAttached.addListener(shown);
   chrome.tabs.onRemoved.addListener((id) => {
     if (session?.tabId === id) stopMeeting();
   });

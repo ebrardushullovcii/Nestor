@@ -33,6 +33,14 @@ export function dateLabel(iso: string | null) {
     : "No date";
 }
 
+/** The time for something today, the day for anything else. */
+export function rowTime(iso: string | null, today: number) {
+  const date = iso ? new Date(iso) : null;
+  return date && dayKey(date) === today
+    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    : dateLabel(iso);
+}
+
 export function scheduleFor(
   entries: LiveInterviewEntry[],
   text: string,

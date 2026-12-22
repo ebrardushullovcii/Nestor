@@ -1,27 +1,53 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
-import { BrowserWindow, type Rectangle } from "electron";
+import { BrowserWindow, type Rectangle, type Size } from "electron";
 import path from "node:path";
 
-const POPUP_ROUTE = "/live-assistant/popup";
+export type PopupKind = "chat" | "toolbar" | "settings" | "pinned";
+
+/** What tells the four popup windows apart. */
+const KINDS: Record<
+  PopupKind,
+  { title: string; route: string; page: "pin" | "popup"; minimum: Size }
+> = {
+  chat: {
+    title: "Live answers",
+    route: "",
+    page: "popup",
+    minimum: { width: 320, height: 340 },
+  },
+  toolbar: {
+    title: "Call controls",
+    route: "/toolbar",
+    page: "popup",
+    minimum: { width: 52, height: 240 },
+  },
+  settings: {
+    title: "Popup settings",
+    route: "/settings",
+    page: "popup",
+    minimum: { width: 280, height: 240 },
+  },
+  pinned: {
+    title: "Pinned reference",
+    route: "/pinned",
+    page: "pin",
+    minimum: { width: 260, height: 150 },
+  },
+};
+const sizedByHand = (kind: PopupKind) => kind === "chat" || kind === "pinned";
+
 export function load(
   window: BrowserWindow,
   currentDir: string,
-  kind: boolean | "toolbar",
+  kind: PopupKind,
 ): void {
-  const pinned = kind === true;
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
-  const hash =
-    kind === "toolbar"
-      ? POPUP_ROUTE + "/toolbar"
-      : pinned
-        ? POPUP_ROUTE + "/pinned"
-        : POPUP_ROUTE;
-  const page = pinned ? "pin.html" : "popup.html";
+  const { route, page } = KINDS[kind];
+  const hash = "/live-assistant/popup" + route;
+  const file = page + ".html";
   const loaded = rendererUrl
-    ? window.loadURL(`${new URL(page, rendererUrl).href}#${hash}`)
-    : window.loadFile(path.join(currentDir, "../renderer", page), {
-        hash,
-      });
+    ? window.loadURL(`${new URL(file, rendererUrl).href}#${hash}`)
+    : window.loadFile(path.join(currentDir, "../renderer", file), { hash });
   void loaded.catch(() => {
     if (!window.isDestroyed()) window.destroy();
   });
@@ -35,31 +61,22 @@ export function load(
 export function createWindow(
   currentDir: string,
   bounds: Rectangle,
-  { kind, onTop }: { kind: boolean | "toolbar"; onTop: boolean },
+  { kind, onTop }: { kind: PopupKind; onTop: boolean },
 ): BrowserWindow {
-  const pinned = kind === true;
-  const toolbar = kind === "toolbar";
+  const { title, page, minimum } = KINDS[kind];
   const window = new BrowserWindow({
     ...bounds,
-    title: toolbar
-      ? "Call controls"
-      : pinned
-        ? "Pinned reference"
-        : "Live answers",
-    minWidth: toolbar ? 52 : pinned ? 260 : 320,
-    minHeight: toolbar ? 340 : pinned ? 150 : 340,
+    title,
+    minWidth: minimum.width,
+    minHeight: minimum.height,
     show: false,
     frame: false,
-    resizable: !toolbar,
+    resizable: sizedByHand(kind),
     fullscreenable: false,
     skipTaskbar: true,
     ...(onTop && process.platform === "darwin" ? { type: "panel" } : {}),
     webPreferences: {
-      preload: path.join(
-        currentDir,
-        "../preload",
-        pinned ? "pin.cjs" : "popup.cjs",
-      ),
+      preload: path.join(currentDir, "../preload", page + ".cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

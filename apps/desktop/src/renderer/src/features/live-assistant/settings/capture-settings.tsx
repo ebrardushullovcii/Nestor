@@ -31,7 +31,7 @@ export function AudioSources({
     <>
       <ToggleSetting
         label="Your microphone"
-        hint="Include what you say in the transcript."
+        hint="Writes down what you say."
         tags={[permission("Microphone")]}
         checked={capture.microphone}
         onChange={(microphone) => save({ capture: { microphone } })}
@@ -43,19 +43,15 @@ export function AudioSources({
         label="Call audio"
         hint={
           capture.application
-            ? "Only " + capture.application.label + " will be transcribed."
-            : "Includes sound from every app on this computer. Pause other playback before the call."
+            ? "Only " + capture.application.label + " is heard."
+            : "Every app on this computer is heard. Pause music and videos first."
         }
         tags={screenPermission()}
         checked={capture.systemAudio}
         onChange={(systemAudio) => save({ capture: { systemAudio } })}
       />
       {capture.systemAudio ? (
-        <CallApplications
-          key={String(settings.questions.discoverMeetings)}
-          capture={capture}
-          save={save}
-        />
+        <CallApplications capture={capture} save={save} />
       ) : null}
       {canTest ? (
         <AudioTest key={JSON.stringify(capture)} settings={settings} />

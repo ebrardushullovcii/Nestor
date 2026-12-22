@@ -67,20 +67,6 @@ export class CompanionRelay {
       }
     | undefined;
 
-  // A Live Assistant session may be the first use of the lazy relay.
-  // Give an already open browser time to reconnect without launching one.
-  async waitForMeetingBrowser(signal: AbortSignal) {
-    const { pinnedBrowserId, connected } = this.getPinnedState();
-    if (pinnedBrowserId && !connected)
-      await this.waitForPinnedBrowser(
-        pinnedBrowserId,
-        Date.now() + STARTUP_RECONNECT_MS,
-        signal,
-      );
-    if (this.getPinnedState().pinnedBrowserId !== pinnedBrowserId)
-      throw new Error("The selected browser changed.");
-  }
-
   openMeeting(id: string, receive: (value: unknown) => void) {
     const { pinnedBrowserId, browserName } = this.getPinnedState();
     const connection = pinnedBrowserId && this.connections.get(pinnedBrowserId);

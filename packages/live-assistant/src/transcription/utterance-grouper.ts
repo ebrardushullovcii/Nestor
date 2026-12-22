@@ -1,7 +1,7 @@
 import type { LiveAudioChunkInput } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 
-/** Something they said from start to pause: one or more of their lines. */
+/** Something they said, from start to pause. */
 export interface Utterance {
   readonly utteranceId: string;
   readonly text: string;
@@ -9,6 +9,8 @@ export interface Utterance {
   readonly heardAt: string;
   readonly speakerName?: string;
   readonly mixed?: boolean;
+  /** Probably not English, so wait for a person before answering. */
+  readonly unclear?: boolean;
 }
 
 // Recognition and network queues can delay either result independently.
@@ -21,109 +23,47 @@ export function speechGapMs(previous: Utterance, next: Utterance) {
 
 type Speaker = ReturnType<NonNullable<LiveServices["meeting"]>["speaker"]>;
 
-function mergeSpeaker(current: Speaker, next: Speaker) {
-  if (!next) return current;
-  return current && current !== next ? ({ mixed: true } as const) : next;
-}
 function attribution(speaker: Speaker) {
   return typeof speaker === "string" ? { speakerName: speaker } : speaker;
 }
 
-interface UtteranceGrouper {
-  readonly identify: () => string;
-  readonly drain: () => void;
-  readonly hear: (
-    chunk: LiveAudioChunkInput,
-    text: string | null,
-    speaker?: Speaker,
-  ) => void;
-  /** Ends what they are saying now and returns it instead of handing it on. */
-  readonly takeOpen: () => Utterance | null;
-  /** Drops the open utterance (pause or end). */
-  readonly stop: () => void;
-}
+type Source = { speaker: Speaker; unclear?: boolean | undefined };
 
-/** Continuous capture measures the pause itself, including during slow transcription. */
+/** Gives each of their phrases one id, from its first settled words to the end. */
 export function createUtteranceGrouper(
   services: LiveServices,
   onFinished: (utterance: Utterance) => void,
-  preview: (text: string) => void = () => undefined,
-): UtteranceGrouper {
+  preview: (text: string) => void,
+) {
   let id: string | undefined;
   const identify = () => (id ??= services.newId());
-  let answered = false;
-  let continuous = false;
-  let parts: string[] = [];
-  let speaker: Speaker;
-  let startedAt = "";
-  let heardAt = "";
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const snapshot = (): Utterance => ({
+  const soFar = (
+    chunk: LiveAudioChunkInput,
+    text: string,
+    { speaker, unclear }: Source = { speaker: undefined },
+  ): Utterance => ({
     ...attribution(speaker),
+    ...(unclear ? { unclear } : {}),
     utteranceId: identify(),
-    text: parts.join(" ").trim(),
-    startedAt,
-    heardAt,
+    text,
+    startedAt: chunk.startedAt,
+    heardAt: chunk.endedAt,
   });
-  const take = (): Utterance | null => {
-    if (timer) clearTimeout(timer);
-    timer = null;
-    continuous = false;
-    const utterance = parts.length ? snapshot() : null;
-    parts = [];
-    speaker = undefined;
-    id = undefined;
-    return utterance;
-  };
-  const finish = () => {
-    const utterance = take();
-    if (utterance && !answered) {
-      preview(
-        services.settings().questions.mode === "manual" ? utterance.text : "",
-      );
-      onFinished(utterance);
-    }
-    answered = false;
-  };
-
   return {
     identify,
-    // Keep the current ID while draining pending clips, without triggering AI.
-    drain() {
-      if (timer) clearTimeout(timer);
-      timer = null;
+    soFar,
+    hear(chunk: LiveAudioChunkInput, text: string | null, source?: Source) {
+      if (chunk.speaker === "me") return;
+      const utterance = text ? soFar(chunk, text, source) : null;
+      id = undefined;
+      if (!utterance) return;
+      const manual = services.settings().questions.mode === "manual";
+      preview(manual ? utterance.text : "");
+      onFinished(utterance);
     },
-    hear(chunk, text, next) {
-      if (chunk.speaker === "me") {
-        // A reply can separate suggestions from legacy clips, never trigger
-        // an automatic answer or interrupt streaming endpoint detection.
-        const suggest = services.settings().questions.mode === "suggest";
-        if (text && !continuous && suggest) finish();
-        return;
-      }
-      if (text && !answered) {
-        if (!parts.length) startedAt = chunk.startedAt;
-        heardAt = chunk.endedAt;
-        speaker = mergeSpeaker(speaker, next);
-        parts.push(text);
-        preview(parts.join(" "));
-      }
-      if (timer) clearTimeout(timer);
-      continuous = chunk.endOfUtterance === false;
-      if (continuous) return;
-      if (chunk.endOfUtterance || !text) return finish();
-      timer = setTimeout(finish, services.settings().questions.waitForPauseMs);
-    },
-    takeOpen() {
-      if (answered || !parts.length) return null;
-      // Keep the existing pause boundary. Later chunks belong to the same speech.
-      answered = true;
-      return snapshot();
-    },
+    /** The phrase was used or dropped; the next one is new. */
     stop() {
-      take();
-      answered = false;
+      id = undefined;
     },
   };
 }

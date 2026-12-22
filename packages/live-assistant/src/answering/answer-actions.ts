@@ -10,7 +10,7 @@ import type { AnswerPipeline, AnswerAsk } from "./answer-pipeline";
 import { questionParts } from "./question-parts";
 
 // Only the latest failed vision request is repeatable. No screenshot is
-// taken on retry and the image payload never enters history or the renderer.
+// taken on retry and the image payload never enters history.
 export function failedRequests() {
   // Keep only action IDs for revisions. Re-read the selected turn under the
   // current speech scope on retry, never a cached copy of its answer.
@@ -60,7 +60,7 @@ const instructions = {
   simpler: "Explain this in plain language without jargon.",
   technical: "Go deeper on implementation, trade-offs and failure cases.",
   example:
-    "Give a concrete example. Label it hypothetical unless grounded in my supplied experience.",
+    "Give a concrete example. Unless it comes from my own experience, say it as a hypothetical one.",
 };
 
 function revision(input: LiveAnswerAction, source: LiveTurn): AnswerAsk {

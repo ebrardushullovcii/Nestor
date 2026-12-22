@@ -1,220 +1,183 @@
-import { shortcutHint } from "../settings/shortcut-labels";
 import type { LiveSuggestion } from "@nestor/contracts";
-import { SuggestionButton } from "./suggestion-button";
-import { SUGGESTION } from "../shell/call-styles";
-
-const ACTIONS =
-  "flex justify-end gap-1 popup-short:self-start popup-short:*:size-6.5";
-import { Pencil, SendHorizontal, X } from "lucide-react";
-import { useState, type KeyboardEvent } from "react";
+import { Pencil, Sparkles, X } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { Textarea } from "@renderer/components/ui/textarea";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { SightFix } from "../meeting/sight-fix";
+import { TurnImages } from "../session/turn-images";
+import { shortcutHint } from "../settings/shortcut-labels";
+import { useLiveValue } from "../state/live-store";
+import { hasInterviewer, heardLabel } from "./asked-by";
+import { EditSuggestion } from "./edit-suggestion";
+import { HeardQuestion } from "./heard-question";
 
 const bridge = () => window.nestor.liveAssistant;
 const quietly = (action: Promise<unknown>) =>
   void action.catch(() => undefined);
 
-function EditSuggestion(props: {
-  suggestion: LiveSuggestion;
-  onDone: () => void;
-}) {
-  const [original] = useState(props.suggestion.text);
-  const [draft, setDraft] = useState(props.suggestion.text);
-  const [problem, setProblem] = useState("");
-  const send = () => {
-    if (!draft.trim()) return;
-    setProblem("");
-    void bridge()
-      .sendSuggestion({ id: props.suggestion.id, question: draft })
-      .then(props.onDone, () =>
-        setProblem("Could not send. Your edit is saved here. Try again."),
-      );
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      send();
-    }
-    if (event.key === "Escape") props.onDone();
-  };
-  return (
-    <div className="grid gap-1.5">
-      {original !== props.suggestion.text ? (
-        <p className="text-xs text-muted-foreground">
-          More context arrived. Your edit is preserved.{" "}
+function suggestionNote(suggestion: LiveSuggestion) {
+  if (suggestion.mixed) return "two people talking, check the wording";
+  if (suggestion.unclear) return "hard to hear, check the wording";
+  if (suggestion.update) return "added to the last question";
+  return suggestion.continued ? "updated" : undefined;
+}
+
+/** What goes with the question: its picture, or why there is none and one way to fix it. */
+function SuggestionPicture({ suggestion }: { suggestion: LiveSuggestion }) {
+  const { id, picture } = suggestion;
+  if (!picture) return null;
+  if (picture.state === "taking")
+    return (
+      <p role="status" className="flex min-h-11 items-center text-xs">
+        Taking a picture of the meeting…
+      </p>
+    );
+  if (picture.state === "ready")
+    return (
+      <TurnImages id={picture.id} label="From the meeting screen" align="start">
+        <HintTip content="Send without the picture">
           <Button
             type="button"
-            variant="link"
-            size="xs"
-            className="h-auto p-0 text-xs"
-            onClick={() => setDraft(props.suggestion.text)}
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Remove picture"
+            onClick={() =>
+              quietly(bridge().suggestionPicture({ id, action: "remove" }))
+            }
           >
-            Use latest wording
+            <X />
           </Button>
-        </p>
-      ) : null}
-      {problem ? <p role="alert">{problem}</p> : null}
-      <Textarea
-        autoFocus
-        aria-label="Edit suggestion"
-        className="min-h-14 text-sm"
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={onKeyDown}
-      />
-      <div className="flex justify-end gap-1">
-        <SuggestionButton
-          label="Cancel edit"
-          shortcut="Esc"
-          icon={X}
-          onClick={props.onDone}
-        />
-        <SuggestionButton
-          label="Send edited"
-          shortcut="Enter"
-          primary
-          icon={SendHorizontal}
-          onClick={send}
-          disabled={!draft.trim()}
-        />
-      </div>
-    </div>
+        </HintTip>
+      </TurnImages>
+    );
+  return (
+    <SightFix
+      problem={picture}
+      wholeTab={() => bridge().suggestionPicture({ id, action: "whole-tab" })}
+      fixed={() => quietly(bridge().suggestionPicture({ id, action: "retry" }))}
+    />
   );
 }
 
 type SuggestionKeys = {
-  captureLabel?: string | undefined;
   sendShortcut?: string | null | undefined;
   dismissShortcut?: string | null | undefined;
 };
 function SuggestionItem({
-  captureLabel,
   suggestion,
+  editing,
+  setEditing,
+  more,
   sendShortcut,
   dismissShortcut,
-}: { suggestion: LiveSuggestion } & SuggestionKeys) {
-  const [editing, setEditing] = useState(false);
+}: {
+  suggestion: LiveSuggestion;
+  editing: boolean;
+  setEditing: (editing: boolean) => void;
+  /** Opens the questions behind this one, at the start of its buttons. */
+  more?: ReactNode;
+} & SuggestionKeys) {
+  const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
+  const { id, text } = suggestion;
   return (
-    <li className={SUGGESTION}>
-      <div className="flex items-start justify-between gap-1">
-        <span className="text-xs font-semibold text-primary">
-          {suggestion.mixed
-            ? "Multiple speakers · Check wording"
-            : suggestion.update
-              ? "Update answer"
-              : suggestion.continued
-                ? "Updated question"
-                : suggestion.closing
-                  ? "Questions to ask back"
-                  : "Suggested question"}
-          {suggestion.speakerName && (
-            <span className="font-normal text-muted-foreground">
-              {" "}
-              · {suggestion.speakerName}
-            </span>
-          )}
-        </span>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          className="-mt-1 -mr-1"
-          aria-label="Dismiss suggestion"
-          title={shortcutHint("Dismiss suggestion", dismissShortcut)}
-          onClick={() => quietly(bridge().dismissSuggestion(suggestion.id))}
-        >
-          <X />
-        </Button>
-      </div>
-      {suggestion.visual ? (
-        <IncludeScreenshot
-          captureLabel={captureLabel}
-          suggestion={suggestion}
-        />
-      ) : null}
-      {editing ? (
-        <EditSuggestion
-          suggestion={suggestion}
-          onDone={() => setEditing(false)}
-        />
-      ) : (
-        <>
-          <p className="text-(length:--text-small) leading-5 [overflow-wrap:anywhere] popup-short:leading-4">
-            {suggestion.text}
-          </p>
-          <div data-slot="suggestion-actions" className={ACTIONS}>
-            <SuggestionButton
-              label="Edit suggestion"
-              icon={Pencil}
-              onClick={() => setEditing(true)}
-            />
-            <SuggestionButton
-              label="Send suggestion"
-              shortcut={sendShortcut}
-              primary
-              icon={SendHorizontal}
-              onClick={() =>
-                quietly(
-                  bridge().sendSuggestion({
-                    id: suggestion.id,
-                  }),
-                )
-              }
-            />
+    <li>
+      <HeardQuestion
+        label={
+          suggestion.closing
+            ? "Questions to ask them"
+            : heardLabel(suggestion.speakerName, interviewer)
+        }
+        note={suggestionNote(suggestion)}
+        at={suggestion.heardAt}
+        text={editing ? "" : text}
+        waiting
+      >
+        <SuggestionPicture suggestion={suggestion} />
+        {editing ? (
+          <EditSuggestion
+            suggestion={suggestion}
+            onDone={() => setEditing(false)}
+          />
+        ) : (
+          <div className="flex items-center justify-end gap-1 pt-0.5">
+            {more}
+            <HintTip content="Edit before answering">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Edit question"
+                onClick={() => setEditing(true)}
+              >
+                <Pencil />
+              </Button>
+            </HintTip>
+            <HintTip content={shortcutHint("Dismiss", dismissShortcut)}>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Dismiss question"
+                onClick={() => quietly(bridge().dismissSuggestion(id))}
+              >
+                <X />
+              </Button>
+            </HintTip>
+            <HintTip content={shortcutHint("Answer this", sendShortcut)}>
+              <Button
+                size="xs"
+                aria-label="Answer this question"
+                onClick={() => quietly(bridge().sendSuggestion({ id }))}
+              >
+                <Sparkles />
+                Answer
+              </Button>
+            </HintTip>
           </div>
-        </>
-      )}
+        )}
+      </HeardQuestion>
     </li>
   );
 }
-/** What they said, waiting for the person to send, edit or dismiss; newest first. */
+
+/**
+ * What they asked, waiting for the person to answer, edit or dismiss. Only the
+ * newest is shown, so the answer above keeps its space; one being edited stays.
+ */
 export function SuggestionList(
   props: SuggestionKeys & {
     suggestions: readonly LiveSuggestion[];
   },
 ) {
-  if (props.suggestions.length === 0) return null;
+  const [all, showAll] = useState(false);
+  const [editing, setEditing] = useState<string>();
+  const waiting = props.suggestions.length;
+  if (waiting === 0) return null;
+  const more =
+    waiting > 1 ? (
+      <Button
+        size="xs"
+        variant="ghost"
+        className="mr-auto -ml-2"
+        aria-expanded={all}
+        onClick={() => showAll(!all)}
+      >
+        {all ? "Show newest" : `${waiting - 1} more`}
+      </Button>
+    ) : null;
   return (
-    <ul aria-label="Suggested questions" className="grid gap-1.5">
-      {props.suggestions.map((suggestion, index) => (
-        <SuggestionItem
-          key={suggestion.id}
-          captureLabel={props.captureLabel}
-          suggestion={suggestion}
-          sendShortcut={index === 0 ? props.sendShortcut : null}
-          dismissShortcut={index === 0 ? props.dismissShortcut : null}
-        />
-      ))}
+    <ul aria-label="Questions waiting" className="grid gap-1.5">
+      {props.suggestions.map((suggestion, index) =>
+        all || index === 0 || suggestion.id === editing ? (
+          <SuggestionItem
+            key={suggestion.id}
+            suggestion={suggestion}
+            editing={suggestion.id === editing}
+            setEditing={(on) => setEditing(on ? suggestion.id : undefined)}
+            more={index === 0 ? more : null}
+            sendShortcut={index === 0 ? props.sendShortcut : null}
+            dismissShortcut={index === 0 ? props.dismissShortcut : null}
+          />
+        ) : null,
+      )}
     </ul>
-  );
-}
-function IncludeScreenshot({
-  captureLabel,
-  suggestion,
-}: {
-  captureLabel: string | undefined;
-  suggestion: LiveSuggestion;
-}) {
-  return (
-    <label
-      className="flex min-w-0 items-center gap-1.5 py-1 text-xs text-muted-foreground"
-      title={captureLabel}
-    >
-      <input
-        type="checkbox"
-        checked={!!suggestion.includeWindow}
-        disabled={!captureLabel}
-        onChange={(e) =>
-          quietly(
-            bridge().attachMeetingWindow({
-              id: suggestion.id,
-              include: e.target.checked,
-            }),
-          )
-        }
-      />
-      <span className="truncate">
-        {captureLabel ?? "Select a window or tab in Quick settings"}
-      </span>
-    </label>
   );
 }

@@ -8,13 +8,25 @@ import {
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { ProviderDialog } from "../answering/provider-dialog";
+import { useProviders } from "../answering/use-providers";
 import { ChoiceSetting } from "./setting-fields";
 import { EFFORT_LEVELS, useModelChoices } from "../answering/model-choices";
 
-const providers = AI_PROVIDER_PRESETS.map(({ id, label }) => ({
-  value: id,
-  label,
-}));
+/** Providers with a key, plus the one in use. A custom one is set up in Job Finder. */
+function useProviderOptions(current: AiProviderPresetId) {
+  const { providers } = useProviders();
+  const { choices } = useModelChoices(true);
+  const usable = new Set([
+    current,
+    ...(providers ?? []).filter((p) => p.connected).map((p) => p.providerId),
+    ...(choices ?? []).map((choice) => choice.providerId),
+  ]);
+  return AI_PROVIDER_PRESETS.filter(({ id }) => usable.has(id)).map(
+    ({ id, label }) => ({ value: id, label }),
+  );
+}
+
 const modes = [
   { value: "chat_completions", label: "Chat Completions" },
   { value: "responses", label: "Responses" },
@@ -90,6 +102,39 @@ function useProviderModels(preset: ReturnType<typeof getAiProviderPreset>) {
     : preset.suggestedModels.map(({ id, label }) => ({ id, label }));
 }
 
+function ProviderSetting(props: {
+  current: AiProviderPresetId;
+  onChange: (providerId: AiProviderPresetId) => void;
+}) {
+  const options = useProviderOptions(props.current);
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <ChoiceSetting
+        label="Provider"
+        hint={
+          props.current === "custom"
+            ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
+            : "Lists providers with a key saved under AI providers above."
+        }
+        value={props.current}
+        options={options}
+        onChange={props.onChange}
+      />
+      <Button
+        type="button"
+        variant="link"
+        size="xs"
+        className="justify-self-start"
+        onClick={() => setAdding(true)}
+      >
+        Add a provider
+      </Button>
+      <ProviderDialog open={adding} onClose={() => setAdding(false)} />
+    </>
+  );
+}
+
 export function ModelPicker({
   model,
   save,
@@ -114,17 +159,7 @@ export function ModelPicker({
     options.push({ value: model.model, label: model.model });
   return (
     <>
-      <ChoiceSetting
-        label="Provider"
-        hint={
-          current.providerId === "custom"
-            ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
-            : "Uses the key you add under AI providers above."
-        }
-        value={current.providerId}
-        options={providers}
-        onChange={changeProvider}
-      />
+      <ProviderSetting current={current.providerId} onChange={changeProvider} />
       <ChoiceSetting
         label="Model"
         value={draft ? "__manual__" : model.model}

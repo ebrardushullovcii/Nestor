@@ -2,7 +2,7 @@ import type { LiveAssistantSettings } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle } from "electron";
 import { setRendererHidden } from "../event-broadcast";
 import { createPopupLayer } from "./popup-layer";
-import { applyTo, createWindow, load } from "./popup-native";
+import { applyTo, createWindow, load, type PopupKind } from "./popup-native";
 type PopupSettings = LiveAssistantSettings["popup"];
 interface Entry {
   window: BrowserWindow;
@@ -16,26 +16,25 @@ interface RegistryOptions {
   settings: PopupSettings;
 }
 
-/** Actual visibility also depends on loading, layer visibility and screenshot capture. */
+/** Actual visibility also depends on loading and on the layer being hidden. */
 export function createRegistry(deps: RegistryOptions) {
   const entries = new Map<number, Entry>();
   const layer = createPopupLayer(deps.settings);
   let settings = deps.settings;
   let hidden = false;
-  let capturing = false;
   let wanted = false;
 
   function sync({ window, pinned, ready, suppressed }: Entry) {
     if (!ready || window.isDestroyed()) return;
-    const show = !suppressed && !hidden && !capturing && (pinned || wanted);
+    const show = !suppressed && !hidden && (pinned || wanted);
     if (show === window.isVisible()) return;
     if (!pinned) setRendererHidden(window.webContents, !show);
     if (show) window.showInactive();
     else window.hide();
     layer.visibility(window, show);
   }
-  function open(bounds: Rectangle, kind: boolean | "toolbar") {
-    const pinned = kind === true;
+  function open(bounds: Rectangle, kind: PopupKind) {
+    const pinned = kind === "pinned";
     const window = createWindow(deps.currentDir, bounds, {
       kind,
       onTop: settings.alwaysOnTop,
@@ -43,7 +42,7 @@ export function createRegistry(deps: RegistryOptions) {
     const id = window.webContents.id;
     const entry = { window, pinned, ready: false };
     entries.set(id, entry);
-    layer.track(window);
+    layer.track(window, kind === "settings");
     window.once("closed", () => entries.delete(id));
     applyTo(window, settings);
     window.once("ready-to-show", () => {
@@ -79,21 +78,6 @@ export function createRegistry(deps: RegistryOptions) {
       hidden = next;
       if (hidden) layer.reset();
       entries.forEach(sync);
-    },
-    suspendForCapture() {
-      if (capturing) throw new Error("A screenshot is already in progress.");
-      capturing = true;
-      const restore = () => {
-        capturing = false;
-        entries.forEach(sync);
-      };
-      try {
-        entries.forEach(sync);
-        return restore;
-      } catch (error) {
-        restore();
-        throw error;
-      }
     },
   };
 }

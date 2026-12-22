@@ -1,0 +1,83 @@
+import { useState } from "react";
+import { Button } from "@renderer/components/ui/button";
+import type { LiveViewState } from "../state/apply-live-event";
+import { useLiveValue } from "../state/live-store";
+import { meetingStatus } from "./meeting-bar";
+import { WindowList } from "./window-list";
+
+const bridge = () => window.nestor.liveAssistant;
+
+function choiceStatus(
+  { meeting, meetingOptions: options }: LiveViewState,
+  pictures: boolean,
+) {
+  if (options?.connecting) return "Connecting to the meeting…";
+  if (meeting)
+    return meeting.blocked?.message ?? meetingStatus(meeting, pictures);
+  return (
+    options?.problem ??
+    "None chosen. Without one, questions are answered from the audio only."
+  );
+}
+
+/** Which meeting this call uses, for the quick settings. */
+export function MeetingChoice() {
+  const meeting = useLiveValue((view) => view.meeting);
+  const connecting = !!useLiveValue((view) => view.meetingOptions?.connecting);
+  const paused = useLiveValue((view) => view.session?.status) !== "active";
+  const status = useLiveValue((view) =>
+    choiceStatus(view, !!view.settings.questions.screenQuestions),
+  );
+  const [choosing, choose] = useState(false);
+  if (choosing) return <WindowList close={() => choose(false)} />;
+  return (
+    <div className="grid gap-2">
+      <p role="status" className="text-(length:--text-small) leading-5">
+        {status}
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        {meeting && !meeting.blocked?.fix ? null : (
+          <Button
+            size="xs"
+            variant="secondary"
+            pending={connecting}
+            disabled={paused}
+            onClick={() =>
+              void bridge()
+                .meetingTab("connect")
+                .catch(() => undefined)
+            }
+          >
+            {meeting ? "Reconnect" : "Find my meeting"}
+          </Button>
+        )}
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={paused}
+          onClick={() => choose(true)}
+        >
+          {meeting ? "Choose another" : "Choose a window"}
+        </Button>
+        {meeting ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() =>
+              void bridge()
+                .selectMeetingWindow(null)
+                .catch(() => undefined)
+            }
+          >
+            Stop using it
+          </Button>
+        ) : null}
+      </div>
+      {paused ? (
+        <p className="text-xs text-muted-foreground">
+          Resume the call to change the meeting.
+        </p>
+      ) : null}
+    </div>
+  );
+}

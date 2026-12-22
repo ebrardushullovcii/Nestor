@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useState } from "react";
 import type { LiveTranscriptLine } from "@nestor/contracts";
 import { Input } from "@renderer/components/ui/input";
@@ -8,16 +9,17 @@ import { Pencil } from "lucide-react";
 /** A 24px target that keeps the speaker line at its 20px height. */
 function EditButton(props: { label: string; onClick: () => void }) {
   return (
-    <Button
-      size="icon-xs"
-      variant="ghost"
-      title="Correct speaker"
-      aria-label={props.label}
-      className="-my-0.5 text-muted-foreground"
-      onClick={props.onClick}
-    >
-      <Pencil />
-    </Button>
+    <HintTip content="Correct the speaker">
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={props.label}
+        className="-my-0.5 text-muted-foreground"
+        onClick={props.onClick}
+      >
+        <Pencil />
+      </Button>
+    </HintTip>
   );
 }
 

@@ -1,23 +1,18 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { AnswerActions } from "../answering/answer-actions";
 import { LIVE_NO_ANSWER_MARKER, type LiveTurn } from "@nestor/contracts";
-import { ChatQuestion, ChatReply, ReplyFooter } from "../answering/chat-parts";
+import { ANSWER_TEXT, ChatReply, ReplyFooter } from "../answering/chat-parts";
+import { askedBy, heardLabel } from "../answering/asked-by";
 import { CopyMessage } from "../answering/copy-message";
+import { TurnQuestion } from "./turn-question";
 import { PinButton } from "../popup/pin-button";
-
-const TRIGGER_LABEL: Record<LiveTurn["trigger"], string> = {
-  detected_question: "Heard",
-  suggestion: "Suggested",
-  answer_now: "Answer now",
-  screenshot: "Screenshot",
-  typed: "Asked",
-};
 
 function timing(turn: LiveTurn): string | null {
   if (turn.firstTokenMs === null) return null;
-  const first = `${(turn.firstTokenMs / 1_000).toFixed(1)}s`;
+  const first = `${(turn.firstTokenMs / 1_000).toFixed(1)} s to start`;
   return turn.totalMs === null
     ? first
-    : `${first} · ${(turn.totalMs / 1_000).toFixed(1)}s`;
+    : `${first} · ${(turn.totalMs / 1_000).toFixed(1)} s in all`;
 }
 
 /** While streaming, a reply that is (or may become) the "no answer" marker is not shown. */
@@ -31,8 +26,16 @@ function visibleAnswer(turn: LiveTurn): string {
 
 function StatusNote(props: { turn: LiveTurn; answer: string }) {
   const { turn } = props;
+  // Holds the first lines of the answer and its actions, so nothing moves when they arrive.
   if (turn.status === "streaming" && !props.answer)
-    return <p className="text-sm text-muted-foreground">Thinking…</p>;
+    return (
+      <p
+        role="status"
+        className={ANSWER_TEXT + " min-h-19 text-muted-foreground"}
+      >
+        Answering…
+      </p>
+    );
   if (turn.status === "failed")
     return (
       <p role="alert" className="text-sm text-destructive">
@@ -53,110 +56,103 @@ function SkippedTurn(props: { turn: LiveTurn }) {
   const why = props.turn.answer ? ` · ${props.turn.answer}` : "";
   return (
     <div className="group/message flex min-w-0 items-center gap-1">
-      <p
-        className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground"
-        data-turn-status="skipped"
-        title={props.turn.question}
-      >
-        {`No answer needed${why} · “${props.turn.question}”`}
-      </p>
+      <HintTip content={props.turn.question}>
+        <p
+          className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground"
+          data-turn-status="skipped"
+        >
+          {`No answer needed${why} · “${props.turn.question}”`}
+        </p>
+      </HintTip>
       <CopyMessage text={props.turn.question} kind="question" reveal />
     </div>
   );
 }
 
-function imageCount(turn: LiveTurn) {
-  const count = turn.attachments.length;
-  return count === 1 ? "1 image" : `${count} images`;
+interface TurnProps {
+  turn: LiveTurn;
+  /** The speaker's name, when the transcript has it. */
+  name?: string | undefined;
+  /** This call has an interviewer, rather than just other people. */
+  interviewer: boolean;
+  /** Saved call: shows timing, and no actions that ask the model again. */
+  review?: boolean;
+  /** What was asked is already shown above, as part of the conversation. */
+  asked?: boolean;
+  /** Steps back a little, because a newer answer is below it. */
+  older?: boolean;
 }
 
 /** One question and its streaming or finished answer. */
-export function TurnCard(props: { turn: LiveTurn; review?: boolean }) {
+export function TurnCard(props: TurnProps) {
   const { turn } = props;
   if (turn.status === "skipped") return <SkippedTurn turn={turn} />;
-  return (
-    <ChatTurn
-      turn={turn}
-      answer={visibleAnswer(turn)}
-      review={!!props.review}
-    />
-  );
+  return <ChatTurn {...props} answer={visibleAnswer(turn)} />;
 }
 
-function ReviewMetadata({ turn }: { turn: LiveTurn }) {
-  const meta = [
-    TRIGGER_LABEL[turn.trigger],
-    turn.sentAs === "edited" ? "edited" : null,
-    timing(turn),
-    turn.attachments.length ? imageCount(turn) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <div className="grid gap-1 text-right text-xs text-muted-foreground">
-      <p>{meta}</p>
-      {turn.sentAs === "edited" && turn.heard ? (
-        <p className="text-xs text-muted-foreground">They said: {turn.heard}</p>
-      ) : null}
-    </div>
-  );
-}
-
-function questionFallback(turn: LiveTurn) {
-  return turn.trigger !== "screenshot" && turn.attachments.length
-    ? imageCount(turn)
-    : TRIGGER_LABEL[turn.trigger];
-}
-
-function TurnPin({ turn, answer }: { turn: LiveTurn; answer: string }) {
+function TurnPin({
+  turn,
+  answer,
+  name,
+  interviewer,
+}: TurnProps & { answer: string }) {
+  const heard = askedBy(turn) === "heard";
   return (
     <PinButton
       label={turn.status === "streaming" ? "Pin partial answer" : "Pin answer"}
       snapshot={() => ({
         kind: "answer",
-        title: turn.question || turn.heard || TRIGGER_LABEL[turn.trigger],
+        asked: heard ? heardLabel(name, interviewer) : "You asked",
+        title: turn.question || turn.heard || "Screenshot",
         answer,
       })}
     />
   );
 }
 
-function ChatTurn({
-  turn,
-  answer,
-  review,
-}: {
-  turn: LiveTurn;
-  answer: string;
-  review: boolean;
-}) {
+function Reply(props: TurnProps & { answer: string }) {
+  const { turn, answer, review, older } = props;
+  const pin = <TurnPin {...props} />;
   const actions =
     !review && (turn.status === "done" || turn.status === "failed");
-  const pin = <TurnPin turn={turn} answer={answer} />;
+  if (!answer) return actions ? <AnswerActions turn={turn} /> : null;
+  return (
+    <div
+      className={
+        older
+          ? "opacity-75 transition-opacity group-focus-within/turn:opacity-100 group-hover/turn:opacity-100"
+          : "min-h-19"
+      }
+    >
+      <ChatReply answer={answer}>
+        {actions ? (
+          <AnswerActions turn={turn} answer={answer}>
+            {pin}
+          </AnswerActions>
+        ) : (
+          <ReplyFooter answer={answer}>
+            {pin}
+            {review && timing(turn) ? (
+              <span className="px-1">{timing(turn)}</span>
+            ) : null}
+          </ReplyFooter>
+        )}
+      </ChatReply>
+    </div>
+  );
+}
+
+function ChatTurn(props: TurnProps & { answer: string }) {
+  const { turn, answer } = props;
   return (
     <article
       data-turn-id={turn.id}
       data-turn-status={turn.status}
-      className="grid min-w-0 scroll-mt-2 gap-2 text-(length:--text-small) leading-5"
+      className="group/turn grid min-w-0 scroll-mt-2 gap-2"
     >
-      {review ? <ReviewMetadata turn={turn} /> : null}
-      <ChatQuestion
-        text={turn.question || turn.heard || ""}
-        fallback={questionFallback(turn)}
-      />
-      {answer ? (
-        <ChatReply answer={answer}>
-          {actions ? (
-            <AnswerActions turn={turn} answer={answer}>
-              {pin}
-            </AnswerActions>
-          ) : (
-            <ReplyFooter answer={answer}>{pin}</ReplyFooter>
-          )}
-        </ChatReply>
-      ) : null}
+      {props.asked ? null : <TurnQuestion {...props} />}
       <StatusNote turn={turn} answer={answer} />
-      {actions && !answer ? <AnswerActions turn={turn} /> : null}
+      <Reply {...props} />
     </article>
   );
 }

@@ -3,6 +3,7 @@ import { audioChange } from "./settings/apply-settings-patch";
 import {
   LiveAskInputSchema,
   LiveSendSuggestionInputSchema,
+  LiveSuggestionPictureInputSchema,
   type LiveAssistantSettings,
   type LiveAssistantSettingsPatch,
 } from "@nestor/contracts";
@@ -16,18 +17,6 @@ import { screenshotAction } from "./answering/screenshot-action";
 import { createQuestionFlow } from "./answering/question-flow";
 import { createSuggestions } from "./answering/suggestions";
 type Questions = LiveAssistantSettings["questions"];
-function groupingChanged(before: Questions, next: Questions) {
-  return (
-    before.smart !== next.smart || before.joinFollowUps !== next.joinFollowUps
-  );
-}
-function visualChangeFor(before: Questions, next: Questions) {
-  return (
-    before.visuals !== next.visuals ||
-    before.followShare !== next.followShare ||
-    before.checkViews !== next.checkViews
-  );
-}
 export function callPipelines(
   services: LiveServices,
   session: SessionController,
@@ -50,8 +39,9 @@ export function callPipelines(
   const audio = createCallAudio(services, {
     session,
     routes,
-    onSpeech: flow.speechStarted,
-    onUtterance: (speech) => flow.finished(speech),
+    onSpeaking: flow.speaking,
+    onSettled: flow.settled,
+    onUtterance: flow.finished,
   });
 
   function stop() {
@@ -59,16 +49,6 @@ export function callPipelines(
     audio.stop();
     answers.cancel();
     flow.reset();
-  }
-  function updateAudio(
-    change: ReturnType<typeof audioChange>,
-    prior: Questions,
-    next: Questions,
-  ) {
-    if (change === "all") return audio.stop();
-    if (change === "microphone") audio.resetMicrophone();
-    if (prior.waitForPauseMs !== next.waitForPauseMs)
-      audio.setPause(next.waitForPauseMs);
   }
   function configure(
     next: LiveAssistantSettings,
@@ -78,33 +58,31 @@ export function callPipelines(
     const change = audioChange(before, next);
     const changed = change === "all";
     const prior = before.questions;
-    const { mode, visuals, maxSuggestions } = next.questions;
-    const visualChange = visualChangeFor(prior, next.questions);
+    const { mode, screenQuestions, skipSmallTalk } = next.questions;
+    const visualChange = prior.screenQuestions !== screenQuestions;
     clearDisabledOverlap(services, prior, next.questions);
     expireRetry(answers, { changed: change !== "none", visualChange }, patch);
-    updateAudio(change, prior, next.questions);
+    if (changed) audio.stop();
+    if (change === "microphone") audio.resetMicrophone();
     if (prior.mode !== mode) audio.showPending(flow.changeMode(mode));
-    else if (changed || groupingChanged(prior, next.questions) || patch.answer)
+    else if (changed || prior.skipSmallTalk !== skipSmallTalk || patch.answer)
       flow.pause(!changed && mode === "manual");
-    else if (visualChange) flow.sourceChanged();
-    if (changed || visualChange) suggestions.detach(visuals === "manual");
-    if (maxSuggestions < prior.maxSuggestions)
-      suggestions.limit(maxSuggestions);
+    if (visualChange && !screenQuestions) flow.picturesOff();
   }
   return { answers, suggestions, flow, audio, configure, stop, parts };
 }
 
 export function callActions(
   { answers, flow, audio, suggestions }: ReturnType<typeof callPipelines>,
-  session: SessionController,
+  { services, session }: { services: LiveServices; session: SessionController },
   deps: LiveAssistantDeps,
 ) {
   return {
-    attachMeetingWindow: flow.attach,
+    suggestionPicture: (input) =>
+      flow.changePicture(LiveSuggestionPictureInputSchema.parse(input)),
     meetingChanged: () => {
       flow.sourceChanged();
-      answers.retry.clear();
-      suggestions.detach();
+      if (!services.meeting?.selected()) answers.retry.clear();
     },
     receiveAudio: audio.receive,
     togglePause() {
@@ -127,7 +105,7 @@ export function callActions(
         problem &&
         (audio.preview() ||
           flow.pendingQuestion() ||
-          !suggestions.find()?.includeWindow)
+          suggestions.find()?.picture?.state !== "ready")
       )
         return Promise.reject(new Error(problem));
       return flow.answerNow(audio.takeOpen());
@@ -135,11 +113,17 @@ export function callActions(
     sendSuggestion: (input) =>
       flow.send(input ? LiveSendSuggestionInputSchema.parse(input) : {}),
     dismissSuggestion: (id) => flow.dismiss(id),
-    screenshotAndAnswer: screenshotAction(session, answers, {
-      capture: () =>
-        deps.meeting?.selected()
-          ? deps.meeting.capture()
+    turnImages: (id) => [...answers.images(id), ...flow.cardImages(id)],
+    screenshotAndAnswer: screenshotAction(services, session, {
+      answers,
+      capture: (wholeTab) =>
+        wholeTab && deps.meeting?.selected()
+          ? deps.meeting.capture(true)
           : deps.captureScreen(),
+      answered(question) {
+        const card = suggestions.list().find((s) => s.text === question);
+        if (card) flow.dismiss(card.id);
+      },
       spoken: () =>
         audio.preview() || flow.pendingQuestion() || flow.recentQuestion(),
       reserve: flow.reserve,

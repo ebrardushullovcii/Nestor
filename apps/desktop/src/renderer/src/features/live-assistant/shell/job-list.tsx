@@ -1,8 +1,6 @@
 import { CalendarDays, ChevronDown, ChevronRight } from "lucide-react";
 import { ActiveRound, JobRounds } from "./round-list";
 import { PastGroups, GroupLabel } from "../review/history-screen";
-import { Dialog } from "@renderer/components/ui/dialog";
-import { CalendarPanel } from "../schedule/schedule-calendar";
 import { Button } from "@renderer/components/ui/button";
 import type { CallWorkspace } from "../state/use-call-workspace";
 import { dayKey } from "../schedule/schedule";
@@ -10,7 +8,7 @@ import { useState } from "react";
 import { Search } from "lucide-react";
 import { Input } from "@renderer/components/ui/input";
 import { cn } from "@renderer/lib/cn";
-import { dateLabel } from "../schedule/schedule";
+import { rowTime } from "../schedule/schedule";
 import type { LiveInterviewEntry } from "@nestor/contracts";
 import type { Interviews } from "../state/use-interviews";
 import { NAV_ROW_DETAIL, NAV_ROW_TITLE, navRowVariants } from "./nav-row";
@@ -78,14 +76,14 @@ function sections(schedule: Interviews) {
   const grouped: Record<string, LiveInterviewEntry[]> = {
     Today: [],
     Upcoming: [],
-    "Awaiting date": [],
+    "No date yet": [],
     Previous: [],
   };
   for (const entry of schedule.jobs) {
     const date = entry.dueAt ? dayKey(new Date(entry.dueAt)) : null;
     const key =
       date === null
-        ? "Awaiting date"
+        ? "No date yet"
         : date === schedule.today
           ? "Today"
           : date > schedule.today
@@ -127,7 +125,7 @@ function JobGroup({
           <span className={cn(NAV_ROW_TITLE, "flex-1")}>{job.company}</span>
           {!expanded && entry.dueAt ? (
             <span className="text-xs text-muted-foreground">
-              {dateLabel(entry.dueAt)}
+              {rowTime(entry.dueAt, nav.schedule.today)}
             </span>
           ) : null}
           <Icon className="size-3.5" />
@@ -139,46 +137,18 @@ function JobGroup({
   );
 }
 function SearchCalendar({ nav }: { nav: JobNavigation }) {
-  const [open, show] = useState(false);
-  const { schedule } = nav;
-  const agenda = (day: number | null) => {
-    schedule.setDay(day);
-    show(false);
-    nav.agenda();
-  };
   return (
     <div className="flex min-w-0 items-center gap-1 px-1">
-      <InterviewSearch schedule={schedule} />
+      <InterviewSearch schedule={nav.schedule} />
       <Button
         size="icon-sm"
         variant="ghost"
-        aria-label="Interview calendar"
-        title="Interview calendar"
-        onClick={() => show(true)}
+        aria-label="Schedule"
+        title="Schedule"
+        onClick={() => nav.agenda(null)}
       >
         <CalendarDays />
       </Button>
-      {open ? (
-        <Dialog
-          open
-          size="sm"
-          title="Interview calendar"
-          onClose={() => show(false)}
-          footer={
-            <Button size="sm" variant="outline" onClick={() => agenda(null)}>
-              View schedule
-            </Button>
-          }
-        >
-          <CalendarPanel
-            schedule={schedule}
-            day={schedule.day}
-            select={(day) =>
-              day === null ? schedule.setDay(null) : agenda(day)
-            }
-          />
-        </Dialog>
-      ) : null}
     </div>
   );
 }

@@ -13,7 +13,7 @@ async function captions(
   const lines: string[] = [];
   let error: string | undefined;
   const stream = engine.open(
-    (chunk, text) => {
+    (chunk, { text }) => {
       if (chunk.endOfUtterance) lines.push(text);
     },
     (message) => {

@@ -3,6 +3,7 @@ import {
   type LiveAssistantEvent,
 } from "@nestor/contracts";
 import { BrowserWindow, type WebContents } from "electron";
+import { getRegisteredMainWindow } from "../setup/finished-work-notifier-instance";
 
 export interface EventBroadcast {
   readonly finishCapture: (sessionId: string) => Promise<void>;
@@ -11,6 +12,8 @@ export interface EventBroadcast {
   readonly add: (contents: WebContents) => void;
   readonly protect: (enabled: boolean) => void;
   readonly minimize: (hidden: boolean) => void;
+  /** Brings the window with the call forward, when only it can go on. */
+  readonly reveal: () => void;
   readonly send: (event: LiveAssistantEvent) => void;
 }
 
@@ -131,6 +134,11 @@ export function createEventBroadcast(
         if (!hidden && minimizedHere.delete(contents) && window.isMinimized())
           window.restore();
       }
+    },
+    reveal() {
+      const window = getRegisteredMainWindow();
+      window?.show();
+      window?.focus();
     },
     add(contents) {
       if (subscribers.has(contents)) return;

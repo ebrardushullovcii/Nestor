@@ -1,4 +1,4 @@
-import { renameLines } from "../state/apply-live-event";
+import { renameLines } from "../state/rename-lines";
 import {
   LIVE_HISTORY_LIMITS,
   type LiveJobLink,

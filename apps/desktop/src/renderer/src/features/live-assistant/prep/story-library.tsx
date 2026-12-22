@@ -2,7 +2,10 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
-import type { LiveAssistantSettings } from "@nestor/contracts";
+import {
+  LIVE_CONTEXT_LIMIT,
+  type LiveAssistantSettings,
+} from "@nestor/contracts";
 import type { Draft } from "../setup/call-details";
 
 type Stories = LiveAssistantSettings["interviewTools"]["stories"];
@@ -41,10 +44,8 @@ function useLibrary({
     const context = [draft.context.trim(), example]
       .filter(Boolean)
       .join("\n\n");
-    if (context.length > 4000)
-      return report(
-        "Shorten the example or call context to fit 4,000 characters.",
-      );
+    if (context.length > LIVE_CONTEXT_LIMIT)
+      return report("Your notes for this call are full. Shorten them first.");
     change({ context });
     report("Added to About this call. Edit or remove it there.");
   }

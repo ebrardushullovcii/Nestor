@@ -1,7 +1,8 @@
-import type {
-  LiveInterview,
-  LiveInterviewBrief,
-  LivePrepare,
+import {
+  LIVE_NO_JOB,
+  type LiveInterview,
+  type LiveInterviewBrief,
+  type LivePrepare,
 } from "@nestor/contracts";
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
@@ -11,15 +12,17 @@ import type {
 } from "../session/session-controller";
 import { createQueue, compare, startModels } from "./prep-queue";
 
-import { lookup, worker, type JobPreparation } from "./prep-work";
+import { lookup, withoutJob, worker, type JobPreparation } from "./prep-work";
 export type { JobPreparation } from "./prep-work";
 type Update = Partial<LiveInterviewBrief>;
-type Selection = Extract<LivePrepare, { action: "select" | "clear" }>;
+const chatKey = ({ facts }: JobPreparation) => JSON.stringify(facts.job);
+type Selection = Extract<LivePrepare, { action: "select" }>;
 type Saved = { job: JobPreparation; brief: LiveInterviewBrief };
 function samePosting(next?: JobPreparation, previous?: JobPreparation) {
   return (
     next &&
     next.facts.job.id === previous?.facts.job.id &&
+    next.facts.job.title === previous.facts.job.title &&
     next.posting === previous.posting &&
     next.facts.url === previous.facts.url
   );
@@ -27,7 +30,7 @@ function samePosting(next?: JobPreparation, previous?: JobPreparation) {
 function prepSurface(
   services: LiveServices,
   routes: LiveRoutes,
-  options: { type: "brief" | "browsing"; saved: Map<number, Saved> },
+  options: { type: "brief" | "browsing"; saved: Map<string, Saved> },
 ) {
   let selected: JobPreparation | undefined;
   let brief: LiveInterviewBrief | null = null;
@@ -52,7 +55,7 @@ function prepSurface(
     cancel();
     board.cancel();
     if (selected && brief)
-      options.saved.set(selected.facts.job.id, { job: selected, brief });
+      options.saved.set(chatKey(selected), { job: selected, brief });
     selected = job;
     if (!job) return publish(null);
     publish(restore(job, interview, { saved: options.saved, services }));
@@ -111,7 +114,8 @@ export function createInterviewPrep(
   routes: LiveRoutes,
   resolve?: ResolveJob,
 ) {
-  const saved = new Map<number, Saved>();
+  const saved = new Map<string, Saved>();
+  const { prepChat } = services.store;
   const live = prepSurface(services, routes, { type: "brief", saved });
   const browsing = prepSurface(services, routes, { type: "browsing", saved });
   return {
@@ -121,15 +125,23 @@ export function createInterviewPrep(
       browsing.bind();
       live.bind();
     },
+    /** A call without a job starts: the prep made for it becomes its own. */
+    adopt(sessionId: string, interview: LiveInterview) {
+      prepChat.keep(sessionId);
+      live.bind(withoutJob(prepChat.ofCall(sessionId)), interview);
+    },
     async prepare(input: LivePrepare, session: SessionController) {
       const browse = "browse" in input && input.browse;
       const surface = browse ? browsing : live;
       if (browse && !session.current()) throw new Error("The call ended.");
-      if (input.action !== "clear" && input.action !== "select")
-        return surface.prepare(input);
+      if (input.action !== "select") return surface.prepare(input);
       if (session.current() && !browse)
         throw new Error("End the call before changing jobs.");
-      if (input.action === "clear") return live.bind();
+      if (input.jobId === LIVE_NO_JOB)
+        return surface.bind(
+          withoutJob(prepChat.ofCall(input.sessionId)),
+          input.interview,
+        );
       const job = resolve?.(input.jobId, false).prep;
       if (!job) throw new Error("This job has no preparation details.");
       return surface.bind(job, input.interview);
@@ -137,25 +149,35 @@ export function createInterviewPrep(
   };
 }
 
+/** What was already found out about this job. A summary fits one call type. */
+function found(
+  old: LiveInterviewBrief | null | undefined,
+  interview: LiveInterview,
+) {
+  if (!old) return {};
+  const { summary, companySummary, openings, comparison = null } = old;
+  return {
+    ...(old.interview === interview && summary ? { summary } : {}),
+    ...(companySummary ? { companySummary } : {}),
+    ...(openings ? { openings, comparison } : {}),
+  };
+}
+
 function restore(
   job: JobPreparation,
   interview: LiveInterview,
-  { saved, services }: { saved: Map<number, Saved>; services: LiveServices },
+  { saved, services }: { saved: Map<string, Saved>; services: LiveServices },
 ): LiveInterviewBrief {
-  const cached = saved.get(job.facts.job.id);
+  const cached = saved.get(chatKey(job));
   const old = samePosting(job, cached?.job) ? cached?.brief : null;
   const chat = services.store.prepChat.list(job.facts.job);
+  const { id, title } = job.facts.job;
   return {
+    ...(id === LIVE_NO_JOB && title ? { sessionId: title } : {}),
     facts: job.facts,
     interview,
     chat,
-    ...(old?.interview === interview && old.summary
-      ? { summary: old.summary }
-      : {}),
-    ...(old?.companySummary ? { companySummary: old.companySummary } : {}),
-    ...(old?.openings
-      ? { openings: old.openings, comparison: old.comparison ?? null }
-      : {}),
+    ...found(old, interview),
   };
 }
 
@@ -172,6 +194,7 @@ function startPreparation(
     search: (region: string) => Promise<void>;
   },
 ) {
+  if (brief.facts.job.id === LIVE_NO_JOB) return;
   const settings = services.settings();
   startModels(brief, context, { services, enqueue });
   if (brief.searching) return;

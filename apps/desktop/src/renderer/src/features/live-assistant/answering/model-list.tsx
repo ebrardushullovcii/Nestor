@@ -1,6 +1,8 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import type { LiveModelChoice, LiveModelSettings } from "@nestor/contracts";
-import { Check } from "lucide-react";
+import { Check, Plus } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "@renderer/components/ui/button";
 import { Badge } from "@renderer/components/ui/badge";
 import {
   Command,
@@ -27,9 +29,9 @@ function ChoiceRow(props: {
       onSelect={() => props.choose(item)}
     >
       <MakerIcon maker={item.maker} />
-      <span className="min-w-0 truncate" title={item.model}>
-        {item.label}
-      </span>
+      <HintTip content={item.model}>
+        <span className="min-w-0 truncate">{item.label}</span>
+      </HintTip>
       {props.current ? (
         <Check aria-hidden className="size-3.5 shrink-0 text-foreground" />
       ) : null}
@@ -40,12 +42,13 @@ function ChoiceRow(props: {
       ) : null}
       {isNew(item) ? <Badge>New</Badge> : null}
       {item.status === "beta" ? <Badge variant="status">Beta</Badge> : null}
-      <span
-        className="ms-auto shrink-0 text-xs tabular-nums text-muted-foreground"
-        title={`Accepts ${item.contextWindowTokens.toLocaleString()} input tokens`}
+      <HintTip
+        content={`Accepts ${item.contextWindowTokens.toLocaleString()} input tokens`}
       >
-        {tokenCount(item.contextWindowTokens)}
-      </span>
+        <span className="ms-auto shrink-0 text-xs tabular-nums text-muted-foreground">
+          {tokenCount(item.contextWindowTokens)}
+        </span>
+      </HintTip>
     </CommandItem>
   );
 }
@@ -60,7 +63,11 @@ type ListProps = {
 };
 
 /** Loading, failed, no match or nothing to pick: cmdk shows it only when no row is listed. */
-function Note(props: { choices: ListProps["choices"]; failed: boolean }) {
+function Note(props: {
+  choices: ListProps["choices"];
+  failed: boolean;
+  addProvider: () => void;
+}) {
   if (!props.choices && !props.failed)
     return (
       <CommandEmpty>
@@ -74,11 +81,19 @@ function Note(props: { choices: ListProps["choices"]; failed: boolean }) {
         Models could not load.
       </CommandEmpty>
     );
+  if (props.choices.length)
+    return <CommandEmpty>No model matches.</CommandEmpty>;
   return (
     <CommandEmpty>
-      {props.choices.length
-        ? "No model matches."
-        : "Use + to add a provider key and switch models."}
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        onClick={props.addProvider}
+      >
+        <Plus />
+        Add a provider
+      </Button>
     </CommandEmpty>
   );
 }
@@ -110,6 +125,7 @@ export function ModelList(
   props: ListProps & {
     setQuery: (query: string) => void;
     notice: ReactNode;
+    addProvider: () => void;
   },
 ) {
   return (
@@ -128,7 +144,11 @@ export function ModelList(
       />
       {props.notice ? <div className="shrink-0 p-1">{props.notice}</div> : null}
       <CommandList>
-        <Note choices={props.choices} failed={props.failed} />
+        <Note
+          choices={props.choices}
+          failed={props.failed}
+          addProvider={props.addProvider}
+        />
         <Rows {...props} />
       </CommandList>
     </Command>

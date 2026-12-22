@@ -4,17 +4,21 @@ import type {
   LivePinGroup,
   LivePopupCommand,
 } from "@nestor/contracts";
-import type { BrowserWindow, Rectangle } from "electron";
+import type { BrowserWindow, Rectangle, WebContents } from "electron";
 import { createRegistry } from "./popup-registry";
 import { createPinWindows } from "./pin-windows";
 import { liveBounds, pinBounds } from "./popup-bounds";
-import { createToolbar } from "./popup-toolbar";
+import { PopupToolbar } from "./popup-toolbar";
 import { rememberBounds } from "./popup-native";
 
 type PopupSettings = LiveAssistantSettings["popup"];
 
 export interface PopupWindow {
-  readonly isLive: (sender: number) => boolean;
+  /** Where the popup is, when it can be seen. */
+  readonly bounds: () => Rectangle | undefined;
+  /** The window with the chat box for a button pressed in any of them. */
+  readonly chatFor: (sender: WebContents) => WebContents;
+  readonly visible: () => boolean;
   readonly show: () => void;
   readonly toggle: () => void;
   readonly apply: (settings: PopupSettings) => void;
@@ -23,7 +27,6 @@ export interface PopupWindow {
   readonly hidden: () => boolean;
   readonly setHidden: (hidden: boolean) => void;
   readonly command: (sender: number, command: LivePopupCommand) => void;
-  readonly suspendForCapture: () => () => void;
   readonly endCall: (closePins?: boolean) => void;
   readonly close: () => void;
 }
@@ -32,28 +35,44 @@ interface PopupDeps {
   readonly currentDir: string;
   readonly settings: PopupSettings;
   readonly onBounds: (bounds: Rectangle) => void;
+  /** Live Assistant's settings in the main window. */
+  readonly openSettings: () => void;
+}
+
+function popupCommands(
+  { entries, layer }: ReturnType<typeof createRegistry>,
+  toolbar: PopupToolbar,
+  pins: ReturnType<typeof createPinWindows>,
+) {
+  return (sender: number, command: LivePopupCommand) => {
+    if (typeof command === "object" && "toolbar" in command)
+      return toolbar.command(sender, command.toolbar);
+    if (command === "read") toolbar.read(sender);
+    if (command === "restore" && entries.has(sender)) toolbar.restore();
+    if (typeof command === "object" && "pinId" in command)
+      pins.command(sender, command);
+    else layer.command(sender, command);
+  };
 }
 
 export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   const registry = createRegistry(deps);
-  const { entries, layer } = registry;
   let live: BrowserWindow | null = null;
-  const toolbar = createToolbar(registry, () => live);
+  const toolbar = new PopupToolbar(registry, () => live, deps.openSettings);
   let flushBounds: (() => void) | undefined;
   const pins = createPinWindows((grouped) => {
     const bounds = live?.getBounds() ?? liveBounds(settings.bounds);
     return registry.open(
-      pinBounds(bounds, entries.size - Number(!!live), grouped),
-      true,
+      pinBounds(bounds, registry.entries.size - Number(!!live), grouped),
+      "pinned",
     );
   });
   function show() {
     if (registry.hidden()) return;
     registry.want(true);
     if (live) return;
-    const window = registry.open(liveBounds(settings.bounds), false);
-    live = window;
+    const window = (live = registry.open(liveBounds(settings.bounds), "chat"));
     flushBounds = rememberBounds(window, deps.onBounds);
     window.once("closed", () => {
       if (live !== window) return;
@@ -63,13 +82,20 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       registry.want(false);
     });
   }
+  const visible = () => !!toolbar.window()?.isVisible();
   function closeWindows(closePins: boolean) {
-    for (const { window, pinned } of entries.values()) {
+    for (const { window, pinned } of registry.entries.values()) {
       if ((!pinned || closePins) && !window.isDestroyed()) window.destroy();
     }
   }
   return {
-    isLive: (sender) => live?.webContents.id === sender,
+    bounds: () => (visible() ? toolbar.window()?.getBounds() : undefined),
+    visible,
+    chatFor(sender) {
+      if (!live || !toolbar.owns(sender.id)) return sender;
+      toolbar.reveal();
+      return live.webContents;
+    },
     show() {
       show();
       toolbar.reveal();
@@ -78,31 +104,26 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       if (registry.hidden()) return;
       if (registry.wanted()) {
         toolbar.restore();
+        toolbar.closeSettings();
         registry.want(false);
       } else show();
     },
-    command(sender, command) {
-      if (typeof command === "object" && "toolbar" in command)
-        return toolbar.command(sender, command.toolbar);
-      if (command === "read") toolbar.read(sender);
-      if (command === "restore" && entries.has(sender)) toolbar.restore();
-      if (typeof command === "object" && "pinId" in command)
-        pins.command(sender, command);
-      else layer.command(sender, command);
-    },
+    command: popupCommands(registry, toolbar, pins),
     hidden: registry.hidden,
     setHidden(hidden) {
-      if (hidden) toolbar.restore();
+      if (hidden) {
+        toolbar.restore();
+        toolbar.closeSettings();
+      }
       registry.setHidden(hidden);
     },
-    suspendForCapture: () => registry.suspendForCapture(),
-    pin: (snapshot) => pins.add(snapshot, settings.groupPins),
+    pin: (snapshot) => pins.add(snapshot),
     readPins: (id) => pins.read(id),
     apply(next) {
       settings = next;
       registry.apply(next);
     },
-    endCall(closePins = !settings.keepPinsAfterCall) {
+    endCall(closePins = true) {
       registry.want(false);
       flushBounds?.();
       closeWindows(closePins);

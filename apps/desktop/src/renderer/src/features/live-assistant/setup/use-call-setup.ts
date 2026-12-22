@@ -1,0 +1,114 @@
+import {
+  LIVE_NO_JOB,
+  type LiveInterviewBrief,
+  type LiveStartSessionInput,
+} from "@nestor/contracts";
+import { useEffect, useRef, useState } from "react";
+import type { SaveSettings } from "../settings/setting-fields";
+import type { CallWorkspace } from "../state/use-call-workspace";
+import type { SetupProps } from "./call-setup";
+
+export type FormProps = SetupProps & {
+  workspace: CallWorkspace;
+  visible?: boolean;
+  brief?: LiveInterviewBrief | null | undefined;
+};
+
+/** Opens this round's own prep, and forgets the one shown before. */
+export function usePrep({ workspace, visible, brief }: FormProps) {
+  const [failed, setFailed] = useState(false);
+  const { interview, job } = workspace.draft;
+  const browse = workspace.nav.active;
+  const jobId = job?.id ?? LIVE_NO_JOB;
+  useEffect(() => {
+    if (visible === false || (browse && !jobId)) return;
+    let current = true;
+    setFailed(false);
+    void window.nestor.liveAssistant
+      .prepare({
+        action: "select",
+        jobId,
+        interview,
+        ...(browse ? { browse: true } : {}),
+      })
+      .catch(() => {
+        if (current) setFailed(true);
+      });
+    return () => {
+      current = false;
+    };
+  }, [jobId, interview, browse, visible]);
+  const own =
+    brief?.facts.job.id === jobId &&
+    brief.interview === interview &&
+    !brief.sessionId;
+  return { failed, brief: own ? brief : null };
+}
+
+export function useStart(props: FormProps) {
+  const [pending, setPending] = useState(false);
+  const [asking, ask] = useState(false);
+  const [error, setError] = useState("");
+  const bridge = window.nestor.liveAssistant;
+  const run = async () => {
+    ask(false);
+    setError("");
+    setPending(true);
+    try {
+      if (!props.settings.acknowledgedAt)
+        await bridge.updateSettings({
+          acknowledgedAt: new Date().toISOString(),
+        });
+      await bridge.startSession(callInput(props.workspace));
+    } catch (reason) {
+      setPending(false);
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+  const save: SaveSettings = async (patch) => {
+    setError("");
+    try {
+      await bridge.updateSettings(patch);
+    } catch {
+      setError("Couldn’t save this. Try again.");
+    }
+  };
+  const start = () => (props.settings.acknowledgedAt ? void run() : ask(true));
+  useBegin(props, start);
+  return {
+    save,
+    pending,
+    asking,
+    ask,
+    error,
+    run: () => void run(),
+    start,
+  };
+}
+
+/** "Start call" on the overview opens this screen and presses its button. */
+function useBegin({ workspace, visible }: FormProps, start: () => void) {
+  const { starting, setStarting, nav } = workspace;
+  const press = useRef(start);
+  press.current = start;
+  const now = starting && visible !== false && !nav.active;
+  useEffect(() => {
+    if (!now) return;
+    setStarting(false);
+    press.current();
+  }, [now, setStarting]);
+}
+
+function callInput({ draft, key }: CallWorkspace): LiveStartSessionInput {
+  return {
+    title: draft.title,
+    context: draft.context,
+    jobId: draft.job?.id,
+    interview: draft.interview,
+    includeResume: draft.resume,
+    includePosting: draft.posting,
+    includePrep: draft.prep,
+    includeSummaries: draft.summaries,
+    ...(key ? { roundKey: key } : {}),
+  };
+}

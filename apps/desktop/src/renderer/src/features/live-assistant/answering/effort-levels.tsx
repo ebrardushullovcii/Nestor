@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import type { AiReasoningEffort } from "@nestor/contracts";
 import { Check } from "lucide-react";
 import {
@@ -24,12 +25,11 @@ export function EffortLevels(props: {
     <div className="flex min-h-0 min-w-0 flex-col border-t border-border/70 [grid-area:effort] @min-[28rem]:border-t-0 @min-[28rem]:border-l">
       <div className="flex shrink-0 items-center gap-2 px-3 pt-2 text-sm @min-[28rem]:h-12 @min-[28rem]:border-b @min-[28rem]:border-border/70 @min-[28rem]:pt-0">
         <span className="text-muted-foreground">Effort</span>
-        <span
-          className="ms-auto min-w-0 truncate text-xs text-muted-foreground"
-          title={props.model}
-        >
-          {props.model}
-        </span>
+        <HintTip content={props.model}>
+          <span className="ms-auto min-w-0 truncate text-xs text-muted-foreground">
+            {props.model}
+          </span>
+        </HintTip>
       </div>
       {props.reasoning ? (
         <ToggleGroup
@@ -41,7 +41,7 @@ export function EffortLevels(props: {
           aria-label="Reasoning effort"
           value={props.value}
           onValueChange={pick}
-          className="grid w-full grid-cols-3 items-stretch overflow-y-auto overscroll-contain p-1 @min-[28rem]:flex @min-[28rem]:flex-col"
+          className="grid w-full grid-cols-[repeat(3,auto)] items-stretch overflow-y-auto overscroll-contain p-1 @min-[28rem]:flex @min-[28rem]:flex-col"
         >
           {EFFORT_LEVELS.map((level) => (
             <ToggleGroupItem

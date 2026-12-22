@@ -19,6 +19,14 @@ export interface AnswerAsk {
   readonly revision?: LiveAnswerAction;
   readonly reference?: string;
   readonly windowImage?: boolean;
+  /** They asked to send a picture and it could not be taken. */
+  readonly missingImage?: boolean;
+  /** The model may ask for a picture of their screen instead of guessing. */
+  readonly mayLook?: boolean;
+  /** Not plainly a question, so the model may still say it needs no answer. */
+  readonly mayDecline?: boolean;
+  /** An answer still on screen that this one takes the place of. */
+  readonly replaces?: LiveTurn | undefined;
   readonly utteranceId?: string | undefined;
   readonly trigger: LiveTurnTrigger;
   readonly question: string;
@@ -35,6 +43,7 @@ export interface TurnRun {
   readonly ask: AnswerAsk;
   readonly model: LiveAnswerModel;
   readonly session: LiveSession;
+  readonly replaces?: LiveTurn | undefined;
 }
 
 /**
@@ -54,7 +63,9 @@ function promptFor(
     ...READ_LIMIT,
     completedOnly: true,
   });
-  const turns = read.turns.filter((turn) => turn.answer.length > 0);
+  const turns = read.turns.filter(
+    (turn) => turn.answer.length > 0 && turn.id !== run.turn.id,
+  );
   const limits = LIVE_ANSWER_WINDOW.forModel(
     (run.model.contextWindowTokens ?? 128_000) * deps.share,
   );
@@ -94,6 +105,9 @@ function promptFor(
     lines: sent.rest,
     trigger: run.ask.trigger,
     question: run.ask.question,
+    missingImage: run.ask.missingImage,
+    mayLook: run.ask.mayLook,
+    mayDecline: run.ask.mayDecline,
     images: run.ask.images,
   });
 }

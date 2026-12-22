@@ -1,11 +1,12 @@
 import type { LiveCoachingBridge } from "./coaching";
 import type { LiveMeetingTabAction } from "./meeting";
-import type { LiveHistoryQuery, LiveReviewPage } from "./history";
+import type { LiveHistoryQuery, LiveOverview, LiveReviewPage } from "./history";
 import type { LiveDiagnosticBridge } from "./diagnostics";
 import {
+  LIVE_CONTEXT_LIMIT,
   LiveInterviewSchema,
   type LiveInterviewEntry,
-  type LiveRoundTarget,
+  type LiveOpenTarget,
   type LiveSentApplication,
   type LivePrepare,
 } from "./interview";
@@ -20,7 +21,6 @@ import type { LiveJobLink, LiveSession, LiveSessionRecord } from "./session";
 import { LIVE_IMAGE_MAX_BYTES, LiveSpeakerSchema } from "./session";
 import type {
   LiveAssistantSettings,
-  LiveWindowChoice,
   LiveAssistantSettingsPatch,
   LiveHotkeyAction,
 } from "./settings";
@@ -30,6 +30,8 @@ export const LivePinSchema = z
   .object({
     kind: z.enum(["answer", "brief", "company", "roles", "prep"]),
     title: z.string().min(1).max(16000),
+    /** Who asked, above a pinned answer's question. */
+    asked: z.string().max(200).optional(),
     detail: z.string().max(64000).optional(),
     answer: z.string().max(256000).optional(),
   })
@@ -59,7 +61,10 @@ export const LivePopupCommandSchema = z.union([
         "collapse",
         "expand",
         "settings",
+        "all-settings",
+        "menu",
         "end",
+        "notes",
       ]),
     })
     .strict(),
@@ -100,7 +105,7 @@ export const LiveStartSessionInputSchema = z.object({
   includePrep: z.boolean().default(false),
   includeSummaries: z.boolean().default(false),
   title: z.string().trim().max(200).default(""),
-  context: z.string().trim().max(4_000).default(""),
+  context: z.string().trim().max(LIVE_CONTEXT_LIMIT).default(""),
 });
 export type LiveStartSessionInput = z.input<typeof LiveStartSessionInputSchema>;
 
@@ -121,6 +126,9 @@ export const LiveAnswerDraftSchema = z.object({
 });
 export type LiveAnswerDraft = z.infer<typeof LiveAnswerDraftSchema>;
 
+/** The question to send with a whole-tab screenshot; empty uses recent speech. */
+export const LiveScreenshotQuestionSchema = z.string().trim().max(16_000);
+
 export const LiveAskInputSchema = z
   .object({
     question: z.string().trim().max(16_000).default(""),
@@ -130,6 +138,15 @@ export const LiveAskInputSchema = z
     message: "Type a question or attach an image.",
   });
 export type LiveAskInput = z.input<typeof LiveAskInputSchema>;
+
+/** Changes the meeting picture on a suggestion. */
+export const LiveSuggestionPictureInputSchema = z.strictObject({
+  id: NonEmptyStringSchema,
+  action: z.enum(["remove", "retry", "whole-tab"]),
+});
+export type LiveSuggestionPictureInput = z.infer<
+  typeof LiveSuggestionPictureInputSchema
+>;
 
 /** Sends a suggestion; a `question` that differs from it records the turn as edited. */
 export const LiveSendSuggestionInputSchema = z.object({
@@ -176,7 +193,13 @@ export interface LiveExportResult {
 /** `window.nestor.liveAssistant`: the only way a window reaches Live Assistant. */
 export interface DesktopLiveAssistantBridge
   extends LiveDiagnosticBridge, LiveCoachingBridge {
-  attachMeetingWindow(input: LiveWindowChoice): Promise<void>;
+  suggestionPicture(input: LiveSuggestionPictureInput): Promise<void>;
+  /** Takes a screenshot and puts it in the chat box. Nothing is sent. */
+  addScreenshot(): Promise<void>;
+  /** One screenshot of the whole meeting tab, despite "Send only the shared screen". */
+  screenshotWholeTab(question: string): Promise<void>;
+  /** Images of a turn or suggestion of the current call. Empty once the call ends. */
+  readTurnImages(turnId: string): Promise<readonly LiveImageInput[]>;
   meetingTab(action: LiveMeetingTabAction): Promise<void>;
   listMeetingWindows(): Promise<readonly LiveMeetingWindow[]>;
   selectMeetingWindow(token: string | null): Promise<void>;
@@ -187,11 +210,16 @@ export interface DesktopLiveAssistantBridge
   readPins(): Promise<LivePinGroup | null>;
   onPinChange(listener: (change: LivePinChange) => void): () => void;
   prepare(input: LivePrepare): Promise<void>;
+  /** The readable text of a page the person pasted a link to. */
+  readLink(url: string): Promise<string>;
+  overview(): Promise<LiveOverview>;
   openPosting(url: string): Promise<void>;
   linkJob(input: LiveLinkJob): Promise<void>;
   listInterviews(): Promise<LiveInterviewEntry[]>;
+  /** Opens a scheduled interview's meeting link in the default browser. */
+  openMeeting(url: string): Promise<void>;
   sentApplication(jobId: number): Promise<LiveSentApplication | null>;
-  onOpenRound(listener: (target: LiveRoundTarget) => void): () => void;
+  onOpenRound(listener: (target: LiveOpenTarget) => void): () => void;
   searchJobs(
     input: LiveJobSearch,
   ): Promise<{ rows: LiveJobLink[]; nextCursor: string | null }>;

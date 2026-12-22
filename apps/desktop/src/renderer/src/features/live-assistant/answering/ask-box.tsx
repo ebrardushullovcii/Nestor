@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { MeetingMessages } from "./meeting-messages";
 import { shortcutHint } from "../settings/shortcut-labels";
 import {
@@ -6,10 +7,13 @@ import {
   useImages,
 } from "./image-attachments";
 import { useAnswerDraft } from "./use-answer-draft";
-import { SendNote } from "./chat-parts";
+import { AnswerContext } from "./answer-context";
+import { useLiveValue } from "../state/live-store";
 import { ModelSwitch } from "./model-switch";
 import { SendHorizontal } from "lucide-react";
 import {
+  useEffect,
+  useRef,
   useState,
   type ClipboardEvent,
   type FormEvent,
@@ -25,7 +29,17 @@ import {
 /** Type a question, attach or paste images, or answer from a screenshot. */
 function useQuestion() {
   const { question, setQuestion, failed } = useAnswerDraft();
-  const { images, setImages, attach: readImages, reading } = useImages();
+  const { images, setImages, attach: readImages, add, reading } = useImages();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const shot = useLiveValue((view) => view.draftImage);
+  const last = useRef(shot);
+  useEffect(() => {
+    if (!shot || last.current === shot) return;
+    last.current = shot;
+    add(shot);
+    // The next thing to do is type about it.
+    field.current?.focus();
+  }, [shot, add]);
   const [error, setError] = useState<string | null>(null);
   const empty = reading || (!question.trim() && images.length === 0);
 
@@ -52,6 +66,7 @@ function useQuestion() {
       attach([...event.clipboardData.files]);
   };
   return {
+    field,
     images,
     setImages,
     attach,
@@ -66,7 +81,7 @@ function useQuestion() {
   };
 }
 
-export function AskBox(props: { disabled: boolean; compact?: boolean }) {
+export function AskBox(props: { disabled: boolean }) {
   const draft = useQuestion();
   const { images, error, empty, submit } = draft;
   const attachments = (
@@ -100,8 +115,8 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
           <AttachImageButton disabled={props.disabled} onFiles={draft.attach} />
         </InputGroupAddon>
         <InputGroupTextarea
+          ref={draft.field}
           aria-label="Question"
-          title={shortcutHint("New line", "Shift+Enter")}
           maxLength={16000}
           rows={1}
           className="max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-short:max-h-11"
@@ -110,26 +125,34 @@ export function AskBox(props: { disabled: boolean; compact?: boolean }) {
           onKeyDown={draft.onKeyDown}
           onPaste={draft.onPaste}
           placeholder={
-            props.compact ? "Ask or paste an image" : "Ask a question"
+            images.length ? "Ask about the picture" : "Ask a question"
           }
           value={draft.question}
         />
         <InputGroupAddon align="inline-end">
-          <InputGroupButton
-            type="submit"
-            variant="primary"
-            size="icon-sm"
-            aria-label="Ask"
-            title={shortcutHint("Send question", "Enter")}
-            disabled={props.disabled || empty}
+          <HintTip
+            content={[
+              shortcutHint("Send", "Enter"),
+              shortcutHint("New line", "Shift+Enter"),
+            ].join(", ")}
+            side="top"
+            align="end"
           >
-            <SendHorizontal />
-          </InputGroupButton>
+            <InputGroupButton
+              type="submit"
+              variant="primary"
+              size="icon-sm"
+              aria-label="Ask"
+              disabled={props.disabled || empty}
+            >
+              <SendHorizontal />
+            </InputGroupButton>
+          </HintTip>
         </InputGroupAddon>
       </InputGroup>
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="@container flex min-w-0 items-center gap-1">
         <ModelSwitch />
-        <SendNote />
+        <AnswerContext />
       </div>
     </form>
   );

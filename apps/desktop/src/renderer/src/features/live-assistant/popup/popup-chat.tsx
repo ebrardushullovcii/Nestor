@@ -1,119 +1,105 @@
-import { MeetingIndicator } from "../meeting/meeting-controls";
-import { activeShortcut } from "../settings/shortcut-labels";
-import { CurrentQuestion } from "../answering/current-question";
-import {
-  memo,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  type RefObject,
-} from "react";
+import { ArrowDown } from "lucide-react";
+import { memo, useMemo, useRef } from "react";
+import { Button } from "@renderer/components/ui/button";
 import {
   MessageScroller,
-  MessageScrollerButton,
   MessageScrollerContent,
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
-  useMessageScroller,
 } from "@renderer/components/ui/message-scroller";
-import { cn } from "@renderer/lib/utils";
-import type { LiveTurn, LiveMeetingState } from "@nestor/contracts";
+import type { LiveTranscriptLine, LiveTurn } from "@nestor/contracts";
+import { MeetingBar } from "../meeting/meeting-bar";
+import { activeShortcut } from "../settings/shortcut-labels";
+import { CurrentQuestion } from "../answering/current-question";
+import { hasInterviewer } from "../answering/asked-by";
 import { useLiveValue } from "../state/live-store";
 import { AskBox } from "../answering/ask-box";
 import { SuggestionList } from "../answering/suggestion-list";
 import { TurnCard } from "../session/turn-card";
-import { QuestionRail, railTurns } from "./question-rail";
-import { ModelHandoff } from "../answering/chat-parts";
-import { modelLabel } from "../answering/model-choices";
+import { useFollowNewest } from "./follow-newest";
+import { QuestionRail } from "./question-rail";
+import { ShortcutNotice } from "./shortcut-notice";
 
 const Message = memo(TurnCard);
 const Suggestions = memo(SuggestionList);
 const Composer = memo(AskBox);
 
-/** Back to the bottom, and following it, whenever the person sends a question. */
-function FollowSent({ last }: { last: LiveTurn | undefined }) {
-  const { scrollToEnd } = useMessageScroller();
-  const send =
-    last?.trigger === "screenshot" ||
-    last?.trigger === "typed" ||
-    last?.trigger === "suggestion";
-  const sentId = send ? last.id : undefined;
-  useLayoutEffect(() => {
-    if (sentId) scrollToEnd();
-  }, [sentId, scrollToEnd]);
-  return null;
-}
+/** The name the transcript has for the speech this turn answers. */
+const speakerOf = (turn: LiveTurn, lines: readonly LiveTranscriptLine[]) =>
+  turn.utteranceId
+    ? lines.findLast((line) => line.utteranceId === turn.utteranceId)
+        ?.speakerName
+    : undefined;
 
-/** Dragging the scrollbar back to the bottom follows new text again, as the wheel does. */
-function FollowAtEnd({ list }: { list: RefObject<HTMLDivElement | null> }) {
-  const { scrollToEnd } = useMessageScroller();
-  useEffect(() => {
-    const pane = list.current;
-    if (!pane) return;
-    const release = () => {
-      if (pane.scrollHeight - pane.clientHeight - pane.scrollTop < 24)
-        scrollToEnd();
-    };
-    pane.addEventListener("pointerup", release);
-    return () => pane.removeEventListener("pointerup", release);
-  }, [list, scrollToEnd]);
-  return null;
-}
-
-/**
- * The answers, following streaming text only while the reader is at the
- * bottom (24 px, as before). Items render in full so the rail's jumps land.
- */
-function AnswerList(props: { turns: readonly LiveTurn[]; empty: boolean }) {
+/** Questions and answers, resting on the newest one. */
+function AnswerList(props: { turns: readonly LiveTurn[]; empty: string }) {
   const { turns } = props;
   const list = useRef<HTMLDivElement>(null);
-  const railed = railTurns(turns).length > 1;
+  const lines = useLiveValue((view) => view.lines) ?? [];
+  const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
+  const newest = turns.findLast((turn) => turn.status !== "skipped");
+  const { behind, catchUp } = useFollowNewest(list, newest);
   return (
-    <MessageScrollerProvider autoScroll scrollEdgeThreshold={24}>
-      <FollowSent last={turns.at(-1)} />
-      <FollowAtEnd list={list} />
+    <MessageScrollerProvider>
       <MessageScroller>
         <MessageScrollerViewport
           ref={list}
           aria-label="Questions and answers"
-          data-scroll-gutter="none"
+          // Lines leaving the pane fade instead of being sliced.
+          className="[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--fade-bottom,0px)),transparent)]"
         >
           <MessageScrollerContent
             // A log, but never read aloud on its own: the other side of the call could hear it.
             aria-live="off"
-            // Room on the right for the question rail.
-            className={cn("py-1 pl-0.5", railed ? "pr-6" : "pr-0.5")}
+            className="gap-6 py-2"
           >
             {props.empty ? (
-              <p className="text-sm text-muted-foreground">
-                Ask a question or attach an image.
-              </p>
+              <p className="text-sm text-muted-foreground">{props.empty}</p>
             ) : null}
-            {turns.map((turn, at) => {
-              const from = handoffFrom(turns, at);
-              return (
-                <MessageScrollerItem
-                  key={turn.id}
-                  messageId={turn.id}
-                >
-                  {from ? <Handoff turn={turn} from={from} /> : null}
-                  <Message turn={turn} />
-                </MessageScrollerItem>
-              );
-            })}
+            {turns.map((turn) => (
+              <MessageScrollerItem key={turn.id} messageId={turn.id}>
+                <Message
+                  turn={turn}
+                  name={speakerOf(turn, lines)}
+                  interviewer={interviewer}
+                  older={turn !== newest}
+                />
+              </MessageScrollerItem>
+            ))}
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        <QuestionRail turns={turns} list={list} />
-        <MessageScrollerButton />
+        {behind ? (
+          <Button
+            type="button"
+            size="xs"
+            className="absolute bottom-1 left-1/2 -translate-x-1/2 shadow-sm"
+            onClick={catchUp}
+          >
+            <ArrowDown />
+            New answer
+          </Button>
+        ) : null}
       </MessageScroller>
+      <QuestionRail turns={turns} list={list} />
     </MessageScrollerProvider>
   );
 }
 
-export function AnswerChat({ compact = false }: { compact?: boolean }) {
-  const captureLabel = useLiveValue((view) => attachmentLabel(view.meeting));
-  const turns = useLiveValue((view) => view.turns);
+const EMPTY = {
+  automatic: "Answers appear here by themselves when they ask something.",
+  suggest: "Their questions appear here. Press Answer to get one.",
+  manual: "Press Answer now, or type a question below.",
+} as const;
+
+/** Small talk Nestor chose not to answer stays in the transcript and in Review. */
+const worthShowing = (turn: LiveTurn) =>
+  turn.status !== "skipped" || turn.trigger !== "detected_question";
+
+export function AnswerChat() {
+  const mode = useLiveValue((view) => view.settings.questions.mode);
+  const all = useLiveValue((view) => view.turns);
+  const turns = useMemo(() => all?.filter(worthShowing), [all]);
   const suggestions = useLiveValue((view) => view.suggestions);
   const sendShortcut = useLiveValue((view) =>
     activeShortcut(view, "send_suggestion"),
@@ -121,63 +107,31 @@ export function AnswerChat({ compact = false }: { compact?: boolean }) {
   const dismissShortcut = useLiveValue((view) =>
     activeShortcut(view, "dismiss_suggestion"),
   );
-  if (!turns || !suggestions) return null;
+  if (!turns || !suggestions || !mode) return null;
+  const waiting = suggestions.length > 0;
   return (
     <>
-      <MeetingIndicator />
-      <section aria-label="Answer chat" className="relative min-h-12 flex-1">
+      <MeetingBar />
+      <ShortcutNotice />
+      {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}
+      <section aria-label="Answer chat" className="relative -mr-2 min-h-12 flex-1">
         <AnswerList
           turns={turns}
-          empty={!turns.length && !suggestions.length}
+          empty={turns.length || waiting ? "" : EMPTY[mode]}
         />
       </section>
       <div
-        data-scroll-gutter="none"
-        className="grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden [overflow-wrap:anywhere] popup-short:max-h-[clamp(4.75rem,calc(100dvh-17rem),7rem)] popup-short:[overflow-anchor:none]"
+        className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:max-h-[clamp(4.75rem,calc(100dvh-14rem),7.25rem)] popup-short:[overflow-anchor:none]"
       >
-        {compact ? <CurrentQuestion /> : null}
         <Suggestions
           suggestions={suggestions}
-          captureLabel={captureLabel}
           sendShortcut={sendShortcut}
           dismissShortcut={dismissShortcut}
         />
-        {compact ? null : <CurrentQuestion />}
+        {/* Nothing else shows what "Answer" would answer in this mode. */}
+        {mode === "manual" ? <CurrentQuestion /> : null}
       </div>
-      <Composer compact={compact} disabled={false} />
+      <Composer disabled={false} />
     </>
   );
-}
-
-/** The model before this turn, when this turn is the first answer from a different one. */
-function handoffFrom(turns: readonly LiveTurn[], at: number) {
-  const turn = turns[at];
-  if (!turn || turn.status === "skipped" || !turn.model) return null;
-  const before = turns
-    .slice(0, at)
-    .findLast((item) => item.status !== "skipped" && item.model);
-  return before && before.model !== turn.model ? before.model : null;
-}
-
-function Handoff({ turn, from }: { turn: LiveTurn; from: string }) {
-  const state =
-    turn.status === "failed"
-      ? "failed"
-      : turn.status === "streaming" && !turn.answer
-        ? "pending"
-        : "done";
-  return (
-    <ModelHandoff
-      from={modelLabel(from)}
-      to={modelLabel(turn.model)}
-      state={state}
-    />
-  );
-}
-
-function attachmentLabel(meeting?: LiveMeetingState | null) {
-  if (!meeting || meeting.disconnected) return;
-  return meeting.viewCount === undefined
-    ? "Include screenshot · " + meeting.title
-    : "Include recent views · " + meeting.title;
 }

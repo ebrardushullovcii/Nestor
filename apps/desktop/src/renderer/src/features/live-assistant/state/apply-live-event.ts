@@ -3,14 +3,22 @@ import {
   type LiveAssistantEvent,
   type LiveAssistantState,
   type LiveLaneState,
+  type LiveSightProblem,
+  type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
 } from "@nestor/contracts";
+import { renameLines } from "./rename-lines";
+
+/** Why a screenshot failed, with the question to send again. */
+type ScreenshotProblem = LiveSightProblem & { question: string };
 
 /** What a window shows: main's state plus each lane's latest report. */
 export interface LiveViewState extends LiveAssistantState {
   readonly windowHidden?: boolean;
-  readonly screenshotError?: string | null;
+  readonly screenshotProblem?: ScreenshotProblem | null;
+  /** The last picture added to this window's chat box; a new object each time. */
+  readonly draftImage?: LiveImageInput;
   readonly captionSpeaker?: string | null | undefined;
   readonly captions: Partial<Record<LiveSpeaker, string>>;
   readonly lanes: Readonly<Partial<Record<LiveSpeaker, LiveLaneState>>>;
@@ -55,7 +63,7 @@ const inCall = (state: LiveViewState, sessionId: string) =>
   sessionId === state.session?.id;
 
 function unavailable(meeting: NonNullable<LiveViewState["meeting"]>) {
-  return meeting.disconnected || meeting.detail || meeting.mixed;
+  return meeting.blocked || meeting.mixed;
 }
 
 // Silence often precedes the final caption. A conflicting name or overlap
@@ -106,8 +114,15 @@ const HANDLERS: Handlers = {
   }),
   "screenshot-error": (state, event) => ({
     ...state,
-    screenshotError: event.message,
+    screenshotProblem: event.message
+      ? {
+          message: event.message,
+          question: event.question ?? "",
+          ...(event.fix ? { fix: event.fix } : {}),
+        }
+      : null,
   }),
+  "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
   layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
   toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
   "question-preview": (state, event) => ({
@@ -160,7 +175,7 @@ const HANDLERS: Handlers = {
           ...state,
           session: event.session,
           checklists: {},
-          screenshotError: null,
+          screenshotProblem: null,
           meeting: null,
           answerContext: null,
           draft: null,
@@ -219,18 +234,4 @@ export function applyLiveEvent(
     event: LiveAssistantEvent,
   ) => LiveViewState;
   return handle(state, event);
-}
-
-export function renameLines(
-  lines: LiveAssistantState["lines"],
-  id: string,
-  name: string,
-) {
-  return lines.map((line) => {
-    if (line.id !== id) return line;
-    const next = { ...line };
-    if (name) next.speakerName = name;
-    else delete next.speakerName;
-    return next;
-  });
 }

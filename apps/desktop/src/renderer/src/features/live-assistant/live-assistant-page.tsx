@@ -11,9 +11,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import type { ReactNode } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
 import { callStatus } from "./session/call-status";
-import { OpenAutomation } from "./settings/automation";
 import { OpenSettings } from "./settings/open-settings";
-import type { AutomationKey } from "./settings/automation-options";
 import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
 import { CallLeaveGuard } from "./session/call-leave-guard";
@@ -26,7 +24,8 @@ import { LiveAssistantHeader } from "./shell/live-assistant-header";
 import { WorkspaceNavigation } from "./shell/workspace-navigation";
 import { ShortcutGuide } from "./shell/shortcut-guide";
 import type { LiveViewState } from "./state/apply-live-event";
-import { InterviewOverview } from "./schedule/schedule-overview";
+import { OverviewPage } from "./schedule/overview-page";
+import { SchedulePage } from "./schedule/schedule-page";
 import {
   useCallWorkspace,
   type CallWorkspace,
@@ -54,14 +53,8 @@ function Workspace(props: WorkspaceProps) {
   );
   const active = !!view.session;
 
-  const [focus, setFocus] = useState<AutomationKey>();
-  useEffect(() => {
-    if (!workspace.settingsOpen) setFocus(undefined);
-  }, [workspace.settingsOpen]);
   useReviewAfterCall(view, workspace);
-  const settings = (id: SettingsSectionId, key?: AutomationKey) => {
-    setFocus(key);
-
+  const settings = (id: SettingsSectionId) => {
     close();
     setSection(id);
     setTab("settings");
@@ -70,19 +63,16 @@ function Workspace(props: WorkspaceProps) {
     <>
       <div className="flex flex-1 min-h-0 flex-col">
         <OpenSettings.Provider value={settings}>
-          <OpenAutomation.Provider value={(key) => settings("automation", key)}>
-            <CallLeaveGuard view={view} />
-            {tab === "interviews" ? (
-              <InterviewOverview {...nav} rail={rail} />
-            ) : null}
-            <CallScreens
-              rail={rail}
-              view={view}
-              workspace={workspace}
-              settings={settings}
-              capture={capture}
-            />
-          </OpenAutomation.Provider>
+          <CallLeaveGuard view={view} />
+          {tab === "interviews" ? <OverviewPage {...nav} /> : null}
+          {tab === "schedule" ? <SchedulePage {...nav} rail={rail} /> : null}
+          <CallScreens
+            rail={rail}
+            view={view}
+            workspace={workspace}
+            settings={settings}
+            capture={capture}
+          />
         </OpenSettings.Provider>
       </div>
       {workspace.settingsOpen ? (
@@ -95,7 +85,6 @@ function Workspace(props: WorkspaceProps) {
               active={active}
               settings={view.settings}
               status={view.status}
-              focus={focus}
               section={section}
               select={setSection}
             />
@@ -122,7 +111,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
     snapshot.status === "ready" ? snapshot.view.historyVersion : 0,
   );
   const { tab, select, nav } = workspace;
-  useOpenRound(nav);
+  useOpenRound(workspace);
   const sidebar = useWorkspaceSidebar(
     "nestor.live-assistant.sidebar-collapsed",
     899,

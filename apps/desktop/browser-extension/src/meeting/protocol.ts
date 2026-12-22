@@ -88,5 +88,7 @@ export function parseCommand(
       ...(value.sample === true && uuid(value.since)
         ? { since: value.since }
         : {}),
+      ...(value.whole === true ? { whole: true } : {}),
+      ...(value.reasons === true ? { reasons: true } : {}),
     };
 }
