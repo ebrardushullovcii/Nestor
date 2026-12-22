@@ -31,6 +31,7 @@ import {
   HAS_WRITTEN_READY_RESUME,
   SHORTLIST_STATUS,
   shortlistStatusJoins,
+  shortlistStatusOf,
 } from "./shortlist-status";
 import {
   APPLICATION_STATUS_VIEW,
@@ -927,13 +928,22 @@ export function createResumeStore(store: JobStore): ResumeStore {
     },
 
     shortlistApplications(ids) {
+      // Each application's reason is set down once, then its place in the
+      // list is read from it: the same status the list's filter files it
+      // under, without asking the rule a second time.
       const rows = sql(
-        `SELECT a.job_id, a.id, s.reason, a.error, a.updated_at,
-           (j.stage_at > a.updated_at
-             OR COALESCE((SELECT r.approved_at FROM resumes r WHERE r.job_id = a.job_id), 0) > a.updated_at) AS superseded
-         FROM applications a JOIN jobs j ON j.id = a.job_id
-         JOIN ${APPLICATION_STATUS_VIEW} s ON s.job_id = a.job_id
-         WHERE a.job_id IN (SELECT value FROM json_each(?)) AND s.archived = 0`,
+        `WITH page AS MATERIALIZED (
+           SELECT a.id AS id, s.reason AS reason
+           FROM applications a JOIN ${APPLICATION_STATUS_VIEW} s ON s.job_id = a.job_id
+           WHERE a.job_id IN (SELECT value FROM json_each(?)) AND s.archived = 0
+         )
+         SELECT a.job_id, a.id, page.reason, a.error, a.updated_at,
+           (j.stage_at > a.updated_at OR COALESCE(r.approved_at, 0) > a.updated_at) AS superseded,
+           ${shortlistStatusOf("page.reason")} AS shortlist_status
+         FROM page JOIN applications a ON a.id = page.id
+         JOIN jobs j ON j.id = a.job_id
+         LEFT JOIN resumes r ON r.job_id = a.job_id
+         LEFT JOIN tracker t ON t.job_id = a.job_id`,
       ).all(JSON.stringify(ids)) as {
         job_id: number;
         id: number;
@@ -941,6 +951,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
         error: string | null;
         updated_at: number;
         superseded: number;
+        shortlist_status: ShortlistStatus;
       }[];
       return new Map(
         rows.flatMap((row) => {
@@ -965,6 +976,10 @@ export function createResumeStore(store: JobStore): ResumeStore {
                       id: row.id,
                       reason,
                       ...(row.superseded ? { superseded: true as const } : {}),
+                      ...(row.shortlist_status === "stopped" ||
+                      row.shortlist_status === "not_sent"
+                        ? { shown: true as const }
+                        : {}),
                     },
                   }
                 : {

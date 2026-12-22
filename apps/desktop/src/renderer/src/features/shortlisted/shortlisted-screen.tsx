@@ -58,12 +58,11 @@ import {
 } from "@renderer/features/job-lists";
 
 import {
-  applicationBadge,
   applyFailed,
-  endedApplicationLabel,
+  endedLabelOf,
   canApplyToJob,
   selectedApplyTitle,
-  describeResume,
+  shortlistedBadge,
   LEVEL_HINT,
   LEVEL_LABEL,
   POSTING_LABEL,
@@ -2078,6 +2077,7 @@ export function ShortlistedScreen() {
             <div className="min-h-0 flex-1">
               <ResumePane
                 application={displayedRow?.application ?? null}
+                endedLabel={displayedRow ? endedLabelOf(displayedRow) : undefined}
                 sendsAutomatically={sendsAutomatically}
                 canApply={displayedRow ? canApplyToJob(displayedRow) : undefined}
                 employerNeedsYou={displayedRow?.employerNeedsYou ?? null}
@@ -2299,11 +2299,6 @@ export function ShortlistedScreen() {
                 {...state}
                 approvedSettled={settledHere?.row.id === row.id}
                 pinnedLink={pinnedLink && row.id === linkedId}
-                stopLabel={
-                  tab === "resume" && row.endedApplication
-                    ? endedApplicationLabel(row.endedApplication)
-                    : undefined
-                }
                 onActivate={openRow}
                 onDemand={Boolean(list.statusCounts?.on_demand)}
                 onToggle={toggle}
@@ -2720,19 +2715,21 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
     /** Just approved with Approve (A): settled in place until the person moves on. */
     approvedSettled?: boolean;
     pinnedLink?: boolean;
-    stopLabel?: string | undefined;
     onActivate: (id: number) => void;
     onToggle: (id: number, shiftKey: boolean) => void;
   },
 ) {
   const { row } = props;
-  // An application waiting for its resume to be approved shows the resume's
-  // own status: what to approve is the row's subject here.
-  const status = row.application && row.application.lane !== "awaiting_approval"
-    ? applicationBadge(row.application)
-    : props.stopLabel && row.resume?.approvedAt
-      ? { label: props.stopLabel, tone: "neutral" as const }
-      : describeResume(row.resume, canApplyToJob(row), props.onDemand);
+  // The same badge the job's pane shows.
+  const status = shortlistedBadge(
+    {
+      application: row.application,
+      resume: row.resume,
+      endedLabel: endedLabelOf(row),
+    },
+    canApplyToJob(row),
+    props.onDemand,
+  );
   const showStatus = !TAB_NAMES.has(status.label);
   const employerBlockerLabel = row.employerNeedsYou
     ? row.employerNeedsYou.openTaskCount === 1

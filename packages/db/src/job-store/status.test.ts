@@ -1051,6 +1051,41 @@ it("counts each stage within the search a stage chip keeps", () => {
   expect(tracker.list({ company, limit: 1 }).matchingCounts!.needs_you).toBe(1);
 });
 
+it("names an ended application on its Shortlisted row exactly when the list files the job under it", () => {
+  const approved: Resume = { level: "tailored", state: "ready", approved: true };
+  const cases: Case[] = [
+    // To review, each with a ready Tailored resume.
+    { name: "blocked", state: "stopped", disposition: "blocked", error: "The site refused this browser.", lane: "not_sent", reason: "blocked" },
+    { name: "a legacy ready row that declined", state: "ready", error: "Did not apply: the role is on site.", lane: "not_sent", reason: "declined" },
+    { name: "marked not sent by the person", state: "stopped", error: APPLICATION_NOT_SENT_BY_PERSON, receipt: "not_sent", lane: "not_sent", reason: "reported_not_sent" },
+    { name: "stopped while its resume is rewritten", state: "stopped", error: "Declined.", resume: { level: "tailored", state: "writing" }, lane: "not_sent", reason: "stopped" },
+    // Approved since the application ended: the ending is history.
+    { name: "skipped, then approved again", stage: "resume", state: "stopped", disposition: "skipped", error: "Skipped.", resume: approved, lane: "not_sent", reason: "skipped" },
+    // In play or failed: the application itself leads the row.
+    { name: "could not apply", state: "failed", error: "The page did not load.", lane: "not_sent", reason: "failed" },
+    { name: "an open question", state: "needs_you", items: [{}], lane: "needs_you", reason: "question" },
+  ];
+  const store = open(cases);
+  const ids = cases.map((_entry, index) => index + 1);
+  const rows = createResumeStore(store).shortlistApplications(ids);
+  const filed = new Set<number>();
+  for (const stage of ["shortlisted", "resume"] as const)
+    for (const shortlistStatus of ["stopped", "not_sent"] as const)
+      for (const row of store.listJobs({ stage, shortlistStatus, limit: 50 }).rows)
+        filed.add(row.id);
+  expect([...filed].sort((a, b) => a - b)).toEqual([1, 2, 3]);
+  for (const id of ids)
+    expect([cases[id - 1]!.name, rows.get(id)?.endedApplication?.shown === true]).toEqual([
+      cases[id - 1]!.name,
+      filed.has(id),
+    ]);
+  // The other four are not an ended application to name: a resume that has
+  // more to say, an approval since, and two applications that lead themselves.
+  expect(ids.map((id) => rows.get(id)?.application?.reason ?? null)).toEqual([
+    null, null, null, null, null, "failed", "question",
+  ]);
+});
+
 it("keeps an archived application out of Shortlisted and Home", () => {
   // Two approved jobs. Apply could not finish one; the other's posting was
   // found closed. Each shows on Shortlisted until the person archives it.

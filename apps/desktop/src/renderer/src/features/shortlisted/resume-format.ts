@@ -219,12 +219,50 @@ export function applyFailed(
 }
 
 /**
- * How a job's earlier application ended, beside its approved resume:
- * "Skipped", or "Previously skipped" once the job was approved again.
+ * How a job's earlier application ended: "Skipped", or "Previously skipped"
+ * once the job was approved or shortlisted again.
  */
 export function endedApplicationLabel(
   ended: ShortlistedEndedApplication,
 ): string {
   const { label } = describeApplicationStatus(ended);
   return ended.superseded ? `Previously ${label.toLowerCase()}` : label;
+}
+
+/**
+ * The ending a job's row and pane name, if any: where the list files the
+ * job under that ending (on either tab), and beside an approved resume once
+ * the job was approved again.
+ */
+export function endedLabelOf(
+  row: Pick<ShortlistedRow, "endedApplication" | "resume">,
+): string | undefined {
+  const ended = row.endedApplication;
+  if (!ended) return undefined;
+  return ended.shown || (ended.superseded && row.resume?.approvedAt)
+    ? endedApplicationLabel(ended)
+    : undefined;
+}
+
+/**
+ * A Shortlisted job's badge, the same in its row and in its pane. Its
+ * application says where it stands while one is in play; one that waits for
+ * its resume to be approved leaves the word to the resume, since what to
+ * approve is the subject here. Then an earlier application's ending, then
+ * the resume.
+ */
+export function shortlistedBadge(
+  job: {
+    application: Pick<ShortlistedApplication, "lane" | "reason"> | null | undefined;
+    resume: (ResumeStatus & { level: ResumeLevel }) | null;
+    endedLabel?: string | undefined;
+  },
+  canApply: boolean,
+  onDemand = false,
+): { label: string; tone: BadgeTone; detail: string | null } {
+  if (job.application && job.application.lane !== "awaiting_approval")
+    return { ...applicationBadge(job.application), detail: null };
+  if (job.endedLabel)
+    return { label: job.endedLabel, tone: "neutral", detail: null };
+  return describeResume(job.resume, canApply, onDemand);
 }

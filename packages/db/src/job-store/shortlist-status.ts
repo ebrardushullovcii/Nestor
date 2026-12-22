@@ -151,11 +151,12 @@ function shortlistStatusOfApplication(reason: ApplicationReason): string | null 
  */
 const NO_APPLICATION_IN_PLAY = "(t.job_id IS NULL OR t.archived_at IS NOT NULL)";
 
-const APPLICATION_HALF = `CASE CASE WHEN ${NO_APPLICATION_IN_PLAY} THEN NULL ELSE ${APPLICATION_REASON_SQL} END
+/** What the application says, from its `reason` (an SQL expression; null when none is in play). */
+const applicationHalf = (reason: string) => `CASE ${reason}
   ${applicationReasonValues
-    .flatMap((reason) => {
-      const status = shortlistStatusOfApplication(reason);
-      return status ? [`WHEN '${reason}' THEN ${status}`] : [];
+    .flatMap((value) => {
+      const status = shortlistStatusOfApplication(value);
+      return status ? [`WHEN '${value}' THEN ${status}`] : [];
     })
     .join("\n  ")}
 END`;
@@ -192,6 +193,18 @@ const APPLICATION_SHORTLIST_STATUSES = [
 ] as const satisfies readonly ShortlistStatus[];
 
 /**
+ * A Shortlisted job's status from its application's `reason` (an SQL
+ * expression, null when no application is in play), for a job `j`, its
+ * resume `r`, its application `a` and its tracker row `t`. A reader that
+ * already holds the reason hands it over, so the rule is not asked twice.
+ */
+export const shortlistStatusOf = (reason: string) => `CASE ${applicationHalf(reason)}
+  ${APPLICATION_SHORTLIST_STATUSES.map((status) => `WHEN '${status}' THEN '${status}'`).join(" ")}
+  WHEN '~ended' THEN ${resumeHalf(true)}
+  ELSE ${resumeHalf(false)}
+END`;
+
+/**
  * A Shortlisted job's status, for a job `j`, its resume `r`, its application
  * `a` and its tracker row `t` (each LEFT JOINed; a query that selects this
  * joins all four). Each application and resume is unique by job id. The
@@ -199,11 +212,9 @@ const APPLICATION_SHORTLIST_STATUSES = [
  * action to apply is separate: some failed applications and interrupted
  * reads can be retried.
  */
-export const SHORTLIST_STATUS = `CASE ${APPLICATION_HALF}
-  ${APPLICATION_SHORTLIST_STATUSES.map((status) => `WHEN '${status}' THEN '${status}'`).join(" ")}
-  WHEN '~ended' THEN ${resumeHalf(true)}
-  ELSE ${resumeHalf(false)}
-END`;
+export const SHORTLIST_STATUS = shortlistStatusOf(
+  `CASE WHEN ${NO_APPLICATION_IN_PLAY} THEN NULL ELSE ${APPLICATION_REASON_SQL} END`,
+);
 
 /** The joins `SHORTLIST_STATUS` reads, for a job row aliased `job`. */
 export const shortlistStatusJoins = (job: string) => `LEFT JOIN resumes r ON r.job_id = ${job}.id

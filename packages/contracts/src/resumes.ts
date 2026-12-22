@@ -181,6 +181,13 @@ export const ShortlistedEndedApplicationSchema = z.object({
   id: z.number().int().positive(),
   reason: ApplicationReasonSchema,
   superseded: z.literal(true).optional(),
+  /**
+   * The list files this job under "Stopped or skipped" or "Marked as not
+   * sent" because of this ending, so its row and its pane say so too, on
+   * either tab. Absent while the resume has more to say first (it is being
+   * written, failed, or waits for approval) or the job was approved again.
+   */
+  shown: z.literal(true).optional(),
 });
 export type ShortlistedEndedApplication = z.infer<
   typeof ShortlistedEndedApplicationSchema

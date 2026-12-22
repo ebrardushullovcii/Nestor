@@ -86,9 +86,8 @@ import {
 } from "./resume-preview";
 import { OriginalResumeFile, useOriginalResumeFile } from "./original-resume";
 import {
-  applicationBadge,
   applyFailed,
-  describeResume,
+  shortlistedBadge,
   LEVEL_CHOICE_HINT,
   LEVEL_LABEL,
   LEVELS,
@@ -113,6 +112,7 @@ interface PaneSnapshot {
   stopReason: StopReason | null;
   canApply: boolean | undefined;
   application: ShortlistedApplication | null;
+  endedLabel: string | undefined;
   employerNeedsYou: EmployerNeedsYouSummary | null;
   eligibilityNote: string | null;
 }
@@ -204,6 +204,8 @@ export function ResumePane(props: {
   canApply?: boolean | undefined;
   /** Apply's open work on this job, which replaces Apply while it runs. */
   application?: ShortlistedApplication | null;
+  /** How this job's earlier application ended, when its row names it. */
+  endedLabel?: string | undefined;
   /** Unresolved Needs you items currently holding up sibling applications at this employer. */
   employerNeedsYou?: EmployerNeedsYouSummary | null;
   onApprove: () => void;
@@ -321,6 +323,7 @@ export function ResumePane(props: {
     canApply: boolean | undefined;
     eligibilityNote: string | null;
     application: ShortlistedApplication | null;
+    endedLabel: string | undefined;
     employerNeedsYou: EmployerNeedsYouSummary | null;
   } | null>(null);
   const usePreviousRowProps = Boolean(
@@ -333,6 +336,7 @@ export function ResumePane(props: {
         canApply: props.canApply,
         eligibilityNote: props.eligibilityNote ?? null,
         application: props.application ?? null,
+        endedLabel: props.endedLabel,
         employerNeedsYou: props.employerNeedsYou ?? null,
       };
   if (view.job && !view.switching) {
@@ -341,6 +345,7 @@ export function ResumePane(props: {
       canApply: props.canApply,
       eligibilityNote: props.eligibilityNote ?? null,
       application: props.application ?? null,
+      endedLabel: props.endedLabel,
       employerNeedsYou: props.employerNeedsYou ?? null,
     };
   }
@@ -362,6 +367,7 @@ export function ResumePane(props: {
             stopReason: view.stopReason ?? null,
             canApply: incomingRowProps.canApply,
             application: incomingRowProps.application,
+            endedLabel: incomingRowProps.endedLabel,
             employerNeedsYou: incomingRowProps.employerNeedsYou,
             eligibilityNote: incomingRowProps.eligibilityNote,
           }
@@ -380,6 +386,7 @@ export function ResumePane(props: {
       view.stopReason,
       incomingRowProps.canApply,
       incomingRowProps.application,
+      incomingRowProps.endedLabel,
       incomingRowProps.employerNeedsYou,
       incomingRowProps.eligibilityNote,
     ],
@@ -652,11 +659,17 @@ export function ResumePane(props: {
     unwritten &&
     !paused &&
     (canApply || profileDefaults.writeOnShortlist === false);
-  const status =
-    effectiveApplication &&
-    (failedApply || waitingForAi || unwritten || recoverableRead)
-      ? { ...applicationBadge(effectiveApplication), detail: null }
-      : describeResume(resume, canApply, onDemand);
+  // The same badge the job's row shows in the list beside it: one job, one
+  // status, whichever of the two the person is looking at.
+  const status = shortlistedBadge(
+    {
+      application: effectiveApplication,
+      resume,
+      endedLabel: displayed.endedLabel,
+    },
+    canApply,
+    onDemand,
+  );
   const isRegeneratingWithNote = regeneratingJobId === job.id;
   // Being written (or rewritten at another level): show the skeleton when an
   // active write/level switch is running, or when waiting to write a first
