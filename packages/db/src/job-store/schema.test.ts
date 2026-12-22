@@ -977,6 +977,21 @@ describe("legacy state startup reconciliation", () => {
         result: "receipt_observed",
         receivedAt: new Date(sentAt + 3_600_000).toISOString(),
       });
+      // Mail from before the send is about something else. One dated by day
+      // only is stored at midday, and shows no time it does not have.
+      const mail = (at: string, precision: string | null) => {
+        upgraded.sql("DELETE FROM tracker_events WHERE job_id = ? AND kind = 'reply'").run(added[2]!);
+        upgraded
+          .sql(
+            "INSERT INTO tracker_events (job_id, kind, at, at_precision, title, source, reply_source) VALUES (?, 'reply', ?, ?, 'Application rejected', 'mailbox', 'mailbox')",
+          )
+          .run(added[2]!, Date.parse(at), precision);
+        return [state(upgraded)[2], createApplicationStore(upgraded).getMailboxReceipt(replied!)?.receivedAt];
+      };
+      expect(mail("2026-03-01T10:00:00Z", null)).toEqual(["awaiting", undefined]);
+      expect(mail("2026-03-01T12:00:00Z", "day")).toEqual(["awaiting", undefined]);
+      expect(mail("2026-03-02T12:00:00Z", "day")).toEqual(["receipt_observed", null]);
+      expect(mail("2026-03-05T08:00:00Z", "unknown")).toEqual(["receipt_observed", null]);
       // A miss recorded since then stands on later opens.
       upgraded
         .sql("INSERT INTO application_mailbox_receipts (application_id, attempt, result, checked_at) VALUES (?, 1, 'no_receipt_observed', 400)")

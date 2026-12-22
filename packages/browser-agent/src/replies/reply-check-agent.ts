@@ -710,6 +710,23 @@ function latestMailboxEventAt(app: ReplyCheckTrackedApplication): string | null 
   return latest?.iso ?? null;
 }
 
+/** The calendar day of a moment where the person is, as their mailbox dates it. */
+function localDay(iso: string | null, timeZone: string): string | null {
+  const ms = iso === null ? NaN : Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  try {
+    // en-CA writes the date as YYYY-MM-DD.
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(ms);
+  } catch {
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+}
+
 // Keep the complete role index on each turn. Only expand the histories
 // the model requests, so a large tracker does not crowd out the inbox.
 function createReplyApplicationTool(
@@ -839,6 +856,7 @@ function createMessageProcessedTool(
 function createFinishReplyCheckTool(
   applications: readonly ReplyCheckTrackedApplication[],
   mailboxOrigins: ReadonlySet<string>,
+  timeZone: string,
 ): AgentLoopTool {
   const byJobId = new Map(applications.map((app) => [app.jobId, app]));
   const validJobIds: ReadonlySet<number> = new Set(byJobId.keys());
@@ -1103,7 +1121,7 @@ function createFinishReplyCheckTool(
       }
       // A miss is recorded only for mail the model says it read to the end.
       for (const { jobId, appliedAt, mailboxReceipt } of applications) {
-        const sentOn = appliedAt?.slice(0, 10);
+        const sentOn = localDay(appliedAt, timeZone);
         if (mailboxReceipt !== "awaiting" || !sentOn || receiptsByJob.has(jobId)) continue;
         if (data.receiptDatesRead.some(({ from, to }) => from <= sentOn && sentOn <= to))
           receiptsByJob.set(jobId, { jobId, result: "no_receipt_observed", receivedAt: null });
@@ -1173,11 +1191,14 @@ export async function runReplyCheckAgent(
     const pending = input.applications.filter((app) => app.mailboxReceipt === "awaiting");
     const pendingBySentDate = new Map<string, number>();
     const pendingBySite = new Map<string, number>();
-    const count = (counts: Map<string, number>, key: string | undefined) => {
+    const count = (
+      counts: Map<string, number>,
+      key: string | null | undefined,
+    ) => {
       if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
     };
     for (const { appliedAt, applyUrl, url } of pending) {
-      count(pendingBySentDate, appliedAt?.slice(0, 10));
+      count(pendingBySentDate, localDay(appliedAt, input.timeZone));
       count(pendingBySite, URL.parse(applyUrl ?? url)?.host);
     }
     const facts = {
@@ -1215,8 +1236,8 @@ export async function runReplyCheckAgent(
         app.company,
         app.title,
         app.status,
-        app.appliedAt?.slice(0, 10) ?? null,
-        latestMailboxEventAt(app)?.slice(0, 10) ?? null,
+        localDay(app.appliedAt, input.timeZone),
+        localDay(latestMailboxEventAt(app), input.timeZone),
         app.mailboxReceipt ?? null,
       ]),
     };
@@ -1250,7 +1271,11 @@ export async function runReplyCheckAgent(
           ...(input.isMessageProcessed
             ? [createMessageProcessedTool(validJobIds, input.isMessageProcessed)]
             : []),
-          createFinishReplyCheckTool(input.applications, mailboxOrigins),
+          createFinishReplyCheckTool(
+            input.applications,
+            mailboxOrigins,
+            input.timeZone,
+          ),
         ],
         signal,
         staleToolResultChars: null,

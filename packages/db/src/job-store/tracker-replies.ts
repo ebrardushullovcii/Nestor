@@ -20,7 +20,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 
 import type { JobStore } from "./job-store";
-import { EMPLOYER_MAIL_AFTER_SEND } from "./application-schema";
+import { employerMailAfterSend } from "./application-schema";
 import { toIso } from "./job-list";
 import type { createRowUndo } from "./row-undo";
 import { STANDING_SEND_OF_ROW } from "./send-identity";
@@ -382,7 +382,7 @@ type StoredTrackerRow = {
 // time. Match the original receipt by fingerprint, since the reply and its
 // status event share it but only one of them is named by dedupe.event_id.
 // Derive this only on reads so the stored rows still match old Undo snapshots.
-const EVENT_PRECISION = `CASE
+export const EVENT_PRECISION = `CASE
   WHEN e.at_precision IS NULL AND e.reply_source IS NULL AND e.source = 'mailbox'
     AND EXISTS (
       SELECT 1 FROM tracker_reply_dedupe d
@@ -670,7 +670,7 @@ export function saveReplyCheckMemory(
  */
 const MAILBOX_RECEIPT_STATE = `CASE
   WHEN a.state <> 'submitted' OR a.submitted_at IS NULL THEN NULL
-  WHEN r.result = 'receipt_observed' OR ${EMPLOYER_MAIL_AFTER_SEND} IS NOT NULL THEN 'receipt_observed'
+  WHEN r.result = 'receipt_observed' OR ${employerMailAfterSend("e.id")} IS NOT NULL THEN 'receipt_observed'
   WHEN json_valid(a.submission_outcome_json) AND EXISTS (
     SELECT 1 FROM json_each(a.submission_outcome_json, '$.evidence') e,
       json_each(e.value, '$.receiptCheck.investigations') i

@@ -43,15 +43,19 @@ const NO_WAITING_APPLICATION = `NOT EXISTS (
 )`;
 
 /**
- * When the employer first wrote about a sent application, if it did. Their
- * reply shows the application arrived even when no separate receipt was seen.
- * Mail dated by day only can carry an hour before the send, hence the day.
+ * A column of the employer's first mail about the send on row `a`, or NULL
+ * without one. Their reply shows the application arrived even when no separate
+ * receipt was seen. Mail dated by day only is stored at midday, so half a day
+ * around it is that same day; a mailbox that shows only minutes can date an
+ * instant reply just before the send.
  */
-export const EMPLOYER_MAIL_AFTER_SEND = `(
-  SELECT MIN(e.at) FROM tracker_events e
+export const employerMailAfterSend = (column: string) => `(
+  SELECT ${column} FROM tracker_events e
   WHERE e.job_id = a.job_id AND e.kind <> 'status' AND e.source = 'mailbox'
     AND COALESCE(e.reply_source, 'mailbox') = 'mailbox'
-    AND e.at >= a.submitted_at - 86400000)`;
+    AND e.at >= a.submitted_at
+      - CASE WHEN e.at_precision = 'day' THEN 43200000 ELSE 60000 END
+  ORDER BY e.at, e.id LIMIT 1)`;
 
 /**
  * Checks once recorded "no receipt" for every application they had not matched,
