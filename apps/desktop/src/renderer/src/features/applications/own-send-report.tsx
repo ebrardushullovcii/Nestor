@@ -1,6 +1,6 @@
 import type { ApplicationDetails, TrackerStatus } from "@nestor/contracts";
 import { Undo2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
@@ -59,25 +59,39 @@ export async function undoOwnSend(
  * Whether the report on this sent application can still be taken back. The
  * store answers: it knows whether that report still stands and whether the
  * employer has replied since.
+ *
+ * It is asked again each time the application is read again (`details` is a
+ * new object then). An employer's receipt or reply ends the Undo without
+ * touching the application's own row or its tracker status, and the store
+ * announces both, so the pane reads the application again.
  */
 export function useOwnSendUndo(
-  application: ApplicationDetails["application"],
+  details: ApplicationDetails,
   sent: boolean,
   trackerStatus: TrackerStatus | undefined,
 ): boolean {
   const [undoable, setUndoable] = useState<number | null>(null);
-  const { id, updatedAt } = application;
+  const { id } = details.application;
+  // Each question to the store is numbered. One still on its way is never
+  // dropped because the application was read again, and an answer that
+  // lands late never replaces a newer one. The last answer stays up
+  // meanwhile, so the control neither blinks nor closes over an unrelated
+  // change.
+  const asked = useRef(0);
+  const answered = useRef(0);
   useEffect(() => {
-    setUndoable(null);
-    if (!sent) return;
-    let live = true;
+    const question = ++asked.current;
+    if (!sent) {
+      answered.current = question;
+      setUndoable(null);
+      return;
+    }
     void ownSendUndoable(id).then((can) => {
-      if (live && can) setUndoable(id);
+      if (question < answered.current) return;
+      answered.current = question;
+      setUndoable(can ? id : null);
     });
-    return () => {
-      live = false;
-    };
-  }, [id, sent, trackerStatus, updatedAt]);
+  }, [details, id, sent, trackerStatus]);
   return sent && undoable === id;
 }
 

@@ -86,6 +86,7 @@ import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
 import { createPriorRoleDecisions } from "./prior-role-decisions";
+import { createWaitAgain } from "./needs-you-wait-again";
 import {
   createNeedsYouBulk,
   readNeedsYouDraft,
@@ -258,7 +259,10 @@ export function effectiveTaskCountryScope(
 /** One reusable Yes/No question may be rendered as plain text or native choices. */
 function compatibleYesNoQuestion(
   task: Task,
-  value: RequestNeedsYouInput,
+  value: Pick<
+    RequestNeedsYouInput,
+    "input" | "options" | "prompt" | "reusePrompt"
+  >,
 ): boolean {
   const key = (prompt: string) =>
     normalizeFormQuestionPrompt(
@@ -1282,6 +1286,17 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     writeAnswer,
     forgetSiteAnswers,
     savedAnswersChanged,
+  });
+  const waitAgain = createWaitAgain(store, {
+    changed,
+    get,
+    inputOf,
+    employerOf: employerIdentityForApplication,
+    sameEmployer: taskEmployerCompatible,
+    employerKeyDigest,
+    sameFormat,
+    compatibleYesNoQuestion,
+    formatDigest,
   });
   const api = {
     counts,
@@ -3068,6 +3083,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         return true;
       });
     },
+
+    /** An application waits on a field's item again (`createWaitAgain`). */
+    waitAgain,
 
     forgetAnswer(
       key: string,

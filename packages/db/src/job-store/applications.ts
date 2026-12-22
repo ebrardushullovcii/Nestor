@@ -592,6 +592,7 @@ export function createApplicationStore(store: JobStore) {
     ).get(id) as Row | undefined;
     return row ? toRow(row) : null;
   };
+  const needsYou = createNeedsYouStore(store, changed);
 
   return {
     applyHistory() {
@@ -2647,7 +2648,7 @@ export function createApplicationStore(store: JobStore) {
      * was before it. Never a send, a retry or a change to the send ledger.
      */
     undoOwnSendReport(id: number): UndoOwnSendReportResult {
-      return undoOwnSendReport(store, id);
+      return undoOwnSendReport(store, id, needsYou);
     },
 
     /** A crash in preparation is retryable; an interrupted send requires proof. */
@@ -3213,7 +3214,7 @@ export function createApplicationStore(store: JobStore) {
 
     ...createPacingAndQuotaMethods(store, sql, changed),
 
-    needsYou: createNeedsYouStore(store, changed),
+    needsYou,
     /** The model's review of waiting forms after the person's facts change. */
     factsRecheck: {
       ensureSnapshot: () => store.transaction(() => ensureFactsSnapshot(store)),
