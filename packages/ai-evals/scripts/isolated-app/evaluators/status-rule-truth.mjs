@@ -192,6 +192,8 @@ export function untouchedExpectations(expectations, seededFacts, currentFacts) {
  * - `shortlisted`, `activity`, `details`, `palette`: `{ jobId, lane, reason }`
  *   rows each screen's reader gave.
  * - `sidebar`: `{ sent }`.
+ * - `shortlistPanes`: `{ jobId, row, pane }`, the words a Shortlisted job's
+ *   row and its opened pane show.
  * - `facts`: `readStatusFacts`. `expected`: `untouchedExpectations`.
  */
 export function evaluateStatusRuleTruth(snapshot = {}) {
@@ -528,6 +530,16 @@ export function evaluateStatusRuleTruth(snapshot = {}) {
     if (snapshot.expectedTotal > 0 && comparedExpectations === 0)
       problem("no_seeded_application_left_to_compare", { seeded: snapshot.expectedTotal });
     compared.seed = comparedExpectations;
+  }
+
+  // 8) A Shortlisted job reads the same in its row and in its own pane.
+  if (Array.isArray(snapshot.shortlistPanes)) {
+    checked.push("shortlisted_rows_match_their_panes");
+    for (const { jobId, row, pane } of snapshot.shortlistPanes) {
+      if (!row || !pane) problem("shortlisted_job_not_readable", { jobId, row, pane });
+      else if (row !== pane) problem("shortlisted_row_vs_pane", { jobId, row, pane });
+    }
+    compared.shortlistPanes = snapshot.shortlistPanes.length;
   }
 
   return { ok: issues.length === 0, issues, checked, compared };

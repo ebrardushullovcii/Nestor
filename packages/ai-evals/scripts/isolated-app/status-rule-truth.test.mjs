@@ -223,6 +223,31 @@ test("a job that reads differently on another screen is caught, with the screen 
   );
 });
 
+test("a Shortlisted job whose pane says something else than its row is caught", () => {
+  const agreeing = agreeingSnapshot();
+  agreeing.shortlistPanes = [
+    { jobId: 5, row: "Sent? Check the site", pane: "Sent? Check the site" },
+    { jobId: 8, row: "Could not apply", pane: "Could not apply" },
+  ];
+  const clean = evaluateStatusRuleTruth(agreeing);
+  assert.equal(clean.ok, true, JSON.stringify(clean.issues));
+  assert.equal(clean.compared.shortlistPanes, 2);
+
+  const disagreeing = agreeingSnapshot();
+  disagreeing.shortlistPanes = [
+    { jobId: 5, row: "Sent? Check the site", pane: "Needs approval" },
+    { jobId: 8, row: "Could not apply", pane: null },
+  ];
+  const caught = evaluateStatusRuleTruth(disagreeing);
+  assert.deepEqual(
+    caught.issues.map(({ kind, jobId }) => [kind, jobId]),
+    [
+      ["shortlisted_row_vs_pane", 5],
+      ["shortlisted_job_not_readable", 8],
+    ],
+  );
+});
+
 test("a number that does not open the rows it counted is caught", () => {
   const home = agreeingSnapshot();
   home.home.lanes.ready = 4;

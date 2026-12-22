@@ -378,6 +378,69 @@ async function openUnconfirmedFromHome(page, navTo, waitForUiSettled) {
     .catch(() => null);
 }
 
+/**
+ * Opens the first jobs of To review one after another and reads the words
+ * each one's row and its own pane show. Null when the list has no jobs.
+ */
+async function readShortlistedRowsAndPanes(page, navTo, waitForUiSettled, limit = 8) {
+  await navTo(page, "Shortlisted").catch(() => {});
+  await waitForUiSettled(page, { frames: 2 });
+  await page
+    .locator('main [data-tab-count="to_review"]:visible')
+    .first()
+    .click({ timeout: 3_000 })
+    .catch(() => {});
+  await waitForUiSettled(page, { frames: 2 });
+  const jobIds = await page
+    .evaluate(
+      (most) =>
+        [...document.querySelectorAll("main [data-list-row-id]")]
+          .filter(
+            (row) =>
+              !row.closest('[data-kept-route="hidden"], [inert]') &&
+              (row.checkVisibility?.() ?? row.offsetParent !== null) &&
+              row.querySelector("[data-shortlist-row-status]"),
+          )
+          .slice(0, most)
+          .map((row) => Number(row.getAttribute("data-list-row-id"))),
+      limit,
+    )
+    .catch(() => []);
+  if (!jobIds.length) return null;
+  const read = [];
+  for (const jobId of jobIds) {
+    await page
+      .locator(`main [data-list-row-id="${jobId}"]:visible`)
+      .first()
+      .click({ timeout: 2_500 })
+      .catch(() => {});
+    const words = await page
+      .waitForFunction(
+        (id) => {
+          const shown = (selector) =>
+            [...document.querySelectorAll(selector)].find(
+              (el) => !el.closest('[data-kept-route="hidden"], [inert]'),
+            );
+          const pane = shown("main [data-resume-pane-job]");
+          if (pane?.getAttribute("data-resume-pane-job") !== String(id)) return null;
+          return {
+            pane: pane.getAttribute("data-resume-pane-status"),
+            row:
+              shown(`main [data-list-row-id="${id}"] [data-shortlist-row-status]`)?.getAttribute(
+                "data-shortlist-row-status",
+              ) ?? null,
+          };
+        },
+        jobId,
+        { timeout: 4_000 },
+      )
+      .then((handle) => handle.jsonValue())
+      .catch(() => null);
+    read.push({ jobId, row: words?.row ?? null, pane: words?.pane ?? null });
+  }
+  return read;
+}
+
 /** Everything W7 and W8 compare, read once. */
 async function takeStatusSnapshot({
   page,
@@ -429,6 +492,9 @@ async function takeStatusSnapshot({
         .filter(([group]) => CHIP_FILTERS[group])
         .map(([group, count]) => [group, { count, filters: CHIP_FILTERS[group] }]),
     );
+
+  const panes = await readShortlistedRowsAndPanes(page, navTo, waitForUiSettled);
+  if (panes) snapshot.shortlistPanes = panes;
   return snapshot;
 }
 
