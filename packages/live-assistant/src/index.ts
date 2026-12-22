@@ -1,3 +1,4 @@
+export { plainFailure } from "./plain-failure";
 export { createLiveAssistant, type LiveAssistant } from "./live-assistant";
 export type {
   LiveRoute,

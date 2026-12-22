@@ -3,6 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { meetingStatus } from "./meeting-bar";
+import { Problem, useAttempt } from "../shell/attempt";
 import { WindowList } from "./window-list";
 
 const bridge = () => window.nestor.liveAssistant;
@@ -29,6 +30,7 @@ export function MeetingChoice() {
     choiceStatus(view, !!view.settings.questions.screenQuestions),
   );
   const [choosing, choose] = useState(false);
+  const { attempt, problem } = useAttempt();
   if (choosing) return <WindowList close={() => choose(false)} />;
   return (
     <div className="grid gap-2">
@@ -42,11 +44,7 @@ export function MeetingChoice() {
             variant="secondary"
             pending={connecting}
             disabled={paused}
-            onClick={() =>
-              void bridge()
-                .meetingTab("connect")
-                .catch(() => undefined)
-            }
+            onClick={() => void attempt(() => bridge().meetingTab("connect"))}
           >
             {meeting ? "Reconnect" : "Find my meeting"}
           </Button>
@@ -64,15 +62,14 @@ export function MeetingChoice() {
             size="xs"
             variant="ghost"
             onClick={() =>
-              void bridge()
-                .selectMeetingWindow(null)
-                .catch(() => undefined)
+              void attempt(() => bridge().selectMeetingWindow(null))
             }
           >
             Stop using it
           </Button>
         ) : null}
       </div>
+      <Problem text={problem} />
       {paused ? (
         <p className="text-xs text-muted-foreground">
           Resume the call to change the meeting.

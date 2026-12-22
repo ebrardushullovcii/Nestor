@@ -1,8 +1,10 @@
 import { MicOff, VolumeX } from "lucide-react";
 import { useContext } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/utils";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { popupCommand } from "../popup/popup-view";
+import { popupSend } from "../popup/popup-view";
+import { Problem, useAttempt } from "../shell/attempt";
 import { OpenSettings } from "../settings/open-settings";
 import { useLiveValue } from "../state/live-store";
 import { hearingProblem } from "./hearing";
@@ -14,66 +16,108 @@ export function useHearingProblem() {
   return running ? hearingProblem(sound, lanes) : null;
 }
 
-/** Why the call isn't heard, with the ways to fix it. Gone once it is heard again. */
+type Hearing = NonNullable<ReturnType<typeof useHearingProblem>>;
+type Attempt = ReturnType<typeof useAttempt>["attempt"];
+
+function AudioSettings({ children }: { children: string }) {
+  const workspace = useContext(OpenSettings);
+  return (
+    <Button
+      size="xs"
+      variant="secondary"
+      onClick={() =>
+        workspace ? workspace("audio") : popupSend({ settings: "audio" })
+      }
+    >
+      {children}
+    </Button>
+  );
+}
+
+/** The ways back to being heard. */
+function Fixes({ problem, attempt }: { problem: Hearing; attempt: Attempt }) {
+  const chosen = useLiveValue((view) => view.settings.capture.application);
+  const { speaker, state } = problem;
+  const live = window.nestor.liveAssistant;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {/* It is already trying by itself. */}
+      {state === "reconnecting" ? null : (
+        <Button
+          size="xs"
+          variant="secondary"
+          onClick={() => void attempt(() => live.retrySound(speaker))}
+        >
+          Try again
+        </Button>
+      )}
+      {speaker === "them" && chosen ? (
+        <HintTip content="Hears every app on this computer, not only the call">
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() =>
+              void attempt(() =>
+                live.updateSettings({ capture: { application: null } }),
+              )
+            }
+          >
+            Use all computer sound
+          </Button>
+        </HintTip>
+      ) : (
+        <AudioSettings>Audio settings</AudioSettings>
+      )}
+    </div>
+  );
+}
+
+/** Nothing is broken: the source may be wrong, or people are only reading. */
+function Silence({ problem }: { problem: Hearing }) {
+  return (
+    <section
+      aria-label="Sound"
+      className={cn(
+        "flex shrink-0 items-center gap-2 text-xs text-foreground-soft",
+        // The status above says as much where there is no room.
+        problem.state === "quiet" && "popup-short:hidden popup-picking:hidden",
+      )}
+    >
+      <p role="status" className="min-w-0 flex-1 text-xs">
+        {problem.message}
+      </p>
+      {problem.state === "silent" ? (
+        <AudioSettings>Check the sound</AudioSettings>
+      ) : null}
+    </section>
+  );
+}
+
+/** Why the call isn’t heard, with the ways to fix it. Gone once it is heard again. */
 export function HearingNotice() {
   const problem = useHearingProblem();
-  const chosen = useLiveValue((view) => view.settings.capture.application);
-  const workspace = useContext(OpenSettings);
+  const { attempt, problem: failed } = useAttempt();
   if (!problem) return null;
-  const { speaker, message, reconnecting } = problem;
+  const { speaker, message, state } = problem;
+  if (state === "silent" || state === "quiet")
+    return <Silence problem={problem} />;
   const Icon = speaker === "me" ? MicOff : VolumeX;
-  const live = window.nestor.liveAssistant;
-  const text = (reconnecting ? "Reconnecting… " : "") + message;
+  const text = (state === "reconnecting" ? "Reconnecting… " : "") + message;
   return (
     <section
       aria-label="Sound problem"
-      className="grid shrink-0 gap-1.5 text-xs text-(--warning-text)"
+      className="grid shrink-0 gap-1.5 text-xs text-(--warning-text) popup-short:gap-1"
     >
       <div role="alert" className="flex items-start gap-1.5">
         <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
         <HintTip content={text}>
-          <p className="line-clamp-3 min-w-0 text-xs popup-short:line-clamp-2">
+          <p className="line-clamp-3 min-w-0 text-xs popup-short:line-clamp-1">
             {text}
           </p>
         </HintTip>
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        {/* It is already trying by itself. */}
-        {reconnecting ? null : (
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={() => void live.retrySound(speaker).catch(() => undefined)}
-          >
-            Try again
-          </Button>
-        )}
-        {speaker === "them" && chosen ? (
-          <HintTip content="Hears every app on this computer, not only the call">
-            <Button
-              size="xs"
-              variant="secondary"
-              onClick={() =>
-                void live
-                  .updateSettings({ capture: { application: null } })
-                  .catch(() => undefined)
-              }
-            >
-              Use all computer sound
-            </Button>
-          </HintTip>
-        ) : (
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() =>
-              workspace ? workspace("audio") : popupCommand("all-settings")
-            }
-          >
-            Audio settings
-          </Button>
-        )}
-      </div>
+      <Fixes problem={problem} attempt={attempt} />
+      <Problem text={failed} />
     </section>
   );
 }

@@ -33,7 +33,7 @@ export function SpeechModel(props: { ready: boolean }) {
           <p className="text-sm font-medium">Parakeet Unified English</p>
           <p className="text-xs text-muted-foreground">
             {props.ready
-              ? "Installed. Speech is transcribed on this computer and never leaves it as audio."
+              ? "Installed"
               : "Needed to transcribe calls. One 542 MB download, checked before use. Audio stays on this computer."}
           </p>
           <p className="text-xs text-muted-foreground">

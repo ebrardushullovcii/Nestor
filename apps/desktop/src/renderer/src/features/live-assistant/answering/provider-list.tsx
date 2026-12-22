@@ -1,3 +1,4 @@
+import { Problem } from "../shell/attempt";
 import type { LiveProviderStatus } from "@nestor/contracts";
 import { ExternalLink } from "lucide-react";
 import { useState, type FormEvent } from "react";
@@ -147,6 +148,15 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
  */
 export function ProviderList() {
   const state = useProviders();
+  if (!state.providers && state.unread)
+    return (
+      <div className="grid justify-items-start gap-2">
+        <Problem text={"Couldn’t load the providers. " + state.unread} />
+        <Button size="compact" variant="outline" onClick={state.read}>
+          Try again
+        </Button>
+      </div>
+    );
   if (!state.providers)
     return (
       <LoadingNote className="text-xs text-muted-foreground">

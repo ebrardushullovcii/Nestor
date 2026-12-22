@@ -11,6 +11,8 @@ import {
 type Pane = RefObject<HTMLDivElement | null>;
 const MARGIN = 8;
 const NEAR = 24;
+/** Room for about three lines of an answer. */
+const ANSWER = 72;
 
 /** Where the pane rests: the newest question at the top, or the end while its answer still fits. */
 function restingPlace(pane: HTMLElement, id: string | undefined) {
@@ -21,7 +23,11 @@ function restingPlace(pane: HTMLElement, id: string | undefined) {
   if (!item) return { end, target: end, offset: 0 };
   const offset =
     item.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-  const target = Math.min(offset + pane.scrollTop - MARGIN, end);
+  const question = item.querySelector<HTMLElement>("[data-asked-by]");
+  const asked = question?.offsetHeight ?? 0;
+  // Too small for both: the answer is what they need to see.
+  const start = asked + ANSWER > pane.clientHeight ? asked : 0;
+  const target = Math.min(offset + start + pane.scrollTop - MARGIN, end);
   return { end, target: Math.max(0, target), offset };
 }
 

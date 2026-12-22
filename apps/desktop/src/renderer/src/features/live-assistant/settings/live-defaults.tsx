@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useLiveStore } from "../state/live-store";
-import { SettingsScreen, type SettingsSectionId } from "./settings-screen";
+import type { LiveSettingsSection } from "@nestor/contracts";
+import { SettingsScreen } from "./settings-screen";
 import { LoadingNote } from "../shell/loading-note";
 
 export function LiveDefaults() {
   const snapshot = useLiveStore();
-  const [section, select] = useState<SettingsSectionId>("audio");
+  const [section, select] = useState<LiveSettingsSection>("audio");
   if (snapshot.status === "error")
     return <p role="status">{snapshot.message}</p>;
   if (snapshot.status !== "ready")

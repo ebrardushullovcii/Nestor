@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { editableShortcut } from "../settings/shortcut-labels";
+import { Problem, useAttempt } from "../shell/attempt";
 import { useLiveValue } from "../state/live-store";
 
 const SEEN = "nestor.live.shortcut-clashes";
@@ -11,6 +12,7 @@ const SEEN = "nestor.live.shortcut-clashes";
 export function ShortcutNotice() {
   const conflicts = useLiveValue((view) => view.status.hotkeyConflicts);
   const [seen, setSeen] = useState(() => localStorage.getItem(SEEN));
+  const { attempt, problem } = useAttempt();
   const taken = (conflicts ?? []).filter(
     ({ reason, alternative }) =>
       alternative && (reason === "in_use" || reason === "system"),
@@ -23,13 +25,13 @@ export function ShortcutNotice() {
     setSeen(names);
   };
   const change = () =>
-    void window.nestor.liveAssistant
-      .updateSettings({
+    void attempt(() =>
+      window.nestor.liveAssistant.updateSettings({
         hotkeys: Object.fromEntries(
           taken.map((item) => [item.action, item.alternative]),
         ),
-      })
-      .catch(() => undefined);
+      }),
+    );
   const many = taken.length > 1;
   return (
     <div
@@ -37,6 +39,7 @@ export function ShortcutNotice() {
       className="flex shrink-0 items-center gap-1.5 text-xs text-foreground-soft"
     >
       <span className="min-w-0 flex-1">
+        <Problem text={problem} />
         {many
           ? taken.length + " shortcuts are used by other apps."
           : editableShortcut(first.accelerator) + " is used by another app."}

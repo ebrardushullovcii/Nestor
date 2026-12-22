@@ -3,7 +3,7 @@ import { RefreshCw, WandSparkles } from "lucide-react";
 import type { LiveAnswerAction, LiveTurn } from "@nestor/contracts";
 import { questionParts } from "@nestor/live-assistant";
 import { Button } from "@renderer/components/ui/button";
-import { popupCommand } from "../popup/popup-view";
+import { popupSend } from "../popup/popup-view";
 import { OpenSettings } from "../settings/open-settings";
 import { useLiveValue } from "../state/live-store";
 import { ReplyFooter } from "./chat-parts";
@@ -75,7 +75,9 @@ function FailedActions(props: {
         variant="ghost"
         size="xs"
         onClick={() =>
-          openSettings ? openSettings("model") : popupCommand("all-settings")
+          openSettings
+            ? openSettings("model")
+            : popupSend({ settings: "model" })
         }
       >
         AI settings

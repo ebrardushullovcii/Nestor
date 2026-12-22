@@ -8,7 +8,6 @@ import { PinButton, briefSnapshot, rolesSnapshot } from "../popup/pin-button";
 import { PrepQuestions } from "./prep-questions";
 import { SettingsSection } from "../settings/setting-fields";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { SentApplication } from "./sent-application";
 import { CALL_TAB, briefSlots } from "../shell/call-styles";
 
 type BriefProps = {
@@ -20,6 +19,8 @@ type BriefProps = {
   panel?: JobSection;
   /** More ways to prepare, beside the chat's suggestions. */
   tools?: ReactNode;
+  /** What the employer received. Only the main window can read it. */
+  sent?: ReactNode;
 };
 const FAILED = "Couldn’t update the brief. Try again.";
 type Run = (input: LivePrepare) => void;
@@ -39,6 +40,7 @@ export function InterviewBrief({
   browse,
   full,
   tools,
+  sent,
 }: BriefProps) {
   const [tab, setSection] = useState<Tab>("prep");
   const [error, setError] = useState(false);
@@ -93,6 +95,7 @@ export function InterviewBrief({
           section={panel ?? tab}
           run={run}
           tools={tools}
+          sent={sent}
         />
       </div>
     </section>
@@ -106,6 +109,7 @@ function BriefBody(props: {
   section: Tab;
   run: Run;
   tools: ReactNode;
+  sent: ReactNode;
 }) {
   const { brief, ready, context, section, run } = props;
   return (
@@ -113,9 +117,7 @@ function BriefBody(props: {
       {section !== "prep" && section !== "sent" ? (
         <BriefTitle brief={brief} section={section} />
       ) : null}
-      {section === "sent" ? (
-        <SentApplication jobId={brief.facts.job.id} />
-      ) : null}
+      {section === "sent" ? props.sent : null}
       <div hidden={section !== "role"}>
         <div className="grid min-w-0 gap-3">
           <JobSummary brief={brief} ready={ready} context={context} run={run} />

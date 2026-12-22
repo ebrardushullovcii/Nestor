@@ -83,7 +83,9 @@
 }
 
 /* The Live Assistant popup as it gets smaller: `popup-compact` first, then
-   `popup-small`; `popup-short` is a short window only. */
+   `popup-small`; `popup-short` is a short window only. `popup-tight` is
+   that, or a middle-sized one with more to show than the answers: then
+   everything around them takes one line, so the answers stay readable. */
 @custom-variant popup-compact {
   @media (width < 560px), (height < 600px) {
     .call-popup & {
@@ -98,6 +100,26 @@
     }
   }
 }
+/* The list of windows is open: a waiting question and quiet lines step aside. */
+@custom-variant popup-picking (.call-popup:has([aria-label="Choose the meeting"]) &);
+@custom-variant popup-tight {
+  @media (max-height: 460px) {
+    .call-popup & {
+      @slot;
+    }
+  }
+  @media (max-height: 640px) {
+    .call-popup:has(
+        [aria-label="Questions waiting"],
+        [aria-label="Sound problem"],
+        [aria-label="Choose the meeting"]
+      )
+      & {
+      @slot;
+    }
+  }
+}
+/* After `popup-tight`, so the smaller window has the last word. */
 @custom-variant popup-short {
   @media (max-height: 460px) {
     .call-popup & {

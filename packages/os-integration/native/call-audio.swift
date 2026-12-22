@@ -9,7 +9,7 @@ private func fail(_ error: Error) -> Never {
     let denied = failure.domain == SCStreamErrorDomain &&
         (failure.code == SCStreamError.Code.userDeclined.rawValue ||
          failure.code == SCStreamError.Code.missingEntitlements.rawValue)
-    fail(error.localizedDescription, denied: denied)
+    fail("Can’t hear the chosen app.\n\(failure.domain) \(failure.code) \(failure.localizedDescription)", denied: denied)
 }
 
 private func fail(_ message: String, denied: Bool = false) -> Never {
@@ -34,7 +34,7 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate {
               let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
               format.mSampleRate == 16000, format.mChannelsPerFrame == 1,
               format.mBitsPerChannel == 32, format.mFormatFlags & kAudioFormatFlagIsFloat != 0
-        else { fail("The selected app returned an unsupported audio format.") }
+        else { fail("Can’t hear the chosen app.\nUnsupported audio format") }
         do {
             try sample.withAudioBufferList { buffers, _ in
                 guard let first = buffers.first, let data = first.mData else { return }

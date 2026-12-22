@@ -19,8 +19,14 @@ const choices = {
   },
 } satisfies Record<Mode, { label: string; hint: string }>;
 
+export const answerModeHint = (mode: Mode) => choices[mode].hint;
+
 /** The one answer mode, the same everywhere, for spoken and on-screen questions. */
-export function QuestionMode(props: { mode: Mode }) {
+export function QuestionMode(props: {
+  mode: Mode;
+  /** The line about it stands elsewhere. */
+  bare?: boolean;
+}) {
   const [error, setError] = useState(false);
   const select = (mode: Mode) => {
     setError(false);
@@ -40,9 +46,11 @@ export function QuestionMode(props: { mode: Mode }) {
         }))}
         onValueChange={select}
       />
-      <p className="text-(length:--text-small) leading-5 text-foreground-soft">
-        {choices[props.mode].hint}
-      </p>
+      {props.bare ? null : (
+        <p className="text-(length:--text-small) leading-5 text-foreground-soft">
+          {answerModeHint(props.mode)}
+        </p>
+      )}
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           Couldn’t save the answer mode. Try again.

@@ -1,3 +1,4 @@
+import { plainFailure } from "@nestor/live-assistant";
 import {
   LiveInterviewKey,
   DesktopBrowserCommandSchema,
@@ -86,7 +87,9 @@ const HANDLERS: Record<Routed, Handler> = {
   checkHotkeys: (host) => host.armHotkeys(),
   ...soundRoutes,
   popupView: (host, input, event) =>
-    host.popup.command(event.sender.id, LivePopupCommandSchema.parse(input)),
+    explainInChat(host.popup, event.sender, () =>
+      host.popup.command(event.sender.id, LivePopupCommandSchema.parse(input)),
+    ),
   pauseForSwitch: (host, input) => {
     const id = NonEmptyStringSchema.parse(input);
     const { session } = host.core.getState();
@@ -187,10 +190,14 @@ export function registerLiveAssistantRoutes(
   for (const [name, handle] of Object.entries(HANDLERS)) {
     ipcMain.handle(
       CHANNEL[name as keyof typeof HANDLERS],
-      (event, input: unknown) => {
+      async (event, input: unknown) => {
         if (event.senderFrame !== event.sender.mainFrame)
           throw new Error("Not allowed.");
-        return handle(getLiveAssistantHost(currentDir), input, event);
+        try {
+          return await handle(getLiveAssistantHost(currentDir), input, event);
+        } catch (error) {
+          throw new Error(plainFailure(error), { cause: error });
+        }
       },
     );
   }

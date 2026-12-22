@@ -15,7 +15,7 @@ import { useEffect, useRef } from "react";
 import type { LiveHotkeyAction, LivePopupView } from "@nestor/contracts";
 import { Kbd, KbdGroup } from "@renderer/components/ui/kbd";
 import { shortcutKeys } from "../settings/shortcut-labels";
-import { popupCommand } from "./popup-view";
+import { popupCommand, popupSend } from "./popup-view";
 
 interface Item {
   label: string;
@@ -23,9 +23,6 @@ interface Item {
   run: () => void;
   shortcut?: string | null | undefined;
 }
-
-const view = (command: "dim" | "restore") =>
-  void window.nestor.liveAssistant.setPopupView(command);
 
 function items(props: MenuProps): Item[] {
   const { collapsed, detached, appearance, notes, run, shortcut } = props;
@@ -63,8 +60,8 @@ function items(props: MenuProps): Item[] {
           run: () => popupCommand("detach"),
         },
     dimmed
-      ? { label: "Stop dimming", Icon: Sun, run: () => view("restore") }
-      : { label: "Dim for now", Icon: Contrast, run: () => view("dim") },
+      ? { label: "Stop dimming", Icon: Sun, run: () => popupSend("restore") }
+      : { label: "Dim for now", Icon: Contrast, run: () => popupSend("dim") },
     // With the answers hidden there is nothing to click through.
     ...(collapsed
       ? []

@@ -1,4 +1,4 @@
-import type { LiveHotkeyAction } from "@nestor/contracts";
+import type { LiveHotkeyAction, LiveSound } from "@nestor/contracts";
 import type { LiveAssistant } from "@nestor/live-assistant";
 import type { EventBroadcast } from "../event-broadcast";
 import type { PopupWindow } from "../popup/popup-window";
@@ -39,6 +39,17 @@ const ACTIONS: Record<
   screenshot_and_answer: (parts) => parts.core.screenshotAndAnswer(""),
 };
 
+/** The worst of both sides: broken, a muted microphone, or only quiet. */
+function soundOf(
+  sound: LiveSound | undefined,
+): "heard" | "quiet" | "muted" | "broken" {
+  const states = Object.values(sound ?? {}).map((side) => side.problem?.state);
+  if (states.includes("lost") || states.includes("reconnecting"))
+    return "broken";
+  if (states.includes("muted")) return "muted";
+  return states.some(Boolean) ? "quiet" : "heard";
+}
+
 /** The running call as the menu bar and tray show it. */
 export function runningCall(
   parts: CallActions,
@@ -51,9 +62,7 @@ export function runningCall(
     void runAction(parts, action).catch(() => broadcast.reveal());
   return {
     paused: session.status === "paused",
-    unheard: Object.values(core.getState().sound ?? {}).some(
-      ({ problem }) => problem && problem.state !== "silent",
-    ),
+    sound: soundOf(core.getState().sound),
     popupShown: popup.visible(),
     togglePopup: () => run(popup.hidden() ? "toggle_layer" : "toggle_popup"),
     togglePause: () => run("toggle_pause"),

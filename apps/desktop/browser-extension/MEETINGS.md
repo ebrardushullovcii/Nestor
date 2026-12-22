@@ -10,7 +10,7 @@ When upgrading an unpacked Companion, reload the extension from the updated buil
 
 ## During a call
 
-The extension is optional. Without it, Nestor uses the meeting window, which works while it is covered but not while it is minimized or another tab is showing.
+The extension is optional. Without it, Nestor uses the meeting window, which does not work while it is minimized, on another desktop or showing another tab.
 
 1. Start a call. When a Meet, Teams or Zoom tab is open, Nestor shows **Use this Google Meet call?** Press **Use it**. That is the only step. Nestor says **Connected** after a real test picture arrived.
 2. Pictures work while the meeting is the tab showing in its Chrome window, including when Chrome is covered, minimized or on another desktop. No other tab is ever sent in its place: if another one is in front, Nestor says so before a question comes.
@@ -21,7 +21,7 @@ The extension is optional. Without it, Nestor uses the meeting window, which wor
 
 ## Options
 
-All are off by default and sit under **Settings → Questions**.
+These are off by default and sit under **Settings → Questions**.
 
 - **Speaker names** uses the names the meeting itself marks as speaking or captioning. When it is unsure, the line stays "Interviewer" or "Them".
 - **Meeting chat** (Advanced) shows the last three visible messages of up to 1,200 characters. Select one to add it to your draft. The reader does not open panels, follow links or submit messages.

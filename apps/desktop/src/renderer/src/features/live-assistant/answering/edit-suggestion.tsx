@@ -32,7 +32,7 @@ export function EditSuggestion(props: {
     }
   };
   return (
-    <div className="grid gap-1.5">
+    <div className="grid min-w-0 flex-1 gap-1.5">
       {original !== props.suggestion.text ? (
         <p className="text-xs">
           They said more. Your edit is kept.{" "}

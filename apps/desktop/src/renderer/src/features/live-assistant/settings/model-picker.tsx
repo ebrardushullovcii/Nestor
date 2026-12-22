@@ -117,19 +117,21 @@ function ProviderSetting(props: {
             ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
             : "Lists providers with a key saved under AI providers above."
         }
+        footer={
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="justify-self-start px-0"
+            onClick={() => setAdding(true)}
+          >
+            Add a provider
+          </Button>
+        }
         value={props.current}
         options={options}
         onChange={props.onChange}
       />
-      <Button
-        type="button"
-        variant="link"
-        size="xs"
-        className="justify-self-start"
-        onClick={() => setAdding(true)}
-      >
-        Add a provider
-      </Button>
       <ProviderDialog open={adding} onClose={() => setAdding(false)} />
     </>
   );

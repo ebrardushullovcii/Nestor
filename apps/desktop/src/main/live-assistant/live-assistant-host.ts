@@ -103,7 +103,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     currentDir,
     settings: popupSettings,
     onBounds: (bounds) => core.updateSettings({ popup: { bounds } }),
-    openSettings: () => openWorkspace({ settings: true }),
+    openSettings: (settings) => openWorkspace({ settings }),
   });
   const hotkeys = createSessionHotkeys((action) => void run(action));
   const parts: HostParts = {

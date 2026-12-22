@@ -17,7 +17,7 @@ import type { LiveViewState } from "../state/apply-live-event";
 import { MoreMenu } from "./more-menu";
 import { RestoreToolbar, ToolbarGrip } from "./strip-window";
 import { StripButton } from "./strip-button";
-import { popupCommand, toolbarVariants } from "./popup-view";
+import { popupAttempt, popupCommand, toolbarVariants } from "./popup-view";
 
 type Props = {
   /** The strip is a window of its own. */
@@ -27,22 +27,15 @@ type Props = {
   menu: "left" | "right" | undefined;
   view: Pick<LiveViewState, "settings" | "session" | "status">;
   appearance: LivePopupView;
-  /** Shows a failed action in the popup. */
-  problem: (message: string) => void;
 };
 
-function useStrip({ view, problem }: Props) {
-  const attempt = (action: Promise<void>) => {
-    problem("");
-    void action.catch((reason: unknown) =>
-      problem(reason instanceof Error ? reason.message : "That didn’t work."),
-    );
-  };
+function useStrip({ view }: Props) {
   const shortcut = (action: LiveHotkeyAction) => activeShortcut(view, action);
   return {
     run: (action: LiveHotkeyAction) =>
-      attempt(window.nestor.liveAssistant.runAction(action)),
-    addScreenshot: () => attempt(window.nestor.liveAssistant.addScreenshot()),
+      popupAttempt(() => window.nestor.liveAssistant.runAction(action)),
+    addScreenshot: () =>
+      popupAttempt(() => window.nestor.liveAssistant.addScreenshot()),
     shortcut,
     hint: (label: string, action: LiveHotkeyAction) =>
       shortcutHint(label, shortcut(action)),

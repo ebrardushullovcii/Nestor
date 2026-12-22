@@ -41,9 +41,11 @@ const channel = {
   runAction: "live-assistant:run-action",
   updateSettings: "live-assistant:update-settings",
   endSession: "live-assistant:end-session",
+  retrySound: "live-assistant:retry-sound",
 } satisfies Partial<typeof LIVE_ASSISTANT_CHANNELS>;
 
-type PopupBridge = Pick<
+/** All the popup can call; windows/popup holds its screens to it. */
+export type PopupBridge = Pick<
   DesktopLiveAssistantBridge,
   | Exclude<keyof typeof channel, "popupView" | "subscribe" | "event">
   | "onEvent"
@@ -96,6 +98,7 @@ const liveAssistant: PopupBridge = {
   runAction: (action) => invoke(channel.runAction, action),
   updateSettings: (patch) => invoke(channel.updateSettings, patch),
   endSession: (input) => invoke(channel.endSession, input),
+  retrySound: (speaker) => invoke(channel.retrySound, speaker),
   setPopupView: (command) => invoke(channel.popupView, command),
   onPopupView(listener) {
     const receive = (_event: unknown, view: LivePopupView) => listener(view);

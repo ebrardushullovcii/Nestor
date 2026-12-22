@@ -115,10 +115,19 @@ export function AnswerChat() {
     <>
       <HearingNotice />
       {/* One thing to fix at a time, the one that matters most. */}
-      {unheard ? null : (
+      {unheard && unheard.state !== "quiet" ? null : (
         <>
-          <MeetingBar />
-          <ShortcutNotice />
+          {/* A short popup has room for their question or for this, and the question comes first. */}
+          <div
+            className={
+              waiting
+                ? "contents popup-short:hidden popup-short:popup-picking:contents"
+                : "contents"
+            }
+          >
+            <MeetingBar />
+            <ShortcutNotice />
+          </div>
         </>
       )}
       {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}
@@ -129,7 +138,7 @@ export function AnswerChat() {
         />
       </section>
       <div
-        className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:max-h-[clamp(4.75rem,calc(100dvh-14rem),7.25rem)] popup-short:[overflow-anchor:none]"
+        className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-tight:shrink-0 popup-short:max-h-28 popup-short:gap-0 popup-short:[overflow-anchor:none] popup-short:popup-picking:hidden"
       >
         <Suggestions
           suggestions={suggestions}

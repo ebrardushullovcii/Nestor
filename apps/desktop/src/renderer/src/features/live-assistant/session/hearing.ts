@@ -8,6 +8,21 @@ export const LISTENING: ReadonlySet<string> = new Set([
   "Call audio only",
 ]);
 
+/** Nothing is wrong, only silent: said without an alarm. */
+const QUIET: ReadonlySet<string> = new Set(["No sound yet", "Call is quiet"]);
+
+/** One colour for a status in every window: heard, only quiet, or something to put right. */
+export function callLook(status: string | undefined) {
+  if (!status || LISTENING.has(status)) return "heard";
+  return QUIET.has(status) ? "quiet" : "warning";
+}
+
+const SILENCE = {
+  muted: "Mic is silent",
+  silent: "No sound yet",
+  quiet: "Call is quiet",
+} as const;
+
 /** What stops Nestor from hearing the call, the other side first. */
 export function hearingProblem(
   sound: LiveViewState["sound"],
@@ -15,7 +30,9 @@ export function hearingProblem(
 ) {
   const speakers = ["them", "me"] as const;
   const at = (speaker: LiveSpeaker) => sound?.[speaker].problem;
-  const deaf = speakers.filter((who) => at(who) && at(who)?.state !== "silent");
+  const deaf = speakers.filter((who) =>
+    ["lost", "reconnecting"].includes(at(who)?.state ?? ""),
+  );
   const [first] = deaf;
   if (first)
     return {
@@ -27,9 +44,8 @@ export function hearingProblem(
             ? "Can’t hear you"
             : "Can’t hear the call",
       message: at(first)!.message,
-      reconnecting: at(first)!.state === "reconnecting",
+      state: at(first)!.state,
     };
-  const reconnecting = false;
   for (const speaker of speakers) {
     const lane = lanes?.[speaker];
     if (lane?.state === "error" && lane.detail)
@@ -37,18 +53,20 @@ export function hearingProblem(
         speaker,
         status: "Not transcribing",
         message: lane.detail,
-        reconnecting,
+        state: "lost" as const,
       };
   }
-  const quiet = at("them");
-  return quiet
-    ? {
-        speaker: "them" as const,
-        status: "No call sound",
+  for (const speaker of ["me", "them"] as const) {
+    const quiet = at(speaker);
+    if (quiet && quiet.state in SILENCE)
+      return {
+        speaker,
+        status: SILENCE[quiet.state as keyof typeof SILENCE],
         message: quiet.message,
-        reconnecting,
-      }
-    : null;
+        state: quiet.state,
+      };
+  }
+  return null;
 }
 
 /** Whether the call is heard, in two or three words. The same in every window. */

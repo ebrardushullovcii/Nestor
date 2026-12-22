@@ -10,7 +10,7 @@ export function AppProviders() {
     () =>
       window.nestor?.liveAssistant?.onOpenRound?.((target) => {
         if ('settings' in target) {
-          void appRouter.navigate('/live-assistant?settings=1')
+          void appRouter.navigate(`/live-assistant?settings=${target.settings}`)
           return
         }
         const round = `${target.jobId}:${target.eventId ?? 'waiting'}`

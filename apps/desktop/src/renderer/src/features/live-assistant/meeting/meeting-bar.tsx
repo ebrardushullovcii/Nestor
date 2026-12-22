@@ -5,34 +5,37 @@ import { Button } from "@renderer/components/ui/button";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { useLiveValue } from "../state/live-store";
+import { useAttempt } from "../shell/attempt";
 import { SightFix } from "./sight-fix";
 import { WindowList } from "./window-list";
 
-const meetingTab = (action: "connect" | "dismiss") =>
-  void window.nestor.liveAssistant.meetingTab(action).catch(() => undefined);
-
 const PROMPT =
-  "grid shrink-0 gap-2 rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-2.5 text-xs popup-short:flex popup-short:items-center popup-short:gap-1 popup-short:border-0 popup-short:bg-transparent popup-short:p-0";
+  "grid shrink-0 gap-2 rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-2.5 text-xs popup-tight:flex popup-tight:items-center popup-tight:gap-1 popup-tight:border-0 popup-tight:bg-transparent popup-tight:p-0";
 
 /** "Use this meeting?": one button, and what pressing it means. */
-function Offer({ title, problem }: { title: string; problem?: string }) {
+function Offer(props: { title: string; problem?: string }) {
+  const { title } = props;
   const [choosing, choose] = useState(false);
+  const { attempt, problem: failed } = useAttempt();
+  const problem = failed || props.problem;
+  const meetingTab = (action: "connect" | "dismiss") =>
+    void attempt(() => window.nestor.liveAssistant.meetingTab(action));
   if (choosing) return <WindowList close={() => choose(false)} />;
   return (
     <section aria-label="Use this meeting?" className={PROMPT}>
-      {/* A short popup keeps one line, so the answer has the room. */}
-      <div className="flex items-start gap-1 popup-short:contents">
-        <p className="min-w-0 flex-1 text-(length:--text-small) leading-5 font-semibold popup-short:hidden">
+      {/* A tight popup keeps one line, so the answer has the room. */}
+      <div className="flex items-start gap-1 popup-tight:contents">
+        <p className="min-w-0 flex-1 text-(length:--text-small) leading-5 font-semibold popup-tight:hidden">
           Use this {title} call?
         </p>
-        <p className="line-clamp-2 hidden min-w-0 flex-1 text-xs popup-short:block">
+        <p className="line-clamp-2 hidden min-w-0 flex-1 text-xs popup-tight:block">
           {problem ?? "Show your " + title + " call to your AI?"}
         </p>
         <HintTip content="Not now">
           <Button
             size="icon-xs"
             variant="ghost"
-            className="popup-short:order-last"
+            className="popup-tight:order-last"
             aria-label="Not now"
             onClick={() => meetingTab("dismiss")}
           >
@@ -40,18 +43,18 @@ function Offer({ title, problem }: { title: string; problem?: string }) {
           </Button>
         </HintTip>
       </div>
-      <p className="text-xs text-foreground-soft popup-short:hidden">
+      <p className="text-xs text-foreground-soft popup-tight:hidden">
         {problem ??
           "Nestor sends a picture of it to your AI when they ask about something on screen."}
       </p>
-      <div className="flex flex-wrap gap-1.5 popup-short:contents">
+      <div className="flex flex-wrap gap-1.5 popup-tight:contents">
         <Button size="xs" onClick={() => meetingTab("connect")}>
           {problem ? "Try again" : "Use it"}
         </Button>
         <Button
           size="xs"
           variant="ghost"
-          className="popup-short:hidden"
+          className="popup-tight:hidden"
           onClick={() => choose(true)}
         >
           Choose another

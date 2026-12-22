@@ -10,20 +10,21 @@ import { resolveBrandIconPaths } from "./brand-icons";
 /** The running call, as far as the menu needs it. */
 export interface TrayCall {
   readonly paused: boolean;
-  /** One side of the call isn’t reaching Nestor. */
-  readonly unheard: boolean;
+  readonly sound: "heard" | "quiet" | "muted" | "broken";
   readonly popupShown: boolean;
   togglePopup(): void;
   togglePause(): void;
   end(): void;
 }
 
+const SOUND = {
+  heard: "in a call",
+  quiet: "in a call, no sound from it",
+  muted: "in a call, your microphone is silent",
+  broken: "in a call, can’t hear it",
+} as const;
 const callState = (call: TrayCall) =>
-  call.paused
-    ? "call paused"
-    : call.unheard
-      ? "in a call, can’t hear it"
-      : "in a call";
+  call.paused ? "call paused" : SOUND[call.sound];
 const sentence = (text: string) => text[0]?.toUpperCase() + text.slice(1);
 
 function callItems(call: TrayCall | null): MenuItemConstructorOptions[] {

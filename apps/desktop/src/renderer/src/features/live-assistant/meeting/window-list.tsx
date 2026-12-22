@@ -92,7 +92,7 @@ export function WindowList({ close }: { close: () => void }) {
       ref={box}
       role="group"
       aria-label="Choose the meeting"
-      className="flex min-w-0 shrink-0 flex-col rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel) text-xs"
+      className="flex max-h-[min(15rem,45dvh)] min-h-20 min-w-0 shrink flex-col overflow-hidden rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel) text-xs"
     >
       <div className="flex shrink-0 items-center gap-1 border-b border-(--surface-panel-border) py-1 pr-1 pl-2">
         <span className="min-w-0 flex-1 truncate font-semibold">
@@ -131,8 +131,8 @@ export function WindowList({ close }: { close: () => void }) {
       {windows?.length ? (
         <div
           data-scroll-gutter="none"
-          // In a short popup the chat box below keeps its place.
-          className="flex max-h-[min(13rem,38dvh)] popup-short:max-h-[max(5rem,calc(100dvh-16.25rem))] flex-col overflow-y-auto overscroll-contain"
+          // Gives way to the answers, a waiting question and the chat box.
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
         >
           <Rows
             label="Meetings"

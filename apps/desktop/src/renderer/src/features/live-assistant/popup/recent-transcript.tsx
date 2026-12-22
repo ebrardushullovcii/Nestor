@@ -2,7 +2,7 @@ import { Button } from "@renderer/components/ui/button";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { useHearingProblem } from "../session/hearing-notice";
-import { popupCommand } from "./popup-view";
+import { popupSend } from "./popup-view";
 
 const SHOWN = 3;
 
@@ -57,7 +57,7 @@ export function RecentTranscript({ off }: { off: boolean }) {
           size="xs"
           variant="secondary"
           className="justify-self-start"
-          onClick={() => popupCommand("all-settings")}
+          onClick={() => popupSend({ settings: "audio" })}
         >
           Open audio settings
         </Button>

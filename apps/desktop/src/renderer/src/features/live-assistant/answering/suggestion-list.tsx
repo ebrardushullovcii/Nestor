@@ -7,13 +7,13 @@ import { SightFix } from "../meeting/sight-fix";
 import { TurnImages } from "../session/turn-images";
 import { shortcutHint } from "../settings/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
+import { Problem, useAttempt } from "../shell/attempt";
 import { hasInterviewer, heardLabel } from "./asked-by";
 import { EditSuggestion } from "./edit-suggestion";
 import { HeardQuestion } from "./heard-question";
 
 const bridge = () => window.nestor.liveAssistant;
-const quietly = (action: Promise<unknown>) =>
-  void action.catch(() => undefined);
+type Attempt = ReturnType<typeof useAttempt>["attempt"];
 
 function suggestionNote(suggestion: LiveSuggestion) {
   if (suggestion.mixed) return "two people talking, check the wording";
@@ -23,7 +23,13 @@ function suggestionNote(suggestion: LiveSuggestion) {
 }
 
 /** What goes with the question: its picture, or why there is none and one way to fix it. */
-function SuggestionPicture({ suggestion }: { suggestion: LiveSuggestion }) {
+function SuggestionPicture({
+  suggestion,
+  attempt,
+}: {
+  suggestion: LiveSuggestion;
+  attempt: Attempt;
+}) {
   const { id, picture } = suggestion;
   if (!picture) return null;
   if (picture.state === "taking")
@@ -34,7 +40,12 @@ function SuggestionPicture({ suggestion }: { suggestion: LiveSuggestion }) {
     );
   if (picture.state === "ready")
     return (
-      <TurnImages id={picture.id} label="From the meeting screen" align="start">
+      <TurnImages
+        brief
+        id={picture.id}
+        label="From the meeting screen"
+        align="start"
+      >
         <HintTip content="Send without the picture">
           <Button
             type="button"
@@ -42,7 +53,9 @@ function SuggestionPicture({ suggestion }: { suggestion: LiveSuggestion }) {
             variant="ghost"
             aria-label="Remove picture"
             onClick={() =>
-              quietly(bridge().suggestionPicture({ id, action: "remove" }))
+              void attempt(() =>
+                bridge().suggestionPicture({ id, action: "remove" }),
+              )
             }
           >
             <X />
@@ -52,9 +65,12 @@ function SuggestionPicture({ suggestion }: { suggestion: LiveSuggestion }) {
     );
   return (
     <SightFix
+      brief
       problem={picture}
       wholeTab={() => bridge().suggestionPicture({ id, action: "whole-tab" })}
-      fixed={() => quietly(bridge().suggestionPicture({ id, action: "retry" }))}
+      fixed={() =>
+        void attempt(() => bridge().suggestionPicture({ id, action: "retry" }))
+      }
     />
   );
 }
@@ -74,11 +90,12 @@ function SuggestionItem({
   suggestion: LiveSuggestion;
   editing: boolean;
   setEditing: (editing: boolean) => void;
-  /** Opens the questions behind this one, at the start of its buttons. */
+  /** Opens the questions behind this one, beside the label. */
   more?: ReactNode;
 } & SuggestionKeys) {
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
   const { id, text } = suggestion;
+  const { attempt, problem } = useAttempt();
   return (
     <li>
       <HeardQuestion
@@ -90,48 +107,55 @@ function SuggestionItem({
         note={suggestionNote(suggestion)}
         at={suggestion.heardAt}
         text={editing ? "" : text}
+        aside={editing ? null : more}
       >
-        <SuggestionPicture suggestion={suggestion} />
-        {editing ? (
-          <EditSuggestion
-            suggestion={suggestion}
-            onDone={() => setEditing(false)}
-          />
-        ) : (
-          <div className="flex items-center justify-end gap-1 pt-0.5">
-            {more}
-            <HintTip content="Edit before answering">
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Edit question"
-                onClick={() => setEditing(true)}
-              >
-                <Pencil />
-              </Button>
-            </HintTip>
-            <HintTip content={shortcutHint("Dismiss", dismissShortcut)}>
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Dismiss question"
-                onClick={() => quietly(bridge().dismissSuggestion(id))}
-              >
-                <X />
-              </Button>
-            </HintTip>
-            <HintTip content={shortcutHint("Answer this", sendShortcut)}>
-              <Button
-                size="xs"
-                aria-label="Answer this question"
-                onClick={() => quietly(bridge().sendSuggestion({ id }))}
-              >
-                <Sparkles />
-                Answer
-              </Button>
-            </HintTip>
-          </div>
-        )}
+        <Problem text={problem} />
+        <div className="grid min-w-0 popup-tight:flex popup-tight:items-center popup-tight:gap-1">
+          <SuggestionPicture suggestion={suggestion} attempt={attempt} />
+          {editing ? (
+            <EditSuggestion
+              suggestion={suggestion}
+              onDone={() => setEditing(false)}
+            />
+          ) : (
+            <div className="ml-auto flex shrink-0 items-center justify-end gap-1 pt-0.5">
+              <HintTip content="Edit before answering">
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Edit question"
+                  onClick={() => setEditing(true)}
+                >
+                  <Pencil />
+                </Button>
+              </HintTip>
+              <HintTip content={shortcutHint("Dismiss", dismissShortcut)}>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Dismiss question"
+                  onClick={() =>
+                    void attempt(() => bridge().dismissSuggestion(id))
+                  }
+                >
+                  <X />
+                </Button>
+              </HintTip>
+              <HintTip content={shortcutHint("Answer this", sendShortcut)}>
+                <Button
+                  size="xs"
+                  aria-label="Answer this question"
+                  onClick={() =>
+                    void attempt(() => bridge().sendSuggestion({ id }))
+                  }
+                >
+                  <Sparkles />
+                  Answer
+                </Button>
+              </HintTip>
+            </div>
+          )}
+        </div>
       </HeardQuestion>
     </li>
   );
@@ -155,7 +179,7 @@ export function SuggestionList(
       <Button
         size="xs"
         variant="ghost"
-        className="mr-auto -ml-2"
+        className="shrink-0"
         aria-expanded={all}
         onClick={() => showAll(!all)}
       >

@@ -13,7 +13,7 @@ import { JobNotes } from "./job-notes";
 import { AnswerChat } from "./popup-chat";
 import { PopupHeader } from "./popup-header";
 import { PopupToolbar } from "./popup-toolbar";
-import { popupCommand } from "./popup-view";
+import { popupCommand, watchPopupProblem } from "./popup-view";
 import { SettingsPanel } from "./settings-panel";
 import { usePopupView } from "./use-popup-view";
 
@@ -110,6 +110,7 @@ function LivePopup({ session }: { session: LiveSession }) {
   const status = useLiveValue((view) => view.status);
   const { view: appearance, focus } = usePopupView();
   const [error, setError] = useState("");
+  useEffect(() => watchPopupProblem(setError), []);
   if (!settings || !status) return null;
   const alone = route === "settings";
   return (
@@ -136,7 +137,6 @@ function LivePopup({ session }: { session: LiveSession }) {
           menu={layout?.menu}
           view={{ session, status, settings }}
           appearance={appearance}
-          problem={setError}
         />
       ) : null}
     </main>

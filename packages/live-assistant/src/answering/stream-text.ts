@@ -1,3 +1,4 @@
+import { plainFailure } from "../plain-failure";
 import { readVerdict } from "./answer-verdict";
 import {
   LIVE_TECHNICAL_INTERVIEWS,
@@ -64,6 +65,5 @@ export function settled(
   cancelled: boolean,
 ): LiveTurn {
   if (cancelled) return { ...turn, status: "cancelled" };
-  const message = error instanceof Error ? error.message : String(error);
-  return { ...turn, status: "failed", error: message };
+  return { ...turn, status: "failed", error: plainFailure(error) };
 }

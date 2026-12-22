@@ -1,5 +1,6 @@
 import type { LiveProviderStatus } from "@nestor/contracts";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { failureText } from "../shell/attempt";
 
 type Problem = { providerId: string; message: string };
 
@@ -9,34 +10,33 @@ export function useProviders() {
   const [providers, setProviders] = useState<readonly LiveProviderStatus[]>();
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
+  const [unread, setUnread] = useState("");
+  const read = useCallback(() => {
+    setUnread("");
+    bridge
+      .listProviders()
+      .then(setProviders, (reason: unknown) => setUnread(failureText(reason)));
+  }, [bridge]);
   useEffect(() => {
-    let live = true;
-    const read = () =>
-      void bridge.listProviders().then((list) => live && setProviders(list));
     read();
     // A key added or removed in another list or window.
     const unsubscribe = bridge.onEvent((event) => {
       if (event.type === "status") read();
     });
-    return () => {
-      live = false;
-      unsubscribe();
-    };
-  }, [bridge]);
+    return unsubscribe;
+  }, [bridge, read]);
   const run = async (
     providerId: string,
-    work: () => Promise<readonly LiveProviderStatus[]>,
+    work: () => Promise<readonly LiveProviderStatus[] | void>,
   ) => {
     setBusy(providerId);
     setProblem(null);
     try {
-      setProviders(await work());
+      const list = await work();
+      if (list) setProviders(list);
       return true;
     } catch (error) {
-      setProblem({
-        providerId,
-        message: error instanceof Error ? error.message : String(error),
-      });
+      setProblem({ providerId, message: failureText(error) });
       return false;
     } finally {
       setBusy(null);
@@ -44,6 +44,8 @@ export function useProviders() {
   };
   return {
     providers,
+    unread,
+    read,
     busy,
     problem,
     connect: (providerId: string, apiKey: string) =>
@@ -51,6 +53,6 @@ export function useProviders() {
     disconnect: (providerId: string) =>
       run(providerId, () => bridge.disconnectProvider(providerId)),
     openKeyPage: (providerId: string) =>
-      void bridge.openProviderKeyPage(providerId),
+      void run(providerId, () => bridge.openProviderKeyPage(providerId)),
   };
 }

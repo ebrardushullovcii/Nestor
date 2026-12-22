@@ -1,0 +1,6 @@
+{
+  "extends": "../../../../tsconfig.json",
+  "include": [],
+  "exclude": [],
+  "files": ["window.ts", "../../../renderer/src/popup.tsx"]
+}

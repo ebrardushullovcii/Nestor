@@ -19,6 +19,7 @@ import { cn } from "@renderer/lib/utils";
 import { OpenSettings } from "../settings/open-settings";
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
+import { useAttempt } from "../shell/attempt";
 import { EndSession } from "./end-session";
 import { QuickSettings } from "./quick-settings";
 
@@ -96,15 +97,9 @@ function EndCall({ session }: { session: LiveSession }) {
 /** The running call's buttons; the same actions as the popup and the shortcuts. */
 export function CallControls({ view }: { view: LiveViewState }) {
   const { session } = view;
-  const [problem, setProblem] = useState("");
-  const attempt = (action: Promise<void>) => {
-    setProblem("");
-    void action.catch((reason: unknown) =>
-      setProblem(reason instanceof Error ? reason.message : String(reason)),
-    );
-  };
+  const { attempt, problem } = useAttempt();
   const act = (action: LiveHotkeyAction) =>
-    attempt(window.nestor.liveAssistant.runAction(action));
+    void attempt(() => window.nestor.liveAssistant.runAction(action));
   const hint = (label: string, action: LiveHotkeyAction) =>
     shortcutHint(label, activeShortcut(view, action));
   const paused = session?.status === "paused";
@@ -130,7 +125,9 @@ export function CallControls({ view }: { view: LiveViewState }) {
             "Adds a picture of your screen to the chat box. " +
             hint("Answer it right away", "screenshot_and_answer")
           }
-          onClick={() => attempt(window.nestor.liveAssistant.addScreenshot())}
+          onClick={() =>
+            void attempt(() => window.nestor.liveAssistant.addScreenshot())
+          }
         >
           Screenshot
         </ControlButton>

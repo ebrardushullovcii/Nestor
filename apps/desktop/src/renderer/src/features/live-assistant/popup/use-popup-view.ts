@@ -10,7 +10,8 @@ export function usePopupView() {
   return {
     view,
     focus: () => {
-      if (view !== "focused") void api.setPopupView("focus");
+      if (view !== "focused")
+        void api.setPopupView("focus").catch(() => undefined);
     },
   };
 }

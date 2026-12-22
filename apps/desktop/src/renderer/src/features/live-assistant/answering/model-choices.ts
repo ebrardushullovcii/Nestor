@@ -30,7 +30,9 @@ export function useModelChoices(fresh: boolean) {
     window.nestor.liveAssistant.listModels().then(
       (list) => {
         cached = list;
-        if (live) setChoices(list);
+        if (!live) return;
+        setChoices(list);
+        setFailed(false);
       },
       () => live && setFailed(true),
     );

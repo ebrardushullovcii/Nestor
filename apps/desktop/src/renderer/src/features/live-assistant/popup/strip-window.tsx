@@ -1,5 +1,5 @@
 import { GripHorizontal, MousePointerClick } from "lucide-react";
-import { dragRegion } from "./popup-view";
+import { dragRegion, popupSend } from "./popup-view";
 
 /** Moves the detached strip. */
 export function ToolbarGrip() {
@@ -24,7 +24,7 @@ export function RestoreToolbar() {
         aria-label="Turn off click-through"
         className="focus-ring mx-1 flex flex-1 flex-col items-center justify-center gap-3 rounded-lg bg-primary-fill px-2 text-primary-fill-foreground"
         onPointerDown={(event) => event.stopPropagation()}
-        onClick={() => void window.nestor.liveAssistant.setPopupView("restore")}
+        onClick={() => popupSend("restore")}
       >
         <MousePointerClick className="size-5" />
         <span className="text-center text-xs font-semibold">

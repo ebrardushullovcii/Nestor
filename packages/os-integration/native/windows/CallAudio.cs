@@ -26,7 +26,12 @@ namespace Nestor.CallAudio
                     return 0;
                 }
                 problem = "The chosen app isn't open.";
-                var source = apps.Single(app => app.Id == args[0]);
+                var source = apps.SingleOrDefault(app => app.Id == args[0]);
+                if (source == null)
+                {
+                    Console.Error.WriteLine(problem);
+                    return 1;
+                }
                 using (var process = source.Open())
                 {
                     problem = "Can't hear the chosen app.";
@@ -46,7 +51,8 @@ namespace Nestor.CallAudio
                     Console.Error.WriteLine("Permission denied for the selected application's audio.");
                     return 77;
                 }
-                problem += " (0x" + error.HResult.ToString("X8") + ")";
+                // The first line is for the person, the rest for the log.
+                problem += "\n0x" + error.HResult.ToString("X8") + " " + error.Message;
             }
             Console.Error.WriteLine(problem);
             return 1;

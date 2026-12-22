@@ -78,6 +78,8 @@ interface RowText {
   label: string;
   hint?: string | undefined;
   tags?: readonly SettingTag[] | undefined;
+  /** Something to press that belongs to this setting. */
+  footer?: ReactNode;
 }
 
 export function SettingRow(
@@ -99,6 +101,7 @@ export function SettingRow(
         </>
       }
       description={props.hint}
+      footer={props.footer}
       control={props.children}
     />
   );
@@ -177,7 +180,7 @@ export function ChoiceSetting<T extends string>(
   },
 ) {
   return (
-    <SettingRow label={props.label} hint={props.hint} tags={props.tags}>
+    <SettingRow {...props}>
       <Select
         value={props.value}
         onOpenChange={(open) => {

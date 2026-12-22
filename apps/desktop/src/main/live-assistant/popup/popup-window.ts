@@ -3,6 +3,7 @@ import type {
   LivePin,
   LivePinGroup,
   LivePopupCommand,
+  LiveSettingsSection,
 } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle, WebContents } from "electron";
 import { createRegistry } from "./popup-registry";
@@ -36,15 +37,20 @@ interface PopupDeps {
   readonly settings: PopupSettings;
   readonly onBounds: (bounds: Rectangle) => void;
   /** Live Assistant's settings in the main window. */
-  readonly openSettings: () => void;
+  readonly openSettings: (section: LiveSettingsSection) => void;
 }
 
 function popupCommands(
   { entries, layer }: ReturnType<typeof createRegistry>,
-  toolbar: PopupToolbar,
+  {
+    toolbar,
+    openSettings,
+  }: { toolbar: PopupToolbar } & Pick<PopupDeps, "openSettings">,
   pins: ReturnType<typeof createPinWindows>,
 ) {
   return (sender: number, command: LivePopupCommand) => {
+    if (typeof command === "object" && "settings" in command)
+      return toolbar.owns(sender) ? openSettings(command.settings) : undefined;
     if (typeof command === "object" && "toolbar" in command)
       return toolbar.command(sender, command.toolbar);
     if (command === "read") toolbar.read(sender);
@@ -59,7 +65,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   const registry = createRegistry(deps);
   let live: BrowserWindow | null = null;
-  const toolbar = new PopupToolbar(registry, () => live, deps.openSettings);
+  const toolbar = new PopupToolbar(registry, () => live);
   let flushBounds: (() => void) | undefined;
   const pins = createPinWindows((grouped) => {
     const bounds = live?.getBounds() ?? liveBounds(settings.bounds);
@@ -108,7 +114,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
         registry.want(false);
       } else show();
     },
-    command: popupCommands(registry, toolbar, pins),
+    command: popupCommands(registry, { ...deps, toolbar }, pins),
     hidden: registry.hidden,
     setHidden(hidden) {
       if (hidden) {

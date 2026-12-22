@@ -1,3 +1,4 @@
+import { AttachedSummary } from "./attached-summary";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { MeetingMessages } from "./meeting-messages";
 import { shortcutHint } from "../settings/shortcut-labels";
@@ -84,14 +85,8 @@ function useQuestion() {
 export function AskBox(props: { disabled: boolean }) {
   const draft = useQuestion();
   const { images, error, empty, submit } = draft;
-  const attachments = (
-    <AttachedImages
-      images={images}
-      onRemove={(index) =>
-        draft.setImages(images.filter((_, at) => at !== index))
-      }
-    />
-  );
+  const remove = (index: number) =>
+    draft.setImages(images.filter((_, at) => at !== index));
   return (
     <form
       className="grid min-w-0 shrink-0 gap-1.5 [overflow-wrap:anywhere] popup-short:gap-0.5"
@@ -101,7 +96,7 @@ export function AskBox(props: { disabled: boolean }) {
       {!props.disabled && (
         <MeetingMessages draft={draft.question} edit={draft.setQuestion} />
       )}
-      {attachments}
+      <AttachedImages images={images} onRemove={remove} />
       {error ? (
         <p
           role="alert"
@@ -119,7 +114,7 @@ export function AskBox(props: { disabled: boolean }) {
           aria-label="Question"
           maxLength={16000}
           rows={1}
-          className="max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-short:max-h-11"
+          className="max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-tight:max-h-16 popup-short:max-h-11"
           disabled={props.disabled}
           onChange={(event) => draft.setQuestion(event.target.value)}
           onKeyDown={draft.onKeyDown}
@@ -151,6 +146,7 @@ export function AskBox(props: { disabled: boolean }) {
         </InputGroupAddon>
       </InputGroup>
       <div className="@container flex min-w-0 items-center gap-1">
+        <AttachedSummary images={images} onRemove={remove} />
         <ModelSwitch />
         <AnswerContext />
       </div>

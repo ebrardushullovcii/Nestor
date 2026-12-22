@@ -22,8 +22,9 @@ import { HotkeySettings } from "./hotkey-settings";
 import { PopupSettings } from "./popup-settings";
 import { QuestionSettings } from "./question-settings";
 import { AutomationSettings } from "./automation";
-import { Settings2 } from "lucide-react";
+import { Settings2, type LucideIcon } from "lucide-react";
 import { SettingsSection, type SaveSettings } from "./setting-fields";
+import type { LiveSettingsSection } from "@nestor/contracts";
 import { SettingsNavigation } from "./settings-navigation";
 
 const sections = [
@@ -33,7 +34,11 @@ const sections = [
   { value: "model", label: "AI model", Icon: Brain },
   { value: "shortcuts", label: "Shortcuts", Icon: Keyboard },
   { value: "popup", label: "Popup", Icon: PanelsTopLeft },
-] as const;
+] satisfies readonly {
+  value: LiveSettingsSection;
+  label: string;
+  Icon: LucideIcon;
+}[];
 const groups = sections.map(({ value, label, Icon }) => ({
   value,
   label: (
@@ -43,14 +48,13 @@ const groups = sections.map(({ value, label, Icon }) => ({
     </>
   ),
 }));
-export type SettingsSectionId = (typeof groups)[number]["value"];
 interface SettingsProps {
   modal?: boolean;
   active: boolean;
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
-  section: SettingsSectionId;
-  select: (section: SettingsSectionId) => void;
+  section: LiveSettingsSection;
+  select: (section: LiveSettingsSection) => void;
 }
 
 function SettingsGroup({
@@ -90,9 +94,9 @@ function SettingsGroup({
         <SettingsSection
           title="Keyboard shortcuts"
           detail={
-            "Shortcuts work during calls. Type a combination like " +
+            "They work during calls. Type one, like " +
             editableShortcut("Alt+Shift+A") +
-            " or clear a field to turn it off."
+            ", or clear a field to turn it off."
           }
         >
           <HotkeySettings

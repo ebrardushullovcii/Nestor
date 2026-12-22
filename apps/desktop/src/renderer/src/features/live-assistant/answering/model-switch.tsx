@@ -1,10 +1,5 @@
 import { HintTip } from "@renderer/components/ui/tooltip";
-import type {
-  AiReasoningEffort,
-  LiveLocalModel,
-  LiveModelChoice,
-  LiveModelSettings,
-} from "@nestor/contracts";
+import type { LiveModelChoice, LiveModelSettings } from "@nestor/contracts";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { Popover } from "radix-ui";
 import { useState } from "react";
@@ -12,6 +7,7 @@ import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
+import { Problem } from "../shell/attempt";
 import { useLiveValue } from "../state/live-store";
 import { EffortLevels } from "./effort-levels";
 import {
@@ -20,6 +16,7 @@ import {
   replacementFor,
   useModelChoices,
 } from "./model-choices";
+import { useModelActions } from "./use-model-actions";
 import { ModelList } from "./model-list";
 import { ModelRail } from "./model-rail";
 import { ProviderDialog } from "./provider-dialog";
@@ -36,49 +33,21 @@ const surface = (choices: readonly LiveModelChoice[] | undefined) =>
 const PANES =
   "grid h-full grid-cols-[auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] [grid-template-areas:'rail_list'_'rail_effort'] @min-[28rem]:grid-cols-[auto_minmax(0,1fr)_10rem] @min-[28rem]:grid-rows-1 @min-[28rem]:[grid-template-areas:'rail_list_effort']";
 
-/**
- * The catalog decides where and in which format the model is called. `local`
- * is the development proxy's current model, which saved settings never hold.
- */
-function choose(item: LiveModelChoice, local: LiveLocalModel | undefined) {
-  if (local)
-    return void window.nestor.liveAssistant.chooseLocalModel({
-      ...local,
-      model: item.model,
-    });
-  void window.nestor.liveAssistant.updateSettings({
-    answer: {
-      providerId: item.providerId,
-      model: item.model,
-      apiMode: null,
-      baseUrl: null,
-    },
-  });
-}
-
-function chooseEffort(
-  reasoningEffort: AiReasoningEffort,
-  local: LiveLocalModel | undefined,
-) {
-  if (local)
-    return void window.nestor.liveAssistant.chooseLocalModel({
-      ...local,
-      reasoningEffort,
-    });
-  void window.nestor.liveAssistant.updateSettings({
-    answer: { reasoningEffort },
-  });
-}
+const savedChoice = (
+  current: LiveModelSettings,
+  choices: readonly LiveModelChoice[] | undefined,
+) =>
+  choices?.find(
+    (item) =>
+      item.providerId === current.providerId && item.model === current.model,
+  );
 
 /** The saved model when the provider no longer serves it, and what to use instead. */
 function retired(
   current: LiveModelSettings,
   choices: readonly LiveModelChoice[] | undefined,
 ) {
-  const saved = choices?.find(
-    (item) =>
-      item.providerId === current.providerId && item.model === current.model,
-  );
+  const saved = savedChoice(current, choices);
   if (!choices || saved?.status !== "deprecated") return null;
   const instead = replacementFor(saved, choices);
   return {
@@ -164,23 +133,21 @@ export function ModelSwitch() {
   const [maker, setMaker] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const { choices, failed } = useModelChoices(open);
+  const { choose, chooseEffort, problem } = useModelActions(local);
   if (!answer) return null;
   const current: LiveModelSettings = local
     ? { ...answer, ...local, providerId: "custom" }
     : answer;
-  const saved = choices?.find(
-    (item) =>
-      item.providerId === current.providerId && item.model === current.model,
-  );
+  const saved = savedChoice(current, choices);
   const notice = retired(current, choices);
   const addProvider = () => {
     setOpen(false);
     setAdding(true);
   };
-  const pick = (item: LiveModelChoice) => {
+  const pick = async (item: LiveModelChoice) => {
+    if (!(await choose(item))) return;
     setOpen(false);
     setQuery("");
-    choose(item, local);
   };
   return (
     <>
@@ -210,17 +177,24 @@ export function ModelSwitch() {
                 query={query}
                 setQuery={setQuery}
                 current={current}
-                choose={pick}
+                choose={(item) => void pick(item)}
                 addProvider={addProvider}
                 notice={
-                  notice ? <RetiredNotice notice={notice} pick={pick} /> : null
+                  problem ? (
+                    <Problem text={problem} />
+                  ) : notice ? (
+                    <RetiredNotice
+                      notice={notice}
+                      pick={(item) => void pick(item)}
+                    />
+                  ) : null
                 }
               />
               <EffortLevels
                 model={saved?.label ?? modelLabel(current.model)}
                 reasoning={saved?.reasoning ?? true}
                 value={current.reasoningEffort}
-                pick={(level) => chooseEffort(level, local)}
+                pick={(level) => void chooseEffort(level)}
               />
             </div>
           </Popover.Content>

@@ -1,12 +1,14 @@
 import type { LiveImageInput } from "@nestor/contracts";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Attachment,
   AttachmentGroup,
   AttachmentMedia,
   AttachmentTrigger,
 } from "@renderer/components/ui/attachment";
+import { cn } from "@renderer/lib/utils";
 import { Dialog } from "@renderer/components/ui/dialog";
+import { useObjectUrl } from "../shell/use-object-url";
 import { HintTip } from "@renderer/components/ui/tooltip";
 
 /**
@@ -17,6 +19,7 @@ export function TurnImages({
   id,
   label,
   align,
+  brief,
   children,
 }: {
   /** A turn, or the picture waiting with a suggestion. */
@@ -24,14 +27,17 @@ export function TurnImages({
   /** Whose picture it is, in words beside it. */
   label: string;
   align: "start" | "end";
+  /** Shares a line with buttons in a tight popup: one picture, no words. */
+  brief?: boolean;
   children?: ReactNode;
 }) {
   const [images, setImages] = useState<readonly LiveImageInput[]>([]);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
     void window.nestor.liveAssistant.readTurnImages(id).then(
       (sent) => live && setImages(sent),
-      () => undefined,
+      () => live && setFailed(true),
     );
     return () => {
       live = false;
@@ -47,7 +53,11 @@ export function TurnImages({
       <AttachmentGroup
         role="list"
         aria-label="Pictures"
-        className="min-h-11 shrink-0 gap-1.5 popup-short:min-h-8 popup-short:py-0"
+        className={cn(
+          "min-h-11 shrink-0 gap-1.5 popup-short:min-h-8 popup-short:py-0",
+          brief &&
+            "popup-tight:min-h-7 popup-tight:py-0 popup-tight:[&>*]:size-7 popup-tight:[&>:nth-child(n+2)]:hidden",
+        )}
       >
         {images.map((image, index) => (
           <SentImage
@@ -60,22 +70,21 @@ export function TurnImages({
           />
         ))}
       </AttachmentGroup>
-      <span className="min-w-0">{label}</span>
+      <span className={cn("min-w-0", brief && "popup-tight:hidden")}>
+        {failed ? label + ". Couldn’t show it." : label}
+      </span>
       {children}
     </div>
   );
 }
 
 function SentImage({ image, label }: { image: LiveImageInput; label: string }) {
-  const [url, setUrl] = useState("");
+  const blob = useMemo(
+    () => new Blob([new Uint8Array(image.bytes)], { type: image.mimeType }),
+    [image],
+  );
+  const url = useObjectUrl(blob);
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const source = URL.createObjectURL(
-      new Blob([new Uint8Array(image.bytes)], { type: image.mimeType }),
-    );
-    setUrl(source);
-    return () => URL.revokeObjectURL(source);
-  }, [image]);
   return (
     <Attachment
       role="listitem"

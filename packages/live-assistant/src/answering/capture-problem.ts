@@ -1,3 +1,4 @@
+import { plainFailure } from "../plain-failure";
 import type { LiveScreenshotFix, LiveSightProblem } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 
@@ -24,8 +25,7 @@ export function reportCapture(
 }
 
 export function sightProblem(error: unknown): LiveSightProblem {
-  const message =
-    error instanceof Error ? error.message : "Couldn’t take a picture.";
+  const message = plainFailure(error);
   return error instanceof CaptureProblem && error.fix
     ? { message, fix: error.fix }
     : { message };

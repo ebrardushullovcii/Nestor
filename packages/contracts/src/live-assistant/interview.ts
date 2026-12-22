@@ -116,10 +116,21 @@ export interface LiveSentApplication {
   letter: string | null;
 }
 
-/** Opens one schedule round, as a clicked interview reminder asks, or the settings. */
+/** The pages of Live Assistant settings; a link to one always names it. */
+export const LiveSettingsSectionSchema = z.enum([
+  "audio",
+  "questions",
+  "automation",
+  "model",
+  "shortcuts",
+  "popup",
+]);
+export type LiveSettingsSection = z.infer<typeof LiveSettingsSectionSchema>;
+
+/** Opens one schedule round, as a clicked interview reminder asks, or a page of the settings. */
 export type LiveOpenTarget =
   | { jobId: number; eventId: number | null }
-  | { settings: true };
+  | { settings: LiveSettingsSection };
 
 /** Stable identity shared by the schedule and saved round completion. */
 export function LiveInterviewKey(

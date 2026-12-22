@@ -1,6 +1,9 @@
 import type { LiveScreenshotFix, LiveSightProblem } from "@nestor/contracts";
 import { useState } from "react";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/utils";
 import { Button } from "@renderer/components/ui/button";
+import { Problem, useAttempt } from "../shell/attempt";
 import { WindowList } from "./window-list";
 
 const LABEL: Record<LiveScreenshotFix, string> = {
@@ -14,26 +17,30 @@ export function SightFix({
   problem,
   wholeTab,
   fixed,
+  brief,
 }: {
   problem: LiveSightProblem;
   /** Sends the whole tab once, where "Send only the shared screen" found no edges. */
   wholeTab?: () => Promise<void>;
   /** Tries the picture again after the meeting is back. */
   fixed?: () => void;
+  /** Shares a line with other buttons in a tight popup; the reason is its tooltip. */
+  brief?: boolean;
 }) {
   const [choosing, choose] = useState(false);
   const [busy, setBusy] = useState(false);
+  const { attempt, problem: failed } = useAttempt();
   const { message, fix } = problem;
-  const run = (action: Promise<void>, then?: () => void) => {
+  const run = async (action: () => Promise<void>, then?: () => void) => {
     setBusy(true);
-    // A refusal comes back as the next status, in this same place.
-    void action.then(then, () => undefined).finally(() => setBusy(false));
+    if (await attempt(action)) then?.();
+    setBusy(false);
   };
   const act = () => {
     if (fix === "choose-source") choose(true);
     else if (fix === "reconnect")
-      run(window.nestor.liveAssistant.meetingTab("connect"), fixed);
-    else if (wholeTab) run(wholeTab());
+      void run(() => window.nestor.liveAssistant.meetingTab("connect"), fixed);
+    else if (wholeTab) void run(wholeTab);
   };
   if (choosing)
     return (
@@ -47,19 +54,33 @@ export function SightFix({
   const offered = fix && (fix !== "whole-tab" || wholeTab);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-soft">
-      <p role="status" className="min-w-0 flex-1 basis-40 text-xs">
+      <p
+        role="status"
+        className={cn(
+          "min-w-0 flex-1 basis-40 text-xs",
+          brief && "popup-tight:sr-only",
+        )}
+      >
         {message}
       </p>
+      {brief && !offered ? (
+        <HintTip content={message}>
+          <span className="hidden truncate popup-tight:inline">No picture</span>
+        </HintTip>
+      ) : null}
+      {failed === message ? null : <Problem text={failed} />}
       {offered ? (
-        <Button
-          type="button"
-          size="xs"
-          variant="secondary"
-          pending={busy}
-          onClick={act}
-        >
-          {LABEL[fix]}
-        </Button>
+        <HintTip content={brief ? message : null}>
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            pending={busy}
+            onClick={act}
+          >
+            {LABEL[fix]}
+          </Button>
+        </HintTip>
       ) : null}
     </div>
   );

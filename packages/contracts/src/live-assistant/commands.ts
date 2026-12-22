@@ -7,6 +7,7 @@ import {
   LIVE_CONTEXT_LIMIT,
   LiveInterviewSchema,
   type LiveInterviewEntry,
+  LiveSettingsSectionSchema,
   type LiveOpenTarget,
   type LiveSentApplication,
   type LivePrepare,
@@ -62,13 +63,13 @@ export const LivePopupCommandSchema = z.union([
         "collapse",
         "expand",
         "settings",
-        "all-settings",
         "menu",
         "end",
         "notes",
       ]),
     })
     .strict(),
+  z.strictObject({ settings: LiveSettingsSectionSchema }),
   z.enum(["focus", "dim", "restore", "read"]),
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);

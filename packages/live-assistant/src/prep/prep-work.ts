@@ -1,3 +1,4 @@
+import { plainFailure } from "../plain-failure";
 import type {
   LiveInterviewBrief,
   LiveJobFacts,
@@ -50,7 +51,7 @@ export function worker(publish: Publish, kind: "model" | "board") {
         const result = await work(signal);
         if (!signal.aborted) publish(result);
       } catch (reason) {
-        const error = reason instanceof Error ? reason.message : String(reason);
+        const error = plainFailure(reason);
         if (!signal.aborted)
           publish(
             kind === "model"

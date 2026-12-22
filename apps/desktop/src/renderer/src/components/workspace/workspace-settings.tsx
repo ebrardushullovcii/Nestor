@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { Dialog } from "@renderer/components/ui/dialog";
 
@@ -8,13 +8,19 @@ export function WorkspaceSettings({
   jobs,
   calls,
   close,
+  asked,
 }: {
   jobs: ReactNode;
   calls: ReactNode;
   close?: () => void;
+  /** Changes each time a link asks for a page of the call settings. */
+  asked?: number;
 }) {
   const [scope, select] = useState<Scope>(close ? "calls" : "jobs");
   const [visited, visit] = useState(!close);
+  useEffect(() => {
+    if (asked) select("calls");
+  }, [asked]);
   const switcher = (
     <SegmentedControl
       label="Settings for"

@@ -20,10 +20,16 @@ const NOTHING_LATELY = 180;
 /** Muted calls send exact zeros; the quietest real line hisses above this. */
 const HISS = 8;
 
-function audible({ bytes }: LiveAudioChunkInput) {
+// A live microphone never sends exact zeros, also not after noise suppression;
+// a muted one does nothing else. Some noise removers mute between words too, so
+// each time the sound comes back by itself, the next warning waits longer.
+const MUTED = [20, 120, 600] as const;
+
+function audible({ bytes, speaker }: LiveAudioChunkInput) {
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  for (let at = 0; at + 1 < bytes.byteLength; at += 16)
-    if (Math.abs(data.getInt16(at, true)) > HISS) return true;
+  const floor = speaker === "me" ? 0 : HISS;
+  for (let at = 0; at + 1 < bytes.byteLength; at += 2)
+    if (Math.abs(data.getInt16(at, true)) > floor) return true;
   return false;
 }
 
@@ -34,17 +40,23 @@ const newEar = () => ({
   idle: 0,
   silent: 0,
   heard: false,
+  /** Warnings about silence that ended with sound. */
+  cameBack: 0,
 });
 type Ear = ReturnType<typeof newEar>;
 type Application = LiveAssistantSettings["capture"]["application"];
 
-function microphoneProblem({ idle }: Ear): LiveSoundProblem | null {
-  // Noise suppression makes a quiet microphone silent, so silence says nothing here.
-  return idle < NO_PACKETS
+function microphoneProblem(ear: Ear): LiveSoundProblem | null {
+  if (ear.idle >= NO_PACKETS)
+    return {
+      state: "lost",
+      message: "Nothing is arriving from your microphone.",
+    };
+  return ear.silent < (MUTED[ear.cameBack] ?? Infinity)
     ? null
     : {
-        state: "lost",
-        message: "Nothing is arriving from your microphone.",
+        state: "muted",
+        message: "Is your microphone muted? It sends no sound.",
       };
 }
 
@@ -57,11 +69,10 @@ function callProblem(
   if (steady && idle >= NO_PACKETS)
     return { state: "lost", message: "Nothing is arriving from the call." };
   if (silent < (heard ? NOTHING_LATELY : NOTHING_YET)) return null;
-  const message = "No sound from " + (chosen?.label ?? "the call");
-  return {
-    state: "silent",
-    message: message + (heard ? " for a few minutes." : " yet."),
-  };
+  const source = chosen?.label ?? "the call";
+  return heard
+    ? { state: "quiet", message: "No sound from " + source + " for a while." }
+    : { state: "silent", message: "No sound from " + source + " yet." };
 }
 
 const TRYING: LiveSoundProblem = {
@@ -128,9 +139,10 @@ export function soundHealth(
       if (chunk.sessionId !== call.session()?.id) return;
       const ear = ears[chunk.speaker];
       ear.idle = 0;
-      // Only sound that really arrives makes it healthy again.
+      // A packet, silent or not, means the capture runs again and misses nothing.
       ear.reported = null;
       if (audible(chunk)) {
+        if (current[chunk.speaker].problem?.state === "muted") ear.cameBack++;
         ear.silent = 0;
         ear.heard = true;
       }

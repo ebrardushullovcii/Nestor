@@ -22,10 +22,12 @@ export type LiveAudioChunkInput = z.infer<typeof LiveAudioChunkInputSchema>;
 
 /**
  * Why one side of the call isn't heard. `reconnecting`: Nestor keeps trying.
- * `lost`: it needs the person. `silent`: connected, but nothing is playing.
+ * `lost`: it needs the person. `muted`: the microphone sends exact zeros.
+ * The last two are not failures. `silent`: nothing has been heard yet, so the
+ * source may be wrong. `quiet`: it was heard before; people read and think.
  */
 export interface LiveSoundProblem {
-  readonly state: "reconnecting" | "lost" | "silent";
+  readonly state: "reconnecting" | "lost" | "muted" | "silent" | "quiet";
   readonly message: string;
 }
 

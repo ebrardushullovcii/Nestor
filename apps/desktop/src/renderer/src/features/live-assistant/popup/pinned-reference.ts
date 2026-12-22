@@ -102,7 +102,12 @@ function makeCard({ id, pin }: LivePinnedNote, grouped: boolean) {
   handle!.lastElementChild!.textContent = labels[pin.kind];
   reorder(handle!, card);
   const command = (action: "detach" | "close") =>
-    void window.nestor.liveAssistant.setPopupView({ pinId: id, action });
+    void window.nestor.liveAssistant
+      .setPopupView({ pinId: id, action })
+      .catch(() => {
+        const label = document.getElementById("label")!;
+        label.textContent = "That didn’t work. Try again.";
+      });
   detach!.onclick = () => command("detach");
   close!.onclick = () => command("close");
   return card;

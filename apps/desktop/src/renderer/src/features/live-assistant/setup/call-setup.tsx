@@ -12,12 +12,12 @@ import {
   type SaveSettings,
 } from "../settings/setting-fields";
 import { SpeechModel } from "../settings/speech-options";
-import type { SettingsSectionId } from "../settings/settings-screen";
+import type { LiveSettingsSection } from "@nestor/contracts";
 
 export interface SetupProps {
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
-  configure: (id: SettingsSectionId) => void;
+  configure: (id: LiveSettingsSection) => void;
 }
 
 /** What the call will hear, in one phrase, and whether that needs a look. */

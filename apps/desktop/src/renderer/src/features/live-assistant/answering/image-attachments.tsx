@@ -1,8 +1,9 @@
+import { useObjectUrl } from "../shell/use-object-url";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { shortcutHint } from "../settings/shortcut-labels";
 import { LIVE_IMAGE_MAX_BYTES, type LiveImageInput } from "@nestor/contracts";
 import { ImageOff, ImagePlus, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   Attachment,
   AttachmentAction,
@@ -14,7 +15,7 @@ import {
 import { InputGroupButton } from "@renderer/components/ui/input-group";
 import { Dialog } from "@renderer/components/ui/dialog";
 
-type DraftImage = { id: number; file: Blob; input: LiveImageInput };
+export type DraftImage = { id: number; file: Blob; input: LiveImageInput };
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
@@ -68,7 +69,7 @@ export function AttachedImages(props: {
     <AttachmentGroup
       role="list"
       aria-label="Attached images"
-      className="gap-2 px-0 pt-1.5 pb-0.5"
+      className="gap-2 px-0 pt-1.5 pb-0.5 popup-tight:hidden"
     >
       {props.images.map((image, index) => (
         <ImageTile
@@ -89,15 +90,10 @@ function ImageTile({
   image: DraftImage;
   remove: () => void;
 }) {
-  const [url, setUrl] = useState("");
+  const url = useObjectUrl(image.file);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const name = image.input.name;
-  useEffect(() => {
-    const source = URL.createObjectURL(image.file);
-    setUrl(source);
-    return () => URL.revokeObjectURL(source);
-  }, [image.file]);
   return (
     <Attachment
       role="listitem"

@@ -5,10 +5,16 @@ import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
-import { callStatus, LISTENING } from "../session/hearing";
+import { callLook, callStatus } from "../session/hearing";
 import { useLiveValue } from "../state/live-store";
 import { dragRegion } from "./popup-view";
 import { RecentTranscript } from "./recent-transcript";
+
+const DOT = {
+  heard: "bg-primary",
+  quiet: "bg-muted-foreground",
+  warning: "bg-(--warning-text)",
+} as const;
 
 /** The call's name, and whether Nestor is listening: press that to read the last lines. */
 export function PopupHeader({ title }: { title: string }) {
@@ -41,12 +47,7 @@ export function PopupHeader({ title }: { title: string }) {
               >
                 <span
                   aria-hidden
-                  className={cn(
-                    "size-2 rounded-full",
-                    status && LISTENING.has(status)
-                      ? "bg-primary"
-                      : "bg-(--warning-text)",
-                  )}
+                  className={cn("size-2 rounded-full", DOT[callLook(status)])}
                 />
                 {status}
                 <Chevron />

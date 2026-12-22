@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { InterviewBrief } from "../prep/job-brief";
+import { SentApplication } from "../prep/sent-application";
 import { PrepTools } from "../prep/preparation-tools";
 import { JoinMeeting } from "../schedule/meeting-place";
 import { CallDetails } from "./call-details";
@@ -104,6 +105,7 @@ export function StartCallForm(props: FormProps) {
             browse={nav.active}
             brief={prep.brief}
             ready={props.status.answer.ready}
+            sent={<SentApplication jobId={prep.brief.facts.job.id} />}
             tools={
               nav.active ? null : (
                 <PrepTools

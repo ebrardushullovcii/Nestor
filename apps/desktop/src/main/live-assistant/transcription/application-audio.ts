@@ -11,7 +11,7 @@ import {
   captureApplicationAudio,
   listAudioApplications,
 } from "@nestor/os-integration";
-import type { LiveAssistant } from "@nestor/live-assistant";
+import { plainFailure, type LiveAssistant } from "@nestor/live-assistant";
 import { app, type WebContents } from "electron";
 import path from "node:path";
 import type { MeetingWindow } from "../meeting/meeting-window";
@@ -120,9 +120,7 @@ export function startApplication(
       if (stream) stream.write(samples);
       else deliver({ token, samples });
     } catch (cause) {
-      error(
-        cause instanceof Error ? cause.message : "Could not process audio.",
-      );
+      error(plainFailure(cause));
     }
   };
   const unsubscribe = watchSource(core, input, stop);

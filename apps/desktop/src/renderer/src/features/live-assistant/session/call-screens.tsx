@@ -5,10 +5,11 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import type { LiveViewState } from "../state/apply-live-event";
 import type { CallWorkspace } from "../state/use-call-workspace";
-import type { SettingsSectionId } from "../settings/settings-screen";
+import type { LiveSettingsSection } from "@nestor/contracts";
 import { SavedCalls } from "../review/history-screen";
 import { SessionReview } from "../review/session-review";
 import { InterviewBrief } from "../prep/job-brief";
+import { SentApplication } from "../prep/sent-application";
 import { LiveCallView } from "./live-call-view";
 import { RoundHeader } from "../setup/round-header";
 import { StartCallForm } from "../setup/start-call-form";
@@ -17,7 +18,7 @@ type Props = {
   view: LiveViewState;
   rail: boolean;
   workspace: CallWorkspace;
-  settings: (id: SettingsSectionId) => void;
+  settings: (id: LiveSettingsSection) => void;
 };
 export function CallScreens(props: Props) {
   const { view, workspace } = props;
@@ -146,6 +147,7 @@ function SessionPrep({
           context={context}
           ready={view.status.answer.ready}
           browse={browse}
+          sent={<SentApplication jobId={brief.facts.job.id} />}
         />
       ) : null}
     </section>

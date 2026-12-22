@@ -38,7 +38,6 @@ export class PopupToolbar {
   constructor(
     private readonly registry: Registry,
     private readonly chat: () => BrowserWindow | null,
-    private readonly openSettings: () => void,
   ) {
     this.recovery = createRecoveryControl(registry);
     this.settings = createSettingsWindow(registry, {
@@ -132,7 +131,6 @@ export class PopupToolbar {
       return this.publish();
     }
     this.menu.close();
-    if (action === "all-settings") return this.openSettings();
     if (action === "click-through") return this.clickThrough(live);
     this.arrange(live, action);
   }

@@ -1,3 +1,4 @@
+import { plainFailure } from "../plain-failure";
 import type { LiveSessionRecord, LiveReviewPage } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
@@ -65,7 +66,7 @@ export function createMeetingSummaries(
         services.store.saveSummary(
           id,
           record.summary?.text ?? "",
-          error instanceof Error ? error.message : String(error),
+          plainFailure(error),
         );
     } finally {
       if (!signal.aborted) {

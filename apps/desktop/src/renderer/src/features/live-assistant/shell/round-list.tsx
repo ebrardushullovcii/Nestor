@@ -1,3 +1,4 @@
+import { callLook } from "../session/hearing";
 import { AudioLines, CirclePause, CalendarDays, Plus } from "lucide-react";
 import type { LiveInterviewEntry, LiveSession } from "@nestor/contracts";
 import { cva } from "class-variance-authority";
@@ -13,9 +14,13 @@ const activeRoundVariants = cva(
   "flex w-full items-center gap-1.5 bg-(--nav-active-surface) py-2 font-medium",
   {
     variants: {
-      paused: { true: "text-(--warning-text)", false: "text-primary" },
+      look: {
+        warning: "text-(--warning-text)",
+        quiet: "text-foreground",
+        heard: "text-primary",
+      },
     },
-    defaultVariants: { paused: false },
+    defaultVariants: { look: "heard" },
   },
 );
 export function ActiveRound({
@@ -40,7 +45,10 @@ export function ActiveRound({
       aria-description={title}
       aria-current={nav.showingLive ? "page" : undefined}
       onClick={() => nav.open()}
-      className={cn(navRowVariants(), activeRoundVariants({ paused }))}
+      className={cn(
+        navRowVariants(),
+        activeRoundVariants({ look: callLook(status) }),
+      )}
     >
       <Icon className="size-4 shrink-0" />
       <span className="grid min-w-0 flex-1">
