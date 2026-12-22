@@ -306,11 +306,19 @@ export function createScaleRouter(options) {
       }
       metrics.lists++;
       if (type === "javascript")
+        // The served page is the app shell with every state already in its
+        // markup, the way real script-built boards ship it: the empty-state
+        // line (hidden by a class) beside the loading line, or a counter that
+        // reads zero until the list arrives. Neither says the board is empty.
         return send(
           200,
           page(
             `Interactive board ${id}`,
-            `<h1>Interactive board ${id}</h1><section id="jobs" aria-live="polite">Loading vacancies…</section><script>fetch('./data').then(r=>r.text()).then(html=>document.getElementById('jobs').innerHTML=html)</script>`,
+            `<h1>Interactive board ${id}</h1><style>.is-hidden{display:none}</style>${
+              id % 2
+                ? `<p data-jobs-count>Showing 0 of 0 jobs.</p>`
+                : `<p data-jobs-count>Loading vacancies…</p><p class="is-hidden">There are no open positions right now.</p>`
+            }<section id="jobs" aria-live="polite"></section><script>fetch('./data').then(r=>r.text()).then(html=>{document.getElementById('jobs').innerHTML=html;document.querySelector('[data-jobs-count]').textContent='Showing ${visible.length} of ${items.length} jobs.'})</script>`,
           ),
         );
       const next =
