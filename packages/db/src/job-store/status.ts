@@ -19,9 +19,15 @@ import type { DatabaseSync } from "node:sqlite";
 
 import {
   RECEIPT_CHECK_PENDING,
+  SEND_REVIEW_STATES_SQL,
   SEND_REVIEW_VERSION_SQL,
 } from "./application-schema";
-import { applicationSendReviewsAt } from "./application-send-review";
+import {
+  applicationSendReviews,
+  applicationSendReviewsAt,
+  ledgerConfirmsSend,
+  type SendReview,
+} from "./application-send-review";
 import type { Statements } from "./statements";
 
 /**
@@ -167,6 +173,27 @@ const UNFILLED_DECLINED_READY = `(
  */
 const SEND_REVIEW = `_send_review(a.id, a.submission_outcome_id, ${SEND_REVIEW_VERSION_SQL})`;
 
+/**
+ * The states whose sends the ledger reviews, for an application `a` with no
+ * confirmed send on its own row.
+ */
+const LEDGER_REVIEWS_APPLICATION = `a.submitted_at IS NULL AND a.state IN ${SEND_REVIEW_STATES_SQL}`;
+
+/**
+ * What makes an application sent, for a tracker row `t` and its application
+ * `a`: its own confirmed send; a hiring stage on the tracker (a send put it
+ * there, or the person's own word did); or a confirmed send that so far only
+ * the ledger holds, because a check or a confirmation email settled it after
+ * the attempt had stopped, failed or been left unsure. The rule lists these
+ * and `WAITING_APPLICATION_IS_LIVE` denies the same list. Each test is true
+ * or false, never null, so the list can be denied.
+ */
+const SENT = [
+  "a.state IS 'submitted'",
+  "t.status NOT IN ('applying', 'not_sent')",
+  `(${LEDGER_REVIEWS_APPLICATION} AND ${SEND_REVIEW} IS 'sent')`,
+] as const;
+
 /** Why a stopped application (alias `a`) stopped. */
 const STOPPED_REASON = `CASE
   WHEN a.disposition = 'blocked' THEN 'blocked'
@@ -243,7 +270,8 @@ const ENDED_FIRST = [
  * `t`, its job `j` and its application `a` (absent on a row with no Apply
  * run). The lane follows from the reason (`APPLICATION_STATUS_WORDS`).
  *
- * 1. Sent: a confirmed send, or the person says they applied.
+ * 1. Sent: a confirmed send, on the row or in the send ledger, or the person
+ *    says they applied.
  * 2. A send still open: Nestor is checking it or continuing an emailed code
  *    step (the person has nothing to do), or only the person can settle it.
  *    A send settled as not sent is over.
@@ -257,7 +285,7 @@ const ENDED_FIRST = [
  * 6. Otherwise it did not send, with the reason.
  */
 export const APPLICATION_REASON_SQL = `CASE
-  WHEN a.state = 'submitted' OR t.status NOT IN ('applying', 'not_sent') THEN 'sent'
+  WHEN ${SENT.join(" OR ")} THEN 'sent'
   WHEN a.id IS NULL THEN 'stopped'
   WHEN a.state = 'uncertain' THEN CASE
     WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_send'
@@ -356,8 +384,8 @@ export const UNSENT_UNARCHIVED_STATUS = `s.tracker_status IN ('applying', 'not_s
 
 /**
  * An application (alias `a`) that waits on a Needs you item is live: the
- * person has not archived it, its tracker row is not at a sent stage, and
- * none of the rule's earlier clauses ended it.
+ * person has not archived it, it is not sent, and none of the rule's earlier
+ * clauses ended it.
  *
  * Only for an application already known to wait on an item
  * (`applicationWaitsOnItem`). For those the rule's answer is "needs you" or
@@ -368,7 +396,7 @@ export const UNSENT_UNARCHIVED_STATUS = `s.tracker_status IN ('applying', 'not_s
 const WAITING_APPLICATION_IS_LIVE = `EXISTS (
   SELECT 1 FROM main.tracker t JOIN main.jobs j ON j.id = t.job_id
   WHERE t.job_id = a.job_id AND t.archived_at IS NULL
-    AND t.status IN ('applying', 'not_sent')
+    AND NOT (${SENT.join(" OR ")})
     AND NOT (${ENDED_FIRST.map((clause) => clause.when).join(" OR ")}))`;
 
 /**
@@ -481,7 +509,7 @@ export function registerApplicationStatus(db: DatabaseSync, sql: Statements) {
     if (review.uncertainCount > 0) return "uncertain";
     const receipt = review.receipt;
     if (!receipt) return null;
-    if (receipt.outcome === "submitted") return "sent";
+    if (ledgerConfirmsSend(review)) return "sent";
     // Only an emailed code step is left out of the uncertain count.
     if (receipt.outcome === "outcome_uncertain") return "email_code";
     return receipt.id === outcomeId &&
@@ -544,21 +572,51 @@ export function readApplicationStatuses(
 /** A tracker status (alias column) that is not yet a sent stage. */
 const UNSENT_TRACKER_STATUS = "('applying', 'not_sent')";
 
+const confirmedByLedger = new WeakMap<
+  ReadonlyMap<number, SendReview>,
+  readonly number[]
+>();
+
+/**
+ * The applications whose confirmed send only the ledger holds, by the
+ * ledger's own review: the same answer `_send_review` gives the rule.
+ */
+function applicationsTheLedgerConfirms(sql: Statements): readonly number[] {
+  const reviews = applicationSendReviews(sql);
+  let ids = confirmedByLedger.get(reviews);
+  if (!ids) {
+    ids = [...reviews.values()].filter(ledgerConfirmsSend).map((review) => review.id);
+    confirmedByLedger.set(reviews, ids);
+  }
+  return ids;
+}
+
 /**
  * Every sent application, archived ones included: the "sent in all" Home
  * and the sidebar both show. Counted from the tracker's status index, plus
- * a confirmed send whose tracker row was never moved on (an import from an
- * earlier workspace can leave one).
+ * the sends the rule calls sent while the tracker row has not moved on: a
+ * confirmed send on the row (an import from an earlier workspace can leave
+ * one), and one that only the ledger holds yet.
  */
 export function countSentInAll(sql: Statements): number {
+  const { n } = sql(
+    `SELECT
+       (SELECT COUNT(*) FROM tracker WHERE status NOT IN ${UNSENT_TRACKER_STATUS})
+       + (SELECT COUNT(*) FROM applications a JOIN tracker t ON t.job_id = a.job_id
+          WHERE a.state = 'submitted' AND t.status IN ${UNSENT_TRACKER_STATUS}) AS n`,
+  ).get() as { n: number };
+  const confirmed = applicationsTheLedgerConfirms(sql);
+  if (!confirmed.length) return n;
   return (
-    sql(
-      `SELECT
-         (SELECT COUNT(*) FROM tracker WHERE status NOT IN ${UNSENT_TRACKER_STATUS})
-         + (SELECT COUNT(*) FROM applications a JOIN tracker t ON t.job_id = a.job_id
-            WHERE a.state = 'submitted' AND t.status IN ${UNSENT_TRACKER_STATUS}) AS n`,
-    ).get() as { n: number }
-  ).n;
+    n +
+    (
+      sql(
+        `SELECT COUNT(*) AS n FROM applications a JOIN tracker t ON t.job_id = a.job_id
+         WHERE a.id IN (SELECT value FROM json_each(?))
+           AND ${LEDGER_REVIEWS_APPLICATION} AND t.status IN ${UNSENT_TRACKER_STATUS}`,
+      ).get(JSON.stringify(confirmed)) as { n: number }
+    ).n
+  );
 }
 
 /**

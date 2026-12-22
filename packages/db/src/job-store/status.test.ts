@@ -14,6 +14,7 @@ import {
   trackerFilterStatusValues,
   type ApplicationLane,
   type ApplicationReason,
+  type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import { expect, it, onTestFinished } from "vitest";
 
@@ -86,6 +87,12 @@ interface Case {
   receiptCheck?: "pending" | "stopped" | "failed";
   /** The send record kept on the row. `checked_not_sent`: a receipt check found it was not sent. */
   receipt?: "uncertain" | "email_code" | "not_sent" | "checked_not_sent";
+  /**
+   * What the send ledger has come to hold for that send since the row was
+   * written. `confirmed`: a check or a confirmation email found it was sent,
+   * and the row does not show it yet.
+   */
+  ledger?: "confirmed";
   trackerStatus?: string;
   archived?: boolean;
   sitePaused?: boolean;
@@ -103,6 +110,12 @@ const CASES: Case[] = [
   { name: "sent, then rejected, then archived", stage: "applied", state: "submitted", trackerStatus: "rejected", archived: true, lane: "sent", reason: "sent" },
   { name: "a confirmed send whose tracker row never moved on", stage: "applied", state: "submitted", trackerStatus: "applying", lane: "sent", reason: "sent" },
   { name: "the same, archived", stage: "applied", state: "submitted", trackerStatus: "not_sent", archived: true, lane: "sent", reason: "sent" },
+
+  // A send the ledger holds as confirmed is sent, whatever the row still says.
+  { name: "an uncertain send the ledger has since confirmed", state: "uncertain", receipt: "uncertain", ledger: "confirmed", lane: "sent", reason: "sent" },
+  { name: "stopped after a press the ledger has since confirmed", state: "stopped", receipt: "uncertain", ledger: "confirmed", lane: "sent", reason: "sent" },
+  { name: "failed with a question open after a press the ledger has since confirmed", state: "failed", error: "The browser closed.", items: [{}], receipt: "uncertain", ledger: "confirmed", lane: "sent", reason: "sent" },
+  { name: "archived, and the ledger has since confirmed its send", state: "stopped", receipt: "uncertain", ledger: "confirmed", archived: true, lane: "sent", reason: "sent" },
 
   // A send still open.
   { name: "Nestor is checking the send", state: "uncertain", receiptCheck: "pending", lane: "working", reason: "checking_send" },
@@ -179,9 +192,28 @@ const at = (minute: number) =>
 function receiptFor(
   jobId: number,
   applicationId: number,
-  kind: NonNullable<Case["receipt"]>,
-) {
+  kind: NonNullable<Case["receipt"]> | "confirmed",
+): SubmissionOutcomeRecord {
   const notSent = kind === "not_sent" || kind === "checked_not_sent";
+  if (kind === "confirmed")
+    // A later record of the same send: it shares the key, not the id.
+    return SubmissionOutcomeRecordSchema.parse({
+      ...receiptFor(jobId, applicationId, "uncertain"),
+      id: `outcome_${applicationId}_confirmed`,
+      outcome: "submitted",
+      verifiedAt: at(3),
+      evidence: [
+        {
+          id: `evidence_${applicationId}_confirmed`,
+          kind: "employer_site_state",
+          observedAt: at(3),
+          destination: { origin: "https://board.test", safePath: `/${jobId}` },
+          artifactRefId: null,
+          summary: "The site shows the application.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
   return SubmissionOutcomeRecordSchema.parse({
     id: `outcome_${applicationId}`,
     preflightId: `pre_${applicationId}`,
@@ -227,6 +259,52 @@ function receiptFor(
       ? { browserAction: { reason: "awaiting_email_verification" } }
       : {}),
   });
+}
+
+/**
+ * Writes a send to the ledger the way a later check does: the press as it
+ * was first recorded, the confirmed record after it, and the send's key
+ * pointing at the confirmed one. The application's own row is left alone.
+ */
+function confirmInLedger(
+  store: JobStore,
+  first: SubmissionOutcomeRecord,
+  confirmed: SubmissionOutcomeRecord,
+) {
+  for (const record of [first, confirmed])
+    store
+      .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run(record.id, record.jobId, JSON.stringify(record));
+  const { outcome, id, attemptedAt, verifiedAt, evidence, retry, ...lineage } = confirmed;
+  void [attemptedAt, verifiedAt, evidence, retry];
+  store
+    .sql(
+      "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+    )
+    .run(
+      `key_${lineage.idempotencyKey}`,
+      lineage.idempotencyKey,
+      lineage.preflightId,
+      JSON.stringify({
+        id: `key_${lineage.idempotencyKey}`,
+        idempotencyKey: lineage.idempotencyKey,
+        preflightId: lineage.preflightId,
+        authorityEnvelopeId: lineage.authorityEnvelopeId,
+        authorityRevision: lineage.authorityRevision,
+        runId: lineage.runId,
+        jobId: lineage.jobId,
+        resultId: lineage.resultId,
+        applicationRecordId: lineage.applicationRecordId,
+        status: "resolved",
+        revision: 2,
+        createdAt: at(0),
+        updatedAt: at(3),
+        armedAt: at(0),
+        outcomeId: id,
+        outcome,
+        revokedAt: null,
+      }),
+    );
 }
 
 function seed(store: JobStore, cases: readonly Case[]) {
@@ -291,6 +369,8 @@ function seed(store: JobStore, cases: readonly Case[]) {
           entry.trackerStatus,
           jobId,
         );
+      if (entry.ledger === "confirmed" && receipt)
+        confirmInLedger(store, receipt, receiptFor(jobId, jobId, "confirmed"));
     }
     if (entry.receiptCheck)
       sql(
@@ -698,6 +778,45 @@ it("never compiles the rule again to read it", () => {
     // own (a handful of questions). The rule alone asks hundreds.
     expect([name, asked < 150]).toEqual([name, true]);
   }
+});
+
+it("calls a send the ledger has confirmed sent on every reading", () => {
+  // Two presses left unsure. A later check wrote one confirmation to the send
+  // ledger, and that application's row does not show it yet. It is sent: not
+  // a send for the person to settle, and counted with the rest.
+  const store = open([
+    { name: "confirmed in the ledger", state: "uncertain", receipt: "uncertain", ledger: "confirmed", lane: "sent", reason: "sent" },
+    { name: "still unsure", state: "uncertain", receipt: "uncertain", lane: "unconfirmed", reason: "check_send" },
+  ]);
+  expect(readApplicationStatuses(store.sql, [1, 2])).toEqual(
+    new Map([
+      [1, { lane: "sent", reason: "sent", archived: false, live: false }],
+      [2, { lane: "unconfirmed", reason: "check_send", archived: false, live: true }],
+    ]),
+  );
+  // Applications: under Applied, and out of Unconfirmed, list and chip alike.
+  const tracker = createTrackerStore(store);
+  const listed = (filter: Parameters<typeof tracker.each>[0]) =>
+    [...tracker.each(filter)].map((row) => row.id);
+  expect(listed({ statuses: ["applied"] })).toEqual([1]);
+  expect(listed({ statuses: ["unconfirmed"] })).toEqual([2]);
+  expect(listed({ activity: "unconfirmed" })).toEqual([2]);
+  const { counts } = tracker.list({ limit: 1 });
+  expect([counts.applied, counts.unconfirmed]).toEqual([1, 1]);
+  // Home, Needs you and the sidebar count the same.
+  const { applications } = createHomeStore(store).summary({ utcOffsetMinutes: 0 });
+  expect([
+    applications.lanes.sent,
+    applications.lanes.unconfirmed,
+    applications.sentInAll,
+  ]).toEqual([1, 1, 1]);
+  expect(countApplicationActions(store.sql).unconfirmed).toBe(1);
+  expect(
+    createApplicationStore(store)
+      .listApplications({ state: "uncertain", limit: 50 })
+      .rows.map((row) => row.jobId),
+  ).toEqual([2]);
+  expect(store.stageCounts().sentInAll).toBe(1);
 });
 
 it("leaves what bulk Apply queues to Apply's own employer test", () => {

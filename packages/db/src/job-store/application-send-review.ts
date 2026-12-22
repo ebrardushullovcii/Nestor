@@ -3,7 +3,10 @@ import {
   type ApplicationRow,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-import { SEND_REVIEW_VERSION_SQL } from "./application-schema";
+import {
+  SEND_REVIEW_STATES_SQL,
+  SEND_REVIEW_VERSION_SQL,
+} from "./application-schema";
 import { effectiveLedgerOutcomes, sentPostingRevision } from "./sent-postings";
 import type { Statements } from "./statements";
 
@@ -41,7 +44,14 @@ export interface SendReview {
   uncertainCount: number;
 }
 
-const REVIEW_STATES = "('stopped','failed','uncertain')";
+/**
+ * The ledger holds a confirmed send for this application, so no press of
+ * its is left unsure: it is sent, whatever its row still says.
+ */
+export const ledgerConfirmsSend = (review: SendReview) =>
+  review.uncertainCount === 0 && review.receipt?.outcome === "submitted";
+
+const REVIEW_STATES = SEND_REVIEW_STATES_SQL;
 export const REVIEWABLE_APPLICATION = `submitted_at IS NULL AND state IN ${REVIEW_STATES}`;
 
 const REVIEW_TRIGGERS = ["send_keys", "send_outcomes", "applications"]
