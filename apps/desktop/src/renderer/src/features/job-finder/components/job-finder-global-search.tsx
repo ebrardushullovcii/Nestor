@@ -1,3 +1,4 @@
+import { changesApplicationStatus } from "@nestor/contracts";
 import { Input } from "@renderer/components/ui/input";
 import {
   memo,
@@ -207,9 +208,11 @@ export function JobFinderGlobalSearch(props: {
   const previousEntries = useRef<readonly JobFinderGlobalSearchEntry[]>([]);
 
   const dispatchSearch = useCallback(
-    (raw: string) => {
+    // `quiet`: the same query read again because something changed. The
+    // rows on screen stay as the answer until the new one lands.
+    (raw: string, quiet = false) => {
       latest.current = { raw, searchMore };
-      setPending(Boolean(searchMore) && raw.trim().length >= 2);
+      if (!quiet) setPending(Boolean(searchMore) && raw.trim().length >= 2);
       if (inFlight.current) return;
 
       async function readLatest() {
@@ -270,6 +273,35 @@ export function JobFinderGlobalSearch(props: {
       dispatchSearch(query);
     }
   }, [dispatchSearch, query, searchMore]);
+
+  // An open search keeps its rows current. A job's status shows beside it,
+  // so when an application moves on (sent, stopped, archived) the list is
+  // read again: quietly, once for changes that arrive together, and with
+  // the chosen row still chosen (it is followed by its key).
+  const refreshOpenSearch = useRef<() => void>(() => undefined);
+  useLayoutEffect(() => {
+    refreshOpenSearch.current = () => {
+      if (!isPopupDismissed && isQueryLongEnough && searchMore)
+        dispatchSearch(query, true);
+    };
+  });
+  useEffect(() => {
+    const jobs = (window.nestor as Partial<typeof window.nestor> | undefined)
+      ?.jobs;
+    if (typeof jobs?.onChange !== "function") return undefined;
+    let timer: number | null = null;
+    const unsubscribe = jobs.onChange((change) => {
+      if (timer !== null || !changesApplicationStatus(change)) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        refreshOpenSearch.current();
+      }, 150);
+    });
+    return () => {
+      unsubscribe();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, []);
 
   const sameStore = landed !== null && landed.searchMore === searchMore;
   // The answer for exactly this query, once the latest read has landed.
