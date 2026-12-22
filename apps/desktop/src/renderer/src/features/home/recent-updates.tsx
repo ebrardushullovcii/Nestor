@@ -4,16 +4,16 @@ import {
 } from "@nestor/contracts";
 import { X } from "lucide-react";
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
 
 export function RecentUpdates({
   changes,
-  navigate,
 }: {
   changes: TrackerReplyChange[];
-  navigate: (to: string) => void;
+  navigate?: (to: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -88,14 +88,9 @@ export function RecentUpdates({
             className="flex min-w-0 items-center gap-2 py-2"
             key={`${change.undoId}-${change.jobId}`}
           >
-            <button
+            <Link
               className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] rounded-(--radius-small) px-1 py-0.5 text-left text-(length:--text-small) leading-5 hover:bg-secondary/40 focus-ring"
-              type="button"
-              onClick={() =>
-                navigate(
-                  `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${change.jobId}`,
-                )
-              }
+              to={`${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${change.jobId}`}
             >
               <span
                 className="line-clamp-2 wrap-anywhere text-(length:--text-item) font-medium text-foreground"
@@ -113,7 +108,7 @@ export function RecentUpdates({
                   {formatDateTime(change.at)}
                 </time>
               </span>
-            </button>
+            </Link>
             <Button
               size="default"
               variant="ghost"

@@ -750,7 +750,11 @@ async function runW3DirtyKeptAliveDeepLinkStress({
     await page
       .evaluate(() => {
         return [...document.querySelectorAll("main [data-list-row-id]")]
-          .filter((el) => el.checkVisibility?.() ?? el.offsetParent !== null)
+          .filter(
+            (el) =>
+              !el.closest('[data-kept-route="hidden"], [inert]') &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null),
+          )
           .map((el) => ({
             id: Number(el.getAttribute("data-list-row-id")),
             text: (el.innerText || "").trim().slice(0, 120),
@@ -826,9 +830,42 @@ async function runW3DirtyKeptAliveDeepLinkStress({
         expectedRoutePrefix: "#/job-finder/review-queue",
         hashForJob: (id) => `#/job-finder/review-queue?jobId=${id}`,
         prepareScreen: async () => {
+          await page
+            .waitForFunction(
+              () => String(window.location.hash || "").startsWith("#/job-finder/review-queue"),
+              null,
+              { timeout: 2_500 },
+            )
+            .catch(() => {});
           await ensureShortlistedPopulatedTab(page).catch(() => {});
         },
-        pickRows: pickVisibleRows,
+        pickRows: async () => {
+          const validIds = await page
+            .evaluate(async () => {
+              const [rev, appr] = await Promise.all([
+                window.nestor?.jobs?.run?.("list_jobs", { stage: "shortlisted", limit: 30 }),
+                window.nestor?.jobs?.run?.("list_jobs", { stage: "resume", limit: 30 }),
+              ]);
+              const ids = [];
+              for (const res of [rev, appr]) {
+                if (Array.isArray(res?.rows)) {
+                  for (const r of res.rows) {
+                    const id = Number(r.id);
+                    if (Number.isFinite(id) && id > 0) ids.push(id);
+                  }
+                }
+              }
+              return ids;
+            })
+            .catch(() => []);
+          const visible = await pickVisibleRows();
+          if (validIds.length > 0 && visible.length > 0) {
+            const validSet = new Set(validIds);
+            const matched = visible.filter((r) => validSet.has(r.id));
+            if (matched.length > 0) return matched;
+          }
+          return visible;
+        },
       });
     }
 
