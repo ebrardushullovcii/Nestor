@@ -226,6 +226,8 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_a_dropdown_stability",
       "gate_b_01_applying_controls",
       "gate_b_19_schedule_and_seams",
+      "gate_b_applications_unconfirmed_filter",
+      "gate_b_application_send_numbering",
       "gate_b_transition_stability",
       "gate_c_11_applications_stage_pills",
       "gate_c_no_raw_dev_text",
