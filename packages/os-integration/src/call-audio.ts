@@ -91,8 +91,7 @@ export function captureApplicationAudio(
     if (detail.length && !closed)
       console.error("[Call audio]", message, detail.join(" "));
     fail(
-      message ||
-        "Application audio stopped. Check recording permission and try again.",
+      message || "The app’s sound stopped. Check recording permission.",
       code === 77,
     );
   });

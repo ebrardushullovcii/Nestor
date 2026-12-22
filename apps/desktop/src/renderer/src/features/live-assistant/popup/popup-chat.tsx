@@ -138,7 +138,7 @@ export function AnswerChat() {
         />
       </section>
       <div
-        className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-tight:shrink-0 popup-short:max-h-28 popup-short:gap-0 popup-short:[overflow-anchor:none] popup-picking:hidden"
+        className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-tight:shrink-0 popup-short:max-h-32 popup-short:gap-0 popup-short:[overflow-anchor:none] popup-picking:hidden"
       >
         <Suggestions
           suggestions={suggestions}

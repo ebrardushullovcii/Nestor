@@ -28,7 +28,7 @@ function Offer(props: { title: string; problem?: string }) {
         <p className="min-w-0 flex-1 text-(length:--text-small) leading-5 font-semibold popup-tight:hidden">
           Use this {title} call?
         </p>
-        <p className="line-clamp-2 hidden min-w-0 flex-1 text-xs popup-tight:block">
+        <p className="hidden min-w-0 flex-1 text-xs popup-tight:block">
           {problem ?? "Show your " + title + " call to your AI?"}
         </p>
         <HintTip content="Not now">

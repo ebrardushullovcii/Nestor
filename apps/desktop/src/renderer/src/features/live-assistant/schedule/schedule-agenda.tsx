@@ -85,7 +85,10 @@ function InterviewRow({
           </span>
         ) : null}
         <ItemContent>
-          <ItemTitle className="font-normal">
+          <ItemTitle
+            title={job.company + " · " + job.title}
+            className="line-clamp-2 font-normal whitespace-normal [overflow-wrap:anywhere]"
+          >
             <strong className="font-semibold">{job.company}</strong> ·{" "}
             {job.title}
           </ItemTitle>

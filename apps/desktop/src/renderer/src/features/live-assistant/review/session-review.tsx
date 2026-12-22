@@ -36,8 +36,6 @@ export function SessionReview(props: ReviewProps) {
     );
   };
   if (!record) return <LoadingCall error={error} reload={review.reload} />;
-  const { lineCount, turnCount } = record.session;
-  const empty = !lineCount && !turnCount && !record.notes.length;
   return (
     <article
       className="grid min-w-0 content-start gap-4 p-4 [overflow-wrap:anywhere]"
@@ -54,19 +52,12 @@ export function SessionReview(props: ReviewProps) {
           {error}
         </p>
       ) : null}
-      {empty ? (
-        <p className="text-sm text-foreground-soft">
-          Nothing was said, asked or noted in this call, so there is nothing to
-          review.
-        </p>
-      ) : (
-        <ReviewTabs
-          record={record}
-          review={review}
-          run={run}
-          addRound={props.addRound}
-        />
-      )}
+      <ReviewTabs
+        record={record}
+        review={review}
+        run={run}
+        addRound={props.addRound}
+      />
     </article>
   );
 }
@@ -92,8 +83,16 @@ function ReviewTabs(props: {
       />
       {/* Kept mounted, so an unsaved draft survives a look at the conversation. */}
       <div hidden={tab !== "Summary"}>
-        <div className="grid gap-6">
-          <MeetingSummary record={record} run={run} />
+        <div className="grid max-w-[80ch] gap-6">
+          {record.session.lineCount ||
+          record.session.turnCount ||
+          record.summary?.text ? (
+            <MeetingSummary record={record} run={run} />
+          ) : (
+            <p className="text-sm text-foreground-soft">
+              No conversation was recorded. You can still add notes.
+            </p>
+          )}
           <NextSteps record={record} addRound={addRound} />
         </div>
       </div>
@@ -102,14 +101,19 @@ function ReviewTabs(props: {
       ) : null}
       <div hidden={tab !== "Notes"}>
         <section aria-label="Notes" className="grid max-w-[75ch] gap-3">
+          <NoteForm sessionId={record.session.id} onAdded={review.reload} />
           {record.notes.length ? (
             <ul className="grid gap-2 text-sm leading-6">
               {record.notes.map((note) => (
-                <li key={note.id}>{note.body}</li>
+                <li
+                  key={note.id}
+                  className="whitespace-pre-wrap border-t border-(--border-subtle) pt-2"
+                >
+                  {note.body}
+                </li>
               ))}
             </ul>
           ) : null}
-          <NoteForm sessionId={record.session.id} onAdded={review.reload} />
         </section>
       </div>
     </>
@@ -126,10 +130,10 @@ function NextSteps(props: {
   if (!session.endedAt || !hasInterviewer(session)) return null;
   const { job } = session;
   return (
-    <section aria-label="Next steps" className="grid gap-4">
+    <section aria-label="After the call" className="grid gap-4">
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) pt-4">
         <h2 className="text-(length:--text-title) font-semibold text-(--text-headline)">
-          Next steps
+          After the call
         </h2>
         {job ? (
           <Button size="sm" variant="outline" onClick={() => addRound(job)}>

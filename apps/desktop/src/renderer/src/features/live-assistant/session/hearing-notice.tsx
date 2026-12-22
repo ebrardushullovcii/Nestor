@@ -106,15 +106,12 @@ export function HearingNotice() {
   return (
     <section
       aria-label="Sound problem"
+      data-popup-area="sound-problem"
       className="grid shrink-0 gap-1.5 text-xs text-(--warning-text) popup-short:gap-1"
     >
       <div role="alert" className="flex items-start gap-1.5">
         <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-        <HintTip content={text}>
-          <p className="line-clamp-3 min-w-0 text-xs popup-short:line-clamp-1">
-            {text}
-          </p>
-        </HintTip>
+        <p className="min-w-0 text-xs">{text}</p>
       </div>
       <Fixes problem={problem} attempt={attempt} />
       <Problem text={failed} />

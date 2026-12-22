@@ -10,9 +10,15 @@ const SOON_MINUTES = 30;
 
 function untilStart(start: number, now: number) {
   const minutes = Math.round((start - now) / MINUTE);
-  if (minutes <= 0) return minutes > -2 ? "now" : `started ${-minutes} min ago`;
+  if (minutes === 0) return "Starting now";
+  if (minutes < 0) return `Happening now · started ${-minutes} min ago`;
+  return "Next interview · " + timeLeft(minutes);
+}
+
+function timeLeft(minutes: number) {
   if (minutes < 60) return `in ${minutes} min`;
-  const hours = Math.round(minutes / 60);
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24 && minutes % 60) return `in ${hours} h ${minutes % 60} min`;
   if (hours < 24) return `in ${hours} ${hours === 1 ? "hour" : "hours"}`;
   const days = Math.round(hours / 24);
   return `in ${days} ${days === 1 ? "day" : "days"}`;
@@ -23,8 +29,10 @@ export function NextInterview(props: {
   entry: LiveInterviewEntry;
   now: number;
   nav: JobNavigation;
+  /** Below another one: only the first has the filled button. */
+  second: boolean;
 }) {
-  const { entry, now, nav } = props;
+  const { entry, now, nav, second } = props;
   const { job, round, dueAt, place } = entry;
   const start = dueAt ? Date.parse(dueAt) : now;
   const soon = start - now <= SOON_MINUTES * MINUTE;
@@ -37,17 +45,17 @@ export function NextInterview(props: {
   });
   return (
     <section
-      aria-label="Next interview"
+      aria-label={start <= now ? "Interview happening now" : "Next interview"}
       className="surface-panel-shell grid min-w-0 gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-4"
     >
       <div className="grid min-w-0 gap-1">
         <p className="text-(length:--text-small) font-semibold text-primary">
-          Next interview · {untilStart(start, now)}
+          {untilStart(start, now)}
         </p>
         <h2 className="text-(length:--text-heading-2) font-semibold text-(--text-headline) [overflow-wrap:anywhere]">
           {job.company}
         </h2>
-        <p className="text-sm text-foreground-soft">
+        <p className="text-sm text-foreground-soft [overflow-wrap:anywhere]">
           {[job.title, round, when, meetingPlace(place)?.label]
             .filter(Boolean)
             .join(" · ")}
@@ -55,14 +63,18 @@ export function NextInterview(props: {
       </div>
       <div className="flex flex-wrap gap-2">
         {soon && !nav.active ? (
-          <Button size="sm" onClick={() => nav.begin(entry)}>
+          <Button
+            size="sm"
+            variant={second ? "outline" : "primary"}
+            onClick={() => nav.begin(entry)}
+          >
             <AudioLines />
             Start call
           </Button>
         ) : null}
         <Button
           size="sm"
-          variant={soon && !nav.active ? "outline" : "primary"}
+          variant={second || (soon && !nav.active) ? "outline" : "primary"}
           onClick={() => nav.open(entry)}
         >
           Prepare

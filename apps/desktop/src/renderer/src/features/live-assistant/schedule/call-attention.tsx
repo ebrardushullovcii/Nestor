@@ -9,10 +9,10 @@ import {
 import type { JobNavigation } from "../shell/job-list";
 import { dateLabel } from "./schedule";
 
-const NEEDS: Record<LiveCallNeed, { state: string; action: string }> = {
-  "cut-off": { state: "Cut off before it ended", action: "Open" },
-  summary: { state: "No summary yet", action: "Write summary" },
-  "follow-up": { state: "No follow-up email yet", action: "Write follow-up" },
+const NEEDS: Record<LiveCallNeed, string> = {
+  "cut-off": "Cut off before it ended",
+  summary: "No summary yet",
+  "follow-up": "No follow-up email yet",
 };
 
 /** Recent calls with something left to do; each row opens where it is done. */
@@ -36,16 +36,21 @@ export function CallAttention(props: {
           >
             <button type="button" onClick={() => props.nav.review(call)}>
               <ItemContent>
-                <ItemTitle>
+                <ItemTitle
+                  title={[call.job?.company, call.title]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  className="line-clamp-2 whitespace-normal [overflow-wrap:anywhere]"
+                >
                   {call.job ? call.job.company + " · " : ""}
                   {call.title}
                 </ItemTitle>
                 <ItemDescription>
-                  {dateLabel(call.startedAt) + " · " + NEEDS[need].state}
+                  {dateLabel(call.startedAt) + " · " + NEEDS[need]}
                 </ItemDescription>
               </ItemContent>
               <span className="shrink-0 text-(length:--text-small) font-medium text-primary">
-                {NEEDS[need].action}
+                Open call
               </span>
               <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
             </button>

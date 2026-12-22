@@ -100,8 +100,16 @@
     }
   }
 }
+/* The smallest popup while the call can't be heard: that comes first. */
+@custom-variant popup-unheard {
+  @media (max-height: 460px) {
+    .call-popup:has([data-popup-area="sound-problem"]) & {
+      @slot;
+    }
+  }
+}
 /* The list of windows is open: a waiting question and quiet lines step aside. */
-@custom-variant popup-picking (.call-popup:has([aria-label="Choose the meeting"]) &);
+@custom-variant popup-picking (.call-popup:has([data-popup-area="window-list"]) &);
 @custom-variant popup-tight {
   @media (max-height: 460px) {
     .call-popup & {
@@ -110,9 +118,9 @@
   }
   @media (max-height: 640px) {
     .call-popup:has(
-        [aria-label="Questions waiting"],
-        [aria-label="Sound problem"],
-        [aria-label="Choose the meeting"]
+        [data-popup-area="waiting"],
+        [data-popup-area="sound-problem"],
+        [data-popup-area="window-list"]
       )
       & {
       @slot;

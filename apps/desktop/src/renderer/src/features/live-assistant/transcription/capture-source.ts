@@ -19,8 +19,8 @@ interface SourcePlan {
 }
 
 const DENIED: Record<LiveSpeaker, string> = {
-  me: "Allow the microphone for Nestor in your computer’s privacy settings.",
-  them: "Allow sound recording for Nestor in your computer’s privacy settings.",
+  me: "Allow the microphone for Nestor in privacy settings.",
+  them: "Allow sound recording for Nestor in privacy settings.",
 };
 
 function plainReason(error: unknown) {

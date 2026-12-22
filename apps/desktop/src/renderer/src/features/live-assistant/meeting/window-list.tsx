@@ -92,6 +92,7 @@ export function WindowList({ close }: { close: () => void }) {
       ref={box}
       role="group"
       aria-label="Choose the meeting"
+      data-popup-area="window-list"
       className="flex max-h-[min(15rem,45dvh)] min-h-20 min-w-0 shrink flex-col overflow-hidden rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel) text-xs"
     >
       <div className="flex shrink-0 items-center gap-1 border-b border-(--surface-panel-border) py-1 pr-1 pl-2">

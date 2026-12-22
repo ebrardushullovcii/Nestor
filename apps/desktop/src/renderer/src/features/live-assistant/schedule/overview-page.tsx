@@ -15,9 +15,9 @@ import { LoadingNote } from "../shell/loading-note";
 import { CallAttention } from "./call-attention";
 import { MonthNumbers } from "./month-numbers";
 import { NextInterview } from "./next-interview";
+import { atTheTop, entryKey } from "./schedule";
 import { InterviewList } from "./schedule-agenda";
 
-const HOUR = 3_600_000;
 const LISTED = 5;
 
 function useNow() {
@@ -30,7 +30,7 @@ function useNow() {
 }
 
 /** Counts and unfinished calls from the saved calls, without their text. */
-function useOverview(version: number) {
+function useOverview(version: number, today: number) {
   const [overview, setOverview] = useState<LiveOverview>();
   const [failed, setFailed] = useState(false);
   const [tries, setTries] = useState(0);
@@ -47,7 +47,7 @@ function useOverview(version: number) {
     return () => {
       current = false;
     };
-  }, [version, tries]);
+  }, [version, tries, today]);
   return { overview, failed, retry: () => setTries((count) => count + 1) };
 }
 
@@ -75,9 +75,11 @@ function FirstTime({ start }: { start: () => void }) {
 }
 
 function ComingUp({
+  hasNext,
   rows,
   nav,
 }: {
+  hasNext: boolean;
   rows: JobNavigation["schedule"]["entries"];
   nav: JobNavigation;
 }) {
@@ -85,14 +87,13 @@ function ComingUp({
     <section aria-labelledby="coming-up" className="grid min-w-0 gap-2">
       <div className="flex min-h-8 items-center justify-between gap-2">
         <h2 id="coming-up" className="text-sm leading-5 font-semibold">
-          {rows.length ? "Coming up" : "Nothing else planned"}
+          {rows.length
+            ? "Coming up"
+            : hasNext
+              ? "No other interviews scheduled"
+              : "No upcoming interviews"}
         </h2>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="-mr-2.5"
-          onClick={() => nav.agenda(null)}
-        >
+        <Button size="sm" variant="ghost" onClick={() => nav.agenda(null)}>
           <CalendarDays />
           Full schedule
         </Button>
@@ -105,7 +106,7 @@ function ComingUp({
 }
 
 const nothingYet = ({ month, attention }: LiveOverview) =>
-  !attention.length && !month.minutes && !month.answers;
+  !attention.length && !month.interviews && !month.minutes && !month.answers;
 
 function OverviewBody({
   nav,
@@ -118,17 +119,25 @@ function OverviewBody({
   const { entries } = nav.schedule;
   if (!entries.length && nothingYet(overview))
     return <FirstTime start={() => nav.open()} />;
-  const [next, ...later] = entries.filter(
-    ({ dueAt }) => dueAt && Date.parse(dueAt) > now - HOUR,
-  );
+  const { top, later } = atTheTop(entries, now);
   const waiting = entries.filter(({ dueAt }) => !dueAt);
   return (
     <>
-      {next ? <NextInterview entry={next} now={now} nav={nav} /> : null}
+      {top.map((entry, index) => (
+        <NextInterview
+          key={entryKey(entry)}
+          entry={entry}
+          now={now}
+          nav={nav}
+          second={index > 0}
+        />
+      ))}
       <CallAttention calls={overview.attention} nav={nav} />
-      {entries.length ? (
-        <ComingUp rows={[...later, ...waiting]} nav={nav} />
-      ) : null}
+      <ComingUp
+        hasNext={top.length > 0}
+        rows={[...later, ...waiting]}
+        nav={nav}
+      />
       <MonthNumbers month={overview.month} />
     </>
   );
@@ -136,7 +145,10 @@ function OverviewBody({
 
 /** What is next, what past calls still need, and the way into a new call. */
 export function OverviewPage(nav: JobNavigation) {
-  const { overview, failed, retry } = useOverview(nav.historyVersion);
+  const { overview, failed, retry } = useOverview(
+    nav.historyVersion,
+    nav.schedule.today,
+  );
   const { status, refresh } = nav.schedule;
   const broken = failed || status === "error";
   return (
@@ -161,7 +173,7 @@ export function OverviewPage(nav: JobNavigation) {
             </Button>
           </div>
         ) : null}
-        {overview && status !== "loading" ? (
+        {overview && !broken && status !== "loading" ? (
           <OverviewBody nav={nav} overview={overview} />
         ) : broken ? null : (
           <LoadingNote>Loading your calls…</LoadingNote>

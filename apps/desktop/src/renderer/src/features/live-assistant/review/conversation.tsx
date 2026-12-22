@@ -65,6 +65,12 @@ function Spoken({
 export function Conversation(props: { record: LiveSessionRecord } & Paging) {
   const { lineCount, turnCount } = props.record.session;
   const [show, setShow] = useState<"all" | "said" | "answers">("all");
+  if (!lineCount && !turnCount)
+    return (
+      <p className="text-sm text-foreground-soft">
+        No speech or questions were recorded.
+      </p>
+    );
   // With only one side there is nothing to filter.
   const both = lineCount > 0 && turnCount > 0;
   const view = both ? show : lineCount ? "said" : "answers";

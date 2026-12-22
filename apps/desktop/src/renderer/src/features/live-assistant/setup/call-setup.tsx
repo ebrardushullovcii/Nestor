@@ -27,7 +27,7 @@ export function audioLabel({
 }: Pick<SetupProps, "settings" | "status">) {
   const { microphone, systemAudio, application } = settings.capture;
   if (!status.transcription.ready)
-    return { text: "Can’t listen yet", warning: true };
+    return { text: "Set up audio to listen", warning: true };
   const call = systemAudio ? (application?.label ?? "all call audio") : null;
   const sources = [microphone && "your microphone", call].filter(Boolean);
   return sources.length

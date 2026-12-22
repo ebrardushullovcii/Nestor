@@ -21,7 +21,7 @@ export function RoundHeader({
         {company ? (
           <>
             <span
-              className="max-w-[44%] truncate font-sans text-(length:--text-small) font-medium tracking-normal text-primary"
+              className="max-w-[44%] shrink-0 [overflow-wrap:anywhere] font-sans text-(length:--text-small) font-medium tracking-normal text-primary"
               title={company}
             >
               {company}
@@ -32,7 +32,7 @@ export function RoundHeader({
             />
           </>
         ) : null}
-        <span className="truncate" title={title}>
+        <span className="min-w-0 [overflow-wrap:anywhere]" title={title}>
           {title}
         </span>
       </h1>

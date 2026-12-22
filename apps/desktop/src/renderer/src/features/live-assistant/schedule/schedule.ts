@@ -12,6 +12,30 @@ export type RoundEntry = LiveInterviewEntry & { localKey?: string };
 export const entryKey = (entry: RoundEntry) =>
   entry.localKey ?? LiveInterviewKey(entry);
 
+const HOUR = 3_600_000;
+const CLOSE = 15 * 60_000;
+
+/**
+ * What belongs at the top: an interview that started within the hour and has
+ * no call yet, because its person may be late for it, or else the next one.
+ * One that starts within 15 minutes joins it. Entries come in order of time.
+ */
+export function atTheTop(entries: LiveInterviewEntry[], now: number) {
+  const dated = entries.filter(({ dueAt }) => dueAt);
+  const time = ({ dueAt }: LiveInterviewEntry) => Date.parse(dueAt ?? "");
+  const upcoming = dated.filter((entry) => time(entry) > now);
+  const started = dated.filter(
+    (entry) => time(entry) <= now && time(entry) > now - HOUR,
+  );
+  const [next] = upcoming;
+  const top = started.length
+    ? [...started, ...upcoming.filter((entry) => time(entry) <= now + CLOSE)]
+    : next
+      ? [next]
+      : [];
+  return { top, later: upcoming.filter((entry) => !top.includes(entry)) };
+}
+
 export function resolveRound(
   choice: LiveInterviewEntry | undefined,
   entries: LiveInterviewEntry[],

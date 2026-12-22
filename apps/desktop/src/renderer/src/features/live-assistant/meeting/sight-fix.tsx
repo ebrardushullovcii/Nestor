@@ -53,19 +53,27 @@ export function SightFix({
     );
   const offered = fix && (fix !== "whole-tab" || wholeTab);
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-soft">
+    <div
+      className={cn(
+        "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-soft",
+        brief && "popup-tight:contents",
+      )}
+    >
       <p
         role="status"
         className={cn(
           "min-w-0 flex-1 basis-40 text-xs",
-          brief && "popup-tight:sr-only",
+          // Its own line above the buttons, unless broken sound needs the room.
+          brief && "popup-tight:basis-full popup-unheard:sr-only",
         )}
       >
         {message}
       </p>
       {brief && !offered ? (
         <HintTip content={message}>
-          <span className="hidden truncate popup-tight:inline">No picture</span>
+          <span className="hidden truncate popup-unheard:inline">
+            No picture
+          </span>
         </HintTip>
       ) : null}
       {failed === message ? null : <Problem text={failed} />}

@@ -17,6 +17,7 @@ export type FormProps = SetupProps & {
 /** Opens this round's own prep, and forgets the one shown before. */
 export function usePrep({ workspace, visible, brief }: FormProps) {
   const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
   const { interview, job } = workspace.draft;
   const browse = workspace.nav.active;
   const jobId = job?.id ?? LIVE_NO_JOB;
@@ -37,12 +38,16 @@ export function usePrep({ workspace, visible, brief }: FormProps) {
     return () => {
       current = false;
     };
-  }, [jobId, interview, browse, visible]);
+  }, [jobId, interview, browse, visible, attempt]);
   const own =
     brief?.facts.job.id === jobId &&
     brief.interview === interview &&
     !brief.sessionId;
-  return { failed, brief: own ? brief : null };
+  return {
+    failed,
+    retry: () => retry((v) => v + 1),
+    brief: own ? brief : null,
+  };
 }
 
 export function useStart(props: FormProps) {

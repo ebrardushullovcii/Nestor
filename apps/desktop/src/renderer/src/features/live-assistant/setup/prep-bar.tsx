@@ -29,7 +29,7 @@ export function PrepBar(
   return (
     <div className="grid shrink-0 gap-2 border-b border-(--border-subtle) px-4 py-3">
       {entry ? (
-        <p className="text-(length:--text-small) leading-5 text-foreground-soft">
+        <p className="text-(length:--text-small) leading-5 text-foreground-soft [overflow-wrap:anywhere]">
           {facts.filter(Boolean).join(" · ")}
         </p>
       ) : null}

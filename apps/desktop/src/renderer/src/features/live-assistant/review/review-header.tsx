@@ -33,7 +33,7 @@ export function ReviewHeader({ session, run, onLink, onDelete }: HeaderProps) {
 
 function CallType({ session }: { session: LiveSessionRecord["session"] }) {
   return (
-    <p className="text-xs text-muted-foreground">
+    <p className="text-(length:--text-small) text-muted-foreground tabular-nums">
       {session.status === "interrupted" ? "Cut off" : "Saved"} ·{" "}
       {new Date(session.startedAt).toLocaleString(undefined, {
         dateStyle: "medium",

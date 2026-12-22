@@ -16,6 +16,7 @@ import { ClearChat } from "./clear-chat";
 import { prepSuggestions } from "./prep-suggestions";
 
 import { Button } from "@renderer/components/ui/button";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   InputGroup,
   InputGroupAddon,
@@ -28,11 +29,13 @@ export function PrepQuestions({
   ready,
   run,
   context,
+  hasNotes,
   tools,
 }: {
   /** More ways to prepare, beside the suggestions. */
   tools: ReactNode;
   context: string;
+  hasNotes: boolean;
   brief: LiveInterviewBrief;
   ready: boolean;
   run: (input: LivePrepare) => void;
@@ -50,19 +53,22 @@ export function PrepQuestions({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
       <div className="flex flex-wrap items-center gap-2">
         {ready && !started
-          ? prepSuggestions(brief, context).map(({ label, question }) => (
-              <Button
-                key={label}
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={!!brief.generating}
-                className="max-w-full"
-                onClick={() => ask(question)}
-              >
-                <span className="truncate">{label}</span>
-              </Button>
-            ))
+          ? prepSuggestions(brief, context, hasNotes).map(
+              ({ label, question }) => (
+                <HintTip key={label} content={label}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!!brief.generating}
+                    className="max-w-full"
+                    onClick={() => ask(question)}
+                  >
+                    <span className="truncate">{label}</span>
+                  </Button>
+                </HintTip>
+              ),
+            )
           : null}
         {tools}
         {brief.chat?.length ? <ClearChat brief={brief} run={run} /> : null}
@@ -70,16 +76,15 @@ export function PrepQuestions({
       {started ? <PrepResults brief={brief} /> : null}
       <PrepAsk brief={brief} ready={ready} ask={ask} />
       {ready ? (
-        <p className="text-xs text-foreground-soft">
-          Saved on this computer. Your AI sees{" "}
-          {brief.facts.job.id ? "the posting and " : ""}your notes for this
-          call.
+        <p className="text-(length:--text-small) text-foreground-soft">
+          Saved here. Your AI receives{" "}
+          {brief.facts.job.id ? "the posting and " : ""}your call details.
         </p>
-      ) : (
-        <p className="text-xs text-muted-foreground">
+      ) : brief.facts.job.id ? (
+        <p className="text-(length:--text-small) text-muted-foreground">
           Set up an AI model in Settings to ask about this call.
         </p>
-      )}
+      ) : null}
       {brief.error ? (
         <p role="alert" className="text-destructive">
           {brief.error}
@@ -114,6 +119,7 @@ function PrepAsk(props: {
     >
       <InputGroup size="composer">
         <InputGroupInput
+          disabled={!props.ready}
           aria-label={"Ask about " + about}
           placeholder={"Ask about " + about}
           value={question}

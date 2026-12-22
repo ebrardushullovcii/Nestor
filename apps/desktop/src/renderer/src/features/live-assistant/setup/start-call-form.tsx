@@ -1,4 +1,7 @@
-import { LIVE_TECHNICAL_INTERVIEWS } from "@nestor/contracts";
+import {
+  LIVE_CONTEXT_LIMIT,
+  LIVE_TECHNICAL_INTERVIEWS,
+} from "@nestor/contracts";
 import { AudioLines } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
@@ -67,8 +70,7 @@ export function StartCallForm(props: FormProps) {
   const call = useStart(props);
   const [setup, showSetup] = useState(false);
   const linked = !!draft.job;
-  const error =
-    call.error || (prep.failed && "Couldn’t load this job. Pick it again.");
+  const error = call.error || (prep.failed && "Couldn’t load prep.");
   const details = (
     <CallDetails
       draft={draft}
@@ -83,7 +85,12 @@ export function StartCallForm(props: FormProps) {
       <PrepBar {...props} setup={setup} showSetup={showSetup} />
       {error ? (
         <p role="alert" className="px-4 pt-3 text-sm text-destructive">
-          {error}
+          {error}{" "}
+          {!call.error ? (
+            <Button variant="outline" size="sm" onClick={prep.retry}>
+              Retry
+            </Button>
+          ) : null}
         </p>
       ) : null}
       {setup ? (
@@ -101,10 +108,11 @@ export function StartCallForm(props: FormProps) {
         {prep.brief ? (
           <InterviewBrief
             full
-            context={draft.context}
+            context={prepContext(draft.title, draft.context)}
+            hasNotes={!!draft.context.trim()}
             browse={nav.active}
             brief={prep.brief}
-            ready={props.status.answer.ready}
+            ready={answerStatus(props).answer.ready}
             sent={<SentApplication jobId={prep.brief.facts.job.id} />}
             tools={
               nav.active ? null : (
@@ -122,6 +130,11 @@ export function StartCallForm(props: FormProps) {
       ) : null}
     </div>
   );
+}
+
+function prepContext(title: string, notes: string) {
+  const named = `Call: ${title.trim()}\n${notes}`;
+  return title.trim() && named.length <= LIVE_CONTEXT_LIMIT ? named : notes;
 }
 
 function answerStatus({ status, workspace }: FormProps) {

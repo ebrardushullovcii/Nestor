@@ -14,6 +14,7 @@ type BriefProps = {
   brief: LiveInterviewBrief;
   ready: boolean;
   context: string;
+  hasNotes?: boolean;
   full?: boolean;
   browse?: boolean;
   panel?: JobSection;
@@ -37,6 +38,7 @@ export function InterviewBrief({
   ready,
   panel,
   context,
+  hasNotes = !!context.trim(),
   browse,
   full,
   tools,
@@ -56,11 +58,16 @@ export function InterviewBrief({
       <SettingsSection
         fill
         title="Prep chat"
-        detail="Ask anything about the call. Notes on it make the answers fit."
+        detail={
+          ready
+            ? "Pick a starting point or ask your own question."
+            : "Set up an AI model in Settings to ask questions."
+        }
       >
         {error ? <p role="alert">{FAILED}</p> : null}
         <PrepQuestions
           context={context}
+          hasNotes={hasNotes}
           brief={brief}
           ready={ready}
           run={run}
@@ -129,6 +136,7 @@ function BriefBody(props: {
           brief={brief}
           ready={ready}
           run={run}
+          hasNotes={false}
           tools={props.tools}
         />
       </div>
@@ -153,7 +161,7 @@ function BriefTitle({
   const { company } = brief.facts.job;
   return (
     <div className="mb-2 flex min-h-6 shrink-0 items-center justify-between gap-2">
-      <h2 className="min-w-0 truncate text-sm leading-5 font-semibold">
+      <h2 className="min-w-0 [overflow-wrap:anywhere] text-sm leading-5 font-semibold">
         {section === "roles" ? "Other roles at " + company : company}
       </h2>
       {section === "role" ? (

@@ -15,13 +15,19 @@ function useReflection(record: LiveSessionRecord) {
   const sessionId = record.session.id;
   async function load(save: boolean) {
     pending(true);
+    let saved = false;
     try {
       if (save) await bridge.reflect({ sessionId, goal, result });
+      saved = save;
       report(save ? "Saved." : "");
       show(await bridge.progress());
     } catch {
       report(
-        save ? "Couldn’t save. Try again." : "Couldn’t load earlier calls.",
+        saved
+          ? "Saved. Couldn’t load earlier calls."
+          : save
+            ? "Couldn’t save. Try again."
+            : "Couldn’t load earlier calls.",
       );
     } finally {
       pending(false);

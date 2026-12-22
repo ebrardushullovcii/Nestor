@@ -136,6 +136,7 @@ export function InterviewTimeline({ record }: { record: LiveSessionRecord }) {
         <Button
           size="sm"
           variant="outline"
+          className="justify-self-start"
           onClick={() => setLimit((n) => n + pageSize)}
         >
           Show more

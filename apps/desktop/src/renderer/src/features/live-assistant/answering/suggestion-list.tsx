@@ -110,7 +110,7 @@ function SuggestionItem({
         aside={editing ? null : more}
       >
         <Problem text={problem} />
-        <div className="grid min-w-0 popup-tight:flex popup-tight:items-center popup-tight:gap-1">
+        <div className="grid min-w-0 popup-tight:flex popup-tight:flex-wrap popup-tight:items-center popup-tight:gap-1">
           <SuggestionPicture suggestion={suggestion} attempt={attempt} />
           {editing ? (
             <EditSuggestion
@@ -187,7 +187,11 @@ export function SuggestionList(
       </Button>
     ) : null;
   return (
-    <ul aria-label="Questions waiting" className="grid gap-1.5">
+    <ul
+      aria-label="Questions waiting"
+      data-popup-area="waiting"
+      className="grid gap-1.5"
+    >
       {props.suggestions.map((suggestion, index) =>
         all || index === 0 || suggestion.id === editing ? (
           <SuggestionItem

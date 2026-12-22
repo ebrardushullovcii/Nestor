@@ -51,11 +51,10 @@ export function CallDetails({ draft, change, entry, history }: DetailProps) {
       detail={
         job
           ? null
-          : "Prep and live answers use what you put here. All optional."
+          : "Add notes or link a job for tailored answers. Both are optional."
       }
     >
       <div className="grid gap-4">
-        {job ? null : notes}
         <JobPicker
           job={job}
           select={(job) =>
@@ -90,7 +89,7 @@ export function CallDetails({ draft, change, entry, history }: DetailProps) {
             onChange={(event) => change({ title: event.target.value })}
           />
         </Field>
-        {job ? notes : null}
+        {notes}
       </div>
     </SettingsSection>
   );
@@ -153,7 +152,11 @@ export function CallType({
         <SelectTrigger
           id="interview-type"
           size={compact ? "toolbar" : "default"}
-          className={compact ? "w-40 text-xs font-semibold" : "w-full"}
+          className={
+            compact
+              ? "w-fit text-(length:--text-small) font-semibold"
+              : "w-full"
+          }
         >
           <SelectValue />
         </SelectTrigger>
