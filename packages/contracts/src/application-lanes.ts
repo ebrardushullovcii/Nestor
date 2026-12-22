@@ -460,6 +460,39 @@ export function describeApplicationStatus(
   return { label, tone, hint, next, since };
 }
 
+/*
+ * What the person is offered follows from where the application stands,
+ * never from its stored state or from the sentence a run left behind.
+ */
+
+/** Send is offered for a filled form waiting to be sent, and for nothing else. */
+export function applicationOffersSend(
+  status: Pick<ApplicationLaneStatus, "lane">,
+): boolean {
+  return status.lane === "ready";
+}
+
+/**
+ * Only the person can settle this send: checking it and saying what they
+ * found is theirs to do. An older press on an attempt that has since ended
+ * is history, kept as a record and asking for nothing.
+ */
+export function applicationSendNeedsSettling(
+  status: Pick<ApplicationLaneStatus, "lane">,
+): boolean {
+  return status.lane === "unconfirmed";
+}
+
+/**
+ * Nestor is settling the send itself, by checking for a receipt or entering
+ * the code the site emailed: the person has nothing to do or to mark.
+ */
+export function nestorIsSettlingSend(
+  status: Pick<ApplicationLaneStatus, "reason">,
+): boolean {
+  return status.reason === "checking_send" || status.reason === "email_code";
+}
+
 /**
  * Applications counted by what they are. One application is in exactly one
  * lane, so the lanes add up to every unarchived application.

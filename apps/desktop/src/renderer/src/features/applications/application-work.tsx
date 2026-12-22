@@ -4,7 +4,9 @@ import { unclearReceiptCheck } from "./receipt-basis";
 import { aiAccessStep } from "./ai-access-wait";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import {
-  AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+  applicationOffersSend,
+  applicationSendNeedsSettling,
+  nestorIsSettlingSend,
   type ApplicationDetails,
   type ApplicationWorkState,
   type NeedsYouTask,
@@ -249,13 +251,12 @@ function canStopApply(details: ApplicationDetails) {
   );
 }
 
-/** The application record, timestamp and receipt each retain a confirmed send. */
-function isConfirmedSent({ application, receipt }: ApplicationDetails) {
-  return (
-    application.state === "submitted" ||
-    application.submittedAt !== null ||
-    receipt?.outcome === "submitted"
-  );
+/**
+ * Sent, as every screen reads it (the store's one rule): a confirmed send on
+ * the row or in the send ledger, or the person's own word.
+ */
+function isConfirmedSent({ application }: ApplicationDetails) {
+  return application.status.lane === "sent";
 }
 
 /**
@@ -313,8 +314,10 @@ function useWaitingTask(application: ApplicationDetails["application"]) {
     task: NeedsYouTask;
     count: number;
   } | null>(null);
-  const isWaiting =
-    application.state === "needs_you" || application.state === "blocked";
+  // Waiting on the person is the status rule's answer, so the step named
+  // here is the one Needs you lists: an open item on this attempt.
+  const { lane } = application.status;
+  const isWaiting = lane === "needs_you" || lane === "parked";
   useEffect(() => {
     setWaiting(null);
     if (!isWaiting) return;
@@ -341,7 +344,7 @@ function useWaitingTask(application: ApplicationDetails["application"]) {
 /**
  * The lead line of an application handed to the person: what to do on which
  * site, what the run recorded doing, and whether anything was sent. A send
- * the app could not confirm leads with checking the site.
+ * only the person can settle leads with checking the site.
  */
 function applicationActionLine(
   details: ApplicationDetails,
@@ -352,22 +355,19 @@ function applicationActionLine(
   const { application } = details;
   const done = doneSoFar(details);
   const sent = sentStatus(details);
-  if (unconfirmed && !waiting) {
+  if (unconfirmed) {
     const hasFormProgress = Boolean(
       details.reviewCard || details.earlierSendForm,
     );
+    // A send on a posting that has since closed still needs settling.
     const action =
-      application.state === "stopped"
+      application.state === "closed"
         ? canCheck
-          ? "Apply stopped, with an earlier unconfirmed send. Use “Check with AI” to check without resending, or check the site and email, then mark what you find. Checking won’t restart Apply."
-          : "Apply stopped, with an earlier unconfirmed send. Check the employer’s site and your email, then mark what you find. Checking won’t restart Apply."
-        : application.state === "closed"
-          ? canCheck
-            ? "Posting closed, with an earlier unconfirmed send. Use “Check with AI” to check without resending, or check the site and email, then mark what you find. Checking won’t restart Apply."
-            : "Posting closed, with an earlier unconfirmed send. Check the employer’s site and your email, then mark what you find. Checking won’t restart Apply."
-          : canCheck
-            ? "Use “Check with AI” to check without resending, or check the employer’s site and email, then mark what you find."
-            : "Check the employer’s site and your email. Only mark an outcome you can verify.";
+          ? "Posting closed, with an earlier unconfirmed send. Use “Check with AI” to check without resending, or check the site and email, then mark what you find. Checking won’t restart Apply."
+          : "Posting closed, with an earlier unconfirmed send. Check the employer’s site and your email, then mark what you find. Checking won’t restart Apply."
+        : canCheck
+          ? "Use “Check with AI” to check without resending, or check the employer’s site and email, then mark what you find."
+          : "Check the employer’s site and your email. Only mark an outcome you can verify.";
     return {
       site: application.company,
       action,
@@ -435,21 +435,12 @@ function ApplyActions(props: {
     application.receiptCheckInterruption,
   );
   const confirmedSent = isConfirmedSent(props.details);
-  // A later failure or handoff can still carry an unsettled earlier attempt.
-  const unconfirmed =
-    !confirmedSent &&
-    !application.receiptCheckPending &&
-    ((application.state === "uncertain" && !receipt) ||
-      (receipt?.outcome === "outcome_uncertain" &&
-        [
-          "uncertain",
-          "failed",
-          "stopped",
-          "closed",
-          "blocked",
-          "needs_you",
-          "skipped",
-        ].includes(application.state)));
+  // Only a send the person alone can settle leads with checking it and
+  // marking what they found. A send Nestor is still checking, an emailed
+  // code it is entering, and an older press on an attempt that has since
+  // stopped or failed ask nothing here: that press stays below as a record,
+  // and still keeps a new attempt from starting until it is settled.
+  const unconfirmed = applicationSendNeedsSettling(application.status);
   const canCheck =
     unconfirmed &&
     typeof window.nestor.jobFinder?.checkUncertainSend === "function";
@@ -475,16 +466,12 @@ function ApplyActions(props: {
     (props.details.reviewCard.answers.length > 0 ||
       props.details.reviewCard.attachments.length > 0);
   const canStop = props.showStop && canStopApply(props.details);
-  const paused =
-    !confirmedSent && !unconfirmed
-      ? aiAccessStep(application.status.reason)
-      : null;
+  const paused = aiAccessStep(application.status.reason);
   const needsAggressiveResumeReview =
     !confirmedSent &&
     !unconfirmed &&
     (application.resumeApprovalRequired ||
-      (application.state === "stopped" &&
-        application.error?.trim() === AGGRESSIVE_APPROVAL_REQUIRED_ERROR));
+      application.status.reason === "approval_required");
   // Any attempt whose send the site did not take can start a new run; its
   // old send stays in the ledger. An unsettled send is settled first.
   const canRetry =
@@ -492,12 +479,18 @@ function ApplyActions(props: {
     ["ready", "needs_you", "failed", "stopped"].includes(application.state) &&
     !confirmedSent &&
     (receipt === null || receipt.outcome === "not_submitted");
+  // Nothing to mark while Nestor settles the send itself.
   const canSettle =
     !confirmedSent &&
-    !application.receiptCheckPending &&
+    !nestorIsSettlingSend(application.status) &&
     (application.state !== "skipped" || !!props.details.alreadyApplied);
-  const canSend =
-    !confirmedSent && application.state === "ready" && !unfilledDeclined;
+  const canSend = applicationOffersSend(application.status);
+  // Ended without sending and nothing in its way: a new attempt leads.
+  const retryLeads =
+    canRetry &&
+    (["failed", "stopped"].includes(application.state) ||
+      (application.status.lane === "not_sent" &&
+        application.status.reason !== "closed"));
   // An unresolved attempt needs a check before suggesting a fresh application.
   // A stop is the person's way out of an automatic wait ("Stop Apply first if
   // you want to apply by hand"), so a stopped attempt offers it too.
@@ -509,13 +502,16 @@ function ApplyActions(props: {
   // After Apply stopped, failed, skipped the job or handed it over without
   // a send, the person may finish on the employer's site themselves. Their
   // report is recorded as theirs (an operator confirmation), never as
-  // Apply's send, and nothing is sent. An unconfirmed earlier send keeps its
-  // own checking controls instead, and work waiting on AI access keeps its.
+  // Apply's send, and nothing is sent. Whether it is sent already and
+  // whether Nestor still has it come from the status rule; the stored states
+  // are the ones the store takes such a report on (own-send-report.ts). A
+  // send of ours that is not settled yet is settled first, under More
+  // actions.
   const canReportOwnSend =
     ["failed", "stopped", "blocked", "skipped"].includes(application.state) &&
     !paused &&
     !confirmedSent &&
-    !application.receiptCheckPending &&
+    !nestorIsSettlingSend(application.status) &&
     (receipt === null || receipt.outcome === "not_submitted");
   const canUndoOwnSend = useOwnSendUndo(
     props.details,
@@ -805,17 +801,7 @@ function ApplyActions(props: {
 
   return (
     <>
-      {unconfirmed &&
-      waiting &&
-      (application.state === "closed" || application.state === "stopped") ? (
-        <p className="text-sm text-foreground-soft">
-          {application.state === "closed"
-            ? "Posting closed."
-            : "Apply stopped."}{" "}
-          Checking an earlier send won’t restart Apply.
-        </p>
-      ) : null}
-      {unconfirmed && !waiting && checkDescription ? (
+      {unconfirmed && checkDescription ? (
         <p className="max-w-prose text-sm text-foreground">
           {checkDescription}{" "}
           {application.receiptCheckInterruption
@@ -870,9 +856,7 @@ function ApplyActions(props: {
             Review in Shortlisted
           </Button>
         ) : null}
-        {canRetry &&
-        (["failed", "stopped"].includes(application.state) ||
-          unfilledDeclined) ? (
+        {retryLeads ? (
           <Button
             onClick={() => void retry()}
             pending={busy === "retry"}
@@ -906,9 +890,7 @@ function ApplyActions(props: {
               onClick={() => void checkWithAi()}
               pending={busy === "check_ai"}
               size="toolbar"
-              variant={
-                aiAlreadyChecked ? "ghost" : waiting ? "outline" : "primary"
-              }
+              variant={aiAlreadyChecked ? "ghost" : "primary"}
             >
               <Sparkles aria-hidden />
               Check with AI
@@ -920,13 +902,7 @@ function ApplyActions(props: {
               onClick={() => void act("open")}
               pending={busy === "open"}
               size="toolbar"
-              variant={
-                waiting
-                  ? "outline"
-                  : !canCheck || aiAlreadyChecked
-                    ? "primary"
-                    : "outline"
-              }
+              variant={!canCheck || aiAlreadyChecked ? "primary" : "outline"}
             >
               <ExternalLink aria-hidden />
               Check site
@@ -976,7 +952,7 @@ function ApplyActions(props: {
             onClick={() => void act("open")}
             pending={busy === "open"}
             size="toolbar"
-            variant={waiting || canSend ? "outline" : "primary"}
+            variant={waiting || canSend || retryLeads ? "outline" : "primary"}
           >
             <ExternalLink aria-hidden />
             Open application
@@ -1103,9 +1079,7 @@ function ApplyActions(props: {
             <X aria-hidden />
             It didn’t go through
           </Button>
-          {canRetry &&
-          !unfilledDeclined &&
-          ["ready", "needs_you"].includes(application.state) ? (
+          {canRetry && !retryLeads ? (
             <Button
               disabled={busy !== null}
               onClick={() => void retry()}

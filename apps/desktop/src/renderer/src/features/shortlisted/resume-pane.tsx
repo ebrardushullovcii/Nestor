@@ -1640,10 +1640,10 @@ export function ResumePane(props: {
           onRefresh: () => void view.refresh(),
         });
         const lane = effectiveApplication?.lane;
+        // A send Nestor is still settling itself is work in progress like
+        // any other; only one the person can settle asks them to check.
         const steadyText =
-          lane === "unconfirmed" ||
-          effectiveApplication?.reason === "checking_send" ||
-          effectiveApplication?.reason === "email_code"
+          lane === "unconfirmed"
             ? "Send unconfirmed — check the site or mailbox in Applications before applying again."
             : lane === "ready"
               ? "Application prepared and ready to review in Applications."

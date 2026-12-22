@@ -9,8 +9,11 @@ import {
   SubmissionOutcomeRecordSchema,
   TRACKER_FILTER_OF_LANE,
   applicationLaneValues,
+  applicationOffersSend,
+  applicationSendNeedsSettling,
   applicationReasonValues,
   laneOfReason,
+  nestorIsSettlingSend,
   trackerFilterStatusValues,
   type ApplicationLane,
   type ApplicationReason,
@@ -173,6 +176,7 @@ const CASES: Case[] = [
   { name: "posting closed", state: "stopped", closed: true, lane: "not_sent", reason: "closed" },
   { name: "the listing closed under an open question", stage: "hidden", hideOwner: "closed_listing", state: "failed", error: "The browser closed.", items: [{}], lane: "not_sent", reason: "failed" },
   { name: "the listing closed under a filled form", stage: "hidden", hideOwner: "closed_listing", state: "ready", lane: "not_sent", reason: "closed" },
+  { name: "a legacy ready row that declined, its listing closed since", stage: "hidden", hideOwner: "closed_listing", state: "ready", resume: READY, error: "Did not apply: the role is on site.", lane: "not_sent", reason: "declined" },
   { name: "skipped", state: "stopped", disposition: "skipped", error: "Skipped in Needs you.", lane: "not_sent", reason: "skipped" },
   { name: "blocked and ended", state: "stopped", disposition: "blocked", error: "The site refused this browser.", lane: "not_sent", reason: "blocked" },
   { name: "the person stopped it", state: "stopped", error: APPLICATION_STOP_REASONS.person, lane: "not_sent", reason: "stopped_by_you" },
@@ -180,6 +184,7 @@ const CASES: Case[] = [
   { name: "the daily run was stopped", state: "stopped", error: APPLICATION_STOP_REASONS.daily_run_stop, lane: "not_sent", reason: "stopped_daily_run" },
   { name: "the person said it was not sent", state: "stopped", error: APPLICATION_NOT_SENT_BY_PERSON, receipt: "not_sent", lane: "not_sent", reason: "reported_not_sent" },
   { name: "stopped for an unapproved resume", state: "stopped", error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR, lane: "not_sent", reason: "approval_required" },
+  { name: "the same, its sentence saved with a stray space", state: "stopped", error: `${AGGRESSIVE_APPROVAL_REQUIRED_ERROR} `, lane: "not_sent", reason: "approval_required" },
   { name: "paused by the employer pacing limit", state: "stopped", error: "Paused by your per-employer pacing limit (2 applications to Acme in 7 days). Change this in Settings > Applying.", lane: "not_sent", reason: "paused_by_pacing" },
   { name: "paused by a site limit before starting", state: "stopped", sitePaused: true, error: 'Paused by site application quota on jobs.example: "Weekly limit" (reset time unknown).', lane: "not_sent", reason: "paused_by_site_limit" },
   { name: "the model declined", state: "stopped", error: "Declined: the posting requires on-site work.", lane: "not_sent", reason: "stopped" },
@@ -778,6 +783,68 @@ it("never compiles the rule again to read it", () => {
     // own (a handful of questions). The rule alone asks hundreds.
     expect([name, asked < 150]).toEqual([name, true]);
   }
+});
+
+it("offers Send only for a filled form waiting to be sent", () => {
+  // Send follows the lane, never the stored state: a row can still be stored
+  // as `ready` after its run declined, its listing closed or the site
+  // blocked it, and none of those is a form to send.
+  const store = open(CASES);
+  const rows = new Map(
+    createApplicationStore(store)
+      .forJobs(CASES.map((_entry, index) => index + 1))
+      .map((row) => [row.jobId, row]),
+  );
+  const storedAsReady: string[] = [];
+  CASES.forEach((entry, index) => {
+    const row = rows.get(index + 1);
+    if (!row) return;
+    expect([entry.name, applicationOffersSend(row.status)]).toEqual([
+      entry.name,
+      entry.lane === "ready",
+    ]);
+    if (entry.state === "ready" && !entry.disposition && !entry.closed)
+      storedAsReady.push(`${entry.name}: ${row.status.reason}`);
+  });
+  expect(storedAsReady).toEqual([
+    "a filled form: ready_to_send",
+    "a legacy ready row that declined: declined",
+    "the listing closed under a filled form: closed",
+    // The decline is what ended it, so it still reads as declined.
+    "a legacy ready row that declined, its listing closed since: declined",
+  ]);
+  // The lists of forms to send hold the one form, and nothing else.
+  expect(jobIdsInLanes(store.sql, ["ready"])).toEqual([
+    CASES.findIndex((entry) => entry.name === "a filled form") + 1,
+  ]);
+  expect(countApplicationActions(store.sql).ready).toBe(1);
+});
+
+it("asks the person to settle a send only when nobody else can", () => {
+  const store = open(CASES);
+  const statuses = readApplicationStatuses(
+    store.sql,
+    CASES.map((_entry, index) => index + 1),
+  );
+  const asked: string[] = [];
+  const nestorHasIt: string[] = [];
+  CASES.forEach((entry, index) => {
+    const status = statuses.get(index + 1)!;
+    if (applicationSendNeedsSettling(status)) asked.push(entry.name);
+    if (nestorIsSettlingSend(status)) nestorHasIt.push(entry.name);
+  });
+  // An older press on an attempt that stopped, failed or closed since, a
+  // send Nestor is checking and a code it is entering are not in this list.
+  expect(asked).toEqual([
+    "a send with no receipt at all",
+    "an uncertain send",
+    "a check that ended without a finding",
+    "an uncertain send whose listing closed later",
+  ]);
+  expect(nestorHasIt).toEqual([
+    "Nestor is checking the send",
+    "Send turned into an emailed code step",
+  ]);
 });
 
 it("calls a send the ledger has confirmed sent on every reading", () => {

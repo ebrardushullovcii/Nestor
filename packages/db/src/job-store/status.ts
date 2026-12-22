@@ -194,23 +194,32 @@ const SENT = [
   `(${LEDGER_REVIEWS_APPLICATION} AND ${SEND_REVIEW} IS 'sent')`,
 ] as const;
 
+/**
+ * The sentence a run recorded (alias `a`), without the stray space or line
+ * break around it that an earlier build could leave. Each reason below reads
+ * it this way, as Apply's own test for a bulk retry does
+ * (`CAN_QUEUE_BULK_APPLICATION`), so a status never differs from the action
+ * beside it over a trailing space.
+ */
+const RECORDED_SENTENCE = "trim(a.error)";
+
 /** Why a stopped application (alias `a`) stopped. */
 const STOPPED_REASON = `CASE
   WHEN a.disposition = 'blocked' THEN 'blocked'
-  WHEN a.error = ${quote(APPLICATION_NOT_SENT_BY_PERSON)} THEN 'reported_not_sent'
-  WHEN a.error = ${quote(APPLICATION_STOP_REASONS.person)} THEN 'stopped_by_you'
-  WHEN a.error = ${quote(APPLICATION_STOP_REASONS.assistant)} THEN 'stopped_by_assistant'
-  WHEN a.error = ${quote(APPLICATION_STOP_REASONS.daily_run_stop)} THEN 'stopped_daily_run'
-  WHEN a.error = ${quote(AGGRESSIVE_APPROVAL_REQUIRED_ERROR)} THEN 'approval_required'
+  WHEN ${RECORDED_SENTENCE} = ${quote(APPLICATION_NOT_SENT_BY_PERSON)} THEN 'reported_not_sent'
+  WHEN ${RECORDED_SENTENCE} = ${quote(APPLICATION_STOP_REASONS.person)} THEN 'stopped_by_you'
+  WHEN ${RECORDED_SENTENCE} = ${quote(APPLICATION_STOP_REASONS.assistant)} THEN 'stopped_by_assistant'
+  WHEN ${RECORDED_SENTENCE} = ${quote(APPLICATION_STOP_REASONS.daily_run_stop)} THEN 'stopped_daily_run'
+  WHEN ${RECORDED_SENTENCE} = ${quote(AGGRESSIVE_APPROVAL_REQUIRED_ERROR)} THEN 'approval_required'
   WHEN (a.site_quota_paused = 1 AND a.attempt = 0)
-    OR a.error LIKE 'Paused by site application quota%' THEN 'paused_by_site_limit'
-  WHEN a.error LIKE 'Paused by your per-employer pacing limit%' THEN 'paused_by_pacing'
+    OR ${RECORDED_SENTENCE} LIKE 'Paused by site application quota%' THEN 'paused_by_site_limit'
+  WHEN ${RECORDED_SENTENCE} LIKE 'Paused by your per-employer pacing limit%' THEN 'paused_by_pacing'
   ELSE 'stopped' END`;
 
 /** Why a failed application (alias `a`) that nothing will continue did not send. */
 const FAILED_REASON = `CASE
   WHEN a.disposition = 'blocked' THEN 'blocked'
-  WHEN a.error = ${quote(APPLICATION_NOT_SENT_BY_PERSON)} THEN 'reported_not_sent'
+  WHEN ${RECORDED_SENTENCE} = ${quote(APPLICATION_NOT_SENT_BY_PERSON)} THEN 'reported_not_sent'
   WHEN ${SEND_REVIEW} = 'checked_not_sent' THEN 'checked_not_sent'
   ELSE 'failed' END`;
 
@@ -250,7 +259,9 @@ const OPEN_ITEM_REASON = `COALESCE((
 /**
  * What ends an application before the rule asks who it waits on, in order,
  * for an application `a` and its job `j`: the posting closed, Apply skipped
- * it, it was stopped, or the listing was closed. The rule lists these
+ * it, it was stopped, or the listing was closed. An attempt that had already
+ * failed or declined when its listing closed keeps its own reason: that is
+ * what ended it. The rule lists these
  * clauses and `WAITING_APPLICATION_IS_LIVE` denies the same list, so "ended"
  * means one thing in both. Each test is `IS`, never `=`, so it is true or
  * false and can be denied.
@@ -261,7 +272,8 @@ const ENDED_FIRST = [
   { when: "a.state IS 'stopped'", reason: STOPPED_REASON },
   {
     when: "j.hide_owner IS 'closed_listing'",
-    reason: `CASE WHEN a.state = 'failed' THEN ${FAILED_REASON} ELSE 'closed' END`,
+    reason: `CASE WHEN a.state = 'failed' THEN ${FAILED_REASON}
+      WHEN ${UNFILLED_DECLINED_READY} THEN 'declined' ELSE 'closed' END`,
   },
 ] as const;
 

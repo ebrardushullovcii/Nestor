@@ -1,9 +1,11 @@
 import {
   APPLICATION_STATUS_WORDS,
   applicationPageUrl,
+  applicationSendNeedsSettling,
   CLOSED_TRACKER_STATUSES,
   describeApplicationStatus,
   isSettledTrackerEventStatus,
+  nestorIsSettlingSend,
   type AddTrackerEventInput,
   type ApplicationDetails,
   TRACKER_STATUS_LABEL,
@@ -1150,12 +1152,11 @@ export function ApplicationDetail(props: {
   const reason = work?.application.status.reason ?? row.reason;
   const words = describeApplicationStatus({ reason });
   const applyOwned = lane !== "sent";
-  // A send whose outcome is still open: Nestor is checking it, or only the
-  // person can settle it.
-  const sendOpen =
-    lane === "unconfirmed" ||
-    reason === "checking_send" ||
-    reason === "email_code";
+  // A send whose outcome is still open. Only the person can settle one in
+  // the unconfirmed lane; the others Nestor is settling itself, by a receipt
+  // check or by entering the code the site emailed, and ask for nothing.
+  const sendToSettle = applicationSendNeedsSettling({ lane });
+  const sendOpen = sendToSettle || nestorIsSettlingSend({ reason });
   const couldNotApply = reason === "failed" || reason === "checked_not_sent";
   // Ended by a stop, whoever made it: its own recorded sentence says why.
   const endedByStop =
@@ -1457,14 +1458,14 @@ export function ApplicationDetail(props: {
         ) : null}
         {applyOwned ? (
           <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 empty:hidden">
-            {sendOpen && work ? (
+            {(sendToSettle || reason === "checking_send") && work ? (
               <UnconfirmedSendNote details={work} offline={offline} />
             ) : reason === "checking_send" ? (
               <PendingReceiptCheck
                 offline={offline}
                 checkAt={row.receiptCheckAt}
               />
-            ) : sendOpen ? (
+            ) : sendToSettle ? (
               <UnconfirmedSendFallback
                 jobId={job.id}
                 listingUrl={applicationPageUrl(job)}
