@@ -60,6 +60,7 @@ import {
   evaluateActivityDrawerBottomClipping,
   evaluateApplicationsStageDivider,
   evaluateApplicationsUnconfirmedFilter,
+  evaluateSendNumbering,
   evaluateAuditOutcome,
   evaluateDenseActionRowBudget,
   evaluateDetailAtomicFrames,
@@ -3201,6 +3202,55 @@ test("gate_b_19_schedule_and_seams evaluators enforce sidebar badge honesty, Sch
       chipPx: 100,
     }).map((v) => v.kind),
     ["applications_unconfirmed_filter_duplicated"],
+  );
+
+  // 2c) "Send N of M" numbers sends in the order they were made. The receipts
+  // list the one in effect first, then newest first.
+  assert.deepEqual(
+    evaluateSendNumbering([
+      { number: 2, text: "Send 2 of 2", attemptedAt: "2026-12-09T12:20:00.000Z" },
+      { number: 1, text: "Send 1 of 2", attemptedAt: "2026-12-09T12:18:00.000Z" },
+    ]),
+    [],
+  );
+  // An older confirmed send leads the list and is still send 1.
+  assert.deepEqual(
+    evaluateSendNumbering([
+      { number: 1, text: "Send 1 of 3", attemptedAt: "2026-12-09T12:18:00.000Z" },
+      { number: 3, text: "Send 3 of 3", attemptedAt: "2026-12-09T12:25:00.000Z" },
+      { number: 2, text: "Send 2 of 3", attemptedAt: "2026-12-09T12:20:00.000Z" },
+    ]),
+    [],
+  );
+  // One send, or none shown: nothing to number.
+  assert.deepEqual(evaluateSendNumbering([]), []);
+  assert.deepEqual(
+    evaluateSendNumbering([
+      { number: 1, text: "Send 1 of 1", attemptedAt: "2026-12-09T12:18:00.000Z" },
+    ]),
+    [],
+  );
+  // The owner's report: numbered in the order listed, newest as "Send 1 of 2".
+  assert.deepEqual(
+    evaluateSendNumbering([
+      { number: 1, text: "Send 1 of 2", attemptedAt: "2026-12-09T12:20:00.000Z" },
+      { number: 2, text: "Send 2 of 2", attemptedAt: "2026-12-09T12:18:00.000Z" },
+    ]).map((v) => v.kind),
+    ["application_send_numbered_against_time"],
+  );
+  assert.deepEqual(
+    evaluateSendNumbering([
+      { number: 2, text: "Send 2 of 2", attemptedAt: "2026-12-09T12:20:00.000Z" },
+      { number: 2, text: "Send 2 of 2", attemptedAt: "2026-12-09T12:18:00.000Z" },
+    ]).map((v) => v.kind),
+    ["application_send_numbers_not_one_each"],
+  );
+  assert.deepEqual(
+    evaluateSendNumbering([
+      { number: 2, text: "Send 1 of 2", attemptedAt: "2026-12-09T12:20:00.000Z" },
+      { number: 1, text: "Send 1 of 2", attemptedAt: "2026-12-09T12:18:00.000Z" },
+    ]).map((v) => v.kind),
+    ["application_send_label_mismatch"],
   );
 
   // 3) Schedule screen snapshot evaluator (populated + calm empty + narrow collapse)

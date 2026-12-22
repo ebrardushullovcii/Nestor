@@ -195,7 +195,7 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     bugRef: "schedule+seams",
     gate: "B",
     title:
-      "Schedule screen (Look A agenda, mini-month, Needs a date, BoardDetailSheet, menu .ics/Reschedule, narrow collapse, quiet empty state) + sidebar badge, Home View schedule, Find jobs Daily search/Manage sites, and Applications Sending|Sent divider and Unconfirmed filter in the stage row or the Filters menu",
+      "Schedule screen (Look A agenda, mini-month, Needs a date, BoardDetailSheet, menu .ics/Reschedule, narrow collapse, quiet empty state) + sidebar badge, Home View schedule, Find jobs Daily search/Manage sites, and Applications Sending|Sent divider, Unconfirmed filter in the stage row or the Filters menu, and send numbering",
   },
   {
     id: "gate_b_transition_stability",
@@ -5507,6 +5507,65 @@ export function evaluateApplicationsUnconfirmedFilter({
       roomPx,
       chipPx,
     });
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator for "Send N of M" on an application's receipts
+ * (`gate_b_19_schedule_and_seams`, `D3`). A send's number is its place in the
+ * order the sends were made, whatever order the receipts are listed in (the
+ * one in effect first, then newest first). Owner escape (Dec 22, 2026): the
+ * newest send read "Send 1 of 2" above a note about the second Apply press.
+ *
+ * `entries` are the labels in page order: the number shown, the label's text
+ * and when that send was tried.
+ */
+export function evaluateSendNumbering(entries = []) {
+  const violations = [];
+  if (entries.length < 2) return violations;
+  const count = entries.length;
+  const numbers = entries.map((entry) => entry.number);
+  if (
+    new Set(numbers).size !== count ||
+    numbers.some((n) => !Number.isInteger(n) || n < 1 || n > count)
+  ) {
+    violations.push({
+      kind: "application_send_numbers_not_one_each",
+      rule: "D3",
+      numbers,
+      count,
+    });
+  }
+  for (const entry of entries) {
+    const shown = /^Send\s+(\d+)\s+of\s+(\d+)$/i.exec(
+      String(entry.text ?? "").replace(/\s+/g, " ").trim(),
+    );
+    if (!shown || Number(shown[1]) !== entry.number || Number(shown[2]) !== count) {
+      violations.push({
+        kind: "application_send_label_mismatch",
+        rule: "D3",
+        text: String(entry.text ?? "").slice(0, 60),
+        number: entry.number,
+        count,
+      });
+    }
+  }
+  const byTime = entries
+    .map((entry) => ({ ...entry, at: Date.parse(entry.attemptedAt) }))
+    .filter((entry) => Number.isFinite(entry.at))
+    .sort((a, b) => a.at - b.at);
+  for (let i = 1; i < byTime.length; i += 1) {
+    const earlier = byTime[i - 1];
+    const later = byTime[i];
+    if (later.at > earlier.at && later.number < earlier.number) {
+      violations.push({
+        kind: "application_send_numbered_against_time",
+        rule: "D3",
+        earlier: { number: earlier.number, attemptedAt: earlier.attemptedAt },
+        later: { number: later.number, attemptedAt: later.attemptedAt },
+      });
+    }
   }
   return violations;
 }
@@ -11181,6 +11240,27 @@ export async function runGateB_ControlCrawler({
         scheduleFailures.push(`applications:${v.kind}`);
       }
     }
+    // "Send N of M" on the open application's receipts, when it has several
+    // sends: the numbers follow the order the sends were made.
+    const sendLabels = await page
+      .evaluate(() =>
+        [...document.querySelectorAll("main [data-send-number]")]
+          .filter(
+            (el) =>
+              !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null),
+          )
+          .map((el) => ({
+            number: Number(el.getAttribute("data-send-number")),
+            attemptedAt: el.getAttribute("data-send-attempted-at"),
+            text: (el.innerText || "").replace(/\s+/g, " ").trim(),
+          })),
+      )
+      .catch(() => []);
+    scheduleTelemetry.applicationsSendLabels = sendLabels;
+    for (const v of evaluateSendNumbering(sendLabels)) {
+      scheduleFailures.push(`applications:${v.kind}`);
+    }
     // The same row at the narrowest common window (1050x760): the stages must
     // still fit one row, with the divider clear of both neighbours.
     try {
@@ -11212,7 +11292,7 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: scheduleTelemetry,
         threshold:
-          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows at 1280, stage chips one row at 1050), the Unconfirmed filter is in the stage row when the row has room and otherwise in the Filters menu (never neither) at 1280 and 1050",
+          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows at 1280, stage chips one row at 1050), the Unconfirmed filter is in the stage row when the row has room and otherwise in the Filters menu (never neither) at 1280 and 1050, and Send N of M numbers the open application's sends in the order they were made (D3)",
         detail:
           scheduleFailures.length === 0
             ? `Schedule (${isPopulated ? `${openScheduleEvents.length} open, ${pastScheduleEvents.length} past` : "calm empty"}, ${undatedItems.length} undated, badge=${expectedThisWeekCount} upcoming), Home View schedule + elapsed-event truth, Past-tab no-Join truth, Needs a date D2/S6, Find jobs Daily search + Manage sites, and Applications divider all verified`
