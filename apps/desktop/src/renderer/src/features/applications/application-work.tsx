@@ -521,7 +521,7 @@ function ApplyActions(props: {
     !application.receiptCheckPending &&
     (receipt === null || receipt.outcome === "not_submitted");
   const canUndoOwnSend = useOwnSendUndo(
-    application,
+    props.details,
     confirmedSent,
     props.trackerStatus,
   );
