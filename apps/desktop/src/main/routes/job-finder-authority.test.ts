@@ -18,6 +18,8 @@ const storeMocks = vi.hoisted(() => ({
     vi.fn<(input: SubmissionOutcomeResolutionInput) => Promise<unknown>>(),
   sendPrepared: vi.fn(),
   reportSendByPerson: vi.fn(),
+  ownSendReport: vi.fn(),
+  undoOwnSendReport: vi.fn(),
 }));
 vi.mock("electron", () => ({
   shell: { openExternal: vi.fn(), openPath: vi.fn(), showItemInFolder: vi.fn() },
@@ -26,6 +28,8 @@ vi.mock("../services/job-finder/application-store", () => ({
   getApplicationStore: () => ({
     getApplication: storeMocks.getApplication,
     getSubmissionReceipt: storeMocks.getSubmissionReceipt,
+    ownSendReport: storeMocks.ownSendReport,
+    undoOwnSendReport: storeMocks.undoOwnSendReport,
   }),
 }));
 vi.mock("../services/send-guards", () => ({
@@ -331,5 +335,42 @@ describe("Job Finder authority IPC routes", () => {
       await executeApplicationStoreCommand("reopen-confirmed-send", { id: 7 }),
     ).toEqual({ reopened: false, reason: "not_confirmed" });
     expect(storeMocks.resolveSubmissionOutcome).toHaveBeenCalledTimes(1);
+  });
+
+  it("undo-own-send-report only corrects the person's own report: no send, no ledger write, no work started", async () => {
+    storeMocks.sendPrepared.mockClear();
+    storeMocks.reportSendByPerson.mockClear();
+    storeMocks.resolveSubmissionOutcome.mockClear();
+    storeMocks.ownSendReport.mockReturnValue({ undoable: true });
+    storeMocks.undoOwnSendReport.mockReturnValue({ undone: true });
+
+    expect(
+      await executeApplicationStoreCommand("own-send-report", { id: 7 }),
+    ).toEqual({ undoable: true });
+    expect(
+      await executeApplicationStoreCommand("undo-own-send-report", { id: 7 }),
+    ).toEqual({ undone: true });
+    expect(storeMocks.undoOwnSendReport).toHaveBeenCalledExactlyOnceWith(7);
+    // The store's own record is all it touches: the send guards, the
+    // application service and its runtime are never reached.
+    expect(storeMocks.resolveSubmissionOutcome).not.toHaveBeenCalled();
+    expect(storeMocks.sendPrepared).not.toHaveBeenCalled();
+    expect(storeMocks.reportSendByPerson).not.toHaveBeenCalled();
+
+    storeMocks.undoOwnSendReport.mockReturnValue({
+      undone: false,
+      reason: "employer_replied",
+    });
+    expect(
+      await executeApplicationStoreCommand("undo-own-send-report", { id: 7 }),
+    ).toEqual({ undone: false, reason: "employer_replied" });
+    // Nothing but the application's id reaches the store.
+    await expect(
+      executeApplicationStoreCommand("undo-own-send-report", {
+        id: 7,
+        sent: false,
+      }),
+    ).rejects.toThrow();
+    expect(storeMocks.undoOwnSendReport).toHaveBeenCalledTimes(2);
   });
 });

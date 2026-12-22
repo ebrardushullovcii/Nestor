@@ -42,6 +42,12 @@ import {
 } from "./action-needed";
 import { ActionNeededLine } from "./action-needed-line";
 import { applicationNeedRoute } from "../needs-you/triage-format";
+import {
+  OwnSendUndo,
+  ownSendUndoable,
+  undoOwnSend,
+  useOwnSendUndo,
+} from "./own-send-report";
 import { describeError } from "./use-application";
 
 const SEND_TOAST_ID = "application-send-result";
@@ -407,6 +413,7 @@ function ApplyActions(props: {
     | "send"
     | "sent"
     | "own_send"
+    | "undo_own_send"
     | "not_sent"
     | "check_ai"
     | "reopen"
@@ -502,14 +509,22 @@ function ApplyActions(props: {
     canRetry
       ? props.applyUrl
       : null;
-  // After Apply stopped or failed without a send, the person may finish on
-  // the employer's site themselves. Their report is recorded as theirs
-  // (an operator confirmation), never as Apply's send, and nothing is sent.
-  // An unconfirmed earlier send keeps its own checking controls instead.
+  // After Apply stopped, failed, skipped the job or handed it over without
+  // a send, the person may finish on the employer's site themselves. Their
+  // report is recorded as theirs (an operator confirmation), never as
+  // Apply's send, and nothing is sent. An unconfirmed earlier send keeps its
+  // own checking controls instead, and work waiting on AI access keeps its.
   const canReportOwnSend =
-    (application.state === "failed" || application.state === "stopped") &&
-    canRetry &&
-    canSettle;
+    ["failed", "stopped", "blocked", "skipped"].includes(application.state) &&
+    !paused &&
+    !confirmedSent &&
+    !application.receiptCheckPending &&
+    (receipt === null || receipt.outcome === "not_submitted");
+  const canUndoOwnSend = useOwnSendUndo(
+    application,
+    confirmedSent,
+    props.trackerStatus,
+  );
   // A line only leads a handoff (needs you, or an unconfirmed send), and
   // both always offer an action below it.
   // A send recorded as confirmed can be reopened for checking when the
@@ -533,6 +548,8 @@ function ApplyActions(props: {
     !canRetry &&
     !canSettle &&
     !byHand &&
+    !canReportOwnSend &&
+    !canUndoOwnSend &&
     !canReopen
   )
     return null;
@@ -576,6 +593,8 @@ function ApplyActions(props: {
         id: application.id,
         sent,
       });
+      const undoable =
+        done && ownSend && (await ownSendUndoable(application.id));
       showToast(
         done
           ? ownSend
@@ -583,6 +602,15 @@ function ApplyActions(props: {
                 title: "Recorded that you sent it yourself",
                 description: "Moved to Applied. Nestor didn’t send anything.",
                 tone: "success",
+                ...(undoable
+                  ? {
+                      action: {
+                        label: "Undo",
+                        onClick: () =>
+                          void undoOwnSend(application.id, showToast),
+                      },
+                    }
+                  : {}),
               }
             : sent
               ? { title: "Moved to Applied", tone: "success" }
@@ -594,6 +622,15 @@ function ApplyActions(props: {
       );
     } catch (error) {
       showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const takeBackOwnSend = async () => {
+    setBusy("undo_own_send");
+    try {
+      await undoOwnSend(application.id, showToast);
     } finally {
       setBusy(null);
     }
@@ -861,19 +898,6 @@ function ApplyActions(props: {
             Apply by hand
           </Button>
         ) : null}
-        {canReportOwnSend ? (
-          <Button
-            disabled={busy !== null}
-            onClick={() => void settle(true, true)}
-            pending={busy === "own_send"}
-            size="toolbar"
-            title="Record that you sent this application yourself on the employer’s site. Nestor won’t send anything."
-            variant="outline"
-          >
-            <Check aria-hidden />
-            I sent it myself
-          </Button>
-        ) : null}
         {unconfirmed ? (() => {
           const aiAlreadyChecked = Boolean(
             application.receiptCheck && !application.receiptCheckInterruption,
@@ -961,6 +985,19 @@ function ApplyActions(props: {
             Open application
           </Button>
         ) : null}
+        {canReportOwnSend ? (
+          <Button
+            disabled={busy !== null}
+            onClick={() => void settle(true, true)}
+            pending={busy === "own_send"}
+            size="toolbar"
+            title="Record that you sent this application yourself on the employer’s site. Nestor won’t send anything."
+            variant="outline"
+          >
+            <Check aria-hidden />
+            I sent it myself
+          </Button>
+        ) : null}
         {canWatchBrowser ? (
           <Button
             data-open-browser
@@ -1032,6 +1069,13 @@ function ApplyActions(props: {
             </Button>
           </div>
         </Disclosure>
+      ) : null}
+      {canUndoOwnSend ? (
+        <OwnSendUndo
+          disabled={busy !== null}
+          onUndo={() => void takeBackOwnSend()}
+          pending={busy === "undo_own_send"}
+        />
       ) : null}
       {canSettle && !unconfirmed ? (
         <Disclosure

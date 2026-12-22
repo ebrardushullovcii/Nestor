@@ -64,8 +64,10 @@ export const FAILURE_SENTENCES = {
     "The writing assistant did not answer. Try again in a few minutes.",
   invalid_details:
     "Some details were missing or did not fit, so nothing was saved. Check the fields you just changed and try again.",
+  // Home's Continue went with the old workspace. A pause is lifted where it
+  // was set: Resume agent in Browser, Resume on the daily run, or the assistant.
   paused:
-    "All work is paused, so nothing new can start. Press Continue on Home, then try again.",
+    "All work is paused, so nothing new can start. Resume it where it was paused (Browser, the daily run on Find jobs, or the assistant), then try again.",
   ai_refused:
     "The AI did not answer, so nothing changed. If Needs you shows a step for your AI account, finish it there and this carries on by itself; otherwise try again in a few minutes.",
   unknown: "Something went wrong and this did not finish. Try again.",

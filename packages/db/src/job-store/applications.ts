@@ -50,7 +50,9 @@ import {
   type JobStage,
   type FitCompanyApplicationHistory,
   type FitCompanyRecordedOutcome,
+  type OwnSendReport,
   type SubmissionOutcomeRecord,
+  type UndoOwnSendReportResult,
 } from "@nestor/contracts";
 import {
   sanitizeDurableMailboxEvidence,
@@ -133,6 +135,11 @@ import {
   reviewQueue,
 } from "./application-send-review";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
+import {
+  beginOwnSendReport,
+  readOwnSendReport,
+  undoOwnSendReport,
+} from "./own-send-report";
 import { readCachedFitCompanyApplicationHistory } from "./fit-company-history-cache";
 import {
   createPacingAndQuotaMethods,
@@ -2587,6 +2594,11 @@ export function createApplicationStore(store: JobStore) {
           throw new Error(
             "The outcome belongs to another application attempt.",
           );
+        // Their own send on a row Apply had left unsent: keep what this
+        // report replaces, so they can take it back.
+        const keepForUndo = sent
+          ? beginOwnSendReport(store, id, outcome)
+          : null;
         // Preserve posting_closed when settling to not_submitted so closed jobs
         // never reopen to stopped/Apply.
         sql(`UPDATE applications SET state = ?, disposition = NULL,
@@ -2611,10 +2623,24 @@ export function createApplicationStore(store: JobStore) {
             submittedAtMs ?? Date.now(),
           );
         }
+        keepForUndo?.();
         invalidateEmployerFits(store, current.company, id);
         deliveryChanged(current.jobId);
         return true;
       });
+    },
+
+    /** Whether the person can still take back their own "sent" report. */
+    ownSendReport(id: number): OwnSendReport {
+      return readOwnSendReport(store, id);
+    },
+
+    /**
+     * The person takes back their own "sent" report: the row goes back as it
+     * was before it. Never a send, a retry or a change to the send ledger.
+     */
+    undoOwnSendReport(id: number): UndoOwnSendReportResult {
+      return undoOwnSendReport(store, id);
     },
 
     /** A crash in preparation is retryable; an interrupted send requires proof. */

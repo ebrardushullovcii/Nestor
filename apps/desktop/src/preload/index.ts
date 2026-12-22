@@ -27,6 +27,8 @@ import type {
   DraftJobCoverLetterResult,
   OpenApplicationResult,
   ReportApplicationSendInput,
+  OwnSendReport,
+  UndoOwnSendReportResult,
   ResolveUncertainSendInput,
   ReopenConfirmedSendInput,
   ReopenConfirmedSendResult,
@@ -377,6 +379,16 @@ const desktopApi = {
         "job-finder:report-application-send",
         input,
       ) as Promise<boolean>,
+    ownSendReport: (input: ApplicationTarget) =>
+      ipcRenderer.invoke(
+        "job-finder:own-send-report",
+        input,
+      ) as Promise<OwnSendReport>,
+    undoOwnSendReport: (input: ApplicationTarget) =>
+      ipcRenderer.invoke(
+        "job-finder:undo-own-send-report",
+        input,
+      ) as Promise<UndoOwnSendReportResult>,
     stopApplication: (input: ApplicationTarget) =>
       ipcRenderer.invoke(
         "job-finder:stop-application",
