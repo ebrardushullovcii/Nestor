@@ -109,12 +109,12 @@ export function SettingsAiStageRouting(props: {
 
   return (
     <details
-      className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-4"
+      className="grid min-w-0 gap-3 border-t border-(--border) pt-4"
       data-testid="settings-ai-stage-routing"
       open={expanded}
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 text-(length:--text-body) font-medium text-foreground outline-none focus-ring [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-6 cursor-pointer list-none items-center gap-2 text-(length:--text-body) font-medium text-foreground outline-none focus-ring [&::-webkit-details-marker]:hidden">
         <ChevronRight
           aria-hidden="true"
           className={`size-4 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-90" : ""}`}

@@ -10,7 +10,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { cn } from "@renderer/lib/cn";
 import { describeFailure } from "../../lib/describe-failure";
-import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 import {
   WORKFLOW_PRESETS,
   detectActiveWorkflowPreset,
@@ -251,20 +250,14 @@ export function WorkflowPresetPicker(props: {
       className={cn(
         surface === "onboarding"
           ? "grid gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 p-4"
-          : cn(
-              "grid gap-3 border-b border-(--surface-panel-border) pb-4",
-              SETTINGS_MEASURE_CLASS,
-            ),
+          : "grid gap-3 border-b border-(--border) pb-4",
         props.className,
       )}
       data-workflow-presets={surface}
     >
       <div className="grid gap-1">
         <div
-          className={cn(
-            "flex flex-wrap items-center justify-between gap-2",
-            surface === "settings" && SETTINGS_MEASURE_CLASS,
-          )}
+          className="flex flex-wrap items-center justify-between gap-2"
         >
           <h4
             className="text-sm font-semibold text-foreground"
@@ -285,10 +278,7 @@ export function WorkflowPresetPicker(props: {
       </div>
 
       <div
-        className={cn(
-          "grid gap-2.5 sm:grid-cols-2",
-          surface === "settings" ? SETTINGS_MEASURE_CLASS : "",
-        )}
+        className="grid gap-2.5 sm:grid-cols-2"
       >
         {WORKFLOW_PRESETS.map((preset) => {
           const isActive = activePreset === preset.id;

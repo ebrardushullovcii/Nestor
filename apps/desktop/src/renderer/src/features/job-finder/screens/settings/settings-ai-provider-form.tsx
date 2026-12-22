@@ -145,7 +145,7 @@ export function SettingsAiProviderForm({
 
   return (
     <article
-      className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-4"
+      className="grid min-w-0 gap-3 border-t border-(--border) pt-4"
       data-testid="settings-ai-provider-form"
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -339,7 +339,7 @@ export function SettingsAiProviderForm({
             </label>
             {activePreset.billingUrl ? (
               <a
-                className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+                className="inline-flex min-h-6 items-center text-xs font-medium text-primary underline-offset-2 hover:underline"
                 href={activePreset.billingUrl}
                 rel="noreferrer"
                 target="_blank"
@@ -407,8 +407,7 @@ export function SettingsAiProviderForm({
       />
 
       <div
-        className="flex min-w-0 flex-wrap items-center gap-2 border-t border-(--surface-panel-border) pt-3"
-        data-settings-commit-row=""
+        className="flex min-w-0 flex-wrap items-center gap-2 border-t border-(--border) pt-3"
       >
         <Button
           size="sm"

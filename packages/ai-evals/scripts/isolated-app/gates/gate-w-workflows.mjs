@@ -112,6 +112,7 @@ async function runW1ShortlistedApprovedBulkParity({
   sqlTruth,
   seedInfo,
   navTo,
+  waitForUiSettled,
   exitListSelectModeIfActive,
 }) {
   const started = Date.now();
@@ -131,7 +132,7 @@ async function runW1ShortlistedApprovedBulkParity({
 
   try {
     await navTo(page, "Shortlisted");
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     await exitListSelectModeIfActive(page).catch(() => {});
 
     // Click the real `Approved` tab button
@@ -143,7 +144,7 @@ async function runW1ShortlistedApprovedBulkParity({
       failures.push("w1:approved_tab_not_found");
     } else {
       await approvedTab.click({ timeout: 5_000 });
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       assertions.push("clicked_approved_tab");
     }
 
@@ -277,7 +278,7 @@ async function runW1ShortlistedApprovedBulkParity({
         .first();
       if ((await selectBtn.count().catch(() => 0)) > 0) {
         await selectBtn.click({ timeout: 5_000 });
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         assertions.push("entered_select_mode");
 
         try {
@@ -317,7 +318,7 @@ async function runW1ShortlistedApprovedBulkParity({
             } else {
               await row.click({ timeout: 4_000 });
             }
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
           };
 
           const readBulkToolbarButton = async () =>
@@ -371,7 +372,7 @@ async function runW1ShortlistedApprovedBulkParity({
           }
         } finally {
           await exitListSelectModeIfActive(page).catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       } else {
         failures.push("w1:select_mode_button_missing_on_populated_approved_tab");
@@ -415,6 +416,7 @@ async function runW2ArchiveDeepLinkNoResurrection({
   isSyntheticSeed,
   seedInfo,
   navTo,
+  waitForUiSettled,
   ensureApplicationsAllFilter,
 }) {
   const started = Date.now();
@@ -439,7 +441,7 @@ async function runW2ArchiveDeepLinkNoResurrection({
 
   try {
     await navTo(page, "Needs you");
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
 
     const answerProgressLeaked = await page
       .evaluate(async (id) => {
@@ -473,7 +475,19 @@ async function runW2ArchiveDeepLinkNoResurrection({
     await page.evaluate((id) => {
       window.location.hash = `#/job-finder/applications?jobId=${id}`;
     }, targetId);
-    await page.waitForTimeout(550);
+    await page
+      .waitForFunction(
+        (id) => {
+          const detail = document.querySelector(`main [data-job-detail-id="${id}"]`);
+          return Boolean(
+            detail && (detail.checkVisibility?.() ?? detail.offsetParent !== null),
+          );
+        },
+        targetId,
+        { timeout: 1_000 },
+      )
+      .catch(() => {});
+    await waitForUiSettled(page, { frames: 2 });
 
     const revealState = await page
       .evaluate((id) => {
@@ -512,7 +526,7 @@ async function runW2ArchiveDeepLinkNoResurrection({
         window.location.hash = "#/job-finder/applications";
       })
       .catch(() => {});
-    await page.waitForTimeout(300);
+    await waitForUiSettled(page, { frames: 2 });
     await ensureApplicationsAllFilter(page).catch(() => {});
   }
 
@@ -543,6 +557,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
   page,
   areas,
   navTo,
+  waitForUiSettled,
   ensureApplicationsAllFilter,
   ensureShortlistedPopulatedTab,
 }) {
@@ -564,7 +579,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
     restoreScreen,
   }) => {
     await navTo(page, screenName);
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     if (prepareScreen) await prepareScreen();
 
     const rows = await pickRows();
@@ -589,7 +604,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
           .first();
         if ((await otherRowEl.count().catch(() => 0)) > 0) {
           await otherRowEl.click({ timeout: 4_000 }).catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
       const companyTrigger = page
@@ -597,7 +612,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
         .first();
       if ((await companyTrigger.count().catch(() => 0)) > 0) {
         await companyTrigger.click({ timeout: 4_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         companyFilterDirtied =
           (await page
             .locator("main [data-company-filter-bar]:visible")
@@ -615,7 +630,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
       if ((await searchInput.count().catch(() => 0)) > 0) {
         await searchInput.click({ timeout: 4_000 });
         await searchInput.fill(NOMATCH_QUERY);
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         searchFilterDirtied = true;
       }
 
@@ -631,14 +646,32 @@ async function runW3DirtyKeptAliveDeepLinkStress({
 
       // Navigate away so kept-alive route retains its dirty filter state
       await navTo(page, "Home");
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
 
       // Follow deep link to target job outside the dirty filter(s)
       const targetHash = hashForJob(targetId);
       await page.evaluate((h) => {
         window.location.hash = h;
       }, targetHash);
-      await page.waitForTimeout(650);
+      await page
+        .waitForFunction(
+          (id) => {
+            const detail = document.querySelector(
+              `main [data-job-detail-id="${id}"]`,
+            );
+            if (detail && (detail.checkVisibility?.() ?? detail.offsetParent !== null)) {
+              return true;
+            }
+            const row = document.querySelector(
+              `main [data-list-row-id="${id}"][data-selected="true"], main [data-list-row-id="${id}"][aria-selected="true"]`,
+            );
+            return Boolean(row && (row.checkVisibility?.() ?? row.offsetParent !== null));
+          },
+          targetId,
+          { timeout: 1_200 },
+        )
+        .catch(() => {});
+      await waitForUiSettled(page, { frames: 2 });
 
       const landedHash = await page
         .evaluate(() => String(window.location.hash || ""))
@@ -679,7 +712,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
       // Always clean up on `screenName` itself (never leave stale filters behind
       // if a deep link redirected away from `screenName`).
       await navTo(page, screenName).catch(() => {});
-      await page.waitForTimeout(250);
+      await waitForUiSettled(page, { frames: 2 });
       const clearCompanyBtn = page
         .locator(
           'main [data-company-filter-bar] button[aria-label^="Clear employer filter"]:visible, main [data-company-filter-bar] button:visible',
@@ -687,7 +720,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
         .first();
       if ((await clearCompanyBtn.count().catch(() => 0)) > 0) {
         await clearCompanyBtn.click({ timeout: 3_000 }).catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
       const inputNow = page
         .locator(
@@ -698,7 +731,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
         const curVal = await inputNow.inputValue().catch(() => "");
         if (curVal) {
           await inputNow.fill("").catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
       const clearBtn = page
@@ -707,7 +740,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
         .first();
       if ((await clearBtn.count().catch(() => 0)) > 0) {
         await clearBtn.click({ timeout: 3_000 }).catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
       if (restoreScreen) await restoreScreen();
     }
@@ -742,14 +775,14 @@ async function runW3DirtyKeptAliveDeepLinkStress({
             .first();
           if ((await foundTab.count().catch(() => 0)) > 0) {
             await foundTab.click({ timeout: 3_000 }).catch(() => {});
-            await page.waitForTimeout(300);
+            await waitForUiSettled(page, { frames: 2 });
           }
           const clearCompany = page
             .locator('main [data-company-filter-bar] button:visible')
             .first();
           if ((await clearCompany.count().catch(() => 0)) > 0) {
             await clearCompany.click({ timeout: 2_000 }).catch(() => {});
-            await page.waitForTimeout(200);
+            await waitForUiSettled(page, { frames: 2 });
           }
           const searchBox = page
             .locator('main input[type="search"]:visible, main input[placeholder*="Find a job" i]:visible')
@@ -758,7 +791,7 @@ async function runW3DirtyKeptAliveDeepLinkStress({
             const val = await searchBox.inputValue().catch(() => "");
             if (val) {
               await searchBox.fill("").catch(() => {});
-              await page.waitForTimeout(200);
+              await waitForUiSettled(page, { frames: 2 });
             }
           }
         },
@@ -860,6 +893,7 @@ async function runW4AssessmentStatusNotesSave({
   isSyntheticSeed,
   seedInfo,
   navTo,
+  waitForUiSettled,
 }) {
   const started = Date.now();
   if (!isSyntheticSeed || !(seedInfo?.scheduleEvents > 0)) {
@@ -884,7 +918,7 @@ async function runW4AssessmentStatusNotesSave({
 
   try {
     await navTo(page, "Schedule");
-    await page.waitForTimeout(450);
+    await waitForUiSettled(page, { frames: 2 });
 
     const overflowButtons = page.locator(
       'main [data-schedule-row-menu]:visible, main button[aria-haspopup="menu"]:visible',
@@ -894,20 +928,20 @@ async function runW4AssessmentStatusNotesSave({
 
     for (let i = 0; i < Math.min(btnCount, 6); i += 1) {
       await overflowButtons.nth(i).click({ timeout: 4_000 });
-      await page.waitForTimeout(250);
+      await waitForUiSettled(page, { frames: 2 });
       const updateItem = page
         .locator('[role="menu"] button:visible')
         .filter({ hasText: /Update status\s*&\s*notes/i })
         .first();
       if ((await updateItem.count().catch(() => 0)) > 0) {
         await updateItem.click({ timeout: 4_000 });
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         dialogOpened = true;
         assertions.push(`opened_outcome_dialog(row=${i})`);
         break;
       }
       await page.keyboard.press("Escape").catch(() => {});
-      await page.waitForTimeout(150);
+      await waitForUiSettled(page, { frames: 2 });
     }
 
     if (!dialogOpened) {
@@ -933,9 +967,12 @@ async function runW4AssessmentStatusNotesSave({
 
       await selectEl.selectOption(chosenStatus);
       await textareaEl.fill(NOTE_MARKER);
-      await page.waitForTimeout(150);
+      await waitForUiSettled(page, { frames: 1 });
       await saveBtn.click({ timeout: 5_000 });
-      await page.waitForTimeout(500);
+      await dialog
+        .waitFor({ state: "hidden", timeout: 2_000 })
+        .catch(() => {});
+      await waitForUiSettled(page, { frames: 2 });
       assertions.push(`saved_outcome(status=${chosenStatus})`);
 
       // Verify persistence via real strict command `window.nestor.tracker.run("list_schedule", { scope: "all" })`
@@ -1021,11 +1058,38 @@ async function runW4AssessmentStatusNotesSave({
 }
 
 /**
- * Reads live Settings › App & device external-browser UI truth snapshot.
+ * Reads live Settings › App & device external-browser UI truth snapshot inside
+ * the Settings popup modal (ensuring `App & device` section is active first).
  */
-async function probeSettingsExternalBrowser(page, navTo) {
+async function probeSettingsExternalBrowser(
+  page,
+  { navTo, selectSettingsSection, waitForUiSettled },
+) {
   await navTo(page, "Settings");
-  await page.waitForTimeout(400);
+  if (typeof selectSettingsSection === "function") {
+    await selectSettingsSection(page, "App & device").catch(() => {});
+  } else {
+    const appDeviceBtn = page
+      .locator(
+        '[data-settings-modal] nav[aria-label="Settings sections"] button, nav[aria-label="Settings sections"] button, nav[aria-label="Settings sections"] a',
+      )
+      .filter({ hasText: /^App & device$/i })
+      .first();
+    if ((await appDeviceBtn.count().catch(() => 0)) > 0) {
+      await appDeviceBtn.click({ timeout: 4_000 }).catch(() => {});
+    }
+  }
+  await page
+    .waitForFunction(
+      () => {
+        const el = document.querySelector("[data-settings-external-browser]");
+        return Boolean(el && (el.checkVisibility?.() ?? el.offsetParent !== null));
+      },
+      null,
+      { timeout: 1_500 },
+    )
+    .catch(() => {});
+  await waitForUiSettled(page, { frames: 2 });
   return await page
     .evaluate(async () => {
       const liveStatus =
@@ -1066,6 +1130,9 @@ async function runW5CompanionOrphanPinAndHandoff({
   page,
   isSyntheticSeed,
   navTo,
+  selectSettingsSection,
+  closeSettingsModal,
+  waitForUiSettled,
   connectStaleCompanionClient,
 }) {
   const started = Date.now();
@@ -1076,9 +1143,10 @@ async function runW5CompanionOrphanPinAndHandoff({
   let mockClient = null;
   let pairedBrowserId = null;
   let originalSettings = null;
+  const probeDeps = { navTo, selectSettingsSection, waitForUiSettled };
 
   try {
-    initialProbe = await probeSettingsExternalBrowser(page, navTo);
+    initialProbe = await probeSettingsExternalBrowser(page, probeDeps);
     const initialTruthIssues = initialProbe?.liveStatus
       ? evaluateExternalBrowserTruth({
           status: initialProbe.liveStatus,
@@ -1126,9 +1194,9 @@ async function runW5CompanionOrphanPinAndHandoff({
           if (!seededOrphanPin) {
             failures.push("w5:patch_settings_orphaned_pin_failed");
           }
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
 
-          const orphanedProbe = await probeSettingsExternalBrowser(page, navTo);
+          const orphanedProbe = await probeSettingsExternalBrowser(page, probeDeps);
           const orphanedIssues = orphanedProbe?.liveStatus
             ? evaluateExternalBrowserTruth({
                 status: orphanedProbe.liveStatus,
@@ -1168,7 +1236,7 @@ async function runW5CompanionOrphanPinAndHandoff({
           // Poll up to 4s for Settings reconciliation to pin the newly paired browser
           const deadline = Date.now() + 4_000;
           while (Date.now() < deadline) {
-            await page.waitForTimeout(300);
+            await page.waitForTimeout(100);
             reconciledStatus = await page
               .evaluate(async () => {
                 return (
@@ -1184,7 +1252,7 @@ async function runW5CompanionOrphanPinAndHandoff({
             }
           }
 
-          const afterProbe = await probeSettingsExternalBrowser(page, navTo);
+          const afterProbe = await probeSettingsExternalBrowser(page, probeDeps);
           const afterIssues = afterProbe?.liveStatus
             ? evaluateExternalBrowserTruth({
                 status: afterProbe.liveStatus,
@@ -1231,7 +1299,7 @@ async function runW5CompanionOrphanPinAndHandoff({
             }, restorePinnedBrowserId)
             .catch(() => {});
         }
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
       }
     } else if (!isSyntheticSeed) {
       assertions.push("mock_pairing_skipped_on_real_profile");
@@ -1240,6 +1308,10 @@ async function runW5CompanionOrphanPinAndHandoff({
     failures.push(
       `w5:error(${error instanceof Error ? error.message : String(error)})`,
     );
+  } finally {
+    if (typeof closeSettingsModal === "function") {
+      await closeSettingsModal(page).catch(() => {});
+    }
   }
 
   return {
@@ -1275,6 +1347,7 @@ async function runW6TruthEquationSweep({
   dataDir,
   areas,
   navTo,
+  waitForUiSettled,
   externalBrowserProbe,
   shortlistedApprovedTabDomCount = null,
   ensureApplicationsAllFilter,
@@ -1397,7 +1470,7 @@ async function runW6TruthEquationSweep({
   };
   if (inScope("home") || !areas) {
     await navTo(page, "Home").catch(() => {});
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     homeDom = await page
       .evaluate(() => {
         const activeMain = [...document.querySelectorAll("main")].find(
@@ -1460,7 +1533,7 @@ async function runW6TruthEquationSweep({
   let needsYouVisited = false;
   if (inScope("needs-you") || !areas) {
     await navTo(page, "Needs you").catch(() => {});
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     needsYouVisited = true;
     needsYouWorkbenchCount = await page
       .evaluate(() => {
@@ -1497,7 +1570,7 @@ async function runW6TruthEquationSweep({
   let applicationsVisited = false;
   if (inScope("applications") || !areas) {
     await navTo(page, "Applications").catch(() => {});
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     await ensureApplicationsAllFilter(page).catch(() => {});
     applicationsVisited = true;
     applicationsReadyDomCount = await page
@@ -1743,12 +1816,28 @@ export async function runGateW_HumanWorkflows({
   seedInfo = null,
   areas = null,
   navTo,
+  selectSettingsSection,
+  closeSettingsModal,
+  waitForUiSettled: providedWaitForUiSettled,
   ensureApplicationsAllFilter,
   ensureShortlistedPopulatedTab,
   exitListSelectModeIfActive,
   connectStaleCompanionClient,
   makeGateResult,
 }) {
+  const waitForUiSettled =
+    typeof providedWaitForUiSettled === "function"
+      ? providedWaitForUiSettled
+      : async (p) => {
+          await p
+            .evaluate(
+              () =>
+                new Promise((resolve) =>
+                  requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                ),
+            )
+            .catch(() => {});
+        };
   const inScope = (areaIds) =>
     !Array.isArray(areas) ||
     areas.length === 0 ||
@@ -1770,6 +1859,7 @@ export async function runGateW_HumanWorkflows({
         sqlTruth,
         seedInfo,
         navTo,
+        waitForUiSettled,
         exitListSelectModeIfActive,
       });
       workflows.push(w1Record);
@@ -1785,6 +1875,7 @@ export async function runGateW_HumanWorkflows({
           isSyntheticSeed,
           seedInfo,
           navTo,
+          waitForUiSettled,
           ensureApplicationsAllFilter,
         }),
       );
@@ -1796,6 +1887,7 @@ export async function runGateW_HumanWorkflows({
           page,
           areas,
           navTo,
+          waitForUiSettled,
           ensureApplicationsAllFilter,
           ensureShortlistedPopulatedTab,
         }),
@@ -1809,6 +1901,7 @@ export async function runGateW_HumanWorkflows({
           isSyntheticSeed,
           seedInfo,
           navTo,
+          waitForUiSettled,
         }),
       );
     }
@@ -1818,6 +1911,9 @@ export async function runGateW_HumanWorkflows({
         page,
         isSyntheticSeed,
         navTo,
+        selectSettingsSection,
+        closeSettingsModal,
+        waitForUiSettled,
         connectStaleCompanionClient,
       });
       workflows.push(w5.workflow);
@@ -1840,6 +1936,7 @@ export async function runGateW_HumanWorkflows({
         dataDir,
         areas,
         navTo,
+        waitForUiSettled,
         externalBrowserProbe,
         shortlistedApprovedTabDomCount,
         ensureApplicationsAllFilter,
@@ -1904,21 +2001,21 @@ export async function runGateW_HumanWorkflows({
     // test filters, Approved/Original PDF tabs, or stale selections.
     if (inScope(["find-jobs"])) {
       await navTo(page, "Find jobs").catch(() => {});
-      await page.waitForTimeout(200);
+      await waitForUiSettled(page, { frames: 2 });
       const foundTab = page
         .locator('main [role="tab"]:visible, main [role="radio"]:visible, main button:visible')
         .filter({ hasText: /^Found(?:\s|\d|$)/i })
         .first();
       if ((await foundTab.count().catch(() => 0)) > 0) {
         await foundTab.click({ timeout: 2_500 }).catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
       const clearCompany = page
         .locator('main [data-company-filter-bar] button:visible')
         .first();
       if ((await clearCompany.count().catch(() => 0)) > 0) {
         await clearCompany.click({ timeout: 2_000 }).catch(() => {});
-        await page.waitForTimeout(150);
+        await waitForUiSettled(page, { frames: 2 });
       }
       const searchBox = page
         .locator('main input[type="search"]:visible, main input[placeholder*="Find a job" i]:visible')
@@ -1927,13 +2024,13 @@ export async function runGateW_HumanWorkflows({
         const val = await searchBox.inputValue().catch(() => "");
         if (val) {
           await searchBox.fill("").catch(() => {});
-          await page.waitForTimeout(150);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
     }
     if (inScope(["shortlisted"])) {
       await navTo(page, "Shortlisted").catch(() => {});
-      await page.waitForTimeout(200);
+      await waitForUiSettled(page, { frames: 2 });
       await exitListSelectModeIfActive(page).catch(() => {});
       const toReviewTab = page
         .locator('main [data-tab-count="to_review"]:visible, main [role="tab"]:visible, main [role="radio"]:visible, main button:visible')
@@ -1947,7 +2044,7 @@ export async function runGateW_HumanWorkflows({
           /\b[1-9]\d*/.test(tabText);
         if (hasToReview) {
           await toReviewTab.click({ timeout: 2_500 }).catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
       const resumeModeBtn = page
@@ -1956,12 +2053,12 @@ export async function runGateW_HumanWorkflows({
         .first();
       if ((await resumeModeBtn.count().catch(() => 0)) > 0) {
         await resumeModeBtn.click({ timeout: 2_000 }).catch(() => {});
-        await page.waitForTimeout(150);
+        await waitForUiSettled(page, { frames: 2 });
       }
     }
     if (inScope(["applications"])) {
       await navTo(page, "Applications").catch(() => {});
-      await page.waitForTimeout(200);
+      await waitForUiSettled(page, { frames: 2 });
       await ensureApplicationsAllFilter(page).catch(() => {});
     }
   }

@@ -13,6 +13,7 @@ import {
   getSystemPrefersDark,
 } from "@renderer/lib/theme";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
+import { SettingsSectionHeading } from "./settings-section-heading";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
 import { SettingsRow } from "./settings-row";
 import { SettingsExternalBrowserSection } from "./settings-external-browser-section";
@@ -90,6 +91,7 @@ function zoomKeysSentence(): string {
 }
 
 interface SettingsAppDeviceSectionProps {
+  headingId: string;
   onUpdateAppearanceTheme: (
     theme: AppearanceTheme,
   ) => Promise<boolean | void> | void;
@@ -101,6 +103,7 @@ interface SettingsAppDeviceSectionProps {
 }
 
 export function SettingsAppDeviceSection({
+  headingId,
   onUpdateAppearanceTheme,
   onUpdateWorkspaceBehavior,
   settings,
@@ -253,24 +256,19 @@ export function SettingsAppDeviceSection({
   });
 
   return (
-    <section className="surface-panel-shell grid min-w-0 content-start gap-4 rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4">
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="grid min-w-0 max-w-[70ch] flex-1 gap-1">
-          <h3 className="min-w-0 font-semibold text-(--text-headline)">
-            App & device
-          </h3>
-          <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-            How Nestor looks, how much it does at once on this computer, and
-            which browser it applies in.
-          </p>
-        </div>
+    <section className="grid min-w-0 content-start gap-4">
+      <SettingsSectionHeading
+        description="How Nestor looks, how much it does at once on this computer, and which browser it applies in."
+        id={headingId}
+        title="App & device"
+      >
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
           onSave={() => void saveAppearanceTheme()}
           saveState={saveState}
           subject="appearance"
         />
-      </div>
+      </SettingsSectionHeading>
 
       <div className="grid min-w-0">
         {/* The shared segmented control: a sunken track and a raised thumb

@@ -44,10 +44,12 @@ import {
   compositeOverOpaque,
   computeContrastRatio,
   computeHeaderDriftPx,
+  computeGateAActiveWindowMs,
   computeNextScrollDirection,
   computeSmoothnessFrameMetrics,
   computeTrailingScrollVoid,
   createCompanionPairingClientCrypto,
+  decodePngRgb,
   detectPdfLigatureSplits,
   evaluateCompanionStalenessOutcome,
   evaluateCrossScreenCounts,
@@ -93,7 +95,9 @@ import {
   parseCssColor,
   scanForRawDevText,
   shouldSkipEmptySmoothnessPane,
+  shouldStopGateALoopEarly,
   toFileImportHref,
+  waitForUiSettled,
 } from "./dogfood-invariants.mjs";
 
 function runInstancePatchWithFetch({
@@ -4242,4 +4246,228 @@ test("cloneProfileDataDir preserves messy-history shortlisted rows and does not 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("cloneProfileDataDir uses fast copyFileSync when -wal is absent or 0 bytes and VACUUM INTO when live -wal is non-empty", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { cloneProfileDataDir } = await import("./dogfood.mjs");
+  const root = mkdtempSync(path.join(os.tmpdir(), "nestor-clone-wal-"));
+  try {
+    // Case 1: quiescent DB (no -wal or 0-byte -wal) -> fast copy_quiescent
+    const srcQuiet = path.join(root, "src-quiet");
+    const dstQuiet = path.join(root, "dst-quiet");
+    mkdirSync(srcQuiet, { recursive: true });
+    const quietDbPath = path.join(srcQuiet, "job-finder.sqlite");
+    const qdb = new DatabaseSync(quietDbPath);
+    qdb.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'alpha');");
+    qdb.close();
+    writeFileSync(`${quietDbPath}-wal`, Buffer.alloc(0));
+
+    const quietRes = cloneProfileDataDir(srcQuiet, dstQuiet);
+    assert.equal(quietRes.cloneStrategy, "copy_quiescent");
+    const checkQuiet = new DatabaseSync(path.join(dstQuiet, "job-finder.sqlite"), {
+      readOnly: true,
+    });
+    assert.equal(checkQuiet.prepare("SELECT name FROM items WHERE id = 1").get()?.name, "alpha");
+    checkQuiet.close();
+
+    // Case 2: active WAL DB with uncheckpointed rows -> vacuum_into preserves WAL rows cleanly
+    const srcWal = path.join(root, "src-wal");
+    const dstWal = path.join(root, "dst-wal");
+    mkdirSync(srcWal, { recursive: true });
+    const walDbPath = path.join(srcWal, "job-finder.sqlite");
+    const wdb = new DatabaseSync(walDbPath);
+    wdb.exec("PRAGMA journal_mode = WAL;");
+    wdb.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'from-wal');");
+    try {
+      const walRes = cloneProfileDataDir(srcWal, dstWal);
+      assert.equal(walRes.cloneStrategy, "vacuum_into");
+      const checkWal = new DatabaseSync(path.join(dstWal, "job-finder.sqlite"), {
+        readOnly: true,
+      });
+      assert.equal(checkWal.prepare("SELECT name FROM items WHERE id = 1").get()?.name, "from-wal");
+      checkWal.close();
+    } finally {
+      wdb.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("computeGateAActiveWindowMs and shouldStopGateALoopEarly eliminate idle spinning without breaking explicit overrides", () => {
+  // Default --full caps at 25s instead of 75s idle spinning
+  assert.equal(computeGateAActiveWindowMs({ mode: "full", minutes: 5, loadSeconds: null }), 25_000);
+  assert.equal(computeGateAActiveWindowMs({ mode: "full", minutes: 1, loadSeconds: null }), 15_000);
+  // Targeted and quick defaults unchanged
+  assert.equal(computeGateAActiveWindowMs({ mode: "targeted", loadSeconds: null }), 15_000);
+  assert.equal(computeGateAActiveWindowMs({ mode: "quick", loadSeconds: null }), 8_000);
+  // Explicit --load-seconds honors up to 90s; fresh-start allows 4s
+  assert.equal(computeGateAActiveWindowMs({ mode: "full", loadSeconds: 60 }), 60_000);
+  assert.equal(computeGateAActiveWindowMs({ mode: "targeted", loadSeconds: 4, isFreshStart: true }), 4_000);
+  assert.equal(computeGateAActiveWindowMs({ mode: "targeted", loadSeconds: 4, isFreshStart: false }), 5_000);
+
+  // Early exit only when --full, no explicit --load-seconds, >=16s, 2x navCycle, workload observed, and search finished
+  assert.equal(
+    shouldStopGateALoopEarly({
+      mode: "full",
+      loadSecondsExplicit: false,
+      elapsedMs: 16_500,
+      cycleIdx: 10,
+      navCycleLength: 5,
+      workloadObservedRunning: true,
+      searchRunning: false,
+    }),
+    true,
+  );
+  // Must NOT stop early while Search is still running
+  assert.equal(
+    shouldStopGateALoopEarly({
+      mode: "full",
+      loadSecondsExplicit: false,
+      elapsedMs: 18_000,
+      cycleIdx: 12,
+      navCycleLength: 5,
+      workloadObservedRunning: true,
+      searchRunning: true,
+    }),
+    false,
+  );
+  // Must NOT stop early before 16s or before 2 full nav cycles
+  assert.equal(
+    shouldStopGateALoopEarly({
+      mode: "full",
+      loadSecondsExplicit: false,
+      elapsedMs: 15_500,
+      cycleIdx: 12,
+      navCycleLength: 5,
+      workloadObservedRunning: true,
+      searchRunning: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldStopGateALoopEarly({
+      mode: "full",
+      loadSecondsExplicit: false,
+      elapsedMs: 18_000,
+      cycleIdx: 9,
+      navCycleLength: 5,
+      workloadObservedRunning: true,
+      searchRunning: false,
+    }),
+    false,
+  );
+  // Must NOT stop early when --load-seconds was explicitly passed
+  assert.equal(
+    shouldStopGateALoopEarly({
+      mode: "full",
+      loadSecondsExplicit: true,
+      elapsedMs: 20_000,
+      cycleIdx: 12,
+      navCycleLength: 5,
+      workloadObservedRunning: true,
+      searchRunning: false,
+    }),
+    false,
+  );
+});
+
+test("decodePngRgb partial row decode + pre-decoded checkRegionPainted matches full decode and report renders phaseTimingsMs", async () => {
+  // Build a minimal valid 40x80 RGBA PNG with a painted bar in rows 4..16 and blank rows below
+  const w = 40;
+  const h = 80;
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y += 1) {
+    const rowOff = y * (w * 4 + 1);
+    raw[rowOff] = 0; // filter None
+    for (let x = 0; x < w; x += 1) {
+      const p = rowOff + 1 + x * 4;
+      const isInk = y >= 6 && y <= 14 && x >= 6 && x <= 26 && (x + y) % 2 === 0;
+      raw[p] = isInk ? 20 : 250;
+      raw[p + 1] = isInk ? 20 : 250;
+      raw[p + 2] = isInk ? 20 : 250;
+      raw[p + 3] = 255;
+    }
+  }
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const typeBuf = Buffer.from(type, "ascii");
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // bitDepth
+  ihdr[9] = 6; // RGBA
+  const pngBuf = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+
+  const partial = decodePngRgb(pngBuf, 22);
+  assert.equal(partial.rgbRows.length, 22);
+  const directRes = checkRegionPainted(pngBuf, { x: 4, y: 4, width: 30, height: 14 });
+  const preDecodedRes = checkRegionPainted(
+    pngBuf,
+    { x: 4, y: 4, width: 30, height: 14 },
+    { decodedPng: partial },
+  );
+  assert.equal(directRes.painted, true);
+  assert.deepEqual(preDecodedRes, directRes);
+
+  // Verify waitForUiSettled invokes page.evaluate with frame count
+  let evaluatedFrames = null;
+  await waitForUiSettled(
+    {
+      evaluate: async (_fn, n) => {
+        evaluatedFrames = n;
+      },
+      waitForTimeout: async () => {},
+    },
+    { frames: 2 },
+  );
+  assert.equal(evaluatedFrames, 2);
+
+  // Verify renderReportMarkdown includes Phase Timings summary when phaseTimingsMs is present
+  const md = renderReportMarkdown({
+    sha: "abc123456",
+    dirty: false,
+    mode: "full",
+    scope: "full",
+    areas: ["home"],
+    allAreasCovered: true,
+    videoIncluded: true,
+    installEligible: true,
+    preset: "scale",
+    network: "block",
+    host: "test-host",
+    platform: "win32",
+    dataKind: "synthetic_scale",
+    dbBytes: 1024 * 1024,
+    aiMode: "scripted",
+    loadOn: true,
+    passed: true,
+    startedAt: "2026-12-22T00:00:00.000Z",
+    finishedAt: "2026-12-22T00:02:00.000Z",
+    phaseTimingsMs: { setup: 3200, gateA: 24500, evidence: 31000 },
+    gates: [],
+  });
+  assert.match(md, /\*\*Phase Timings:\*\* setup=3\.2s, gateA=24\.5s, evidence=31\.0s/);
 });

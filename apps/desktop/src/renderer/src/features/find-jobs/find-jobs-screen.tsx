@@ -24,6 +24,7 @@ import {
 } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { readListView, useListContinuity } from "../job-lists/use-list-continuity";
+import { linkedJobOrder } from "../job-lists/linked-job-order";
 import { emptyFitReason, useEmptyFitSummary } from "./empty-fit";
 
 import { Button } from "@renderer/components/ui/button";
@@ -415,7 +416,7 @@ export function FindJobsScreen() {
   );
   // The saved search supplies the initial fit filter. Querying with a guess
   // first can show the wrong jobs, then clear the whole list for a second read.
-  const list = useJobList(
+  const storeList = useJobList(
     listFilter,
     {
       waitingForFilter:
@@ -425,6 +426,11 @@ export function FindJobsScreen() {
         !status.readFailed,
     },
   );
+  const { rows, pinned: pinnedLink } = useMemo(
+    () => linkedJobOrder(storeList.rows, firstJobId, sort, storeList.nextCursor !== null),
+    [storeList.rows, firstJobId, sort, storeList.nextCursor],
+  );
+  const list = rows === storeList.rows ? storeList : { ...storeList, rows };
   const {
     selectedCount,
     counting,
@@ -837,6 +843,7 @@ export function FindJobsScreen() {
         void navigate(savedJobHref(job.id, job.stage), { replace: true });
         return;
       }
+      personPicked.current = true;
       setLinkedRow({ id: job.id, stage: job.stage });
       setReview(undefined);
       clearDates();
@@ -1565,11 +1572,11 @@ export function FindJobsScreen() {
           {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
             <SummaryPart className="shrink-0">
               <Button
-                className="shrink-0 px-1.5 font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
+                className="px-0 font-medium underline-offset-2"
                 onClick={() => chooseFloor(null)}
                 size="xs"
                 type="button"
-                variant="ghost"
+                variant="link"
               >
                 {/* A nearly empty list out of many found says how many
                     "Show all" brings back. */}
@@ -1580,19 +1587,20 @@ export function FindJobsScreen() {
             </SummaryPart>
           ) : null}
         </span>
+        {pinnedLink ? <SummaryPart>First job opened from link</SummaryPart> : null}
         {hasActionRow ? (
           <span className="contents">
             {hasLatestToggle ? (
               <SummaryPart className="shrink-0">
                 <Button
-                  className="px-1.5 font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
+                  className="px-0 font-medium underline-offset-2"
                   data-find-jobs-latest
                   onClick={() => setLatestOnly((value) => !value)}
                   aria-pressed={latestOnly}
                   size="xs"
                   title="Filter by when Nestor first found the job, regardless of when the employer posted it"
                   type="button"
-                  variant="ghost"
+                  variant="link"
                 >
                   {latestOnly
                     ? "Latest search only · Clear"
@@ -1646,7 +1654,7 @@ export function FindJobsScreen() {
             ) : hasReviewToggle ? (
               <SummaryPart className="shrink-0">
                 <Button
-                  className="px-1.5 font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
+                  className="px-0 font-medium underline-offset-2"
                   onClick={() => {
                     setReviewText(normalText);
                     setReview("all");
@@ -1654,7 +1662,7 @@ export function FindJobsScreen() {
                   size="xs"
                   title="Search every fit level, full descriptions and past fit reasons without using AI"
                   type="button"
-                  variant="ghost"
+                  variant="link"
                 >
                   Review saved jobs
                 </Button>
@@ -1688,6 +1696,7 @@ export function FindJobsScreen() {
     list.total,
     list.totalCapped,
     normalText,
+    pinnedLink,
     review,
     scope.below,
     scope.found,
@@ -2005,6 +2014,9 @@ export function FindJobsScreen() {
           list.countsKnown && !(tab === "found" && firstRowsComing);
         return {
           value: tab,
+          ...(tab === "shortlisted" && {
+            title: "Shows Shortlisted › To review. Approved jobs are in Shortlisted › Approved.",
+          }),
           label: (
             <span className="flex items-center gap-1.5">
               {STAGE_LABEL[tab]}

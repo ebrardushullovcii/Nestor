@@ -1,11 +1,10 @@
-import { cn } from "@renderer/lib/cn";
-import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import {
   APPLY_MODE_OPTIONS,
   ChoiceCards,
 } from "@renderer/features/job-finder/components/choice-cards";
+import { SettingsSectionHeading } from "./settings-section-heading";
 import { Switch } from "@renderer/components/ui/switch";
 import type {
   ApplicationSalaryDisclosureRule,
@@ -169,27 +168,17 @@ export function SettingsApplyModeSection(props: {
   };
 
   return (
-    <section className="surface-panel-shell grid min-w-0 content-start gap-4 rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4">
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="grid min-w-0 max-w-[72ch] flex-1 gap-1">
-          <h3
-            className="min-w-0 font-semibold text-(--text-headline)"
-            id={headingId}
-          >
-            Applying
-          </h3>
-          <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-            What Apply does. Your choice saves as soon as you pick it, and every
-            Apply and Apply to all uses it until you change it here.
-          </p>
-        </div>
-      </div>
+    <section className="grid min-w-0 content-start gap-4">
+      <SettingsSectionHeading
+        description="What Apply does. Your choice saves as soon as you pick it, and every Apply and Apply to all uses it until you change it here."
+        id={headingId}
+        title="Applying"
+      />
 
       {props.topSlot}
 
       <ChoiceCards
         aria-label="Default application mode"
-        className={SETTINGS_MEASURE_CLASS}
         disabled={isSaving || modeSaving}
         onChange={chooseMode}
         options={applyModeOptions}
@@ -218,16 +207,10 @@ export function SettingsApplyModeSection(props: {
       </p>
 
       <div
-        className={cn(
-          "grid gap-2 border-t border-(--surface-panel-border) pt-4",
-          SETTINGS_MEASURE_CLASS,
-        )}
+        className="grid gap-2 border-t border-(--border) pt-4"
       >
         <div
-          className={cn(
-            "flex items-start justify-between gap-6",
-            SETTINGS_MEASURE_CLASS,
-          )}
+          className="flex items-start justify-between gap-6"
         >
           <label
             className="max-w-[70ch] text-(length:--text-body) font-medium text-foreground"
@@ -259,10 +242,7 @@ export function SettingsApplyModeSection(props: {
 
         <div className="mt-2 grid gap-2">
           <div
-            className={cn(
-              "flex items-start justify-between gap-6",
-              SETTINGS_MEASURE_CLASS,
-            )}
+            className="flex items-start justify-between gap-6"
           >
             <label
               className="max-w-[70ch] text-(length:--text-body) font-medium text-foreground"

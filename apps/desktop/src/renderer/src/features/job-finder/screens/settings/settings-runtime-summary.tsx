@@ -1,7 +1,7 @@
-import { ShieldCheck } from "lucide-react";
 import type { DesktopBrowserState, JobFinderSettings } from "@nestor/contracts";
 import { StatusBadge } from "../../components/status-badge";
 import type { BadgeTone } from "../../lib/job-finder-types";
+import { SettingsRow } from "./settings-row";
 
 interface SettingsRuntimeSummaryProps {
   /** The built-in browser; null until its first state arrives. */
@@ -46,7 +46,8 @@ function describeBrowser(browser: DesktopBrowserState | null): {
       };
   }
 }
-export function getApplySafeguardCopy(usesOriginalResume: boolean): {
+
+function getApplySafeguardCopy(usesOriginalResume: boolean): {
   title: string;
   description: string;
 } {
@@ -63,6 +64,7 @@ export function getApplySafeguardCopy(usesOriginalResume: boolean): {
       };
 }
 
+/** The built-in browser now, and the rule for the next application. */
 export function SettingsRuntimeSummary({
   browser,
   settings,
@@ -72,59 +74,21 @@ export function SettingsRuntimeSummary({
     settings.resumeApplicationMode === "original_resume",
   );
   return (
-    <section className="surface-panel-shell relative grid content-start gap-2.5 rounded-(--radius-field) border border-(--surface-panel-border) px-3.5 py-3.5">
-      <div className="grid gap-0.5">
-        <div className="flex items-center gap-3">
-          <ShieldCheck className="size-4 text-primary" />
-          <p className="font-display text-(length:--text-eyebrow) font-semibold tracking-(--tracking-badge) text-foreground">
-            Live status
-          </p>
-        </div>
-        <h2 className="font-semibold text-(--text-headline)">
-          What&apos;s running right now
-        </h2>
-        <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-          The state of the Job Finder browser, and the rule that applies the
-          next time an application is prepared.
-        </p>
-      </div>
-
-      <section className="grid gap-2.5 border-t border-(--surface-panel-border) pt-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs tracking-(--tracking-badge) text-muted-foreground">
-            Browser
-          </span>
+    <>
+      <SettingsRow
+        control={
           <StatusBadge tone={browserStatus.tone}>
             {browserStatus.status}
           </StatusBadge>
-        </div>
-        <strong className="text-(length:--text-body) font-semibold text-foreground">
-          Built-in browser
-        </strong>
-        <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-          {browserStatus.detail}
-        </p>
-      </section>
-
-      <section className="grid gap-2.5 border-t border-(--surface-panel-border) pt-3.5">
-        <div className="flex items-center gap-3">
-          <ShieldCheck className="size-4 text-primary" />
-          {/* This was an <h2> styled as a 14px uppercase badge, so it sat
-              below the 19px "Runtime guardrails" <h2> it belongs under and
-              inverted the scale. An eyebrow is never a heading: the label is
-              a div at the eyebrow token, and the card's real title carries
-              the heading level under it. */}
-          <div className="font-display text-(length:--text-eyebrow) font-semibold tracking-(--tracking-badge) text-foreground">
-            Apply safeguard
-          </div>
-        </div>
-        <h3 className="font-semibold text-foreground">
-          {applySafeguardCopy.title}
-        </h3>
-        <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-          {applySafeguardCopy.description}
-        </p>
-      </section>
-    </section>
+        }
+        description={browserStatus.detail}
+        label="Built-in browser"
+      />
+      <SettingsRow
+        control={null}
+        description={applySafeguardCopy.description}
+        label={applySafeguardCopy.title}
+      />
+    </>
   );
 }

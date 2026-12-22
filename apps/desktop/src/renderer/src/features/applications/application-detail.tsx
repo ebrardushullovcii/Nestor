@@ -180,11 +180,12 @@ function RecordJumps(props: { letter: boolean; answers: number }) {
       data-record-jumps
     >
       {sections.map((section) => (
-        <button
-          className="inline-flex h-6 items-center gap-1 rounded-(--radius-small) border border-(--control-border) px-2 text-xs font-medium text-foreground-soft transition-[background-color,color,border-color] duration-(--duration-fast) outline-none hover:border-(--control-border-hover) hover:bg-accent hover:text-foreground focus-ring"
+        <Button
           key={section}
           onClick={(event) => jump(event.currentTarget, section)}
+          size="xs"
           type="button"
+          variant="outline"
         >
           {JUMP_LABEL[section]}
           {section === "answers" ? (
@@ -192,7 +193,7 @@ function RecordJumps(props: { letter: boolean; answers: number }) {
               {props.answers}
             </span>
           ) : null}
-        </button>
+        </Button>
       ))}
     </nav>
   );
@@ -1991,7 +1992,7 @@ function StageStatus(props: {
           )}
           {props.statusSource === "mailbox" || props.statusSource === "board" ? (
             <span
-              className="whitespace-nowrap rounded-(--radius-small) bg-(--surface-panel) px-1.5 py-0.5 text-xs text-foreground-muted"
+              className="whitespace-nowrap"
               data-status-source={props.statusSource}
             >
               Updated from {props.statusSource === "board" ? "job board" : "mailbox"}

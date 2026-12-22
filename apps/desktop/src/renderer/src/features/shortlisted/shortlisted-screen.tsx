@@ -1,5 +1,6 @@
 import { cn } from "@renderer/lib/cn";
 import {
+  APPLICATION_NOT_SENT_BY_PERSON,
   ShortlistStatusSchema,
   normalizeEmployerKey,
   type ApplyEmployerNeedsYouNotice,
@@ -81,12 +82,14 @@ import {
 } from "./use-shortlist-tab";
 import { describeEmployerPacingHint } from "../job-lists/job-format";
 import { ListEmpty } from "../job-lists/list-empty";
+import { linkedJobOrder } from "../job-lists/linked-job-order";
 import { readListView, useListContinuity } from "../job-lists/use-list-continuity";
 import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { savedJobHref } from "../job-finder/lib/job-finder-route-hrefs";
 import { useEffectWhileKeptRouteShown } from "../job-finder/lib/kept-route-visibility";
 import { applyFailureLine } from "../applications/apply-failure";
 import { aiAccessWait } from "../applications/ai-access-wait";
+import { onApplicationChanges } from "../needs-you/application-changes";
 import { useStoredSettings } from "../profile-store/use-stored-settings";
 
 type RetryGroup = "failures" | "postings";
@@ -294,11 +297,16 @@ export function ShortlistedScreen() {
     scroll,
     waiting,
   } = tabs[tab];
+  const linkedId = !filtered && linkedRow?.stage === tab ? linkedRow.id : null;
+  const { rows: orderedRows, pinned: pinnedLink } = useMemo(
+    () => linkedJobOrder(storeList.rows, linkedId, sort, storeList.nextCursor !== null),
+    [storeList.rows, linkedId, sort, storeList.nextCursor],
+  );
   const settledHere = settled?.stage === tab ? settled : null;
   const settledRows = useMemo(() => {
-    if (!settledHere || storeList.rows.some((row) => row.id === settledHere.row.id))
-      return storeList.rows;
-    const rows = [...storeList.rows];
+    if (!settledHere || orderedRows.some((row) => row.id === settledHere.row.id))
+      return orderedRows;
+    const rows = [...orderedRows];
     const at =
       settledHere.beforeId === null
         ? -1
@@ -309,7 +317,7 @@ export function ShortlistedScreen() {
       settledHere.row,
     );
     return rows;
-  }, [settledHere, storeList.rows]);
+  }, [settledHere, orderedRows]);
   const list =
     settledRows === storeList.rows ? storeList : { ...storeList, rows: settledRows };
   // Leaving the settled row (another row, another tab, a new filter) lets
@@ -601,7 +609,7 @@ export function ShortlistedScreen() {
   // where the jobs are. A link, a tab or an Assistant view chooses for itself.
   const [arriving, setArriving] = useState(false);
   const choosesTab =
-    hasTargetedRoute || searchParams.has("jobId") || searchParams.has("jobs");
+    hasTargetedRoute || searchParams.has("jobId") || searchParams.has("job") || searchParams.has("jobs");
   useEffectWhileKeptRouteShown(() => {
     if (!choosesTab) setArriving(true);
   }, [choosesTab, navigationKey]);
@@ -618,7 +626,7 @@ export function ShortlistedScreen() {
   }, [arriving, list.loading, list.counts, tab, text]);
 
   // A job asked for by link (`?jobId=`) stays open in its own tab.
-  const linkedJob = Number(searchParams.get("jobId") ?? "");
+  const linkedJob = Number(searchParams.get("jobId") ?? searchParams.get("job") ?? "");
   const navigate = useNavigate();
   const handledLinkedJobKey = useRef<string | null>(null);
   useEffectWhileKeptRouteShown(() => {
@@ -1505,6 +1513,50 @@ export function ShortlistedScreen() {
   );
   const { toReview, withApply } = shortlistTabCounts(list.counts);
   const approved = list.counts.resume;
+  // ShortlistedRow carries open applications and failures only. Read the
+  // same application history as the detail in batches for the loaded jobs.
+  const [stops, setStops] = useState(() => new WeakMap<ShortlistedRow, string>());
+  // Re-approved jobs with an earlier stop count as resume_ready.
+  const checkHistory = tab === "resume" && Boolean(
+    list.statusCounts?.stopped || list.statusCounts?.not_sent || list.statusCounts?.resume_ready,
+  );
+  useEffectWhileKeptRouteShown(() => {
+    if (!checkHistory || !window.nestor.jobFinder?.applicationsForJobs) return;
+    const candidates = new Map(list.rows
+      .filter((row) => !row.application && row.resume?.approvedAt)
+      .map((row) => [row.id, row]));
+    if (!candidates.size) return;
+    const ids = [...candidates.keys()];
+    let revision = 0;
+    const read = async () => {
+      const own = ++revision;
+      // Key by the loaded row so a new approval never inherits an old badge.
+      const next = new WeakMap<ShortlistedRow, string>();
+      try {
+        for (let start = 0; start < ids.length; start += 200) {
+          const batch = await window.nestor.jobFinder.applicationsForJobs({
+            jobIds: ids.slice(start, start + 200),
+          });
+          if (own !== revision) return;
+          for (const record of batch) {
+            if (record.state !== "skipped" && record.state !== "stopped") continue;
+            const row = candidates.get(record.jobId);
+            if (!row?.resume?.approvedAt) continue;
+            const previous = row.stageChangedAt > record.updatedAt || row.resume.approvedAt > record.updatedAt;
+            const label = record.state === "skipped" ? "Skipped"
+              : record.error === APPLICATION_NOT_SENT_BY_PERSON ? "Not sent" : "Stopped";
+            next.set(row, previous ? `Previously ${label.toLowerCase()}` : label);
+          }
+        }
+        setStops(next);
+      } catch {
+        if (own === revision) setStops(new WeakMap());
+      }
+    };
+    const unsubscribe = onApplicationChanges(read, () => revision++, [], new Set(ids));
+    void read();
+    return () => { revision++; unsubscribe(); };
+  }, [checkHistory, list.rows]);
   const findJobs = {
     label: "Find jobs",
     onClick: () => void navigate("/job-finder/discovery"),
@@ -1564,7 +1616,7 @@ export function ShortlistedScreen() {
   // Status totals cover all matching pages. The picker also includes statuses
   // outside the current selection so a person can switch between them.
   const appliesBy = (
-    status: "applying" | "checking_receipt" | "ready" | "needs_you" | "uncertain",
+    status: "applying" | "checking_receipt" | "ready" | "needs_you" | "uncertain" | "stopped" | "not_sent",
   ) => {
     if (shortlistStatus && shortlistStatus !== status) return 0;
     if (list.statusCounts) return list.statusCounts[status] ?? 0;
@@ -1623,15 +1675,27 @@ export function ShortlistedScreen() {
     if (singleReadyJob)
       return `Apply to ${singleReadyJob.company || singleReadyJob.title}`;
     if (bulkReadyTotal === 1) return "Apply to 1 ready job";
-    return hasUnblockedSubset || tab === "shortlisted"
+    return hasUnblockedSubset || tab === "shortlisted" || bulkReadyTotal < list.total
       ? `Apply to ${bulkActionCount.toLocaleString()} ready`
       : `Apply to all ${jobsText(bulkReadyTotal)}`;
   })();
   // The bulk Apply hover: the tab's total split into parts that add up to
   // it, then what a press does with them.
   const applyHint = (() => {
-    if (allApplying) return `${applyLabel}. Follow these jobs in Applications.`;
     const where = tab === "shortlisted" ? "To review" : "Approved";
+    if (allApplying) {
+      const stopped = appliesBy("stopped");
+      const notSent = appliesBy("not_sent");
+      const other = list.total - stopped - notSent - appliesBy("applying") -
+        appliesBy("checking_receipt") - appliesBy("ready") - appliesBy("needs_you") - appliesBy("uncertain");
+      const states = [
+        applyingLabel,
+        stopped && `${stopped.toLocaleString()} stopped or skipped`,
+        notSent && `${notSent.toLocaleString()} marked as not sent`,
+        other > 0 && `${jobsText(other)} not ready`,
+      ].filter(Boolean);
+      return `${jobsText(list.total, list.totalCapped)} in ${where}: ${states.join(" · ")}. Follow these jobs in Applications.`;
+    }
     const approval = Math.min(
       needsApprovalTotal,
       Math.max(0, list.total - bulkReadyTotal),
@@ -2260,6 +2324,8 @@ export function ShortlistedScreen() {
               <ShortlistedListRow
                 {...state}
                 approvedSettled={settledHere?.row.id === row.id}
+                pinnedLink={pinnedLink && row.id === linkedId}
+                stopLabel={checkHistory ? stops.get(row) : undefined}
                 onActivate={openRow}
                 onDemand={Boolean(list.statusCounts?.on_demand)}
                 onToggle={toggle}
@@ -2675,6 +2741,8 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
     sheetMode?: boolean;
     /** Just approved with Approve (A): settled in place until the person moves on. */
     approvedSettled?: boolean;
+    pinnedLink?: boolean;
+    stopLabel?: string | undefined;
     onActivate: (id: number) => void;
     onToggle: (id: number, shiftKey: boolean) => void;
   },
@@ -2687,7 +2755,9 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
     (row.application?.status === "applying" || row.application?.status === "needs_you");
   const status = row.application && !needsApproval
     ? applicationBadge(row.application)
-    : describeResume(row.resume, canApplyToJob(row), props.onDemand);
+    : props.stopLabel && row.resume?.approvedAt
+      ? { label: props.stopLabel, tone: "neutral" as const }
+      : describeResume(row.resume, canApplyToJob(row), props.onDemand);
   const showStatus = !TAB_NAMES.has(status.label);
   const employerBlockerLabel = row.employerNeedsYou
     ? row.employerNeedsYou.openTaskCount === 1
@@ -2702,12 +2772,14 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
     : null;
   const level = row.resume ? LEVEL_LABEL[row.resume.level] : null;
   const pacing = !row.application ? describeEmployerPacing(row) : null;
-  const statusLine = [pacing, level, showStatus && employerBlockerLabel]
+  const linkLabel = props.pinnedLink ? "Opened from link" : null;
+  const statusLine = [linkLabel, pacing, level, showStatus && employerBlockerLabel]
     .filter(Boolean)
     .join(" · ");
   const statusCandidates = [
     ...new Set([
       statusLine,
+      ...(linkLabel ? [linkLabel] : []),
       // Keep the actionable Needs-you count visible even on narrow 264px lists
       // where the full "Aggressive · 6 Needs you items" would drop to "Aggressive".
       ...(level && showStatus && employerBlockerLabel

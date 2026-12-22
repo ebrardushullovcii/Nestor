@@ -1,5 +1,3 @@
-import { cn } from "@renderer/lib/cn";
-import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -192,12 +190,7 @@ function MoreChoices(props: {
 }) {
   return (
     <Disclosure
-      // On the card's one measure, like the rows above: its hairline and
-      // its controls end at the same right edge instead of the card's.
-      className={cn(
-        "border-t border-(--surface-panel-border) pt-3",
-        SETTINGS_MEASURE_CLASS,
-      )}
+      className="border-t border-(--border) pt-3"
       contentClassName="mt-1 grid min-w-0 gap-3"
       data-testid={props.testId}
       size="field"
@@ -338,7 +331,7 @@ export function SettingsApplyingWritingSection(props: {
 
   return (
     <div
-      className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-4"
+      className="grid min-w-0 gap-3 border-t border-(--border) pt-4"
       data-testid="settings-ai-applying"
     >
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
@@ -364,10 +357,7 @@ export function SettingsApplyingWritingSection(props: {
       </div>
 
       <div
-        className={cn(
-          "grid min-w-0 gap-2 border-b border-(--surface-panel-border) pb-3",
-          SETTINGS_MEASURE_CLASS,
-        )}
+        className="grid min-w-0 gap-2 border-b border-(--border) pb-3"
         data-testid="settings-represent-me"
       >
         <ToggleField
@@ -381,10 +371,7 @@ export function SettingsApplyingWritingSection(props: {
       </div>
 
       <div
-        className={cn(
-          "grid min-w-0 gap-2 border-b border-(--surface-panel-border) pb-3",
-          SETTINGS_MEASURE_CLASS,
-        )}
+        className="grid min-w-0 gap-2 border-b border-(--border) pb-3"
         data-testid="settings-work-history-complete"
       >
         <ToggleField
@@ -398,7 +385,6 @@ export function SettingsApplyingWritingSection(props: {
       </div>
 
       <Field
-        className={SETTINGS_MEASURE_CLASS}
         data-testid="settings-eligibility-conflict"
       >
         <FieldLabel>When a job I pick has an eligibility conflict</FieldLabel>
@@ -420,14 +406,9 @@ export function SettingsApplyingWritingSection(props: {
         </p>
       </Field>
       <div
-        className={cn(
-          "grid min-w-0 gap-3 lg:grid-cols-[3fr_2fr]",
-          SETTINGS_MEASURE_CLASS,
-        )}
+        className="grid min-w-0 gap-3"
       >
-        {/* Both groups fill the shared grid row (label row, then a 1fr card
-            row) so all five cards share one top and one bottom edge. */}
-        <Field className="grid-rows-[auto_1fr] content-stretch">
+        <Field>
           <FieldLabel>Cover letters</FieldLabel>
           <ChoiceCards
             aria-label="When to write a cover letter"
@@ -439,7 +420,7 @@ export function SettingsApplyingWritingSection(props: {
             value={draft.applying.coverLetterPolicy}
           />
         </Field>
-        <Field className="grid-rows-[auto_1fr] content-stretch">
+        <Field>
           <FieldLabel>Written answers</FieldLabel>
           <ChoiceCards
             aria-label="How long written answers are"
@@ -454,7 +435,6 @@ export function SettingsApplyingWritingSection(props: {
       </div>
 
       <Field
-        className={SETTINGS_MEASURE_CLASS}
         data-testid="settings-employer-pacing"
       >
         <FieldLabel htmlFor={pacingId}>
@@ -575,7 +555,7 @@ export function SettingsApplyingWritingSection(props: {
           the rest of the form.
         </p>
         <div
-          className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-3"
+          className="grid min-w-0"
           data-testid="settings-ai-declarations"
         >
           {declarationChoices.map((choice) => (
@@ -583,10 +563,6 @@ export function SettingsApplyingWritingSection(props: {
               checked={draft.applying.preApprovedDeclarations.includes(
                 choice.kind,
               )}
-              // In a multi-column grid every cell keeps its hairline and top
-              // padding; the list-only first-row reset would lift cell one
-              // 12px above its row neighbours.
-              className="first:border-t first:pt-3"
               description={choice.description}
               key={choice.kind}
               label={choice.label}

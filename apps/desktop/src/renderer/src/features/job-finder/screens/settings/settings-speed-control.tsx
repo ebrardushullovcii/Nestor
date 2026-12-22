@@ -56,9 +56,11 @@ const COUNT_FIELDS: ReadonlyArray<{
 
 function memoryText(megabytes: number): string {
   const abs = Math.abs(megabytes);
-  return abs >= 1000
+  // Rounded first, so a figure just under 1 GB never reads "1000 MB".
+  const rounded = Math.max(50, Math.round(abs / 50) * 50);
+  return rounded >= 1000
     ? `${(abs / 1024).toFixed(1)} GB`
-    : `${Math.max(50, Math.round(abs / 50) * 50)} MB`;
+    : `${rounded} MB`;
 }
 
 function waitingPagesPhrase(waitingPages: number): string {
@@ -366,190 +368,190 @@ export function SettingsSpeedControl({
       : SPEED_LEVELS[level].label;
 
   return (
-    <SettingsRow
-      className="scroll-mt-(--settings-subnav-offset) outline-none"
-      control={
-        <SegmentedControl<SpeedLevel>
-          aria-labelledby={headingId}
-          label="Speed"
-          onValueChange={choosePreset}
-          options={speedLevelValues.map((value) => ({
-            value,
-            label: SPEED_LEVELS[value].label,
-          }))}
-          size="field"
-          value={customActive ? ("" as SpeedLevel) : level}
-        />
-      }
-      description="How much Job Finder does at once while it searches and applies."
-      footer={
-        <div className="grid gap-2.5">
-          {/* The disclosure sits under the paragraph it expands, aligned to
-              its text, instead of floating mid-height beside four lines. */}
-          <div className="grid justify-items-start gap-1">
-            <p className="min-w-0 text-(length:--text-small) leading-5 text-foreground-soft">
-              {describeSpeedLimits(previewLimits)}{" "}
-              {memoryComparisonSentence(previewLimits, isExactStandard)}
-            </p>
-            <button
-              aria-controls={customPanelId}
-              aria-expanded={customOpen}
-              className="-ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-0.5 text-(length:--text-small) font-medium text-primary outline-none hover:bg-accent focus-ring"
-              onClick={() => setCustomOpen((open) => !open)}
-              type="button"
-            >
-              {customOpen ? (
-                <ChevronDown aria-hidden="true" className="size-3.5" />
-              ) : (
-                <ChevronRight aria-hidden="true" className="size-3.5" />
-              )}
-              <span>
-                {customActive ? "Custom counts" : "Customize counts"}
-              </span>
-            </button>
+    <div
+      className="grid min-w-0 gap-2.5 border-t border-(--border) py-3 outline-none"
+      id={SETTINGS_SPEED_ANCHOR}
+      tabIndex={-1}
+    >
+      <SettingsRow
+        className="py-0"
+        control={
+          <SegmentedControl<SpeedLevel>
+            aria-labelledby={headingId}
+            label="Speed"
+            onValueChange={choosePreset}
+            options={speedLevelValues.map((value) => ({
+              value,
+              label: SPEED_LEVELS[value].label,
+            }))}
+            size="field"
+            value={customActive ? ("" as SpeedLevel) : level}
+          />
+        }
+        description="How much Job Finder does at once while it searches and applies."
+        label="Speed"
+        labelId={headingId}
+      />
+      {/* The disclosure sits under the paragraph it expands, aligned to
+          its text, instead of floating mid-height beside four lines. */}
+      <div className="grid justify-items-start gap-1">
+        <p className="min-w-0 text-(length:--text-small) leading-5 text-foreground-soft">
+          {describeSpeedLimits(previewLimits)}{" "}
+          {memoryComparisonSentence(previewLimits, isExactStandard)}
+        </p>
+        <button
+          aria-controls={customPanelId}
+          aria-expanded={customOpen}
+          className="-ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-0.5 text-(length:--text-small) font-medium text-primary outline-none hover:bg-accent focus-ring"
+          onClick={() => setCustomOpen((open) => !open)}
+          type="button"
+        >
+          {customOpen ? (
+            <ChevronDown aria-hidden="true" className="size-3.5" />
+          ) : (
+            <ChevronRight aria-hidden="true" className="size-3.5" />
+          )}
+          <span>
+            {customActive ? "Custom counts" : "Customize counts"}
+          </span>
+        </button>
+      </div>
+
+      {customOpen ? (
+        <div
+          className="grid gap-3 rounded-(--radius-field) border border-(--border-subtle) bg-(--surface-panel) p-3"
+          data-testid="settings-speed-custom-panel"
+          id={customPanelId}
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {COUNT_FIELDS.map((field) => {
+              const parsed = parsedFields[field.key];
+              const inputId = `${customPanelId}-${field.key}`;
+              const errorId = `${inputId}-error`;
+              return (
+                <div className="grid content-start gap-1" key={field.key}>
+                  <label
+                    className="flex items-baseline justify-between gap-2 text-(length:--text-small) font-medium text-foreground"
+                    htmlFor={inputId}
+                  >
+                    <span>{field.label}</span>
+                    <span className="text-(length:--text-tiny) font-normal text-muted-foreground">
+                      {field.hint}
+                    </span>
+                  </label>
+                  <Input
+                    aria-describedby={parsed.ok ? undefined : errorId}
+                    aria-invalid={!parsed.ok}
+                    aria-label={field.ariaLabel}
+                    className="h-9 tabular-nums"
+                    disabled={savingCustom}
+                    id={inputId}
+                    inputMode="numeric"
+                    onChange={(event) => {
+                      setDraftText((current) => ({
+                        ...current,
+                        [field.key]: event.target.value,
+                      }));
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        allDraftsValid &&
+                        draftDiffersFromCommitted
+                      ) {
+                        event.preventDefault();
+                        applyCustomCounts();
+                      }
+                    }}
+                    type="text"
+                    value={draftText[field.key]}
+                  />
+                  {!parsed.ok ? (
+                    <p
+                      className="text-(length:--text-tiny) leading-4 text-destructive"
+                      id={errorId}
+                      role="alert"
+                    >
+                      {parsed.error}
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
 
-          {customOpen ? (
-            <div
-              className="grid gap-3 rounded-(--radius-field) border border-(--border-subtle) bg-(--surface-panel) p-3"
-              data-testid="settings-speed-custom-panel"
-              id={customPanelId}
-            >
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {COUNT_FIELDS.map((field) => {
-                  const parsed = parsedFields[field.key];
-                  const inputId = `${customPanelId}-${field.key}`;
-                  const errorId = `${inputId}-error`;
-                  return (
-                    <div className="grid content-start gap-1" key={field.key}>
-                      <label
-                        className="flex items-baseline justify-between gap-2 text-(length:--text-small) font-medium text-foreground"
-                        htmlFor={inputId}
-                      >
-                        <span>{field.label}</span>
-                        <span className="text-(length:--text-tiny) font-normal text-muted-foreground">
-                          {field.hint}
-                        </span>
-                      </label>
-                      <Input
-                        aria-describedby={parsed.ok ? undefined : errorId}
-                        aria-invalid={!parsed.ok}
-                        aria-label={field.ariaLabel}
-                        className="h-9 tabular-nums"
-                        disabled={savingCustom}
-                        id={inputId}
-                        inputMode="numeric"
-                        onChange={(event) => {
-                          setDraftText((current) => ({
-                            ...current,
-                            [field.key]: event.target.value,
-                          }));
-                        }}
-                        onKeyDown={(event) => {
-                          if (
-                            event.key === "Enter" &&
-                            allDraftsValid &&
-                            draftDiffersFromCommitted
-                          ) {
-                            event.preventDefault();
-                            applyCustomCounts();
-                          }
-                        }}
-                        type="text"
-                        value={draftText[field.key]}
-                      />
-                      {!parsed.ok ? (
-                        <p
-                          className="text-(length:--text-tiny) leading-4 text-destructive"
-                          id={errorId}
-                          role="alert"
-                        >
-                          {parsed.error}
-                        </p>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="grid gap-1 text-(length:--text-small) leading-5 text-foreground-soft">
-                <p>
-                  Changes apply right away: raising a limit starts queued work
-                  immediately, lowering lets active pages and applications
-                  finish first, and lowering waiting tabs closes the oldest
-                  saved forms. A form waiting on a step in the browser (like a
-                  CAPTCHA or sign-in) stays open in its tab until you finish
-                  it. A form waiting only on your Needs you answers
-                  doesn&apos;t keep a tab: it closes once saved, then reopens
-                  and refills from its saved state when you answer, or when
-                  you open it.
-                </p>
-                {exceedsSharedActiveCeiling ? (
-                  <p>
-                    Search and applying share the browser&apos;s{" "}
-                    {SPEED_MAX_ACTIVE_BROWSER_TABS} active tab limit when both
-                    run together. Applications on the same site still run one at
-                    a time.
-                  </p>
-                ) : (
-                  <p>
-                    Applications on the same site still run one at a time, and
-                    closed waiting forms reopen from their saved state without
-                    extra AI calls.
-                  </p>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  disabled={
-                    savingCustom ||
-                    !allDraftsValid ||
-                    !draftDiffersFromCommitted
-                  }
-                  onClick={applyCustomCounts}
-                  size="sm"
-                  type="button"
-                >
-                  Apply counts
-                </Button>
-                {customActive || draftDiffersFromCommitted ? (
-                  <Button
-                    disabled={savingCustom}
-                    onClick={resetToPreset}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    Reset to {SPEED_LEVELS[level].label}
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          {aboveStandard ? (
-            <p
-              className="rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground-soft"
-              role="note"
-            >
-              {effectiveLabel} uses more memory and spends your AI limits
-              faster. Choose it on a computer with plenty of memory, and go back
-              to Standard if things slow down.
+          <div className="grid gap-1 text-(length:--text-small) leading-5 text-foreground-soft">
+            <p>
+              Changes apply right away: raising a limit starts queued work
+              immediately, lowering lets active pages and applications
+              finish first, and lowering waiting tabs closes the oldest
+              saved forms. A form waiting on a step in the browser (like a
+              CAPTCHA or sign-in) stays open in its tab until you finish
+              it. A form waiting only on your Needs you answers
+              doesn&apos;t keep a tab: it closes once saved, then reopens
+              and refills from its saved state when you answer, or when
+              you open it.
             </p>
-          ) : null}
-          {failed ? (
-            <p className="text-sm text-foreground-soft" role="status">
-              That change was not saved. Pick the level or apply your counts
-              again.
-            </p>
-          ) : null}
+            {exceedsSharedActiveCeiling ? (
+              <p>
+                Search and applying share the browser&apos;s{" "}
+                {SPEED_MAX_ACTIVE_BROWSER_TABS} active tab limit when both
+                run together. Applications on the same site still run one at
+                a time.
+              </p>
+            ) : (
+              <p>
+                Applications on the same site still run one at a time, and
+                closed waiting forms reopen from their saved state without
+                extra AI calls.
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              disabled={
+                savingCustom ||
+                !allDraftsValid ||
+                !draftDiffersFromCommitted
+              }
+              onClick={applyCustomCounts}
+              size="sm"
+              type="button"
+            >
+              Apply counts
+            </Button>
+            {customActive || draftDiffersFromCommitted ? (
+              <Button
+                disabled={savingCustom}
+                onClick={resetToPreset}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                Reset to {SPEED_LEVELS[level].label}
+              </Button>
+            ) : null}
+          </div>
         </div>
-      }
-      id={SETTINGS_SPEED_ANCHOR}
-      label="Speed"
-      labelId={headingId}
-      tabIndex={-1}
-    />
+      ) : null}
+
+      {aboveStandard ? (
+        <p
+          className="rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground-soft"
+          role="note"
+        >
+          {effectiveLabel} uses more memory and spends your AI limits
+          faster. Choose it on a computer with plenty of memory, and go back
+          to Standard if things slow down.
+        </p>
+      ) : null}
+      {failed ? (
+        <p className="text-sm text-foreground-soft" role="status">
+          That change was not saved. Pick the level or apply your counts
+          again.
+        </p>
+      ) : null}
+    </div>
   );
 }

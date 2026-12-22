@@ -8,6 +8,7 @@ import {
   TECHNICAL_DETAILS_LABEL,
 } from "../../lib/describe-failure";
 import type { FailureDescription } from "../../lib/describe-failure";
+import { SettingsRow } from "./settings-row";
 import { useModalFocusTrap } from "../../components/profile/use-modal-focus-trap";
 
 interface SettingsWorkspaceControlsProps {
@@ -53,33 +54,22 @@ export function SettingsWorkspaceControls({
 
   return (
     <>
-      <section className="surface-panel-shell relative grid gap-3.5 rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4">
-        <div className="grid gap-1.5">
-          <p className="text-xs tracking-(--tracking-badge) text-muted-foreground">
-            Start over
-          </p>
-          <h2 className="font-display font-semibold text-(--text-headline)">
-            Reset this device workspace
-          </h2>
-          <p className="text-sm leading-6 text-foreground-soft">
-            Your workspace and resume stay on this device until you choose to
-            reset them. Reset permanently removes your profile, imported resume,
-            saved jobs, tailored resumes, application history, chats,
-            app-managed exports, and browser session data from this device.
-          </p>
-        </div>
-        <div className="grid justify-items-start gap-2">
+      <SettingsRow
+        control={
           <Button
             disabled={pending}
             variant="destructive"
             pending={pending}
             onClick={() => setShowResetConfirmation(true)}
+            size="sm"
             type="button"
           >
             Reset everything
           </Button>
-        </div>
-      </section>
+        }
+        description="Reset permanently removes your profile, imported resume, saved jobs, tailored resumes, application history, chats, app-managed exports, and browser session data from this device."
+        label="Reset this device workspace"
+      />
 
       {presence.mounted
         ? createPortal(

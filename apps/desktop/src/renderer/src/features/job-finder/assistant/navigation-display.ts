@@ -102,21 +102,27 @@ export async function waitForDisplayedDestination(
     const panel = shownElements('[role="tabpanel"][aria-labelledby]')[0];
     const profileSection =
       panel?.getAttribute("aria-labelledby")?.replace(/-tab$/u, "") ?? null;
+    const settingsActiveControl = shownElements(
+      'nav[aria-label="Settings sections"] [aria-current="location"]',
+    )[0];
     const section =
       actual.pathname === "/job-finder/profile"
         ? profileSection
         : actual.pathname === "/job-finder/settings"
-          ? (shownElements(
-              'nav[aria-label="Settings sections"] a[aria-current="location"]',
-            )[0]
-              ?.getAttribute("href")
-              ?.slice(1) ?? null)
+          ? (settingsActiveControl?.getAttribute("data-settings-pane") ??
+            settingsActiveControl?.getAttribute("href")?.slice(1) ??
+            null)
           : null;
     const dialog = shownElements("[role]").find(
       (element) =>
         ["dialog", "alertdialog"].includes(
           element.getAttribute("role") ?? "",
-        ) && !element.closest('[aria-hidden="true"], [hidden]'),
+        ) &&
+        !element.closest('[aria-hidden="true"], [hidden]') &&
+        !(
+          expected.pathname === "/job-finder/settings" &&
+          element.hasAttribute("data-settings-modal")
+        ),
     );
     const chat =
       shownElements(
@@ -149,19 +155,29 @@ export async function waitForDisplayedDestination(
       expected.pathname === "/job-finder/settings"
         ? expected.hash.slice(1) || null
         : expected.searchParams.get("section");
-    const contentMounted = expected.pathname.includes("/resume")
-      ? shownElements("[data-resume-studio-content-area]").length > 0
-      : expected.pathname === "/job-finder/profile"
-        ? Boolean(panel)
-        : expected.pathname === "/job-finder/applications"
-          ? shownElements("main h1, [role=main] h1").some(
-              (heading) => heading.textContent?.trim() === "Applications",
-            )
-          : Boolean(
-              shownElements(
-                "main h1, main h2, [role=main] h1, [role=main] h2",
-              )[0],
-            );
+    const contentMounted =
+      expected.pathname === "/job-finder/settings"
+        ? shownElements("[data-settings-modal]").length > 0
+        : expected.pathname.includes("/resume")
+          ? shownElements("[data-resume-studio-content-area]").length > 0
+          : expected.pathname === "/job-finder/profile"
+            ? Boolean(panel)
+            : expected.pathname === "/job-finder/applications"
+              ? shownElements("main h1, [role=main] h1").some(
+                  (heading) => heading.textContent?.trim() === "Applications",
+                )
+              : Boolean(
+                  shownElements(
+                    "main h1, main h2, [role=main] h1, [role=main] h2",
+                  )[0],
+                );
+    const settingsSectionMatches =
+      expected.pathname === "/job-finder/settings" &&
+      Boolean(expectedSection) &&
+      (section === expectedSection ||
+        shownElements("[data-settings-modal] [id]").some(
+          (element) => element.id === expectedSection,
+        ));
     const jobId = expected.searchParams.get(
       expected.pathname === "/job-finder/discovery" ? "job" : "jobId",
     );
@@ -255,7 +271,7 @@ export async function waitForDisplayedDestination(
       resumeModeDisplayed &&
       viewDisplayed &&
       overlay === "none" &&
-      (!expectedSection || section === expectedSection)
+      (!expectedSection || section === expectedSection || settingsSectionMatches)
     ) {
       const rows = displayedJobRows();
       return {

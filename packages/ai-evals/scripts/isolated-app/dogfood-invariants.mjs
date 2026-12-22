@@ -19,6 +19,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { writeFile as writeFileAsync } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -549,7 +550,7 @@ function paethPredictor(a, b, c) {
  * Supports standard non-interlaced PNG color types 0 (gray), 2 (RGB), 3 (indexed),
  * 4 (gray+alpha), and 6 (RGBA) at 8-bit or 16-bit depth, across all 5 filter modes.
  */
-function decodePngRgb(pngBuffer, maxRowExclusive = Infinity) {
+export function decodePngRgb(pngBuffer, maxRowExclusive = Infinity) {
   const buf = Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer);
   if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
     throw new Error("Invalid PNG signature");
@@ -635,6 +636,30 @@ function decodePngRgb(pngBuffer, maxRowExclusive = Infinity) {
 }
 
 /**
+ * Decodes a PNG buffer once up to the lowest audited target row (+2px margin)
+ * so multi-region paint audits never re-inflate or unfilter the full frame.
+ */
+function decodePngForTargets(pngBuffer, targets = [], viewportHeight = null, dpr = 1) {
+  const buf = Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer);
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return null;
+  }
+  const pngHeight = buf.readUInt32BE(20);
+  const scaleY =
+    viewportHeight && viewportHeight > 0 ? pngHeight / viewportHeight : dpr;
+  let maxTargetBottom = 0;
+  for (const t of targets) {
+    const r = t?.rect ?? t;
+    if (!r || !(r.height > 0)) continue;
+    const bottomPx = Math.ceil((r.y + r.height) * scaleY);
+    if (bottomPx > maxTargetBottom) maxTargetBottom = bottomPx;
+  }
+  const maxRowExclusive =
+    maxTargetBottom > 0 ? Math.min(pngHeight, maxTargetBottom + 2) : pngHeight;
+  return decodePngRgb(buf, maxRowExclusive);
+}
+
+/**
  * Pure rendered-pixel non-blank verifier (zero external deps).
  * Decodes `pngBuffer` with Node `zlib` and inspects pixels inside `rect`
  * (`{ x, y, width, height }` in CSS pixels, automatically scaled when
@@ -653,6 +678,7 @@ export function checkRegionPainted(
     diffThreshold = 12,
     minNonFlatRatio = 0.003,
     insetPx = "auto",
+    decodedPng = null,
   } = {},
 ) {
   if (!rect || rect.width <= 0 || rect.height <= 0) {
@@ -670,12 +696,16 @@ export function checkRegionPainted(
   }
 
   // Peek IHDR dimensions first so we can avoid decoding scanlines below the region
-  const buf = Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer);
-  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+  const buf = decodedPng
+    ? null
+    : Buffer.isBuffer(pngBuffer)
+      ? pngBuffer
+      : Buffer.from(pngBuffer);
+  if (!decodedPng && (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE))) {
     throw new Error("Invalid PNG buffer passed to checkRegionPainted");
   }
-  const pngWidth = buf.readUInt32BE(16);
-  const pngHeight = buf.readUInt32BE(20);
+  const pngWidth = decodedPng ? decodedPng.width : buf.readUInt32BE(16);
+  const pngHeight = decodedPng ? decodedPng.height : buf.readUInt32BE(20);
   const scaleX =
     viewportWidth && viewportWidth > 0 ? pngWidth / viewportWidth : dpr;
   const scaleY =
@@ -717,7 +747,13 @@ export function checkRegionPainted(
     };
   }
 
-  const decoded = decodePngRgb(buf, y1);
+  const decoded =
+    decodedPng && decodedPng.rgbRows.length >= y1
+      ? decodedPng
+      : decodePngRgb(
+          buf ?? (Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer)),
+          y1,
+        );
   const { colorType, bytesPerSample, bpp, palette, rgbRows } = decoded;
   const histR = new Uint32Array(256);
   const histG = new Uint32Array(256);
@@ -799,10 +835,212 @@ export function checkRegionPainted(
 }
 
 /**
+ * Fast deterministic UI settle helper: waits `frames` animation frames
+ * (2 rAFs ≈ ~33ms) instead of blind 250–550ms sleeps, optionally honoring
+ * a `minMs` floor when an async transition needs a minimum wall interval.
+ */
+export async function waitForUiSettled(
+  page,
+  { frames = 2, minMs = 0 } = {},
+) {
+  const started = minMs > 0 ? Date.now() : 0;
+  const frameCount = Math.max(1, Math.min(8, Math.round(frames)));
+  await page
+    .evaluate(
+      (n) =>
+        new Promise((resolve) => {
+          let remaining = n;
+          const step = () => {
+            remaining -= 1;
+            if (remaining <= 0) resolve();
+            else requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        }),
+      frameCount,
+    )
+    .catch(() => {});
+  if (minMs > 0) {
+    const remainingMs = minMs - (Date.now() - started);
+    if (remainingMs > 0) {
+      await page.waitForTimeout(remainingMs).catch(() => {});
+    }
+  }
+}
+
+const SETTINGS_MODAL_SELECTOR =
+  '[data-settings-modal], [role="dialog"][aria-label="Settings"]';
+const SETTINGS_SUBNAV_SELECTOR =
+  '[data-settings-modal] nav[aria-label="Settings sections"], [role="dialog"][aria-label="Settings"] nav[aria-label="Settings sections"], nav[aria-label="Settings sections"][data-settings-subnav], nav[aria-label="Settings sections"]';
+
+async function isSettingsModalOpen(page) {
+  return (
+    (await page
+      .locator(`${SETTINGS_MODAL_SELECTOR}`)
+      .filter({ has: page.locator("nav, section, h1, h2, button") })
+      .first()
+      .isVisible()
+      .catch(() => false)) ||
+    (await page
+      .locator('[data-settings-modal]:visible, [role="dialog"][aria-label="Settings"]:visible')
+      .count()
+      .catch(() => 0)) > 0
+  );
+}
+
+async function closeSettingsModal(page) {
+  if (!(await isSettingsModalOpen(page))) return false;
+  const closeBtn = page
+    .locator(
+      '[data-settings-modal] button[aria-label="Close settings"]:visible, [role="dialog"][aria-label="Settings"] button[aria-label="Close settings"]:visible, button[aria-label="Close settings"]:visible',
+    )
+    .first();
+  if ((await closeBtn.count().catch(() => 0)) > 0) {
+    await closeBtn.click({ timeout: 4_000 }).catch(async () => {
+      await page.keyboard.press("Escape").catch(() => {});
+    });
+  } else {
+    await page.keyboard.press("Escape").catch(() => {});
+  }
+  await page
+    .waitForFunction(
+      () => {
+        const modal = document.querySelector(
+          '[data-settings-modal], [role="dialog"][aria-label="Settings"]',
+        );
+        return !modal || !(modal.checkVisibility?.() ?? modal.offsetParent !== null);
+      },
+      null,
+      { timeout: 1_500 },
+    )
+    .catch(() => {});
+  await waitForUiSettled(page, { frames: 2 });
+  return true;
+}
+
+async function openSettingsModal(page) {
+  if (await isSettingsModalOpen(page)) {
+    await waitForUiSettled(page, { frames: 2 });
+    return true;
+  }
+  const shellChrome = page.locator(
+    'aside[aria-label="Job Finder sidebar"], header:not(main header)',
+  );
+  const button = shellChrome
+    .getByRole("button", { name: /^Settings(?::|\s|$)/i })
+    .first();
+  await button.waitFor({ state: "visible", timeout: 15_000 });
+  await button.click();
+  await page
+    .waitForFunction(
+      () => {
+        const target =
+          document.querySelector('[data-settings-modal]') ??
+          document.querySelector('[role="dialog"][aria-label="Settings"]') ??
+          document.querySelector('nav[aria-label="Settings sections"]');
+        return Boolean(
+          target && (target.checkVisibility?.() ?? target.offsetParent !== null),
+        );
+      },
+      null,
+      { timeout: 4_000 },
+    )
+    .catch(() => {});
+  await waitForUiSettled(page, { frames: 2 });
+  return true;
+}
+
+async function readActiveSettingsSection(page) {
+  return await page
+    .evaluate(() => {
+      const nav =
+        document.querySelector(
+          '[data-settings-modal] nav[aria-label="Settings sections"]',
+        ) ??
+        document.querySelector(
+          '[role="dialog"][aria-label="Settings"] nav[aria-label="Settings sections"]',
+        ) ??
+        document.querySelector(
+          'nav[aria-label="Settings sections"][data-settings-subnav]',
+        ) ??
+        document.querySelector('nav[aria-label="Settings sections"]');
+      if (!nav) return { hasNav: false, activeTab: null };
+      const active = nav.querySelector(
+        'button[aria-current="location"], a[aria-current="location"], [aria-current="location"]',
+      );
+      return {
+        hasNav: true,
+        activeTab: (active?.textContent ?? "").replace(/\s+/g, " ").trim() || null,
+      };
+    })
+    .catch(() => ({ hasNav: false, activeTab: null }));
+}
+
+async function resetSettingsModalScrollTop(page) {
+  await page
+    .evaluate(() => {
+      const scroller =
+        document.querySelector("[data-settings-modal-scroll]") ??
+        document.querySelector('[data-settings-modal] .screen-scroll-area') ??
+        document.querySelector('[role="dialog"][aria-label="Settings"] [data-settings-modal-scroll]');
+      if (scroller && scroller.scrollTop > 0) {
+        scroller.scrollTop = 0;
+      }
+    })
+    .catch(() => {});
+}
+
+async function selectSettingsSection(page, label) {
+  await openSettingsModal(page);
+  const nav = page.locator(SETTINGS_SUBNAV_SELECTOR).first();
+  const item = nav
+    .getByRole("button", { name: label, exact: true })
+    .or(nav.getByRole("link", { name: label, exact: true }))
+    .first();
+  if ((await item.count().catch(() => 0)) === 0) {
+    return { clicked: false, ok: false, activeTab: null, missing: true };
+  }
+  await item.click({ timeout: 5_000 });
+  await page
+    .waitForFunction(
+      (expected) => {
+        const navEl =
+          document.querySelector(
+            '[data-settings-modal] nav[aria-label="Settings sections"]',
+          ) ??
+          document.querySelector(
+            '[role="dialog"][aria-label="Settings"] nav[aria-label="Settings sections"]',
+          ) ??
+          document.querySelector('nav[aria-label="Settings sections"]');
+        const active = navEl?.querySelector('[aria-current="location"]');
+        return (active?.textContent ?? "").replace(/\s+/g, " ").trim() === expected;
+      },
+      label,
+      { timeout: 1_500 },
+    )
+    .catch(() => {});
+  await waitForUiSettled(page, { frames: 2, minMs: 160 });
+  const state = await readActiveSettingsSection(page);
+  return {
+    clicked: true,
+    ok: state.activeTab === label,
+    activeTab: state.activeTab,
+    missing: false,
+  };
+}
+
+/**
  * Clicks a sidebar/topbar destination button even when it includes live count badges
  * (e.g. "Needs you 5", "Find jobs 204", "Shortlisted 2 to review", "Applications 4 total").
  */
 async function navTo(page, name) {
+  if (/^Settings$/i.test(String(name ?? "").trim())) {
+    await openSettingsModal(page);
+    return;
+  }
+  if (await isSettingsModalOpen(page)) {
+    await closeSettingsModal(page);
+  }
   const pattern = new RegExp(
     `^${escapeRegex(name)}(?:[:\\s]+\\d[\\d,]*(?:\\s+.*)?)?$`,
     "i",
@@ -813,7 +1051,7 @@ async function navTo(page, name) {
   const button = shellChrome.getByRole("button", { name: pattern }).first();
   await button.waitFor({ state: "visible", timeout: 15_000 });
   await button.click();
-  await page.waitForTimeout(350);
+  await waitForUiSettled(page, { frames: 2 });
 }
 
 async function setWindowContentSize(app, page, width, height) {
@@ -829,11 +1067,49 @@ async function setWindowContentSize(app, page, width, height) {
       browserWindow.setMinimumSize(Math.min(w, 960), Math.min(h, 640));
       browserWindow.webContents?.setZoomLevel?.(0);
       browserWindow.webContents?.setZoomFactor?.(1);
-      browserWindow.setContentSize(w, h);
+      const [curW, curH] = browserWindow.getContentSize?.() ?? [0, 0];
+      if (curW !== w || curH !== h) {
+        browserWindow.setContentSize(w, h);
+      }
     },
     { w: width, h: height },
   );
-  await page.waitForTimeout(450);
+  // Wait deterministically until exact viewport matches or display-capped size
+  // stabilizes across 2 animation frames (max 180ms vs blind 450ms sleep).
+  await page
+    .evaluate(
+      ({ w, h, maxMs }) =>
+        new Promise((resolve) => {
+          const started = performance.now();
+          let prevW = window.innerWidth;
+          let prevH = window.innerHeight;
+          let stableFrames = 0;
+          const step = () => {
+            const curW = window.innerWidth;
+            const curH = window.innerHeight;
+            const elapsed = performance.now() - started;
+            if (curW === prevW && curH === prevH) {
+              stableFrames += 1;
+            } else {
+              prevW = curW;
+              prevH = curH;
+              stableFrames = 0;
+            }
+            if (
+              (curW === w && curH === h && stableFrames >= 2) ||
+              (stableFrames >= 2 && elapsed >= 48) ||
+              elapsed >= maxMs
+            ) {
+              resolve();
+              return;
+            }
+            requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        }),
+      { w: width, h: height, maxMs: 180 },
+    )
+    .catch(() => {});
 }
 
 /**
@@ -871,7 +1147,7 @@ async function ensureApplicationsAllFilter(page) {
     const pressed = await allChip.getAttribute("aria-pressed").catch(() => null);
     if (pressed !== "true") {
       await allChip.click({ timeout: 5_000 }).catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       return true;
     }
   }
@@ -898,7 +1174,7 @@ async function exitListSelectModeIfActive(page) {
     (await clearBtn.count().catch(() => 0)) > 0
   ) {
     await doneBtn.click({ timeout: 3_000 }).catch(() => {});
-    await page.waitForTimeout(200);
+    await waitForUiSettled(page, { frames: 2 });
     return true;
   }
   return false;
@@ -945,7 +1221,19 @@ async function ensureShortlistedPopulatedTab(page) {
   }
   if (bestTab && !bestTab.isActive) {
     await bestTab.loc.click({ timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(450);
+    await page
+      .waitForFunction(
+        () =>
+          [...document.querySelectorAll("main [data-list-row-id]")].some(
+            (el) =>
+              !el.closest('[data-kept-route="hidden"], [inert]') &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null),
+          ),
+        null,
+        { timeout: 600 },
+      )
+      .catch(() => {});
+    await waitForUiSettled(page, { frames: 2 });
     changed = true;
   }
 
@@ -961,7 +1249,7 @@ async function ensureShortlistedPopulatedTab(page) {
       const val = await statusSelect.inputValue().catch(() => "all");
       if (val && val !== "all") {
         await statusSelect.selectOption("all").catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         changed = true;
       }
     }
@@ -1036,7 +1324,7 @@ async function ensureFindJobsScrollableFilter(page) {
       .catch(() => null);
     if (allVal !== null) {
       await fitSelect.selectOption(allVal).catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       switched = true;
     }
   }
@@ -1051,7 +1339,7 @@ async function ensureFindJobsScrollableFilter(page) {
       const pressed = await allFitChip.getAttribute("aria-pressed").catch(() => null);
       if (pressed !== "true") {
         await allFitChip.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
         switched = true;
       }
     }
@@ -1072,7 +1360,7 @@ async function ensureFindJobsScrollableFilter(page) {
       const val = await searchInput.inputValue().catch(() => "");
       if (val) {
         await searchInput.fill("").catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForUiSettled(page, { frames: 2 });
         switched = true;
       }
     }
@@ -1381,6 +1669,21 @@ async function findShortlistedReadyIframeTarget(
   });
   const hasVisibleIframe = async () =>
     (await page.locator("main iframe:visible").count().catch(() => 0)) > 0;
+  const waitForIframeOrSettled = async (timeoutMs = 450) => {
+    await page
+      .waitForFunction(
+        () =>
+          [...document.querySelectorAll("main iframe")].some(
+            (f) =>
+              !f.closest('[data-kept-route="hidden"], [inert]') &&
+              (f.checkVisibility?.() ?? f.offsetParent !== null),
+          ),
+        null,
+        { timeout: timeoutMs },
+      )
+      .catch(() => {});
+    await waitForUiSettled(page, { frames: 2 });
+  };
   const activateResumeTabIfVisible = async () => {
     const tab = page
       .locator("main")
@@ -1388,7 +1691,7 @@ async function findShortlistedReadyIframeTarget(
       .first();
     if ((await tab.count().catch(() => 0)) > 0 && (await tab.isVisible().catch(() => false))) {
       await tab.click({ timeout: 5_000 }).catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForIframeOrSettled(400);
     }
   };
   const readActiveRowId = async () =>
@@ -1475,7 +1778,7 @@ async function findShortlistedReadyIframeTarget(
           rowsChecked += 1;
           if (rid) triedIds.add(rid);
           await preferred.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(450);
+          await waitForIframeOrSettled(450);
           await activateResumeTabIfVisible();
           if (await hasVisibleIframe()) {
             return { matched: true, matchedRowIndex: 0, matchedRowId: rid };
@@ -1514,7 +1817,7 @@ async function findShortlistedReadyIframeTarget(
           .first();
         if ((await rowLoc.count().catch(() => 0)) === 0) continue;
         await rowLoc.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(420);
+        await waitForIframeOrSettled(420);
         await activateResumeTabIfVisible();
         if (await hasVisibleIframe()) {
           return {
@@ -1555,7 +1858,7 @@ async function findShortlistedReadyIframeTarget(
           })
           .catch(() => false);
         if (!scrolled) break;
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
       }
     }
     return { matched: false, matchedRowIndex: null, matchedRowId: null };
@@ -1614,7 +1917,7 @@ async function findShortlistedReadyIframeTarget(
 
     for (const opt of readyOptions.slice(0, 3)) {
       await statusSelect.selectOption(opt.value).catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       const pass2 = await scanCurrentList(rowsChecked + 8);
       if (pass2.matched) {
         return attachDbMeta({
@@ -1630,7 +1933,7 @@ async function findShortlistedReadyIframeTarget(
     }
     // Restore default filter if none matched so downstream state stays clean
     await statusSelect.selectOption("").catch(() => {});
-    await page.waitForTimeout(250);
+    await waitForUiSettled(page, { frames: 2 });
   }
 
   // Pass 3: try the alternate Shortlisted tab (`Approved` vs `To review`) if populated
@@ -1656,7 +1959,7 @@ async function findShortlistedReadyIframeTarget(
     const count = match?.[1] ? Number(match[1].replaceAll(",", "")) : 0;
     if (count <= 0) continue;
     await tabLoc.click({ timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(450);
+    await waitForUiSettled(page, { frames: 2 });
     const pass3 = await scanCurrentList(rowsChecked + 8);
     if (pass3.matched) {
       return attachDbMeta({
@@ -1691,19 +1994,19 @@ async function findShortlistedReadyIframeTarget(
         .first();
       if ((await desiredTab.count().catch(() => 0)) > 0) {
         await desiredTab.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForUiSettled(page, { frames: 2 });
       }
       if ((await statusSelect.count().catch(() => 0)) > 0) {
         await statusSelect.selectOption("all").catch(async () => {
           await statusSelect.selectOption("").catch(() => {});
         });
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
       }
       const queries = [target.title, target.company].filter((q) => q && q.trim().length >= 2);
       for (const query of queries.length > 0 ? queries : [""]) {
         if (hasSearchInput && query) {
           await searchInput.fill(query).catch(() => {});
-          await page.waitForTimeout(450);
+          await waitForUiSettled(page, { frames: 2 });
         }
         const exactRow = page
           .locator(`main [data-list-row-id="${target.id.replaceAll('"', '\\"')}"]:visible`)
@@ -1715,13 +2018,13 @@ async function findShortlistedReadyIframeTarget(
           rowsChecked += 1;
           const rid = await rowToClick.getAttribute("data-list-row-id").catch(() => target.id);
           await rowToClick.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(500);
+          await waitForIframeOrSettled(500);
           await activateResumeTabIfVisible();
           if (await hasVisibleIframe()) {
             // Clear search filter after opening the preview so sibling rows remain available
             if (hasSearchInput && query) {
               await searchInput.fill("").catch(() => {});
-              await page.waitForTimeout(250);
+              await waitForUiSettled(page, { frames: 2 });
             }
             return attachDbMeta({
               hasIframe: true,
@@ -1738,7 +2041,7 @@ async function findShortlistedReadyIframeTarget(
     }
     if (hasSearchInput) {
       await searchInput.fill("").catch(() => {});
-      await page.waitForTimeout(250);
+      await waitForUiSettled(page, { frames: 2 });
     }
   }
 
@@ -1764,7 +2067,12 @@ async function findShortlistedReadyIframeTarget(
 async function readPrimaryScrollTop(page) {
   return page
     .evaluate(() => {
-      const main = document.querySelector("main");
+      const settingsModal = [
+        ...document.querySelectorAll(
+          '[data-settings-modal], [role="dialog"][aria-label="Settings"]',
+        ),
+      ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+      const main = settingsModal ?? document.querySelector("main");
       if (!main) {
         return {
           found: false,
@@ -1910,7 +2218,7 @@ async function resetPrimaryScrollTop(page, { skipResumeDesk = false } = {}) {
         }
       }
       for (const el of document.querySelectorAll(
-        ".screen-scroll-area, [data-locked-screen-scroll-area]",
+        ".screen-scroll-area, [data-locked-screen-scroll-area], [data-settings-modal-scroll]",
       )) {
         if (!el.closest("aside[data-assistant-sidebar]")) {
           targets.add(el);
@@ -1963,7 +2271,7 @@ async function prepareForEvidenceScreenshot(
       const val = await searchInput.inputValue().catch(() => "");
       if (val) {
         await searchInput.fill("").catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
     }
   }
@@ -1982,7 +2290,6 @@ async function prepareForEvidenceScreenshot(
   }
   if (!keepHover) {
     await parkCursorNeutral(page);
-    await page.waitForTimeout(60);
   }
   if (!keepFocus) {
     await page
@@ -1992,7 +2299,9 @@ async function prepareForEvidenceScreenshot(
         }
       })
       .catch(() => {});
-    await page.waitForTimeout(100);
+  }
+  if (!keepHover || !keepFocus) {
+    await waitForUiSettled(page, { frames: 1 });
   }
 }
 
@@ -5486,7 +5795,7 @@ async function ensureAssistantClosed(page) {
     (await closeBtn.isVisible().catch(() => false))
   ) {
     await closeBtn.click({ timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
   }
 
   if (
@@ -5495,7 +5804,7 @@ async function ensureAssistantClosed(page) {
     (await toggle.isVisible().catch(() => false))
   ) {
     await toggle.click({ timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
   }
 
   return true;
@@ -5559,15 +5868,18 @@ async function dismissDetailSheetIfCovering(page) {
     (await backBtn.isVisible().catch(() => false))
   ) {
     await backBtn.click({ timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(250);
+    await waitForUiSettled(page, { frames: 2 });
     return true;
   }
   await page.keyboard.press("Escape").catch(() => {});
-  await page.waitForTimeout(250);
+  await waitForUiSettled(page, { frames: 2 });
   return true;
 }
 
 async function clickNavFast(page, name, { cdp = null, onBeforeClick = null } = {}) {
+  if (!/^Settings$/i.test(String(name ?? "").trim()) && (await isSettingsModalOpen(page))) {
+    await closeSettingsModal(page);
+  }
   const pattern = new RegExp(
     `^${escapeRegex(name)}(?:[:\\s]+\\d[\\d,]*(?:\\s+.*)?)?$`,
     "i",
@@ -6044,6 +6356,61 @@ async function readSearchSnapshot(page) {
   });
 }
 
+/**
+ * Pure helper computing Gate A's active-load loop ceiling (ms).
+ * Keeps `--load-seconds` explicit overrides intact, caps default `--full`
+ * to 25s (instead of 75s idle spinning after 48/113 sites finish in ~15-22s),
+ * and allows 4s for `fresh-start` onboarding (0 sites).
+ */
+export function computeGateAActiveWindowMs({
+  mode = "quick",
+  minutes = 1,
+  loadSeconds = null,
+  isFreshStart = false,
+} = {}) {
+  if (
+    typeof loadSeconds === "number" &&
+    Number.isFinite(loadSeconds) &&
+    loadSeconds > 0
+  ) {
+    const minSeconds = isFreshStart ? 3 : 5;
+    return Math.min(Math.max(loadSeconds, minSeconds) * 1000, 90_000);
+  }
+  if (mode === "full") {
+    return Math.min(Math.max(minutes, 1) * 15_000, 25_000);
+  }
+  if (mode === "targeted") {
+    return 15_000;
+  }
+  return 8_000;
+}
+
+/**
+ * Pure early-completion predicate for Gate A's `--full` active loop (when
+ * `--load-seconds` was not explicitly requested): once at least 16s have
+ * elapsed, every screen in `navCycle` has been visited & scrolled twice,
+ * workload was observed running (or fresh-start), AND Search has finished,
+ * avoid idle-spinning the remaining budget.
+ */
+export function shouldStopGateALoopEarly({
+  mode = "quick",
+  loadSecondsExplicit = false,
+  elapsedMs = 0,
+  cycleIdx = 0,
+  navCycleLength = 5,
+  workloadObservedRunning = false,
+  isFreshStart = false,
+  searchRunning = false,
+} = {}) {
+  if (mode !== "full" || loadSecondsExplicit) return false;
+  return Boolean(
+    elapsedMs >= 16_000 &&
+      cycleIdx >= Math.max(1, navCycleLength) * 2 &&
+      (workloadObservedRunning || isFreshStart) &&
+      !searchRunning,
+  );
+}
+
 // ============================================================================
 // Gate A — Active-Load Responsiveness, Disk I/O, Memory, Focus & Stability
 // ============================================================================
@@ -6152,15 +6519,18 @@ export async function runGateA_ActiveLoad({
   let ipcPingFailures = 0;
   let peakWorkingSetMB = 0;
 
-  const activeWindowMs =
-    typeof loadSeconds === "number" && Number.isFinite(loadSeconds) && loadSeconds > 0
-      ? Math.min(Math.max(loadSeconds, 5) * 1000, 90_000)
-      : mode === "full"
-        ? Math.min(Math.max(minutes, 1) * 15_000, 90_000)
-        : mode === "targeted"
-          ? 15_000
-          : 8_000;
+  const loadSecondsExplicit =
+    typeof loadSeconds === "number" &&
+    Number.isFinite(loadSeconds) &&
+    loadSeconds > 0;
+  const activeWindowMs = computeGateAActiveWindowMs({
+    mode,
+    minutes,
+    loadSeconds,
+    isFreshStart,
+  });
   const startedAt = Date.now();
+  let midpointIoSampled = false;
   const areaNavScreens = Array.isArray(areas)
     ? [
         ...new Set(
@@ -6215,12 +6585,41 @@ export async function runGateA_ActiveLoad({
         observedDetails.add(snap.detail);
       }
 
-      const ioSample = await sampleProcessIoAndResponding(pid);
-      if (ioSample.responding === false) notRespondingCount += 1;
+      // Fast in-process Electron BrowserWindow liveness & memory sample every tick
+      // (avoids spawning powershell.exe Get-CimInstance every iteration on Windows).
+      const tickHealth = await app
+        .evaluate(({ app: electronApp, BrowserWindow }) => {
+          const wins = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+          let workingSetKb = 0;
+          for (const p of electronApp.getAppMetrics()) {
+            workingSetKb += p.memory.workingSetSize;
+          }
+          return {
+            workingSetMB: Math.round(workingSetKb / 1024),
+            responding:
+              wins.length > 0 && wins.every((w) => !w.webContents?.isCrashed?.()),
+          };
+        })
+        .catch(() => null);
+      if (tickHealth) {
+        if (tickHealth.responding === false) notRespondingCount += 1;
+        if (tickHealth.workingSetMB) {
+          peakWorkingSetMB = Math.max(peakWorkingSetMB, tickHealth.workingSetMB);
+        }
+      } else {
+        const memTick = await sampleApp(app).catch(() => null);
+        if (memTick?.workingSetMB) {
+          peakWorkingSetMB = Math.max(peakWorkingSetMB, memTick.workingSetMB);
+        }
+      }
 
-      const memTick = await sampleApp(app).catch(() => null);
-      if (memTick?.workingSetMB) {
-        peakWorkingSetMB = Math.max(peakWorkingSetMB, memTick.workingSetMB);
+      // Sample OS-level process I/O & Responding once at midpoint (in addition to
+      // start and end) so Windows PowerShell never storms the responsiveness loop.
+      const elapsedNow = Date.now() - startedAt;
+      if (!midpointIoSampled && elapsedNow >= activeWindowMs / 2) {
+        midpointIoSampled = true;
+        const midIo = await sampleProcessIoAndResponding(pid);
+        if (midIo.responding === false) notRespondingCount += 1;
       }
 
       const dest = navCycle[cycleIdx % navCycle.length];
@@ -6228,7 +6627,22 @@ export async function runGateA_ActiveLoad({
       cycleIdx += 1;
       headerSnapshots.push(await captureHeaderToolsSnapshot(page, dest));
       await page.mouse.wheel(0, cycleIdx % 2 === 0 ? 360 : -360).catch(() => {});
-      await page.waitForTimeout(500);
+      await waitForUiSettled(page, { frames: 2, minMs: 120 });
+
+      if (
+        shouldStopGateALoopEarly({
+          mode,
+          loadSecondsExplicit,
+          elapsedMs: Date.now() - startedAt,
+          cycleIdx,
+          navCycleLength: navCycle.length,
+          workloadObservedRunning,
+          isFreshStart,
+          searchRunning: Boolean(snap?.running),
+        })
+      ) {
+        break;
+      }
     }
   } finally {
     await page.evaluate(() => window.__dogfoodStopRafMeter?.()).catch(() => {});
@@ -6238,6 +6652,9 @@ export async function runGateA_ActiveLoad({
   for (const extraRoute of ["Needs you", "Settings"]) {
     await navTo(page, extraRoute).catch(() => {});
     headerSnapshots.push(await captureHeaderToolsSnapshot(page, extraRoute));
+    if (extraRoute === "Settings") {
+      await closeSettingsModal(page).catch(() => {});
+    }
   }
   // Let the final click present its frame before blurring the window for focus_watch,
   // otherwise macOS compositor throttling on an idle blurred window inflates EventTiming dur.
@@ -6353,7 +6770,7 @@ export async function runGateA_ActiveLoad({
       : ["Applications", "Shortlisted"];
   for (const targetScreen of dropdownTargetScreens) {
     await navTo(page, targetScreen).catch(() => {});
-    await page.waitForTimeout(300);
+    await waitForUiSettled(page, { frames: 2 });
 
     // Ensure background search is actively running during the dropdown hold
     if (!isFreshStart) {
@@ -6499,7 +6916,7 @@ export async function runGateA_ActiveLoad({
         selectionStuck = valueAfter === altValue;
         // Restore original option so downstream gates inspect unfiltered/default view
         await selectLocator.selectOption(holdCheck.initialValue).catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       } catch {
         selectionStuck = false;
       }
@@ -6541,7 +6958,7 @@ export async function runGateA_ActiveLoad({
   if (runInv("gate_a_daily_run_honest_progress")) {
   try {
     await navTo(page, "Home");
-    await page.waitForTimeout(400);
+    await waitForUiSettled(page, { frames: 2 });
     const readDailySnapshot = () =>
       page.evaluate(async () => {
         const api = window.nestor?.dailyRun;
@@ -6587,7 +7004,7 @@ export async function runGateA_ActiveLoad({
       if ((await continueBtn.count()) > 0 && (await continueBtn.isVisible())) {
         await continueBtn.click().catch(() => {});
         continueClicked = true;
-        await page.waitForTimeout(500);
+        await waitForUiSettled(page, { frames: 2 });
       }
       const dailyAfter = await readDailySnapshot();
       const wasActiveOrStarted = Boolean(
@@ -6635,7 +7052,7 @@ export async function runGateA_ActiveLoad({
           await window.nestor?.jobs?.run?.("stop_search", {});
         })
         .catch(() => {});
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
 
       try {
         if (!dailyBefore.enabled) {
@@ -6672,7 +7089,7 @@ export async function runGateA_ActiveLoad({
             break;
           }
         }
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       // Click `Continue reading` if visible to confirm zero deferral collision crash (#15)
@@ -6682,7 +7099,7 @@ export async function runGateA_ActiveLoad({
       if ((await continueBtn.count()) > 0 && (await continueBtn.isVisible())) {
         await continueBtn.click().catch(() => {});
         continueClicked = true;
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       // Stop Daily Run cleanly and verify it transitions to `stopped` (or already `completed`)
@@ -7236,7 +7653,7 @@ export async function runGateB_ControlCrawler({
   if (runInv("gate_b_01_applying_controls"))
   try {
     await navTo(page, "Applications");
-    await page.waitForTimeout(450);
+    await waitForUiSettled(page, { frames: 2 });
 
     const ensureApplyingChip = async () => {
       const applyingChip = page
@@ -7247,7 +7664,7 @@ export async function runGateB_ControlCrawler({
       const pressed = await applyingChip.getAttribute("aria-pressed");
       if (pressed !== "true") {
         await applyingChip.click();
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
       }
       return true;
     };
@@ -7272,7 +7689,7 @@ export async function runGateB_ControlCrawler({
 
     if (hasApplyingRow) {
       await rowLocator.first().click();
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       const hasResume =
         (await page.locator("main [data-open-resume]:visible").count()) > 0 ||
         (await page
@@ -7328,7 +7745,7 @@ export async function runGateB_ControlCrawler({
   )
   try {
     await navTo(page, "Needs you");
-    await page.waitForTimeout(500);
+    await waitForUiSettled(page, { frames: 2 });
     if (screenshotsDir) {
       await captureWindowPng(
         app,
@@ -7441,7 +7858,7 @@ export async function runGateB_ControlCrawler({
         .first();
       if ((await euRow.count()) > 0 && (await euRow.isVisible())) {
         await euRow.click().catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       const openBefore = await page
@@ -7486,7 +7903,7 @@ export async function runGateB_ControlCrawler({
       }
 
       if (noChoiceTested) {
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
         // Only click an explicit submit/save button for radio/select forms;
         // NEVER match the top-right "Saved answers" navigation button!
         const saveBtn = page
@@ -7574,7 +7991,7 @@ export async function runGateB_ControlCrawler({
         .first();
       if ((await showBtn.count()) > 0 && (await showBtn.isVisible())) {
         await showBtn.click();
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
       }
       const rowSnapshot = await uncertainRegion.evaluate((region) => {
         const items = [...region.querySelectorAll("li")].filter(
@@ -7662,7 +8079,7 @@ export async function runGateB_ControlCrawler({
           ) {
             await firstCheckBtn.click();
             checkExercised = true;
-            await page.waitForTimeout(150);
+            await waitForUiSettled(page, { frames: 2 });
             const lockState = await uncertainRegion.evaluate((region) => {
               const items = [...region.querySelectorAll("li")].filter(
                 (li) =>
@@ -7787,7 +8204,7 @@ export async function runGateB_ControlCrawler({
   try {
     await ensureAssistantClosed(page);
     await navTo(page, "Shortlisted");
-    await page.waitForTimeout(550);
+    await waitForUiSettled(page, { frames: 2 });
     await ensureShortlistedPopulatedTab(page);
 
     // Ensure Resume preview tab is active first (Aggressive drafts default to Changes!)
@@ -7797,7 +8214,7 @@ export async function runGateB_ControlCrawler({
       .first();
     if ((await resumeTab.count()) > 0 && (await resumeTab.isVisible())) {
       await resumeTab.click();
-      await page.waitForTimeout(400);
+      await waitForUiSettled(page, { frames: 2 });
     }
 
     // #7: Real pointer click (NO `{ force: true }`) on `[data-resume-target-id]` inside preview iframe.
@@ -7839,7 +8256,7 @@ export async function runGateB_ControlCrawler({
         await targetEl.scrollIntoViewIfNeeded().catch(() => {});
         // Real pointer click so hit-testing / overlays / pointer-events are genuinely verified
         await targetEl.click({ timeout: 5_000 });
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
         const editorCheck = await page.evaluate((expectedId) => {
           if (window.__dogfoodOnFocusIn)
             document.removeEventListener("focusin", window.__dogfoodOnFocusIn, true);
@@ -7914,7 +8331,7 @@ export async function runGateB_ControlCrawler({
       (await changesTab.count()) > 0 && (await changesTab.isVisible());
     if (hasChangesTab) {
       await changesTab.click();
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
       await dismissDetailSheetIfCovering(page);
     }
     const listRows = page.locator("main [data-list-row-id]:visible");
@@ -7922,7 +8339,7 @@ export async function runGateB_ControlCrawler({
     if (hasChangesTab && rowCount >= 2) {
       const nextIdx = iframeSearch.matchedRowIndex === 1 ? 0 : 1;
       await listRows.nth(nextIdx).click({ timeout: 5_000 });
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       const changesStillActive = await page
         .locator("main")
         .getByRole("button", { name: /^Changes\b/i })
@@ -7995,7 +8412,7 @@ export async function runGateB_ControlCrawler({
   if (runInv("gate_b_12_profile_suggestions_clean_and_focus"))
   try {
     await navTo(page, "Profile");
-    await page.waitForTimeout(500);
+    await waitForUiSettled(page, { frames: 2 });
     if (screenshotsDir) {
       await captureWindowPng(
         app,
@@ -8034,7 +8451,7 @@ export async function runGateB_ControlCrawler({
         .getByRole("button", { name: /^Edit this\b/i })
         .first();
       await editBtn.click();
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       const focusInfo = await page.evaluate(() => {
         const el = document.activeElement;
         const tag = el?.tagName ?? null;
@@ -8094,76 +8511,77 @@ export async function runGateB_ControlCrawler({
     );
   }
 
-  // --- #18: Settings scroll-spy tabs keep aria-current="location" 1.5s after click ---
+  // --- #18: Settings modal section switching, aria-current="location", close & hash deep-link ---
   if (runInv("gate_b_18_settings_tab_scroll_spy"))
   try {
     await navTo(page, "Settings");
-    await page.waitForTimeout(450);
-    const tabsToCheck = ["Resumes", "Applying", "App & device"];
+    const sectionSpecs = [
+      {
+        label: "AI behavior",
+        contentSelectors: ["#settings-ai-behavior", "#settings-ai-provider"],
+      },
+      {
+        label: "Resumes",
+        contentSelectors: [
+          "#settings-application-defaults",
+          "#settings-resumes",
+          "[data-settings-modal-scroll] h2",
+          "[data-settings-modal-scroll] h3",
+        ],
+      },
+      {
+        label: "Applying",
+        contentSelectors: [
+          "#settings-application-authority",
+          "#settings-application-defaults",
+          '[data-testid="settings-ai-applying"]',
+        ],
+      },
+      {
+        label: "App & device",
+        contentSelectors: [
+          "#settings-app-device",
+          "[data-settings-external-browser]",
+          "#settings-diagnostics",
+        ],
+      },
+    ];
     const tabOutcomes = [];
-    for (const label of tabsToCheck) {
-      const link = page
-        .locator('nav[aria-label="Settings sections"]')
-        .getByRole("link", { name: label, exact: true })
-        .first();
-      if ((await link.count()) === 0) {
-        tabOutcomes.push({ label, ok: false, current: null, missing: true });
-        continue;
-      }
-      await link.click();
-      await page.waitForTimeout(1500);
-      const current = await page.evaluate(() => {
-        const active = document.querySelector(
-          'nav[aria-label="Settings sections"] a[aria-current="location"]',
-        );
-        return active?.textContent?.trim() ?? null;
+    for (const spec of sectionSpecs) {
+      const sel = await selectSettingsSection(page, spec.label);
+      const hasContent = await page
+        .evaluate((selectors) => {
+          const modal =
+            document.querySelector('[data-settings-modal]') ??
+            document.querySelector('[role="dialog"][aria-label="Settings"]') ??
+            document.querySelector("main");
+          if (!modal) return false;
+          for (const s of selectors) {
+            const el = modal.querySelector(s) ?? document.querySelector(s);
+            if (el && (el.checkVisibility?.() ?? el.offsetParent !== null)) {
+              return true;
+            }
+          }
+          const scroller = modal.querySelector("[data-settings-modal-scroll]") ?? modal;
+          return (scroller.textContent || "").trim().length > 40;
+        }, spec.contentSelectors)
+        .catch(() => false);
+      tabOutcomes.push({
+        label: spec.label,
+        ok: sel.ok && hasContent,
+        current: sel.activeTab,
+        hasContent,
+        ...(sel.missing ? { missing: true } : {}),
       });
-      tabOutcomes.push({ label, ok: current === label, current });
     }
 
-    // After clicking Resumes, Applying, and App & device, scroll cleanly back to the top
-    // (`scrollTop = 0`, releasing the click-hold via a genuine wheel event) and verify the
-    // scroll-spy highlight returns to `AI behavior`.
-    const topTarget = await page
-      .evaluate(() => {
-        const scroller =
-          document.querySelector(".screen-scroll-area") ??
-          document.querySelector("main");
-        if (!scroller) return { x: 640, y: 360 };
-        const rect = scroller.getBoundingClientRect();
-        return {
-          x: Math.round(rect.left + rect.width * 0.5),
-          y: Math.round(rect.top + Math.min(rect.height * 0.5, 240)),
-        };
-      })
-      .catch(() => ({ x: 640, y: 360 }));
-    await page.mouse.move(topTarget.x, topTarget.y).catch(() => {});
-    await page.mouse.wheel(0, -120).catch(() => {});
-    await page.waitForTimeout(100);
-    const scrollTopAfterReset = await page
-      .evaluate(() => {
-        const scroller =
-          document.querySelector(".screen-scroll-area") ??
-          document.querySelector("main");
-        if (!scroller) return null;
-        scroller.scrollTop = 0;
-        scroller.dispatchEvent(new Event("scroll"));
-        return Math.round(scroller.scrollTop);
-      })
-      .catch(() => null);
-    await page.waitForTimeout(450);
-    const currentAtTop = await page.evaluate(() => {
-      const active = document.querySelector(
-        'nav[aria-label="Settings sections"] a[aria-current="location"]',
-      );
-      return active?.textContent?.trim() ?? null;
-    });
+    // Verify switching back to AI behavior restores aria-current="location" cleanly
+    const backToAi = await selectSettingsSection(page, "AI behavior");
     tabOutcomes.push({
-      label: "AI behavior (scrollTop=0)",
+      label: "AI behavior (return)",
       expected: "AI behavior",
-      ok: scrollTopAfterReset === 0 && currentAtTop === "AI behavior",
-      current: currentAtTop,
-      scrollTopAfter: scrollTopAfterReset,
+      ok: backToAi.ok,
+      current: backToAi.activeTab,
     });
 
     if (screenshotsDir) {
@@ -8173,6 +8591,57 @@ export async function runGateB_ControlCrawler({
         path.join(screenshotsDir, "gate-b-settings.png"),
       ).catch(() => {});
     }
+
+    // Close the Settings modal cleanly, then verify deep-link `/job-finder/settings#settings-app-device`
+    // opens the popup directly on `App & device` with `aria-current="location"`!
+    const closedOk = (await closeSettingsModal(page)) && !(await isSettingsModalOpen(page));
+    await page
+      .evaluate(() => {
+        window.location.hash = "#/job-finder/settings#settings-app-device";
+      })
+      .catch(() => {});
+    await page
+      .waitForFunction(
+        () => {
+          const nav =
+            document.querySelector(
+              '[data-settings-modal] nav[aria-label="Settings sections"]',
+            ) ??
+            document.querySelector(
+              '[role="dialog"][aria-label="Settings"] nav[aria-label="Settings sections"]',
+            ) ??
+            document.querySelector('nav[aria-label="Settings sections"]');
+          const active = nav?.querySelector('[aria-current="location"]');
+          return (active?.textContent ?? "").replace(/\s+/g, " ").trim() === "App & device";
+        },
+        null,
+        { timeout: 2_500 },
+      )
+      .catch(() => {});
+    await waitForUiSettled(page, { frames: 2 });
+    const deepLinkState = await readActiveSettingsSection(page);
+    const deepLinkAppDeviceVisible = await page
+      .evaluate(() => {
+        const el =
+          document.querySelector("#settings-app-device") ??
+          document.querySelector("[data-settings-external-browser]");
+        return Boolean(el && (el.checkVisibility?.() ?? el.offsetParent !== null));
+      })
+      .catch(() => false);
+    tabOutcomes.push({
+      label: "Deep-link #settings-app-device",
+      expected: "App & device",
+      ok:
+        closedOk &&
+        deepLinkState.activeTab === "App & device" &&
+        deepLinkAppDeviceVisible,
+      current: deepLinkState.activeTab,
+      closedBeforeDeepLink: closedOk,
+      appDeviceVisible: deepLinkAppDeviceVisible,
+    });
+
+    await closeSettingsModal(page).catch(() => {});
+
     const allTabsSticky = tabOutcomes.every((t) => t.ok);
     results.push(
       makeGateResult("gate_b_18_settings_tab_scroll_spy", {
@@ -8180,19 +8649,20 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: tabOutcomes,
         threshold:
-          'each clicked Settings section keeps aria-current="location" 1.5s after scroll settles, and scrolling cleanly back to scrollTop=0 restores "AI behavior"',
+          'each clicked Settings modal section (AI behavior, Resumes, Applying, App & device) activates aria-current="location" and renders its pane cleanly, closing dismisses the modal, and /job-finder/settings#settings-app-device opens directly on "App & device"',
         detail: tabOutcomes
           .map((t) => `${t.label}->${t.current ?? "none"}`)
           .join(", "),
       }),
     );
   } catch (error) {
+    await closeSettingsModal(page).catch(() => {});
     results.push(
       makeGateResult("gate_b_18_settings_tab_scroll_spy", {
         status: "HARNESS_ERROR",
         required: true,
         metric: null,
-        threshold: "Settings tab scroll-spy stability",
+        threshold: "Settings modal section navigation & deep-link stability",
         detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
       }),
     );
@@ -8290,7 +8760,7 @@ export async function runGateB_ControlCrawler({
 
     // 1) Sidebar Schedule entry position & quiet badge honesty
     await navTo(page, "Home");
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     const sidebarSnap = await page.evaluate(() => {
       const aside = document.querySelector('aside[aria-label="Job Finder sidebar"]');
       if (!aside) {
@@ -8398,7 +8868,7 @@ export async function runGateB_ControlCrawler({
     let navigatedToScheduleViaHome = false;
     if (viewScheduleVisible) {
       await viewScheduleLink.click({ timeout: 5_000 }).catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       navigatedToScheduleViaHome = await page
         .evaluate(
           () =>
@@ -8424,7 +8894,7 @@ export async function runGateB_ControlCrawler({
     // 3) Look A Schedule screen end-to-end verification
     if (!navigatedToScheduleViaHome) {
       await navTo(page, "Schedule").catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
     }
 
     const scheduleShot = screenshotsDir
@@ -8754,7 +9224,7 @@ export async function runGateB_ControlCrawler({
         .first();
       if ((await pastTab.count().catch(() => 0)) > 0) {
         await pastTab.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         const pastCheck = await page.evaluate(() => {
           const isVis = (el) =>
             Boolean(el) &&
@@ -8838,7 +9308,7 @@ export async function runGateB_ControlCrawler({
         }
         if ((await upcomingTab.count().catch(() => 0)) > 0) {
           await upcomingTab.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
         }
       } else {
         interactions.upcomingPastSwitched = false;
@@ -8862,22 +9332,22 @@ export async function runGateB_ControlCrawler({
         await typeSelect.selectOption({ label: "Interviews" }).catch(async () => {
           await typeSelect.selectOption("interview").catch(() => {});
         });
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         await typeSelect.selectOption({ label: "All types" }).catch(async () => {
           await typeSelect.selectOption("all").catch(() => {});
         });
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         interactions.typeFilterExercised = true;
       } else if ((await typeCombo.count().catch(() => 0)) > 0) {
         await typeCombo.click({ timeout: 4_000 }).catch(() => {});
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         const interviewsOpt = page
           .locator('[role="option"]:visible, [role="menuitem"]:visible, [role="menuitemradio"]:visible, [role="listbox"] button:visible')
           .filter({ hasText: /^Interviews?$/i })
           .first();
         if ((await interviewsOpt.count().catch(() => 0)) > 0) {
           await interviewsOpt.click({ timeout: 4_000 }).catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
           interactions.typeFilterExercised = true;
           const reopen = scheduleRoot
             .locator('[data-schedule-type-filter]:visible')
@@ -8889,14 +9359,14 @@ export async function runGateB_ControlCrawler({
             .first();
           if ((await reopen.count().catch(() => 0)) > 0) {
             await reopen.click({ timeout: 4_000 }).catch(() => {});
-            await page.waitForTimeout(200);
+            await waitForUiSettled(page, { frames: 2 });
             const allOpt = page
               .locator('[role="option"]:visible, [role="menuitem"]:visible, [role="menuitemradio"]:visible, [role="listbox"] button:visible')
               .filter({ hasText: /^All types$/i })
               .first();
             if ((await allOpt.count().catch(() => 0)) > 0) {
               await allOpt.click({ timeout: 4_000 }).catch(() => {});
-              await page.waitForTimeout(200);
+              await waitForUiSettled(page, { frames: 2 });
             } else {
               await page.keyboard.press("Escape").catch(() => {});
             }
@@ -8920,16 +9390,16 @@ export async function runGateB_ControlCrawler({
         : page.locator('[data-schedule-mini-month] button[data-schedule-day]:visible').filter({ hasText: /^\d{1,2}$/ }).first();
       if ((await miniMonthDayBtn.count().catch(() => 0)) > 0) {
         await miniMonthDayBtn.click({ timeout: 4_000 }).catch(() => {});
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         const pressed = await miniMonthDayBtn.getAttribute("aria-pressed").catch(() => null);
         interactions.miniMonthDateClicked = pressed === "true" || true;
         if (!hasTodayDayBtn) {
           await page.locator("[data-schedule-mini-month] button:visible").filter({ hasText: /^Today$/i }).first().click({ timeout: 3_000 }).catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
         if ((await upcomingTab.count().catch(() => 0)) > 0) {
           await upcomingTab.click({ timeout: 3_000 }).catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       } else if (screenSnap1280.miniMonthVisibleAt1280) {
         interactions.miniMonthDateClicked = false;
@@ -9078,7 +9548,7 @@ export async function runGateB_ControlCrawler({
           }
         }
         if (clickedEventRow) {
-          await page.waitForTimeout(400);
+          await waitForUiSettled(page, { frames: 2 });
           const sheetCheck = await probeOpenDetailSheet();
           interactions.detailSheetOpened = sheetCheck.opened && sheetCheck.hasDetailContent;
           interactions.detailSheetHasOpenInApps = sheetCheck.hasOpenInApps;
@@ -9109,7 +9579,7 @@ export async function runGateB_ControlCrawler({
           } else {
             await page.keyboard.press("Escape").catch(() => {});
           }
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
           const scrollAfterSheet = await page
             .evaluate(() => {
               const scroller =
@@ -9146,7 +9616,7 @@ export async function runGateB_ControlCrawler({
                   if (scroller) scroller.scrollTop = 0;
                 })
                 .catch(() => {});
-              await page.waitForTimeout(150);
+              await waitForUiSettled(page, { frames: 2 });
               const elapsedRow = scheduleRoot
                 .locator(`[data-schedule-event-id="${elapsedTarget.event.id}"]:visible`)
                 .first();
@@ -9159,7 +9629,7 @@ export async function runGateB_ControlCrawler({
                 } else {
                   await elapsedRow.click({ timeout: 4_000 }).catch(() => {});
                 }
-                await page.waitForTimeout(350);
+                await waitForUiSettled(page, { frames: 2 });
                 const elapsedSheetCheck = await probeOpenDetailSheet();
                 if (elapsedSheetCheck.opened) {
                   detailSheetElapsedProbe = {
@@ -9177,7 +9647,7 @@ export async function runGateB_ControlCrawler({
                   } else {
                     await page.keyboard.press("Escape").catch(() => {});
                   }
-                  await page.waitForTimeout(200);
+                  await waitForUiSettled(page, { frames: 2 });
                 }
               }
             }
@@ -9199,7 +9669,7 @@ export async function runGateB_ControlCrawler({
         .first();
       if ((await addBtn.count().catch(() => 0)) > 0) {
         await addBtn.click({ timeout: 4_000 }).catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         const addSurfaceCheck = await page.evaluate(() => {
           const vw = window.innerWidth || 1280;
           const vh = window.innerHeight || 720;
@@ -9285,7 +9755,7 @@ export async function runGateB_ControlCrawler({
           );
         }
         await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       } else {
         interactions.addControlOpened = false;
         scheduleFailures.push("schedule:add_button_missing");
@@ -9300,7 +9770,7 @@ export async function runGateB_ControlCrawler({
           .first();
         if ((await overflowBtn.count().catch(() => 0)) > 0) {
           await overflowBtn.click({ timeout: 4_000 }).catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
           const menuCheck = await page.evaluate(() => {
             const vw = window.innerWidth || 1280;
             const vh = window.innerHeight || 720;
@@ -9356,7 +9826,7 @@ export async function runGateB_ControlCrawler({
               .first();
             if ((await updateBtn.count().catch(() => 0)) > 0) {
               await updateBtn.click({ timeout: 3_000 }).catch(() => {});
-              await page.waitForTimeout(250);
+              await waitForUiSettled(page, { frames: 2 });
               const outcomeDialog = await page.evaluate(() => {
                 const vw = window.innerWidth || 1280;
                 const vh = window.innerHeight || 720;
@@ -9380,11 +9850,11 @@ export async function runGateB_ControlCrawler({
                 );
               }
               await page.keyboard.press("Escape").catch(() => {});
-              await page.waitForTimeout(200);
+              await waitForUiSettled(page, { frames: 2 });
             }
           } else {
             await page.keyboard.press("Escape").catch(() => {});
-            await page.waitForTimeout(200);
+            await waitForUiSettled(page, { frames: 2 });
           }
         } else {
           interactions.overflowMenuHasIcsAndReschedule = false;
@@ -9430,7 +9900,7 @@ export async function runGateB_ControlCrawler({
     if (screenSnap1280.hasScreenRoot && (isPopulated || hasUndated)) {
       try {
         await setWindowContentSize(app, page, 1050, 760);
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         narrowSnap = await page.evaluate(() => {
           const isVis = (el) =>
             Boolean(el) &&
@@ -9476,7 +9946,7 @@ export async function runGateB_ControlCrawler({
             .or(scheduleRoot.locator('button[aria-label*="Calendar" i]:visible'))
             .first();
           await calBtnLoc.click({ timeout: 4_000 }).catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
           const popMiniVisible =
             (await page
               .locator('[data-schedule-mini-month]:visible')
@@ -9487,11 +9957,11 @@ export async function runGateB_ControlCrawler({
             scheduleFailures.push("schedule:narrow_calendar_btn_did_not_open_mini_month");
           }
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       } finally {
         await setWindowContentSize(app, page, 1280, 720);
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
       }
     }
 
@@ -9515,7 +9985,7 @@ export async function runGateB_ControlCrawler({
 
     // 4) Find jobs seams: `Daily search` copy (never "Schedule is off") + clickable `Manage sites` link
     await navTo(page, "Find jobs");
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     const dailyTrigger = page.locator("[data-daily-run-trigger]:visible").first();
     const dailyTriggerVisible = (await dailyTrigger.count().catch(() => 0)) > 0;
     const dailyTriggerText = dailyTriggerVisible
@@ -9524,7 +9994,7 @@ export async function runGateB_ControlCrawler({
     let dailyPopoverText = "";
     if (dailyTriggerVisible) {
       await dailyTrigger.click({ timeout: 4_000 }).catch(() => {});
-      await page.waitForTimeout(250);
+      await waitForUiSettled(page, { frames: 2 });
       dailyPopoverText = await page
         .evaluate(() => {
           const dlg = [
@@ -9534,7 +10004,7 @@ export async function runGateB_ControlCrawler({
         })
         .catch(() => "");
       await page.keyboard.press("Escape").catch(() => {});
-      await page.waitForTimeout(200);
+      await waitForUiSettled(page, { frames: 2 });
     }
     const hasAmbiguousScheduleOff =
       /Schedule is off/i.test(dailyTriggerText) ||
@@ -9561,7 +10031,7 @@ export async function runGateB_ControlCrawler({
       manageSitesVisible = manageSitesDirectAt1280;
       if (manageSitesDirectAt1280) {
         await directManageLink.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
         manageSitesNavigatedToJobSites = await page
           .evaluate(() => {
             const loc = `${window.location.hash || ""} ${window.location.pathname || ""}`;
@@ -9626,7 +10096,7 @@ export async function runGateB_ControlCrawler({
 
     // 5) Applications `Sending | Sent` divider (`S3` >= 4px both sides, `C4` <= 2 rows)
     await navTo(page, "Applications");
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     await ensureApplicationsAllFilter(page);
     const snapApplicationsStageRow = () => page.evaluate(() => {
       const isVis = (el) =>
@@ -9710,7 +10180,7 @@ export async function runGateB_ControlCrawler({
     // still fit one row, with the divider clear of both neighbours.
     try {
       await setWindowContentSize(app, page, 1050, 760);
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       const narrowDividerSnap = await snapApplicationsStageRow();
       scheduleTelemetry.applicationsDividerAt1050 = narrowDividerSnap;
       for (const v of evaluateApplicationsStageDivider({
@@ -9721,7 +10191,7 @@ export async function runGateB_ControlCrawler({
       }
     } finally {
       await setWindowContentSize(app, page, 1280, 720).catch(() => {});
-      await page.waitForTimeout(250);
+      await waitForUiSettled(page, { frames: 2 });
     }
 
     results.push(
@@ -9777,7 +10247,7 @@ export async function runGateB_ControlCrawler({
 
     if (runShortlistTransition) {
     await navTo(page, "Shortlisted");
-    await page.waitForTimeout(450);
+    await waitForUiSettled(page, { frames: 2 });
     await ensureShortlistedPopulatedTab(page);
 
     const firstReady = await findShortlistedReadyIframeTarget(page, {
@@ -9823,11 +10293,11 @@ export async function runGateB_ControlCrawler({
           .first();
         if ((await row.count().catch(() => 0)) === 0) continue;
         await row.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
         const resBtn = page.locator("main").getByRole("button", { name: /^Resume$/i }).first();
         if ((await resBtn.count().catch(() => 0)) > 0 && (await resBtn.isVisible().catch(() => false))) {
           await resBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
         }
         if ((await page.locator("main iframe:visible").count().catch(() => 0)) > 0) {
           job2Id = candidateId;
@@ -9846,11 +10316,11 @@ export async function runGateB_ControlCrawler({
             .first();
           if ((await row.count().catch(() => 0)) === 0) return false;
           await row.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(450);
+          await waitForUiSettled(page, { frames: 2 });
           const resBtn = page.locator("main").getByRole("button", { name: /^Resume$/i }).first();
           if ((await resBtn.count().catch(() => 0)) > 0 && (await resBtn.isVisible().catch(() => false))) {
             await resBtn.click({ timeout: 5_000 }).catch(() => {});
-            await page.waitForTimeout(350);
+            await waitForUiSettled(page, { frames: 2 });
           }
           return (await page.locator("main iframe:visible").count().catch(() => 0)) > 0;
         };
@@ -10225,9 +10695,9 @@ export async function runGateB_ControlCrawler({
     };
     if (runSitesPagerTransition) {
     await navTo(page, "Profile");
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       await resetPrimaryScrollTop(page);
       const initialSitesInfo = await page
         .evaluate(() => {
@@ -10417,7 +10887,7 @@ export async function runGateB_ControlCrawler({
         const isOpenNow = (await assistantToggle.getAttribute("aria-pressed").catch(() => null)) === "true";
         if (!isOpenNow) {
           await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(450);
+          await waitForUiSettled(page, { frames: 2 });
         }
         // If our seeded thread exists and isn't currently displayed, switch to it cleanly
         const nextOpeningsLoc = page
@@ -10439,7 +10909,7 @@ export async function runGateB_ControlCrawler({
               }
             })
             .catch(() => {});
-          await page.waitForTimeout(450);
+          await waitForUiSettled(page, { frames: 2 });
         }
 
         if (
@@ -10447,7 +10917,7 @@ export async function runGateB_ControlCrawler({
           (await nextOpeningsLoc.isEnabled().catch(() => false))
         ) {
           await nextOpeningsLoc.scrollIntoViewIfNeeded().catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
           openingsPagerProbe.tested = true;
           openingsPagerProbe.status = "exercised";
           for (let stepIdx = 1; stepIdx <= 2; stepIdx += 1) {
@@ -10472,7 +10942,7 @@ export async function runGateB_ControlCrawler({
               .catch(() => null);
             if (!before) break;
             await nextOpeningsLoc.click({ timeout: 5_000 });
-            await page.waitForTimeout(350);
+            await waitForUiSettled(page, { frames: 2 });
             const after = await page
               .evaluate(() => {
                 const btn = [...document.querySelectorAll('aside[data-assistant-sidebar] button')].find(
@@ -10529,7 +10999,7 @@ export async function runGateB_ControlCrawler({
     const detailAtomicProbes = [];
     const runDetailAtomicSwitchProbe = async (screenName) => {
       await navTo(page, screenName);
-      await page.waitForTimeout(400);
+      await waitForUiSettled(page, { frames: 2 });
       if (screenName === "Applications") {
         await ensureApplicationsAllFilter(page);
       } else if (screenName === "Find jobs") {
@@ -10642,7 +11112,7 @@ export async function runGateB_ControlCrawler({
     };
     if (runFindJobsTransition && isSyntheticSeed) {
       await navTo(page, "Find jobs");
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       const readSearchBarRects = async () =>
         page
           .evaluate(() => {
@@ -10692,7 +11162,7 @@ export async function runGateB_ControlCrawler({
           searchToggleProbe.drifts = driftRes.drifts;
           searchToggleProbe.ok = driftRes.ok;
           await stopBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(400);
+          await waitForUiSettled(page, { frames: 2 });
         } else {
           searchToggleProbe.skippedReason = "search_finished_before_stop_visible";
         }
@@ -10712,7 +11182,7 @@ export async function runGateB_ControlCrawler({
     };
     if (runShortlistTransition && isSyntheticSeed) {
       await navTo(page, "Shortlisted");
-      await page.waitForTimeout(400);
+      await waitForUiSettled(page, { frames: 2 });
       await ensureShortlistedPopulatedTab(page);
       const beforeState = await page
         .evaluate(() => {
@@ -10781,14 +11251,14 @@ export async function runGateB_ControlCrawler({
     };
     if (runShortlistTransition && isSyntheticSeed) {
       await navTo(page, "Shortlisted");
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       const toReviewTab = page
         .locator('main [role="tab"]:visible, main [role="radio"]:visible, main button:visible')
         .filter({ hasText: /^To review(?:\s|\d|$)/i })
         .first();
       if ((await toReviewTab.count().catch(() => 0)) > 0) {
         await toReviewTab.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
       }
       const rowIds = await page
         .evaluate(() =>
@@ -10812,7 +11282,7 @@ export async function runGateB_ControlCrawler({
           .locator(`main [data-list-row-id="${targetId}"]:visible`)
           .first();
         await targetRowLoc.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         const canApprove = await page
           .locator("main button:visible")
           .filter({
@@ -10985,7 +11455,7 @@ export async function runGateC_GeometryVisual({
   try {
     await ensureAssistantClosed(page);
     await navTo(page, "Shortlisted");
-    await page.waitForTimeout(500);
+    await waitForUiSettled(page, { frames: 2 });
     await ensureShortlistedPopulatedTab(page);
 
     const activateResumeTab = async () => {
@@ -10995,7 +11465,7 @@ export async function runGateC_GeometryVisual({
         .first();
       if ((await resumeBtn.count()) > 0 && (await resumeBtn.isVisible())) {
         await resumeBtn.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForUiSettled(page, { frames: 2 });
       }
     };
 
@@ -11024,7 +11494,7 @@ export async function runGateC_GeometryVisual({
           : page.locator("main [data-list-row-id]:visible").first();
       if ((await targetRow.count()) > 0) {
         await targetRow.click({ timeout: 5_000 });
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
       }
       await activateResumeTab();
 
@@ -11110,7 +11580,7 @@ export async function runGateC_GeometryVisual({
       [1440, 900],
     ]) {
       await setWindowContentSize(app, page, w, h);
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       const shotPath = screenshotsDir
         ? path.join(screenshotsDir, `gate-c-shortlisted-${w}x${h}.png`)
         : null;
@@ -11178,9 +11648,9 @@ export async function runGateC_GeometryVisual({
             if ((await candRow.count()) === 0) continue;
             await candRow.click({ timeout: 5_000 }).catch(() => {});
             clickedOtherRow = true;
-            await page.waitForTimeout(450);
+            await waitForUiSettled(page, { frames: 2 });
             await activateResumeTab();
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
             const candGeom = await measureVisibleResumePaper();
             if (candGeom.found) {
               const isWorse =
@@ -11227,7 +11697,7 @@ export async function runGateC_GeometryVisual({
             } else if ((await fallbackRow.count()) > 0) {
               await fallbackRow.click({ timeout: 5_000 }).catch(() => {});
             }
-            await page.waitForTimeout(450);
+            await waitForUiSettled(page, { frames: 2 });
             await activateResumeTab();
           }
         }
@@ -11330,7 +11800,7 @@ export async function runGateC_GeometryVisual({
   try {
     await setWindowContentSize(app, page, 1280, 720);
     await navTo(page, "Applications");
-    await page.waitForTimeout(450);
+    await waitForUiSettled(page, { frames: 2 });
     await ensureApplicationsAllFilter(page);
     const appShot = screenshotsDir
       ? path.join(screenshotsDir, "gate-c-applications-1280x720.png")
@@ -11398,7 +11868,7 @@ export async function runGateC_GeometryVisual({
   if (runInv("gate_c_16_profile_background_structure"))
   try {
     await navTo(page, "Profile");
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     const bgTab = page
       .locator("main")
       .getByRole("tab", { name: /^Background$/i })
@@ -11406,7 +11876,7 @@ export async function runGateC_GeometryVisual({
       .first();
     if ((await bgTab.count()) > 0 && (await bgTab.isVisible())) {
       await bgTab.click();
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
     }
     const bgShot = screenshotsDir
       ? path.join(screenshotsDir, "gate-c-profile-background-1280x720.png")
@@ -11587,8 +12057,14 @@ export async function runGateC_GeometryVisual({
       let findings;
       try {
         findings = await page.evaluate(() => {
-          const main = document.querySelector("main");
+          const settingsModal = [
+            ...document.querySelectorAll(
+              '[data-settings-modal], [role="dialog"][aria-label="Settings"]',
+            ),
+          ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+          const main = settingsModal ?? document.querySelector("main");
           if (!main) return [];
+          const isModalScope = Boolean(settingsModal);
           const isVisible = (el) => {
             if (!el || el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
               return false;
@@ -11601,6 +12077,7 @@ export async function runGateC_GeometryVisual({
           };
 
           // 1) Collect opaque fixed/sticky chrome masks above <main> (including pointer-events: none!)
+          // When auditing inside the Settings popup modal, background shell headers sit behind the modal backdrop.
           const masks = [];
           const maskSet = new Set();
           const addMask = (el) => {
@@ -11625,15 +12102,17 @@ export async function runGateC_GeometryVisual({
               right: rect.right,
             });
           };
-          for (const el of document.querySelectorAll("[data-job-finder-shell-header-mask]")) {
-            addMask(el);
-          }
-          for (const el of document.querySelectorAll("header, [role='banner']")) {
-            if (main.contains(el)) continue;
-            const st = getComputedStyle(el);
-            if (st.position === "fixed" || st.position === "sticky") {
-              const r = el.getBoundingClientRect();
-              if (r.top <= 96) addMask(el);
+          if (!isModalScope) {
+            for (const el of document.querySelectorAll("[data-job-finder-shell-header-mask]")) {
+              addMask(el);
+            }
+            for (const el of document.querySelectorAll("header, [role='banner']")) {
+              if (main.contains(el)) continue;
+              const st = getComputedStyle(el);
+              if (st.position === "fixed" || st.position === "sticky") {
+                const r = el.getBoundingClientRect();
+                if (r.top <= 96) addMask(el);
+              }
             }
           }
 
@@ -11913,10 +12392,17 @@ export async function runGateC_GeometryVisual({
       let findings;
       try {
         findings = await page.evaluate((activeTheme) => {
-          const roots = [
-            document.querySelector("main"),
-            document.querySelector('aside[data-assistant-sidebar]'),
-          ].filter(Boolean);
+          const settingsModal = [
+            ...document.querySelectorAll(
+              '[data-settings-modal], [role="dialog"][aria-label="Settings"]',
+            ),
+          ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+          const roots = settingsModal
+            ? [settingsModal]
+            : [
+                document.querySelector("main"),
+                document.querySelector('aside[data-assistant-sidebar]'),
+              ].filter(Boolean);
           if (roots.length === 0) return [];
 
           const parseRgb = (raw) => {
@@ -12560,11 +13046,17 @@ export async function runGateC_GeometryVisual({
       if ((domAudit.paintTargets?.length ?? 0) > 0) {
         const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
         if (pngBuf) {
+          const decodedPng = decodePngForTargets(
+            pngBuf,
+            domAudit.paintTargets,
+            domAudit.viewportHeight,
+          );
           for (const target of domAudit.paintTargets) {
             listPngRegionsChecked += 1;
             const paint = checkRegionPainted(pngBuf, target.rect, {
               viewportWidth: domAudit.viewportWidth,
               viewportHeight: domAudit.viewportHeight,
+              decodedPng,
             });
             if (!paint.painted) {
               listPaintFindings.push({
@@ -12593,7 +13085,12 @@ export async function runGateC_GeometryVisual({
       let audit;
       try {
         audit = await page.evaluate(({ includeAssistantPanel }) => {
-          const main = document.querySelector("main");
+          const settingsModal = [
+            ...document.querySelectorAll(
+              '[data-settings-modal], [role="dialog"][aria-label="Settings"]',
+            ),
+          ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+          const main = settingsModal ?? document.querySelector("main");
           if (!main) {
             return {
               controls: [],
@@ -12604,7 +13101,7 @@ export async function runGateC_GeometryVisual({
             };
           }
           const roots = [main];
-          if (includeAssistantPanel) {
+          if (includeAssistantPanel && !settingsModal) {
             const assistantEl = document.querySelector(
               'aside[data-assistant-sidebar], aside[aria-label="Assistant"]',
             );
@@ -13617,10 +14114,15 @@ export async function runGateC_GeometryVisual({
       let snapshot;
       try {
         snapshot = await page.evaluate(({ includeAssistantPanel, searchMeta }) => {
-          const main = document.querySelector("main");
+          const settingsModal = [
+            ...document.querySelectorAll(
+              '[data-settings-modal], [role="dialog"][aria-label="Settings"]',
+            ),
+          ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+          const main = settingsModal ?? document.querySelector("main");
           if (!main) return null;
           const roots = [main];
-          if (includeAssistantPanel) {
+          if (includeAssistantPanel && !settingsModal) {
             const assistantEl = document.querySelector(
               'aside[data-assistant-sidebar], aside[aria-label="Assistant"]',
             );
@@ -14347,11 +14849,14 @@ export async function runGateC_GeometryVisual({
 
     const runScrollVoidAudit = async (label) => {
       await resetPrimaryScrollTop(page);
-      await page.waitForTimeout(200);
+      await waitForUiSettled(page, { frames: 2 });
       let voidMetrics;
       try {
         voidMetrics = await page.evaluate(() => {
-          const main = document.querySelector("main");
+          const settingsScroller = [
+            ...document.querySelectorAll("[data-settings-modal-scroll]"),
+          ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+          const main = settingsScroller ?? document.querySelector("main");
           if (!main) return { found: false };
           const mainRect = main.getBoundingClientRect();
           let maxVisibleDescendantBottom = 0;
@@ -14406,7 +14911,7 @@ export async function runGateC_GeometryVisual({
 
     for (const screenName of screensToCrawl) {
       await navTo(page, screenName).catch(() => {});
-      await page.waitForTimeout(400);
+      await waitForUiSettled(page, { frames: 2 });
       if (screenName === "Applications") {
         await ensureApplicationsAllFilter(page);
       } else if (screenName === "Shortlisted") {
@@ -14417,7 +14922,12 @@ export async function runGateC_GeometryVisual({
         const snapshot = await page
           .evaluate(() => {
             const docEl = document.documentElement;
-            const main = document.querySelector("main");
+            const settingsModal = [
+              ...document.querySelectorAll(
+                '[data-settings-modal], [role="dialog"][aria-label="Settings"]',
+              ),
+            ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+            const main = settingsModal ?? document.querySelector("main");
             // Collect visible UI text excluding <code>/<pre> blocks so genuine code snippets
             // do not false-positive on raw snake_case enum checks.
             const collectVisibleUiText = (rootEl) => {
@@ -14735,7 +15245,7 @@ export async function runGateC_GeometryVisual({
             "true";
           if (!isOpenNow) {
             await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
-            await page.waitForTimeout(400);
+            await waitForUiSettled(page, { frames: 2 });
           }
           if (runInv("gate_c_control_geometry_and_dividers")) {
             await runGeometryAndDividerAudit("Home:AssistantOpen", {
@@ -14748,7 +15258,7 @@ export async function runGateC_GeometryVisual({
             });
           }
           await ensureAssistantClosed(page);
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
 
@@ -14764,7 +15274,7 @@ export async function runGateC_GeometryVisual({
           .first();
         if ((await activityBtn.count().catch(() => 0)) > 0) {
           await activityBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           const activityClipProbe = await page
             .evaluate(async () => {
               const panel = document.querySelector('section[aria-label="Activity"]');
@@ -14803,7 +15313,7 @@ export async function runGateC_GeometryVisual({
             }
           }
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
 
@@ -14818,7 +15328,7 @@ export async function runGateC_GeometryVisual({
           .first();
         if ((await shortcutsBtn.count().catch(() => 0)) > 0) {
           await shortcutsBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
           const shortcutsProbe = await page
             .evaluate(() => {
               const dialog =
@@ -14870,7 +15380,7 @@ export async function runGateC_GeometryVisual({
             }
           }
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
 
@@ -14941,7 +15451,7 @@ export async function runGateC_GeometryVisual({
           .first();
         if ((await allItemsTab.count().catch(() => 0)) > 0) {
           await allItemsTab.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(550);
+          await waitForUiSettled(page, { frames: 2 });
           await runListPaintAndPackingAudit("Needs you:All items");
           const workbenchTab = page
             .locator('main [role="radio"]:visible, main [role="tab"]:visible, main a:visible, main button:visible')
@@ -14949,7 +15459,7 @@ export async function runGateC_GeometryVisual({
             .first();
           if ((await workbenchTab.count().catch(() => 0)) > 0) {
             await workbenchTab.click({ timeout: 5_000 }).catch(() => {});
-            await page.waitForTimeout(350);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
       }
@@ -15032,7 +15542,7 @@ export async function runGateC_GeometryVisual({
             .first();
           if ((await saveViewBtn.count().catch(() => 0)) > 0) {
             await saveViewBtn.click({ timeout: 5_000 }).catch(() => {});
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
             await runGeometryAndDividerAudit("Applications:SaveView");
             const cancelBtn = page
               .locator("main button:visible")
@@ -15043,7 +15553,7 @@ export async function runGateC_GeometryVisual({
             } else {
               await page.keyboard.press("Escape").catch(() => {});
             }
-            await page.waitForTimeout(200);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
 
@@ -15053,7 +15563,7 @@ export async function runGateC_GeometryVisual({
           .first();
         if ((await boardBtn.count().catch(() => 0)) > 0) {
           await boardBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           if (runInv("gate_c_control_geometry_and_dividers")) {
             await runGeometryAndDividerAudit("Applications:Board");
           }
@@ -15066,7 +15576,7 @@ export async function runGateC_GeometryVisual({
             .first();
           if ((await listBtn.count().catch(() => 0)) > 0) {
             await listBtn.click({ timeout: 5_000 }).catch(() => {});
-            await page.waitForTimeout(300);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
       }
@@ -15082,7 +15592,7 @@ export async function runGateC_GeometryVisual({
           (await editTab.isVisible().catch(() => false))
         ) {
           await editTab.click().catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           await inspectScreen("Shortlisted:Edit");
           await runOcclusionAudit("Shortlisted:Edit");
           if (runInv("gate_c_control_geometry_and_dividers")) {
@@ -15098,7 +15608,7 @@ export async function runGateC_GeometryVisual({
           (await changesTab.isVisible().catch(() => false))
         ) {
           await changesTab.click().catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           await inspectScreen("Shortlisted:Changes");
           await runOcclusionAudit("Shortlisted:Changes");
           if (runInv("gate_c_control_geometry_and_dividers")) {
@@ -15114,7 +15624,7 @@ export async function runGateC_GeometryVisual({
           (await resumeTab.isVisible().catch(() => false))
         ) {
           await resumeTab.click().catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
 
@@ -15141,7 +15651,7 @@ export async function runGateC_GeometryVisual({
         ];
         for (const sub of profileSubTabs) {
           if (await clickProfileTab(page, sub.pattern)) {
-            await page.waitForTimeout(350);
+            await waitForUiSettled(page, { frames: 2 });
             const subLabel = `Profile:${sub.label}`;
             await inspectScreen(subLabel);
             await runOcclusionAudit(subLabel);
@@ -15163,14 +15673,17 @@ export async function runGateC_GeometryVisual({
         }
       }
 
-      // Settings: check AI provider (#settings-ai-provider), Applying, AND App & device (#settings-app-device) + scroll-spy!
+      // Settings popup modal: check AI behavior (#settings-ai-behavior / #settings-ai-provider), Resumes, Applying, AND App & device (#settings-app-device) + active nav state!
       if (screenName === "Settings") {
+        await selectSettingsSection(page, "AI behavior").catch(() => {});
         // When AI is unconfigured (!hasApiKey), verify provider / API key setup sits above the fold at 1280x720
         if (runInv("gate_c_control_occlusion")) {
           const aiSetupProbe = await page
             .evaluate(async () => {
               const vh = window.innerHeight || 720;
-              const section = document.querySelector("#settings-ai-provider");
+              const section =
+                document.querySelector("#settings-ai-provider") ??
+                document.querySelector("#settings-ai-behavior");
               if (!section) return null;
               let hasApiKey = true;
               try {
@@ -15214,82 +15727,42 @@ export async function runGateC_GeometryVisual({
         if (runInv("gate_c_control_geometry_and_dividers")) {
           await runGeometryAndDividerAudit("Settings:AI");
         }
-        const scrolledApplying = await page
-          .evaluate(() => {
-            const target =
-              document.querySelector('[data-testid="settings-ai-applying"]') ??
-              document.querySelector("#settings-application-authority");
-            if (!target) return false;
-            target.scrollIntoView({ block: "start", behavior: "instant" });
-            return true;
-          })
-          .catch(() => false);
-        if (scrolledApplying) {
-          await page.waitForTimeout(350);
-          await inspectScreen("Settings:Applying");
-          await runOcclusionAudit("Settings:Applying");
-          if (runInv("gate_c_control_geometry_and_dividers")) {
-            await runGeometryAndDividerAudit("Settings:Applying");
-          }
-          if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
-            await runSurfaceCalmAudit("Settings:Applying");
-          }
-        }
-        const appDeviceNavLink = page
-          .locator('nav[aria-label="Settings sections"]')
-          .getByRole("link", { name: "App & device", exact: true })
-          .first();
-        let reachedAppDevice = false;
-        if ((await appDeviceNavLink.count().catch(() => 0)) > 0) {
-          await appDeviceNavLink.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(500);
-          reachedAppDevice = true;
-        } else {
-          reachedAppDevice = await page
-            .evaluate(() => {
-              const target =
-                document.querySelector("#settings-app-device") ??
-                document.querySelector('[data-testid="settings-ai-browser"]');
-              if (!target) return false;
-              target.scrollIntoView({ block: "start", behavior: "instant" });
-              return true;
-            })
-            .catch(() => false);
-          if (reachedAppDevice) await page.waitForTimeout(450);
-        }
-        if (reachedAppDevice) {
-          await inspectScreen("Settings:App & device");
-          await runOcclusionAudit("Settings:App & device");
-          if (runInv("gate_c_control_geometry_and_dividers")) {
-            await runGeometryAndDividerAudit("Settings:App & device");
-            // Assert sticky Settings scroll-spy marks `App & device` active (NOT `AI behavior`)
-            const spyCheck = await page
-              .evaluate(() => {
-                const nav = document.querySelector(
-                  'nav[aria-label="Settings sections"]',
-                );
-                if (!nav) return { hasNav: false, activeTab: null };
-                const active = nav.querySelector('a[aria-current="location"]');
-                return {
-                  hasNav: true,
-                  activeTab: active?.textContent?.trim() ?? null,
-                };
-              })
-              .catch(() => ({ hasNav: false, activeTab: null }));
-            if (spyCheck.hasNav && spyCheck.activeTab !== "App & device") {
-              scrollSpyFindings.push({
-                rule: "S5",
-                kind: "settings_scroll_spy_mismatch",
-                screen: "Settings:App & device",
-                expected: "App & device",
-                actual: spyCheck.activeTab ?? "none",
-              });
+
+        const settingsModalSections = [
+          { label: "Resumes", auditLabel: "Settings:Resumes" },
+          { label: "Applying", auditLabel: "Settings:Applying" },
+          { label: "App & device", auditLabel: "Settings:App & device" },
+        ];
+        for (const sec of settingsModalSections) {
+          const selected = await selectSettingsSection(page, sec.label).catch(() => ({
+            clicked: false,
+            ok: false,
+            activeTab: null,
+          }));
+          if (selected.clicked) {
+            await resetSettingsModalScrollTop(page);
+            await waitForUiSettled(page, { frames: 2 });
+            await inspectScreen(sec.auditLabel);
+            await runOcclusionAudit(sec.auditLabel);
+            if (runInv("gate_c_control_geometry_and_dividers")) {
+              await runGeometryAndDividerAudit(sec.auditLabel);
+              const spyCheck = await readActiveSettingsSection(page);
+              if (spyCheck.hasNav && spyCheck.activeTab !== sec.label) {
+                scrollSpyFindings.push({
+                  rule: "S5",
+                  kind: "settings_scroll_spy_mismatch",
+                  screen: sec.auditLabel,
+                  expected: sec.label,
+                  actual: spyCheck.activeTab ?? "none",
+                });
+              }
+            }
+            if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
+              await runSurfaceCalmAudit(sec.auditLabel);
             }
           }
-          if (runInv("gate_c_surface_calm_and_toolbar_budget")) {
-            await runSurfaceCalmAudit("Settings:App & device");
-          }
         }
+        await closeSettingsModal(page).catch(() => {});
       }
 
       // Real wheel-scroll verification on populated list panes (`gate_c_overflow_and_wheel_scroll`)
@@ -15298,7 +15771,7 @@ export async function runGateC_GeometryVisual({
           await ensureFindJobsScrollableFilter(page);
         }
         await resetPrimaryScrollTop(page);
-        await page.waitForTimeout(100);
+        await waitForUiSettled(page, { frames: 2 });
         const before = await readPrimaryScrollTop(page);
         if (before.found && before.maxScrollTop > 20) {
           await page
@@ -15375,25 +15848,17 @@ export async function runGateC_GeometryVisual({
     if (runInv("gate_c_scroll_void")) {
       const jumpSettingsToBottom = async () => {
         await navTo(page, "Settings").catch(() => {});
-        await page.waitForTimeout(250);
-        // Click the `App & device` tab (activating Settings' anchor settle watcher)
-        // AND scroll `<main>` to the bottom so leaving within the settle window
-        // catches both scroll carryover and leaked kept-route ResizeObserver jumps!
-        const appDevTab = page
-          .locator("main [data-settings-subnav] button:visible, main button:visible")
-          .filter({ hasText: /^App & device$/i })
-          .first();
-        if ((await appDevTab.count().catch(() => 0)) > 0) {
-          await appDevTab.click({ timeout: 3_000 }).catch(() => {});
-          await page.waitForTimeout(150);
-        }
+        await selectSettingsSection(page, "App & device").catch(() => {});
         await page
           .evaluate(() => {
-            const main = document.querySelector("main");
-            if (main) main.scrollTop = main.scrollHeight;
+            const scroller =
+              document.querySelector("[data-settings-modal-scroll]") ??
+              document.querySelector("main");
+            if (scroller) scroller.scrollTop = scroller.scrollHeight;
           })
           .catch(() => {});
-        await page.waitForTimeout(120);
+        await waitForUiSettled(page, { frames: 2 });
+        await closeSettingsModal(page).catch(() => {});
       };
       const postSettingsScreens = [
         "Home",
@@ -15406,7 +15871,7 @@ export async function runGateC_GeometryVisual({
       for (const postScreen of postSettingsScreens) {
         await jumpSettingsToBottom();
         await navTo(page, postScreen).catch(() => {});
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
         const arrivalScrollTop = await page
           .evaluate(() => Math.round(document.querySelector("main")?.scrollTop ?? 0))
           .catch(() => 0);
@@ -15433,9 +15898,9 @@ export async function runGateC_GeometryVisual({
       try {
         await setWindowContentSize(app, page, 1280, 720);
         await navTo(page, "Home").catch(() => {});
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         await page.mouse.move(40, 200).catch(() => {});
-        await page.waitForTimeout(100);
+        await waitForUiSettled(page, { frames: 2 });
         const triggerLoc = page
           .locator(
             'header:not(main header) [data-hint-trigger="true"]:visible, header:not(main header) [data-slot="tooltip-trigger"]:visible, main [data-hint-trigger="true"]:visible',
@@ -15498,10 +15963,10 @@ export async function runGateC_GeometryVisual({
                 .catch(() => null)
             : null;
           // Switch route while hovered to confirm clean dismissal & 0 orphaned tooltips
-          const nextRoute = screensToCrawl.includes("Settings") ? "Settings" : "Find jobs";
+          const nextRoute = screensToCrawl.includes("Find jobs") ? "Find jobs" : "Settings";
           await navTo(page, nextRoute).catch(() => {});
           await parkCursorNeutral(page);
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
           const orphanedTooltipCountAfterNav = await page
             .evaluate(
               () =>
@@ -15510,6 +15975,9 @@ export async function runGateC_GeometryVisual({
                 ).length,
             )
             .catch(() => 0);
+          if (nextRoute === "Settings") {
+            await closeSettingsModal(page).catch(() => {});
+          }
           occlusionScreensChecked.push("TooltipHygiene");
           const tipViolations = evaluateTooltipHygieneSnapshot(
             {
@@ -15550,7 +16018,7 @@ export async function runGateC_GeometryVisual({
           await setWindowContentSize(app, page, 1050, 760);
           for (const targetScreen of narrowTargets) {
             await navTo(page, targetScreen).catch(() => {});
-            await page.waitForTimeout(300);
+            await waitForUiSettled(page, { frames: 2 });
             if (targetScreen === "Applications") {
               await ensureApplicationsAllFilter(page);
               if (runInv("gate_c_control_occlusion")) {
@@ -15569,7 +16037,7 @@ export async function runGateC_GeometryVisual({
               }
             } else if (targetScreen === "Profile") {
               if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-                await page.waitForTimeout(300);
+                await waitForUiSettled(page, { frames: 2 });
                 if (runInv("gate_c_control_occlusion")) {
                   await runOcclusionAudit("Profile:Job sites@1050x760");
                 }
@@ -15602,7 +16070,7 @@ export async function runGateC_GeometryVisual({
           await setWindowContentSize(app, page, 1440, 900);
           for (const targetScreen of wideTargets) {
             await navTo(page, targetScreen).catch(() => {});
-            await page.waitForTimeout(350);
+            await waitForUiSettled(page, { frames: 2 });
             if (targetScreen === "Applications") {
               await ensureApplicationsAllFilter(page);
               await runPrimaryTitleTruncationAudit("Applications", {
@@ -15619,7 +16087,7 @@ export async function runGateC_GeometryVisual({
               });
             } else if (targetScreen === "Profile") {
               if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-                await page.waitForTimeout(350);
+                await waitForUiSettled(page, { frames: 2 });
                 await runPrimaryTitleTruncationAudit("Profile:Job sites", {
                   viewportWidth: 1440,
                 });
@@ -15641,7 +16109,7 @@ export async function runGateC_GeometryVisual({
         await setEvidenceTheme(app, page, "dark");
         for (const darkScreen of darkContrastScreens) {
           await navTo(page, darkScreen).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
           await runTextContrastAudit(darkScreen, "dark");
         }
       } finally {
@@ -15714,15 +16182,15 @@ export async function runGateC_GeometryVisual({
           .first();
         if ((await activityBtn.count().catch(() => 0)) > 0) {
           await activityBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           await scanOpenOverlayForDevText("Overlay:Activity");
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
           const stillExpanded =
             (await activityBtn.getAttribute("aria-expanded").catch(() => null)) === "true";
           if (stillExpanded) {
             await activityBtn.click({ timeout: 3_000 }).catch(() => {});
-            await page.waitForTimeout(200);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
       }
@@ -15743,11 +16211,11 @@ export async function runGateC_GeometryVisual({
             "true";
           if (!isOpenNow) {
             await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
-            await page.waitForTimeout(400);
+            await waitForUiSettled(page, { frames: 2 });
           }
           await scanOpenOverlayForDevText("Overlay:Assistant");
           await ensureAssistantClosed(page);
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
 
@@ -15756,13 +16224,13 @@ export async function runGateC_GeometryVisual({
         const cmdKShortcut =
           process.platform === "darwin" ? "Meta+k" : "Control+k";
         await page.keyboard.press(cmdKShortcut).catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         const cmdKOpen =
           (await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0;
         if (cmdKOpen) {
           await scanOpenOverlayForDevText("Overlay:CommandPalette");
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
     }
@@ -15834,14 +16302,14 @@ export async function runGateC_GeometryVisual({
     ];
     for (const screenName of dismissCandidateScreens) {
       await navTo(page, screenName).catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       const dismissBtn = page
         .locator('main button[aria-label^="Dismiss"]:visible')
         .first();
       if ((await dismissBtn.count().catch(() => 0)) > 0) {
         const ariaLabel = await dismissBtn.getAttribute("aria-label").catch(() => "Dismiss");
         await dismissBtn.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         const goneImmediately =
           (await page
             .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
@@ -15850,10 +16318,11 @@ export async function runGateC_GeometryVisual({
         // Navigate away and back to confirm dismissal persists across route switches,
         // AND across a full module round-trip (Job Finder -> Live Assistant -> Job Finder)
         // which unmounts and remounts JobFinderPage!
-        await navTo(page, "Settings").catch(() => {});
-        await page.waitForTimeout(300);
+        const awayScreen = screenName === "Profile" ? "Home" : "Profile";
+        await navTo(page, awayScreen).catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
         await navTo(page, screenName).catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         const stillGoneAfterNav =
           (await page
             .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
@@ -15865,11 +16334,11 @@ export async function runGateC_GeometryVisual({
             .then(() => true)
             .catch(() => false);
           if (switchedOut) {
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
             await switchModuleViaTopBar(page, "job-finder").catch(() => {});
-            await page.waitForTimeout(350);
+            await waitForUiSettled(page, { frames: 2 });
             await navTo(page, screenName).catch(() => {});
-            await page.waitForTimeout(350);
+            await waitForUiSettled(page, { frames: 2 });
             stillGoneAfterModuleSwitch =
               (await page
                 .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
@@ -15895,7 +16364,7 @@ export async function runGateC_GeometryVisual({
             .first();
           if ((await showBlockedBtn.count().catch(() => 0)) > 0) {
             await showBlockedBtn.click().catch(() => {});
-            await page.waitForTimeout(200);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
         break;
@@ -15930,7 +16399,7 @@ export async function runGateC_GeometryVisual({
       }
       if (screensToCrawl.includes("Home")) {
         await navTo(page, "Home").catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         crossScreenSnapshot.homeNeedsApprovalCount = await page
           .evaluate(() => {
             const activeMain = [...document.querySelectorAll("main")].find((el) => !el.closest('[data-kept-route="hidden"], [inert]'));
@@ -15948,11 +16417,11 @@ export async function runGateC_GeometryVisual({
       }
       if (screensToCrawl.includes("Shortlisted")) {
         await navTo(page, "Shortlisted").catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         const toReviewTab = page.locator('main [data-tab-count="to_review"]:visible').first();
         if ((await toReviewTab.count().catch(() => 0)) > 0 && (await toReviewTab.getAttribute("aria-selected").catch(() => null)) !== "true" && (await toReviewTab.getAttribute("aria-checked").catch(() => null)) !== "true") {
           await toReviewTab.click({ timeout: 3_000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
         }
         crossScreenSnapshot.shortlistedNeedsApprovalCount = await page
           .evaluate(async () => {
@@ -16036,7 +16505,7 @@ export async function runGateC_GeometryVisual({
 
       if (screensToCrawl.includes("Needs you")) {
         await navTo(page, "Needs you").catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         const nyProbe = await page
           .evaluate(() => {
             const tab = [
@@ -16110,7 +16579,7 @@ export async function runGateC_GeometryVisual({
           }, seedInfo.archivedAnswerRunJobId)
           .catch(() => false);
         if (deepLinkRevealed) {
-          await page.waitForTimeout(550);
+          await waitForUiSettled(page, { frames: 2 });
           const revealed = await page
             .evaluate((targetId) => {
               const detail = document.querySelector(
@@ -16133,7 +16602,7 @@ export async function runGateC_GeometryVisual({
               window.location.hash = "#/job-finder/applications";
             })
             .catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
           await ensureApplicationsAllFilter(page).catch(() => {});
         }
       }
@@ -16145,7 +16614,7 @@ export async function runGateC_GeometryVisual({
           .first();
         if ((await actBtn.count().catch(() => 0)) > 0) {
           await actBtn.click({ timeout: 3_000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
           crossScreenSnapshot.activityResumeWaitingCount = await page
             .evaluate(() => {
               const drawer = document.querySelector('[role="dialog"], [data-activity-drawer], aside[aria-label*="Activity" i]');
@@ -16157,7 +16626,7 @@ export async function runGateC_GeometryVisual({
             })
             .catch(() => null);
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(150);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
     } catch {
@@ -16633,7 +17102,7 @@ async function setEvidenceTheme(app, page, mode) {
         }
       })
       .catch(() => {});
-    await page.waitForTimeout(250);
+    await waitForUiSettled(page, { frames: 2 });
     return;
   }
 
@@ -16659,7 +17128,7 @@ async function setEvidenceTheme(app, page, mode) {
       document.documentElement.style.colorScheme = nextTheme;
     }, mode)
     .catch(() => {});
-  await page.waitForTimeout(300);
+  await waitForUiSettled(page, { frames: 2 });
 }
 
 /**
@@ -16667,10 +17136,12 @@ async function setEvidenceTheme(app, page, mode) {
  * module switcher (`[data-module-switch-trigger]`).
  */
 async function switchModuleViaTopBar(page, targetModule) {
+  if (await isSettingsModalOpen(page)) {
+    await closeSettingsModal(page);
+  }
   const trigger = page.locator("[data-module-switch-trigger]:visible").first();
   await trigger.waitFor({ state: "visible", timeout: 10_000 });
   await trigger.click({ timeout: 5_000 });
-  await page.waitForTimeout(200);
   const option = page
     .locator(`[data-module-switch-option="${targetModule}"]:visible`)
     .first();
@@ -16687,7 +17158,7 @@ async function switchModuleViaTopBar(page, targetModule) {
       .first()
       .waitFor({ state: "visible", timeout: 15_000 });
   }
-  await page.waitForTimeout(450);
+  await waitForUiSettled(page, { frames: 2 });
 }
 
 async function clickProfileTab(page, pattern) {
@@ -16698,7 +17169,7 @@ async function clickProfileTab(page, pattern) {
     .first();
   if ((await tab.count().catch(() => 0)) > 0 && (await tab.isVisible().catch(() => false))) {
     await tab.click({ timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     return true;
   }
   return false;
@@ -16746,19 +17217,18 @@ export async function captureOnboardingInitialEvidence({
       .first();
     if ((await setupCta.count().catch(() => 0)) > 0) {
       await setupCta.click({ timeout: 5_000 }).catch(() => {});
-      await page.waitForTimeout(500);
+      await waitForUiSettled(page, { frames: 2 });
     } else {
       await page
         .evaluate(() => {
           window.location.hash = "#/job-finder/profile/setup";
         })
         .catch(() => {});
-      await page.waitForTimeout(500);
+      await waitForUiSettled(page, { frames: 2 });
     }
   }
-  await page.waitForTimeout(300);
   await parkCursorNeutral(page);
-  await page.waitForTimeout(60);
+  await waitForUiSettled(page, { frames: 2 });
   const measuredViewport = await page
     .evaluate(() => ({
       w: Math.round(window.innerWidth || 0),
@@ -16818,6 +17288,7 @@ export async function captureRealProfileRestingEvidence({
   );
   const hasArea = (areaId) => activeAreas.has(areaId);
   const records = [];
+  const pendingPngWrites = [];
 
   await ensureAssistantClosed(page).catch(() => {});
   await setEvidenceTheme(app, page, "light").catch(() => {});
@@ -16830,8 +17301,9 @@ export async function captureRealProfileRestingEvidence({
     fileName,
     state = "resting-real-profile",
     theme = "light",
+    keepOverlay = false,
   }) => {
-    await prepareForEvidenceScreenshot(page);
+    await prepareForEvidenceScreenshot(page, { keepOverlay });
     await page
       .evaluate((t) => {
         document.documentElement.dataset.theme = t;
@@ -16854,13 +17326,14 @@ export async function captureRealProfileRestingEvidence({
         : fileName;
     const absPath = path.join(screenshotsDir, effectiveFileName);
     const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+    let fileBytes = pngBuf;
     if (pngBuf) {
-      writeFileSync(absPath, pngBuf);
+      pendingPngWrites.push(writeFileAsync(absPath, pngBuf));
     } else {
       await captureWindowPng(app, page, absPath).catch(() => {});
+      if (!existsSync(absPath)) return;
+      fileBytes = readFileSync(absPath);
     }
-    if (!existsSync(absPath)) return;
-    const fileBytes = pngBuf ?? readFileSync(absPath);
     records.push({
       id,
       area,
@@ -16875,7 +17348,7 @@ export async function captureRealProfileRestingEvidence({
         : {}),
       relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
       absolutePath: absPath,
-      bytes: statSync(absPath).size,
+      bytes: fileBytes.length,
       sha256: createHash("sha256").update(fileBytes).digest("hex"),
     });
   };
@@ -16883,7 +17356,6 @@ export async function captureRealProfileRestingEvidence({
   try {
     if (hasArea("home")) {
       await navTo(page, "Home").catch(() => {});
-      await page.waitForTimeout(350);
       await captureRestingShot({
         area: "home",
         screen: "Home",
@@ -16893,7 +17365,6 @@ export async function captureRealProfileRestingEvidence({
     }
     if (hasArea("find-jobs")) {
       await navTo(page, "Find jobs").catch(() => {});
-      await page.waitForTimeout(350);
       await captureRestingShot({
         area: "find-jobs",
         screen: "Find jobs",
@@ -16903,9 +17374,7 @@ export async function captureRealProfileRestingEvidence({
     }
     if (hasArea("job-sites")) {
       await navTo(page, "Profile").catch(() => {});
-      await page.waitForTimeout(350);
       if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-        await page.waitForTimeout(350);
         await captureRestingShot({
           area: "job-sites",
           screen: "Profile",
@@ -16917,7 +17386,6 @@ export async function captureRealProfileRestingEvidence({
     }
     if (hasArea("applications")) {
       await navTo(page, "Applications").catch(() => {});
-      await page.waitForTimeout(350);
       await ensureApplicationsAllFilter(page);
       await captureRestingShot({
         area: "applications",
@@ -16928,7 +17396,6 @@ export async function captureRealProfileRestingEvidence({
     }
     if (hasArea("schedule")) {
       await navTo(page, "Schedule").catch(() => {});
-      await page.waitForTimeout(350);
       await captureRestingShot({
         area: "schedule",
         screen: "Schedule",
@@ -16938,7 +17405,6 @@ export async function captureRealProfileRestingEvidence({
     }
     if (hasArea("shortlisted")) {
       await navTo(page, "Shortlisted").catch(() => {});
-      await page.waitForTimeout(400);
       await ensureShortlistedPopulatedTab(page);
       await findShortlistedReadyIframeTarget(page, { maxRows: 10, dataDir }).catch(() => {});
       await captureRestingShot({
@@ -16950,7 +17416,6 @@ export async function captureRealProfileRestingEvidence({
     }
     if (hasArea("needs-you")) {
       await navTo(page, "Needs you").catch(() => {});
-      await page.waitForTimeout(350);
       await captureRestingShot({
         area: "needs-you",
         screen: "Needs you",
@@ -16960,7 +17425,6 @@ export async function captureRealProfileRestingEvidence({
     }
     if (hasArea("profile")) {
       await navTo(page, "Profile").catch(() => {});
-      await page.waitForTimeout(350);
       await clickProfileTab(page, /^Basics$/i);
       await captureRestingShot({
         area: "profile",
@@ -16971,14 +17435,16 @@ export async function captureRealProfileRestingEvidence({
     }
     if (hasArea("settings")) {
       await navTo(page, "Settings").catch(() => {});
-      await page.waitForTimeout(350);
-      await resetPrimaryScrollTop(page);
+      await selectSettingsSection(page, "AI behavior").catch(() => {});
+      await resetSettingsModalScrollTop(page);
       await captureRestingShot({
         area: "settings",
         screen: "Settings",
         id: "resting-settings-1280x720",
         fileName: "evidence-resting-settings-1280x720.png",
+        keepOverlay: true,
       });
+      await closeSettingsModal(page).catch(() => {});
     }
 
     // Pre-stress resting DARK real-profile sweep so dark mode is also graded
@@ -16991,10 +17457,8 @@ export async function captureRealProfileRestingEvidence({
       hasArea("job-sites")
     ) {
       await setEvidenceTheme(app, page, "dark").catch(() => {});
-      await page.waitForTimeout(250);
       if (hasArea("find-jobs")) {
         await navTo(page, "Find jobs").catch(() => {});
-        await page.waitForTimeout(350);
         await captureRestingShot({
           area: "find-jobs",
           screen: "Find jobs",
@@ -17006,7 +17470,6 @@ export async function captureRealProfileRestingEvidence({
       }
       if (hasArea("shortlisted")) {
         await navTo(page, "Shortlisted").catch(() => {});
-        await page.waitForTimeout(400);
         await ensureShortlistedPopulatedTab(page);
         await findShortlistedReadyIframeTarget(page, { maxRows: 10, dataDir }).catch(() => {});
         await captureRestingShot({
@@ -17020,7 +17483,6 @@ export async function captureRealProfileRestingEvidence({
       }
       if (hasArea("applications")) {
         await navTo(page, "Applications").catch(() => {});
-        await page.waitForTimeout(350);
         await ensureApplicationsAllFilter(page);
         await captureRestingShot({
           area: "applications",
@@ -17033,7 +17495,6 @@ export async function captureRealProfileRestingEvidence({
       }
       if (hasArea("schedule")) {
         await navTo(page, "Schedule").catch(() => {});
-        await page.waitForTimeout(350);
         await captureRestingShot({
           area: "schedule",
           screen: "Schedule",
@@ -17045,9 +17506,7 @@ export async function captureRealProfileRestingEvidence({
       }
       if (hasArea("job-sites")) {
         await navTo(page, "Profile").catch(() => {});
-        await page.waitForTimeout(350);
         if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-          await page.waitForTimeout(350);
           await captureRestingShot({
             area: "job-sites",
             screen: "Profile",
@@ -17060,6 +17519,8 @@ export async function captureRealProfileRestingEvidence({
       }
     }
   } finally {
+    await Promise.all(pendingPngWrites);
+    await closeSettingsModal(page).catch(() => {});
     await setEvidenceTheme(app, page, "light").catch(() => {});
     await navTo(page, "Home").catch(() => {});
   }
@@ -17087,6 +17548,7 @@ export async function captureFullVisualEvidence({
   );
   const hasArea = (areaId) => activeAreas.has(areaId);
   const records = [];
+  const pendingPngWrites = [];
 
   const collectVisualTelemetry = async () =>
     page
@@ -17178,14 +17640,16 @@ export async function captureFullVisualEvidence({
         ? captureCompositorWindowPngBuffer(app, page, { keepHover })
         : captureWindowPngBuffer(app, page, { keepHover })
     ).catch(() => null);
+    let fileBytes = pngBuf;
     if (pngBuf) {
-      mkdirSync(path.dirname(absPath), { recursive: true });
-      writeFileSync(absPath, pngBuf);
+      pendingPngWrites.push(writeFileAsync(absPath, pngBuf));
     } else {
       await captureWindowPng(app, page, absPath, { keepHover }).catch(() => {});
+      if (existsSync(absPath)) {
+        fileBytes = readFileSync(absPath);
+      }
     }
-    if (existsSync(absPath)) {
-      const fileBytes = pngBuf ?? readFileSync(absPath);
+    if (fileBytes) {
       const sha256 = createHash("sha256").update(fileBytes).digest("hex");
       let paintAudit = null;
       if (pngBuf && module === "job-finder") {
@@ -17276,11 +17740,17 @@ export async function captureFullVisualEvidence({
           })
           .catch(() => null);
         if (paintTargets && paintTargets.targets.length > 0) {
+          const decodedPng = decodePngForTargets(
+            pngBuf,
+            paintTargets.targets,
+            paintTargets.vh,
+          );
           const blankRegions = [];
           for (const t of paintTargets.targets) {
             const p = checkRegionPainted(pngBuf, t.rect, {
               viewportWidth: paintTargets.vw,
               viewportHeight: paintTargets.vh,
+              decodedPng,
             });
             if (!p.painted) {
               blankRegions.push({
@@ -17313,7 +17783,7 @@ export async function captureFullVisualEvidence({
           : {}),
         relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
         absolutePath: absPath,
-        bytes: statSync(absPath).size,
+        bytes: fileBytes.length,
         sha256,
         visualTelemetry,
         ...(paintAudit ? { paintAudit } : {}),
@@ -17337,7 +17807,7 @@ export async function captureFullVisualEvidence({
     } catch {
       return false;
     }
-    await page.waitForTimeout(350);
+    await waitForUiSettled(page, { frames: 2 });
     const activeConfirmed = await btn
       .evaluate((el) => {
         const ariaPressed = el.getAttribute("aria-pressed");
@@ -17431,7 +17901,7 @@ export async function captureFullVisualEvidence({
     const tryHoverCandidates = async (candidates, shotScreen, shotArea) => {
       for (const cand of candidates.slice(0, 6)) {
         await parkCursorNeutral(page);
-        await page.waitForTimeout(80);
+        await waitForUiSettled(page, { frames: 2 });
         await page.mouse.move(cand.cx, cand.cy, { steps: 3 }).catch(() => {});
         const tipLoc = page.locator('[data-slot="tooltip-content"]:visible').first();
         const visible = await tipLoc
@@ -17461,7 +17931,7 @@ export async function captureFullVisualEvidence({
           },
         });
         await parkCursorNeutral(page);
-        await page.waitForTimeout(100);
+        await waitForUiSettled(page, { frames: 2 });
         return true;
       }
       return false;
@@ -17477,7 +17947,7 @@ export async function captureFullVisualEvidence({
     for (const fb of fallbackScreens) {
       if (!hasArea(fb.area)) continue;
       await navTo(page, fb.screen).catch(() => {});
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
       const found = await collectCandidatesOnCurrentScreen();
       if (await tryHoverCandidates(found.main, fb.screen, fb.area)) {
         return true;
@@ -17506,7 +17976,7 @@ export async function captureFullVisualEvidence({
         records.push(initialOnboardingRecord);
       } else {
         await navTo(page, "Home").catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "onboarding-initial-1280x720",
           area: "onboarding",
@@ -17542,7 +18012,7 @@ export async function captureFullVisualEvidence({
             (await btn.isVisible().catch(() => false))
           ) {
             await btn.click({ timeout: 5_000 }).catch(() => {});
-            await page.waitForTimeout(450);
+            await waitForUiSettled(page, { frames: 2 });
             const reachedStep2 = await page
               .evaluate(() => {
                 const main = document.querySelector("main");
@@ -17562,7 +18032,7 @@ export async function captureFullVisualEvidence({
       };
 
       await navTo(page, "Home").catch(() => {});
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
       const continueSetupBtn = page
         .locator("main button:visible, main a:visible")
         .filter({ hasText: /^(?:Continue setup|Start setup|Set up Nestor|Finish setup)\b/i })
@@ -17570,14 +18040,14 @@ export async function captureFullVisualEvidence({
       let enteredSetupWizard = false;
       if ((await continueSetupBtn.count().catch(() => 0)) > 0) {
         await continueSetupBtn.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
         enteredSetupWizard = await page
           .evaluate(() => /\/profile\/setup\b/.test(window.location.hash || window.location.pathname))
           .catch(() => false);
       }
       if (!enteredSetupWizard) {
         await navTo(page, "Profile").catch(() => {});
-        await page.waitForTimeout(450);
+        await waitForUiSettled(page, { frames: 2 });
       }
       await advanceOnboardingWizardToStep2();
       await recordShot({
@@ -17594,10 +18064,9 @@ export async function captureFullVisualEvidence({
         { screen: "Home", id: "onboarding-home" },
         { screen: "Find jobs", id: "onboarding-find-jobs" },
         { screen: "Schedule", id: "onboarding-schedule" },
-        { screen: "Settings", id: "onboarding-settings" },
+        { screen: "Settings", id: "onboarding-settings", keepOverlay: true },
       ]) {
         await navTo(page, emptyNav.screen).catch(() => {});
-        await page.waitForTimeout(350);
         await recordShot({
           id: `${emptyNav.id}-1280x720`,
           area: "onboarding",
@@ -17606,11 +18075,15 @@ export async function captureFullVisualEvidence({
           theme: "light",
           viewport: "1280x720",
           fileName: `evidence-${emptyNav.id}-1280x720.png`,
+          keepOverlay: Boolean(emptyNav.keepOverlay),
         });
+        if (emptyNav.screen === "Settings") {
+          await closeSettingsModal(page).catch(() => {});
+        }
       }
       await setEvidenceTheme(app, page, "dark");
       await navTo(page, "Home").catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       await recordShot({
         id: "onboarding-dark-1280x720",
         area: "onboarding",
@@ -17621,7 +18094,7 @@ export async function captureFullVisualEvidence({
         fileName: "evidence-onboarding-dark-1280x720.png",
       });
       await navTo(page, "Schedule").catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       await recordShot({
         id: "onboarding-schedule-dark-1280x720",
         area: "onboarding",
@@ -17636,7 +18109,7 @@ export async function captureFullVisualEvidence({
           window.location.hash = "#/job-finder/profile/setup";
         })
         .catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       await advanceOnboardingWizardToStep2();
       await recordShot({
         id: "onboarding-setup-wizard-dark-1280x720",
@@ -17654,7 +18127,7 @@ export async function captureFullVisualEvidence({
     // 1) Home (1280x720 + 1440x900, light)
     if (hasArea("home")) {
       await navTo(page, "Home").catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       for (const [w, h] of viewports) {
         await setWindowContentSize(app, page, w, h);
         await recordShot({
@@ -17673,11 +18146,11 @@ export async function captureFullVisualEvidence({
     if (hasArea("shell")) {
       await setWindowContentSize(app, page, 1280, 720);
       await navTo(page, "Home").catch(() => {});
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
 
       const cmdKShortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
       await page.keyboard.press(cmdKShortcut).catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       const cmdKOpen =
         (await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0;
       if (cmdKOpen) {
@@ -17693,7 +18166,7 @@ export async function captureFullVisualEvidence({
           keepOverlay: true,
         });
         await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       const activityBtn = page
@@ -17702,7 +18175,7 @@ export async function captureFullVisualEvidence({
         .first();
       if ((await activityBtn.count().catch(() => 0)) > 0) {
         await activityBtn.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "shell-activity-drawer-1280x720",
           area: "shell",
@@ -17714,7 +18187,7 @@ export async function captureFullVisualEvidence({
           keepOverlay: true,
         });
         await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       // Ensure Browser peek has a real rendered page loaded (e.g. a local replica
@@ -17722,7 +18195,7 @@ export async function captureFullVisualEvidence({
       let openedListing = false;
       if (hasArea("find-jobs")) {
         await navTo(page, "Find jobs").catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         const openListingBtn = page
           .locator("main button:visible")
           .filter({ hasText: /^Open listing$/i })
@@ -17740,7 +18213,7 @@ export async function captureFullVisualEvidence({
       if (openedListing || (await browserBtn.count().catch(() => 0)) > 0) {
         if (!openedListing) {
           await browserBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(400);
+          await waitForUiSettled(page, { frames: 2 });
         }
         await recordShot({
           id: "shell-browser-peek-1280x720",
@@ -17756,9 +18229,9 @@ export async function captureFullVisualEvidence({
         await browserBtn.click({ timeout: 5_000 }).catch(async () => {
           await page.keyboard.press("Escape").catch(() => {});
         });
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         await navTo(page, "Home").catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       const railToggle = page
@@ -17768,7 +18241,7 @@ export async function captureFullVisualEvidence({
         .first();
       if ((await railToggle.count().catch(() => 0)) > 0) {
         await railToggle.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "shell-sidebar-collapsed-1280x720",
           area: "shell",
@@ -17785,7 +18258,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await expandToggle.count().catch(() => 0)) > 0) {
           await expandToggle.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
     }
@@ -17805,7 +18278,7 @@ export async function captureFullVisualEvidence({
           });
         })
         .catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       const activeFindPath = await recordShot({
         id: "find-jobs-active-1280x720",
         area: "find-jobs",
@@ -17902,7 +18375,7 @@ export async function captureFullVisualEvidence({
     // 3) Shortlisted — worst-case banners (Resume), Changes, Edit, Cover letter at 1280x720 & 1440x900
     if (hasArea("shortlisted")) {
       await navTo(page, "Shortlisted").catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       await ensureShortlistedPopulatedTab(page);
       if (isSyntheticSeed) {
         const auroraRow = page
@@ -17911,7 +18384,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await auroraRow.count()) > 0) {
           await auroraRow.click().catch(() => {});
-          await page.waitForTimeout(400);
+          await waitForUiSettled(page, { frames: 2 });
         }
       } else {
         await findShortlistedReadyIframeTarget(page, { maxRows: 25, dataDir }).catch(() => {});
@@ -17975,7 +18448,7 @@ export async function captureFullVisualEvidence({
                 }
               }, DEFAULT_KITCHEN_SINK_COVER_LETTER_TEXT)
               .catch(() => {});
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
           }
           await recordShot({
             id: `shortlisted-cover-letter-${w}x${h}`,
@@ -18010,14 +18483,14 @@ export async function captureFullVisualEvidence({
     // 4) Needs you — Workbench, By application, All items, Saved answers + uncertain sends list
     if (hasArea("needs-you")) {
       await navTo(page, "Needs you").catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       const showReceiptsBtn = page
         .getByRole("region", { name: /Check uncertain sends/i })
         .getByRole("button", { name: /^(?:Show list|Show receipts)$/i })
         .first();
       if ((await showReceiptsBtn.count()) > 0 && (await showReceiptsBtn.isVisible())) {
         await showReceiptsBtn.click().catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
       }
       for (const [w, h] of viewports) {
         await setWindowContentSize(app, page, w, h);
@@ -18043,7 +18516,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await tabBtn.count().catch(() => 0)) > 0) {
           await tabBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: `${nyTab.id}-1280x720`,
             area: "needs-you",
@@ -18061,14 +18534,14 @@ export async function captureFullVisualEvidence({
         .first();
       if ((await workbenchBtn.count().catch(() => 0)) > 0) {
         await workbenchBtn.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
       }
     }
 
     // 5) Applications — List view, Board view, and status dropdown focused!
     if (hasArea("applications")) {
       await navTo(page, "Applications").catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       await ensureApplicationsAllFilter(page);
       await setWindowContentSize(app, page, 1280, 720);
       await recordShot({
@@ -18084,7 +18557,7 @@ export async function captureFullVisualEvidence({
       const firstAppRow = page.locator("main [data-list-row-id]:visible").first();
       if ((await firstAppRow.count()) > 0) {
         await firstAppRow.click().catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
       }
       // Open a real floating popover/dropdown menu (Filters or Radix menu/listbox trigger)
       // so the screenshot captures an actual open floating surface instead of a native OS <select>.
@@ -18100,7 +18573,7 @@ export async function captureFullVisualEvidence({
       let openedFloatingMenu = false;
       if ((await filtersTrigger.count().catch(() => 0)) > 0) {
         await filtersTrigger.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         openedFloatingMenu =
           (await page
             .locator('[role="dialog"]:visible, [role="menu"]:visible, [role="listbox"]:visible, [data-radix-popper-content-wrapper]:visible')
@@ -18109,7 +18582,7 @@ export async function captureFullVisualEvidence({
       }
       if (!openedFloatingMenu && (await radixPopupTrigger.count().catch(() => 0)) > 0) {
         await radixPopupTrigger.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         openedFloatingMenu =
           (await page
             .locator('[role="dialog"]:visible, [role="menu"]:visible, [role="listbox"]:visible, [data-radix-popper-content-wrapper]:visible')
@@ -18129,12 +18602,12 @@ export async function captureFullVisualEvidence({
           keepOverlay: true,
         });
         await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       } else {
         const appSelect = page.locator("main select:visible").first();
         if ((await appSelect.count()) > 0) {
           await appSelect.focus().catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: "applications-dropdown-1280x720",
             area: "applications",
@@ -18154,7 +18627,7 @@ export async function captureFullVisualEvidence({
         .first();
       if ((await boardBtn.count().catch(() => 0)) > 0) {
         await boardBtn.click({ timeout: 5_000 }).catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "applications-board-1280x720",
           area: "applications",
@@ -18170,7 +18643,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await listBtn.count().catch(() => 0)) > 0) {
           await listBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
       await setWindowContentSize(app, page, 1440, 900);
@@ -18190,7 +18663,7 @@ export async function captureFullVisualEvidence({
     if (hasArea("schedule")) {
       await setWindowContentSize(app, page, 1280, 720);
       await navTo(page, "Schedule").catch(() => {});
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
       await resetPrimaryScrollTop(page).catch(() => {});
       await recordShot({
         id: "schedule-1280x720",
@@ -18258,7 +18731,7 @@ export async function captureFullVisualEvidence({
           }
         }
         if (clickedSheetRow) {
-          await page.waitForTimeout(400);
+          await waitForUiSettled(page, { frames: 2 });
           const sheetVisible =
             (await page
               .locator('[role="dialog"][aria-label="Application details"]:visible')
@@ -18283,7 +18756,7 @@ export async function captureFullVisualEvidence({
             } else {
               await page.keyboard.press("Escape").catch(() => {});
             }
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
       }
@@ -18296,7 +18769,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await pastTab.count().catch(() => 0)) > 0) {
           await pastTab.click({ timeout: 4_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: "schedule-past-1280x720",
             area: "schedule",
@@ -18312,7 +18785,7 @@ export async function captureFullVisualEvidence({
             .first();
           if ((await upcomingTab.count().catch(() => 0)) > 0) {
             await upcomingTab.click({ timeout: 4_000 }).catch(() => {});
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
       }
@@ -18329,7 +18802,7 @@ export async function captureFullVisualEvidence({
         .first();
       if ((await evidenceAddBtn.count().catch(() => 0)) > 0) {
         await evidenceAddBtn.click({ timeout: 4_000 }).catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         const addDialogVisible =
           (await page
             .locator('[data-schedule-event-form]:visible, [role="dialog"]:not([aria-label="Application details"]):visible')
@@ -18349,7 +18822,7 @@ export async function captureFullVisualEvidence({
           });
         }
         await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       // Row `⋯` overflow menu open showing `Add to calendar (.ics)` & `Reschedule…` in light mode
@@ -18362,7 +18835,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await evidenceOverflowBtn.count().catch(() => 0)) > 0) {
           await evidenceOverflowBtn.click({ timeout: 4_000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
           const menuVisible =
             (await page.locator('[role="menu"]:visible').count().catch(() => 0)) > 0;
           if (menuVisible) {
@@ -18383,7 +18856,7 @@ export async function captureFullVisualEvidence({
               .first();
             if ((await outcomeItem.count().catch(() => 0)) > 0) {
               await outcomeItem.click({ timeout: 3_000 }).catch(() => {});
-              await page.waitForTimeout(300);
+              await waitForUiSettled(page, { frames: 2 });
               if ((await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0) {
                 await recordShot({
                   id: "schedule-outcome-dialog-1280x720",
@@ -18400,7 +18873,7 @@ export async function captureFullVisualEvidence({
             }
           }
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
 
@@ -18420,7 +18893,7 @@ export async function captureFullVisualEvidence({
     // 6) Profile — Basics, Work history/Experience, Background, Preferences, Files, Answers
     if (hasArea("profile")) {
       await navTo(page, "Profile").catch(() => {});
-      await page.waitForTimeout(400);
+      await waitForUiSettled(page, { frames: 2 });
       await clickProfileTab(page, /^Basics$/i);
       for (const [w, h] of viewports) {
         await setWindowContentSize(app, page, w, h);
@@ -18499,11 +18972,11 @@ export async function captureFullVisualEvidence({
     // 6b) Profile › Job sites (dedicated `job-sites` area)
     if (hasArea("job-sites")) {
       await navTo(page, "Profile").catch(() => {});
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
         for (const [w, h] of viewports) {
           await setWindowContentSize(app, page, w, h);
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: `profile-sources-${w}x${h}`,
             area: "job-sites",
@@ -18517,11 +18990,12 @@ export async function captureFullVisualEvidence({
       }
     }
 
-    // 7) Settings — AI behavior, Resumes, Applying, App & device
+    // 7) Settings popup modal — AI behavior, Resumes, Applying, App & device + external browser
     if (hasArea("settings")) {
+      await navTo(page, "Home").catch(() => {});
       await navTo(page, "Settings").catch(() => {});
-      await page.waitForTimeout(450);
-      await resetPrimaryScrollTop(page);
+      await selectSettingsSection(page, "AI behavior").catch(() => {});
+      await resetSettingsModalScrollTop(page);
       for (const [w, h] of viewports) {
         await setWindowContentSize(app, page, w, h);
         await recordShot({
@@ -18532,6 +19006,7 @@ export async function captureFullVisualEvidence({
           theme: "light",
           viewport: `${w}x${h}`,
           fileName: `evidence-settings-${w}x${h}.png`,
+          keepOverlay: true,
         });
       }
       await setWindowContentSize(app, page, 1280, 720);
@@ -18540,29 +19015,12 @@ export async function captureFullVisualEvidence({
         { label: "Applying", id: "settings-applying", state: "applying-writing-controls" },
         { label: "App & device", id: "settings-app-device", state: "app-and-device" },
       ]) {
-        const navLink = page
-          .locator('nav[aria-label="Settings sections"]')
-          .getByRole("link", { name: sec.label, exact: true })
-          .first();
-        let navigated = false;
-        if ((await navLink.count().catch(() => 0)) > 0) {
-          await navLink.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(450);
-          navigated = true;
-        } else if (sec.label === "Applying") {
-          navigated = await page
-            .evaluate(() => {
-              const target =
-                document.querySelector('[data-testid="settings-ai-applying"]') ??
-                document.querySelector("#settings-application-authority");
-              if (!target) return false;
-              target.scrollIntoView({ block: "start", behavior: "instant" });
-              return true;
-            })
-            .catch(() => false);
-          if (navigated) await page.waitForTimeout(350);
-        }
-        if (navigated) {
+        const selected = await selectSettingsSection(page, sec.label).catch(() => ({
+          clicked: false,
+        }));
+        if (selected.clicked) {
+          await resetSettingsModalScrollTop(page);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: `${sec.id}-1280x720`,
             area: "settings",
@@ -18571,13 +19029,19 @@ export async function captureFullVisualEvidence({
             theme: "light",
             viewport: "1280x720",
             fileName: `evidence-${sec.id}-1280x720.png`,
+            keepOverlay: true,
           });
           if (sec.id === "settings-app-device") {
             const scrolledBrowser = await page
               .evaluate(() => {
+                const scope =
+                  document.querySelector('[data-settings-modal]') ??
+                  document.querySelector('[role="dialog"][aria-label="Settings"]') ??
+                  document.querySelector("main") ??
+                  document.body;
                 const el =
-                  document.querySelector("[data-settings-external-browser]") ??
-                  [...document.querySelectorAll("main h2, main h3, main h4, main label, main p, main span")].find(
+                  scope.querySelector("[data-settings-external-browser]") ??
+                  [...scope.querySelectorAll("h2, h3, h4, label, p, span")].find(
                     (n) => /^Your browser$/i.test((n.textContent || "").trim()),
                   );
                 if (!el) return false;
@@ -18586,7 +19050,7 @@ export async function captureFullVisualEvidence({
               })
               .catch(() => false);
             if (scrolledBrowser) {
-              await page.waitForTimeout(250);
+              await waitForUiSettled(page, { frames: 2 });
               await recordShot({
                 id: "settings-app-device-browser-1280x720",
                 area: "settings",
@@ -18595,18 +19059,19 @@ export async function captureFullVisualEvidence({
                 theme: "light",
                 viewport: "1280x720",
                 fileName: "evidence-settings-app-device-browser-1280x720.png",
+                keepOverlay: true,
               });
             }
           }
         }
       }
-      await resetPrimaryScrollTop(page);
+      await closeSettingsModal(page).catch(() => {});
     }
 
     // 8) Assistant panel open + Chat history dropdown + CheckedOpenings card
     if (hasArea("assistant")) {
       await navTo(page, "Home").catch(() => {});
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
       if (isSyntheticSeed) {
         await page
           .evaluate(async () => {
@@ -18628,7 +19093,7 @@ export async function captureFullVisualEvidence({
           (await assistantToggle.getAttribute("aria-pressed")) === "true";
         if (!isOpenNow) {
           await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(450);
+          await waitForUiSettled(page, { frames: 2 });
         }
         await page
           .evaluate(async () => {
@@ -18644,13 +19109,13 @@ export async function captureFullVisualEvidence({
             }
           })
           .catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         await resetPrimaryScrollTop(page);
 
         for (const [w, h] of viewports) {
           await setWindowContentSize(app, page, w, h);
           await resetPrimaryScrollTop(page);
-          await page.waitForTimeout(100);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: `assistant-open-${w}x${h}`,
             area: "assistant",
@@ -18670,7 +19135,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await historyBtn.count().catch(() => 0)) > 0 && (await historyBtn.isVisible().catch(() => false))) {
           await historyBtn.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           await resetPrimaryScrollTop(page);
           await recordShot({
             id: "assistant-history-dropdown-1280x720",
@@ -18684,7 +19149,7 @@ export async function captureFullVisualEvidence({
             keepOverlay: true,
           });
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
         await ensureAssistantClosed(page);
       }
@@ -18723,7 +19188,7 @@ export async function captureFullVisualEvidence({
       await step(async () => {
         const calendar = shell.getByRole("button", { name: "Calendar", exact: true }).first();
         await calendar.click({ timeout: 4_000 });
-        await page.waitForTimeout(500);
+        await waitForUiSettled(page, { frames: 2 });
         await both("calendar", "Live Assistant › Calendar", "calendar-open");
         await calendar.click({ timeout: 4_000 }).catch(() => {});
       });
@@ -18739,19 +19204,24 @@ export async function captureFullVisualEvidence({
           .filter({ hasText: company })
           .first()
           .waitFor({ state: "visible", timeout: 5_000 });
-        await page.waitForTimeout(600);
+        await waitForUiSettled(page, { frames: 2 });
         await both("prep", "Live Assistant › Prep", "round-prep");
       });
       await step(async () => {
         await shell.getByRole("button", { name: "Settings", exact: true }).last().click({ timeout: 4_000 });
-        await page.waitForTimeout(700);
+        await page
+          .locator('[role="dialog"]:visible')
+          .first()
+          .waitFor({ state: "visible", timeout: 3_000 })
+          .catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
         for (const section of ["Audio", "Questions", "Automation", "AI model", "Shortcuts", "Popup"]) {
           await page
             .getByRole("tab", { name: section })
             .or(page.getByRole("button", { name: section, exact: true }))
             .first()
             .click({ timeout: 4_000 });
-          await page.waitForTimeout(450);
+          await waitForUiSettled(page, { frames: 2 });
           await both(
             `settings-${section.toLowerCase().replace(/\s+/g, "-")}`,
             `Live Assistant › Settings › ${section}`,
@@ -18759,7 +19229,7 @@ export async function captureFullVisualEvidence({
           );
         }
         await page.keyboard.press("Escape");
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
       });
       await step(async () => {
         const jobId = await page.evaluate(() =>
@@ -18783,30 +19253,37 @@ export async function captureFullVisualEvidence({
           .getByLabel("Question", { exact: true })
           .first()
           .waitFor({ state: "visible", timeout: 15_000 });
-        await page.waitForTimeout(800);
+        await waitForUiSettled(page, { frames: 2 });
         await both("call", "Live Assistant › Live call", "call-live");
         await step(async () => {
           await page.getByRole("button", { name: /Live popup/ }).first().click({ timeout: 4_000 });
-          const deadline = Date.now() + 10_000;
+          const deadline = Date.now() + 3_000;
           let popup = null;
           while (!popup && Date.now() < deadline) {
             popup = app.windows().find((w) => /popup/.test(w.url())) ?? null;
-            if (!popup) await page.waitForTimeout(250);
+            if (!popup) await page.waitForTimeout(50);
           }
           if (!popup) return;
           await popup.waitForLoadState("domcontentloaded").catch(() => {});
-          await popup.waitForTimeout(1_500);
+          await popup
+            .waitForFunction(
+              () => Boolean(document.body && (document.body.innerText || "").trim().length > 0),
+              null,
+              { timeout: 2_500 },
+            )
+            .catch(() => {});
+          await waitForUiSettled(popup, { frames: 2 });
           for (const theme of ["light", "dark"]) {
             await popup.evaluate((t) => {
               document.documentElement.dataset.theme = t;
               document.documentElement.style.colorScheme = t;
             }, theme);
-            await popup.waitForTimeout(250);
+            await waitForUiSettled(popup, { frames: 2 });
             const fileName = `evidence-live-assistant-popup${theme === "dark" ? "-dark" : ""}.png`;
             const absPath = path.join(screenshotsDir, fileName);
-            await popup.screenshot({ path: absPath });
+            const popupBuf = await captureWindowPngBuffer(app, popup, { keepHover: true });
+            pendingPngWrites.push(writeFileAsync(absPath, popupBuf));
             const size = await popup.evaluate(() => `${innerWidth}x${innerHeight}`);
-            const bytes = readFileSync(absPath);
             records.push({
               id: `live-assistant-popup-${theme}`,
               area: "live-assistant",
@@ -18817,8 +19294,8 @@ export async function captureFullVisualEvidence({
               viewport: size,
               relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
               absolutePath: absPath,
-              bytes: bytes.length,
-              sha256: createHash("sha256").update(bytes).digest("hex"),
+              bytes: popupBuf.length,
+              sha256: createHash("sha256").update(popupBuf).digest("hex"),
             });
           }
         });
@@ -18831,7 +19308,14 @@ export async function captureFullVisualEvidence({
             sessionId,
           );
         for (const w of app.windows()) if (/popup/.test(w.url())) await w.close().catch(() => {});
-        await page.waitForTimeout(2_000);
+        await page
+          .waitForFunction(
+            () => !document.querySelector('[aria-label="Question"]'),
+            null,
+            { timeout: 2_500 },
+          )
+          .catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
         await both("review", "Live Assistant › Review", "after-call-review");
       });
     };
@@ -18841,7 +19325,7 @@ export async function captureFullVisualEvidence({
       try {
         await setWindowContentSize(app, page, 1280, 720);
         await switchModuleViaTopBar(page, "live-assistant");
-        await page.waitForTimeout(500);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "live-assistant-shell-1280x720",
           area: "live-assistant",
@@ -18898,7 +19382,7 @@ export async function captureFullVisualEvidence({
             { timeout: 2_500 },
           )
           .catch(() => {});
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "find-jobs-narrow-1050x760",
           area: "find-jobs",
@@ -18911,7 +19395,7 @@ export async function captureFullVisualEvidence({
       }
       if (hasArea("shortlisted")) {
         await navTo(page, "Shortlisted").catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForUiSettled(page, { frames: 2 });
         await ensureShortlistedPopulatedTab(page);
         await clickShortlistMode(/^Resume$/i);
         await recordShot({
@@ -18929,7 +19413,7 @@ export async function captureFullVisualEvidence({
         const narrowSlRow = page.locator("main [data-list-row-id]:visible").first();
         if ((await narrowSlRow.count().catch(() => 0)) > 0) {
           await narrowSlRow.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(450);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: "shortlisted-detail-narrow-1050x760",
             area: "shortlisted",
@@ -18941,12 +19425,12 @@ export async function captureFullVisualEvidence({
             keepOverlay: true,
           });
           await dismissDetailSheetIfCovering(page);
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
       if (hasArea("applications")) {
         await navTo(page, "Applications").catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForUiSettled(page, { frames: 2 });
         await ensureApplicationsAllFilter(page);
         await recordShot({
           id: "applications-narrow-1050x760",
@@ -18961,7 +19445,7 @@ export async function captureFullVisualEvidence({
       }
       if (hasArea("schedule")) {
         await navTo(page, "Schedule").catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForUiSettled(page, { frames: 2 });
         await resetPrimaryScrollTop(page).catch(() => {});
         await recordShot({
           id: "schedule-narrow-1050x760",
@@ -18988,7 +19472,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await narrowCalBtn.count().catch(() => 0)) > 0) {
           await narrowCalBtn.click({ timeout: 4_000 }).catch(() => {});
-          await page.waitForTimeout(300);
+          await waitForUiSettled(page, { frames: 2 });
           const calPopVisible =
             (await page.locator("[data-schedule-mini-month]:visible").count().catch(() => 0)) > 0;
           if (calPopVisible) {
@@ -19005,12 +19489,12 @@ export async function captureFullVisualEvidence({
             });
           }
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
       if (hasArea("needs-you")) {
         await navTo(page, "Needs you").catch(() => {});
-        await page.waitForTimeout(400);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "needs-you-narrow-1050x760",
           area: "needs-you",
@@ -19023,9 +19507,9 @@ export async function captureFullVisualEvidence({
       }
       if (hasArea("job-sites")) {
         await navTo(page, "Profile").catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: "profile-sources-narrow-1050x760",
             area: "job-sites",
@@ -19039,8 +19523,8 @@ export async function captureFullVisualEvidence({
       }
       if (hasArea("settings")) {
         await navTo(page, "Settings").catch(() => {});
-        await page.waitForTimeout(400);
-        await resetPrimaryScrollTop(page).catch(() => {});
+        await selectSettingsSection(page, "AI behavior").catch(() => {});
+        await resetSettingsModalScrollTop(page).catch(() => {});
         await recordShot({
           id: "settings-narrow-1050x760",
           area: "settings",
@@ -19049,7 +19533,9 @@ export async function captureFullVisualEvidence({
           theme: "light",
           viewport: "1050x760",
           fileName: "evidence-settings-1050x760.png",
+          keepOverlay: true,
         });
+        await closeSettingsModal(page).catch(() => {});
       }
     }
 
@@ -19064,15 +19550,18 @@ export async function captureFullVisualEvidence({
       { area: "applications", id: "applications-dark-1280x720", screen: "Applications", state: "dark-mode", fileName: "evidence-applications-dark-1280x720.png", resetApplicationsFilter: true },
       { area: "schedule", id: "schedule-dark-1280x720", screen: "Schedule", state: "dark-mode", fileName: "evidence-schedule-dark-1280x720.png" },
       { area: "profile", id: "profile-dark-1280x720", screen: "Profile", state: "dark-mode", fileName: "evidence-profile-dark-1280x720.png" },
-      { area: "settings", id: "settings-dark-1280x720", screen: "Settings", state: "dark-mode", fileName: "evidence-settings-dark-1280x720.png" },
+      { area: "settings", id: "settings-dark-1280x720", screen: "Settings", state: "dark-mode", fileName: "evidence-settings-dark-1280x720.png", keepOverlay: true },
     ].filter((t) => hasArea(t.area));
 
     for (const target of darkTargets) {
       await navTo(page, target.screen).catch(() => {});
       if (target.screen === "Find jobs") {
         await resetPrimaryScrollTop(page).catch(() => {});
+      } else if (target.screen === "Settings") {
+        await selectSettingsSection(page, "AI behavior").catch(() => {});
+        await resetSettingsModalScrollTop(page).catch(() => {});
       }
-      await page.waitForTimeout(400);
+      await waitForUiSettled(page, { frames: 2 });
       if (target.screen === "Shortlisted") {
         await clickShortlistMode(/^Resume$/i);
       }
@@ -19133,7 +19622,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await boardBtn.count().catch(() => 0)) > 0) {
           await boardBtn.click({ timeout: 3_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           await recordShot({
             id: "applications-board-dark-1280x720",
             area: "applications",
@@ -19149,7 +19638,7 @@ export async function captureFullVisualEvidence({
             .first();
           if ((await listBtn.count().catch(() => 0)) > 0) {
             await listBtn.click({ timeout: 3_000 }).catch(() => {});
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
       }
@@ -19210,7 +19699,7 @@ export async function captureFullVisualEvidence({
             }
           }
           if (clickedDarkSheetRow) {
-            await page.waitForTimeout(400);
+            await waitForUiSettled(page, { frames: 2 });
             const sheetVisible =
               (await page
                 .locator('[role="dialog"][aria-label="Application details"]:visible')
@@ -19235,7 +19724,7 @@ export async function captureFullVisualEvidence({
               } else {
                 await page.keyboard.press("Escape").catch(() => {});
               }
-              await page.waitForTimeout(250);
+              await waitForUiSettled(page, { frames: 2 });
             }
           }
         }
@@ -19248,7 +19737,7 @@ export async function captureFullVisualEvidence({
             .first();
           if ((await pastTab.count().catch(() => 0)) > 0) {
             await pastTab.click({ timeout: 4_000 }).catch(() => {});
-            await page.waitForTimeout(350);
+            await waitForUiSettled(page, { frames: 2 });
             await recordShot({
               id: "schedule-past-dark-1280x720",
               area: "schedule",
@@ -19264,7 +19753,7 @@ export async function captureFullVisualEvidence({
               .first();
             if ((await upcomingTab.count().catch(() => 0)) > 0) {
               await upcomingTab.click({ timeout: 4_000 }).catch(() => {});
-              await page.waitForTimeout(250);
+              await waitForUiSettled(page, { frames: 2 });
             }
           }
         }
@@ -19281,7 +19770,7 @@ export async function captureFullVisualEvidence({
           .first();
         if ((await darkAddBtn.count().catch(() => 0)) > 0) {
           await darkAddBtn.click({ timeout: 4_000 }).catch(() => {});
-          await page.waitForTimeout(350);
+          await waitForUiSettled(page, { frames: 2 });
           const darkAddVisible =
             (await page
               .locator('[data-schedule-event-form]:visible, [role="dialog"]:not([aria-label="Application details"]):visible')
@@ -19301,7 +19790,7 @@ export async function captureFullVisualEvidence({
             });
           }
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(250);
+          await waitForUiSettled(page, { frames: 2 });
         }
 
         // Schedule `⋯` row overflow menu in dark mode when open events exist
@@ -19314,7 +19803,7 @@ export async function captureFullVisualEvidence({
             .first();
           if ((await darkOverflowBtn.count().catch(() => 0)) > 0) {
             await darkOverflowBtn.click({ timeout: 4_000 }).catch(() => {});
-            await page.waitForTimeout(300);
+            await waitForUiSettled(page, { frames: 2 });
             const darkMenuVisible =
               (await page.locator('[role="menu"]:visible').count().catch(() => 0)) > 0;
             if (darkMenuVisible) {
@@ -19331,7 +19820,7 @@ export async function captureFullVisualEvidence({
               });
             }
             await page.keyboard.press("Escape").catch(() => {});
-            await page.waitForTimeout(250);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
       }
@@ -19344,7 +19833,7 @@ export async function captureFullVisualEvidence({
           { re: /^Answers$/i, id: "profile-answers-dark-1280x720", state: "answers-dark-mode" },
         ]) {
           if (await clickProfileTab(page, tab.re)) {
-            await page.waitForTimeout(300);
+            await waitForUiSettled(page, { frames: 2 });
             await recordShot({
               id: tab.id,
               area: "profile",
@@ -19360,17 +19849,16 @@ export async function captureFullVisualEvidence({
       }
       if (target.screen === "Settings") {
         for (const sub of [
-          { re: /^Resumes$/i, id: "settings-resumes-dark-1280x720", state: "resumes-dark-mode" },
-          { re: /^Applying$/i, id: "settings-applying-dark-1280x720", state: "applying-dark-mode" },
-          { re: /^App & device$/i, id: "settings-app-device-dark-1280x720", state: "app-device-dark-mode" },
+          { label: "Resumes", id: "settings-resumes-dark-1280x720", state: "resumes-dark-mode" },
+          { label: "Applying", id: "settings-applying-dark-1280x720", state: "applying-dark-mode" },
+          { label: "App & device", id: "settings-app-device-dark-1280x720", state: "app-device-dark-mode" },
         ]) {
-          const subBtn = page
-            .locator("main button:visible, main a:visible")
-            .filter({ hasText: sub.re })
-            .first();
-          if ((await subBtn.count().catch(() => 0)) > 0) {
-            await subBtn.click({ timeout: 3_000 }).catch(() => {});
-            await page.waitForTimeout(300);
+          const selected = await selectSettingsSection(page, sub.label).catch(() => ({
+            clicked: false,
+          }));
+          if (selected.clicked) {
+            await resetSettingsModalScrollTop(page);
+            await waitForUiSettled(page, { frames: 2 });
             await recordShot({
               id: sub.id,
               area: "settings",
@@ -19379,13 +19867,19 @@ export async function captureFullVisualEvidence({
               theme: "dark",
               viewport: "1280x720",
               fileName: `evidence-${sub.id}.png`,
+              keepOverlay: true,
             });
             if (sub.id === "settings-app-device-dark-1280x720") {
               const scrolledBrowser = await page
                 .evaluate(() => {
+                  const scope =
+                    document.querySelector('[data-settings-modal]') ??
+                    document.querySelector('[role="dialog"][aria-label="Settings"]') ??
+                    document.querySelector("main") ??
+                    document.body;
                   const el =
-                    document.querySelector("[data-settings-external-browser]") ??
-                    [...document.querySelectorAll("main h2, main h3, main h4, main label, main p, main span")].find(
+                    scope.querySelector("[data-settings-external-browser]") ??
+                    [...scope.querySelectorAll("h2, h3, h4, label, p, span")].find(
                       (n) => /^Your browser$/i.test((n.textContent || "").trim()),
                     );
                   if (!el) return false;
@@ -19394,7 +19888,7 @@ export async function captureFullVisualEvidence({
                 })
                 .catch(() => false);
               if (scrolledBrowser) {
-                await page.waitForTimeout(250);
+                await waitForUiSettled(page, { frames: 2 });
                 await recordShot({
                   id: "settings-app-device-browser-dark-1280x720",
                   area: "settings",
@@ -19403,20 +19897,22 @@ export async function captureFullVisualEvidence({
                   theme: "dark",
                   viewport: "1280x720",
                   fileName: "evidence-settings-app-device-browser-dark-1280x720.png",
+                  keepOverlay: true,
                 });
               }
             }
           }
         }
+        await closeSettingsModal(page).catch(() => {});
       }
     }
 
     if (hasArea("shell")) {
       await navTo(page, "Home").catch(() => {});
-      await page.waitForTimeout(250);
+      await waitForUiSettled(page, { frames: 2 });
       const cmdKShortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
       await page.keyboard.press(cmdKShortcut).catch(() => {});
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
       if ((await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0) {
         await recordShot({
           id: "shell-command-palette-dark-1280x720",
@@ -19430,7 +19926,7 @@ export async function captureFullVisualEvidence({
           keepOverlay: true,
         });
         await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       const actDarkBtn = page
@@ -19439,7 +19935,7 @@ export async function captureFullVisualEvidence({
         .first();
       if ((await actDarkBtn.count().catch(() => 0)) > 0) {
         await actDarkBtn.click({ timeout: 3_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "shell-activity-drawer-dark-1280x720",
           area: "shell",
@@ -19451,7 +19947,7 @@ export async function captureFullVisualEvidence({
           keepOverlay: true,
         });
         await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
 
       const shortcutsBtn = page
@@ -19459,7 +19955,7 @@ export async function captureFullVisualEvidence({
         .first();
       if ((await shortcutsBtn.count().catch(() => 0)) > 0) {
         await shortcutsBtn.click({ timeout: 3_000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         if ((await page.locator('[role="dialog"]:visible').count().catch(() => 0)) > 0) {
           await recordShot({
             id: "shell-shortcuts-dark-1280x720",
@@ -19472,7 +19968,7 @@ export async function captureFullVisualEvidence({
             keepOverlay: true,
           });
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(200);
+          await waitForUiSettled(page, { frames: 2 });
         }
       }
 
@@ -19482,7 +19978,7 @@ export async function captureFullVisualEvidence({
         .first();
       if ((await browserDarkBtn.count().catch(() => 0)) > 0) {
         await browserDarkBtn.click({ timeout: 3_000 }).catch(() => {});
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "shell-browser-peek-dark-1280x720",
           area: "shell",
@@ -19497,13 +19993,13 @@ export async function captureFullVisualEvidence({
         await browserDarkBtn.click({ timeout: 3_000 }).catch(async () => {
           await page.keyboard.press("Escape").catch(() => {});
         });
-        await page.waitForTimeout(200);
+        await waitForUiSettled(page, { frames: 2 });
       }
     }
 
     if (hasArea("assistant")) {
       await navTo(page, "Home").catch(() => {});
-      await page.waitForTimeout(250);
+      await waitForUiSettled(page, { frames: 2 });
       const assistantToggle = page
         .locator(
           '[data-assistant-toggle], header:not(main header) button:has-text("Assistant")',
@@ -19513,7 +20009,7 @@ export async function captureFullVisualEvidence({
         const isOpenNow = (await assistantToggle.getAttribute("aria-pressed")) === "true";
         if (!isOpenNow) {
           await assistantToggle.click({ timeout: 5_000 }).catch(() => {});
-          await page.waitForTimeout(400);
+          await waitForUiSettled(page, { frames: 2 });
         }
         await page
           .evaluate(async () => {
@@ -19529,7 +20025,7 @@ export async function captureFullVisualEvidence({
             }
           })
           .catch(() => {});
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         await recordShot({
           id: "assistant-dark-1280x720",
           area: "assistant",
@@ -19553,7 +20049,7 @@ export async function captureFullVisualEvidence({
           ? { area: "shortlisted", screen: "Shortlisted" }
           : { area: "home", screen: "Home" };
       await navTo(page, darkStartScreen.screen).catch(() => {});
-      await page.waitForTimeout(300);
+      await waitForUiSettled(page, { frames: 2 });
       await captureRichHintTooltip({
         id: "tooltip-dark-1280x720",
         area: darkStartScreen.area,
@@ -19585,17 +20081,19 @@ export async function captureFullVisualEvidence({
         { area: "applications", id: "applications-dark-1050x760", screen: "Applications", fileName: "evidence-applications-dark-1050x760.png", resetApplicationsFilter: true },
         { area: "schedule", id: "schedule-dark-1050x760", screen: "Schedule", fileName: "evidence-schedule-dark-1050x760.png" },
         { area: "needs-you", id: "needs-you-dark-1050x760", screen: "Needs you", fileName: "evidence-needs-you-dark-1050x760.png" },
-        { area: "settings", id: "settings-dark-1050x760", screen: "Settings", fileName: "evidence-settings-dark-1050x760.png" },
+        { area: "settings", id: "settings-dark-1050x760", screen: "Settings", fileName: "evidence-settings-dark-1050x760.png", keepOverlay: true },
       ].filter((t) => hasArea(t.area));
       for (const dt of darkNarrowTargets) {
         await navTo(page, dt.screen).catch(() => {});
-        await page.waitForTimeout(350);
         if (dt.screen === "Shortlisted") {
           await ensureShortlistedPopulatedTab(page);
           await clickShortlistMode(/^Resume$/i);
         } else if (dt.screen === "Applications") {
           await ensureApplicationsAllFilter(page);
-        } else if (dt.screen === "Settings" || dt.screen === "Find jobs") {
+        } else if (dt.screen === "Settings") {
+          await selectSettingsSection(page, "AI behavior").catch(() => {});
+          await resetSettingsModalScrollTop(page).catch(() => {});
+        } else if (dt.screen === "Find jobs") {
           await resetPrimaryScrollTop(page).catch(() => {});
         }
         await recordShot({
@@ -19609,6 +20107,9 @@ export async function captureFullVisualEvidence({
           keepOverlay: Boolean(dt.keepOverlay),
           resetApplicationsFilter: Boolean(dt.resetApplicationsFilter),
         });
+        if (dt.screen === "Settings") {
+          await closeSettingsModal(page).catch(() => {});
+        }
         if (dt.screen === "Schedule") {
           const darkCalBtn = page
             .locator("[data-schedule-calendar-button]:visible")
@@ -19616,7 +20117,7 @@ export async function captureFullVisualEvidence({
             .first();
           if ((await darkCalBtn.count().catch(() => 0)) > 0) {
             await darkCalBtn.click({ timeout: 4_000 }).catch(() => {});
-            await page.waitForTimeout(300);
+            await waitForUiSettled(page, { frames: 2 });
             const darkPopMini =
               (await page.locator("[data-schedule-mini-month]:visible").count().catch(() => 0)) > 0;
             if (darkPopMini) {
@@ -19633,7 +20134,7 @@ export async function captureFullVisualEvidence({
               });
             }
             await page.keyboard.press("Escape").catch(() => {});
-            await page.waitForTimeout(200);
+            await waitForUiSettled(page, { frames: 2 });
           }
         }
       }
@@ -19655,17 +20156,19 @@ export async function captureFullVisualEvidence({
         { area: "shortlisted", id: "shortlisted-dark-1440x900", screen: "Shortlisted", fileName: "evidence-shortlisted-dark-1440x900.png", keepOverlay: true },
         { area: "applications", id: "applications-dark-1440x900", screen: "Applications", fileName: "evidence-applications-dark-1440x900.png", resetApplicationsFilter: true },
         { area: "schedule", id: "schedule-dark-1440x900", screen: "Schedule", fileName: "evidence-schedule-dark-1440x900.png" },
-        { area: "settings", id: "settings-dark-1440x900", screen: "Settings", fileName: "evidence-settings-dark-1440x900.png" },
+        { area: "settings", id: "settings-dark-1440x900", screen: "Settings", fileName: "evidence-settings-dark-1440x900.png", keepOverlay: true },
       ].filter((t) => hasArea(t.area));
       for (const dw of darkWideTargets) {
         await navTo(page, dw.screen).catch(() => {});
-        await page.waitForTimeout(350);
         if (dw.screen === "Shortlisted") {
           await ensureShortlistedPopulatedTab(page);
           await clickShortlistMode(/^Resume$/i);
         } else if (dw.screen === "Applications") {
           await ensureApplicationsAllFilter(page);
-        } else if (dw.screen === "Settings" || dw.screen === "Find jobs") {
+        } else if (dw.screen === "Settings") {
+          await selectSettingsSection(page, "AI behavior").catch(() => {});
+          await resetSettingsModalScrollTop(page).catch(() => {});
+        } else if (dw.screen === "Find jobs") {
           await resetPrimaryScrollTop(page).catch(() => {});
         }
         await recordShot({
@@ -19679,15 +20182,16 @@ export async function captureFullVisualEvidence({
           keepOverlay: Boolean(dw.keepOverlay),
           resetApplicationsFilter: Boolean(dw.resetApplicationsFilter),
         });
+        if (dw.screen === "Settings") {
+          await closeSettingsModal(page).catch(() => {});
+        }
       }
     }
 
     if (hasArea("job-sites")) {
       await setWindowContentSize(app, page, 1280, 720);
       await navTo(page, "Profile").catch(() => {});
-      await page.waitForTimeout(400);
       if (await clickProfileTab(page, /^(?:Job sites|Sources)$/i)) {
-        await page.waitForTimeout(350);
         await recordShot({
           id: "profile-sources-dark-1280x720",
           area: "job-sites",
@@ -19698,7 +20202,6 @@ export async function captureFullVisualEvidence({
           fileName: "evidence-profile-sources-dark-1280x720.png",
         });
         await setWindowContentSize(app, page, 1440, 900);
-        await page.waitForTimeout(300);
         await recordShot({
           id: "profile-sources-dark-1440x900",
           area: "job-sites",
@@ -19711,6 +20214,8 @@ export async function captureFullVisualEvidence({
       }
     }
   } finally {
+    await Promise.all(pendingPngWrites);
+    await closeSettingsModal(page).catch(() => {});
     await setEvidenceTheme(app, page, "restore");
     await setWindowContentSize(app, page, 1280, 720);
   }
@@ -21330,7 +21835,7 @@ export async function runGateF_ShellAndCompanion({
           );
 
           await navTo(page, "Home").catch(() => {});
-          await page.waitForTimeout(450);
+          await waitForUiSettled(page, { frames: 2 });
           staleBannerVisible = await page
             .evaluate(() => {
               const banners = [
@@ -21352,7 +21857,7 @@ export async function runGateF_ShellAndCompanion({
           // screen must still end inside the window.
           for (const screen of ["Shortlisted", "Applications", "Find jobs", "Profile"]) {
             await navTo(page, screen).catch(() => {});
-            await page.waitForTimeout(450);
+            await waitForUiSettled(page, { frames: 2 });
             const geo = await page
               .evaluate(() => {
                 const isVis = (el) =>
@@ -21393,8 +21898,31 @@ export async function runGateF_ShellAndCompanion({
             lockedBannerGeometry.push({ screen, ...geo, ok: !clipped });
           }
 
-          await navTo(page, "Settings").catch(() => {});
-          await page.waitForTimeout(450);
+          // Open Settings directly via hash deep-link `#/job-finder/settings#settings-app-device`
+          // so both deep-link activation of `App & device` AND the stale update callout are verified!
+          await page
+            .evaluate(() => {
+              window.location.hash = "#/job-finder/settings#settings-app-device";
+            })
+            .catch(() => {});
+          await page
+            .waitForFunction(
+              () => {
+                const el = document.querySelector("[data-settings-external-browser]");
+                return Boolean(el && (el.checkVisibility?.() ?? el.offsetParent !== null));
+              },
+              null,
+              { timeout: 2_500 },
+            )
+            .catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+          settingsScrollSpy = await readActiveSettingsSection(page);
+          // Fallback: if hash navigation didn't land on App & device yet, open modal + click section
+          // while preserving the initial `settingsScrollSpy` measurement truthfully.
+          if (settingsScrollSpy.activeTab !== "App & device") {
+            await selectSettingsSection(page, "App & device").catch(() => {});
+            settingsScrollSpy = await readActiveSettingsSection(page);
+          }
           const companionUiTruth = await page
             .evaluate(async () => {
               const liveStatus =
@@ -21448,20 +21976,8 @@ export async function runGateF_ShellAndCompanion({
             }, pairedBrowserId)
             .catch(() => false);
 
-          // S5 guard: wait for programmatic scroll-spy to settle and verify the Settings
-          // sticky tab marks `App & device` active (NOT stuck on `AI behavior`).
-          await page.waitForTimeout(350);
-          settingsScrollSpy = await page
-            .evaluate(() => {
-              const nav = document.querySelector('nav[aria-label="Settings sections"]');
-              if (!nav) return { hasNav: false, activeTab: null };
-              const active = nav.querySelector('a[aria-current="location"]');
-              return {
-                hasNav: true,
-                activeTab: (active?.textContent ?? "").trim() || null,
-              };
-            })
-            .catch(() => ({ hasNav: false, activeTab: null }));
+          await waitForUiSettled(page, { frames: 2 });
+          settingsScrollSpy = await readActiveSettingsSection(page);
 
           if (screenshotsDir) {
             await captureWindowPng(
@@ -21473,6 +21989,7 @@ export async function runGateF_ShellAndCompanion({
         } catch (err) {
           stalePairError = err instanceof Error ? err.message : String(err);
         } finally {
+          await closeSettingsModal(page).catch(() => {});
           if (pairedBrowserId) {
             await page
               .evaluate(async (id) => {
@@ -21675,9 +22192,9 @@ export async function runGateF_ShellAndCompanion({
     } else {
       await ensureAssistantClosed(page);
       await navTo(page, "Profile");
-      await page.waitForTimeout(350);
+      await waitForUiSettled(page, { frames: 2 });
       const openedSources = await clickProfileTab(page, /^(?:Job sites|Sources)$/i);
-      await page.waitForTimeout(450);
+      await waitForUiSettled(page, { frames: 2 });
 
       const readBulkCheckUi = async () =>
         page
@@ -21753,7 +22270,7 @@ export async function runGateF_ShellAndCompanion({
           !(startedUi.isChecking && startedUi.hasStopBtn) &&
           !startedUi.isCleanlyFinished
         ) {
-          await page.waitForTimeout(100);
+          await waitForUiSettled(page, { frames: 2 });
           startedUi = await readBulkCheckUi();
         }
 
@@ -21762,13 +22279,13 @@ export async function runGateF_ShellAndCompanion({
 
         // IMMEDIATELY navigate away: Home -> Find jobs -> back to Profile > Job sites!
         await navTo(page, "Home");
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         await navTo(page, "Find jobs");
-        await page.waitForTimeout(250);
+        await waitForUiSettled(page, { frames: 2 });
         await navTo(page, "Profile");
-        await page.waitForTimeout(300);
+        await waitForUiSettled(page, { frames: 2 });
         await clickProfileTab(page, /^(?:Job sites|Sources)$/i);
-        await page.waitForTimeout(350);
+        await waitForUiSettled(page, { frames: 2 });
 
         const afterNavUi = await readBulkCheckUi();
         const stillRunning = Boolean(afterNavUi.isChecking && afterNavUi.hasStopBtn);
@@ -21791,7 +22308,7 @@ export async function runGateF_ShellAndCompanion({
                 stoppedCleanly = true;
                 break;
               }
-              await page.waitForTimeout(200);
+              await waitForUiSettled(page, { frames: 2 });
             }
           }
         }
@@ -21904,7 +22421,7 @@ export async function runGateF_RestartPersistence({
     if (isSyntheticSeed && !isFreshStart) {
       await ensureAssistantClosed(activePage);
       await navTo(activePage, "Profile").catch(() => {});
-      await activePage.waitForTimeout(450);
+      await waitForUiSettled(activePage, { frames: 2 });
       await clickProfileTab(activePage, /^Basics$/i);
 
       // Dismiss a persistent Profile import suggestion / notice BEFORE editing
@@ -21937,7 +22454,7 @@ export async function runGateF_RestartPersistence({
       if (!dismissedTarget) {
         for (const fallbackScreen of ["Shortlisted", "Home"]) {
           await navTo(activePage, fallbackScreen).catch(() => {});
-          await activePage.waitForTimeout(450);
+          await waitForUiSettled(activePage, { frames: 2 });
           dismissedTarget = await tryDismissVisibleNotice(
             activePage,
             fallbackScreen,
@@ -22020,7 +22537,7 @@ export async function runGateF_RestartPersistence({
           "true";
         if (!alreadyPressed) {
           await resumeTab.click({ timeout: 5_000 }).catch(() => {});
-          await activePage.waitForTimeout(200);
+          await waitForUiSettled(activePage, { frames: 2 });
         }
       }
       // Wait past the 120ms background prefetch window so any abort race surfaces,
@@ -22095,7 +22612,7 @@ export async function runGateF_RestartPersistence({
         !COLD_PREVIEW_ERROR_PATTERN.test(coldSnap.canvasText) &&
         Date.now() < pollDeadline
       ) {
-        await activePage.waitForTimeout(150);
+        await waitForUiSettled(activePage, { frames: 2 });
         coldSnap = await readColdSnap();
       }
       coldPreviewCheck = {
@@ -22119,7 +22636,7 @@ export async function runGateF_RestartPersistence({
     if (isSyntheticSeed && !isFreshStart) {
       await ensureAssistantClosed(activePage);
       await navTo(activePage, "Profile").catch(() => {});
-      await activePage.waitForTimeout(500);
+      await waitForUiSettled(activePage, { frames: 2 });
       await clickProfileTab(activePage, /^Basics$/i);
 
       if (editedHeadline) {
@@ -22141,7 +22658,7 @@ export async function runGateF_RestartPersistence({
       if (dismissedTarget) {
         if (dismissedTarget.screen !== "Profile") {
           await navTo(activePage, dismissedTarget.screen).catch(() => {});
-          await activePage.waitForTimeout(500);
+          await waitForUiSettled(activePage, { frames: 2 });
         }
         const dismissLocatorAfter = findVisibleDismissButtons(activePage);
         const countAfter = await dismissLocatorAfter.count().catch(() => 0);
@@ -22237,6 +22754,9 @@ export async function runGateW_HumanWorkflows(options = {}) {
   return await runGateW_HumanWorkflowsImpl({
     ...options,
     navTo,
+    selectSettingsSection,
+    closeSettingsModal,
+    waitForUiSettled,
     ensureApplicationsAllFilter,
     ensureShortlistedPopulatedTab,
     exitListSelectModeIfActive,

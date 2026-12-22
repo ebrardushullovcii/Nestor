@@ -1,8 +1,13 @@
-import { useState } from "react";
+import { Suspense, useCallback, useContext, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { createSharedRouteLoader, lazyScreen } from "@renderer/lib/lazy-screen";
 import { JobFinderRouteErrorBoundary } from "./job-finder-route-error-boundary";
+import {
+  SETTINGS_RETURN_STATE,
+  SettingsUnderlayContext,
+} from "./job-finder-kept-routes";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
+import type { SettingsSectionId } from "@renderer/features/live-assistant/settings/settings-screen";
 import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import {
@@ -37,14 +42,67 @@ export const profileScreenLoaders = [
 
 const StoredProfileScreen = lazyScreen(loadProfileScreen);
 const ProfileSetupScreen = lazyScreen(loadProfileSetupScreen);
-export const JobDefaults = lazyScreen(loadSettingsScreen);
-const CallDefaults = lazyScreen(
-  createSharedRouteLoader(async () => ({
-    default: (
-      await import("@renderer/features/live-assistant/settings/live-defaults")
-    ).LiveDefaults,
-  })),
+const StoredSettingsScreen = lazyScreen(loadSettingsScreen);
+const StoredCallSettings = lazyScreen(
+  createSharedRouteLoader(async () => {
+    const [{ LiveDefaults }, { SettingsScreen }, { useLiveStore }] =
+      await Promise.all([
+        import("@renderer/features/live-assistant/settings/live-defaults"),
+        import("@renderer/features/live-assistant/settings/settings-screen"),
+        import("@renderer/features/live-assistant/state/live-store"),
+      ]);
+    // LiveDefaults draws these settings as a page. In the popup they take the
+    // layout they have in Live Assistant's own; its loading and error lines
+    // stay.
+    function CallSettings() {
+      const snapshot = useLiveStore();
+      const [section, select] = useState<SettingsSectionId>("audio");
+      if (snapshot.status !== "ready")
+        return (
+          <div className="p-5 text-sm text-muted-foreground">
+            <LiveDefaults />
+          </div>
+        );
+      const { view } = snapshot;
+      return (
+        <SettingsScreen
+          modal
+          active={!!view.session}
+          settings={view.settings}
+          status={view.status}
+          section={section}
+          select={select}
+        />
+      );
+    }
+    return { default: CallSettings };
+  }),
 );
+
+// The popup's frame is already up while a side's code loads, so only the
+// inside waits.
+const settingsLoading = (
+  <p className="p-5 text-sm text-muted-foreground" role="status">
+    Loading settings…
+  </p>
+);
+
+/** Job Finder's side of the Settings popup, in either workspace. */
+export function JobDefaults() {
+  return (
+    <Suspense fallback={settingsLoading}>
+      <StoredSettingsScreen />
+    </Suspense>
+  );
+}
+
+function CallDefaults() {
+  return (
+    <Suspense fallback={settingsLoading}>
+      <StoredCallSettings />
+    </Suspense>
+  );
+}
 
 export { JobFinderRouteErrorBoundary };
 
@@ -95,11 +153,22 @@ export function JobFinderProfileSetupRoute() {
   return <ProfileSetupScreen />;
 }
 
+/** Settings is a popup over the screen the person was on, at its own URL. */
 export function JobFinderSettingsRoute() {
   const location = useLocation();
+  const { pathname, search, hash } = useContext(SettingsUnderlayContext);
+  const navigate = useNavigate();
+  const close = useCallback(() => {
+    void navigate(
+      { pathname, search, hash },
+      { replace: true, state: SETTINGS_RETURN_STATE },
+    );
+  }, [navigate, pathname, search, hash]);
   return (
     <WorkspaceSettings
-      key={location.key}
+      close={close}
+      defaultScope="jobs"
+      request={location.key + location.hash}
       jobs={<JobDefaults />}
       calls={<CallDefaults />}
     />

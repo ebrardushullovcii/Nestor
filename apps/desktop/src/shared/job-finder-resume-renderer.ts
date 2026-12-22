@@ -1018,17 +1018,19 @@ function renderIdentityMeta(
       .join("")}</div>`;
   }
 
+  // A normal space collapses at a line break, including on centred lines.
+  // Paint the dot on that space so it disappears with it in print and preview.
   return `<div class="${className}">${values
-    .map((value, index) => {
+    .map((value) => {
       const item = renderIdentityFieldTag({
         mode,
         field: value.field,
         tagName: "span",
         text: value.text,
       });
-      return `<span class="meta-item">${item}${index < values.length - 1 ? ` ${separator}` : ""}</span>`;
+      return `<span class="meta-item">${item}</span>`;
     })
-    .join(" ")}</div>`;
+    .join('<span class="meta-sep" aria-hidden="true"> </span>')}</div>`;
 }
 
 function buildHeaderIdentityValues(
@@ -1931,11 +1933,12 @@ export function renderResumeTemplateHtml(
     .header-portfolio { justify-items: start; text-align: left; border-bottom: 1px solid var(--line); gap: 0.2rem; }
     .header-longform { gap: 0.16rem; border-bottom: 3px double var(--line); padding-bottom: 0.28rem; }
     .header-pivot { justify-items: start; text-align: left; gap: 0.17rem; border-top: 0.055in solid var(--accent); border-bottom: 1px solid var(--line); padding: 0.16in 0 0.14in; }
-    .meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.18rem 0.42rem; color: var(--muted); font-size: 0.82rem; }
-    .meta-item { display: inline-flex; align-items: baseline; gap: 0.42rem; max-width: 100%; }
-    .meta-left { justify-content: flex-start; }
-    .meta-longform { font-size: 0.75rem; gap: 0.12rem 0.35rem; }
-    .meta-longform .meta-item { gap: 0.35rem; }
+    .meta { text-align: center; color: var(--muted); font-size: 0.82rem; line-height: 1.4; }
+    .meta-item { display: inline-block; max-width: 100%; }
+    .meta .meta-sep { word-spacing: 0.84rem; background: radial-gradient(circle, currentColor 0.07em, transparent 0.1em); }
+    .meta-left { text-align: left; }
+    .meta-longform { font-size: 0.75rem; }
+    .meta-longform .meta-sep { word-spacing: 0.7rem; }
     .meta-stack { display: grid; gap: 0.08rem; color: var(--muted); font-size: 0.8rem; }
     .meta-pill-list { list-style: none; padding-left: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.12rem 0.5rem; color: var(--muted); }
     .meta-pill-list li { display: inline-flex; align-items: baseline; gap: 0.5rem; max-width: 100%; padding: 0; font-size: 0.76rem; line-height: 1.2; }
