@@ -305,9 +305,16 @@ export function inspectDbStateHygiene(sqlitePath) {
 }
 
 /**
+ * Print is a little tighter than the screen, so a page that runs only slightly
+ * past one sheet on screen can really be one page.
+ */
+const SCREEN_LOOSER_THAN_PRINT_PX = 64;
+
+/**
  * Evaluates the cold-boot first-paint Shortlisted preview check (Bug #7):
  * fails immediately if row #1 displays a superseded/retry preview error or fails
- * to render its iframe when the auto-selected row has a ready draft.
+ * to render its iframe when the auto-selected row has a ready draft, if any of
+ * its page is cut off below the paper, or if it says "1 page" for a longer one.
  */
 export function evaluateColdShortlistedFirstPaint({
   applicable = false,
@@ -316,6 +323,8 @@ export function evaluateColdShortlistedFirstPaint({
   canvasText = "",
   pageCountText = "",
   iframeMeasuredPages = null,
+  iframePageHeight = null,
+  cutOffPx = 0,
 } = {}) {
   const trimmed = String(canvasText || "").trim();
   const errorMatch = trimmed.match(COLD_PREVIEW_ERROR_PATTERN);
@@ -333,12 +342,17 @@ export function evaluateColdShortlistedFirstPaint({
       excerpt: trimmed.slice(0, 160),
     });
   }
+  if (applicable && hasIframe && cutOffPx > 8) {
+    issues.push({ kind: "cold_shortlisted_page_cut_off", cutOffPx });
+  }
   const normalizedPageCount = String(pageCountText || "").trim();
   if (
     applicable &&
     hasIframe &&
     typeof iframeMeasuredPages === "number" &&
     iframeMeasuredPages >= 2 &&
+    (typeof iframePageHeight !== "number" ||
+      iframePageHeight > 1056 + SCREEN_LOOSER_THAN_PRINT_PX) &&
     /^1\s+page$/i.test(normalizedPageCount)
   ) {
     issues.push({

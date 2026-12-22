@@ -41,10 +41,14 @@ const RELEASED_COLUMNS: Record<string, string> = {
   application_needs_you: "application_id attempt field_key task_id",
   answer_approvals: "id profile_id revision value",
   application_origins: "application_id origin",
+  application_own_send_reports:
+    "id application_id outcome_id reported_at report_json before_json undone_at correction_json",
   application_receipt_checks: "application_id attempt",
   application_mailbox_receipts:
     "application_id attempt result received_at checked_at",
   application_resume_archive: "application_id attempt resume_artifact_json",
+  application_send_records:
+    "application_id attempt job_id sent_at recorded_at capture sent_by company title listing_url fit_score fit_short fit_summary fit_scored_at fit_scorer_version posted_at found_on sent_to resume_level resume_file_name resume_sha256 resume_basis",
   applications:
     "id job_id mode state attempt queued_at updated_at submitted_at error submission_outcome_id submission_outcome_json",
   employer_answer_edits: "task_id answer scope updated_at",
@@ -972,6 +976,21 @@ describe("legacy state startup reconciliation", () => {
         result: "receipt_observed",
         receivedAt: new Date(sentAt + 3_600_000).toISOString(),
       });
+      // Mail from before the send is about something else. One dated by day
+      // only is stored at midday, and shows no time it does not have.
+      const mail = (at: string, precision: string | null) => {
+        upgraded.sql("DELETE FROM tracker_events WHERE job_id = ? AND kind = 'reply'").run(added[2]!);
+        upgraded
+          .sql(
+            "INSERT INTO tracker_events (job_id, kind, at, at_precision, title, source, reply_source) VALUES (?, 'reply', ?, ?, 'Application rejected', 'mailbox', 'mailbox')",
+          )
+          .run(added[2]!, Date.parse(at), precision);
+        return [state(upgraded)[2], createApplicationStore(upgraded).getMailboxReceipt(replied!)?.receivedAt];
+      };
+      expect(mail("2026-03-01T10:00:00Z", null)).toEqual(["awaiting", undefined]);
+      expect(mail("2026-03-01T12:00:00Z", "day")).toEqual(["awaiting", undefined]);
+      expect(mail("2026-03-02T12:00:00Z", "day")).toEqual(["receipt_observed", null]);
+      expect(mail("2026-03-05T08:00:00Z", "unknown")).toEqual(["receipt_observed", null]);
       // A miss recorded since then stands on later opens.
       upgraded
         .sql("INSERT INTO application_mailbox_receipts VALUES (?, 1, 'no_receipt_observed', NULL, 400)")

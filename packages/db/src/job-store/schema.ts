@@ -58,6 +58,7 @@ import {
   APPLICATION_SCHEMA,
   STOPPED_WITHOUT_RECORDED_REASON,
 } from "./application-schema";
+import { OWN_SEND_REPORT_SCHEMA } from "./own-send-report-schema";
 import { SEEN_CARDS_SCHEMA } from "./seen-cards";
 import { LISTING_CARD_EVIDENCE_SCHEMA } from "./listing-card-evidence";
 import { RESUME_SOURCE_REFS_SCHEMA } from "./resume-source-refs";
@@ -67,6 +68,7 @@ import { AI_USAGE_SCHEMA } from "./ai-usage";
 import { FIT_HISTORY_SCHEMA } from "./fit-history";
 import { ACTIVE_OR_OPEN_APPLICATION, ALWAYS_TERMINAL_FIT_OUTCOME } from "./fit";
 import { AI_PROVIDER_SETTINGS_SCHEMA } from "./ai-provider-settings";
+import { SEND_RECORDS_SCHEMA } from "./send-records";
 
 /**
  * The layout the store keeps from. A file from before it (an earlier
@@ -2061,6 +2063,8 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   SEARCHES,
   RESUMES,
   APPLICATION_SCHEMA,
+  SEND_RECORDS_SCHEMA,
+  OWN_SEND_REPORT_SCHEMA,
   SEEN_CARDS_SCHEMA,
   LISTING_CARD_EVIDENCE_SCHEMA,
   TRACKER_SCHEMA,

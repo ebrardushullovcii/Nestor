@@ -226,6 +226,8 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_a_dropdown_stability",
       "gate_b_01_applying_controls",
       "gate_b_19_schedule_and_seams",
+      "gate_b_applications_unconfirmed_filter",
+      "gate_b_application_send_numbering",
       "gate_b_transition_stability",
       "gate_c_11_applications_stage_pills",
       "gate_c_no_raw_dev_text",
@@ -732,6 +734,10 @@ export function renderCouncilBriefMarkdown({
   );
   lines.push(
     "4. **Unverified / Blind Spots:** Any requested area, sub-tab, or state that looked empty, unexercised, or missing from the evidence pack.",
+  );
+  lines.push("");
+  lines.push(
+    "**Scratch files:** Put video frames and crops you extract in one `nestor-review-<your name>` folder inside the system temp folder, and delete it once your verdict is written.",
   );
   lines.push("");
 

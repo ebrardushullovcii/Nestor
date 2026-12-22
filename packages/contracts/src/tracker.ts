@@ -9,6 +9,10 @@ import {
   type ApplicationLane,
 } from "./application-lanes";
 import {
+  ApplicationOutcomesInputSchema,
+  type ApplicationOutcomes,
+} from "./application-send-record";
+import {
   ApplicationModelWaitSchema,
   ApplicationWorkStateSchema,
 } from "./applications";
@@ -795,6 +799,12 @@ export const TRACKER_COMMANDS = {
       "One application with its listing, stage and full event history.",
     input: z.object({ jobId: JobIdSchema }).strict(),
   },
+  get_application_outcomes: {
+    effect: "read",
+    description:
+      "How sent applications turned out, by what was recorded at send. Counts the furthest step each reached, so a later rejection never hides an invite. Without by: totals and each invited application; by groups them.",
+    input: ApplicationOutcomesInputSchema,
+  },
   set_status: {
     effect: "local_write",
     description:
@@ -908,6 +918,7 @@ export interface TrackerCommandOutputs {
   resolve_possible_match: { resolved: boolean; update: ReplyCheckUpdateSummary | null } & TrackerChange;
   list_applications: TrackerPage;
   get_application: TrackedApplication | null;
+  get_application_outcomes: ApplicationOutcomes;
   set_status: { changed: number } & TrackerChange;
   set_archived: { changed: number } & TrackerChange;
   undo_tracker_change: { changed: number; skipped: number };

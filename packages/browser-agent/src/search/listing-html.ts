@@ -16,6 +16,11 @@ import {
   deduplicatePortalUrls,
   extractHeadinglessVacancyCard,
 } from "./listing-html-cards";
+import {
+  overlaidCard,
+  overlaidCards,
+  overlayLink,
+} from "./listing-html-overlays";
 
 export { fingerprint };
 
@@ -622,6 +627,12 @@ function readInventoryDocument(
   needsInteraction: boolean;
   /** Published vacancy records on this index that carry no address of their own. */
   unlinked: number;
+  /**
+   * Cards of a repeated shape, each made one link by a link laid over it,
+   * that could not be read as vacancies here. They may be the page's
+   * listings: whatever else was read, the page is not fully read.
+   */
+  unread: number;
 } {
   const cards = new Map<string, ListingCard>();
   const postedAtObservedAt = new Date(referenceMs).toISOString();
@@ -760,10 +771,13 @@ function readInventoryDocument(
     title: string;
     enter: number;
     exit: number;
+    /** Read through a link laid over the card, not through the card's own tag. */
+    overlaid?: true;
   }
   const candidates: CandidateEntry[] = [];
   const candidatesByHref = new Map<string, CandidateEntry[]>();
   const cardTextNode = new Map<string, Element>();
+  const overlaid = overlaidCards();
   const hasEnclosingSameHrefCandidate = (
     nodeEnter: number,
     href: string,
@@ -782,20 +796,43 @@ function readInventoryDocument(
     link,
     text: tree.cleanText,
   };
-  for (let nodeEnter = 0; nodeEnter < nodes.length; nodeEnter++) {
-    if (tree.excludedFlag[nodeEnter] === 1) continue;
-    const node = nodes[nodeEnter];
+  // `sameListAsVacancy` reads a card that a link is laid over on the strength
+  // of its shape alone, once another card of that shape was read as a vacancy.
+  const readCandidate = (visit: number, sameListAsVacancy = false): void => {
+    if (tree.excludedFlag[visit] === 1) return;
+    const visited = nodes[visit];
     if (
-      !node ||
+      !visited ||
       !(
-        node.tagName === "article" ||
-        node.tagName === "li" ||
-        node.tagName === "tr" ||
-        node.tagName === "a" ||
-        attr(node, "role") === "listitem"
+        visited.tagName === "article" ||
+        visited.tagName === "li" ||
+        visited.tagName === "tr" ||
+        visited.tagName === "a" ||
+        attr(visited, "role") === "listitem"
       )
     )
-      continue;
+      return;
+    let node = visited;
+    let overlay: Element | undefined;
+    if (overlayLink(visited)) {
+      // The card is whatever the link is laid over: the element holding it.
+      const address = link(visited, url);
+      const card = overlaidCard(visited, tree.cleanText);
+      if (!address || sameCanonicalPortalUrl(address, url) || !card) return;
+      // An enclosing card may already have this link as its address, or
+      // have been read under another one with this link as a part of it.
+      const isCardAddress = hasEnclosingSameHrefCandidate(visit, address);
+      const around = isCardAddress
+        ? undefined
+        : candidates.find(
+            (prior) => prior.enter < visit && visit <= prior.exit,
+          );
+      if (!overlaid.meet(visited, card, visit, address, isCardAddress, around))
+        return;
+      overlay = visited;
+      node = card;
+    }
+    const nodeEnter = overlay ? tree.enter.get(node)! : visit;
     const nodeExit = tree.exit.get(node)!;
     // Skip layout/wrapper table rows that contain nested table rows.
     if (node.tagName === "tr") {
@@ -806,7 +843,7 @@ function readInventoryDocument(
           break;
         }
       }
-      if (hasNestedTr) continue;
+      if (hasNestedTr) return;
     }
     const children = nodes.slice(nodeEnter + 1, nodeExit + 1);
     const heading = children.find((child) => /^h[1-6]$/u.test(child.tagName));
@@ -816,7 +853,9 @@ function readInventoryDocument(
     let title = "";
     let headinglessLocationHint: string | undefined;
     if (heading) {
-      if (node.tagName === "a") {
+      if (overlay) {
+        anchor = overlay;
+      } else if (node.tagName === "a") {
         anchor = node;
       } else {
         const headingExit = tree.exit.get(heading)!;
@@ -879,7 +918,7 @@ function readInventoryDocument(
           anchor = vacancyAnchors[0]?.child;
         }
       }
-      if (!anchor) continue;
+      if (!anchor) return;
       href = link(anchor, url);
       // Avoid treating an enclosing <a> as a separate card when a richer
       // <tr>/<li>/<article> already captured the exact same posting URL.
@@ -888,16 +927,21 @@ function readInventoryDocument(
         href &&
         hasEnclosingSameHrefCandidate(nodeEnter, href)
       ) {
-        continue;
+        return;
       }
       title = tree.cleanText(heading);
       const body = tree.cleanText(node);
       const hrefClass = href ? classifyVacancyHref(href, url) : null;
-      if (!href || !title || (body === title && hrefClass !== "strong_id"))
-        continue;
+      if (
+        !href ||
+        !title ||
+        (body === title && hrefClass !== "strong_id" && !sameListAsVacancy)
+      )
+        return;
       // Editorial/product cards use the same article/heading markup. Require
       // observed vacancy semantics, never just a heading inside navigation.
       if (
+        !sameListAsVacancy &&
         !/(?:job|position|vacanc|opening|posting)/iu.test(
           [href, attr(node, "class"), attr(node, "data-testid")].join(" "),
         ) &&
@@ -911,12 +955,12 @@ function readInventoryDocument(
           body,
         )
       )
-        continue;
+        return;
     } else {
       if (node.tagName === "a") {
         const quickHref = link(node, url);
         if (quickHref && hasEnclosingSameHrefCandidate(nodeEnter, quickHref)) {
-          continue;
+          return;
         }
       }
       const extracted = extractHeadinglessVacancyCard(
@@ -924,14 +968,15 @@ function readInventoryDocument(
         children,
         url,
         headinglessHelpers,
+        { ...(overlay ? { overlay } : {}), sameListAsVacancy },
       );
-      if (!extracted) continue;
+      if (!extracted) return;
       // Avoid overwriting a richer enclosing <li>/<article> card with its inner <a>.
       if (
         node.tagName === "a" &&
         hasEnclosingSameHrefCandidate(nodeEnter, extracted.href)
       ) {
-        continue;
+        return;
       }
       anchor = extracted.anchor;
       href = extracted.href;
@@ -1086,11 +1131,31 @@ function readInventoryDocument(
       title,
       enter: nodeEnter,
       exit: nodeExit,
+      ...(overlay ? { overlaid: true as const } : {}),
     };
     candidates.push(entry);
     const byHref = candidatesByHref.get(href);
     if (byHref) byHref.push(entry);
     else candidatesByHref.set(href, [entry]);
+    if (overlay) overlaid.read(visit);
+  };
+  for (let visit = 0; visit < nodes.length; visit++) readCandidate(visit);
+  // A list repeats one card shape. Where one card of a shape was read as a
+  // vacancy, the cards beside it belong to the same list, whatever their own
+  // address or wording happens to show.
+  const firstVisitCards = cards.size;
+  for (const visit of overlaid.sameListAsRead()) readCandidate(visit, true);
+  // A card found through its link sits before that link in document order.
+  candidates.sort((a, b) => a.enter - b.enter);
+  // Cards read on that second visit go back to their place on the page.
+  if (cards.size > firstVisitCards) {
+    const place = (href: string) => {
+      const node = cardTextNode.get(href);
+      return node ? (tree.enter.get(node) ?? -1) : -1;
+    };
+    const inPageOrder = [...cards].sort(([a], [b]) => place(a) - place(b));
+    cards.clear();
+    for (const [href, card] of inPageOrder) cards.set(href, card);
   }
   // A "card" holding other vacancy cards is a directory section, such as a
   // category heading over its latest postings. Its link is an index to read
@@ -1110,6 +1175,12 @@ function readInventoryDocument(
     if (!wrapped.length) continue;
     cards.delete(outer.href);
     cardTextNode.delete(outer.href);
+    // A link laid over a block of other cards names neither a vacancy nor
+    // an index of them; what it is stays for the browser to read.
+    if (outer.overlaid) {
+      overlaid.giveUp(outer.href);
+      continue;
+    }
     if (
       outer.href !== url &&
       pageOrigin !== null &&
@@ -1552,6 +1623,13 @@ function readInventoryDocument(
     embeddedUrls,
     needsInteraction,
     unlinked,
+    unread: overlaid.unread(
+      (address) => cards.has(address),
+      (visit) =>
+        activeCandidates.some(
+          (candidate) => candidate.enter < visit && visit <= candidate.exit,
+        ),
+    ),
   };
 }
 

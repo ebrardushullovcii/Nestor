@@ -33,9 +33,16 @@ import {
   loadAiEnv,
   requireDesktop,
   staleBuildSource,
-  tempRoot,
   workRoot,
 } from "./common.mjs";
+import {
+  clearOldRuns,
+  cloneFile,
+  createRunDir,
+  KEEP_DAYS,
+  keepRunDir,
+  removeRunDir,
+} from "./disk-use.mjs";
 import {
   DOGFOOD_AREA_IDS,
   POPULATED_AREA_IDS,
@@ -91,6 +98,7 @@ Usage:
   pnpm dogfood --area <id[,id...]> [--preset <name> | --data <real-profile-dir>] [--no-video] [--load-seconds 15] [--out <dir>]
   pnpm dogfood --full [--preset <name> | --data <real-profile-dir>] [--live-ai] [--no-video] [--no-onboarding] [--minutes 5] [--out <dir>]
   pnpm dogfood --list-areas
+  pnpm dogfood --clean
   pnpm dogfood --open [--preset <name> | --data <real-profile-dir>] [--live-ai] [--keep] [--out <dir>]
   pnpm dogfood --seed-only [--preset <name>] [--out <dir>]
 
@@ -99,6 +107,7 @@ Modes:
   --area <id[,id...]>    Targeted full-fidelity verification for 1+ canonical areas (video ON by default; NEVER install-eligible)
   --full                 Full pre-install gate across all canonical areas + visual evidence + 30fps video + restart persistence (video ON by default)
   --list-areas           Print all 13 canonical area IDs, default presets, and descriptions, then exit 0
+  --clean                Clear what earlier runs left (every run does this first), then exit 0; see docs/TESTING.md, Disk use
   --open                 Launch an isolated interactive Nestor window in any preset state (network stays blocked; never touches real profile)
   --seed-only            Seed a synthetic preset workspace on disk and print its path without launching Electron
 
@@ -123,7 +132,7 @@ Options:
   --out <dir>            Output directory for verdict.json, report.md, evidence-manifest.json, council-brief.md, screenshots, clips
                          (or target data directory for --seed-only)
   --app-dir <path>       Path to built apps/desktop/out directory (default apps/desktop/out)
-  --keep                 Keep temporary cloned/seeded data directory for debugging
+  --keep                 Keep the temporary cloned/seeded data directory for ${KEEP_DAYS} days
   -h, --help             Show this help text
 `;
 
@@ -133,6 +142,7 @@ export function parseDogfoodArgs(argv = []) {
     scope: null,
     areas: [],
     listAreas: false,
+    clean: false,
     preset: null,
     explicitPreset: false,
     data: null,
@@ -169,6 +179,7 @@ export function parseDogfoodArgs(argv = []) {
     };
     if (arg === "-h" || arg === "--help") options.help = true;
     else if (arg === "--list-areas") options.listAreas = true;
+    else if (arg === "--clean") options.clean = true;
     else if (arg === "--quick") {
       explicitQuick = true;
       options.mode = "quick";
@@ -248,7 +259,7 @@ export function parseDogfoodArgs(argv = []) {
     }
   }
 
-  if (options.help || options.listAreas) return options;
+  if (options.help || options.listAreas || options.clean) return options;
 
   if (explicitQuick && explicitFull) {
     throw new Error("Cannot combine --quick and --full");
@@ -336,7 +347,8 @@ export function parseDogfoodArgs(argv = []) {
 /**
  * Safely clones a real profile directory into a private temp directory.
  * Uses SQLite `VACUUM INTO` for `job-finder.sqlite` so live WAL files are
- * snapshotted cleanly without mutating or locking the source profile.
+ * snapshotted cleanly without mutating or locking the source profile. With no
+ * live WAL the database is cloned, which takes no disk space on the Mac.
  */
 export function cloneProfileDataDir(sourceDir, targetDir) {
   if (!existsSync(sourceDir)) {
@@ -393,7 +405,7 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
       existsSync(srcJournal) && statSync(srcJournal).size > 0;
     let copiedFast = false;
     if (!hasLiveWal && !hasLiveJournal) {
-      copyFileSync(srcSqlite, dstSqlite);
+      cloneFile(srcSqlite, dstSqlite);
       copiedFast = existsSync(dstSqlite);
       if (copiedFast) cloneStrategy = "copy_quiescent";
     }
@@ -510,8 +522,19 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
             const updateJob = cloneDb.prepare(
               "UPDATE jobs SET stage = 'shortlisted', stage_at = ? WHERE id = ?",
             );
+            // A resume in To review has not been approved yet. An approval kept
+            // from an earlier shortlisting would open it on Resume instead of
+            // Changes, and hide faults of a page that loads behind Changes.
+            const awaitApproval = cloneDb
+              .prepare("SELECT 1 FROM pragma_table_info('resumes') WHERE name = 'approved_at'")
+              .get()
+              ? cloneDb.prepare(
+                  "UPDATE resumes SET approved_at = NULL WHERE job_id = ? AND level = 'aggressive'",
+                )
+              : null;
             for (const pick of picks) {
               updateJob.run(nowMs, pick.id);
+              awaitApproval?.run(pick.id);
               clonePromotedShortlisted.push({
                 id: pick.id,
                 company: pick.company,
@@ -554,7 +577,7 @@ function createIsolatedAppCopy(sourceOutDir) {
       `The built app at ${resolvedOut} (${stale.builtAt}) is older than ${stale.file} (${stale.sourceAt}), so this run would grade old code under the current commit. Run pnpm --filter @nestor/desktop build first.`,
     );
   }
-  const dir = mkdtempSync(path.join(tempRoot, "nestor-dogfood-app-"));
+  const dir = createRunDir("dogfood-app");
   cpSync(resolvedOut, path.join(dir, "out"), { recursive: true });
   // Locate matching package.json & node_modules relative to sourceOutDir when using another worktree
   const candidateDesktop = path.resolve(resolvedOut, "..");
@@ -1363,10 +1386,9 @@ function buildEvidenceManifest({
 
 async function runSeedOnly(options) {
   const preset = options.preset ?? "quick";
-  const targetDir =
-    options.out ??
-    mkdtempSync(path.join(tempRoot, `nestor-dogfood-seed-${preset}-`));
+  const targetDir = options.out ?? createRunDir(`dogfood-seed-${preset}`);
   mkdirSync(targetDir, { recursive: true });
+  if (!options.out) keepRunDir(targetDir);
   const resumeFile =
     preset === "fresh-start" ? undefined : copySyntheticBaseResume(targetDir);
   const seedInfo = await seedPresetWorkspace(targetDir, {
@@ -1400,10 +1422,7 @@ async function runOpenInteractive(options) {
   const isRealData = Boolean(options.data);
   const preset = isRealData ? null : (options.preset ?? "scale");
   const dataDir =
-    options.out ??
-    mkdtempSync(
-      path.join(tempRoot, `nestor-dogfood-open-${preset ?? "real"}-`),
-    );
+    options.out ?? createRunDir(`dogfood-open-${preset ?? "real"}`);
   mkdirSync(dataDir, { recursive: true });
   const appDir = createIsolatedAppCopy(options.appDir);
 
@@ -1523,11 +1542,12 @@ async function runOpenInteractive(options) {
     await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
     await model?.close().catch(() => {});
     await replica?.stop().catch(() => {});
-    rmSync(appDir, { recursive: true, force: true });
+    removeRunDir(appDir);
     if (options.keep || options.out) {
+      if (!options.out) keepRunDir(dataDir);
       process.stdout.write(`Kept isolated dogfood data dir: ${dataDir}\n`);
     } else {
-      rmSync(dataDir, { recursive: true, force: true });
+      removeRunDir(dataDir);
     }
   }
 }
@@ -1542,6 +1562,11 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     process.stdout.write(formatDogfoodAreasList());
     return { exitCode: 0, verdict: null };
   }
+  const cleared = clearOldRuns();
+  if (cleared || options.clean) {
+    process.stdout.write(`${cleared || "Nothing to clear."}\n`);
+  }
+  if (options.clean) return { exitCode: 0, verdict: null };
   if (options.seedOnly) {
     return runSeedOnly(options);
   }
@@ -1586,7 +1611,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       : populatedAreas;
 
   const preset = isRealData ? null : (options.preset ?? "quick");
-  const dataDir = mkdtempSync(path.join(tempRoot, "nestor-dogfood-data-"));
+  const dataDir = createRunDir("dogfood-data");
   let onboardingDataDir = null;
   const phaseTimingsMs = {
     setup: 0,
@@ -2044,9 +2069,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       await timePhase("onboarding", async () => {
         await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
         app = null;
-        onboardingDataDir = mkdtempSync(
-          path.join(tempRoot, "nestor-dogfood-onboarding-"),
-        );
+        onboardingDataDir = createRunDir("dogfood-onboarding");
         await seedPresetWorkspace(onboardingDataDir, {
           preset: "fresh-start",
           siteUrls: [],
@@ -2153,19 +2176,19 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     } catch {
       // Best-effort audit preservation only
     }
-    rmSync(appDir, { recursive: true, force: true });
+    removeRunDir(appDir);
     if (options.keep) {
+      keepRunDir(dataDir);
       process.stdout.write(`Kept dogfood data dir: ${dataDir}\n`);
       if (onboardingDataDir) {
+        keepRunDir(onboardingDataDir);
         process.stdout.write(
           `Kept onboarding dogfood data dir: ${onboardingDataDir}\n`,
         );
       }
     } else {
-      rmSync(dataDir, { recursive: true, force: true });
-      if (onboardingDataDir) {
-        rmSync(onboardingDataDir, { recursive: true, force: true });
-      }
+      removeRunDir(dataDir);
+      if (onboardingDataDir) removeRunDir(onboardingDataDir);
     }
   }
 

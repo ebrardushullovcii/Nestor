@@ -541,7 +541,8 @@ function ReplyTrackingDialog({ open, onClose, review, scope, setScope, onView, p
         <AutomaticReplyChecks state={boards} sharedPause={pausedTogether} />
         {pausedTogether ? (
           <p role="status" className="text-foreground-soft">
-            Both checks will continue when you resume work on Home.
+            Both checks continue when you resume work in Browser, the daily run
+            or the assistant, wherever you paused it.
           </p>
         ) : null}
       </div>

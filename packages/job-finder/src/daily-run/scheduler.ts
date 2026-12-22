@@ -502,7 +502,7 @@ export function createDailyRunScheduler(
   const syncApplyingActivity = (run: ActiveRun): void => {
     const control = activityControlStore.read();
     run.activityPauseReason = control.paused
-      ? control.reason || "Background work is paused. Resume it from Home."
+      ? control.reason || "Background work is paused. Resume it in Browser, here or with the assistant, wherever you paused it."
       : null;
     if (run.paused) return;
     if (control.paused) releasePowerSaveBlocker();

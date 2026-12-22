@@ -26,6 +26,8 @@ import {
   ReopenConfirmedSendResultSchema,
   CheckUncertainSendResultSchema,
   ReportApplicationSendInputSchema,
+  OwnSendReportSchema,
+  UndoOwnSendReportResultSchema,
   OpenApplicationResultSchema,
   type ApplicationAutomationMode,
 } from "@nestor/contracts";
@@ -351,6 +353,18 @@ export async function executeApplicationStoreCommand(
         await (await loadApplicationService()).reportSendByPerson(id, sent),
       );
     }
+    case "own-send-report":
+      // Whether the person can still take back their own "sent" report.
+      return OwnSendReportSchema.parse(
+        store.ownSendReport(ApplicationTargetSchema.parse(input).id),
+      );
+    case "undo-own-send-report":
+      // The person takes that report back. A change to their own record
+      // only: it sends nothing, queues nothing and starts no runtime, and
+      // the send ledger is not written.
+      return UndoOwnSendReportResultSchema.parse(
+        store.undoOwnSendReport(ApplicationTargetSchema.parse(input).id),
+      );
     case "reopen-confirmed-send": {
       // The person's doubt about a recorded confirmation. It appends an
       // uncertain revision to the ledger and never sends or replays.
@@ -419,6 +433,8 @@ export function registerApplicationStoreRoutes(ipcMain: IpcMain): void {
     "draft-job-cover-letter",
     "open-application",
     "report-application-send",
+    "own-send-report",
+    "undo-own-send-report",
     "resolve-uncertain-send",
     "reopen-confirmed-send",
     "check-uncertain-send",

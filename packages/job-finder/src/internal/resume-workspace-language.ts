@@ -453,8 +453,10 @@ export function applyResumeLanguage(
 export function hasUntranslatedResumeSourceProse(
   draft: ResumeDraft,
   profile: CandidateProfile,
+  savedLanguage?: string | null,
 ): boolean {
   if (!draft.writtenLanguage) return false;
+  const name = (language: string) => language.trim().toLowerCase();
   const refs = draft.sections.flatMap((section) => [
     ...section.sourceRefs,
     ...section.bullets.flatMap((bullet) => bullet.sourceRefs),
@@ -463,10 +465,14 @@ export function hasUntranslatedResumeSourceProse(
       ...entry.bullets.flatMap((bullet) => bullet.sourceRefs),
     ]),
   ]);
-  // The language writer leaves original-field provenance whenever it changes
-  // prose or a title. No guessed language names, scripts or word dictionaries.
-  if (!refs.some((ref) => ref.sourceId?.startsWith(`draft:${draft.id}:field:`)))
-    return false;
+  // The writer says which language the saved resume is in. Without that, the
+  // language writer leaves original-field provenance whenever it changes prose
+  // or a title, but not when it only translates headings. No guessed language
+  // names, scripts or word dictionaries.
+  const translated = savedLanguage
+    ? name(savedLanguage) !== name(draft.writtenLanguage)
+    : refs.some((ref) => ref.sourceId?.startsWith(`draft:${draft.id}:field:`));
+  if (!translated) return false;
   const originals = [
     profile.summary,
     ...profile.experiences.flatMap((entry) => [

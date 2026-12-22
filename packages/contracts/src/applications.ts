@@ -236,6 +236,28 @@ export const ReportApplicationSendInputSchema = z
 export type ReportApplicationSendInput = z.infer<
   typeof ReportApplicationSendInputSchema
 >;
+/**
+ * Whether the person can still take back their own report that they sent
+ * this application themselves: the report still stands as they made it, and
+ * the employer has not answered since.
+ */
+export const OwnSendReportSchema = z.object({ undoable: z.boolean() }).strict();
+export type OwnSendReport = z.infer<typeof OwnSendReportSchema>;
+/**
+ * The person takes that report back. The application returns to where it was
+ * before it and the report keeps a correction. Nothing is sent or queued, and
+ * the send ledger is not touched.
+ */
+export const UndoOwnSendReportResultSchema = z
+  .object({
+    undone: z.boolean(),
+    /** Why nothing changed: no such report, a later change, or a reply. */
+    reason: z.enum(["not_reported", "moved_on", "employer_replied"]).optional(),
+  })
+  .strict();
+export type UndoOwnSendReportResult = z.infer<
+  typeof UndoOwnSendReportResultSchema
+>;
 /** The person checked the site after a send the app could not confirm. */
 export const ResolveUncertainSendInputSchema = z
   .object({ id: ApplicationIdSchema, sent: z.boolean() })

@@ -50,7 +50,9 @@ import {
   type JobStage,
   type FitCompanyApplicationHistory,
   type FitCompanyRecordedOutcome,
+  type OwnSendReport,
   type SubmissionOutcomeRecord,
+  type UndoOwnSendReportResult,
 } from "@nestor/contracts";
 import {
   sanitizeDurableMailboxEvidence,
@@ -106,10 +108,11 @@ import {
   recordFactsRecheck,
 } from "./answer-recheck";
 import {
-  EMPLOYER_MAIL_AFTER_SEND,
   RECEIPT_CHECK_AT,
   RECEIPT_CHECK_PENDING,
+  employerMailAfterSend,
 } from "./application-schema";
+import { EVENT_PRECISION } from "./tracker-replies";
 import { applicationModelWaits, modelWaitFor } from "./application-model-waits";
 import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
 import {
@@ -134,6 +137,11 @@ import {
   readApplicationStatuses,
 } from "./status";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
+import {
+  beginOwnSendReport,
+  readOwnSendReport,
+  undoOwnSendReport,
+} from "./own-send-report";
 import { readCachedFitCompanyApplicationHistory } from "./fit-company-history-cache";
 import {
   createPacingAndQuotaMethods,
@@ -600,6 +608,7 @@ export function createApplicationStore(store: JobStore) {
     ).get(id) as Row | undefined;
     return row ? (toRows([row])[0] ?? null) : null;
   };
+  const needsYou = createNeedsYouStore(store, changed);
 
   return {
     applyHistory() {
@@ -1373,7 +1382,8 @@ export function createApplicationStore(store: JobStore) {
 
     getMailboxReceipt(id: number) {
       const row = sql(`SELECT r.result, r.received_at, r.checked_at,
-            ${EMPLOYER_MAIL_AFTER_SEND} AS employer_mail_at
+            ${employerMailAfterSend("e.at")} AS employer_mail_at,
+            ${employerMailAfterSend(EVENT_PRECISION)} AS employer_mail_precision
           FROM applications a LEFT JOIN application_mailbox_receipts r
             ON r.application_id = a.id AND r.attempt = a.attempt
           WHERE a.id = ? AND a.state = 'submitted' AND a.submitted_at IS NOT NULL`).get(id) as
@@ -1382,13 +1392,18 @@ export function createApplicationStore(store: JobStore) {
             received_at: number | null;
             checked_at: number | null;
             employer_mail_at: number | null;
+            employer_mail_precision: "day" | "unknown" | null;
           }
         | undefined;
       if (!row) return undefined;
       if (row.result !== "receipt_observed" && row.employer_mail_at !== null)
         return {
           result: "receipt_observed" as const,
-          receivedAt: toIso(row.employer_mail_at),
+          // Only a full time is shown as one.
+          receivedAt:
+            row.employer_mail_precision === null
+              ? toIso(row.employer_mail_at)
+              : null,
           checkedAt: toIso(row.checked_at ?? row.employer_mail_at),
         };
       return row.result && row.checked_at !== null
@@ -2604,6 +2619,11 @@ export function createApplicationStore(store: JobStore) {
           throw new Error(
             "The outcome belongs to another application attempt.",
           );
+        // Their own send on a row Apply had left unsent: keep what this
+        // report replaces, so they can take it back.
+        const keepForUndo = sent
+          ? beginOwnSendReport(store, id, outcome)
+          : null;
         // Preserve posting_closed when settling to not_submitted so closed jobs
         // never reopen to stopped/Apply.
         sql(`UPDATE applications SET state = ?, disposition = NULL,
@@ -2628,10 +2648,24 @@ export function createApplicationStore(store: JobStore) {
             submittedAtMs ?? Date.now(),
           );
         }
+        keepForUndo?.();
         invalidateEmployerFits(store, current.company, id);
         deliveryChanged(current.jobId);
         return true;
       });
+    },
+
+    /** Whether the person can still take back their own "sent" report. */
+    ownSendReport(id: number): OwnSendReport {
+      return readOwnSendReport(store, id);
+    },
+
+    /**
+     * The person takes back their own "sent" report: the row goes back as it
+     * was before it. Never a send, a retry or a change to the send ledger.
+     */
+    undoOwnSendReport(id: number): UndoOwnSendReportResult {
+      return undoOwnSendReport(store, id, needsYou);
     },
 
     /** A crash in preparation is retryable; an interrupted send requires proof. */
@@ -3196,7 +3230,7 @@ export function createApplicationStore(store: JobStore) {
 
     ...createPacingAndQuotaMethods(store, sql, changed),
 
-    needsYou: createNeedsYouStore(store, changed),
+    needsYou,
     /** The model's review of waiting forms after the person's facts change. */
     factsRecheck: {
       ensureSnapshot: () => store.transaction(() => ensureFactsSnapshot(store)),

@@ -9,7 +9,11 @@ import {
   TrackerExportInputSchema,
   type TrackerCommandName,
 } from "@nestor/contracts";
-import { createReplyScheduleStore, createTrackerStore } from "@nestor/db/job-store";
+import {
+  createReplyScheduleStore,
+  createSendRecordStore,
+  createTrackerStore,
+} from "@nestor/db/job-store";
 import {
   app,
   type WebContents,
@@ -104,7 +108,11 @@ export async function exportTrackerCsv(
     { name: "CSV", extension: "csv", title: "Export applications" },
   );
   if (!target) return { outputPath: null, rows: 0 };
-  const rows = [...createTrackerStore(getJobStore()).each(filter)];
-  await writeFile(target, trackerCsv(rows), "utf8");
+  const store = getJobStore();
+  const rows = [...createTrackerStore(store).each(filter)];
+  // What was true when each was sent and how far it got, beside where it
+  // stands now.
+  const sent = createSendRecordStore(store).forJobs(rows.map((row) => row.id));
+  await writeFile(target, trackerCsv(rows, sent), "utf8");
   return { outputPath: target, rows: rows.length };
 }
