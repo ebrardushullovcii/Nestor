@@ -127,9 +127,9 @@ interface Press {
 }
 
 /**
- * What writing records reads from the send ledger. A pass over many
- * applications reads a table it needs whole once, on first use, instead of
- * once per application.
+ * What writing records reads from the send ledger. One reader serves a whole
+ * pass, so a pass over many applications reads a table it needs whole once
+ * instead of once per application.
  */
 interface LedgerRead {
   /**
@@ -356,9 +356,15 @@ function readPress(
   return { origin: text(row.origin), sha256: digest(row.sha256) };
 }
 
-function readLedger(sql: Statements, options: { many: boolean }): LedgerRead {
+/**
+ * A job's sends read alone read every send key again each time. Past this
+ * many jobs, one read of the whole ledger is the cheaper way to the rest.
+ */
+const JOBS_READ_ALONE = 12;
+
+function readLedger(sql: Statements): LedgerRead {
   let presses: Map<string, Press[]> | null = null;
-  let wholeLedgerRead = !options.many;
+  let jobsRead = 0;
   return {
     holds(receipt) {
       if (
@@ -397,12 +403,9 @@ function readLedger(sql: Statements, options: { many: boolean }): LedgerRead {
       return presses.get(`application_${applicationId}`) ?? [];
     },
     confirmation(row) {
-      // Read whole once, the ledger answers each later job from memory. A
-      // job read alone reads every send key again each time.
-      if (!wholeLedgerRead) {
-        effectiveLedgerOutcomes(sql);
-        wholeLedgerRead = true;
-      }
+      // Read whole once, the ledger answers every later job from memory.
+      jobsRead += 1;
+      if (jobsRead === JOBS_READ_ALONE + 1) effectiveLedgerOutcomes(sql);
       const own = effectiveSubmittedLedgerOutcomes(sql, row.job_id)
         .map((entry) => readReceipt(entry.value))
         .filter(
@@ -619,7 +622,7 @@ function recordApplicationSend(
   applicationId: number,
   capture: SendRecordCapture,
   now = Date.now(),
-  ledger = readLedger(store.sql, { many: false }),
+  ledger = readLedger(store.sql),
 ): boolean {
   const { sql } = store;
   return store.transaction(() => {
@@ -641,25 +644,23 @@ function recordApplicationSend(
     // projected from the ledger by an older build), it is the row's.
     const attempt =
       receiptAttempt(row.id, sent.receipt?.resultId ?? null) ?? row.attempt;
-    const recorded = (
+    const sends = sql(`SELECT send_no, call_key, attempt, sent_at
+      FROM application_sends WHERE application_id = ? ORDER BY send_no`).all(
+      row.id,
+    ) as {
+      send_no: number;
+      call_key: string | null;
+      attempt: number;
+      sent_at: number;
+    }[];
+    const recorded = sends.find((send) =>
       callKey === null
-        ? sql(`SELECT send_no FROM application_sends WHERE application_id = ?
-            AND call_key IS NULL AND attempt = ? AND sent_at = ?`).get(
-            row.id,
-            attempt,
-            row.submitted_at,
-          )
-        : sql(
-            "SELECT send_no FROM application_sends WHERE application_id = ? AND call_key = ?",
-          ).get(row.id, callKey)
-    ) as { send_no: number } | undefined;
-    const sendNo =
-      recorded?.send_no ??
-      Number(
-        sql(
-          "SELECT COALESCE(MAX(send_no), 0) + 1 AS next FROM application_sends WHERE application_id = ?",
-        ).get(row.id)!.next,
-      );
+        ? send.call_key === null &&
+          send.attempt === attempt &&
+          send.sent_at === row.submitted_at
+        : send.call_key === callKey,
+    );
+    const sendNo = recorded?.send_no ?? (sends.at(-1)?.send_no ?? 0) + 1;
     if (!recorded) {
       const fit = fitAsOf(sql, row.job_id, row.fit_json, row.submitted_at);
       const { resume, sentTo } = sendFacts(sql, row, sent, attempt, ledger);
@@ -749,7 +750,7 @@ export function ensureSendRecords(store: JobStore, now = Date.now()): number {
     )
     .all() as { id: number }[];
   if (!missing.length) return 0;
-  const ledger = readLedger(store.sql, { many: missing.length > 1 });
+  const ledger = readLedger(store.sql);
   return store.transaction(() => {
     let written = 0;
     for (const { id } of missing) {
