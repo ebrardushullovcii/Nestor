@@ -28,13 +28,13 @@ const SITE = "https://careers.replica.test";
 const at = (minute: number) =>
   `2026-12-05T10:${String(minute).padStart(2, "0")}:00.000Z`;
 
-const listing = (n: number): FoundJob => ({
+const listing = (n: number, company: string, board: string): FoundJob => ({
   title: `Platform Engineer ${n}`,
-  company: `Replica ${n}`,
+  company,
   location: "Remote",
   workModes: ["remote"],
   url: `https://replica.test/jobs/${n}`,
-  applyUrl: `${SITE}/o/platform-engineer-${n}`,
+  applyUrl: `${SITE}/${board}/platform-engineer-${n}`,
   sourceId: "replica",
   sourceLabel: "Replica",
   sourceJobId: String(n),
@@ -61,10 +61,21 @@ function open(file = ":memory:"): JobStore {
   return store;
 }
 
-/** One approved job whose application Apply is working on. */
-function running(store: JobStore = open(), n = 1) {
-  const jobId = store.saveFoundJobs({ searchId: null, jobs: [listing(n)] })
-    .added[0]!;
+/**
+ * One approved job whose application Apply is working on. Every posting is
+ * on the same recruitment site: `company` says whose it is, and `board` is
+ * the part of the site its postings sit under.
+ */
+function running(
+  store: JobStore = open(),
+  n = 1,
+  company = `Replica ${n}`,
+  board = "o",
+) {
+  const jobId = store.saveFoundJobs({
+    searchId: null,
+    jobs: [listing(n, company, board)],
+  }).added[0]!;
   store.setStage([jobId], "shortlisted");
   approveOriginalResumesForTests(store, [jobId]);
   const applications = createApplicationStore(store);
@@ -90,14 +101,60 @@ function running(store: JobStore = open(), n = 1) {
       submittedAt: null,
       outcome: null,
       nextActionLabel: "Finish on the site",
-      replay: { lastUrl: `${SITE}/o/platform-engineer-${n}/c/new` },
+      replay: { lastUrl: `${SITE}/${board}/platform-engineer-${n}/c/new` },
     }),
     reviewCard: null,
     authorityEnvelopeId: null,
     profileDigest: "digest",
   });
-  return { store, applications, app, jobId, n };
+  return { store, applications, app, jobId, n, company, board };
 }
+
+/** Could not apply, as a browser that closed mid-form leaves it. */
+function couldNotApply(run: ReturnType<typeof running>) {
+  run.applications.finishPreparation({
+    id: run.app.id,
+    attempt: run.app.attempt,
+    state: "failed",
+    error: "The browser closed before the form could be sent.",
+  });
+}
+
+/** The Needs you items an application's fields point at, open or closed. */
+function items(store: JobStore, id: number) {
+  return store
+    .sql(
+      `SELECT n.field_key, t.id, t.answer_key, t.prompt, t.resolved_at, t.answer,
+        json_extract(n.question_context_json, '$.prompt') AS own_prompt
+        FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+        WHERE n.application_id = ? ORDER BY n.field_key`,
+    )
+    .all(id) as {
+    field_key: string;
+    id: number;
+    answer_key: string;
+    prompt: string;
+    resolved_at: number | null;
+    answer: string | null;
+    own_prompt: string | null;
+  }[];
+}
+
+const openQuestions = (store: JobStore) =>
+  (
+    store
+      .sql(
+        "SELECT COUNT(*) AS n FROM needs_you WHERE kind = 'question' AND resolved_at IS NULL",
+      )
+      .get() as { n: number }
+  ).n;
+
+const stateOf = (store: JobStore, id: number) =>
+  (
+    store.sql("SELECT state FROM applications WHERE id = ?").get(id) as {
+      state: string;
+    }
+  ).state;
 
 /**
  * The person's own report, as the application service words it: on the form
@@ -107,6 +164,7 @@ function ownSend(
   row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
   previous?: SubmissionOutcomeRecord,
   n = 1,
+  board = "o",
 ): SubmissionOutcomeRecord {
   const key = `person_application_${row.id}_attempt_${row.attempt}_checked`;
   return SubmissionOutcomeRecordSchema.parse({
@@ -129,7 +187,7 @@ function ownSend(
         observedAt: at(10),
         destination: {
           origin: SITE,
-          safePath: `/o/platform-engineer-${n}/c/new`,
+          safePath: `/${board}/platform-engineer-${n}/c/new`,
         },
         artifactRefId: null,
         summary: "You reported that this application was sent.",
@@ -315,7 +373,11 @@ it("puts a Blocked application back exactly as it was: stage, reason, its Needs 
     stage: "applied",
     apply_url: `${SITE}/o/platform-engineer-1/c/new`,
   });
-  expect(reported.tracker).toMatchObject({ status: "applied" });
+  // Sent now, so it waits for a reply among the active applications.
+  expect(reported.tracker).toMatchObject({
+    status: "applied",
+    archived_at: null,
+  });
   expect(reported.tasks[0]).not.toMatchObject({ resolved_at: null });
   expect(applications.ownSendReport(app.id)).toEqual({ undoable: true });
 
@@ -455,43 +517,184 @@ it("leaves a used send key used: Could not apply comes back with the send it alr
   expect(applications.claimNext()).toBeNull();
 });
 
-it("gives Could not apply its open question back, sharing one another application has asked since", () => {
-  const store = open();
-  const first = running(store, 1);
-  const second = running(store, 2);
-  const { applications } = first;
-  const ask = (run: typeof first) =>
-    applications.needsYou.request({
-      applicationId: run.app.id,
-      attempt: run.app.attempt,
-      fieldKey: "notice_period",
-      key: "notice_period",
-      kind: "question",
-      scope: { siteOrigin: SITE },
-      prompt: "What is your notice period?",
-      input: "text",
-      options: [],
-    });
-  const asked = ask(first);
-  expect(asked.status).toBe("needs_you");
-  applications.finishPreparation({
-    id: first.app.id,
-    attempt: first.app.attempt,
-    state: "failed",
-    error: "The browser closed before the form could be sent.",
+/** One form question, asked as an application's own run asks it. */
+function ask(
+  run: ReturnType<typeof running>,
+  question: {
+    key: string;
+    prompt: string;
+    input?: "text" | "boolean" | "choice";
+    options?: string[];
+    answerScope?: "employer";
+    reusePrompt?: boolean;
+  },
+): number {
+  const { key, ...asked } = question;
+  const result = run.applications.needsYou.request({
+    applicationId: run.app.id,
+    attempt: run.app.attempt,
+    fieldKey: key,
+    key,
+    kind: "question",
+    scope: { siteOrigin: SITE },
+    input: "text",
+    options: [],
+    ...asked,
   });
+  if (result.status !== "needs_you")
+    throw new Error(`The question was not asked: ${result.status}`);
+  return result.task.id;
+}
+
+it("gives a question back as an item of its own when another employer on the site has asked its version since", () => {
+  const store = open();
+  const alpha = running(store, 1, "Alpha Freight");
+  const bravo = running(store, 2, "Bravo Logistics");
+  const { applications } = alpha;
+  const workedHere = (run: typeof alpha) =>
+    ask(run, {
+      key: "worked_here_before",
+      prompt: `Have you worked at ${run.company} before?`,
+      input: "boolean",
+      options: ["Yes", "No"],
+      answerScope: "employer",
+    });
+  const alphaItem = workedHere(alpha);
+  couldNotApply(alpha);
+  const before = picture(store, alpha.app.id, alpha.jobId);
+
+  applications.reportSendByPerson(alpha.app.id, ownSend(alpha.app));
+  // While Alpha stands as sent, Bravo's form asks its own version of the
+  // question under the same key on the same site.
+  const bravoItem = workedHere(bravo);
+  couldNotApply(bravo);
+  expect(bravoItem).not.toBe(alphaItem);
+
+  expect(applications.undoOwnSendReport(alpha.app.id)).toEqual({
+    undone: true,
+  });
+
+  // Alpha waits on its own question again, and Bravo's is still only Bravo's.
+  expect(items(store, alpha.app.id)).toMatchObject([
+    {
+      id: alphaItem,
+      prompt: "Have you worked at Alpha Freight before?",
+      resolved_at: null,
+      answer: null,
+    },
+  ]);
+  expect(items(store, bravo.app.id)).toMatchObject([
+    {
+      id: bravoItem,
+      prompt: "Have you worked at Bravo Logistics before?",
+      resolved_at: null,
+    },
+  ]);
+  expect(openQuestions(store)).toBe(2);
+  expect({
+    ...picture(store, alpha.app.id, alpha.jobId),
+    counts: null,
+  }).toEqual({ ...before, counts: null });
+
+  // An answer about Bravo continues Bravo alone.
+  expect(
+    applications.needsYou.answer({
+      id: bravoItem,
+      answer: "No",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 1 });
+  expect(stateOf(store, bravo.app.id)).toBe("queued");
+  expect(stateOf(store, alpha.app.id)).toBe("failed");
+  expect(items(store, alpha.app.id)).toMatchObject([
+    { id: alphaItem, resolved_at: null, answer: null },
+  ]);
+  // And Alpha's own answer continues Alpha.
+  expect(
+    applications.needsYou.answer({
+      id: alphaItem,
+      answer: "Yes",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 1 });
+  expect(stateOf(store, alpha.app.id)).toBe("queued");
+});
+
+it("never joins a namesake: another company of the same name keeps its own item, and so does this one", () => {
+  const store = open();
+  // Two different companies called Acme on one recruitment site, each under
+  // its own part of it, and a third employer.
+  const acme = running(store, 1, "Acme", "acme-freight");
+  const bravo = running(store, 2, "Bravo Logistics", "bravo-logistics");
+  const namesake = running(store, 3, "Acme", "acme-bakery");
+  const { applications } = acme;
+  const notice = {
+    key: "notice_period",
+    prompt: "What is your notice period?",
+  };
+  const acmeItem = ask(acme, notice);
+  couldNotApply(acme);
+
+  applications.reportSendByPerson(
+    acme.app.id,
+    ownSend(acme.app, undefined, 1, "acme-freight"),
+  );
+  // Meanwhile the key goes to Bravo, and the name's own key to the namesake.
+  const bravoItem = ask(bravo, notice);
+  couldNotApply(bravo);
+  const namesakeItem = ask(namesake, notice);
+  couldNotApply(namesake);
+  expect(new Set([acmeItem, bravoItem, namesakeItem]).size).toBe(3);
+
+  expect(applications.undoOwnSendReport(acme.app.id)).toEqual({
+    undone: true,
+  });
+
+  expect(items(store, acme.app.id)).toMatchObject([
+    { id: acmeItem, resolved_at: null, answer: null },
+  ]);
+  expect(items(store, bravo.app.id)).toMatchObject([
+    { id: bravoItem, resolved_at: null },
+  ]);
+  expect(items(store, namesake.app.id)).toMatchObject([
+    { id: namesakeItem, resolved_at: null },
+  ]);
+  expect(openQuestions(store)).toBe(3);
+  // With the key and the name's key both taken, it is this application's own.
+  expect(items(store, acme.app.id)[0]!.answer_key).toMatch(
+    new RegExp(`^notice_period:emp:[0-9a-f]+:app:${acme.app.id}$`, "u"),
+  );
+  expect(
+    applications.needsYou.answer({
+      id: namesakeItem,
+      answer: "One month",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 1 });
+  expect(stateOf(store, acme.app.id)).toBe("failed");
+});
+
+it("joins the open item when another role at the same employer has asked the same thing since, keeping its own wording", () => {
+  const store = open();
+  const first = running(store, 1, "Replica");
+  const second = running(store, 2, "Replica");
+  const { applications } = first;
+  const firstItem = ask(first, {
+    key: "notice_period",
+    prompt: "What is your notice period?",
+  });
+  couldNotApply(first);
   const before = picture(store, first.app.id, first.jobId);
   expect(before.tasks).toMatchObject([{ resolved_at: null }]);
 
   applications.reportSendByPerson(first.app.id, ownSend(first.app));
-  expect(picture(store, first.app.id, first.jobId).tasks[0]).not.toMatchObject({
-    resolved_at: null,
+  expect(items(store, first.app.id)[0]!.resolved_at).not.toBeNull();
+  // The employer's other role asks the same thing meanwhile.
+  const openItem = ask(second, {
+    key: "notice_period",
+    prompt: "How much notice do you have to give?",
   });
-  // The same question, asked again by another application meanwhile.
-  const again = ask(second);
-  expect(again.status).toBe("needs_you");
-  const openTask = again.status === "needs_you" ? again.task.id : Number.NaN;
-  expect(openTask).not.toBe(before.tasks[0]!.id);
+  expect(openItem).not.toBe(firstItem);
 
   expect(applications.undoOwnSendReport(first.app.id)).toEqual({
     undone: true,
@@ -500,7 +703,7 @@ it("gives Could not apply its open question back, sharing one another applicatio
   const after = picture(store, first.app.id, first.jobId);
   expect(after.tasks).toEqual([
     {
-      id: openTask,
+      id: openItem,
       resolved_at: null,
       answer: null,
       field_key: "notice_period",
@@ -511,14 +714,252 @@ it("gives Could not apply its open question back, sharing one another applicatio
     tasks: [],
     counts: null,
   });
-  // One open question, not two.
+  expect(items(store, first.app.id)).toMatchObject([
+    { own_prompt: "What is your notice period?" },
+  ]);
+  // One open question, not two, and one answer continues both roles.
+  expect(openQuestions(store)).toBe(1);
+  couldNotApply(second);
+  expect(
+    applications.needsYou.answer({
+      id: openItem,
+      answer: "One month",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 2 });
+});
+
+it("gives a question back as an item of its own when its key now asks for another kind of answer", () => {
+  const store = open();
+  const first = running(store, 1, "Replica");
+  const second = running(store, 2, "Replica");
+  const { applications } = first;
+  const typed = ask(first, {
+    key: "notice_period",
+    prompt: "What is your notice period?",
+  });
+  couldNotApply(first);
+
+  applications.reportSendByPerson(first.app.id, ownSend(first.app));
+  const picked = ask(second, {
+    key: "notice_period",
+    prompt: "What is your notice period?",
+    input: "choice",
+    options: ["One month", "Three months"],
+  });
+  couldNotApply(second);
+
+  expect(applications.undoOwnSendReport(first.app.id)).toEqual({
+    undone: true,
+  });
+
+  // A typed answer and a picked one are two items: neither fits the other.
+  expect(items(store, first.app.id)).toMatchObject([
+    { id: typed, resolved_at: null, answer: null },
+  ]);
+  expect(items(store, second.app.id)).toMatchObject([
+    { id: picked, resolved_at: null },
+  ]);
+  expect(openQuestions(store)).toBe(2);
+  expect(
+    applications.needsYou.answer({
+      id: picked,
+      answer: "Three months",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 1 });
+  expect(stateOf(store, first.app.id)).toBe("failed");
+});
+
+it("joins a typed Yes/No question as native choices, which then take both", () => {
+  const store = open();
+  const first = running(store, 1, "Replica");
+  const second = running(store, 2, "Replica");
+  const { applications } = first;
+  const visa = {
+    key: "needs_visa",
+    prompt: "Will you need a visa to work here?",
+    reusePrompt: true,
+  };
+  ask(first, { ...visa, input: "boolean", options: ["Yes", "No"] });
+  couldNotApply(first);
+
+  applications.reportSendByPerson(first.app.id, ownSend(first.app));
+  const openItem = ask(second, visa);
+
+  expect(applications.undoOwnSendReport(first.app.id)).toEqual({
+    undone: true,
+  });
+
+  expect(items(store, first.app.id)).toMatchObject([
+    { id: openItem, resolved_at: null },
+  ]);
+  expect(openQuestions(store)).toBe(1);
+  // The first form's own Yes/No choice is never downgraded to free text.
   expect(
     store
-      .sql(
-        "SELECT COUNT(*) AS n FROM needs_you WHERE kind = 'question' AND resolved_at IS NULL",
-      )
-      .get(),
-  ).toMatchObject({ n: 1 });
+      .sql("SELECT input, options_json FROM needs_you WHERE id = ?")
+      .get(openItem),
+  ).toEqual({ input: "boolean", options_json: '["Yes","No"]' });
+});
+
+it("opens a shared question again when a later report was the one that closed it", () => {
+  const store = open();
+  const first = running(store, 1, "Replica");
+  const second = running(store, 2, "Replica");
+  const { applications } = first;
+  const notice = {
+    key: "notice_period",
+    prompt: "What is your notice period?",
+  };
+  const item = ask(first, notice);
+  expect(ask(second, notice)).toBe(item);
+  couldNotApply(first);
+  couldNotApply(second);
+  const before = picture(store, first.app.id, first.jobId);
+
+  // The first report closes nothing: the second application still waits.
+  applications.reportSendByPerson(first.app.id, ownSend(first.app));
+  expect(items(store, first.app.id)).toMatchObject([
+    { id: item, resolved_at: null },
+  ]);
+  // The second report closes the question, and only it saw that happen.
+  applications.reportSendByPerson(
+    second.app.id,
+    ownSend(second.app, undefined, 2),
+  );
+  expect(items(store, first.app.id)[0]!.resolved_at).not.toBeNull();
+
+  expect(applications.undoOwnSendReport(first.app.id)).toEqual({
+    undone: true,
+  });
+
+  // Could not apply again, with its question open again.
+  expect(stateOf(store, first.app.id)).toBe("failed");
+  expect({
+    ...picture(store, first.app.id, first.jobId),
+    counts: null,
+  }).toEqual({ ...before, counts: null });
+  expect(items(store, first.app.id)).toMatchObject([
+    { id: item, resolved_at: null, answer: null },
+  ]);
+  expect(openQuestions(store)).toBe(1);
+  // The second application still stands as sent: an answer continues the
+  // first alone.
+  expect(
+    applications.needsYou.answer({
+      id: item,
+      answer: "One month",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 1 });
+  expect(stateOf(store, first.app.id)).toBe("queued");
+  expect(stateOf(store, second.app.id)).toBe("submitted");
+});
+
+it("keeps the person's answer when the shared question was answered while the report stood", () => {
+  const store = open();
+  const first = running(store, 1, "Replica");
+  const second = running(store, 2, "Replica");
+  const { applications } = first;
+  const notice = {
+    key: "notice_period",
+    prompt: "What is your notice period?",
+  };
+  const item = ask(first, notice);
+  expect(ask(second, notice)).toBe(item);
+  couldNotApply(first);
+  couldNotApply(second);
+
+  applications.reportSendByPerson(first.app.id, ownSend(first.app));
+  // Answered for the application that still waited on it.
+  expect(
+    applications.needsYou.answer({
+      id: item,
+      answer: "One month",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 1 });
+
+  expect(applications.undoOwnSendReport(first.app.id)).toEqual({
+    undone: true,
+  });
+
+  // Could not apply again, with the answer it will use: nothing is asked
+  // twice, and Undo itself starts nothing.
+  expect(stateOf(store, first.app.id)).toBe("failed");
+  expect(items(store, first.app.id)).toMatchObject([
+    { id: item, answer: "One month" },
+  ]);
+  expect(items(store, first.app.id)[0]!.resolved_at).not.toBeNull();
+  expect(openQuestions(store)).toBe(0);
+});
+
+it("opens no question for a Stopped application that nothing else waits on", () => {
+  const store = open();
+  const first = running(store, 1, "Replica");
+  const second = running(store, 2, "Replica");
+  const { applications } = first;
+  const notice = {
+    key: "notice_period",
+    prompt: "What is your notice period?",
+  };
+  const item = ask(first, notice);
+  expect(ask(second, notice)).toBe(item);
+  // Stopped applications wait on nothing: the question stays open for the
+  // second application only.
+  applications.stop(first.app.id, "You stopped Apply on this application.");
+  couldNotApply(second);
+  expect(openQuestions(store)).toBe(1);
+
+  applications.reportSendByPerson(first.app.id, ownSend(first.app));
+  applications.reportSendByPerson(
+    second.app.id,
+    ownSend(second.app, undefined, 2),
+  );
+  expect(openQuestions(store)).toBe(0);
+
+  expect(applications.undoOwnSendReport(first.app.id)).toEqual({
+    undone: true,
+  });
+
+  expect(stateOf(store, first.app.id)).toBe("stopped");
+  expect(openQuestions(store)).toBe(0);
+});
+
+it("still takes back a report kept by the build that named only the items the report closed", () => {
+  const run = running();
+  const { store, applications, app, jobId } = run;
+  const item = ask(run, {
+    key: "notice_period",
+    prompt: "What is your notice period?",
+  });
+  couldNotApply(run);
+  const before = picture(store, app.id, jobId);
+
+  applications.reportSendByPerson(app.id, ownSend(app));
+  const kept = store
+    .sql(
+      "SELECT id, before_json FROM application_own_send_reports WHERE application_id = ?",
+    )
+    .get(app.id) as { id: number; before_json: string };
+  const { openFields, ...saved } = JSON.parse(kept.before_json) as {
+    openFields: string[];
+  };
+  expect(openFields).toEqual(["notice_period"]);
+  store
+    .sql("UPDATE application_own_send_reports SET before_json = ? WHERE id = ?")
+    .run(
+      JSON.stringify({
+        ...saved,
+        resolvedTasks: [{ id: item, resolvedAt: 1 }],
+      }),
+      kept.id,
+    );
+
+  expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
+
+  expect(picture(store, app.id, jobId)).toEqual(before);
 });
 
 it("keeps a job that already stood in Applied there", () => {

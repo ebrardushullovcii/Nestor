@@ -50,24 +50,51 @@ interface ReadCard {
   exit: number;
 }
 
+/** A card a link is laid over, met outside every card that was read. */
+interface Overlaid {
+  address: string;
+  /** The markup it repeats: link class, card tag and class, the tags above. */
+  shape: string;
+  /** The element that holds it, beside the other cards of its list. */
+  list: Tree.ParentNode | null;
+  /** Read as a vacancy. */
+  read: boolean;
+}
+
+/** For each key, the distinct values among the cards under it. */
+const collect = <Key, Value>(
+  cards: Iterable<Overlaid>,
+  key: (card: Overlaid) => Key,
+  value: (card: Overlaid) => Value,
+): Map<Key, Set<Value>> => {
+  const found = new Map<Key, Set<Value>>();
+  for (const card of cards)
+    found.set(
+      key(card),
+      (found.get(key(card)) ?? new Set<Value>()).add(value(card)),
+    );
+  return found;
+};
+
 /**
- * Follows the cards that a link is laid over through one read of a page, by
- * the markup shape they repeat: the link's class, the card's tag and class,
- * and the tags above it.
+ * Follows the cards that a link is laid over through one read of a page.
  *
- * A list repeats one shape, with an address per card. So where one card of a
- * shape was read as a vacancy, the cards beside it are the same list, and
- * cards of a repeated shape that could not be read are counted as unread
- * instead of passed over. A button repeated on every card (save, share) has
- * one address or none, and one empty link inside a card that was read is a
- * part of that card; neither is a list.
+ * A list is one element holding cards of one markup, with an address per
+ * card. So where one card was read as a vacancy, the cards of its markup
+ * that sit beside it in the same element are the same list. Cards that look
+ * the same anywhere else on the page are another list (news under the
+ * vacancies, the next department), and nothing is taken from the vacancies
+ * about them.
+ *
+ * Cards that could not be read are counted as unread instead of passed over
+ * once they repeat: their markup has more than one address on the page, or
+ * their list holds more than one of them, whatever each one's own class. A
+ * button repeated on every card (save, share) has one address or none, and
+ * one empty link inside a card that was read is a part of that card; neither
+ * is a list.
  */
 export function overlaidCards() {
-  const shapes = new Map<
-    string,
-    { read: number; unread: Map<number, string>; addresses: Set<string> }
-  >();
-  const shapeAt = new Map<number, string>();
+  const met = new Map<number, Overlaid>();
   const insideCards = new Map<ReadCard, Map<string, Set<string>>>();
   const givenUp = new Set<string>();
   return {
@@ -87,38 +114,41 @@ export function overlaidCards() {
       const path = [attr(link, "class"), card.tagName, attr(card, "class")];
       for (let up = card.parentNode; up && "tagName" in up; up = up.parentNode)
         path.push(up.tagName);
-      const key = JSON.stringify(path);
+      const shape = JSON.stringify(path);
       if (around) {
         const inside =
           insideCards.get(around) ?? new Map<string, Set<string>>();
         insideCards.set(around, inside);
-        inside.set(key, (inside.get(key) ?? new Set<string>()).add(address));
+        inside.set(
+          shape,
+          (inside.get(shape) ?? new Set<string>()).add(address),
+        );
         return false;
       }
-      const shape = shapes.get(key) ?? {
-        read: 0,
-        unread: new Map<number, string>(),
-        addresses: new Set<string>(),
+      const overlaid = met.get(visit) ?? {
+        address,
+        shape,
+        list: card.parentNode,
+        read: false,
       };
-      shapes.set(key, shape);
-      shape.addresses.add(address);
-      if (isCardAddress) {
-        shape.read++;
-        return false;
-      }
-      shape.unread.set(visit, address);
-      shapeAt.set(visit, key);
-      return true;
+      met.set(visit, overlaid);
+      if (isCardAddress) overlaid.read = true;
+      return !overlaid.read;
     },
     /** The card under the link at `visit` was read as a vacancy. */
     read(visit: number): void {
-      const shape = shapes.get(shapeAt.get(visit) ?? "");
-      if (shape?.unread.delete(visit)) shape.read++;
+      const overlaid = met.get(visit);
+      if (overlaid) overlaid.read = true;
     },
-    /** Unread links whose shape was read as a vacancy elsewhere on the page. */
+    /** Unread links in a list where a card of their markup was read as a vacancy. */
     sameListAsRead(): number[] {
-      return [...shapes.values()].flatMap((shape) =>
-        shape.read > 0 ? [...shape.unread.keys()] : [],
+      const vacancies = collect(
+        [...met.values()].filter((card) => card.read),
+        (card) => card.list,
+        (card) => card.shape,
+      );
+      return [...met].flatMap(([visit, card]) =>
+        !card.read && vacancies.get(card.list)?.has(card.shape) ? [visit] : [],
       );
     },
     /** A card read through its link turned out to hold other cards. */
@@ -126,19 +156,27 @@ export function overlaidCards() {
       givenUp.add(address);
     },
     /**
-     * How many addresses belong to cards of a repeated shape that no card
-     * accounts for. `partOfCard` tells whether the link at a page position
-     * sits inside a card that was read: a button on it, not a card.
+     * How many addresses belong to repeated cards that no card accounts for.
+     * `partOfCard` tells whether the link at a page position sits inside a
+     * card that was read: a button on it, not a card.
      */
     unread(
       isRead: (address: string) => boolean,
       partOfCard: (visit: number) => boolean,
     ): number {
       const addresses = new Set(givenUp);
-      for (const shape of shapes.values())
-        if (shape.addresses.size > 1)
-          for (const [visit, address] of shape.unread)
-            if (!partOfCard(visit)) addresses.add(address);
+      const addressOf = (card: Overlaid) => card.address;
+      const left = [...met].flatMap(([visit, card]) =>
+        card.read || partOfCard(visit) ? [] : [card],
+      );
+      const ofShape = collect(met.values(), (card) => card.shape, addressOf);
+      const leftInList = collect(left, (card) => card.list, addressOf);
+      for (const card of left)
+        if (
+          (ofShape.get(card.shape)?.size ?? 0) > 1 ||
+          (leftInList.get(card.list)?.size ?? 0) > 1
+        )
+          addresses.add(card.address);
       for (const inside of insideCards.values())
         for (const listed of inside.values())
           if (listed.size > 1)

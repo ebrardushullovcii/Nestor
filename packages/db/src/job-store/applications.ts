@@ -593,6 +593,12 @@ export function createApplicationStore(store: JobStore) {
     ).get(id) as Row | undefined;
     return row ? toRow(row) : null;
   };
+  const needsYou = createNeedsYouStore(store, changed);
+  /** A sent application waits for a reply, so it stands with the active ones. */
+  const leaveArchive = (jobId: number) =>
+    sql(
+      "UPDATE tracker SET archived_at = NULL WHERE job_id = ? AND archived_at IS NOT NULL",
+    ).run(jobId);
 
   return {
     applyHistory() {
@@ -2591,6 +2597,7 @@ export function createApplicationStore(store: JobStore) {
               outcome,
               submittedAtMs ?? Date.now(),
             );
+            leaveArchive(current.jobId);
             invalidateEmployerFits(store, current.company, id);
             deliveryChanged(current.jobId);
             return true;
@@ -2632,6 +2639,7 @@ export function createApplicationStore(store: JobStore) {
             outcome,
             submittedAtMs ?? Date.now(),
           );
+          leaveArchive(current.jobId);
         }
         keepForUndo?.();
         invalidateEmployerFits(store, current.company, id);
@@ -2650,7 +2658,7 @@ export function createApplicationStore(store: JobStore) {
      * was before it. Never a send, a retry or a change to the send ledger.
      */
     undoOwnSendReport(id: number): UndoOwnSendReportResult {
-      return undoOwnSendReport(store, id);
+      return undoOwnSendReport(store, id, needsYou);
     },
 
     /** A crash in preparation is retryable; an interrupted send requires proof. */
@@ -3216,7 +3224,7 @@ export function createApplicationStore(store: JobStore) {
 
     ...createPacingAndQuotaMethods(store, sql, changed),
 
-    needsYou: createNeedsYouStore(store, changed),
+    needsYou,
     /** The model's review of waiting forms after the person's facts change. */
     factsRecheck: {
       ensureSnapshot: () => store.transaction(() => ensureFactsSnapshot(store)),
