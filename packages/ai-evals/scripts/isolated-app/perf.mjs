@@ -17,9 +17,15 @@ import {
   checkout,
   desktopDir,
   requireDesktop,
-  tempRoot,
   workRoot,
 } from "./common.mjs";
+import {
+  clearOldRuns,
+  createRunDir,
+  KEEP_DAYS,
+  keepRunDir,
+  removeRunDir,
+} from "./disk-use.mjs";
 import { topFunctions } from "./perf-sample.mjs";
 
 const HELP = `perf: Nestor speed on a synthetic hunt, in the built app
@@ -109,7 +115,7 @@ Options:
             With NESTOR_PERF_TRACE=1 a load run also records a Chromium
             trace of every process (trace.json, open in Perfetto)
   --out       folder for perf-<time>.json (default ~/Projects/nestor-agent-work/perf)
-  --keep      keep the seeded data folders (printed) for a later look
+  --keep      keep the seeded data folders (printed) for ${KEEP_DAYS} days
   --data <dir>  measure launch and screens on a copy of this data folder
             (a hunt-shaped copy) instead of a seeded one. The folder is only
             read; the copy is deleted afterwards unless --keep. Report
@@ -227,7 +233,7 @@ function copyDataFolder(from, to) {
 }
 
 function appCopy() {
-  const dir = mkdtempSync(path.join(tempRoot, "nestor-perf-app-"));
+  const dir = createRunDir("perf-app");
   cpSync(path.join(desktopDir, "out"), path.join(dir, "out"), {
     recursive: true,
   });
@@ -400,7 +406,7 @@ async function measureLaunches(dataDir, runs, { cpuProfileDir } = {}) {
     cold.push(run.launchMs);
     coldSplit.push([run.mainMs, ...run.steps]);
     await run.app.close().catch(() => {});
-    rmSync(appDir, { recursive: true, force: true });
+    removeRunDir(appDir);
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
   const appDir = appCopy();
@@ -428,9 +434,9 @@ async function measureLaunches(dataDir, runs, { cpuProfileDir } = {}) {
         steps: [run.mainMs, ...run.steps],
       };
       await run.app.close().catch(() => {});
-      if (kind === "cold") rmSync(dir, { recursive: true, force: true });
+      if (kind === "cold") removeRunDir(dir);
     }
-  rmSync(appDir, { recursive: true, force: true });
+  removeRunDir(appDir);
   return {
     cold,
     warm,
@@ -706,7 +712,7 @@ async function measureScreens(dataDir, { cpuProfileDir } = {}) {
     };
   } finally {
     await app.close().catch(() => {});
-    rmSync(appDir, { recursive: true, force: true });
+    removeRunDir(appDir);
   }
 }
 
@@ -805,6 +811,8 @@ if (options.seedInto) {
   );
   process.exit(0);
 }
+const cleared = clearOldRuns();
+if (cleared) console.log(cleared);
 if (options.rounds) {
   const load = await import("./perf-load.mjs");
   mkdirSync(options.out, { recursive: true });
@@ -935,7 +943,7 @@ const runs = options.data
       sites: options.sites?.[index] ?? (jobs > 1000 ? 900 : 30),
     }));
 for (const { jobs, sites } of runs) {
-  const dataDir = mkdtempSync(path.join(tempRoot, `nestor-perf-${jobs}-`));
+  const dataDir = createRunDir(`perf-${jobs}`);
   try {
     const result = options.data
       ? { seed: copyDataFolder(options.data, dataDir) }
@@ -953,8 +961,10 @@ for (const { jobs, sites } of runs) {
     report.sizes.push({ jobs, sites, ...result });
     print({ jobs, sites }, result);
   } finally {
-    if (options.keep) console.log(`  data kept: ${dataDir}`);
-    else rmSync(dataDir, { recursive: true, force: true });
+    if (options.keep) {
+      keepRunDir(dataDir);
+      console.log(`  data kept: ${dataDir}`);
+    } else removeRunDir(dataDir);
   }
 }
 const file = path.join(

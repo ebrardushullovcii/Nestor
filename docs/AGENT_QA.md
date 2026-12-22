@@ -155,6 +155,8 @@ not a secrets detector. Keep test data synthetic. `--trace` saves standard
 Playwright traces per app launch; view them with
 `pnpm --filter @nestor/desktop exec playwright show-trace <path>`. Traces can contain request data, so leave them off
 for authenticated live browsing. Scenario failures capture the current screen.
+Closing the session deletes its copy of the build. The rest of the run folder is
+cleared after two days, so copy what you need out of it ([Disk use](TESTING.md#disk-use)).
 
 The launcher defaults to an exclusive shared lease and detects older Playwright
 sessions on macOS/Linux. For an explicitly coordinated parallel run, give every
