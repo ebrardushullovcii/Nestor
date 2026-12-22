@@ -21,8 +21,8 @@ function status(
     return board ? "Checking job boards…" : "Checking for replies…";
   if (schedule.paused)
     return board
-      ? "Board checks are paused. Resume work on Home to continue."
-      : "Checks will continue when you resume work on Home.";
+      ? "Board checks are paused. They continue when you resume work in Browser, the daily run or the assistant, wherever you paused it."
+      : "Checks continue when you resume work in Browser, the daily run or the assistant, wherever you paused it.";
   if (schedule.browserClosed)
     return "Checks are paused because you closed the browser.";
   const { lastCheckedAt, lastFailedAt, nextCheckAt } = schedule;

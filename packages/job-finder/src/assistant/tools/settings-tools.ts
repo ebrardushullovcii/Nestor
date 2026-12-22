@@ -409,7 +409,7 @@ export const pauseActivityTool = defineTool({
   name: "pause_activity",
   group: "settings",
   description:
-    "Pauses or resumes all background Job Finder work (searches, applications, resume queues), like Home's Pause. finishCurrent lets running work finish first. The pause is the person's brake: resume only when they ask to resume, or when they answer yes after you asked, never just because another request needs it.",
+    "Pauses or resumes all background Job Finder work (searches, applications, resume queues). finishCurrent lets running work finish first. The pause is the person's brake: resume only when they ask to resume, or when they answer yes after you asked, never just because another request needs it.",
   parameters: json.object(
     {
       paused: json.boolean(),

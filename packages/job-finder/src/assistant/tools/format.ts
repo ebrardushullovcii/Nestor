@@ -191,7 +191,7 @@ export function plural(count: number, noun: string, pluralNoun = `${noun}s`) {
 }
 
 /**
- * Background work is paused only by the person (Home's Pause, Safeguards or
+ * Background work is paused only by the person (Browser, the daily run, Safeguards or
  * asking the assistant). Work that would run in the background waits for
  * them instead of lifting their brake on its own.
  */

@@ -3066,14 +3066,6 @@ export function describeInterruptedDiscoveryRun(
  * so the renderer can recognise it and show "still stopping" instead of a
  * failure.
  */
-/**
- * What the service says when all work is paused and an application tried to
- * start anyway. It names the control the person can actually press: Continue,
- * on Home and in the header.
- */
-export const ACTIVITY_PAUSED_MESSAGE =
-  "All work is paused, so this did not start. Press Continue on Home to start work again.";
-
 export const DISCOVERY_RUN_ALREADY_ACTIVE_MESSAGE =
   "A search is already running for this plan.";
 
