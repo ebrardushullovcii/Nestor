@@ -1,5 +1,5 @@
 import type { IpcMainInvokeEvent } from "electron";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   ApplicationAuthorityEnvelopeSchema,
@@ -63,6 +63,10 @@ function createHarness() {
 }
 
 describe("Job Finder authority IPC routes", () => {
+  // A route loads the application service on first use. Reading its source
+  // takes seconds on a cold run and is no part of what a test times.
+  beforeAll(() => import("@nestor/job-finder/applications"), 60_000);
+
   it.each(["pay_only", "stale_revision", "changed_send_scope"] as const)(
     "pay changes through the authority editor never replace sending permission: %s",
     async (scenario) => {
