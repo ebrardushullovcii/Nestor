@@ -10,7 +10,7 @@ export {
 } from "./fit-fingerprint";
 
 // A rubric-only bump keeps saved scores until an explicit rescore.
-export const LISTING_FIT_SCORER_VERSION = 28;
+export const LISTING_FIT_SCORER_VERSION = 29;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
