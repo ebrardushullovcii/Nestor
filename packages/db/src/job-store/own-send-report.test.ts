@@ -1043,10 +1043,17 @@ it("is not offered once the mailbox check found the employer's receipt", () => {
   applications.reportSendByPerson(app.id, ownSend(app));
   store
     .sql(
-      `INSERT INTO application_mailbox_receipts (application_id, attempt, result, received_at, checked_at)
-        VALUES (?, ?, 'receipt_observed', ?, ?)`,
+      `INSERT INTO application_mailbox_receipts (application_id, attempt, send_no, result, received_at, checked_at)
+        VALUES (?, ?, 0, 'receipt_observed', ?, ?)`,
     )
     .run(app.id, app.attempt, Date.parse(at(15)), Date.parse(at(16)));
+  // A receipt of an earlier send says nothing about this report.
+  expect(applications.ownSendReport(app.id)).toEqual({ undoable: true });
+  store
+    .sql(
+      "UPDATE application_mailbox_receipts SET send_no = 1 WHERE application_id = ?",
+    )
+    .run(app.id);
 
   expect(applications.ownSendReport(app.id)).toEqual({ undoable: false });
   expect(applications.undoOwnSendReport(app.id)).toEqual({

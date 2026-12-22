@@ -9,6 +9,7 @@ import {
 import { isOwnApplicationAttemptLineage } from "./application-send-review";
 import { invalidateEmployerFits } from "./confirmed-submission-details";
 import type { JobStore } from "./job-store";
+import { STANDING_SEND_OF_ROW } from "./send-identity";
 import { effectiveLedgerOutcomes } from "./sent-postings";
 
 /**
@@ -313,8 +314,11 @@ function standing(store: JobStore, id: number): Standing {
       current.job_id,
       before.lastTrackerEventId,
     ) ||
-    sql(`SELECT 1 FROM application_mailbox_receipts
-      WHERE application_id = ? AND result = 'receipt_observed'`).get(id)
+    sql(`SELECT 1 FROM applications a
+      JOIN application_standing_sends p ON ${STANDING_SEND_OF_ROW}
+      JOIN application_mailbox_receipts r
+        ON r.application_id = a.id AND r.send_no = p.send_no
+      WHERE a.id = ? AND r.result = 'receipt_observed'`).get(id)
   )
     return { reason: "employer_replied" };
   return {
