@@ -58,6 +58,27 @@ Proportionality applies to fast edit loops only and never waives `AGENTS.md` `##
 - **Full pre-install gate (`pnpm dogfood --full [--preset <name> | --data <real-profile-dir>] [--live-ai] [--no-video] [--no-onboarding] [--minutes 5] [--out <dir>]`)**: exercises all populated canonical areas (plus an isolated `onboarding` `fresh-start` sub-session on synthetic runs unless `--no-onboarding` is passed), full restart persistence, full multi-state visual evidence, 30fps smoothness video (ON by default), `evidence-manifest.json` v3, and blind `council-brief.md`. Real-profile runs use a safe `VACUUM INTO` clone with `network: "block"` and emit a blocking `HARNESS_ERROR` if the cloned DB has shortlisted resume drafts yet the preview iframe cannot be exercised. `pnpm desktop:install` strictly requires a clean git worktree and a latest passing receipt for current `HEAD` and platform with `mode: "full"`, `scope: "full"`, `allAreasCovered: true`, `videoIncluded: true`, `installEligible: true`, and no newer FAIL in any scope (pass `--without-dogfood` only as an explicit local override).
 - **Performance (`pnpm perf`)**: measures cold/warm launch, screen switches, scrolling, and `--load search|apply|search,apply` memory/stalls against synthetic or `--data <dir>` hunts. Pass `--fail-on-targets` to exit non-zero when latency, stall, or release targets fail.
 
+## Disk use
+
+Test runs must not fill the disk. The harnesses (`pnpm dogfood`, `pnpm perf`, the isolated driver) clear up when they end, and each one starts by clearing what a killed run left (`packages/ai-evals/scripts/isolated-app/disk-use.mjs`):
+
+| What | How long it stays |
+| --- | --- |
+| A run's verdict, report, brief and metrics | For good |
+| Its pictures and video | 2 days, and always for the newest 10 runs |
+| An instance's archived databases (`final-data/`) and any data folder the test API marked synthetic | 2 days |
+| Temp folders with the app copy and the app's data | Until the run ends; 2 days with `--keep` |
+| The QA launcher's run folders and reviewers' `nestor-review-*` folders in the temp folder | 2 days |
+
+A file named `KEEP` in an evidence folder exempts it and everything below it. `pnpm dogfood --clean` clears now without a run.
+
+One-off scripts and manual copies follow the same rules, because nothing else clears them:
+
+- Keep the app's data folder in `createRunDir("<name>")` from `disk-use.mjs`; it goes when the script exits.
+- Copy a database with `cloneFile(from, to)` from the same file. In a shell on the Mac use `cp -c`, or `cp -cR` for a folder. These copies take no space; `fs.copyFile` and plain `cp` write all of it (460 MB for the owner's profile), every run.
+- Save only what proves the result to the campaign folder: pictures, logs, small JSON. Never leave a copy of the app, Electron, `node_modules` or a profile database there.
+- Do back up the owner's database before changing it. Make the backup with `cp -c`, and delete it once the change has proved good.
+
 ## Safety rules
 
 - CI and synthetic regression tests send applications only to the local replica job sites (below). Never send a synthetic applicant to a real employer. Without an owner grant, real-site runs stay prepare-only; authorized live runs follow Real-site runs.
