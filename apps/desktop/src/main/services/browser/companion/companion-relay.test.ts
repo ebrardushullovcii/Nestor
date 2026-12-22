@@ -36,8 +36,11 @@ async function connectWithToken(
 ): Promise<MockClient> {
   const endpoint = `127.0.0.1:${port}/extension`;
   const extensionNonce = randomBytes(24).toString("base64url");
-  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const socket = new WebSocket(`ws://${endpoint}`);
+  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> =
+    [];
+  const socket = new WebSocket(`ws://${endpoint}`, {
+    origin: `chrome-extension://${"a".repeat(32)}`,
+  });
 
   const browserId = await new Promise<string>((resolve, reject) => {
     socket.once("error", reject);
@@ -129,8 +132,11 @@ async function connectWithPairingCode(
   const ecdh = createECDH("prime256v1");
   const extensionKey = ecdh.generateKeys("base64url", "uncompressed");
   const material = await deriveCodeMaterial(normalizePairingCode(code));
-  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const socket = new WebSocket(`ws://${endpoint}`);
+  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> =
+    [];
+  const socket = new WebSocket(`ws://${endpoint}`, {
+    origin: `chrome-extension://${"a".repeat(32)}`,
+  });
 
   const browserId = await new Promise<string>((resolve, reject) => {
     socket.once("error", reject);

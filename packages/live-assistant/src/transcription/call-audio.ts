@@ -1,7 +1,9 @@
 import type {
   LiveAudioChunkInput,
+  LiveCaptionDelay,
   LiveTranscriptLine,
 } from "@nestor/contracts";
+import { speechLink, storeGap, storeLine } from "./transcript-lines";
 import { correctSpelling } from "./vocabulary";
 import { overlapOutput } from "./overlap-output";
 import { createLiveCaptions } from "./live-captions";
@@ -20,7 +22,9 @@ export interface CallAudio {
   /** Ends what they are saying now and returns it, for "answer now". */
   readonly takeOpen: () => Utterance | null;
   readonly finish: (finishCapture?: () => Promise<void>) => Promise<void>;
-  readonly stop: () => void;
+  /** `told`: words still on their way are marked as missing. Pause drops them. */
+  readonly stop: (told: boolean) => void;
+  readonly retry: () => void;
 }
 
 interface CallAudioDeps {
@@ -31,6 +35,9 @@ interface CallAudioDeps {
   /** A pause: the same words as the utterance, unless they go on. */
   readonly onSettled: (utterance: Utterance) => void;
   readonly onUtterance: (utterance: Utterance) => void;
+  /** The person said something themselves. */
+  readonly onOwn: (line: LiveTranscriptLine) => void;
+  readonly onDelay: (delay: LiveCaptionDelay | null) => void;
 }
 
 function wanted(
@@ -42,30 +49,6 @@ function wanted(
   if (open?.id !== chunk.sessionId || open.status !== "active") return false;
   const capture = services.settings().capture;
   return chunk.speaker === "me" ? capture.microphone : capture.systemAudio;
-}
-
-function speechLink(
-  result: TranscribedChunk,
-  identify: () => string,
-  services: LiveServices,
-) {
-  const { chunk } = result;
-  if (chunk.speaker !== "them") return { speaker: undefined, link: {} };
-  const speaker = result.mixed
-    ? { mixed: true as const }
-    : services.settings().questions.speakerNames
-      ? services.meeting?.speaker(chunk.startedAt, chunk.endedAt)
-      : undefined;
-  return {
-    speaker,
-    link: {
-      utteranceId: result.utteranceId ?? identify(),
-      ...(typeof speaker === "string" ? { speakerName: speaker } : {}),
-      ...(result.recovered?.speakerName
-        ? { speakerName: result.recovered.speakerName }
-        : {}),
-    },
-  };
 }
 
 export function createCallAudio(
@@ -91,7 +74,7 @@ export function createCallAudio(
       return;
     }
     const { speaker, link } = speechLink(result, utterances.identify, services);
-    const line = storeLine(services, deps.session, { result, link });
+    const line = storeLine(services, deps, { result, link });
     if (!skipQuestion && result.recovered)
       recovered(line, services, { preview, onUtterance });
     else if (!skipQuestion)
@@ -105,18 +88,15 @@ export function createCallAudio(
     const { text, chunk, unclear } = correct(input);
     if (!text) return;
     const { speaker } = speechLink(input, utterances.identify, services);
-    deps.onSettled(
-      utterances.soFar(chunk, text, {
-        speaker,
-        ...(unclear ? { unclear } : {}),
-      }),
-    );
+    deps.onSettled(utterances.soFar(chunk, text, { speaker, unclear }));
   }
   const captions = createLiveCaptions(services, {
     append: output.append,
     settled,
     preview,
     speaking: deps.onSpeaking,
+    delay: deps.onDelay,
+    missing: (span) => storeGap(services, deps.session, span),
   });
 
   return {
@@ -128,6 +108,7 @@ export function createCallAudio(
       captions.push(engine, chunk);
     },
     resetMicrophone: () => captions.resetMicrophone(),
+    retry: captions.retry,
     showPending,
     preview: read,
     takeOpen() {
@@ -142,41 +123,14 @@ export function createCallAudio(
       await captions.finish();
       await output.finish();
     },
-    stop() {
+    stop(told) {
       output.stop();
       preview("");
       finishing = false;
-      captions.stop();
+      captions.stop(told);
       utterances.stop();
     },
   };
-}
-
-function storeLine(
-  services: LiveServices,
-  session: SessionController,
-  state: {
-    result: TranscribedChunk;
-    link: ReturnType<typeof speechLink>["link"];
-  },
-) {
-  const { result, link } = state;
-  const { chunk } = result;
-  const line: LiveTranscriptLine = {
-    id: services.newId(),
-    ...link,
-    sessionId: chunk.sessionId,
-    seq: session.nextLineSeq(),
-    speaker: chunk.speaker,
-    text: result.text!,
-    startedAt: chunk.startedAt,
-    endedAt: chunk.endedAt,
-    engine: result.engine,
-    engineMs: result.engineMs,
-  };
-  services.store.appendLine(line);
-  services.emit({ type: "line", line });
-  return line;
 }
 
 function questionPreview(services: LiveServices, deps: CallAudioDeps) {

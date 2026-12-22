@@ -8,6 +8,8 @@ export type LiveSpeechWorkerOptions = z.infer<
 >;
 const pcm = LiveAudioChunkInputSchema.extend({
   mimeType: z.literal("audio/pcm"),
+  /** Read after a delay: leave out the drafts and catch up. */
+  late: z.boolean().optional(),
 });
 export const LiveSpeechWorkerInputSchema = z.union([
   pcm.refine(

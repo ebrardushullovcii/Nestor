@@ -12,6 +12,7 @@ import type { LiveAssistantDeps, LiveServices } from "./live-services";
 import type { SessionController } from "./session/session-controller";
 import type { createLiveRoutes } from "./live-routes";
 import { createCallAudio } from "./transcription/call-audio";
+import { ownSpeech } from "./transcription/own-speech";
 import { soundHealth } from "./transcription/sound-health";
 import { createAnswerPipeline } from "./answering/answer-pipeline";
 import { screenshotAction } from "./answering/screenshot-action";
@@ -30,11 +31,13 @@ export function callPipelines(
     unavailable: (task) =>
       routes.status(task).answer.detail ?? "Answers are not set up.",
   });
-  const suggestions = createSuggestions(services);
+  const own = ownSpeech();
+  const suggestions = createSuggestions(services, own);
   const flow = createQuestionFlow(services, {
     answers,
     suggestions,
     routes,
+    own,
     sessionId: () => session.current()?.id ?? "",
   });
   const audio = createCallAudio(services, {
@@ -43,6 +46,8 @@ export function callPipelines(
     onSpeaking: flow.speaking,
     onSettled: flow.settled,
     onUtterance: flow.finished,
+    onOwn: flow.answering,
+    onDelay: (delay) => sound.delayed(delay),
   });
   const sound = soundHealth(services, {
     session: session.current,
@@ -51,9 +56,10 @@ export function callPipelines(
 
   function stop() {
     parts.clear();
-    audio.stop();
+    audio.stop(true);
     answers.cancel();
     flow.reset();
+    own.clear();
   }
   function configure(
     next: LiveAssistantSettings,
@@ -67,7 +73,7 @@ export function callPipelines(
     const visualChange = prior.screenQuestions !== screenQuestions;
     clearDisabledOverlap(services, prior, next.questions);
     expireRetry(answers, { changed: change !== "none", visualChange }, patch);
-    if (changed) audio.stop();
+    if (changed) audio.stop(true);
     if (change === "microphone") audio.resetMicrophone();
     if (prior.mode !== mode) audio.showPending(flow.changeMode(mode));
     else if (changed || prior.skipSmallTalk !== skipSmallTalk || patch.answer)
@@ -118,15 +124,15 @@ export function callActions(
     },
     reportSound: (input) => sound.report(input),
     retrySound(speaker) {
-      // Also reconnects the speech model, when that is what stopped.
+      // Also starts the speech model, when that is what stopped.
+      audio.retry();
       if (speaker === "me") audio.resetMicrophone();
-      else audio.stop();
       sound.retry(speaker);
     },
     togglePause() {
       flow.pause();
       answers.retry.clear();
-      audio.stop();
+      audio.stop(false);
       session.setPaused(session.current()?.status === "active");
       sound.restart();
     },
@@ -155,10 +161,15 @@ export function callActions(
     turnImages: (id) => [...answers.images(id), ...flow.cardImages(id)],
     screenshotAndAnswer: screenshotAction(services, session, {
       answers,
-      capture: (wholeTab) =>
-        wholeTab && deps.meeting?.selected()
-          ? deps.meeting.capture(true)
-          : deps.captureScreen(),
+      capture(from) {
+        const { meeting } = deps;
+        if (from !== "screen" && meeting?.selected())
+          return meeting.capture(from === "whole-tab");
+        // Never the window in front when they asked for the meeting.
+        if (from === "meeting")
+          throw new Error("The meeting isn’t connected any more.");
+        return deps.captureScreen();
+      },
       answered(question) {
         const card = suggestions.list().find((s) => s.text === question);
         if (card) flow.dismiss(card.id);

@@ -20,23 +20,26 @@ import {
   type RpcRequest,
   type RpcResult,
 } from "../shared/protocol"
-import { decodeCredential, decodePendingCode, decodeProvenPort, STORAGE, type StoredCredential } from "../shared/state"
+import { decodeCredential, decodeOthers, decodePendingCode, decodeProvenPort, STORAGE, type StoredCredential } from "../shared/state"
 import { nextPairOutcome, onSnapshotChanged, settlePair, snapshot, update, type PairOutcome } from "./connection-state"
 import * as DebuggerHub from "./debugger-hub"
-import { chooseRelay, scanRelays } from "./discovery"
-import { browserIdentity } from "./identity"
+import { chooseRelay, scanRelays, waitingRelay, type FoundRelay } from "./discovery"
+import { browserIdentity, detectFamily } from "./identity"
 import { emit, errorText, setRelaySender } from "./link"
+import { offeredCode, reloadIfUpdated } from "./own-folder"
 
 export { companionStatus } from "./connection-state"
 
 export const RECONNECT_ALARM = "nestor-companion-reconnect"
 const KEEPALIVE_MS = 20_000
 const STABLE_AFTER_MS = 5_000
+/** How often an unpaired browser looks whether Nestor now waits for it. */
+const UNPAIRED_POLL_MS = 2_000
+const REFUSED_MS = 8_000
 
 type Deps = {
   readonly handleRpc: (request: RpcRequest) => Promise<RpcResult>
   readonly statusChanged: () => void
-  readonly pagesOpen: () => boolean
   readonly onLost: () => void
 }
 
@@ -46,6 +49,9 @@ let authenticated = false
 let connecting = false
 let deliberate = false
 let attempt = 0
+/** When a Nestor said it doesn't know this browser. Another Nestor here may still be the one that does. */
+const refusedAt = new Map<number, Map<string, number>>()
+let lastOffer: string | undefined
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 let keepalive: ReturnType<typeof setInterval> | undefined
 let stableTimer: ReturnType<typeof setTimeout> | undefined
@@ -83,15 +89,23 @@ function clearRetry(): void {
   retryTimer = undefined
 }
 
-type Stored = { credential: StoredCredential | undefined; pendingCode: string | undefined; provenPort: number | undefined }
+/** `credentials`: one for each Nestor this browser was connected to, newest first. */
+type Stored = { credentials: StoredCredential[]; pendingCode: string | undefined; provenPort: number | undefined }
 
 async function readStored(): Promise<Stored> {
-  const stored = await chrome.storage.local.get([STORAGE.credential, STORAGE.pendingCode, STORAGE.provenPort])
+  const stored = await chrome.storage.local.get([STORAGE.credential, STORAGE.others, STORAGE.pendingCode, STORAGE.provenPort])
+  const credential = decodeCredential(stored[STORAGE.credential])
   return {
-    credential: decodeCredential(stored[STORAGE.credential]),
+    credentials: [...(credential ? [credential] : []), ...decodeOthers(stored[STORAGE.others])],
     pendingCode: decodePendingCode(stored[STORAGE.pendingCode]),
     provenPort: decodeProvenPort(stored[STORAGE.provenPort]),
   }
+}
+
+/** A connection to one Nestor never replaces the one to another: both may run here at different times. */
+async function storeCredentials([credential, ...others]: StoredCredential[]): Promise<void> {
+  if (!credential) return chrome.storage.local.remove([STORAGE.credential, STORAGE.others])
+  await chrome.storage.local.set({ [STORAGE.credential]: credential, [STORAGE.others]: others.slice(0, 4) })
 }
 
 /** Opens a connection unless one is open or being opened. */
@@ -109,11 +123,33 @@ export async function connect(): Promise<void> {
   }
 }
 
+const refused = (port: number, browserId: string) => Date.now() - (refusedAt.get(port)?.get(browserId) ?? 0) < REFUSED_MS
+
+/** This Nestor doesn't know this connection, which may be from another one. */
+function refusedBy(port: number, handshake: Handshake): void {
+  const known = refusedAt.get(port) ?? new Map<string, number>()
+  if (handshake.browserId) refusedAt.set(port, known.set(handshake.browserId, Date.now()))
+}
+
+/** Nestor waits for a browser and this one isn't connected to any: take the code it left, once. */
+async function acceptOffer(found: readonly FoundRelay[]): Promise<string | undefined> {
+  if (!found.some((relay) => relay.reply.installWaiting)) return undefined
+  const code = await offeredCode(await detectFamily())
+  if (code === lastOffer) return undefined
+  lastOffer = code
+  return code
+}
+
 async function openConnection(): Promise<void> {
+  if (DebuggerHub.attachedTabs().length === 0 && (await reloadIfUpdated())) return
   const stored = await readStored()
-  update({ paired: stored.credential !== undefined, pendingCode: stored.pendingCode !== undefined })
+  update({ paired: stored.credentials.length > 0, pendingCode: stored.pendingCode !== undefined })
   const found = await scanRelays()
-  const relay = chooseRelay(found, { pairing: stored.pendingCode !== undefined, provenPort: stored.provenPort })
+  // Another Nestor may have taken the port of one that left.
+  for (const port of refusedAt.keys()) if (!found.some((relay) => relay.port === port)) refusedAt.delete(port)
+  const known = chooseRelay(found, stored.credentials, { provenPort: stored.provenPort, refused })
+  const code = stored.pendingCode ?? (known ? undefined : await acceptOffer(found))
+  const relay = (code ? undefined : known?.relay) ?? waitingRelay(found)
   if (!relay) {
     update({ state: "searching", port: null, installWaiting: false, relayVersion: null })
     if (stored.pendingCode) settlePair(false, "Nestor isn't running on this computer. Open Nestor, then try again.")
@@ -127,15 +163,15 @@ async function openConnection(): Promise<void> {
     settlePair(false, message)
     return
   }
-  const credential: HandshakeCredential | undefined = stored.pendingCode
-    ? { kind: "pair", code: stored.pendingCode }
-    : stored.credential
-      ? { kind: "token", browserId: stored.credential.browserId, token: stored.credential.token }
+  const credential: HandshakeCredential | undefined = code
+    ? { kind: "pair", code }
+    : known
+      ? { kind: "token", browserId: known.credential.browserId, token: known.credential.token }
       : undefined
   if (!credential) {
     update({ state: relay.reply.installWaiting ? "waiting_to_pair" : "unpaired" })
-    // Poll quickly only while the person looks at the onboarding or settings page; otherwise the alarm suffices.
-    if (deps?.pagesOpen()) scheduleRetry(false, 1_500)
+    attempt = 0
+    scheduleRetry(false, UNPAIRED_POLL_MS)
     return
   }
   update({ state: "connecting" })
@@ -198,6 +234,7 @@ function openSocket(port: number, handshake: Handshake): void {
     // Nestor counts every pairing attempt that reached it toward a small limit, so a code that failed once is never
     // retried automatically; one that never reached Nestor (the socket didn't open) is kept for the next attempt.
     const pairFailed = handshake.mode === "pair" && !wasAuthenticated && opened
+    if (!opened) lastOffer = undefined
     void (pairFailed ? spendPendingCode() : Promise.resolve()).then(() => {
       if (deliberate) return
       if (snapshot.state === "connected" || snapshot.state === "connecting") update({ state: "connecting" })
@@ -231,11 +268,16 @@ async function onHandshake(current: WebSocket, port: number, handshake: Handshak
         update({ error: { code: "invalid_code", message: "That code doesn't match the one Nestor shows. Check it and try again." } })
       } else {
         // A program posing as Nestor on this port, or a relay that lost this browser's token: it gets nothing.
-        update({ error: { code: "untrusted", message: `Nestor's relay could not prove itself (${step.reason}).` } })
+        // The real one may answer on another port.
+        refusedBy(port, handshake)
+        update({ error: { code: "untrusted", message: "Another program answers in Nestor's place on this computer. Looking for Nestor…" } })
+        current.close(1000, "Relay not trusted")
+        return
       }
       current.close(4006, "Relay failed pairing")
       return
     case "relay_error":
+      if (step.code === "unpaired") refusedBy(port, handshake)
       await onRelayError(step.code, step.message)
       current.close(1000, step.code)
       return
@@ -245,11 +287,17 @@ async function onHandshake(current: WebSocket, port: number, handshake: Handshak
   }
 }
 
+/** Nestor, already proven, says the person disconnected this browser there. */
+async function forgetPairing(): Promise<void> {
+  const rest = (await readStored()).credentials.filter(({ browserId }) => browserId !== snapshot.browserId)
+  await storeCredentials(rest)
+  update({ paired: rest.length > 0, browserId: null, browserName: null, state: "unpaired", error: null })
+}
+
 async function onRelayError(code: string, message: string): Promise<void> {
   if (code === "unpaired") {
-    // Nestor no longer knows this browser (it was unpaired there): forget the token and wait for a new code.
-    await chrome.storage.local.remove(STORAGE.credential)
-    update({ paired: false, browserId: null, browserName: null, state: "unpaired", error: { code, message } })
+    // Anything on this port can say so, also a second Nestor with other data. Keep the token for the one it's from.
+    update({ state: "unpaired", error: { code, message: "This Nestor doesn't know this browser. Connect it in Nestor's Settings." } })
     return
   }
   if (code === "invalid_code") {
@@ -272,15 +320,19 @@ async function onReady(
   port: number,
   step: { browserId: string; browserName: string; token: string; paired: boolean },
 ): Promise<void> {
+  const { credentials } = await readStored()
+  const before = credentials.find(({ browserId }) => browserId === step.browserId)
   const credential: StoredCredential = {
     browserId: step.browserId,
     token: step.token,
     browserName: step.browserName,
-    pairedAt: step.paired ? new Date().toISOString() : ((await readStored()).credential?.pairedAt ?? new Date().toISOString()),
+    pairedAt: step.paired ? new Date().toISOString() : (before?.pairedAt ?? new Date().toISOString()),
   }
-  await chrome.storage.local.set({ [STORAGE.credential]: credential, [STORAGE.provenPort]: port })
+  await storeCredentials([credential, ...credentials.filter((item) => item !== before)])
+  await chrome.storage.local.set({ [STORAGE.provenPort]: port })
   if (step.paired) await chrome.storage.local.remove(STORAGE.pendingCode)
   if (socket !== current) return
+  refusedAt.delete(port)
   authenticated = true
   setRelaySender((frame) => {
     if (socket === current && current.readyState === WebSocket.OPEN) current.send(frame)
@@ -312,6 +364,7 @@ async function onCommand(
     dispatch.cancelQueued(message.id)
     return
   }
+  if (message?.type === "error" && message.code === "unpaired") return forgetPairing()
   const request = message ? decodeRpcRequest(message) : undefined
   if (!request || !deps) return
   const result = await dispatch(request)
@@ -366,6 +419,7 @@ export async function pairWithCode(input: string): Promise<PairOutcome> {
   const code = normalizePairingCode(input)
   if (!code) return { ok: false, message: "That isn't a connection code. It looks like XXXX-XXXX and is shown in Nestor." }
   deliberate = false
+  refusedAt.clear()
   await chrome.storage.local.set({ [STORAGE.pendingCode]: code })
   update({ pendingCode: true, error: null })
   const result = nextPairOutcome()
@@ -378,7 +432,7 @@ export async function disconnect(): Promise<void> {
   deliberate = true
   clearRetry()
   await DebuggerHub.detachAll()
-  await chrome.storage.local.remove([STORAGE.credential, STORAGE.pendingCode, STORAGE.provenPort])
+  await chrome.storage.local.remove([STORAGE.credential, STORAGE.others, STORAGE.pendingCode, STORAGE.provenPort])
   closeSocket(1000, "Disconnected by the user")
   socket = undefined
   authenticated = false
@@ -390,6 +444,7 @@ export async function disconnect(): Promise<void> {
 
 export function reconnect(): void {
   deliberate = false
+  refusedAt.clear()
   restart()
 }
 

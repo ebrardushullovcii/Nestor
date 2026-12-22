@@ -13,6 +13,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   readLink: "live-assistant:read-link",
   readiness: "live-assistant:readiness",
   screenshotWholeTab: "live-assistant:screenshot-whole-tab",
+  answerMeetingScreen: "live-assistant:answer-meeting-screen",
   readTurnImages: "live-assistant:read-turn-images",
   suggestionPicture: "live-assistant:suggestion-picture",
   addScreenshot: "live-assistant:add-screenshot",

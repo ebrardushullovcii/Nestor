@@ -48,6 +48,9 @@ export class MeetingSource {
   get blocked() {
     return this.title ? this.sight.blocked : undefined;
   }
+  get lostTab() {
+    return !this.target && !!this.title && this.sight.lostTab;
+  }
   get proven() {
     return this.sight.proven;
   }

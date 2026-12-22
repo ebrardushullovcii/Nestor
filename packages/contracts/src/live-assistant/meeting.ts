@@ -51,6 +51,8 @@ const LiveTabFailureSchema = z.enum([
   "moved",
   "no-frame",
   "not-showing",
+  /** Chrome isn't drawing the tab: behind a window, minimized or on another desktop. */
+  "covered",
 ]);
 export type LiveTabFailure = z.infer<typeof LiveTabFailureSchema>;
 
@@ -83,7 +85,16 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
       everywhere: z.boolean().optional(),
     })
     .strict(),
-  z.object({ type: z.literal("showing"), showing: z.boolean() }).strict(),
+  z
+    .object({
+      type: z.literal("showing"),
+      showing: z.boolean(),
+      /** Not showing because of another window or desktop, not another tab. */
+      covered: z.boolean().optional(),
+      /** Pictures are of the shared screen alone, from its own video. */
+      sharedOnly: z.boolean().optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("closed") }).strict(),
   z
     .object({
@@ -104,6 +115,8 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
       labels: z.array(z.string().max(180)).max(24),
       captionName: speaker,
       borderName: speaker,
+      /** The only other person, in a call that itself counts two people. */
+      other: speaker,
       mixed: z.boolean().optional(),
       activePair: z.tuple([speaker.unwrap(), speaker.unwrap()]).optional(),
       people: z.array(person).max(24).optional(),

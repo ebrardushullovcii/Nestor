@@ -187,6 +187,8 @@ export interface DesktopLiveAssistantBridge
   addScreenshot(): Promise<void>;
   /** One screenshot of the whole meeting tab, despite "Send only the shared screen". */
   screenshotWholeTab(question: string): Promise<void>;
+  /** Answers what the connected meeting shows now, without a spoken question. */
+  answerMeetingScreen(): Promise<void>;
   /** Images of a turn or suggestion of the current call. Empty once the call ends. */
   readTurnImages(turnId: string): Promise<readonly LiveImageInput[]>;
   meetingTab(action: LiveMeetingTabAction): Promise<void>;

@@ -146,13 +146,17 @@ export function PairingCard(props: {
     >
       <ol className="grid list-decimal gap-1 pl-5 text-(length:--text-small) leading-5 text-foreground-soft">
         <li>
-          Open your browser's extensions page, turn on Developer mode, choose
-          Load unpacked and pick the Nestor extension folder.
+          Open your browser's extensions page, turn on Developer mode and leave
+          it on.
         </li>
         <li>
-          Click the Nestor icon in your browser's toolbar and type this code.
+          Drag the highlighted extension folder onto that page. Nestor connects
+          by itself.
         </li>
-        <li>This card shows Connected as soon as it's done.</li>
+        <li>
+          Still not connected? Click the Nestor icon in your browser's toolbar
+          and type this code.
+        </li>
       </ol>
       <div className="flex min-w-0 flex-wrap items-center gap-3">
         <output

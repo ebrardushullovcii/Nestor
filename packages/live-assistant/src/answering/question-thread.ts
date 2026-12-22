@@ -1,5 +1,6 @@
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import type { LiveServices } from "../live-services";
+import type { OwnSpeech } from "../transcription/own-speech";
 import type { Utterance } from "../transcription/utterance-grouper";
 import type { AutoAnswer } from "./auto-answer";
 import type { visualQuestion } from "./visual-question";
@@ -11,9 +12,12 @@ import {
   plainRequest,
   type Intent,
 } from "./question-intent";
+import { isLate } from "./suggestions";
 import { soundsLikeRequest } from "../transcription/phrase-end";
 import {
   belongs,
+  combine,
+  completed,
   questionTopics,
   type Question,
   type Topic,
@@ -23,36 +27,12 @@ interface Options {
   readonly model: () => LiveAnswerModel | null;
   readonly sessionId: () => string;
   readonly image: ReturnType<typeof visualQuestion>;
+  readonly own: OwnSpeech;
 }
 
 // A slow check leaves the local cues to decide. It never shares its time with
 // anything a person can set.
 const CHECK_MS = 4000;
-
-function combine(
-  speech: Utterance,
-  intent: Intent,
-  topic: Topic | null,
-): Question {
-  return {
-    ...speech,
-    plain: soundsLikeRequest(speech.text) || !!topic?.speech.plain,
-    continued: !!topic,
-    update: !!topic?.sent || !!topic?.speech.update,
-    scope: intent.scope ?? topic?.speech.scope,
-    visual: intent.visual || !!topic?.speech.visual,
-    text: topic
-      ? (topic.speech.text + " " + speech.text).slice(-16000)
-      : speech.text,
-  };
-}
-
-/** The rest of a sentence that was still open, with its beginning. */
-function completed(speech: Utterance, prior: Topic | null): Utterance {
-  return prior?.incomplete && prior.speech.utteranceId !== speech.utteranceId
-    ? combine(speech, { kind: "continue", visual: false }, prior)
-    : speech;
-}
 
 /** What their words mean next to what they said before. */
 function meaning(
@@ -65,9 +45,12 @@ function meaning(
   function parent(speech: Utterance, intent: Intent) {
     const topic = topics.recent(speech);
     if (!topic) return null;
+    const answering = topics.answering(topic, speech);
     // Two questions before either is answered go out as one.
-    const both = topic.sent && auto.waiting();
-    return both || belongs(topic, speech, intent) ? topic : null;
+    const both = !answering && topic.sent && auto.waiting();
+    return both || belongs(topic, speech, { ...intent, answering })
+      ? topic
+      : null;
   }
   /** The Background model reads the words and the question before them. */
   function check(
@@ -79,6 +62,7 @@ function meaning(
       timeoutMs: CHECK_MS,
       previous: topic?.speech ?? null,
       incomplete: topic?.incomplete ?? false,
+      answering: !!topic && topics.answering(topic, speech),
       sharing: sharing.active(),
       speech,
       sessionId: sessionId(),
@@ -100,14 +84,28 @@ function meaning(
     look,
     read: (speech: Utterance): Intent => {
       const topic = topics.recent(speech);
-      return fallbackIntent(topic?.speech ?? null, speech, {
+      // Whether it changes what they are answering takes more than its first words.
+      const answering = !!topic && topics.answering(topic, speech);
+      const previous = answering ? null : (topic?.speech ?? null);
+      const intent = fallbackIntent(previous, speech, {
         incomplete: !!topic?.incomplete || auto.unfinished(),
         sharing: sharing.active(),
       });
+      // "We have a bug. What would you check?" is whole without the one before.
+      const alone =
+        intent.kind === "continue" &&
+        soundsLikeRequest(speech.text) &&
+        !parent(speech, intent);
+      return alone ? { ...intent, kind: "new" } : intent;
     },
     /** A request, or the rest of one still open: no check has to confirm it. */
     plain: (speech: Utterance, intent: Intent) =>
       plainRequest(intent, speech, !!parent(speech, intent)),
+    joined(speech: Utterance, intent: Intent, topic: Topic | null): Question {
+      const changed = !!topic && topics.answering(topic, speech);
+      const question = combine(speech, intent, topic);
+      return changed ? { ...question, changed } : question;
+    },
     question: (speech: Utterance, intent: Intent) =>
       combine(speech, intent, parent(speech, intent)),
   };
@@ -118,8 +116,12 @@ export function questionThread(services: LiveServices, options: Options) {
   const { image } = options;
   const { auto } = image;
   const preview = pendingPreview(services);
-  const topics = questionTopics();
+  const topics = questionTopics(options.own);
   const words = meaning(services, auto, topics);
+
+  /** Nothing goes out, and no picture is taken, for words from a while ago. */
+  const automatic = (speech: Utterance) =>
+    image.automatic() && !isLate(services, speech);
 
   function start(said: Said) {
     const { speech } = said;
@@ -134,16 +136,18 @@ export function questionThread(services: LiveServices, options: Options) {
         .check(said, options)
         .then((verdict) => queue.decide(said, verdict));
     said.verdict = intent;
-    if (image.automatic() && /new|continue/.test(intent.kind))
+    if (automatic(speech) && /new|continue/.test(intent.kind))
       auto.prepare(words.question(speech, intent));
   }
   function present(next: Question, card: string | undefined) {
     const { unclear, mixed } = next;
     // Maybe another language or two voices at once: a person looks first.
-    if (image.automatic() && !unclear && !mixed) {
+    if (automatic(next) && !unclear && !mixed) {
       auto.accept(next);
       return undefined;
     }
+    if (isLate(services, next))
+      return image.card({ ...next, visual: false }, card);
     const id = image.card(next, card);
     void words.look(id, next, options);
     return id;
@@ -155,7 +159,7 @@ export function questionThread(services: LiveServices, options: Options) {
     if (speech.unclear || speech.mixed)
       return void present(combine(speech, intent, null), undefined);
     const topic = words.parent(speech, intent);
-    const next = combine(speech, intent, topic);
+    const next = words.joined(speech, intent, topic);
     if (intent.kind === "wait") {
       preview.start(next);
       return topics.remember(next, undefined, true);

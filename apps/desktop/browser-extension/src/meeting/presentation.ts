@@ -86,10 +86,16 @@ function samePlace({ box }: Crop, r: DOMRect) {
   );
 }
 
+export interface Presentation {
+  media?: Surface | undefined;
+  video?: HTMLVideoElement | undefined;
+}
+
 // A crop must be traceable to a single labelled media element. A participant
 // camera can also fill the screen, so never pick by area alone.
-export function surface(remote: string, root: Document): Surface | undefined {
+export function presentation(remote: string, root: Document): Presentation {
   let found: Crop | undefined;
+  let source: HTMLVideoElement | undefined;
   let detached = false;
   for (const node of root.querySelectorAll<
     HTMLVideoElement | HTMLCanvasElement
@@ -109,7 +115,7 @@ export function surface(remote: string, root: Document): Surface | undefined {
     if (found) {
       // A canvas drawn over the video in the same place is one presentation.
       if (samePlace(found, r)) continue;
-      return;
+      return {};
     }
     const video = isVideo(node) ? node : undefined;
     const width = video ? video.videoWidth : node.width;
@@ -126,7 +132,7 @@ export function surface(remote: string, root: Document): Surface | undefined {
           track?.muted ||
           track?.readyState === "ended"))
     )
-      return { loading: true };
+      return { media: { loading: true } };
     // A centered contain-fit video can fill the stage element with side
     // bars. Keep those bars out of the crop as the tile strip moves.
     const style = getComputedStyle(node);
@@ -147,6 +153,10 @@ export function surface(remote: string, root: Document): Surface | undefined {
       bottom / innerHeight,
     ];
     found = { box, width, height, aspect: innerWidth / innerHeight };
+    source = video;
   }
-  return found ?? (detached ? { detached: true } : undefined);
+  return {
+    media: found ?? (detached ? { detached: true } : undefined),
+    video: source,
+  };
 }

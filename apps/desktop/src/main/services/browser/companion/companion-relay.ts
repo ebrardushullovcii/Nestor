@@ -22,6 +22,7 @@ import {
   type ProfileDescriptor,
 } from "./companion-profiles";
 import { CompanionConnection, isObject, type Params } from "./companion-rpc";
+import type { CompanionOffer } from "./companion-offer";
 import { serveCompanion } from "./companion-server";
 import type { CompanionStore } from "./companion-store";
 
@@ -40,6 +41,8 @@ interface EnsureAttempt {
   failed: boolean;
 }
 interface RelayOptions {
+  /** The person's own Nestor, which their browser extension looks for. */
+  readonly personal?: boolean;
   store: CompanionStore;
   preference: () => ExternalBrowserPreference;
   savePreference: (preference: ExternalBrowserPreference) => void;
@@ -49,7 +52,9 @@ interface RelayOptions {
   ensureTimeoutMs?: number;
   extensionAvailable?: () => boolean;
   expectedBuildInfo?: () => CompanionBuildInfo | null;
-  revealExtensionFolder?: () => Promise<CompanionLaunchResult>;
+  revealExtensionFolder?: () => CompanionLaunchResult;
+  /** Hands the open pairing to the extension; null when it closes. */
+  placeOffer?: (offer: CompanionOffer | null) => void;
 }
 
 export class CompanionRelay {
@@ -86,7 +91,8 @@ export class CompanionRelay {
       receive,
       end: () => {
         close();
-        receive({ type: "closed" });
+        // The whole line is gone, so the call opens a new one.
+        receive(null);
       },
     };
     return {
@@ -122,12 +128,16 @@ export class CompanionRelay {
     this.launchCooldownMs =
       options.launchCooldownMs ?? DEFAULT_LAUNCH_COOLDOWN_MS;
     this.ensureTimeoutMs = options.ensureTimeoutMs ?? DEFAULT_ENSURE_TIMEOUT_MS;
-    this.auth = new CompanionAuth(this.store, () => this.notify());
+    this.auth = new CompanionAuth(this.store, () => {
+      options.placeOffer?.(this.auth.offer);
+      this.notify();
+    });
   }
   async start() {
     this.server = await serveCompanion(
       () => !!this.auth.pairing,
       (socket, endpoint) => this.accept(socket, endpoint),
+      this.options.personal,
     );
     this.reconcilePinnedBrowser();
     const browserId = this.options.preference().pinnedBrowserId;
@@ -376,6 +386,7 @@ export class CompanionRelay {
     this.store.remove(id);
     this.unsupportedMethods.delete(id);
     this.launchCooldownUntil.delete(id);
+    this.connections.get(id)?.unpaired();
     this.disconnect(id);
     this.notifyConnectionWaiters(id);
     this.notify();
@@ -709,12 +720,12 @@ export class CompanionRelay {
       };
     return this.launch(descriptor, { ...input, background: false });
   }
-  async revealExtensionFolder(): Promise<CompanionLaunchResult> {
-    return (
+  revealExtensionFolder(): Promise<CompanionLaunchResult> {
+    return Promise.resolve(
       this.options.revealExtensionFolder?.() ?? {
         launched: false,
         detail: "The extension is unavailable.",
-      }
+      },
     );
   }
   /** Open a personal handoff without attaching a debugger or replaying Apply. */

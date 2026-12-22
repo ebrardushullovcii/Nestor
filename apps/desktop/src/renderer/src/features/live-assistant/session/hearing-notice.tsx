@@ -80,10 +80,14 @@ function Silence({ problem }: { problem: Hearing }) {
       className={cn(
         "flex shrink-0 items-center gap-2 text-xs text-foreground-soft",
         // The status above says as much where there is no room.
-        problem.state === "quiet" && "popup-short:hidden popup-picking:hidden",
+        problem.state !== "silent" && "popup-short:hidden popup-picking:hidden",
       )}
     >
-      <p role="status" className="min-w-0 flex-1 text-xs">
+      {/* The delay counts down, which would be read out every second. */}
+      <p
+        role={problem.state === "behind" ? undefined : "status"}
+        className="min-w-0 flex-1 text-xs"
+      >
         {problem.message}
       </p>
       {problem.state === "silent" ? (
@@ -99,7 +103,7 @@ export function HearingNotice() {
   const { attempt, problem: failed } = useAttempt();
   if (!problem) return null;
   const { speaker, message, state } = problem;
-  if (state === "silent" || state === "quiet")
+  if (["silent", "quiet", "behind", "starting"].includes(state))
     return <Silence problem={problem} />;
   const Icon = speaker === "me" ? MicOff : VolumeX;
   const text = (state === "reconnecting" ? "Reconnecting… " : "") + message;

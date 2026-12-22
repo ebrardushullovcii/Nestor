@@ -182,8 +182,6 @@ export async function checkSources({
         waitFor,
         latest,
         capture,
-        request,
-        config,
       });
     if (app === "Zoom") await checkZoomSelf({ page, latest, waitFor });
     request(settings);
@@ -218,14 +216,11 @@ export async function checkSources({
 
 // The light Teams web client puts the name on a stream and renders the local
 // preview outside the remote stage. It need not have a "presenting" label.
-async function checkLightMeeting({
-  page,
-  waitFor,
-  latest,
-  capture,
-  request,
-  config,
-}) {
+async function checkLightMeeting({ page, waitFor, latest, capture }) {
+  const talking = () =>
+    latest()
+      .labels.find((label) => label.startsWith("Active speaker: "))
+      ?.slice(16);
   await page.evaluate(() => {
     const video = document.querySelector("video");
     document.body.innerHTML = `<div data-tid="stage-layout">
@@ -248,12 +243,7 @@ async function checkLightMeeting({
     "Teams light share missing",
   );
   assert.deepEqual(latest().people, [{ name: "Guest" }, { name: "Second" }]);
-  assert.equal(latest().borderName, undefined);
-  request({ ...config, visualSpeaker: true });
-  await waitFor(
-    () => latest().borderName === "Guest",
-    "Teams voice ring missed",
-  );
+  await waitFor(() => talking() === "Guest", "Teams voice ring missed");
   // The light client moves self into the same grid and reorders remote
   // streams. Only a named stream with its own voice indicator qualifies.
   await page.evaluate(() => {
@@ -266,7 +256,7 @@ async function checkLightMeeting({
     "Teams reorder missed",
   );
   assert.deepEqual(latest().people, [{ name: "Second" }, { name: "Guest" }]);
-  assert.equal(latest().borderName, "Guest");
+  assert.equal(talking(), "Guest");
   await page.evaluate(() =>
     document.querySelector('[data-tid="Second"] span').classList.add("ring"),
   );
@@ -275,14 +265,11 @@ async function checkLightMeeting({
     "Overlapping rings attributed to one speaker",
   );
   assert.deepEqual([...latest().activePair].sort(), ["Guest", "Second"]);
-  assert.equal(latest().borderName, undefined);
+  assert.equal(talking(), undefined);
   await page.evaluate(() =>
     document.querySelector('[data-tid="Guest"] span').classList.remove("ring"),
   );
-  await waitFor(
-    () => latest().borderName === "Second",
-    "Teams voice handoff missed",
-  );
+  await waitFor(() => talking() === "Second", "Teams voice handoff missed");
   await page.evaluate(() =>
     document.querySelector('[data-tid="Guest"]').remove(),
   );
@@ -290,15 +277,11 @@ async function checkLightMeeting({
     () => latest().people?.length === 1,
     "Stale guest after leaving",
   );
-  assert.equal(latest().borderName, "Second");
+  assert.equal(talking(), "Second");
   await page.evaluate(() =>
     document.querySelector(".ring").classList.remove("ring"),
   );
-  await waitFor(
-    () => !latest().borderName,
-    "Teams speaker stuck after silence",
-  );
-  assert.ok(!latest().labels.some((x) => x.startsWith("Active speaker")));
+  await waitFor(() => !talking(), "Teams speaker stuck after silence");
   const browser = await page.context().newCDPSession(page);
   const { windowId, bounds } = await browser.send("Browser.getWindowForTarget");
   await browser.send("Browser.setWindowBounds", {

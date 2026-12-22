@@ -1,4 +1,4 @@
-import type { LiveSpeaker } from "@nestor/contracts";
+import type { LiveCaptionDelay, LiveSpeaker } from "@nestor/contracts";
 import type { LiveViewState } from "../state/apply-live-event";
 
 /** The states in which speech is being heard. */
@@ -9,7 +9,12 @@ export const LISTENING: ReadonlySet<string> = new Set([
 ]);
 
 /** Nothing is wrong, only silent: said without an alarm. */
-const QUIET: ReadonlySet<string> = new Set(["No sound yet", "Call is quiet"]);
+const QUIET: ReadonlySet<string> = new Set([
+  "No sound yet",
+  "Call is quiet",
+  "Captions behind",
+  "Captions starting",
+]);
 
 /** One colour for a status in every window: heard, only quiet, or something to put right. */
 export function callLook(status: string | undefined) {
@@ -22,6 +27,35 @@ const SILENCE = {
   silent: "No sound yet",
   quiet: "Call is quiet",
 } as const;
+
+const CAPTIONS = {
+  behind: "Captions behind",
+  starting: "Captions starting",
+  stopped: "Captions stopped",
+} as const;
+
+function captionProblem(delay: LiveCaptionDelay | null | undefined) {
+  return delay
+    ? {
+        speaker: "them" as const,
+        status: CAPTIONS[delay.state],
+        message: delay.message,
+        state: delay.state,
+      }
+    : null;
+}
+
+function laneProblem(lanes: LiveViewState["lanes"] | undefined) {
+  const lane = [lanes?.them, lanes?.me].find((l) => l?.state === "error");
+  return lane?.detail
+    ? {
+        speaker: lane.speaker,
+        status: "Not transcribing",
+        message: lane.detail,
+        state: "lost" as const,
+      }
+    : null;
+}
 
 /** What stops Nestor from hearing the call, the other side first. */
 export function hearingProblem(
@@ -46,16 +80,8 @@ export function hearingProblem(
       message: at(first)!.message,
       state: at(first)!.state,
     };
-  for (const speaker of speakers) {
-    const lane = lanes?.[speaker];
-    if (lane?.state === "error" && lane.detail)
-      return {
-        speaker,
-        status: "Not transcribing",
-        message: lane.detail,
-        state: "lost" as const,
-      };
-  }
+  const unread = captionProblem(sound?.captions) ?? laneProblem(lanes);
+  if (unread) return unread;
   for (const speaker of ["me", "them"] as const) {
     const quiet = at(speaker);
     if (quiet && quiet.state in SILENCE)

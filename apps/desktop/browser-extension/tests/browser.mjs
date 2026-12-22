@@ -20,8 +20,8 @@ async function desktopModule(file) {
   const path = fileURLToPath(
     new URL("../../src/main/live-assistant/" + file, import.meta.url),
   );
-  return (await runnerImport(path, { ssr: { noExternal: [/^@nestor/] } }))
-    .module;
+  const config = { ssr: { noExternal: [/^@nestor/] } };
+  return (await runnerImport(path, config)).module;
 }
 const { callLink } = await desktopModule("meeting/call-link.ts");
 const { meetingTab } = await desktopModule("meeting/meeting-tab.ts");
@@ -46,6 +46,7 @@ await cp(fileURLToPath(new URL("../dist", import.meta.url)), extension, {
 });
 // Discover only our isolated test relay, even if a desktop build is open.
 const port = relay.status().relayPort;
+assert.ok(port >= 29970, "The test relay is on Nestor's own ports");
 const bg = join(extension, "background.js");
 const source = await readFile(bg, "utf8");
 const scoped = source.replace(
@@ -113,7 +114,7 @@ async function openCall(audio, app, everywhere) {
             chunks++;
             peak = Math.max(peak, ...samples.map(Math.abs));
           },
-          showing: (value) => showing.push(value),
+          showing: (value) => showing.push(value.showing),
           disconnected: () => {
             disconnected = true;
           },
@@ -372,6 +373,8 @@ try {
   await sleep(1150);
   assert.equal(packets.length, count);
   await page.evaluate(() => (document.body.style.background = "blue"));
+  // Pictures are at most a frame old, so the page gets the time to paint one.
+  await sleep(100);
   request(settings);
   const resumed = await capture();
 
@@ -480,13 +483,12 @@ try {
     }),
     { muted: false, group: -1 },
   );
+  // A second click is easily made by mistake, so it never ends the connection.
   await page.bringToFront();
   await clickToolbar();
-  await waitFor(() => disconnected, "Toolbar click did not disconnect");
-  await waitFor(
-    async () => !(await worker.evaluate(() => chrome.offscreen.hasDocument())),
-    "Offscreen did not close after toolbar disconnect",
-  );
+  await sleep(600);
+  assert.equal(disconnected, false, "A second click disconnected");
+  assert.ok(await worker.evaluate(() => chrome.offscreen.hasDocument()));
   packets.length = 0;
   // No step in Nestor first: the call is still open, so the click is enough.
   disconnected = false;
@@ -494,7 +496,7 @@ try {
   await clickToolbar();
   await waitFor(
     () => packets.some((i) => i.type === "signals"),
-    "Reconnect after toolbar disconnect failed",
+    "A new call did not connect",
   );
   relay.pinBrowser(null);
   await waitFor(() => disconnected, "Unpin did not disconnect");

@@ -1,6 +1,7 @@
 import { LiveTabCountsSchema, type LiveTabCounts } from "@nestor/contracts";
 import { loadCompanionRelay } from "../../services/browser/companion/load-companion-relay";
 import { callLink, type ConnectedTab, type MeetingLink } from "./call-link";
+import { OLD_EXTENSION } from "./meeting-problems";
 
 /** Longer than the browser needs to open a tab for pictures. */
 const CONNECT_MS = 6000;
@@ -12,11 +13,16 @@ export class MeetingStandby {
   private generation = 0;
   private waiting: ((connected: boolean) => void) | undefined;
   counts: LiveTabCounts | undefined;
+  /** The browser still runs an extension from before this Nestor. */
+  private outdated = false;
   constructor(
     private readonly connected: (link: MeetingLink, tab: ConnectedTab) => void,
   ) {}
   ready() {
     return !!this.link;
+  }
+  note(kind: "tab" | "window") {
+    return this.outdated && kind === "tab" ? OLD_EXTENSION : undefined;
   }
   /** Opens the line when a browser is paired and online, and looks for meetings. */
   async refresh(audio: boolean) {
@@ -31,6 +37,9 @@ export class MeetingStandby {
         this.counts = undefined;
         return;
       }
+      this.outdated = !!relay
+        .status()
+        .pairedBrowsers.find((browser) => browser.id === id)?.updateRequired;
       if (!this.link) await this.open(relay, audio, generation);
       const result = await relay.rpc(
         id,
@@ -58,6 +67,7 @@ export class MeetingStandby {
         this.connected(tab, info);
         this.settle(true);
       },
+      refused: () => this.settle(false),
       ended: () => {
         if (this.link === link) this.link = undefined;
         this.settle(false);

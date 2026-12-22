@@ -142,7 +142,7 @@ async function runBuild() {
 
   const builds = [
     { entryPoints: { "meeting-watch": "src/meeting/watch.ts" }, format: "iife" },
-    { entryPoints: { offscreen: "src/meeting/offscreen.ts", "pcm-worklet": "src/meeting/pcm-worklet.ts" }, format: "esm" },
+    { entryPoints: { offscreen: "src/meeting/offscreen.ts", "pcm-worklet": "src/meeting/pcm-worklet.ts", "frame-worker": "src/meeting/frame-worker.ts" }, format: "esm" },
     { entryPoints: { background: "src/background/index.ts" }, format: "esm" },
     { entryPoints: { content: "src/content/page-status.ts" }, format: "iife" },
     { entryPoints: { onboarding: "src/pages/onboarding.ts", settings: "src/pages/settings.ts" }, format: "esm" },

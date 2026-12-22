@@ -58,8 +58,10 @@ export function EndSession({
       }
     >
       <div className="grid gap-2 text-sm">
-        <p>
-          Nestor stops listening and saves the call. Your meeting stays open.
+        <p aria-live="polite">
+          {pending
+            ? "Writing down the last words, then saving the call."
+            : "Nestor stops listening and saves the call. Your meeting stays open."}
         </p>
         <label className="flex min-h-6 items-center gap-2">
           <Checkbox

@@ -1,0 +1,157 @@
+import type {
+  LiveAudioChunkInput,
+  LiveSpeechWorkerInput,
+  LiveSpeechWorkerOutput,
+} from "@nestor/contracts";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { speechEngine } from "./speech-engine";
+
+type Speech = (letter: string) => void;
+const PACKET = 100;
+
+/** A letter is a loud packet, "." the pause that ends a phrase. */
+function call(options: { packetMs: number }) {
+  const lines: string[] = [];
+  const delays: (string | null)[] = [];
+  const missing: string[] = [];
+  const engines: { crash: () => void; hang: () => void }[] = [];
+  let said = 0;
+  const stream = speechEngine(
+    ({ message, exit }) => {
+      let phrase = "";
+      let hung = false;
+      let gone = false;
+      const answer = (output: LiveSpeechWorkerOutput) => {
+        if (!hung && !gone) message(output);
+      };
+      engines.push({
+        crash: () => {
+          gone = true;
+          exit("crashed");
+        },
+        hang: () => {
+          hung = true;
+        },
+      });
+      return {
+        stop: () => {
+          gone = true;
+        },
+        send(input: LiveSpeechWorkerInput) {
+          setTimeout(() => {
+            if (input === null) return answer(null);
+            if (typeof input === "string") return;
+            const letter = String.fromCharCode(input.bytes[1]!);
+            // Sound that every engine gets stuck on.
+            if (letter === "!") hung = true;
+            if (letter !== ".") phrase += letter;
+            const final = letter === "." && !!phrase;
+            const chunk = { ...input, bytes: new Uint8Array() };
+            if (phrase)
+              answer({
+                chunk: { ...chunk, endOfUtterance: final },
+                text: phrase,
+              });
+            if (final) phrase = "";
+            answer("ready");
+          }, options.packetMs);
+        },
+      };
+    },
+    {
+      clock: Date.now,
+      caption: ({ chunk, text }) => {
+        if (chunk.endOfUtterance) lines.push(text);
+      },
+      read: () => undefined,
+      microphoneReset: () => undefined,
+      delay: (delay) => delays.push(delay?.message ?? null),
+      missing: ({ startedAt }) => missing.push(startedAt),
+    },
+  );
+  const say: Speech = (letter) => {
+    const bytes = new Uint8Array(32).fill(letter.charCodeAt(0));
+    const startedAt = new Date(said++ * PACKET).toISOString();
+    const endedAt = new Date(said * PACKET).toISOString();
+    const packet: LiveAudioChunkInput = {
+      ...{ sessionId: "call", speaker: "them", mimeType: "audio/pcm" },
+      ...{ bytes, startedAt, endedAt },
+    };
+    stream.write(packet);
+    vi.advanceTimersByTime(PACKET);
+  };
+  const talk = (text: string) => [...text].forEach(say);
+  return { stream, talk, lines, delays, missing, engines };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 0 });
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it("keeps every phrase when the engine is slower than the call", () => {
+  const { talk, lines, delays, missing } = call({ packetMs: 3 * PACKET });
+  for (let i = 0; i < 40; i++) talk("abcdefg.");
+  expect(delays.at(-1)).toMatch(/^Captions are \d+ s behind, catching up$/);
+  vi.advanceTimersByTime(120_000);
+  expect(lines).toEqual(Array(40).fill("abcdefg"));
+  expect(delays.at(-1)).toBeNull();
+  expect(missing).toEqual([]);
+});
+
+it("reads an open phrase again after a crash, and a finished one never", () => {
+  const { talk, lines, engines, missing } = call({ packetMs: 10 });
+  talk("one.tw");
+  engines[0]!.crash();
+  talk("o.three.");
+  engines[1]!.crash();
+  talk("..four.");
+  expect(lines).toEqual(["one", "two", "three", "four"]);
+  expect(engines).toHaveLength(3);
+  expect(missing).toEqual([]);
+});
+
+it("replaces an engine that stops answering", () => {
+  const { talk, lines, engines } = call({ packetMs: 10 });
+  talk("one.tw");
+  engines[0]!.hang();
+  talk("o.");
+  vi.advanceTimersByTime(31_000);
+  talk("three.");
+  expect(lines).toEqual(["one", "two", "three"]);
+  expect(engines).toHaveLength(2);
+});
+
+it("ends soon with every word when the engine hangs", async () => {
+  const { talk, stream, lines, engines, missing } = call({ packetMs: 10 });
+  talk("one.tw");
+  engines[0]!.hang();
+  talk("o.");
+  const finished = stream.finish();
+  vi.advanceTimersByTime(12_000);
+  await finished;
+  expect(lines).toEqual(["one", "two"]);
+  expect(missing).toEqual([]);
+});
+
+it("says where words are missing when no engine gets past them", () => {
+  const { talk, lines, missing } = call({ packetMs: 10 });
+  talk("one.twowo!o.three.");
+  vi.advanceTimersByTime(300_000);
+  expect(lines[0]).toBe("one");
+  expect(lines.at(-1)).toBe("three");
+  expect(missing).toEqual([new Date(4 * PACKET).toISOString()]);
+});
+
+it("drops everything at once on pause", () => {
+  const { talk, lines, stream, missing } = call({ packetMs: 3 * PACKET });
+  talk("one.two.");
+  stream.close(false);
+  vi.advanceTimersByTime(60_000);
+  expect(lines).toEqual([]);
+  expect(missing).toEqual([]);
+});

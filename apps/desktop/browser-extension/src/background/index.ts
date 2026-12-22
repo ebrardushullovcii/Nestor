@@ -21,7 +21,7 @@ import {
   installPersonSendListeners,
 } from "./person-send"
 import { createRpcHandlers, dispatchRpc } from "./rpc"
-import { installStatusPages, pagesOpen, pushStatus } from "./status-pages"
+import { installStatusPages, pushStatus } from "./status-pages"
 import { installTabListeners, isNestorTab } from "./tabs"
 
 const netQuiet = createNetQuiet({ isTracked: (tabId) => DebuggerHub.isAttached(tabId) })
@@ -47,7 +47,6 @@ installTabListeners((tabId) => {
 initConnection({
   handleRpc: (request) => dispatchRpc(handlers, request),
   statusChanged: pushStatus,
-  pagesOpen,
   onLost: () => {
     endMeetings()
     // Nestor is gone: its waiting cards and badges would promise a handover nobody receives. The attachments stay, so

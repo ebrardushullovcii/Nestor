@@ -1,5 +1,5 @@
 import { tabAudio, type TabAudio } from "./tab-audio";
-import { frameMessage, type FrameRequest } from "./frame-image";
+import type { FrameReply, FrameRequest } from "./frame-image";
 import type { FromOffscreen, ToOffscreen } from "./types";
 
 let audio: TabAudio | undefined;
@@ -10,6 +10,26 @@ let closed = false;
 let paused = true;
 
 let generation = 0;
+
+const encoder = new Worker("frame-worker.js", { type: "module" });
+
+/** Hands the frame over; the worker closes it. */
+function encoded(frame: VideoFrame, request: FrameRequest) {
+  return new Promise<FrameReply>((resolve) => {
+    const failed = () => done({ type: "failed", id: request.id });
+    const answer = ({ data }: MessageEvent<FrameReply>) => {
+      if (data.id === request.id) done(data);
+    };
+    function done(reply: FrameReply) {
+      encoder.removeEventListener("message", answer);
+      encoder.removeEventListener("error", failed);
+      resolve(reply);
+    }
+    encoder.addEventListener("message", answer);
+    encoder.addEventListener("error", failed);
+    encoder.postMessage({ frame, request }, [frame]);
+  });
+}
 
 function post(message: FromOffscreen) {
   port.postMessage(message);
@@ -137,9 +157,7 @@ async function screenshot(request: FrameRequest) {
       post({ type: "failed", id });
       return;
     }
-    const message = await frameMessage(frame, { width, height }, request).catch(
-      () => ({ type: "failed", id }) as const,
-    );
+    const message = await encoded(frame, request);
     if (!closed) post(message);
   } finally {
     frame?.close();

@@ -1,3 +1,4 @@
+import { LIVE_MISSING_SOUND } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
@@ -13,7 +14,12 @@ function useRecentLines() {
   const speaker = useLiveValue(captionSpeaker);
   const spoken = (lines?.slice(-SHOWN) ?? []).map((line) => ({
     id: String(line.id),
-    who: line.speaker === "me" ? "You" : (line.speakerName ?? "Them"),
+    who:
+      line.engine === LIVE_MISSING_SOUND
+        ? ""
+        : line.speaker === "me"
+          ? "You"
+          : (line.speakerName ?? "Them"),
     text: line.text,
   }));
   if (captions?.me) spoken.push({ id: "me", who: "You", text: captions.me });

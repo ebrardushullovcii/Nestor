@@ -14,7 +14,10 @@ export interface Utterance {
 }
 
 // Recognition and network queues can delay either result independently.
-export function speechGapMs(previous: Utterance, next: Utterance) {
+export function speechGapMs(
+  previous: Pick<Utterance, "heardAt">,
+  next: Pick<Utterance, "startedAt" | "heardAt">,
+) {
   return Math.max(
     0,
     Date.parse(next.startedAt ?? next.heardAt) - Date.parse(previous.heardAt),

@@ -26,7 +26,9 @@ export interface SessionController {
 }
 
 function defaultTitle(ms: number): string {
-  return `Call ${isoAt(ms).slice(0, 16).replace("T", " ")}`;
+  // The clock on the wall, not UTC.
+  const local = ms - new Date(ms).getTimezoneOffset() * 60_000;
+  return `Call ${isoAt(local).slice(0, 16).replace("T", " ")}`;
 }
 
 function newSession(

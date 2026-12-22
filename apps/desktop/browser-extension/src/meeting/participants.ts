@@ -29,10 +29,12 @@ export const tileSelector = [
   ".video-avatar__video-container",
   ".video-avatar__avatar",
 ].join(",");
+// Meet has used this both for every tile's name and for the person's own tile.
+const selfName = "[data-self-name]";
 const nameSelector = [
   '[data-tid="participant-name"]',
   '[data-tid="display-name"]',
-  "[data-self-name]",
+  selfName,
   ".video-avatar__avatar-title",
   ".video-avatar__avatar-name",
 ].join(",");
@@ -91,6 +93,15 @@ function highlighted(tile: Element, ring: Element | null): boolean {
   );
 }
 
+/** Zoom's own count of the people in the call, beside its toolbar button. */
+function zoomCount(root: Document, people: 1 | 2) {
+  return visible(
+    root.querySelector(
+      `.footer-participants-button button[aria-label*="participants list pane,[${people}]"]`,
+    ),
+  );
+}
+
 // Zoom does not mark the local avatar itself. Only use the dedicated
 // roster label or a single avatar when the toolbar confirms a solo call.
 function zoomSelf(root: Document, tiles: NodeListOf<HTMLElement>) {
@@ -113,11 +124,8 @@ function zoomSelf(root: Document, tiles: NodeListOf<HTMLElement>) {
     !only?.matches(".video-avatar__avatar,.video-avatar__video-container")
   )
     return;
-  const count = root.querySelector(
-    '.footer-participants-button button[aria-label*="participants list pane,[1]"]',
-  );
   const field = only.querySelector(nameSelector);
-  if (visible(count) && visible(field)) return nameOf(field!.textContent);
+  if (zoomCount(root, 1) && visible(field)) return nameOf(field!.textContent);
 }
 
 function personOf(tile: Element, name: string): Person {
@@ -152,8 +160,9 @@ export function participants(root: Document) {
       borders = new Set<string>();
     const localNames = new Set<string>();
     const audioTiles = new Map<Element, string>();
-    let hasVoiceRing = false;
     const tiles = root.querySelectorAll<HTMLElement>(tileSelector);
+    // On one tile alone it may name the person using Nestor.
+    const unsure = root.querySelectorAll(selfName).length < 2;
     if (zoom) {
       ownName = zoomSelf(root, tiles) ?? ownName;
       if (ownName) localNames.add(ownName);
@@ -175,6 +184,7 @@ export function participants(root: Document) {
         const id =
           tile.dataset.participantId || tile.dataset.requestedParticipantId;
         const field = tile.querySelector(nameSelector);
+        if (unsure && field?.matches(selfName) && !local(tile)) continue;
         const raw =
           (teams && streamName(tile)) ||
           tile.dataset.participantName ||
@@ -208,23 +218,26 @@ export function participants(root: Document) {
             ) ||
             tile.querySelector(
               '[aria-label="Speaking" i],[data-tid="speaking-indicator"][data-active="true"]',
-            )
+            ) ||
+            // Teams draws this ring from the person's voice.
+            (ring && highlighted(tile, ring))
           )
             speakers.add(name);
-          if (settings.visualSpeaker && highlighted(tile, ring)) {
+          else if (settings.visualSpeaker && !ring && highlighted(tile, null))
             borders.add(name);
-            if (ring) hasVoiceRing = true;
-          }
         }
       }
-    // A dedicated audio indicator also works in a one-to-one call. A
-    // generic colored border on the only tile could just be focus.
-    if (names.size < 2 && !hasVoiceRing) borders.clear();
+    // A generic colored border on the only tile could just be focus.
+    if (names.size < 2) borders.clear();
+    // Nobody else can be talking when the call itself counts two people.
+    const [other] =
+      zoom && ownName && names.size === 1 && zoomCount(root, 2) ? names : [];
     return {
       audioTiles: [...audioTiles].filter(
         ([, name]) => !duplicate.has(name) && !localNames.has(name),
       ) as AudioTile[],
       people: [...people.values()].slice(0, 24),
+      other,
       speakers,
       borders,
       duplicate,

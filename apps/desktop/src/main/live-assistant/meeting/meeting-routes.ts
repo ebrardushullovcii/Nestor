@@ -38,8 +38,11 @@ export const meetingRoutes = {
   screenshotWholeTab: async ({ core }: Host, input: unknown) => {
     await core.screenshotAndAnswer(
       LiveScreenshotQuestionSchema.parse(input),
-      true,
+      "whole-tab",
     );
+  },
+  answerMeetingScreen: async ({ core }: Host) => {
+    await core.screenshotAndAnswer("", "meeting");
   },
   readTurnImages: ({ core }: Host, input: unknown) =>
     core.turnImages(NonEmptyStringSchema.parse(input)),

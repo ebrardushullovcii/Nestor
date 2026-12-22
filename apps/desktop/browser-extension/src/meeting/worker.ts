@@ -7,7 +7,7 @@ import {
   listen,
   update,
 } from "./tab-watch";
-import { countSwitches, visibleFrame } from "./visible-tab";
+import { countSwitches, sight, visibleFrame } from "./visible-tab";
 import type {
   CaptureFailure,
   FromOffscreen,
@@ -25,6 +25,8 @@ let transport: (id: string, payload: ToDesktop) => boolean;
 /** The call in Nestor. While it is set, a toolbar click connects a meeting tab. */
 let armed: { id: string; audio: boolean } | undefined;
 let session: MeetingSession | undefined;
+/** The tab last connected, so a reload goes back to it and not to another meeting. */
+let previous: number | undefined;
 let closing = Promise.resolve();
 
 function send(value: ToDesktop) {
@@ -37,7 +39,7 @@ function toMedia(current: MeetingSession, message: ToOffscreen) {
 
 /** Nestor or its call is gone. */
 export function endMeetings(): void {
-  armed = undefined;
+  armed = previous = undefined;
   stopMeeting();
 }
 
@@ -53,6 +55,7 @@ function release(): void {
   session = undefined;
   clearTimeout(old.deadline);
   clearInterval(old.monitor);
+  clearInterval(old.looking);
   clearTimeout(old.captureTimer);
   old.port?.disconnect();
   old.signals?.disconnect();
@@ -86,7 +89,7 @@ export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
   if (command?.type === "stop") endMeetings();
   else if (command?.type === "release") release();
   else if (command?.type === "connect") {
-    const tab = await likelyMeeting();
+    const tab = await likelyMeeting(previous);
     if (tab?.id === undefined) throw new Error("No meeting tab.");
     attach(tab.id, tab.url, "visible");
   } else {
@@ -101,14 +104,12 @@ export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
 
 /**
  * The toolbar click during a call. It connects this meeting tab, or adds what
- * only a click allows to one already connected. A second click disconnects.
+ * only a click allows to one already connected. More clicks change nothing:
+ * people press again while it connects, and Nestor has the button to stop.
  */
 export function meetingClick(tabId: number, url: string | undefined): boolean {
   if (!armed) return false;
-  if (session?.tabId === tabId && session.mode === "stream") {
-    stopMeeting();
-    return true;
-  }
+  if (session?.tabId === tabId && session.mode === "stream") return true;
   return attach(tabId, url, "stream");
 }
 
@@ -129,6 +130,7 @@ function attach(
     deadline: setTimeout(() => stopIf(current), 10000),
   };
   session = current;
+  previous = tabId;
   void connect(current).catch(() => stopIf(current));
   return true;
 }
@@ -188,7 +190,7 @@ function showState(current: MeetingSession) {
     current,
     text,
     current.mode === "stream"
-      ? "Disconnect this meeting from Nestor"
+      ? "Nestor can see this meeting"
       : "Let Nestor see and hear this meeting from any tab",
   );
 }
@@ -201,6 +203,8 @@ function reply(current: MeetingSession, message: Reply) {
   if (live !== !!current.live) {
     if (live) current.live = true;
     else delete current.live;
+    // Tell Nestor again once it can be seen.
+    current.sight = undefined;
     showState(current);
   }
   send(message);
@@ -297,7 +301,7 @@ async function captureFrame(
     else
       await fromMedia(
         current,
-        await visibleFrame(current.tabId, frame).catch(
+        await visibleFrame(current, frame).catch(
           () => ({ type: "failed", id, reason: "no-frame" }) as const,
         ),
       );
@@ -313,13 +317,41 @@ async function started(current: MeetingSession) {
   clearTimeout(current.deadline);
   const everywhere = current.mode === "stream";
   send({ type: "connected", app: current.app, everywhere });
-  if (!everywhere) await reportShowing(current);
+  if (everywhere) return;
+  // Nothing tells the worker that another window now covers this one.
+  current.looking = setInterval(() => look(false), 1000);
+  look();
 }
 
-// Say that another tab is in front before a question needs the picture.
+// Say that the meeting can't be seen before a question needs the picture.
 async function reportShowing(current: MeetingSession) {
-  const { active } = await chrome.tabs.get(current.tabId);
-  if (current === session) send({ type: "showing", showing: active });
+  const state = await sight(current);
+  if (current !== session || current.settings?.paused) return;
+  const said = JSON.stringify(state);
+  if (current.sight === said) return;
+  current.sight = said;
+  if (!state.showing) {
+    delete current.live;
+    showState(current);
+  }
+  send(state);
+}
+/** One look at a time, and one more when something changed meanwhile. */
+function look(changed = true) {
+  const current = session;
+  if (!current?.started || current.mode !== "visible") return;
+  if (current.looks) {
+    if (changed) current.looks = "again";
+    return;
+  }
+  current.looks = "once";
+  void reportShowing(current)
+    .catch(() => {})
+    .then(() => {
+      const again = current.looks === "again";
+      delete current.looks;
+      if (again) look();
+    });
 }
 
 async function fromMedia(current: MeetingSession, message: FromOffscreen) {
@@ -388,15 +420,11 @@ export function installMeetings(
     )
       stopMeeting();
   });
-  const shown = () => {
-    if (session?.started && session.mode === "visible")
-      void reportShowing(session).catch(() => {});
-  };
   chrome.tabs.onActivated.addListener(({ windowId }) => {
     countSwitches(windowId);
-    shown();
+    look();
   });
-  chrome.tabs.onAttached.addListener(shown);
+  chrome.tabs.onAttached.addListener(() => look());
   chrome.tabs.onRemoved.addListener((id) => {
     if (session?.tabId === id) stopMeeting();
   });

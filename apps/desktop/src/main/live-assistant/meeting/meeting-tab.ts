@@ -4,18 +4,19 @@ import type {
   LiveTabResponse,
   LiveTabSettings,
 } from "@nestor/contracts";
-import type { MeetingLabels } from "@nestor/os-integration";
+import type { TabLabels } from "./meeting-observer";
 import { randomUUID } from "node:crypto";
 import { tabProblem } from "./meeting-problems";
 import type { MeetingLink } from "./call-link";
 
 function normalize(
   data: Extract<LiveTabResponse, { type: "signals" }>,
-): MeetingLabels & LiveMeetingDetails {
+): TabLabels & LiveMeetingDetails {
   const {
     labels,
     captionName,
     borderName,
+    other,
     mixed,
     people,
     chat,
@@ -28,6 +29,7 @@ function normalize(
     labels,
     ...(captionName ? { captionName } : {}),
     ...(borderName ? { borderName } : {}),
+    ...(other ? { other } : {}),
     ...(mixed ? { mixed, activePair: data.activePair ?? [] } : {}),
     ...(people ? { people } : {}),
     ...(chat ? { chat } : {}),
@@ -96,7 +98,7 @@ function readTrack(
 function readSignal(
   data: Extract<LiveTabResponse, { type: "signals" }>,
   settings: LiveTabSettings,
-  read: (signal: MeetingLabels & LiveMeetingDetails) => void,
+  read: (signal: TabLabels & LiveMeetingDetails) => void,
 ) {
   if (wantsSignals(settings)) read(normalize(data));
 }
@@ -110,11 +112,12 @@ function wantsSignals(settings: LiveTabSettings) {
   );
 }
 
+export type TabView = Extract<LiveTabResponse, { type: "showing" }>;
 interface TabEvents {
-  read: (signal: MeetingLabels & LiveMeetingDetails) => void;
+  read: (signal: TabLabels & LiveMeetingDetails) => void;
   audio: (samples: Float32Array) => void;
   track?: (name: string, samples: Float32Array) => void;
-  showing: (showing: boolean) => void;
+  showing: (state: TabView) => void;
   disconnected: () => void;
 }
 
@@ -147,7 +150,7 @@ export function meetingTab(client: MeetingLink, events: TabEvents) {
     if (data.type === "closed") {
       request?.finish();
       events.disconnected();
-    } else if (data.type === "showing") events.showing(data.showing);
+    } else if (data.type === "showing") events.showing(data);
     else if (settings?.paused === false) receive(data, settings);
   });
   return {

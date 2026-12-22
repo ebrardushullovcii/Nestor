@@ -7,6 +7,11 @@ import type {
   ModelReasoningEffort,
 } from "../openai-compatible-transport";
 import {
+  LiveModelError,
+  modelErrorStatus,
+  modelFailure,
+} from "./model-failure";
+import {
   recordSdkUsage,
   sdkProviderOptions,
   sdkLanguageModel,
@@ -76,9 +81,15 @@ function toSdkMessage(message: LiveAnswerMessage): ModelMessage {
   };
 }
 
-function statusOf(error: unknown) {
-  const status = (error as { statusCode?: unknown } | null)?.statusCode;
-  return typeof status === "number" ? status : undefined;
+/** A stream can also end politely with half an answer, or with none. */
+function checkEnd(
+  text: string,
+  end: { reason: string; raw: string | undefined } | undefined,
+) {
+  if (end?.reason === "content-filter") throw new LiveModelError("blocked");
+  const stopped = !end || (/interrupted|other/u.test(end.reason) && !end.raw);
+  if (text.trim() && stopped) throw new LiveModelError("dropped");
+  if (!text.trim()) throw new LiveModelError(stopped ? "unreadable" : "empty");
 }
 
 const bareModel = (model: string) => model.slice(model.lastIndexOf("/") + 1);
@@ -105,6 +116,7 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
     const startedAt = new Date();
     let text = "";
     let usage;
+    let end;
     try {
       const result = streamText({
         model: await sdkLanguageModel(connection, request.conversationKey),
@@ -116,18 +128,24 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
           request.conversationKey,
         ),
         abortSignal: request.signal,
+        // Its own log would write out the whole request: the call and the pictures.
+        onError: () => undefined,
         ...(route.maxOutputTokens
           ? { maxOutputTokens: route.maxOutputTokens }
           : {}),
       });
       for await (const part of result.fullStream) {
         if (part.type === "error") throw part.error;
-        if (part.type === "finish") usage = part.totalUsage;
+        if (part.type === "finish") {
+          usage = part.totalUsage;
+          end = { reason: part.finishReason, raw: part.rawFinishReason };
+        }
         if (part.type !== "text-delta") continue;
         text += part.text;
         request.onText(part.text, false);
       }
       request.signal.throwIfAborted();
+      checkEnd(text, end);
       recordSdkUsage({ ...meta(startedAt), usage, outcome: "completed" });
       return text.trim();
     } catch (error) {
@@ -135,9 +153,10 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
         ...meta(startedAt),
         usage,
         outcome: request.signal.aborted ? "cancelled" : "failed",
-        httpStatus: statusOf(error),
+        httpStatus: modelErrorStatus(error),
       });
-      throw error;
+      if (request.signal.aborted) throw error;
+      throw modelFailure(error, { ...route, partial: !!text.trim() });
     }
   }
   const meta = (startedAt: Date) => ({

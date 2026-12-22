@@ -2,6 +2,7 @@ import type { LiveHotkeyAction } from "@nestor/contracts";
 import { createLiveAssistantStore } from "@nestor/db";
 import {
   createLiveAssistant,
+  plainFailure,
   planHotkeys,
   type LiveAssistant,
   type LiveRouteFactories,
@@ -114,7 +115,13 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     armHotkeys: hotkeyArming(core, hotkeys),
   };
   const run = (action: LiveHotkeyAction) =>
-    runAction(parts, action).catch(() => undefined);
+    runAction(parts, action).catch((error: unknown) =>
+      // A shortcut that did nothing says why, like the button would.
+      broadcast.send({
+        type: "screenshot-error",
+        message: plainFailure(error),
+      }),
+    );
   // Routes read model sizes and addresses when built; an empty update rebuilds them.
   const rebuild = () => {
     if (host?.core === core) core.updateSettings({});

@@ -4,6 +4,7 @@ import type { LiveTabResponse } from "./meeting";
 import type { LiveAnswerDraft, LiveImageInput } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveSound } from "./sound";
+import type { LiveSuggestion } from "./suggestion";
 import type {
   LiveAssistantSettings,
   LiveLocalModel,
@@ -42,32 +43,6 @@ export interface LiveAssistantStatus {
     Record<Exclude<LiveModelTask, "chat">, LiveAssistantStatus["answer"]>
   >;
   readonly hotkeyConflicts: readonly LiveHotkeyConflict[];
-}
-
-/** The meeting picture that goes with a question about the screen. */
-export type LiveSuggestionPicture =
-  | { readonly state: "taking" }
-  /** `id` reads the pictures through `readTurnImages`. */
-  | { readonly state: "ready"; readonly id: string }
-  /** The question still sends, as text. */
-  | ({ readonly state: "missing" } & LiveSightProblem);
-
-/** Something they finished saying, offered to the person to send, edit or dismiss. Never stored. */
-export interface LiveSuggestion {
-  /** The recognizer was unsure; it may not have been English. */
-  readonly unclear?: boolean;
-  readonly closing?: boolean;
-  readonly speakerName?: string;
-  readonly mixed?: boolean;
-  /** Set when the question is about the screen and pictures are on. */
-  readonly picture?: LiveSuggestionPicture;
-  readonly update?: boolean;
-  readonly continued?: boolean;
-  /** Identifies the same stretch of call audio across chunks, edits and replies. */
-  readonly utteranceId?: string;
-  readonly id: string;
-  readonly text: string;
-  readonly heardAt: string;
 }
 
 /**

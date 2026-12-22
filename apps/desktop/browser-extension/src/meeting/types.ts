@@ -6,6 +6,7 @@ import type {
   LiveTabFailure,
   LiveTabResponse,
 } from "@nestor/contracts";
+import type { FrameRequest } from "./frame-image";
 
 export type MeetingApp = "Meet" | "Teams" | "Zoom";
 export type TabSettings = Extract<LiveTabCommand, { type: "settings" }>;
@@ -94,11 +95,19 @@ export interface MeetingSession {
   retried?: boolean;
   captureTimer?: ReturnType<typeof setTimeout>;
   monitor?: ReturnType<typeof setInterval>;
+  looking?: ReturnType<typeof setInterval>;
   revision?: number;
   frameView?: MeetingView | undefined;
+  /** What Nestor was last told it can see, and when a shared frame last came. */
+  sight?: string | undefined;
+  sharedAt?: number;
+  looks?: "once" | "again";
 }
 
 declare global {
   // Set by the page watcher; read by the service worker at capture time.
   var nestorMeetingView: (() => MeetingView) | undefined;
+  var nestorSharedFrame:
+    | ((request?: FrameRequest) => Promise<FromOffscreen | boolean>)
+    | undefined;
 }

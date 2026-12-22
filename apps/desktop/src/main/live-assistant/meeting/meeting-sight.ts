@@ -1,7 +1,23 @@
 import type { LiveSightProblem } from "@nestor/contracts";
 import { sightProblem } from "@nestor/live-assistant";
 import type { MeetingProblem } from "@nestor/os-integration";
-import { sightLost, TAB_BEHIND, TAB_LOST } from "./meeting-problems";
+import {
+  sightLost,
+  TAB_BEHIND,
+  TAB_COVERED,
+  TAB_LOST,
+  TAB_MISSING,
+} from "./meeting-problems";
+
+const tabs = {
+  showing: undefined,
+  behind: TAB_BEHIND,
+  covered: TAB_COVERED,
+  /** Being looked for. */
+  gone: TAB_LOST,
+  missing: TAB_MISSING,
+};
+export type TabSight = keyof typeof tabs;
 
 /**
  * Whether Nestor can see the meeting right now. One answer for the status, the
@@ -14,6 +30,10 @@ export class MeetingSight {
   /** Nothing to test: the window or tab says it can't be seen. */
   get gone() {
     return !!this.lost;
+  }
+  /** The tab went away, which Nestor tries to mend by itself. */
+  get lostTab() {
+    return this.lost === TAB_LOST || this.lost === TAB_MISSING;
   }
   get blocked() {
     return this.lost ?? this.failure;
@@ -33,14 +53,8 @@ export class MeetingSight {
   window(problem: MeetingProblem | undefined) {
     this.notice(sightLost(problem));
   }
-  tab(state: "gone" | "behind" | "showing") {
-    this.notice(
-      state === "showing"
-        ? undefined
-        : state === "gone"
-          ? TAB_LOST
-          : TAB_BEHIND,
-    );
+  tab(state: TabSight) {
+    this.notice(tabs[state]);
   }
   private notice(lost: LiveSightProblem | undefined) {
     // What a failed picture said is out of date once the meeting is back.

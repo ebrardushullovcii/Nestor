@@ -27,6 +27,31 @@ function overControl(grips: readonly HTMLElement[], x: number, y: number) {
   return !!under?.closest(CLICKABLE);
 }
 
+/** macOS shows no resize cursor while the meeting is in front, so the edge lights up too. */
+function lightUp(grip: HTMLElement, edge: LiveResizeEdge) {
+  const line = "3px solid var(--primary)";
+  const style: Partial<CSSStyleDeclaration> = { opacity: "0" };
+  if (edge.includes("n")) style.borderTop = line;
+  if (edge.includes("s")) style.borderBottom = line;
+  if (edge.includes("w")) style.borderLeft = line;
+  if (edge.includes("e")) style.borderRight = line;
+  const radius = "var(--radius-panel)";
+  if (edge === "nw") style.borderTopLeftRadius = radius;
+  if (edge === "ne") style.borderTopRightRadius = radius;
+  if (edge === "sw") style.borderBottomLeftRadius = radius;
+  if (edge === "se") style.borderBottomRightRadius = radius;
+  Object.assign(grip.style, style, {
+    boxSizing: "border-box",
+    transition: "opacity 120ms ease 100ms",
+  });
+  grip.addEventListener("pointerenter", () => {
+    grip.style.opacity = "1";
+  });
+  grip.addEventListener("pointerleave", () => {
+    grip.style.opacity = "0";
+  });
+}
+
 function makeGrip(edge: LiveResizeEdge) {
   const grip = document.createElement("div");
   const corner = edge.length === 2;
@@ -61,6 +86,7 @@ export function installResizeHandles() {
   for (const edge of Object.keys(insets) as LiveResizeEdge[]) {
     const grip = makeGrip(edge);
     grip.dataset.resizeEdge = edge;
+    if (/^Mac/.test(navigator.platform)) lightUp(grip, edge);
     grip.onpointerdown = (event) => {
       if (event.button !== 0 || !event.isPrimary) return;
       event.preventDefault();

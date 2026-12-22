@@ -112,6 +112,10 @@ export function applyTo(
   settings: LiveAssistantSettings["popup"],
 ) {
   if (window.isDestroyed()) return;
-  window.setAlwaysOnTop(settings.alwaysOnTop, "screen-saver");
+  // On a Mac, above a full-screen meeting but under menus, Nestor's own included.
+  window.setAlwaysOnTop(
+    settings.alwaysOnTop,
+    process.platform === "darwin" ? "status" : "screen-saver",
+  );
   window.setContentProtection(settings.hideFromScreenShare);
 }

@@ -60,8 +60,13 @@ export function meetingSignals(labels: readonly string[]) {
   };
 }
 
+/** How long a caption line counts as speech after its last change. */
+const CAPTION_MS = 2500;
+
 type Sample = {
   time: number;
+  /** From a caption, which can still show the previous person. */
+  caption?: boolean;
   speaker: string | null;
   mixed: boolean;
   pair?: readonly string[] | undefined;
@@ -105,10 +110,18 @@ export function speakerSamples() {
     during(this: void, start: string, end: string) {
       const from = Date.parse(start),
         to = Date.parse(end);
-      const matches = history.filter((s) => s.time >= from && s.time <= to);
+      const heard = history.filter((s) => s.time >= from && s.time <= to);
+      // Captions run behind the voice. Until the line must have changed while
+      // this was being said, it may still be the previous person's.
+      const matches = heard.some((s) => s.caption)
+        ? heard.filter((s) => s.mixed || s.time - CAPTION_MS >= from)
+        : heard;
       const names = new Set(matches.map((s) => s.speaker).filter(Boolean));
-      if (names.size > 1 || matches.some((s) => s.mixed))
-        return { mixed: true } as const;
+      if (matches.some((s) => s.mixed)) return { mixed: true } as const;
+      if (names.size > 1)
+        return matches.some((s) => s.caption)
+          ? undefined
+          : ({ mixed: true } as const);
       if (!names.size) return;
       const known = matches.filter((s) => s.speaker);
       if (

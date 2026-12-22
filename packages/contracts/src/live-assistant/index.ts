@@ -10,3 +10,4 @@ export * from "./sound";
 export * from "./interview";
 export * from "./history";
 export * from "./workers";
+export * from "./suggestion";

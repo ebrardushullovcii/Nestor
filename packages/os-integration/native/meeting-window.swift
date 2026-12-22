@@ -9,13 +9,14 @@ private func output<T: Encodable>(_ value: T) throws {
 
 // Exit codes and watch errors share one list with packages/os-integration/src.
 private enum Unavailable: String, Error {
-    case hidden, changed, closed, permission
+    case hidden, changed, closed, permission, covered
     var code: Int32 {
         switch self {
         case .hidden: return 3
         case .changed: return 4
         case .closed: return 5
         case .permission: return 6
+        case .covered: return 7
         }
     }
 }
@@ -78,18 +79,30 @@ private struct TakenShortcuts: Encodable {
     let held: [[Int]]
 }
 
-private func onScreen(_ id: UInt32) -> Bool {
+private enum Sight { case hidden, covered, shown }
+
+/// The list runs from front to back, so what comes before the window is over it.
+private func sight(of target: Target) -> Sight {
     let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
-    return all.contains { $0[kCGWindowNumber as String] as? UInt32 == id }
+    guard let index = all.firstIndex(where: { $0[kCGWindowNumber as String] as? UInt32 == target.id })
+    else { return .hidden }
+    guard stopsWhenCovered(target.appId), let place = bounds(all[index]) else { return .shown }
+    let front = all[..<index].filter {
+        $0[kCGWindowLayer as String] as? Int == 0 && ($0[kCGWindowAlpha as String] as? Double ?? 1) >= 1
+    }
+    return fullyCovered(place, by: front.compactMap(bounds)) ? .covered : .shown
 }
 
-// Another Space or a full-screen app hides the window for a while. Say so
-// instead of treating it as gone.
+// Another Space, a full-screen app or a window in front hides it for a while.
+// Say so instead of treating it as gone.
 private func selectedWindow(_ target: Target) throws -> Target {
     guard let current = windows(target.id).first(where: { $0.pid == target.pid }) else { throw Unavailable.closed }
     guard target.matches(current) else { throw Unavailable.changed }
-    guard onScreen(target.id) else { throw Unavailable.hidden }
-    return current
+    switch sight(of: current) {
+    case .hidden: throw Unavailable.hidden
+    case .covered: throw Unavailable.covered
+    case .shown: return current
+    }
 }
 
 private func bounds(_ item: [String: Any]) -> CGRect? {

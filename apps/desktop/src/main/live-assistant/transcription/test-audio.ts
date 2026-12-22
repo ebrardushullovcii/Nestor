@@ -1,9 +1,12 @@
 import type { LiveAssistantState, LiveAudioTest } from "@nestor/contracts";
-import type {
-  LiveAssistant,
-  LiveRouteFactories,
-  StreamingEngine,
+import {
+  speechEngine,
+  type LiveAssistant,
+  type LiveRouteFactories,
+  type StreamingEngine,
 } from "@nestor/live-assistant";
+
+const nothing = () => undefined;
 
 async function captions(
   engine: StreamingEngine,
@@ -12,15 +15,21 @@ async function captions(
 ) {
   const lines: string[] = [];
   let error: string | undefined;
-  const stream = engine.open(
-    (chunk, { text }) => {
+  const stream = speechEngine(engine.launch, {
+    clock: Date.now,
+    read: nothing,
+    microphoneReset: nothing,
+    missing: nothing,
+    caption: ({ chunk, text }) => {
       if (chunk.endOfUtterance) lines.push(text);
     },
-    (message) => {
-      error = message;
+    delay: (delay) => {
+      if (delay?.state !== "stopped") return;
+      error = delay.message;
+      close();
     },
-  );
-  const close = () => stream.close();
+  });
+  const close = () => stream.close(false);
   signal.addEventListener("abort", close, { once: true });
   try {
     const now = new Date().toISOString();
@@ -37,7 +46,7 @@ async function captions(
     return lines.join(" ");
   } finally {
     signal.removeEventListener("abort", close);
-    stream.close();
+    close();
   }
 }
 

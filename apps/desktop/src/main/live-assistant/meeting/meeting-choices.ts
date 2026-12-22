@@ -4,7 +4,7 @@ import type {
   LiveTabCounts,
 } from "@nestor/contracts";
 import { meetingWindows, type MeetingTarget } from "@nestor/os-integration";
-import { app } from "electron";
+import { app, systemPreferences } from "electron";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -117,6 +117,15 @@ export class MeetingChoices {
     return windows
       .filter(provider)
       .sort((a, b) => Number(!!a.floating) - Number(!!b.floating));
+  }
+  /** The same, without anyone asking: only where that is allowed already. */
+  async allowed() {
+    if (
+      process.platform === "darwin" &&
+      systemPreferences.getMediaAccessStatus("screen") !== "granted"
+    )
+      return [];
+    return this.meetings().catch(() => []);
   }
   async list() {
     const { generation } = this;

@@ -49,10 +49,14 @@ export async function candidates(): Promise<{
   return { counts };
 }
 
-/** With several meeting tabs open: the one with sound, then showing, then used last. */
-export async function likelyMeeting(): Promise<chrome.tabs.Tab | undefined> {
+/** With several meeting tabs open: the last one used here, with sound, showing, used last. */
+export async function likelyMeeting(
+  previous: number | undefined,
+): Promise<chrome.tabs.Tab | undefined> {
   const rank = (tab: chrome.tabs.Tab) =>
-    (tab.audible ? 2 : 0) + (tab.active ? 1 : 0);
+    (tab.id === previous ? 4 : 0) +
+    (tab.audible ? 2 : 0) +
+    (tab.active ? 1 : 0);
   const tabs = (await meetingTabs()).map(({ tab }) => tab);
   return tabs.sort(
     (a, b) =>

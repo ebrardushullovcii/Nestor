@@ -39,6 +39,7 @@ declare namespace chrome {
     function getManifest(): Manifest
     function getPlatformInfo(): Promise<{ os: string; arch: string }>
     function openOptionsPage(): Promise<void>
+    function reload(): void
     function sendMessage(message: unknown): Promise<unknown>
     function connect(info: { name: string }): Port
     const onInstalled: ChromeEvent<(details: InstalledDetails) => void>
@@ -268,9 +269,10 @@ declare namespace chrome {
       files: string[]
       injectImmediately?: boolean
     }): Promise<unknown[]>
-    function executeScript<Result>(injection: {
+    function executeScript<Result, Args extends unknown[] = []>(injection: {
       target: InjectionTarget
-      func: () => Result
+      args?: Args
+      func: (...args: Args) => Result
     }): Promise<InjectionResult<Awaited<Result>>[]>
   }
 

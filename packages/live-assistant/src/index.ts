@@ -12,6 +12,7 @@ export {
 } from "./hotkeys/hotkey-plan";
 export { buildAnswerPrompt } from "./answering/answer-prompt";
 export { questionParts, closingInvitation } from "./answering/question-parts";
+export { speechEngine } from "./transcription/speech-engine";
 export { phraseEndMs } from "./transcription/phrase-end";
 export { interviewTimeline } from "./review/call-timeline";
 export { CaptureProblem, sightProblem } from "./answering/capture-problem";

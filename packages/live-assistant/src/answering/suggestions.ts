@@ -1,42 +1,93 @@
 import type { LiveSuggestion, LiveSuggestionPicture } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
-import type { Utterance } from "../transcription/utterance-grouper";
+import type { OwnSpeech } from "../transcription/own-speech";
+import {
+  speechGapMs,
+  type Utterance,
+} from "../transcription/utterance-grouper";
 
 export type Suggestions = ReturnType<typeof createSuggestions>;
 
-/** Older questions drop off; the newest stays on top. */
+/** Older questions step aside; the newest stays on top. */
 export const MAX_WAITING_QUESTIONS = 3;
+/** Kept as quiet lines in the conversation, with their pictures. */
+const MAX_PASSED = 30;
+/** Two questions this close together both still wait for an answer. */
+const NEWER_MS = 20_000;
+const OLD_MS = 120_000;
+/** The captions were behind: the talk has moved on, but it may still be open. */
+const LATE_MS = 10_000;
+/** So far behind that it is only kept to be found. */
+const TOO_LATE_MS = 30_000;
+/** Said by the person since the question: they answered it themselves. */
+const ANSWERED_WORDS = 20;
+
+export const isLate = (
+  services: Pick<LiveServices, "clock">,
+  { heardAt }: Pick<Utterance, "heardAt">,
+  than = LATE_MS,
+) => services.clock() - Date.parse(heardAt) > than;
 
 /** Preserve the card identity and any open editor when a question grows. */
-export function createSuggestions(services: LiveServices) {
-  let pending: readonly LiveSuggestion[] = [];
+export function createSuggestions(services: LiveServices, own: OwnSpeech) {
+  let entries: readonly LiveSuggestion[] = [];
   const publish = (next: readonly LiveSuggestion[]) => {
-    pending = next;
-    services.emit({ type: "suggestions", suggestions: pending });
+    entries = next;
+    services.emit({ type: "suggestions", suggestions: entries });
   };
+  const waiting = () => entries.filter((entry) => !entry.passed);
   const find = (id?: string) =>
-    id ? pending.find((entry) => entry.id === id) : pending[0];
+    id ? entries.find((entry) => entry.id === id) : waiting()[0];
+  /** Moves the questions the call has left behind out of the way. */
+  function pass(over: (entry: LiveSuggestion, place: number) => boolean) {
+    let place = 0;
+    const next = entries.map((entry) =>
+      !entry.passed && over(entry, place++)
+        ? { ...entry, passed: true }
+        : entry,
+    );
+    if (next.some((entry, index) => entry !== entries[index])) publish(next);
+  }
+  const old = ({ heardAt }: LiveSuggestion) =>
+    services.clock() - Date.parse(heardAt) >= OLD_MS;
   return {
-    list: () => pending,
+    list: () => entries,
+    waiting,
     find,
+    /** The person answered some of them aloud. */
+    answering: () =>
+      pass(({ heardAt }) => own.words(heardAt) >= ANSWERED_WORDS),
     add(
       utterance: Utterance,
       flags: Pick<LiveSuggestion, "update" | "continued" | "closing"> = {},
       replace?: string,
     ) {
-      const id = replace ?? services.newId();
+      const id = replace && !find(replace)?.passed ? replace : services.newId();
+      const delayed = {
+        ...(isLate(services, utterance) ? { late: true } : {}),
+        ...(isLate(services, utterance, TOO_LATE_MS) ? { passed: true } : {}),
+      };
       publish(
         [
-          { ...utterance, ...flags, id },
-          ...pending.filter((entry) => entry.id !== id),
-        ].slice(0, MAX_WAITING_QUESTIONS),
+          { ...utterance, ...flags, ...delayed, id },
+          ...entries.filter((entry) => ![id, replace].includes(entry.id)),
+        ]
+          // Words that come late never go in front of a newer question.
+          .sort((a, b) => b.heardAt.localeCompare(a.heardAt))
+          .slice(0, MAX_PASSED),
       );
+      pass(
+        (entry, place) =>
+          place >= MAX_WAITING_QUESTIONS ||
+          (place > 0 && speechGapMs(entry, utterance) > NEWER_MS),
+      );
+      setTimeout(() => pass(old), OLD_MS + 50);
       return id;
     },
     picture(id: string, picture?: LiveSuggestionPicture) {
       if (!find(id)) return;
       publish(
-        pending.map((entry) => {
+        entries.map((entry) => {
           if (entry.id !== id) return entry;
           const next = { ...entry };
           delete next.picture;
@@ -44,13 +95,16 @@ export function createSuggestions(services: LiveServices) {
         }),
       );
     },
+    /** Answering a newer question leaves the ones before it behind. */
+    passBefore: ({ heardAt }: LiveSuggestion) =>
+      pass((entry) => entry.heardAt < heardAt),
     take(id?: string) {
       const found = find(id);
-      if (found) publish(pending.filter((entry) => entry !== found));
+      if (found) publish(entries.filter((entry) => entry !== found));
       return found ?? null;
     },
     clear: () => {
-      if (pending.length) publish([]);
+      if (entries.length) publish([]);
     },
   };
 }

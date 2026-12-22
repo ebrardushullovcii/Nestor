@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, statSync, renameSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import process from "node:process";
+import { fileURLToPath, URL } from "node:url";
 import path from "node:path";
 
 function compile(name, sources, build) {
@@ -27,6 +28,7 @@ if (process.platform === "darwin") {
             "meeting-window.swift",
             "meeting-speaker.swift",
             "meeting-target.swift",
+            "meeting-cover.swift",
           ]
         : ["call-audio.swift"],
       (files, temp) => {

@@ -1,4 +1,4 @@
-import type { LiveTranscriptLine } from "@nestor/contracts";
+import { LIVE_MISSING_SOUND, type LiveTranscriptLine } from "@nestor/contracts";
 import { clockTime } from "../shell/clock-time";
 import { SpeakerEdit } from "./speaker-edit";
 import { memo, useEffect, useRef } from "react";
@@ -68,6 +68,12 @@ const FinishedLine = memo(function FinishedLine({
 }: {
   line: LiveTranscriptLine;
 }) {
+  if (line.engine === LIVE_MISSING_SOUND)
+    return (
+      <li className="text-(length:--text-small) leading-5 text-muted-foreground">
+        {line.text}
+      </li>
+    );
   return (
     <li
       className="grid gap-1 text-(length:--text-small) leading-5"

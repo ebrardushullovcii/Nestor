@@ -6,40 +6,48 @@ export interface FrameRequest {
   since?: string | undefined;
   crop: Crop | undefined;
 }
-type FrameReply = Extract<
+export type FrameReply = Extract<
   FromOffscreen,
   { type: "failed" | "image" | "unchanged" }
 >;
 
 // The last frame the app received, so a still view is not encoded again.
 let sent:
-  | { id: string; width: number; height: number; print: Uint8Array }
+  | { id: string; width: number; height: number; print: Pixels }
   | undefined;
 
-// Sample the same canvas before it is released. This avoids decoding a full
-// second copy of each shared tab frame in the desktop main process.
-function luminance(frame: OffscreenCanvas, width = 160, height = 96) {
+type Pixels = Uint8ClampedArray;
+
+function pixels(frame: OffscreenCanvas, width: number, height: number): Pixels {
   const ctx = new OffscreenCanvas(width, height).getContext("2d", {
     alpha: false,
     willReadFrequently: true,
   })!;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(frame, 0, 0, width, height);
-  const pixels = ctx.getImageData(0, 0, width, height).data;
-  const gray = new Uint8Array(width * height);
-  for (let i = 0; i < gray.length; i++) {
-    const offset = i * 4;
-    gray[i] =
-      (pixels[offset]! + 2 * pixels[offset + 1]! + pixels[offset + 2]!) >> 2;
-  }
+  return ctx.getImageData(0, 0, width, height).data;
+}
+
+// Sample the same canvas before it is released. This avoids decoding a full
+// second copy of each shared tab frame in the desktop main process.
+function luminance(frame: OffscreenCanvas) {
+  const data = pixels(frame, 160, 96);
+  const gray = new Uint8Array(data.length / 4);
+  for (let i = 0; i < gray.length; i++) gray[i] = brightness(data, i * 4);
   return gray;
 }
+const brightness = (data: Pixels, at: number) =>
+  (data[at]! + 2 * data[at + 1]! + data[at + 2]!) >> 2;
 
 // Only video noise counts as unchanged. A typed word or a moved pointer is a
 // new frame. The app decides separately whether it is a new slide.
-function unchanged(a: Uint8Array, b: Uint8Array) {
-  for (let i = 0; i < a.length; i++)
-    if (Math.abs(a[i]! - b[i]!) > 6) return false;
+// Video keeps color less exactly than brightness, so color may differ more.
+function unchanged(a: Pixels, b: Pixels) {
+  for (let i = 0; i < a.length; i += 4) {
+    if (Math.abs(brightness(a, i) - brightness(b, i)) > 6) return false;
+    for (let color = i; color < i + 3; color++)
+      if (Math.abs(a[color]! - b[color]!) > 20) return false;
+  }
   return true;
 }
 
@@ -83,7 +91,7 @@ export async function frameMessage(
       size.width,
       size.height,
     );
-  const print = sample ? luminance(canvas, 320, 192) : undefined;
+  const print = sample ? pixels(canvas, 320, 192) : undefined;
   if (
     print &&
     since &&

@@ -1,5 +1,8 @@
 import type { LiveAudioChunkInput } from "@nestor/contracts";
-import type { Heard, StreamingEngine, SpeechStream } from "../live-routes";
+import type { LiveCaptionDelay } from "@nestor/contracts";
+import type { Heard, StreamingEngine } from "../live-routes";
+import { speechEngine, type SpeechStream } from "./speech-engine";
+import type { SoundSpan } from "./sound-backlog";
 import type { LiveServices } from "../live-services";
 import type { TranscribedChunk } from "./transcribed-chunk";
 import { captionHealth } from "./caption-health";
@@ -38,11 +41,14 @@ interface CaptionEvents {
   readonly settled: (result: TranscribedChunk) => void;
   readonly preview: (text: string) => void;
   readonly speaking: (active: boolean) => void;
+  readonly delay: (delay: LiveCaptionDelay | null) => void;
+  /** Their or the person's words that will never come. */
+  readonly missing: (span: SoundSpan) => void;
 }
 
 export function createLiveCaptions(
   services: CaptionServices,
-  { append, settled, preview, speaking }: CaptionEvents,
+  { append, settled, preview, speaking, ...events }: CaptionEvents,
 ) {
   const spell = vocabulary();
   let open: { text: string; startedAt: string; heardAt: string } | undefined;
@@ -72,10 +78,10 @@ export function createLiveCaptions(
     append(result, finishing || !!answeredId);
     answeredId = undefined;
   }
-  const connection = captionConnection(
-    services,
+  const connection = captionConnection(services, {
     clear,
-    (chunk, heard, engine) => {
+    events,
+    accept(chunk, heard, engine) {
       const { speaker, endOfUtterance: final } = chunk;
       const them = speaker === "them";
       if (heard.phase === "started") return them && speaking(true);
@@ -93,9 +99,10 @@ export function createLiveCaptions(
       if (them) endThem(result);
       else append(result, finishing);
     },
-  );
+  });
   return {
     resetMicrophone: connection.resetMicrophone,
+    retry: connection.retry,
     push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
       if (!finishing && chunk.bytes.byteLength === 3072)
         connection.push(engine, chunk);
@@ -109,83 +116,59 @@ export function createLiveCaptions(
       finishing = true;
       return connection.finish();
     },
-    stop() {
-      connection.stop();
+    stop(told: boolean) {
+      connection.stop(told);
       finishing = false;
     },
   };
 }
 
-function captionConnection(
-  services: CaptionServices,
-  clear: () => void,
-  accept: (
+interface Connection {
+  readonly clear: () => void;
+  readonly accept: (
     chunk: LiveAudioChunkInput,
     heard: Heard,
     engine: StreamingEngine,
-  ) => void,
+  ) => void;
+  readonly events: Pick<CaptionEvents, "delay" | "missing">;
+}
+
+function captionConnection(
+  services: CaptionServices,
+  { clear, accept, events }: Connection,
 ) {
   const health = captionHealth(services);
-  let retryAt = 0,
-    failures = 0,
-    generation = 0;
   let stream: SpeechStream | undefined;
-  function recovered(chunk: LiveAudioChunkInput) {
-    health.reset(chunk.speaker);
-    if (failures)
-      services.emit({
-        type: "lane",
-        lane: { speaker: "them", state: "idle", pending: 0, detail: null },
-      });
-    failures = 0;
-  }
-  function connect(engine: StreamingEngine) {
-    const current = ++generation;
-    return engine.open(
-      (chunk, heard) => {
-        if (current !== generation) return;
-        if (heard.text.trim()) recovered(chunk);
+  const noDraft = () =>
+    services.emit({ type: "caption", speaker: "me", text: "" });
+  const connect = (engine: StreamingEngine) =>
+    speechEngine(engine.launch, {
+      ...events,
+      clock: services.clock,
+      read: health.observe,
+      microphoneReset: noDraft,
+      caption: ({ chunk, ...heard }) => {
+        if (heard.text.trim()) health.reset(chunk.speaker);
         accept(chunk, heard, engine);
       },
-      (detail) => {
-        if (current !== generation) return;
-        generation++;
-        const failed = stream;
-        stream = undefined;
-        failed?.close();
-        retryAt =
-          ++failures > 2 ? Infinity : services.clock() + 1000 * failures;
-        clear();
-        services.emit({
-          type: "lane",
-          lane: { speaker: "them", state: "error", pending: 0, detail },
-        });
-      },
-    );
-  }
+    });
   return {
     resetMicrophone: () => {
       health.reset("me");
-      stream?.resetMicrophone?.();
-      services.emit({ type: "caption", speaker: "me", text: "" });
+      stream?.resetMicrophone();
+      noDraft();
     },
     push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
-      if (services.clock() < retryAt) return;
-      health.observe(chunk);
-      if (!stream) {
-        const next = connect(engine);
-        if (services.clock() < retryAt) return next.close();
-        stream = next;
-      }
+      stream ??= connect(engine);
       stream.write(chunk);
     },
+    retry: () => stream?.retry(),
     finish: () => stream?.finish(),
-    stop() {
-      generation++;
+    /** `told`: words still on their way are marked as missing. */
+    stop(told: boolean) {
       health.reset("me");
       health.reset("them");
-      failures = retryAt = 0;
-      stream?.close();
+      stream?.close(told);
       if (stream) clear();
       stream = undefined;
     },

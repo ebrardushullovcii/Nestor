@@ -60,7 +60,7 @@ function speakerStream() {
       for (let i = 0; i < pcm.length; i += 512) {
         const frame = new Float32Array(Math.min(512, pcm.length - i));
         for (let j = 0; j < frame.length; j++) frame[j] = pcm[i + j]! / 32768;
-        publish(await decoder.push(frame));
+        publish(await decoder.push(frame, chunk.late));
       }
     },
     discard() {

@@ -1,6 +1,7 @@
 import type { LiveSendSuggestionInput, LiveTurn } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
+import type { OwnSpeech } from "../transcription/own-speech";
 import type { Utterance } from "../transcription/utterance-grouper";
 import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
 import type { Suggestions } from "./suggestions";
@@ -11,24 +12,29 @@ interface FlowDeps {
   readonly answers: AnswerPipeline;
   readonly suggestions: Suggestions;
   readonly routes: LiveRoutes;
+  readonly own: OwnSpeech;
   readonly sessionId: () => string;
 }
 
 export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   const { suggestions } = deps;
   let last: Utterance | null = null;
+  /** Dismissed words go along with nothing, but Answer now may still ask them. */
+  let dismissed: string | undefined;
+  const recent = () => (last?.utteranceId === dismissed ? null : last);
   const image = visualQuestion(services, deps, (card) => thread.asked(card));
   const thread = questionThread(services, {
     image,
+    own: deps.own,
     model: () => deps.routes.model("compaction"),
     sessionId: deps.sessionId,
   });
   const send = suggestionSender(deps, image, thread);
   const listening = () => services.settings().questions.mode !== "manual";
-  function stop() {
+  const stop = () => {
     image.interrupt();
     thread.invalidate();
-  }
+  };
   function clear() {
     pause();
     suggestions.clear();
@@ -39,7 +45,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     if (!removed) return;
     image.cancelCard(removed.id);
     thread.dismiss(removed.id);
-    if (removed.utteranceId === last?.utteranceId) last = null;
+    dismissed = removed.utteranceId;
   }
   function pause(keepManualQuestion = false) {
     thread.reset();
@@ -56,7 +62,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
       else image.heard(speech);
     },
     send,
-    ...automation(services, image),
+    ...automation(services, image, deps),
     answerNow: immediateAnswer(
       deps,
       { send, image, thread },
@@ -72,17 +78,15 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
       thread.invalidate();
       return image.reserve();
     },
-    changePicture: image.cards.change,
-    cardImages: image.cards.read,
     interrupt: stop,
     pause,
-    recentQuestion: () => recentQuestion(services, suggestions, last),
+    recentQuestion: () => recentQuestion(services, suggestions, recent()),
     pendingQuestion: thread.pending,
     dismiss,
     changeMode(mode: string) {
       const pending =
         thread.complete(thread.pendingSpeech() ?? null) ??
-        groupedSpeech(last, suggestions);
+        groupedSpeech(recent(), suggestions);
       clear();
       if (mode === "manual") last = pending;
       return last?.text ?? "";
@@ -96,14 +100,22 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
 function automation(
   services: LiveServices,
   image: ReturnType<typeof visualQuestion>,
+  { own, suggestions }: FlowDeps,
 ) {
   return {
+    /** The person talks themselves, maybe answering what still waits. */
+    answering: (line: { text: string; startedAt: string }) => {
+      own.hear(line);
+      suggestions.answering();
+    },
     /** The meeting came back, was replaced or is gone. */
     sourceChanged() {
       if (!services.meeting?.selected()) image.interrupt();
       image.cards.refresh();
     },
     picturesOff: image.cards.clear,
+    changePicture: image.cards.change,
+    cardImages: image.cards.read,
     drafting(value: boolean) {
       image.composing(value);
       if (value) image.auto.giveUp();
@@ -143,6 +155,7 @@ function suggestionSender(
         const now = suggestions.find(suggestion.id);
         if (!now || now.text !== suggestion.text) return;
         suggestions.take(suggestion.id);
+        suggestions.passBefore(suggestion);
         thread.sent(suggestion.id);
       });
     } finally {
@@ -170,7 +183,8 @@ function immediateAnswer(
   return async (open: Utterance | null) => {
     const ready = open ? null : await image.auto.now();
     if (ready) return ready;
-    if (!open && !thread.pending() && suggestions.list().length) return send();
+    if (!open && !thread.pending() && suggestions.waiting().length)
+      return send();
     const speech = thread.complete(
       open ?? thread.pendingSpeech() ?? context.last(),
     );

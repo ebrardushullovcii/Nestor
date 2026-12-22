@@ -7,13 +7,16 @@ import {
 } from "./speech-activity";
 import { transcribeRuntime } from "./transcribe-runtime";
 
+/** For the parts that run on the processor; 0 lets the library choose. */
+const THREADS = 0;
+
 async function load(folder: string) {
   const runtime = await transcribeRuntime();
   const model = await runtime.TranscribeModel.load(
     path.join(folder, "model.gguf"),
   );
   try {
-    return { model, session: model.createSession() };
+    return { model, session: model.createSession({ nThreads: THREADS }) };
   } catch (error) {
     model.dispose();
     throw error;
@@ -123,6 +126,8 @@ const RATE = 16;
 const LONGEST_READ = 30_000 * RATE;
 /** Past this, what a pause has read is kept and the next words start afresh. */
 const LONG_ENOUGH = 20_000 * RATE;
+/** Without drafts this much waits for one full-context pass. */
+const UNDRAFTED = 25_000 * RATE;
 /** Soft first sounds before the voice was noticed again. */
 const LEAD = 320 * RATE;
 
@@ -156,6 +161,7 @@ function phraseAudio() {
     /** Undefined when it is too long to read at once. */
     whole: () =>
       length <= audio.length ? audio.subarray(0, length) : undefined,
+    fits: () => length <= UNDRAFTED,
     tail: () => audio.slice(Math.max(0, length - LEAD), length),
     long: () => length > LONG_ENOUGH,
     durationMs: () => total / RATE,
@@ -189,10 +195,13 @@ function speaker(
   let settled: Read | undefined;
   /** Frames the stream gets once the early reads are done. */
   let opening: Float32Array[] = [];
+  /** Heard too late for a draft: this phrase is only read at its pauses. */
+  let undrafted = false;
 
   async function read({ session }: Handle): Promise<Read> {
     const whole = audio.whole();
     opening = [];
+    undrafted = false;
     if (stream) await stream.finalize();
     const drafted = stream ? stream.text.full.trim() : "";
     stream?.reset();
@@ -218,6 +227,7 @@ function speaker(
     if (handle) release(handle);
     handle = stream = settled = undefined;
     opening = [];
+    undrafted = false;
     audio.clear();
     previous = before = kept = "";
   }
@@ -241,10 +251,26 @@ function speaker(
     const whole = due && audio.whole();
     return whole ? shown(await readStart(current.session, whole)) : undefined;
   }
+  /** Skipping drafts lets a slow computer catch up; the words are read in full anyway. */
+  async function skipsDraft(current: Handle, late: boolean) {
+    undrafted ||= late && !stream;
+    if (!undrafted || audio.fits()) return undrafted;
+    // Too long for one pass, so the stream takes the phrase from its start.
+    stream = await openStream(current);
+    await stream.feed(audio.whole()!);
+    before = kept;
+    undrafted = false;
+    return false;
+  }
   async function draft(
     current: Handle,
     frames: readonly Float32Array[],
+    late: boolean,
   ): Promise<Heard | undefined> {
+    if (await skipsDraft(current, late)) {
+      for (const frame of frames) audio.add(frame);
+      return undefined;
+    }
     const lead = before ? audio.tail() : undefined;
     for (const frame of frames) audio.add(frame);
     if (!stream && !before && opening.length < EARLY_READS.at(-1)!)
@@ -262,7 +288,10 @@ function speaker(
   }
 
   return {
-    async push(samples: Float32Array): Promise<Heard | undefined> {
+    async push(
+      samples: Float32Array,
+      late = false,
+    ): Promise<Heard | undefined> {
       const speech = await activity.hear(samples);
       if (!speech) return;
       const { frames, phase, still } = speech;
@@ -272,7 +301,7 @@ function speaker(
         return phase === "ended" ? finish() : undefined;
       }
       settled = undefined;
-      const result = await draft(handle, frames);
+      const result = await draft(handle, frames, late);
       if (phase === "ended") return finish();
       if (phase === "settled") return settle(handle);
       return phase === "started" ? { text: "", final: false, phase } : result;

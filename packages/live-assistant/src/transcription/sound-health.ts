@@ -1,5 +1,6 @@
 import {
   LIVE_TAB_AUDIO,
+  type LiveCaptionDelay,
   LiveSoundReportSchema,
   type LiveAssistantSettings,
   type LiveAudioChunkInput,
@@ -80,6 +81,16 @@ const TRYING: LiveSoundProblem = {
   message: "Opening the sound again.",
 };
 
+const problemsOf = (
+  { capture }: LiveAssistantSettings,
+  { me, them }: Record<LiveSpeaker, Ear>,
+) => ({
+  me: capture.microphone && (me.reported ?? microphoneProblem(me)),
+  them:
+    capture.systemAudio &&
+    (them.reported ?? callProblem(them, capture.application)),
+});
+
 /** Watches both sources of a running call, so no window says "Listening" when nothing arrives. */
 export function soundHealth(
   services: LiveServices,
@@ -88,23 +99,17 @@ export function soundHealth(
   const ears = { me: newEar(), them: newEar() };
   const attempts = { me: 0, them: 0 };
   const active = () => call.session()?.status === "active";
+  let captions: LiveCaptionDelay | null = null;
   let current = snapshot();
   let timer: ReturnType<typeof setInterval> | undefined;
 
   function snapshot(): LiveSound {
-    const { capture } = services.settings();
-    const { me, them } = ears;
     const on = active() && call.ready();
-    const problem = {
-      me: on && capture.microphone && (me.reported ?? microphoneProblem(me)),
-      them:
-        on &&
-        capture.systemAudio &&
-        (them.reported ?? callProblem(them, capture.application)),
-    };
+    const problems = on ? problemsOf(services.settings(), ears) : null;
     return {
-      me: { attempt: attempts.me, problem: problem.me || null },
-      them: { attempt: attempts.them, problem: problem.them || null },
+      captions,
+      me: { attempt: attempts.me, problem: problems?.me || null },
+      them: { attempt: attempts.them, problem: problems?.them || null },
     };
   }
   function publish() {
@@ -131,6 +136,11 @@ export function soundHealth(
   return {
     current: () => current,
     restart: () => restart(),
+    /** How far the words are behind the sound. */
+    delayed(next: LiveCaptionDelay | null) {
+      captions = next;
+      publish();
+    },
     sourcesChanged(before: LiveAssistantSettings) {
       const change = audioChange(before, services.settings());
       if (change !== "none") restart(change === "all" ? SPEAKERS : ["me"]);

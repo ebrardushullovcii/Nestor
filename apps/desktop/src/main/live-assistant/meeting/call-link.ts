@@ -27,6 +27,8 @@ export function callLink(
   audio: boolean,
   events: {
     connected: (link: MeetingLink, tab: ConnectedTab) => void;
+    /** The tab went away before it was connected. */
+    refused: () => void;
     /** The browser is gone, not only the tab. */
     ended: () => void;
   },
@@ -41,8 +43,10 @@ export function callLink(
     if (!parsed.success) return;
     const { data } = parsed;
     if (data.type === "connected") connected(data);
-    else if (data.type === "closed") lost();
-    else if (audio || !isSound(data)) listener?.(data);
+    else if (data.type === "closed") {
+      if (listener) lost();
+      else events.refused();
+    } else if (audio || !isSound(data)) listener?.(data);
   });
   function lost() {
     const receive = listener;

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { AnswerActions } from "../answering/answer-actions";
 import { LIVE_NO_ANSWER_MARKER, type LiveTurn } from "@nestor/contracts";
@@ -24,18 +25,29 @@ function visibleAnswer(turn: LiveTurn): string {
   return turn.status === "streaming" && marker ? "" : turn.answer;
 }
 
+const SLOW_MS = 10_000;
+
+/** Holds the first lines of the answer and its actions, so nothing moves when they arrive. */
+function Waiting() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <p
+      role="status"
+      className={ANSWER_TEXT + " min-h-19 text-muted-foreground"}
+    >
+      {slow ? "Still waiting for your AI provider…" : "Answering…"}
+    </p>
+  );
+}
+
 function StatusNote(props: { turn: LiveTurn; answer: string }) {
   const { turn } = props;
-  // Holds the first lines of the answer and its actions, so nothing moves when they arrive.
   if (turn.status === "streaming" && !props.answer)
-    return (
-      <p
-        role="status"
-        className={ANSWER_TEXT + " min-h-19 text-muted-foreground"}
-      >
-        Answering…
-      </p>
-    );
+    return <Waiting key={turn.id} />;
   if (turn.status === "failed")
     return (
       <p role="alert" className="text-sm text-destructive">

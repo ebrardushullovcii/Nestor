@@ -4,10 +4,11 @@ import {
   type LiveMeetingDetails,
   type LiveTabSettings,
 } from "@nestor/contracts";
-import type { MeetingLabels } from "@nestor/os-integration";
+import type { TabLabels } from "./meeting-observer";
 import type { ConnectedTab, MeetingLink } from "./call-link";
-import { tabLost } from "./meeting-problems";
-import { meetingTab } from "./meeting-tab";
+import { SHARED_ONLY, tabLost } from "./meeting-problems";
+import type { TabSight } from "./meeting-sight";
+import { meetingTab, type TabView } from "./meeting-tab";
 import { friendlyName } from "./window-details";
 
 /** The connected meeting tab. A lost one stays selected until replaced. */
@@ -19,10 +20,11 @@ export class MeetingBrowser {
   audio = false;
   /** Connected by the click in the browser, which also allows its sound. */
   everywhere = false;
+  note: string | undefined;
   constructor(
     private readonly events: {
-      read: (data: MeetingLabels & LiveMeetingDetails) => void;
-      sight: (state: "gone" | "behind" | "showing") => void;
+      read: (data: TabLabels & LiveMeetingDetails) => void;
+      sight: (state: TabSight) => void;
       track: (name: string, samples: Float32Array) => void;
     },
   ) {}
@@ -44,22 +46,29 @@ export class MeetingBrowser {
   connect(client: MeetingLink, { app, everywhere }: ConnectedTab) {
     this.title = friendlyName(app);
     this.everywhere = !!everywhere;
+    this.note = undefined;
     this.tab = meetingTab(client, {
       track: this.events.track,
       audio: (samples) => this.listener?.(samples),
       read: this.events.read,
-      showing: (showing) => this.events.sight(showing ? "showing" : "behind"),
+      showing: (view) => this.show(view),
       disconnected: () => {
         this.tab = undefined;
         this.everywhere = false;
+        this.note = undefined;
         this.events.sight("gone");
       },
     });
+  }
+  private show({ showing, covered, sharedOnly }: TabView) {
+    this.note = sharedOnly ? SHARED_ONLY : undefined;
+    this.events.sight(showing ? "showing" : covered ? "covered" : "behind");
   }
   clear() {
     this.tab?.close();
     this.tab = undefined;
     this.title = undefined;
+    this.note = undefined;
     this.everywhere = false;
   }
   configure(settings: LiveTabSettings) {
@@ -82,5 +91,5 @@ export function soundHint(
   if (!audio || everywhere) return;
   return paired
     ? "To hear the call, click the Nestor icon on the meeting tab once."
-    : "Nestor can’t hear the meeting tab until your browser is paired in Settings.";
+    : "Nestor can’t hear the meeting tab until the browser extension is set up in Settings.";
 }

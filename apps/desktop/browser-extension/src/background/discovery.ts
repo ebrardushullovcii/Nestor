@@ -10,6 +10,7 @@ import {
   relayVersionUrl,
   type VersionReply,
 } from "../shared/protocol"
+import type { StoredCredential } from "../shared/state"
 
 export const PROBE_TIMEOUT_MS = 800
 
@@ -38,19 +39,25 @@ export async function scanRelays(timeoutMs = PROBE_TIMEOUT_MS): Promise<FoundRel
   return answers.filter((answer): answer is FoundRelay => answer !== undefined)
 }
 
+/** The Nestor a code is for: the one waiting for a pairing. */
+export function waitingRelay(relays: readonly FoundRelay[]): FoundRelay | undefined {
+  return relays.find((relay) => relay.reply.installWaiting) ?? relays[0]
+}
+
 /**
- * The relay to dial: for a code, the one waiting for a pairing; otherwise the port that last proved itself, then the
- * first in dial order.
+ * The next Nestor to try and the connection to try there: the newest connection first, at the port that last proved
+ * itself, then in dial order. Undefined when every Nestor here has just refused all of them.
  */
-export function chooseRelay(found: readonly FoundRelay[], options: { pairing: boolean; provenPort?: number | undefined }): FoundRelay | undefined {
-  if (found.length === 0) return undefined
-  if (options.pairing) {
-    const waiting = found.find((relay) => relay.reply.installWaiting)
-    if (waiting) return waiting
+export function chooseRelay(
+  relays: readonly FoundRelay[],
+  credentials: readonly StoredCredential[],
+  options: { provenPort?: number | undefined; refused: (port: number, browserId: string) => boolean },
+): { relay: FoundRelay; credential: StoredCredential } | undefined {
+  const proven = (relay: FoundRelay) => Number(relay.port === options.provenPort)
+  const inOrder = [...relays].sort((a, b) => proven(b) - proven(a))
+  for (const credential of credentials) {
+    const relay = inOrder.find(({ port }) => !options.refused(port, credential.browserId))
+    if (relay) return { relay, credential }
   }
-  if (options.provenPort !== undefined) {
-    const proven = found.find((relay) => relay.port === options.provenPort)
-    if (proven) return proven
-  }
-  return found[0]
+  return undefined
 }

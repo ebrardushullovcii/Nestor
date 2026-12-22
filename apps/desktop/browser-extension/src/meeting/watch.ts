@@ -1,7 +1,9 @@
 // Injected in the extension's isolated world only on a toolbar-selected document.
 import { meetingDocument, aligned } from "./meeting-document";
 import { participantAudio } from "./participant-audio";
-import { inspectMeeting } from "./signals";
+import { sharedFrame } from "./shared-frame";
+import { provider } from "./protocol";
+import { captionRow, inspectMeeting } from "./signals";
 import type { FromWatcher, TabSettings, ToWatcher } from "./types";
 
 // Meet can leave the original document open with a plain Rejoin button.
@@ -53,6 +55,9 @@ function watch(root: Document, settings: TabSettings, revision: number) {
     settings.participants ||
     settings.meetingChat ||
     settings.cropPresentation;
+  // Teams shows who is talking through the style of a ring.
+  const voiceRings =
+    settings.speakerNames && provider(root.location.href) === "Teams";
   function read(force: boolean) {
     last = performance.now();
     const exit = root.querySelector(ended);
@@ -84,7 +89,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
           record.target.nodeType === 1
             ? (record.target as Element)
             : record.target.parentElement;
-        const row = el?.closest('[data-caption-row],[role="listitem"]');
+        const row = el?.closest(captionRow);
         if (row) changed.add(row);
       }
     if (queued) return;
@@ -122,7 +127,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
           "data-stream-type",
           "data-type",
           "data-tid",
-          ...(settings.visualSpeaker ? ["class", "style"] : []),
+          ...(settings.visualSpeaker || voiceRings ? ["class", "style"] : []),
         ]
       : ["data-meeting-ended"],
   });
@@ -134,6 +139,11 @@ function watch(root: Document, settings: TabSettings, revision: number) {
     if (!data.labels.includes("Remote presenter is presenting")) return {};
     return { media, shareId: data.shareId };
   };
+  globalThis.nestorSharedFrame = (request) => {
+    const { data, video } = inspect({ ...settings, detectSharing: true });
+    const shared = data.labels.includes("Remote presenter is presenting");
+    return sharedFrame(shared ? video : undefined, request);
+  };
   read(true);
   return {
     tick: () => read(true),
@@ -141,7 +151,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
       audio?.close();
       observer.disconnect();
       clearTimeout(timer);
-      delete (globalThis as { nestorMeetingView?: unknown }).nestorMeetingView;
+      globalThis.nestorMeetingView = globalThis.nestorSharedFrame = undefined;
     },
   };
 }

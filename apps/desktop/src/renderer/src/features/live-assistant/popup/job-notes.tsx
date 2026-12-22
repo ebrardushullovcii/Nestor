@@ -10,7 +10,9 @@ import { useLiveValue } from "../state/live-store";
 /** What waits on the answers while the notes are open. */
 function useWaiting() {
   const newest = useLiveValue((view) => view.turns.at(-1)?.id);
-  const questions = useLiveValue((view) => view.suggestions.length);
+  const questions = useLiveValue(
+    (view) => view.suggestions.filter(({ passed }) => !passed).length,
+  );
   const [seen] = useState(newest);
   if (questions) return "New question";
   return newest === seen ? null : "New answer";

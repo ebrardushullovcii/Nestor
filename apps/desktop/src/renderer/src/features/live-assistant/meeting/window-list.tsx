@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { useLiveValue } from "../state/live-store";
 import { useDismiss } from "../shell/use-dismiss";
 
 const bridge = () => window.nestor.liveAssistant;
@@ -82,43 +83,74 @@ function useWindows(done: () => void) {
   return { windows, error, list, select };
 }
 
+/** A tab that works can see more than a window, so it isn't dropped by one click. */
+function DropTab(props: { tab: string; yes: () => void; no: () => void }) {
+  return (
+    <div
+      role="alertdialog"
+      aria-label="Change the meeting?"
+      className="grid gap-2 p-2"
+    >
+      <p className="text-xs text-foreground">
+        Stop using the {props.tab} tab and use this window instead?
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        <Button size="xs" autoFocus variant="secondary" onClick={props.no}>
+          Keep the tab
+        </Button>
+        <Button size="xs" variant="ghost" onClick={props.yes}>
+          Use this window
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function Heading(props: { refresh: () => void; close: () => void }) {
+  return (
+    <div className="flex shrink-0 items-center gap-1 border-b border-(--surface-panel-border) py-1 pr-1 pl-2">
+      <span className="min-w-0 flex-1 truncate font-semibold">
+        Choose the meeting
+      </span>
+      <Button type="button" variant="ghost" size="xs" onClick={props.refresh}>
+        Refresh
+      </Button>
+      <HintTip content="Close">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Close the window list"
+          onClick={props.close}
+        >
+          <X />
+        </Button>
+      </HintTip>
+    </div>
+  );
+}
+
 /** Every open window, meetings first. Behind "Choose another". */
 export function WindowList({ close }: { close: () => void }) {
   const { windows, error, list, select } = useWindows(close);
   const box = useRef<HTMLDivElement>(null);
+  const tab = useLiveValue(({ meeting }) =>
+    meeting?.kind === "tab" && !meeting.blocked ? meeting.title : null,
+  );
+  const [picked, setPicked] = useState<LiveMeetingWindow>();
+  const pick = (choice: LiveMeetingWindow) =>
+    tab ? setPicked(choice) : select(choice);
   useDismiss(box, close, { outside: true });
   return (
     <div
       ref={box}
       role="group"
-      aria-label="Choose the meeting"
       data-popup-area="window-list"
-      className="flex max-h-[min(15rem,45dvh)] min-h-20 min-w-0 shrink flex-col overflow-hidden rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel) text-xs"
+      aria-label="Choose the meeting"
+      // As wide as its place, never as wide as the longest title.
+      className="flex max-h-[min(15rem,45dvh)] min-h-20 w-0 min-w-full shrink flex-col overflow-hidden rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel) text-xs"
     >
-      <div className="flex shrink-0 items-center gap-1 border-b border-(--surface-panel-border) py-1 pr-1 pl-2">
-        <span className="min-w-0 flex-1 truncate font-semibold">
-          Choose the meeting
-        </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={() => void list()}
-        >
-          Refresh
-        </Button>
-        <HintTip content="Close">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Close the window list"
-            onClick={close}
-          >
-            <X />
-          </Button>
-        </HintTip>
-      </div>
+      <Heading refresh={() => void list()} close={close} />
       {windows ? null : (
         <p role="status" className="p-2 text-muted-foreground">
           Finding windows…
@@ -129,7 +161,16 @@ export function WindowList({ close }: { close: () => void }) {
           {error}
         </p>
       ) : null}
-      {windows?.length ? (
+      {picked && tab ? (
+        <DropTab
+          tab={tab}
+          yes={() => {
+            setPicked(undefined);
+            select(picked);
+          }}
+          no={() => setPicked(undefined)}
+        />
+      ) : windows?.length ? (
         <div
           data-scroll-gutter="none"
           // Gives way to the answers, a waiting question and the chat box.
@@ -138,12 +179,12 @@ export function WindowList({ close }: { close: () => void }) {
           <Rows
             label="Meetings"
             windows={windows.filter((choice) => choice.meeting)}
-            select={select}
+            select={pick}
           />
           <Rows
             label="Other windows"
             windows={windows.filter((choice) => !choice.meeting)}
-            select={select}
+            select={pick}
           />
         </div>
       ) : null}

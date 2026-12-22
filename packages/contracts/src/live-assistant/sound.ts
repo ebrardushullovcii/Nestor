@@ -31,8 +31,16 @@ export interface LiveSoundProblem {
   readonly message: string;
 }
 
+/** `stopped`: no engine works, but the sound is kept and Nestor tries again. */
+export interface LiveCaptionDelay {
+  readonly state: "starting" | "behind" | "stopped";
+  readonly message: string;
+}
+
 /** The one answer to "can Nestor hear it", for every window. */
-export type LiveSound = Readonly<
+export type LiveSound = {
+  readonly captions: LiveCaptionDelay | null;
+} & Readonly<
   Record<
     LiveSpeaker,
     {

@@ -16,6 +16,8 @@ export interface MeetingTarget {
 export type MeetingProblem =
   | "access"
   | "hidden"
+  /** macOS only: other windows hide all of a browser window, so it stops drawing. */
+  | "covered"
   | "changed"
   | "closed"
   | "ambiguous"
@@ -27,6 +29,7 @@ const exitProblem: Record<number, MeetingProblem> = {
   4: "changed",
   5: "closed",
   6: "permission",
+  7: "covered",
 };
 const problems: readonly string[] = [
   "access",

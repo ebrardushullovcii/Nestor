@@ -43,8 +43,12 @@ const ACTIONS: Record<
 function soundOf(
   sound: LiveSound | undefined,
 ): "heard" | "quiet" | "muted" | "broken" {
-  const states = Object.values(sound ?? {}).map((side) => side.problem?.state);
-  if (states.includes("lost") || states.includes("reconnecting"))
+  if (!sound) return "heard";
+  const { me, them, captions } = sound;
+  const states = [me.problem?.state, them.problem?.state, captions?.state];
+  if (
+    ["lost", "reconnecting", "stopped"].some((s) => states.some((x) => x === s))
+  )
     return "broken";
   if (states.includes("muted")) return "muted";
   return states.some(Boolean) ? "quiet" : "heard";

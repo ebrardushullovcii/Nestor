@@ -16,7 +16,7 @@ export function captionHealth(services: Pick<LiveServices, "emit">) {
   }
   return {
     reset,
-    observe({ bytes, speaker }: LiveAudioChunkInput) {
+    observe: ({ bytes, speaker }: LiveAudioChunkInput) => {
       const source = sources[speaker];
       if (source.warned) return;
       const data = new DataView(

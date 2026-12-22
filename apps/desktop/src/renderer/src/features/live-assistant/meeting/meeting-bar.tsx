@@ -70,8 +70,7 @@ export function meetingStatus(meeting: LiveMeetingState, pictures: boolean) {
   if (!pictures) return meeting.title + " · Pictures are off in settings";
   if (meeting.loading) return meeting.title + " · Their screen is loading";
   return (
-    meeting.title +
-    (meeting.sharing ? " · Sees their shared screen" : " · Connected")
+    meeting.title + (meeting.sharing ? " · Shared screen" : " · Connected")
   );
 }
 
@@ -87,18 +86,38 @@ function Connected({ meeting }: { meeting: LiveMeetingState }) {
       </div>
     );
   const status = meetingStatus(meeting, pictures);
+  const answerable =
+    meeting.sharing && pictures && !meeting.loading && !checking;
   return (
     <div className="grid shrink-0 gap-0.5 text-xs text-foreground-soft">
-      <p role="status" className="flex min-w-0 items-center gap-1.5 text-xs">
-        {checking ? (
-          <Spinner className="size-3 shrink-0" />
-        ) : (
-          <MonitorUp aria-hidden className="size-3 shrink-0 text-primary" />
-        )}
-        <HintTip content={status}>
-          <span className="truncate">{status}</span>
-        </HintTip>
-      </p>
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <p role="status" className="flex min-w-0 items-center gap-1.5 text-xs">
+          {checking ? (
+            <Spinner className="size-3 shrink-0" />
+          ) : (
+            <MonitorUp aria-hidden className="size-3 shrink-0 text-primary" />
+          )}
+          <HintTip content={status}>
+            <span className="truncate">
+              {answerable ? "Shared screen" : status}
+            </span>
+          </HintTip>
+        </p>
+        {answerable ? (
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              // A picture that fails says why where failed pictures always do.
+              window.nestor.liveAssistant
+                .answerMeetingScreen()
+                .catch(() => undefined);
+            }}
+          >
+            Answer this screen
+          </Button>
+        ) : null}
+      </div>
       {note ? <p className="text-xs">{note}</p> : null}
     </div>
   );

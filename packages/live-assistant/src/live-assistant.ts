@@ -37,6 +37,7 @@ import {
 import { createInterviewPrep } from "./prep/call-prep";
 import { createMeetingSummaries } from "./review/meeting-summaries";
 
+import type { ScreenshotFrom } from "./answering/screenshot-action";
 import { applySettingsPatch } from "./settings/apply-settings-patch";
 
 /** The Live Assistant core: one call at a time, every change sent as an event. */
@@ -81,10 +82,10 @@ export interface LiveAssistant
   ) => Promise<LiveTurn>;
   /** Dismisses one suggestion, or the newest when none is named. */
   readonly dismissSuggestion: (id?: string) => void;
-  /** `wholeTab` sends the full meeting tab once, whatever the crop setting. */
+  /** The window in front, the connected meeting, or once its full tab whatever the crop setting. */
   readonly screenshotAndAnswer: (
     question: string,
-    wholeTab?: boolean,
+    from?: ScreenshotFrom,
   ) => Promise<LiveTurn>;
   readonly turnImages: (turnId: string) => readonly LiveImageInput[];
   readonly shutdown: () => void;

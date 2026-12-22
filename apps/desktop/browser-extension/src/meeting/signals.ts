@@ -5,7 +5,8 @@ import {
   local,
   type AudioTile,
 } from "./participants";
-import { presenter, surface, stagePresenters } from "./presentation";
+import { provider } from "./protocol";
+import { presenter, presentation, stagePresenters } from "./presentation";
 import { recentChat } from "./meeting-chat";
 import type { SignalsData, Surface, TabSettings } from "./types";
 
@@ -18,6 +19,8 @@ interface Caption {
 export interface MeetingSample {
   data: SignalsData;
   media?: Surface | undefined;
+  /** The element that plays the shared screen. Never leaves the page. */
+  video?: HTMLVideoElement | undefined;
   audioTiles?: AudioTile[];
 }
 
@@ -34,6 +37,24 @@ const controls = [
 ]
   .map((k) => '[aria-label*="' + k + '" i]')
   .join(",");
+/** Meet's captions: a picture and name, then what that person says. */
+const meetCaption = '[role="region"][tabindex="0"] > div';
+export const captionRow = '[data-caption-row],[role="listitem"],' + meetCaption;
+function meetAuthors(root: Document) {
+  // In other languages their own line could pass for a name ("Du").
+  if (
+    provider(root.location.href) !== "Meet" ||
+    !root.documentElement.lang.startsWith("en")
+  )
+    return [];
+  return [...root.querySelectorAll(meetCaption)].flatMap((row) => {
+    const [author, words] = row.children;
+    return author?.querySelector("img") && words?.textContent?.trim()
+      ? [author]
+      : [];
+  });
+}
+
 export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
   let previousPresenter: string | undefined,
     shareId = 0;
@@ -44,9 +65,12 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
   function captionAuthors() {
     const authors = new Set<string>();
     const history = freshness;
-    const nodes = root.querySelectorAll(
-      '[data-caption-speaker], [data-tid="closed-caption-speaker-name"], [data-tid="caption-speaker-name"], .closed-caption-user-name, .live-transcription-speaker-name, [aria-label*="captions" i] [data-speaker-name]',
-    );
+    const nodes = [
+      ...meetAuthors(root),
+      ...root.querySelectorAll(
+        '[data-caption-speaker], [data-tid="closed-caption-speaker-name"], [data-tid="caption-speaker-name"], .closed-caption-user-name, .live-transcription-speaker-name, [aria-label*="captions" i] [data-speaker-name]',
+      ),
+    ];
     if (nodes.length > 64) return authors;
     for (const node of nodes) {
       if (!visible(node)) continue;
@@ -57,9 +81,7 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
           node.getAttribute("data-speaker-name") ??
           node.textContent,
       );
-      const row =
-        node.closest('[data-caption-row], [role="listitem"]') ??
-        node.parentElement;
+      const row = node.closest(captionRow) ?? node.parentElement;
       if (!name || !row) continue;
       let seen = history.get(row);
       if (
@@ -80,7 +102,7 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
 
   return function sample(settings: TabSettings): MeetingSample {
     const result: SignalsData = { type: "signals", labels: [] };
-    let media: Surface | undefined;
+    let media: Surface | undefined, video: HTMLVideoElement | undefined;
     if (
       !settings.speakerNames &&
       !settings.detectSharing &&
@@ -90,8 +112,15 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
       if (settings.meetingChat) result.chat = recentChat(root);
       return { data: result, media };
     }
-    const { people, speakers, borders, duplicate, localNames, audioTiles } =
-      readTiles(settings);
+    const {
+      people,
+      other,
+      speakers,
+      borders,
+      duplicate,
+      localNames,
+      audioTiles,
+    } = readTiles(settings);
     const presenters =
       settings.detectSharing || settings.cropPresentation
         ? stagePresenters(root)
@@ -129,7 +158,7 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
     let remote =
       !ownShare && presenters.size === 1 ? [...presenters][0] : undefined;
     if (remote) {
-      media = surface(remote, root);
+      ({ media, video } = presentation(remote, root));
       if (media && "detached" in media) remote = undefined;
     }
     if (remote !== previousPresenter) {
@@ -147,7 +176,8 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
     }
     if (settings.meetingChat) result.chat = recentChat(root);
     if (settings.participants) result.people = people;
-    if (!settings.speakerNames) return { data: result, media };
+    if (!settings.speakerNames) return { data: result, media, video };
+    if (other) result.other = other;
     const candidates = speakers.size
       ? speakers
       : settings.captionNames
@@ -158,9 +188,10 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
     if (
       source.size > 1 ||
       (speaker && (duplicate.has(speaker) || localNames.has(speaker)))
-    )
-      result.mixed = true;
-    else if (speaker) {
+    ) {
+      // Captions of two people are mostly turns, not two voices at once.
+      if (source !== candidates || speakers.size) result.mixed = true;
+    } else if (speaker) {
       if (speakers.size) result.labels.push("Active speaker: " + speaker);
       else if (candidates.size) result.captionName = speaker;
       else result.borderName = speaker;
@@ -173,6 +204,6 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
       [...source].every((name) => !duplicate.has(name) && !localNames.has(name))
     )
       result.activePair = [...source] as [string, string];
-    return { data: result, media, audioTiles };
+    return { data: result, media, video, audioTiles };
   };
 }

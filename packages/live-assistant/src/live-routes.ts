@@ -1,6 +1,6 @@
 import type { LiveAnswerModel } from "@nestor/ai-providers";
+import type { LaunchSpeech } from "./transcription/engine-run";
 import type {
-  LiveAudioChunkInput,
   LiveAssistantSettings,
   LiveAssistantStatus,
   LiveLocalModel,
@@ -27,19 +27,9 @@ export interface Heard {
   readonly phase?: "started" | "settled" | undefined;
 }
 
-export interface SpeechStream {
-  resetMicrophone?(): void;
-  write(chunk: LiveAudioChunkInput): void;
-  finish(): Promise<void>;
-  close(): void;
-}
-
 export interface StreamingEngine {
   label: string;
-  open(
-    onCaption: (chunk: LiveAudioChunkInput, heard: Heard) => void,
-    onError: (message: string) => void,
-  ): SpeechStream;
+  launch: LaunchSpeech;
 }
 
 export interface LiveRouteFactories {

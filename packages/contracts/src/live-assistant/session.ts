@@ -36,6 +36,9 @@ export interface LiveSession {
 export const LiveSpeakerSchema = z.enum(["me", "them"]);
 export type LiveSpeaker = z.infer<typeof LiveSpeakerSchema>;
 
+/** The engine of a line that only says words are missing there. */
+export const LIVE_MISSING_SOUND = "Missing sound";
+
 export interface LiveTranscriptLine {
   readonly speakerName?: string;
   /** Identifies the same stretch of call audio across chunks, edits and replies. */

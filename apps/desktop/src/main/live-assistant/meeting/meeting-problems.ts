@@ -13,9 +13,13 @@ const problems: Record<MeetingProblem, LiveSightProblem> = {
     message:
       "Can’t see the meeting while its window is minimized or on another desktop.",
   },
+  covered: {
+    message:
+      "Another window hides the meeting. Keep part of it showing and Nestor sees it again.",
+  },
   changed: {
     message:
-      "Another tab is in front of the meeting. Go back to it and Nestor sees it again.",
+      "The meeting’s window shows something else right now. Go back to the meeting and Nestor sees it again.",
   },
   closed: { message: "The meeting window closed.", fix: "reconnect" },
   ambiguous: {
@@ -37,9 +41,22 @@ const problems: Record<MeetingProblem, LiveSightProblem> = {
   },
 };
 export const TAB_LOST: LiveSightProblem = {
-  message: "Lost the connection to the meeting tab.",
-  fix: "reconnect",
+  message: "Lost the meeting tab. Nestor is reconnecting…",
 };
+export const TAB_MISSING: LiveSightProblem = {
+  message:
+    "Can’t find the meeting tab. Open the meeting again and Nestor connects by itself.",
+  fix: "choose-source",
+};
+export const TAB_COVERED: LiveSightProblem = {
+  message:
+    "Another window or desktop hides the meeting. Keep part of it showing, or click the Nestor icon in its browser once to see it anyway.",
+};
+/** Said while pictures work, because they show less than the whole meeting. */
+export const SHARED_ONLY =
+  "The meeting is hidden, so Nestor sees only the shared screen.";
+export const OLD_EXTENSION =
+  "The Nestor browser extension is out of date, so pictures of a hidden meeting can be old. Reload it once on your browser’s Extensions page.";
 export const TAB_BEHIND: LiveSightProblem = {
   message:
     "Another tab is in front of the meeting. Go back to it, or click the Nestor icon on the meeting tab once to see it from any tab.",
@@ -47,7 +64,10 @@ export const TAB_BEHIND: LiveSightProblem = {
 
 /** Seeing nothing is a problem. Not being able to read names or sharing isn't. */
 export const sightLost = (problem: MeetingProblem | undefined) =>
-  problem === "hidden" || problem === "changed" || problem === "closed"
+  problem === "hidden" ||
+  problem === "covered" ||
+  problem === "changed" ||
+  problem === "closed"
     ? problems[problem]
     : undefined;
 
@@ -83,6 +103,7 @@ const tab: Record<LiveTabFailure, string> = {
   moved: "The meeting layout kept changing during the screenshot.",
   "no-frame": "The meeting tab sent no picture.",
   "not-showing": TAB_BEHIND.message,
+  covered: TAB_COVERED.message,
 };
 
 /**
@@ -95,6 +116,7 @@ export function tabProblem(
   asked: { cropped: boolean; whole: boolean },
 ) {
   if (reason === "not-showing") return asError(TAB_BEHIND);
+  if (reason === "covered") return asError(TAB_COVERED);
   if (asked.whole && !reason)
     return new CaptureProblem(
       "The meeting tab sent no picture. Reload Nestor Browser Companion on your browser’s Extensions page.",

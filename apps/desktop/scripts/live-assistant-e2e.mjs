@@ -12,24 +12,29 @@
  *    synthetic window is sent for the screenshot question.
  *    - suggest mode (the default): a question said in two parts becomes one
  *      suggestion, sent as is; another is edited then sent; a third closes on
- *      a longer pause and is dismissed;
+ *      their pause and is dismissed;
  *    - automatic mode: a question is answered as soon as they stop, and small
  *      talk is left to the model, which may say no answer is needed;
  *    - manual mode: Answer now on what they are still saying;
  *    - a typed question, an image question, screenshot-and-answer,
  *      pause/resume, end, review, export and delete.
  *
- * Needs `pnpm build` and an AI key the app can read (`.env.local` or the
+ * Needs `pnpm build` and, without --stub-model, an AI key the app can read (`.env.local` or the
  * vault). Each launch uses a throwaway NESTOR_USER_DATA_DIR. The Parakeet
  * model (542 MB) is downloaded once into --speech-cache (default
  * ~/.cache/nestor/e2e-speech) and shared by those profiles.
  *
  *   node ./scripts/live-assistant-e2e.mjs [--effort low|medium|high]
  *     [--speech-cache <folder>] [--isolated-audio] [--loopback-only | --flow-only]
+ *     [--stub-model]
+ *
+ * --stub-model answers from a small local server instead of a provider, so no
+ * key is used and nothing leaves this computer. It checks the app, not answers.
  */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -66,6 +71,48 @@ async function speak(name, text) {
 const play = (file) =>
   new Promise((resolve) => execFile("afplay", ["-v", "0.15", file], resolve));
 
+/** Answers every question with the same words, in the providers' stream format. */
+async function stubModel() {
+  const server = createServer((request, response) => {
+    request.resume().on("end", () => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      const send = (delta, finish_reason = null) =>
+        response.write(
+          `data: ${JSON.stringify({ id: "stub", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+        );
+      send({ role: "assistant", content: "A stub answer. " });
+      send({ content: "196" });
+      send({}, "stop");
+      response.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  server.unref();
+  return `http://127.0.0.1:${server.address().port}/v1`;
+}
+const stubUrl = process.argv.includes("--stub-model")
+  ? await stubModel()
+  : null;
+
+/** A running call would ask before quitting, so it ends first. */
+async function closeApp({ app, la, state }) {
+  await state()
+    .then(({ session }) =>
+      session
+        ? la(
+            (sessionId) =>
+              window.nestor.liveAssistant.endSession({
+                sessionId,
+                closePins: true,
+              }),
+            session.id,
+          )
+        : undefined,
+    )
+    .catch(() => undefined);
+  await app.close().catch(() => undefined);
+}
+
 async function until(label, read, ok, timeoutMs = 60_000) {
   const started = Date.now();
   for (;;) {
@@ -99,12 +146,12 @@ async function open(name, args = []) {
   await win.waitForLoadState("domcontentloaded");
   const la = (fn, arg) => win.evaluate(fn, arg);
   // A fresh profile is sent to Job Finder's setup once it loads; go after that.
-  const startHeading = win.getByRole("heading", { name: "Start a call" });
+  const newCall = win.getByRole("button", { name: "New call" }).first();
   await until(
     "Live Assistant page",
     async () => {
       await la(() => (window.location.hash = "#/live-assistant"));
-      return startHeading.waitFor({ timeout: 2_000 }).then(
+      return newCall.waitFor({ timeout: 2_000 }).then(
         () => true,
         () => false,
       );
@@ -123,6 +170,17 @@ async function open(name, args = []) {
         });
     });
   });
+  if (stubUrl)
+    await la(async (baseUrl) => {
+      const { ai, liveAssistant } = window.nestor;
+      await ai.saveApiKey({ providerId: "custom", apiKey: "stub-key" });
+      await liveAssistant.updateSettings({
+        answer: {
+          ...{ providerId: "custom", model: "stub", baseUrl },
+          apiMode: "chat_completions",
+        },
+      });
+    }, stubUrl);
   const started = Date.now();
   await la(() => window.nestor.liveAssistant.installSpeechModel());
   step(`speech model (${name})`, { readyMs: Date.now() - started });
@@ -139,7 +197,8 @@ async function loopbackProbe() {
     "probe",
     "Testing call audio. What would you change about this design?",
   );
-  const { app, win, la, state } = await open("probe");
+  const page = await open("probe");
+  const { win, la, state } = page;
   try {
     const isolated = process.argv.includes("--isolated-audio");
     if (isolated)
@@ -229,7 +288,7 @@ async function loopbackProbe() {
       });
     });
   } finally {
-    await app.close().catch(() => undefined);
+    await closeApp(page);
   }
 }
 
@@ -238,7 +297,7 @@ const SAYS = {
   outage1: "Can you tell me about a time",
   outage2: "you handled a production outage?",
   limiter: "How would you design a rate limiter?",
-  thanks: "Okay, thanks, that is helpful.",
+  deadlock: "What is a deadlock?",
   thread: "What is the difference between a process and a thread?",
   weather: "Great. By the way, the weather here is lovely today.",
   why: "Why do you want to work here?",
@@ -329,11 +388,11 @@ async function callKit({ win, la, state }) {
     });
     return suggestion;
   };
-  const list = win.getByRole("list", { name: "Suggested questions" });
+  const list = win.getByRole("list", { name: "Questions waiting" });
   return { send, answered, suggested, list };
 }
 
-async function suggestMode({ la, state }, { send, answered, suggested, list }) {
+async function suggestMode({ state }, { send, answered, suggested, list }) {
   // Send as is: one question said in two parts, closed by their pause.
   let spokeAt = Date.now();
   await send("me", "aside");
@@ -355,7 +414,10 @@ async function suggestMode({ la, state }, { send, answered, suggested, list }) {
   );
   assert.match(whole.text, /tell me.*outage/iu);
   let since = Date.now();
-  await list.getByRole("button", { name: "Send suggestion" }).first().click();
+  await list
+    .getByRole("button", { name: "Answer this question" })
+    .first()
+    .click();
   const asIs = await answered(
     "suggest:send as is",
     (turn) => turn.trigger === "suggestion" && turn.sentAs === "as_is",
@@ -378,10 +440,10 @@ async function suggestMode({ la, state }, { send, answered, suggested, list }) {
     send("them", null),
   );
   const edited = "How would you design a rate limiter for a public API?";
-  await list.getByRole("button", { name: "Edit suggestion" }).first().click();
-  await list.getByRole("textbox", { name: "Edit suggestion" }).fill(edited);
+  await list.getByRole("button", { name: "Edit question" }).first().click();
+  await list.getByRole("textbox", { name: "Edit question" }).fill(edited);
   since = Date.now();
-  await list.getByRole("button", { name: "Send edited" }).click();
+  await list.getByRole("button", { name: "Answer", exact: true }).click();
   const turn = await answered(
     "suggest:edited",
     (item) => item.sentAs === "edited",
@@ -393,35 +455,20 @@ async function suggestMode({ la, state }, { send, answered, suggested, list }) {
     matches: turn.heard === heard.text && turn.question === edited,
   });
 
-  // Dismiss, after the pause alone closes what they said.
-  const pauseMs = 1_500;
-  await la(
-    (waitForPauseMs) =>
-      window.nestor.liveAssistant.updateSettings({
-        questions: { waitForPauseMs },
-      }),
-    pauseMs,
-  );
+  // Dismiss. The pause after their words alone closes what they said.
   spokeAt = Date.now();
-  await send("them", "thanks");
-  const thanks = await suggested("suggest:pause", spokeAt, () =>
-    until("thanks line", state, (s) =>
-      s.lines.some((item) => /thank/iu.test(item.text)),
-    ),
+  const other = await suggested("suggest:pause", spokeAt, () =>
+    send("them", "deadlock"),
   );
   const turnsBefore = (await state()).turns.length;
-  await list
-    .getByRole("button", { name: "Dismiss suggestion" })
-    .first()
-    .click();
+  await list.getByRole("button", { name: "Dismiss question" }).first().click();
   const after = await until(
     "dismiss",
     state,
-    (s) => !s.suggestions.some((item) => item.id === thanks.id),
+    (s) => !s.suggestions.some((item) => item.id === other.id),
   );
   step("suggest: dismiss", {
-    text: thanks.text,
-    pauseMs,
+    text: other.text,
     gone: true,
     noTurn: after.turns.length === turnsBefore,
   });
@@ -432,7 +479,7 @@ async function automaticMode({ la, state }, { send, answered }) {
   await until("thread line", state, (s) =>
     s.lines.some((line) => /thread/iu.test(line.text)),
   );
-  let since = Date.now();
+  const since = Date.now();
   await send("them", null);
   const auto = await answered(
     "automatic:question",
@@ -449,18 +496,16 @@ async function automaticMode({ la, state }, { send, answered }) {
   await until("weather line", state, (s) =>
     s.lines.some((line) => /weather/iu.test(line.text)),
   );
-  since = Date.now();
   await send("them", null);
-  const talk = await answered(
-    "automatic:small talk",
-    (turn) => /weather/iu.test(turn.question),
-    since,
-    ["done", "skipped"],
+  // Longer than the check beside an unclear question may take.
+  await sleep(6_000);
+  const after = await state();
+  assert.ok(
+    !after.turns.some((turn) => /weather/iu.test(turn.question)) &&
+      after.suggestions.length === 0,
+    "Small talk was taken for a question",
   );
-  step("automatic: small talk", {
-    status: talk.status,
-    answer: talk.answer.slice(0, 120),
-  });
+  step("automatic: small talk", { answered: false });
   await la(() =>
     window.nestor.liveAssistant.updateSettings({
       questions: { mode: "manual" },
@@ -517,19 +562,20 @@ async function mainFlow() {
       ready: ready.status.transcription.ready && ready.status.answer.ready,
       questions: ready.settings.questions,
     });
+    await win.getByRole("button", { name: "New call" }).first().click();
     await win.getByLabel("Call name").fill("E2E call");
-    await win.getByRole("button", { name: "Continue to Audio" }).click();
+    await win
+      .getByLabel("About this call", { exact: true })
+      .fill("Senior backend engineer interview.");
+    await win.getByRole("button", { name: "Call setup" }).click();
     const mic = win.getByRole("switch", { name: "Your microphone" });
     await mic.click();
     await until("mic off", state, (s) => !s.settings.capture.microphone);
     await mic.click();
     await until("mic on", state, (s) => s.settings.capture.microphone);
     step("choose call audio sources", true);
-    await win.getByRole("button", { name: "Details", exact: true }).click();
-    await win
-      .getByLabel("About this call")
-      .fill("Senior backend engineer interview.");
-    await win.getByRole("button", { name: "Agree and start call" }).click();
+    await win.getByRole("button", { name: "Start call" }).click();
+    await win.getByRole("button", { name: "Agree and start" }).click();
     await until("call start", state, (s) => s.session?.status === "active");
     step("start", {
       acknowledged: (await state()).settings.acknowledgedAt !== null,
@@ -554,15 +600,15 @@ async function mainFlow() {
     );
     assert.equal(await card.getAttribute("data-turn-status"), "done");
     step("popup", { open: true, showsAnswer: true });
-    await popup.getByRole("button", { name: "Quick settings" }).click();
-    await popup.getByRole("button", { name: "Automatic" }).click();
-    await popup.keyboard.press("Escape");
+    await win.getByRole("button", { name: "Quick settings" }).click();
+    await win.getByRole("button", { name: "Automatic", exact: true }).click();
+    await win.keyboard.press("Escape");
     await until(
       "mode sync",
       state,
       (s) => s.settings.questions.mode === "automatic",
     );
-    step("switch mode from popup", true);
+    step("switch mode during the call", true);
     await automaticMode(page, kit);
     await manualMode(page, kit);
 
@@ -605,48 +651,31 @@ async function mainFlow() {
       ).answer.slice(0, 160),
     );
 
-    // Present a known task, keeping the owner's desktop out of the model request.
-    await win.evaluate(() => {
-      const task = document.createElement("aside");
-      task.id = "synthetic-screen-task";
-      task.style.cssText =
-        "position:fixed;inset:15% 8%;z-index:9999;display:grid;place-items:center;background:white;color:black;font:32px sans-serif;pointer-events:none";
-      task.textContent = "What is 139 + 57? Reply with the number only.";
-      document.body.append(task);
-    });
-    await app.evaluate(({ BrowserWindow, desktopCapturer, screen }) => {
-      const main = BrowserWindow.getAllWindows().find(
-        (window) => !window.webContents.getURL().includes("/popup"),
+    // The picture is of whatever window is in front, so it never goes to a real provider.
+    if (stubUrl) {
+      sentAt = Date.now();
+      await popup
+        .getByRole("button", { name: "Add a screenshot to the chat box" })
+        .click();
+      // A small popup shows a count instead of the tile.
+      await popup
+        .locator('[aria-label^="Remove "]')
+        .first()
+        .waitFor({ state: "attached" });
+      const added = (await state()).turns.length;
+      await popup.getByLabel("Question", { exact: true }).fill("What is this?");
+      await popup.getByLabel("Question", { exact: true }).press("Enter");
+      const shot = await answered(
+        "screenshot",
+        (turn) => turn.question === "What is this?",
+        sentAt,
       );
-      desktopCapturer.getSources = async () => [
-        {
-          display_id: String(
-            screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id,
-          ),
-          thumbnail: await main.webContents.capturePage(),
-        },
-      ];
-    });
-    sentAt = Date.now();
-    await popup
-      .getByRole("toolbar", { name: "Popup controls" })
-      .getByRole("button", { name: "Screenshot and answer" })
-      .click();
-    const shot = await answered(
-      "screenshot",
-      (turn) => turn.trigger === "screenshot",
-      sentAt,
-    );
-    await win.evaluate(() =>
-      document.querySelector("#synthetic-screen-task")?.remove(),
-    );
-    assert.match(shot.answer, /\b196\b/u);
-    step("screenshot", {
-      attachments: shot.attachments,
-      answer: shot.answer.slice(0, 160),
-    });
+      assert.equal((await state()).turns.length, added + 1);
+      assert.equal(shot.attachments.length ?? shot.attachments, 1);
+      step("screenshot", { attachments: shot.attachments });
+    }
 
-    await win.getByRole("button", { name: "Pause" }).click();
+    await win.getByRole("button", { name: "Pause", exact: true }).click();
     await until("pause", state, (s) => s.session?.status === "paused");
     const linesBefore = (await state()).lines.length;
     const sentWhilePaused = await kit.send("them", "thread").then(
@@ -655,7 +684,7 @@ async function mainFlow() {
     );
     await sleep(3_000);
     const droppedWhilePaused = (await state()).lines.length === linesBefore;
-    await win.getByRole("button", { name: "Resume" }).click();
+    await win.getByRole("button", { name: "Resume", exact: true }).click();
     await until("resume", state, (s) => s.session?.status === "active");
     assert.ok(droppedWhilePaused);
     step("pause/resume", { sentWhilePaused, droppedWhilePaused });
@@ -663,7 +692,7 @@ async function mainFlow() {
     await win.getByRole("button", { name: "End call" }).click();
     await win
       .getByRole("dialog")
-      .getByRole("button", { name: "End session" })
+      .getByRole("button", { name: "End call" })
       .click();
     await until("end", state, (s) => s.session === null);
     const [ended] = await la(() => window.nestor.liveAssistant.listSessions());
@@ -673,7 +702,7 @@ async function mainFlow() {
       turns: ended.turnCount,
     });
 
-    await win.getByRole("article", { name: "E2E call" }).waitFor();
+    await win.getByRole("heading", { name: "E2E call" }).first().waitFor();
     const exported = await la(
       (id) =>
         Promise.all(
@@ -704,9 +733,7 @@ async function mainFlow() {
         showsEdit: true,
       })),
     );
-    // Export and delete sit behind Call details in Review.
-    await win.getByRole("button", { name: "Call details" }).click();
-    await win.getByRole("button", { name: "Delete" }).click();
+    await win.getByRole("button", { name: "Delete", exact: true }).click();
     await win.getByRole("button", { name: "Delete for good" }).click();
     await until(
       "delete",
@@ -721,6 +748,10 @@ async function mainFlow() {
     report.page = await la(
       () => `${location.hash}\n${document.body.innerText.slice(0, 800)}`,
     ).catch(() => null);
+    const chat = app.windows().find((item) => item.url().includes("/popup"));
+    report.popup = await chat
+      ?.evaluate(() => document.body.innerText.slice(0, 800))
+      .catch(() => null);
     report.state = await state()
       .then((s) => ({
         suggestions: s.suggestions,
@@ -733,7 +764,7 @@ async function mainFlow() {
       .catch(() => null);
     throw error;
   } finally {
-    await app.close().catch(() => undefined);
+    await closeApp(page);
   }
 }
 

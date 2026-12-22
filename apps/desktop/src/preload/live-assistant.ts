@@ -93,6 +93,7 @@ function meetingBridge(
   | "listMeetingWindows"
   | "selectMeetingWindow"
   | "screenshotWholeTab"
+  | "answerMeetingScreen"
   | "readTurnImages"
 > {
   return {
@@ -103,6 +104,7 @@ function meetingBridge(
     selectMeetingWindow: (token) => call(CHANNEL.selectMeetingWindow, token),
     screenshotWholeTab: (question) =>
       call(CHANNEL.screenshotWholeTab, question),
+    answerMeetingScreen: () => call(CHANNEL.answerMeetingScreen),
     readTurnImages: (turnId) => call(CHANNEL.readTurnImages, turnId),
   };
 }

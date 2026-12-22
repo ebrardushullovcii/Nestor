@@ -76,7 +76,7 @@ function Tags({ tags }: { tags?: readonly SettingTag[] | undefined }) {
 
 interface RowText {
   label: string;
-  hint?: string | undefined;
+  hint?: ReactNode;
   tags?: readonly SettingTag[] | undefined;
   /** Something to press that belongs to this setting. */
   footer?: ReactNode;

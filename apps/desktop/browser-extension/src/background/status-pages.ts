@@ -9,8 +9,6 @@ import { errorText } from "./link"
 const pages = new Set<chrome.runtime.Port>()
 let pushQueued = false
 
-export const pagesOpen = (): boolean => pages.size > 0
-
 function post(port: chrome.runtime.Port, update: PageUpdate): void {
   try {
     port.postMessage(update)

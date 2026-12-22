@@ -10,6 +10,7 @@ import {
   type SaveSettings,
 } from "./setting-fields";
 import { AdvancedSettings, turnedOn } from "./advanced-settings";
+import { BrowserExtension } from "../meeting/browser-extension";
 import { answerModeHint, QuestionMode } from "../session/question-mode";
 
 type Questions = LiveAssistantSettings["questions"];
@@ -22,38 +23,41 @@ export function QuestionSettings(props: {
   const { questions, capture } = props.settings;
   const save = (patch: Partial<Questions>) => props.save({ questions: patch });
   return (
-    <SettingsSection
-      title="Questions"
-      detail="What Nestor does when someone asks you something."
-    >
-      <SettingRow label="Answer mode" hint={answerModeHint(questions.mode)}>
-        <QuestionMode bare mode={questions.mode} />
-      </SettingRow>
-      <ToggleSetting
-        label="Screen questions"
-        hint="When they ask about something on screen, a picture of the connected meeting goes to your AI with the question."
-        tags={screenPermission()}
-        checked={questions.screenQuestions}
-        onChange={(screenQuestions) => save({ screenQuestions })}
-      />
-      {capture.systemAudio ? (
-        <ToggleSetting
-          label="Speaker names"
-          hint="Uses the names the meeting shows for who is talking. Unsure ones stay “Interviewer” or “Them”."
-          tags={[needs("a connected meeting")]}
-          checked={questions.speakerNames}
-          onChange={(speakerNames) => save({ speakerNames })}
-        />
-      ) : (
-        <SettingRow
-          label="Speaker names"
-          hint="Turn on Call audio first. Without it there is nobody else’s speech to name."
-        >
-          {null}
+    <>
+      <SettingsSection
+        title="Questions"
+        detail="What Nestor does when someone asks you something."
+      >
+        <SettingRow label="Answer mode" hint={answerModeHint(questions.mode)}>
+          <QuestionMode bare mode={questions.mode} />
         </SettingRow>
-      )}
-      <AdvancedQuestions {...props} save={save} saveAll={props.save} />
-    </SettingsSection>
+        <ToggleSetting
+          label="Screen questions"
+          hint="When they ask about something on screen, a picture of the connected meeting goes to your AI with the question."
+          tags={screenPermission()}
+          checked={questions.screenQuestions}
+          onChange={(screenQuestions) => save({ screenQuestions })}
+        />
+        {capture.systemAudio ? (
+          <ToggleSetting
+            label="Speaker names"
+            hint="Uses the names the meeting shows for who is talking. Unsure ones stay “Interviewer” or “Them”."
+            tags={[needs("a connected meeting")]}
+            checked={questions.speakerNames}
+            onChange={(speakerNames) => save({ speakerNames })}
+          />
+        ) : (
+          <SettingRow
+            label="Speaker names"
+            hint="Turn on Call audio first. Without it there is nobody else’s speech to name."
+          >
+            {null}
+          </SettingRow>
+        )}
+        <AdvancedQuestions {...props} save={save} saveAll={props.save} />
+      </SettingsSection>
+      <BrowserExtension />
+    </>
   );
 }
 
