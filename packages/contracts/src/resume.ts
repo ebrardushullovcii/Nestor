@@ -690,6 +690,8 @@ export type ResumeBatchCheckpoint = z.infer<typeof ResumeBatchCheckpointSchema>;
 
 export const ResumeLanguageTranslationSchema = z.object({
   language: NonEmptyStringSchema,
+  /** The language the person's saved resume and profile are written in. */
+  savedLanguage: NonEmptyStringSchema.nullable().optional(),
   listingLanguage: NonEmptyStringSchema.nullable().optional(),
   translations: z.array(
     z.object({ id: NonEmptyStringSchema, text: NonEmptyStringSchema }),
