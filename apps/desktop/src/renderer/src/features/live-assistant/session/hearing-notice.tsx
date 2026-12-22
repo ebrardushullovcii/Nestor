@@ -1,34 +1,25 @@
 import { MicOff, VolumeX } from "lucide-react";
-import { useContext } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { popupSend } from "../popup/popup-view";
 import { Problem, useAttempt } from "../shell/attempt";
-import { OpenSettings } from "../settings/open-settings";
+import { useOpenSettings } from "../settings/open-settings";
 import { useLiveValue } from "../state/live-store";
 import { hearingProblem } from "./hearing";
 
 export function useHearingProblem() {
   const sound = useLiveValue((view) => view.sound);
-  const lanes = useLiveValue((view) => view.lanes);
   const running = useLiveValue((view) => view.session?.status === "active");
-  return running ? hearingProblem(sound, lanes) : null;
+  return running ? hearingProblem(sound) : null;
 }
 
 type Hearing = NonNullable<ReturnType<typeof useHearingProblem>>;
 type Attempt = ReturnType<typeof useAttempt>["attempt"];
 
-function AudioSettings({ children }: { children: string }) {
-  const workspace = useContext(OpenSettings);
+export function AudioSettings({ children }: { children: string }) {
+  const openSettings = useOpenSettings();
   return (
-    <Button
-      size="xs"
-      variant="secondary"
-      onClick={() =>
-        workspace ? workspace("audio") : popupSend({ settings: "audio" })
-      }
-    >
+    <Button size="xs" variant="secondary" onClick={() => openSettings("audio")}>
       {children}
     </Button>
   );

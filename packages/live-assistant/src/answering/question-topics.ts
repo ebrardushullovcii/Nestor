@@ -1,10 +1,7 @@
 import { MAX_WAITING_QUESTIONS } from "./suggestions";
 import type { OwnSpeech } from "../transcription/own-speech";
-import { soundsLikeRequest } from "../transcription/phrase-end";
-import {
-  speechGapMs,
-  type Utterance,
-} from "../transcription/utterance-grouper";
+import { leftOpen, soundsLikeRequest } from "../transcription/phrase-end";
+import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 import type { Intent } from "./question-intent";
 
 export interface Question extends Utterance {
@@ -29,8 +26,8 @@ const SAME_BREATH_MS = 3000;
 const ANSWERING_WORDS = 8;
 /** A long spoken answer can still be corrected. */
 const ANSWERING_MS = 180_000;
-/** Words that ask nothing by themselves add to a question this recent. */
-const ADDS_MS = 8000;
+/** A sentence cut off this soon after a question is still about it. */
+const CUT_OFF_MS = 8000;
 
 export function combine(
   speech: Utterance,
@@ -57,6 +54,10 @@ export function completed(speech: Utterance, prior: Topic | null): Utterance {
     : speech;
 }
 
+/** "Imagine a slow service." is for the next question, not the last one. */
+const cutOffSoon = (kind: Intent["kind"], text: string, gap: number) =>
+  kind === "wait" && gap <= CUT_OFF_MS && leftOpen(text);
+
 export function belongs(
   topic: Topic,
   speech: Utterance,
@@ -66,13 +67,12 @@ export function belongs(
   // A whole question stands on its own. Joined to an older one it would be
   // answered about the wrong thing, with the wrong picture.
   const whole = soundsLikeRequest(speech.text);
-  const gap = speechGapMs(topic.speech, speech);
+  const adds = !whole && kind === "continue";
   // Only words that change the task reach a person who is already answering.
-  if (answering) return !whole && kind === "continue";
-  if (topic.sent)
-    return !whole && (kind === "continue" || gap <= SAME_BREATH_MS);
-  if (gap <= SAME_BREATH_MS) return true;
-  return !whole && (kind === "continue" || gap <= ADDS_MS);
+  if (adds || answering) return adds;
+  const gap = speechGapMs(topic.speech, speech);
+  if (gap <= SAME_BREATH_MS) return !topic.sent || !whole;
+  return !topic.sent && !whole && cutOffSoon(kind, speech.text, gap);
 }
 
 export function questionTopics(own: OwnSpeech) {

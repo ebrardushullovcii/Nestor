@@ -96,8 +96,6 @@ export function runAnswerAction(
   const current = session.current();
   if (!current || current.id !== request.sessionId)
     throw new Error("This call ended.");
-  if (deps.answers.streaming())
-    throw new Error("Wait for the current answer to finish.");
   const turn = deps.services.store.interviews.turn(current.id, request.turnId);
   if (!turn || turn.seq < (session.context.compaction?.scope.fromTurn ?? 0))
     throw new Error(

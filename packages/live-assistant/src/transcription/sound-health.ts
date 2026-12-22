@@ -45,6 +45,16 @@ const newEar = () => ({
   cameBack: 0,
 });
 type Ear = ReturnType<typeof newEar>;
+
+/** A packet, silent or not, means the capture runs again and misses nothing. */
+function arrived(ear: Ear, chunk: LiveAudioChunkInput, muted: boolean) {
+  ear.idle = 0;
+  ear.reported = null;
+  if (!audible(chunk)) return;
+  if (muted) ear.cameBack++;
+  ear.silent = 0;
+  ear.heard = true;
+}
 type Application = LiveAssistantSettings["capture"]["application"];
 
 function microphoneProblem(ear: Ear): LiveSoundProblem | null {
@@ -81,15 +91,30 @@ const TRYING: LiveSoundProblem = {
   message: "Opening the sound again.",
 };
 
-const problemsOf = (
+const UNREAD: LiveSoundProblem = {
+  state: "unread",
+  message:
+    "Nestor hears sound but can’t make out words. It understands English only.",
+};
+type Unread = Record<LiveSpeaker, boolean>;
+
+function problemsOf(
   { capture }: LiveAssistantSettings,
   { me, them }: Record<LiveSpeaker, Ear>,
-) => ({
-  me: capture.microphone && (me.reported ?? microphoneProblem(me)),
-  them:
-    capture.systemAudio &&
-    (them.reported ?? callProblem(them, capture.application)),
-});
+  unread: Unread,
+) {
+  const worst = (found: LiveSoundProblem | null, noWords: boolean) =>
+    noWords && found?.state !== "lost" ? UNREAD : found;
+  return {
+    me:
+      capture.microphone &&
+      (me.reported ?? worst(microphoneProblem(me), unread.me)),
+    them:
+      capture.systemAudio &&
+      (them.reported ??
+        worst(callProblem(them, capture.application), unread.them)),
+  };
+}
 
 /** Watches both sources of a running call, so no window says "Listening" when nothing arrives. */
 export function soundHealth(
@@ -100,12 +125,13 @@ export function soundHealth(
   const attempts = { me: 0, them: 0 };
   const active = () => call.session()?.status === "active";
   let captions: LiveCaptionDelay | null = null;
+  const unread: Unread = { me: false, them: false };
   let current = snapshot();
   let timer: ReturnType<typeof setInterval> | undefined;
 
   function snapshot(): LiveSound {
     const on = active() && call.ready();
-    const problems = on ? problemsOf(services.settings(), ears) : null;
+    const problems = on ? problemsOf(services.settings(), ears, unread) : null;
     return {
       captions,
       me: { attempt: attempts.me, problem: problems?.me || null },
@@ -141,22 +167,20 @@ export function soundHealth(
       captions = next;
       publish();
     },
+    /** Sound arrives from this side, but no words come out of it. */
+    unread(speaker: LiveSpeaker, now: boolean) {
+      unread[speaker] = now;
+      publish();
+    },
     sourcesChanged(before: LiveAssistantSettings) {
       const change = audioChange(before, services.settings());
       if (change !== "none") restart(change === "all" ? SPEAKERS : ["me"]);
     },
     hear(chunk: LiveAudioChunkInput) {
       if (chunk.sessionId !== call.session()?.id) return;
-      const ear = ears[chunk.speaker];
-      ear.idle = 0;
-      // A packet, silent or not, means the capture runs again and misses nothing.
-      ear.reported = null;
-      if (audible(chunk)) {
-        if (current[chunk.speaker].problem?.state === "muted") ear.cameBack++;
-        ear.silent = 0;
-        ear.heard = true;
-      }
-      if (current[chunk.speaker].problem) publish();
+      const { problem } = current[chunk.speaker];
+      arrived(ears[chunk.speaker], chunk, problem?.state === "muted");
+      if (problem) publish();
     },
     report(input: LiveSoundReport) {
       const { sessionId, speaker, problem } =

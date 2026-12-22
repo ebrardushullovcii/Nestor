@@ -23,13 +23,15 @@ const DENIED: Record<LiveSpeaker, string> = {
   them: "Allow sound recording for Nestor in privacy settings.",
 };
 
-function plainReason(error: unknown) {
+/** The browser's own words mean nothing to a person. Nestor's do. */
+function plainReason(speaker: LiveSpeaker, error: unknown) {
   if (!(error instanceof Error)) return String(error);
+  if (!(error instanceof DOMException))
+    return error.message || "The sound stopped.";
+  if (speaker === "them") return "This computer didn’t share the call’s sound.";
   if (["NotFoundError", "OverconstrainedError"].includes(error.name))
     return "The microphone isn’t connected.";
-  if (error.name === "NotReadableError")
-    return "The microphone is in use by another app, or not responding.";
-  return error.message || "The sound stopped.";
+  return "The microphone is in use by another app, or not responding.";
 }
 
 /** Stop works even while the OS is still asking for permission. */
@@ -44,7 +46,7 @@ export function captureSource(plan: SourcePlan) {
       ["NotAllowedError", "SecurityError"].includes(error.name);
     plan.report(
       plan.speaker,
-      denied ? DENIED[plan.speaker] : plainReason(error),
+      denied ? DENIED[plan.speaker] : plainReason(plan.speaker, error),
       denied,
     );
   };

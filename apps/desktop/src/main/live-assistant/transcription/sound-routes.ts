@@ -2,6 +2,7 @@ import {
   LiveApplicationCaptureSchema,
   LiveAudioChunkInputSchema,
   LiveAudioTestSchema,
+  LivePrivacyPageSchema,
   LiveSoundReportSchema,
   LiveSpeakerSchema,
   NonEmptyStringSchema,
@@ -13,6 +14,7 @@ import {
   startApplication,
   stopApplication,
 } from "./application-audio";
+import { openPrivacy, privacyAccess } from "./privacy-access";
 
 type Host = Pick<
   LiveAssistantHost,
@@ -46,6 +48,9 @@ export const soundRoutes = {
     core.reportSound(LiveSoundReportSchema.parse(input)),
   retrySound: ({ core }: Host, input: unknown) =>
     core.retrySound(LiveSpeakerSchema.parse(input)),
+  readAccess: () => privacyAccess(),
+  openPrivacy: (_host: Host, input: unknown) =>
+    openPrivacy(LivePrivacyPageSchema.parse(input)),
   finishCapture: (
     { broadcast }: Host,
     input: unknown,

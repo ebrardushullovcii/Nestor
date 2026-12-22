@@ -1,3 +1,4 @@
+import { wantedAgain } from "./call-link";
 import { windowInstead } from "./connect-meeting";
 import type { MeetingBrowser } from "./meeting-browser";
 import type { MeetingChoices } from "./meeting-choices";
@@ -18,8 +19,9 @@ export interface MeetingParts {
 
 /**
  * Brings back a meeting tab that went away by itself: reloaded, reopened, or
- * its browser or connection restarted. After a few tries the meeting's window
- * is used instead, if there is one and Nestor may already look at windows.
+ * its browser or connection restarted. After a few tries a window that is
+ * certainly the same meeting stands in, if Nestor may already look at windows.
+ * Another meeting is only ever offered.
  */
 export class MeetingRecovery {
   private round = 0;
@@ -39,22 +41,28 @@ export class MeetingRecovery {
   }
   private next(tries: number, round: number) {
     this.timer = setTimeout(
-      () => void this.attempt(tries, round),
+      () =>
+        void this.attempt(tries, round).catch((error: unknown) => {
+          console.error("[Meeting] Couldn’t look for the meeting.", error);
+          if (round === this.round) this.next(tries + 1, round);
+        }),
       WAITS_MS[tries] ?? LATER_MS,
     );
   }
   private async attempt(tries: number, round: number) {
     const { browser, chooser, source, standby } = this.parts;
     const wanted = () => round === this.round && source.lostTab;
-    if (!wanted()) return;
+    if (!wanted() || !browser.meeting) return;
     // Not while the person is connecting a meeting by hand.
     if (this.active() && !chooser.busy()) {
-      if (await standby.connect(browser.audio)) return;
+      if (await standby.connect(browser.audio, wantedAgain(browser.meeting)))
+        return;
       if (tries >= WAITS_MS.length - 1) {
         if (!wanted()) return;
-        if (await windowInstead(source, chooser)) return;
+        if (await windowInstead(this.parts, () => source.lostTab)) return;
         if (!wanted()) return;
-        source.look((sight) => sight.tab("missing"));
+        const state = standby.ready() ? "missing" : "offline";
+        source.look((sight) => sight.tab(state));
       }
     }
     if (wanted()) this.next(tries + 1, round);

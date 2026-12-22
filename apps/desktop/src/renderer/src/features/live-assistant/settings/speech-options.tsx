@@ -6,6 +6,7 @@ import {
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
+import { failureText } from "../shell/attempt";
 
 /** The one local speech model: Parakeet, downloaded and verified once. */
 export function SpeechModel(props: { ready: boolean }) {
@@ -18,9 +19,7 @@ export function SpeechModel(props: { ready: boolean }) {
       await window.nestor.liveAssistant.installSpeechModel();
     } catch (reason) {
       setError(
-        reason instanceof Error
-          ? reason.message
-          : "Couldn’t download the speech model. Try again.",
+        failureText(reason, "Couldn’t download the speech model. Try again."),
       );
     } finally {
       setBusy(false);

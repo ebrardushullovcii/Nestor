@@ -2,6 +2,7 @@ import type { LiveSentApplication } from "@nestor/contracts";
 import { FileText, Send } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@renderer/components/ui/badge";
+import { formatDate } from "@renderer/lib/format-date";
 import { LoadingNote } from "../shell/loading-note";
 
 type Loaded =
@@ -89,13 +90,7 @@ function Answers({ answers }: { answers: LiveSentApplication["answers"] }) {
 }
 
 function sentLine(sent: LiveSentApplication) {
-  const date = sent.sentAt
-    ? new Date(sent.sentAt).toLocaleDateString(undefined, {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      })
-    : null;
+  const date = formatDate(sent.sentAt);
   return [date ? "Sent " + date : "Sent", sent.site && "on " + sent.site]
     .filter(Boolean)
     .join(" ");

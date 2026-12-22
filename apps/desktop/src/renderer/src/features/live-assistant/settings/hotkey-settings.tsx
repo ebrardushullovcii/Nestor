@@ -10,7 +10,6 @@ import type {
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { SettingRow, TextSetting } from "./setting-fields";
 
 export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
@@ -34,6 +33,8 @@ export function HotkeySettings(props: {
   }, []);
   return (
     <>
+      {/* First, so what it found is never under the fold. */}
+      <TestShortcuts />
       {(Object.keys(ACTION_LABEL) as LiveHotkeyAction[]).map((action) => {
         const conflict = props.conflicts.find(
           (entry) => entry.action === action,
@@ -44,13 +45,13 @@ export function HotkeySettings(props: {
             label={ACTION_LABEL[action]}
             hint={conflict ? shortcutConflict(conflict.reason) : undefined}
             invalid={Boolean(conflict)}
-            fix={
+            footer={
               conflict?.alternative ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="mt-2"
+                  className="justify-self-start"
                   onClick={() =>
                     void props.onSave({ [action]: conflict.alternative })
                   }
@@ -67,10 +68,12 @@ export function HotkeySettings(props: {
           />
         );
       })}
-      <TestShortcuts />
     </>
   );
 }
+
+const HOW_TO_TEST =
+  "Press one within ten seconds. Its action doesn’t run. If another app reacts too, use a different one here.";
 
 /** Two Mac apps can both register one shortcut, so only a real press tells. */
 function TestShortcuts() {
@@ -95,27 +98,18 @@ function TestShortcuts() {
   return (
     <SettingRow
       label="Test a shortcut"
-      hint={
-        (desktopPlatform() === "darwin"
-          ? "macOS can’t always tell when another app shares a shortcut. "
-          : "") +
-        "Press one within ten seconds. Its action doesn’t run. If another app reacts too, use a different one here."
-      }
+      // The answer takes the explanation's place, level with the button.
+      hint={<span role="status">{result || HOW_TO_TEST}</span>}
     >
-      <div className="grid justify-items-start gap-1">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={waiting}
-          onClick={() => void test()}
-        >
-          {waiting ? "Press a shortcut now…" : "Test"}
-        </Button>
-        <span role="status" className="text-sm text-foreground-soft">
-          {result}
-        </span>
-      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={waiting}
+        onClick={() => void test()}
+      >
+        {waiting ? "Press a shortcut now…" : "Test"}
+      </Button>
     </SettingRow>
   );
 }

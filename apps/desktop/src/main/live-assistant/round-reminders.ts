@@ -1,6 +1,7 @@
 import {
   LIVE_ASSISTANT_CHANNELS as CHANNEL,
   LiveInterviewKey,
+  LiveMeetingPlace,
   type LiveInterviewEntry,
   type LiveOpenTarget,
 } from "@nestor/contracts";
@@ -56,7 +57,12 @@ function dueReminders(
         key,
         minutes,
         title: `${job.company} interview in ${inWords(minutes)}`,
-        body: [round || "Interview", job.title, time, place]
+        body: [
+          round || "Interview",
+          job.title,
+          time,
+          LiveMeetingPlace(place)?.label,
+        ]
           .filter(Boolean)
           .join(" · "),
       },

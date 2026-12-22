@@ -17,10 +17,12 @@ export interface HostParts {
   readonly armHotkeys: () => void;
 }
 
-/** Windows and shortcuts follow the call. Returns how to end it. */
+/** Windows and shortcuts follow the call. Returns how to end it, and whether that is under way. */
 export function followCore(
   parts: HostParts,
-): (sessionId: string, closePins: boolean) => Promise<void> {
+  /** The last words can take a minute, so every window and the menu bar say so. */
+  endingChanged: (ending: boolean) => void,
+) {
   let ending: { closePins: boolean } | undefined;
   let settings: LiveAssistantSettings = parts.core.getState().settings;
   let inCall = false;
@@ -63,11 +65,12 @@ export function followCore(
     react(event);
   });
   parts.armHotkeys();
-  return async (sessionId, closePins) => {
+  const endSession = async (sessionId: string, closePins: boolean) => {
     const { session } = parts.core.getState();
     if (session?.id !== sessionId) throw new Error("The call changed.");
     if (ending) return;
     ending = { closePins };
+    endingChanged(true);
     try {
       await parts.core.endSession(
         session.status === "active"
@@ -77,8 +80,16 @@ export function followCore(
             }
           : undefined,
       );
+    } catch (error) {
+      parts.broadcast.send({
+        type: "problem",
+        message: "Couldn’t end the call. Try again.",
+      });
+      throw error;
     } finally {
       ending = undefined;
+      endingChanged(false);
     }
   };
+  return { endSession, ending: () => !!ending };
 }

@@ -54,9 +54,14 @@ const AREAS = [
   },
   {
     root: "apps/desktop/src/renderer/src/features/live-assistant",
-    // Renderer-only: the page frame, the store, call setup and the schedule.
+    // Answering has two sides here: the questions and answers every screen
+    // shows, and choosing a model. The rest is only on screen: the sidebar,
+    // small shared helpers, the store, call setup and the schedule.
     folders: [
-      ...JOBS.filter((name) => name !== "hotkeys"),
+      ...JOBS.filter((name) => name !== "hotkeys" && name !== "answering"),
+      "conversation",
+      "models",
+      "sidebar",
       "shell",
       "state",
       "setup",

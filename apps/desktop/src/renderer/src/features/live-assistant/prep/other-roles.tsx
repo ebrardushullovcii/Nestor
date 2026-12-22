@@ -4,6 +4,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { AiAction } from "../shell/ai-action";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
+import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 import { useState } from "react";
 import { PostingLink } from "./posting-link";
 
@@ -71,7 +72,7 @@ function ListingResults({
         <div aria-live="polite" className="grid gap-2">
           <p className="text-xs text-muted-foreground">
             {openings.source} · {openings.region || "All locations"} ·{" "}
-            {new Date(openings.checkedAt).toLocaleTimeString()}
+            {formatDateTime(openings.checkedAt)}
             {openings.more ? " · Partial results" : ""}
           </p>
           {!openings.roles.length ? (
@@ -85,9 +86,7 @@ function ListingResults({
               <PostingLink url={role.url} label={role.title} />
               <p className="text-xs text-muted-foreground">
                 {role.location || "Location unspecified"}
-                {role.postedAt
-                  ? " · " + new Date(role.postedAt).toLocaleDateString()
-                  : ""}
+                {role.postedAt ? " · " + formatDate(role.postedAt) : ""}
               </p>
               <p>{role.pay || "Pay not listed"}</p>
             </div>

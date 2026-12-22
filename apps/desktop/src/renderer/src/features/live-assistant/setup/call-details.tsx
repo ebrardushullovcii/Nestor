@@ -17,7 +17,7 @@ import {
 } from "@renderer/components/ui/select";
 import { SettingsSection, ToggleSetting } from "../settings/setting-fields";
 import { JobPicker } from "../prep/job-picker";
-import { meetingPlace } from "../schedule/meeting-place";
+import { RoundFacts } from "../schedule/round-facts";
 import { CallNotes } from "./call-notes";
 
 export interface Draft {
@@ -106,21 +106,7 @@ function JobActions({
 }) {
   return (
     <div className="grid min-w-0 gap-1 text-sm">
-      {entry ? (
-        <p className="select-text [overflow-wrap:anywhere]">
-          {[
-            entry.dueAt
-              ? new Date(entry.dueAt).toLocaleString(undefined, {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })
-              : "No date yet",
-            meetingPlace(entry.place)?.label,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-      ) : null}
+      {entry ? <RoundFacts entry={entry} /> : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={() => history(job)}>
           Past calls

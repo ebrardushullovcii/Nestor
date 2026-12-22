@@ -1,17 +1,15 @@
-import { memo, useContext } from "react";
-import { Alert, AlertDescription } from "@renderer/components/ui/alert";
-import { Button } from "@renderer/components/ui/button";
-import { OpenSettings } from "../settings/open-settings";
+import { memo } from "react";
 import { cn } from "@renderer/lib/utils";
 
 import { AudioLines, MessagesSquare } from "lucide-react";
-import { callStatus, hearingProblem, LISTENING } from "./hearing";
+import { callStatus, ENDING_NOTE, hearingProblem, LISTENING } from "./hearing";
 
-import { LIVE_TECHNICAL_INTERVIEWS } from "@nestor/contracts";
-import { AnswerChat } from "../popup/popup-chat";
+import { AnswerChat } from "../conversation/popup-chat";
 
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
-import { SightFix } from "../meeting/sight-fix";
+import { answerRoute } from "../settings/answer-route";
+import { LoadingNote } from "../shell/loading-note";
+import { CallProblem } from "./call-problem";
 import { CallReference } from "./call-reference";
 import { CallControls } from "./call-controls";
 import { TranscriptList } from "./transcript-list";
@@ -21,61 +19,30 @@ const Transcript = memo(TranscriptList);
 const PANE_TITLE =
   "flex items-center gap-2 text-(length:--text-small) font-semibold";
 
-function Problems({ view }: { view: LiveViewState }) {
-  const screenshot = view.screenshotProblem;
-  return screenshot ? (
-    <div className="px-4 py-2">
-      <SightFix
-        problem={screenshot}
-        wholeTab={() =>
-          window.nestor.liveAssistant.screenshotWholeTab(screenshot.question)
-        }
-      />
-    </div>
-  ) : null;
-}
-
-/**
- * Answers need setup (a key or a custom address): a calm notice with the way
- * to fix it, as on the call setup screen, not a sentence in the error colour
- * (C2). Typing and screenshots still work meanwhile.
- */
-function RouteNotice(props: { detail: string }) {
-  const open = useContext(OpenSettings);
-  return (
-    <Alert variant="warning" className="mx-4 my-2 w-auto">
-      <AlertDescription>
-        {props.detail}
-        {open ? (
-          <Button variant="link" onClick={() => open("model")}>
-            Open AI model settings
-          </Button>
-        ) : null}
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-/** Beside the empty transcript, where the missing sound is noticed. */
-function AudioFix() {
-  const open = useContext(OpenSettings);
-  return open ? (
-    <Button
-      size="sm"
-      variant="secondary"
-      className="mt-3"
-      onClick={() => open("audio")}
-    >
-      Open audio settings
-    </Button>
-  ) : null;
-}
-
 /** Said here only when the sidebar isn't showing it, or something is wrong. */
 function HeaderStatus(props: { rail: boolean; status: string }) {
   const { rail, status } = props;
   if (!rail && (LISTENING.has(status) || status === "Paused")) return null;
   return <span className="text-xs text-muted-foreground">{status}</span>;
+}
+
+function CallHeader(props: {
+  view: LiveViewState;
+  rail: boolean;
+  status: string;
+}) {
+  return (
+    <header className="flex shrink-0 items-center gap-3 border-b border-(--border-subtle) px-4 py-2">
+      {props.view.ending ? (
+        <LoadingNote className="min-h-8 text-sm">{ENDING_NOTE}</LoadingNote>
+      ) : (
+        <CallControls view={props.view}>
+          {/* After the buttons, which stay where they are when it changes. */}
+          <HeaderStatus rail={props.rail} status={props.status} />
+        </CallControls>
+      )}
+    </header>
+  );
 }
 
 /** The running call: transcript on one side, answers and the ask box on the other. */
@@ -87,19 +54,12 @@ function CallView(props: {
   const { view } = props;
   const session = view.session;
   if (!session) return null;
-  const route = answerRoute(view);
   const status = callStatus(view);
   const silent = status === "Audio off";
   return (
     <div className="flex min-h-full flex-col min-[760px]:h-full">
-      <header className="flex shrink-0 items-center gap-3 border-b border-(--border-subtle) px-4 py-2">
-        <HeaderStatus rail={props.rail} status={status} />
-        <CallControls view={view} />
-      </header>
-      <Problems view={view} />
-      {!route.ready && route.detail ? (
-        <RouteNotice detail={route.detail} />
-      ) : null}
+      <CallHeader view={view} rail={props.rail} status={status} />
+      <CallProblem className="mx-4 my-2" />
       <div className="grid min-h-0 flex-1 min-[760px]:grid-cols-[minmax(18rem,34fr)_minmax(0,66fr)]">
         <section
           aria-label={session.job ? "Call reference" : "Transcript"}
@@ -108,7 +68,7 @@ function CallView(props: {
           <CallReference
             brief={view.brief}
             context={session.context}
-            ready={view.status.answer.ready}
+            ready={answerRoute(view.status, session.interview).ready}
             quiet={silent}
           >
             {!view.brief?.facts.job.id ? (
@@ -129,12 +89,11 @@ function CallView(props: {
                 captions={view.captions}
                 empty={
                   silent
-                    ? "Nestor isn’t listening, so there is no transcript. You can still type a question or add a screenshot."
-                    : (hearingProblem(view.sound, view.lanes)?.message ??
+                    ? "Nestor isn’t listening, so there is no transcript."
+                    : (hearingProblem(view.sound)?.message ??
                       "Waiting for someone to speak…")
                 }
               />
-              {silent && !view.lines.length ? <AudioFix /> : null}
             </div>
           </CallReference>
         </section>
@@ -164,14 +123,4 @@ function AnswerPane() {
       </div>
     </section>
   );
-}
-
-function answerRoute(view: LiveViewState) {
-  const route = LIVE_TECHNICAL_INTERVIEWS.includes(
-    view.session?.interview ?? "general",
-  )
-    ? (view.status.overrides?.technical ?? view.status.answer)
-    : view.status.answer;
-
-  return route;
 }

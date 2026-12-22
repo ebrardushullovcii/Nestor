@@ -50,6 +50,10 @@ function launch(file: string, { folder }: SpeechConfig) {
   running.add(worker);
   worker.once("spawn", () => favour(worker.pid));
   worker.once("exit", () => running.delete(worker));
+  // Without a listener this would throw. The process exits right after it.
+  worker.on("error", (type, location) =>
+    console.error("[Captions] The speech process failed.", type, location),
+  );
   return worker;
 }
 
@@ -58,15 +62,28 @@ const CLOSE_MS = 5000;
 /** A process stuck in native code ignores a polite request. */
 const KILL_MS = 2000;
 
+/**
+ * On a busy computer the process can be gone long before Electron says so.
+ * The replacement doesn't wait for either.
+ */
+function forceClose(worker: SpeechWorker, pid: number | undefined) {
+  if (!pid || !running.has(worker)) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH")
+      console.warn("[Captions] The stopped speech process was already gone.");
+    else console.error("[Captions] Couldn’t stop the speech process.", error);
+  }
+}
+
 function stopWorker(worker: SpeechWorker, now: boolean) {
   if (!running.has(worker)) return;
   const { pid } = worker;
   if (!now) send(worker, "cancel");
   const polite = setTimeout(() => worker.kill(), now ? 0 : CLOSE_MS);
   const forced = setTimeout(
-    () => {
-      if (pid && running.has(worker)) process.kill(pid, "SIGKILL");
-    },
+    () => forceClose(worker, pid),
     (now ? 0 : CLOSE_MS) + KILL_MS,
   );
   worker.once("exit", () => {

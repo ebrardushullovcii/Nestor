@@ -25,18 +25,14 @@ interface Item {
 }
 
 function items(props: MenuProps): Item[] {
-  const { collapsed, detached, appearance, notes, run, shortcut } = props;
+  const { collapsed, detached, appearance, run, shortcut } = props;
   const dimmed = appearance === "dimmed" || appearance === "click-through";
   return [
-    ...(notes
-      ? [
-          {
-            label: "Job notes",
-            Icon: BriefcaseBusiness,
-            run: () => popupCommand("notes"),
-          },
-        ]
-      : []),
+    {
+      label: "Job notes",
+      Icon: BriefcaseBusiness,
+      run: () => popupCommand("notes"),
+    },
     collapsed
       ? {
           label: "Show answers",
@@ -87,8 +83,6 @@ function items(props: MenuProps): Item[] {
 }
 
 interface MenuProps {
-  /** The call has a job, so there is a brief to read. */
-  notes: boolean;
   collapsed: boolean;
   detached: boolean;
   appearance: LivePopupView;

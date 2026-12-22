@@ -4,6 +4,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { formatDate } from "@renderer/lib/format-date";
 
 function useReflection(record: LiveSessionRecord) {
   const [goal, setGoal] = useState(record.reflection?.goal ?? "");
@@ -101,7 +102,7 @@ function Recent({ rows }: { rows: LiveProgress[] | undefined }) {
           key={item.sessionId}
         >
           <p className="text-xs text-foreground-soft">
-            {new Date(item.startedAt).toLocaleDateString()} · {item.title}
+            {formatDate(item.startedAt)} · {item.title}
           </p>
           {item.result ? <p>{item.result}</p> : null}
           {item.goal ? <p>Next time: {item.goal}</p> : null}

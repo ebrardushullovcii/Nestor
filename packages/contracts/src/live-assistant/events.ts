@@ -1,6 +1,6 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
 import type { LiveHotkeyConflict } from "./diagnostics";
-import type { LiveTabResponse } from "./meeting";
+import type { LiveMeetingApp, LiveTabResponse } from "./meeting";
 import type { LiveAnswerDraft, LiveImageInput } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveSound } from "./sound";
@@ -16,14 +16,6 @@ import type {
   LiveTranscriptLine,
   LiveTurn,
 } from "./session";
-
-/** One transcription lane (per speaker): what it is doing right now. */
-export interface LiveLaneState {
-  readonly speaker: LiveSpeaker;
-  readonly state: "idle" | "busy" | "error";
-  readonly pending: number;
-  readonly detail: string | null;
-}
 
 /** Whether each route can work, and why not. */
 export interface LiveAssistantStatus {
@@ -115,7 +107,7 @@ export interface LiveMeetingOptions {
   /** Looking for the meeting and taking a test picture. */
   readonly connecting: boolean;
   /** Why connecting didn't work, in words. */
-  readonly problem?: string;
+  readonly problem?: LiveSightProblem;
   /** Call audio is set to the meeting tab, which needs a click in the browser. */
   readonly soundHint?: string;
 }
@@ -128,17 +120,16 @@ export interface LiveMeetingWindow {
   readonly title: string;
   readonly app?: string;
   /** Set when the title names a meeting. */
-  readonly meeting?: "Meet" | "Teams" | "Zoom";
+  readonly meeting?: LiveMeetingApp;
   /** Stays above other windows, like a meeting's picture-in-picture. */
   readonly floating?: boolean;
 }
 export type LiveMeetingDetails = Pick<
   Extract<LiveTabResponse, { type: "signals" }>,
-  "presenter" | "people" | "chat" | "resolution" | "loading" | "shareId"
+  "presenter" | "chat" | "loading" | "shareId"
 >;
 export interface LiveMeetingState extends LiveMeetingDetails {
   readonly mixed?: boolean;
-  readonly viewCount?: number | undefined;
   readonly kind?: "window" | "tab";
   readonly title: string;
   readonly sharing: boolean;
@@ -157,6 +148,12 @@ export interface LiveAssistantState {
   readonly meeting?: LiveMeetingState | null;
   readonly answerContext?: LiveAnswerContext | null;
   readonly layerHidden?: boolean;
+  /** End was pressed somewhere; the last words are being written down. */
+  readonly ending?: boolean;
+  /** The popup, or its strip on its own, is on screen. */
+  readonly popupShown?: boolean;
+  /** There are pinned notes on screen. */
+  readonly pinned?: boolean;
   readonly toolbar?: {
     detached: boolean;
     collapsed: boolean;
@@ -203,7 +200,7 @@ export type LiveAssistantEvent =
   | { readonly type: "answer-context"; readonly context: LiveAnswerContext }
   | { readonly type: "window-visibility"; readonly hidden: boolean }
   | {
-      readonly type: "screenshot-error";
+      readonly type: "problem";
       readonly message: string | null;
       readonly fix?: LiveScreenshotFix;
       /** The question the picture was for, so a fix can send it again. */
@@ -212,6 +209,12 @@ export type LiveAssistantEvent =
   /** A screenshot for the chat box of the window that receives it. Not sent yet. */
   | { readonly type: "draft-image"; readonly image: LiveImageInput }
   | { readonly type: "layer"; readonly hidden: boolean }
+  | {
+      readonly type: "popup";
+      readonly shown: boolean;
+      readonly pinned: boolean;
+    }
+  | { readonly type: "ending"; readonly ending: boolean }
   | {
       readonly type: "toolbar";
       readonly layout: NonNullable<LiveAssistantState["toolbar"]>;
@@ -241,7 +244,6 @@ export type LiveAssistantEvent =
       readonly turnId: string;
       readonly text: string;
     }
-  | { readonly type: "lane"; readonly lane: LiveLaneState }
   | { readonly type: "sound"; readonly sound: LiveSound }
   | {
       readonly type: "suggestions";

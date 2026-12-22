@@ -15,27 +15,21 @@ function normalize(
   const {
     labels,
     captionName,
-    borderName,
     other,
     mixed,
-    people,
     chat,
     presenter,
     shareId,
-    resolution,
     loading,
   } = data;
   return {
     labels,
     ...(captionName ? { captionName } : {}),
-    ...(borderName ? { borderName } : {}),
     ...(other ? { other } : {}),
     ...(mixed ? { mixed, activePair: data.activePair ?? [] } : {}),
-    ...(people ? { people } : {}),
     ...(chat ? { chat } : {}),
     ...(presenter ? { presenter } : {}),
     ...(shareId !== undefined ? { shareId } : {}),
-    ...(resolution ? { resolution } : {}),
     ...(loading ? { loading } : {}),
   };
 }
@@ -107,7 +101,6 @@ function wantsSignals(settings: LiveTabSettings) {
     settings.speakerNames ||
     settings.detectSharing ||
     settings.meetingChat ||
-    settings.participants ||
     settings.cropPresentation
   );
 }

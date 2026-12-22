@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SaveSettings } from "../settings/setting-fields";
 import type { CallWorkspace } from "../state/use-call-workspace";
 import type { SetupProps } from "./call-setup";
+import { failureText } from "../shell/attempt";
 
 export type FormProps = SetupProps & {
   workspace: CallWorkspace;
@@ -67,7 +68,7 @@ export function useStart(props: FormProps) {
       await bridge.startSession(callInput(props.workspace));
     } catch (reason) {
       setPending(false);
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(failureText(reason));
     }
   };
   const save: SaveSettings = async (patch) => {

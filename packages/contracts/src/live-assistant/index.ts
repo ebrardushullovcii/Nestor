@@ -4,6 +4,7 @@ export * from "./channels";
 export * from "./diagnostics";
 export * from "./events";
 export * from "./meeting";
+export * from "./meeting-place";
 export * from "./session";
 export * from "./settings";
 export * from "./sound";

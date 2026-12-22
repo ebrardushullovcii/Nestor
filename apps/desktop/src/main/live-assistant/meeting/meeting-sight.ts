@@ -7,6 +7,7 @@ import {
   TAB_COVERED,
   TAB_LOST,
   TAB_MISSING,
+  TAB_OFFLINE,
 } from "./meeting-problems";
 
 const tabs = {
@@ -16,6 +17,8 @@ const tabs = {
   /** Being looked for. */
   gone: TAB_LOST,
   missing: TAB_MISSING,
+  /** The browser or its extension is gone too. */
+  offline: TAB_OFFLINE,
 };
 export type TabSight = keyof typeof tabs;
 
@@ -33,7 +36,10 @@ export class MeetingSight {
   }
   /** The tab went away, which Nestor tries to mend by itself. */
   get lostTab() {
-    return this.lost === TAB_LOST || this.lost === TAB_MISSING;
+    return this.lost === TAB_LOST || this.missing;
+  }
+  get missing() {
+    return this.lost === TAB_MISSING || this.lost === TAB_OFFLINE;
   }
   get blocked() {
     return this.lost ?? this.failure;

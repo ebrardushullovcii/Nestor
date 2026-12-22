@@ -4,10 +4,15 @@ import { OtherRoles } from "./other-roles";
 import { CompanyInfo, CompanyPin } from "./company-info";
 import { useState, type ReactNode } from "react";
 import type { JobSection } from "./job-sections";
-import { PinButton, briefSnapshot, rolesSnapshot } from "../popup/pin-button";
+import {
+  PinButton,
+  briefSnapshot,
+  rolesSnapshot,
+} from "../conversation/pin-button";
 import { PrepQuestions } from "./prep-questions";
 import { SettingsSection } from "../settings/setting-fields";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { cn } from "@renderer/lib/cn";
 import { CALL_TAB, briefSlots } from "../shell/call-styles";
 
 type BriefProps = {
@@ -23,6 +28,22 @@ type BriefProps = {
   /** What the employer received. Only the main window can read it. */
   sent?: ReactNode;
 };
+/** Holds the brief: a linked job's own page, or cards side by side. */
+export function PrepArea(props: { linked: boolean; children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "min-h-0 flex-1",
+        props.linked
+          ? "flex flex-col"
+          : "grid content-start gap-4 p-4 min-[53rem]:auto-cols-fr min-[53rem]:grid-flow-col min-[53rem]:content-stretch",
+      )}
+    >
+      {props.children}
+    </div>
+  );
+}
+
 const FAILED = "Couldn’t update the brief. Try again.";
 type Run = (input: LivePrepare) => void;
 type Tab = "prep" | "role" | "sent" | "company" | "roles";
@@ -59,9 +80,7 @@ export function InterviewBrief({
         fill
         title="Prep chat"
         detail={
-          ready
-            ? "Pick a starting point or ask your own question."
-            : "Set up an AI model in Settings to ask questions."
+          ready ? "Pick a starting point or ask your own question." : null
         }
       >
         {error ? <p role="alert">{FAILED}</p> : null}

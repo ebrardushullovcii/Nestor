@@ -14,6 +14,8 @@ interface Entry {
 interface RegistryOptions {
   currentDir: string;
   settings: PopupSettings;
+  /** A window was opened, shown, hidden or closed. */
+  changed: () => void;
 }
 
 /** Actual visibility also depends on loading and on the layer being hidden. */
@@ -32,6 +34,7 @@ export function createRegistry(deps: RegistryOptions) {
     if (show) window.showInactive();
     else window.hide();
     layer.visibility(window, show);
+    deps.changed();
   }
   function open(bounds: Rectangle, kind: PopupKind) {
     const pinned = kind === "pinned";
@@ -43,13 +46,17 @@ export function createRegistry(deps: RegistryOptions) {
     const entry = { window, pinned, ready: false };
     entries.set(id, entry);
     layer.track(window, kind === "settings");
-    window.once("closed", () => entries.delete(id));
+    window.once("closed", () => {
+      entries.delete(id);
+      deps.changed();
+    });
     applyTo(window, settings);
     window.once("ready-to-show", () => {
       entry.ready = true;
       sync(entry);
     });
     load(window, deps.currentDir, kind);
+    deps.changed();
     return window;
   }
   return {

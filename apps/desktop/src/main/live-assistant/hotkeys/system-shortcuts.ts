@@ -1,5 +1,5 @@
 import { takenShortcuts } from "@nestor/os-integration";
-import { meetingHelper } from "../meeting/meeting-choices";
+import { meetingHelper } from "../meeting/meeting-helper";
 
 // Mac key codes 0 to 53 in order, for the ANSI layout Electron also assumes.
 const ANSI =

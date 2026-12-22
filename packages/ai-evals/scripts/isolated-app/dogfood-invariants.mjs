@@ -18713,21 +18713,23 @@ export async function captureFullVisualEvidence({
         }
         await setEvidenceTheme(app, page, "light");
       };
-      const step = async (fn) => {
+      // A screen that can't be reached is named, so a renamed button never
+      // quietly drops it from the evidence.
+      const step = async (name, fn) => {
         try {
           await fn();
-        } catch {
+        } catch (error) {
+          const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+          console.warn(`[dogfood] Live Assistant "${name}": ${reason}`);
           await page.keyboard.press("Escape").catch(() => {});
         }
       };
-      await step(async () => {
-        const calendar = shell.getByRole("button", { name: "Calendar", exact: true }).first();
-        await calendar.click({ timeout: 4_000 });
+      await step("schedule", async () => {
+        await shell.getByRole("button", { name: "Schedule", exact: true }).first().click({ timeout: 4_000 });
         await page.waitForTimeout(500);
-        await both("calendar", "Live Assistant › Calendar", "calendar-open");
-        await calendar.click({ timeout: 4_000 }).catch(() => {});
+        await both("schedule", "Live Assistant › Schedule", "schedule-open");
       });
-      await step(async () => {
+      await step("prep", async () => {
         // The first interview row in the agenda opens that round's prep. The
         // header's product switcher also carries aria-expanded, so match the
         // agenda row itself, and wait for the round's title before capturing.
@@ -18742,7 +18744,7 @@ export async function captureFullVisualEvidence({
         await page.waitForTimeout(600);
         await both("prep", "Live Assistant › Prep", "round-prep");
       });
-      await step(async () => {
+      await step("settings", async () => {
         await shell.getByRole("button", { name: "Settings", exact: true }).last().click({ timeout: 4_000 });
         await page.waitForTimeout(700);
         for (const section of ["Audio", "Questions", "Automation", "AI model", "Shortcuts", "Popup"]) {
@@ -18761,7 +18763,7 @@ export async function captureFullVisualEvidence({
         await page.keyboard.press("Escape");
         await page.waitForTimeout(300);
       });
-      await step(async () => {
+      await step("call", async () => {
         const jobId = await page.evaluate(() =>
           window.nestor.liveAssistant
             .listInterviews()
@@ -18785,15 +18787,18 @@ export async function captureFullVisualEvidence({
           .waitFor({ state: "visible", timeout: 15_000 });
         await page.waitForTimeout(800);
         await both("call", "Live Assistant › Live call", "call-live");
-        await step(async () => {
-          await page.getByRole("button", { name: /Live popup/ }).first().click({ timeout: 4_000 });
+        await step("popup", async () => {
           const deadline = Date.now() + 10_000;
-          let popup = null;
+          // It opens by itself unless that setting is off.
+          await page.waitForTimeout(1_000);
+          let popup = app.windows().find((w) => /popup/.test(w.url())) ?? null;
+          if (!popup)
+            await page.getByRole("button", { name: "Show popup" }).first().click({ timeout: 4_000 });
           while (!popup && Date.now() < deadline) {
             popup = app.windows().find((w) => /popup/.test(w.url())) ?? null;
             if (!popup) await page.waitForTimeout(250);
           }
-          if (!popup) return;
+          if (!popup) throw new Error("the popup did not open");
           await popup.waitForLoadState("domcontentloaded").catch(() => {});
           await popup.waitForTimeout(1_500);
           const shotPopup = async (slug, state) => {
@@ -18824,7 +18829,31 @@ export async function captureFullVisualEvidence({
               });
             }
           };
+          const checkStrip = (name) => step(name, async () => {
+            // Owner escape: words cut off under the strip's icons.
+            const cut = await popup.evaluate(() => {
+              const inside = (a, b) =>
+                a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
+              const strip = document.querySelector('[aria-label="Popup controls"]');
+              if (!strip) return ["no strip"];
+              const edge = strip.getBoundingClientRect();
+              return [...strip.querySelectorAll("button")].flatMap((button) => {
+                const box = button.getBoundingClientRect();
+                const word = button.querySelector("[data-strip-label]");
+                const text = word?.getBoundingClientRect();
+                const name = button.getAttribute("aria-label") ?? button.innerText;
+                return [
+                  ...(inside(box, edge) ? [] : [`${name}: outside the strip`]),
+                  ...(!text?.width || (inside(text, box) && word.scrollWidth <= word.clientWidth + 1)
+                    ? []
+                    : [`${name}: word cut off`]),
+                ];
+              });
+            });
+            if (cut.length) throw new Error(cut.join("; "));
+          });
           await shotPopup("", "popup-window");
+          await checkStrip("popup strip");
           // Owner escapes from the 2026-12-22 call: tips hidden behind the
           // popup, and a sent picture missing from the chat. The smallest
           // popup is where a tip is most likely to be clipped.
@@ -18833,12 +18862,13 @@ export async function captureFullVisualEvidence({
               if (/popup/.test(w.webContents.getURL())) w.setSize(320, 340);
           });
           await popup.waitForTimeout(400);
-          await step(async () => {
+          await checkStrip("smallest popup strip");
+          await step("popup tip", async () => {
             await popup.getByRole("button", { name: "Hide popup" }).hover({ timeout: 4_000 });
             await popup.getByRole("tooltip").first().waitFor({ state: "attached", timeout: 4_000 });
             await shotPopup("-tooltip", "smallest-popup-tooltip");
           });
-          await step(async () => {
+          await step("popup sent picture", async () => {
             await popup.evaluate(async () => {
               const canvas = document.createElement("canvas");
               canvas.width = 640;

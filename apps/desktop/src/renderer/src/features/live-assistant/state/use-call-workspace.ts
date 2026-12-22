@@ -7,7 +7,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Draft } from "../setup/call-details";
 import { callType } from "../setup/call-type";
 import { entryKey, resolveRound, type RoundEntry } from "../schedule/schedule";
-import type { LiveTab } from "../shell/workspace-navigation";
+import type { LiveTab } from "../sidebar/workspace-navigation";
+import { onScreen, selectedJob } from "./on-screen";
 import { useInterviews, type Interviews } from "./use-interviews";
 
 export type CallWorkspace = ReturnType<typeof useCallWorkspace>;
@@ -74,12 +75,13 @@ function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
     }));
   }
 
-  return { key, draft, entry, choose, update, startedKey };
+  return { key, draft, entry, choose, update };
 }
+const NEW_ROUND = "New round";
 const newRound = (job: LiveJobLink) => ({
   job,
   localKey: crypto.randomUUID(),
-  round: "New round",
+  round: NEW_ROUND,
   dueAt: null,
   eventId: null,
   place: null,
@@ -90,7 +92,7 @@ function useNavigation(
   session: LiveSession | null,
   choose: (entry?: RoundEntry) => void,
 ) {
-  const { setLocal } = schedule;
+  const { local, setLocal } = schedule;
   const [page, setPage] = useState<LiveTab | null>(null);
   const [settingsOpen, showSettings] = useState(false);
   const [drawer, showDrawer] = useState(false);
@@ -130,13 +132,17 @@ function useNavigation(
     },
     [open],
   );
+  /** Opens the job's still unnamed round before it makes another. */
   const add = useCallback(
     (job: LiveJobLink) => {
-      const item = newRound(job);
-      setLocal((old) => [...old, item]);
+      const unnamed = local.find(
+        (item) => item.job.id === job.id && item.round === NEW_ROUND,
+      );
+      const item = unnamed ?? newRound(job);
+      if (!unnamed) setLocal((old) => [...old, item]);
       open(item);
     },
-    [open, setLocal],
+    [open, local, setLocal],
   );
   useEffect(() => {
     if (session?.id) select("call");
@@ -146,6 +152,8 @@ function useNavigation(
     select,
     review,
     reviewed,
+    /** The saved call on screen got another job; it stays where it is. */
+    relinked: setReviewed,
     open,
     begin,
     starting,
@@ -170,13 +178,12 @@ export function useCallWorkspace(
   const schedule = useInterviews(historyVersion);
 
   const active = !!session;
-  const { key, draft, entry, choose, update, startedKey } = useRoundDraft(
+  const { key, draft, entry, choose, update } = useRoundDraft(
     schedule,
     session,
   );
   const navigation = useNavigation(schedule, session, choose);
-  const { open, begin, review, add, tab, reviewed, select, preparing } =
-    navigation;
+  const { open, begin, review, add, tab, reviewed, select } = navigation;
   const showingCall = tab === "call" && active;
   const selected = selectedJob(
     showingCall ? session : null,
@@ -198,9 +205,7 @@ export function useCallWorkspace(
       schedule.setDay(day);
       select("schedule");
     },
-    showingLive: showingCall && !preparing,
-    selectedKey: showingCall ? startedKey : key,
-    reviewId: tab === "review" ? reviewed?.id : undefined,
+    ...onScreen(tab, { active, round: key, reviewed }),
     drawer: navigation.drawer,
     showDrawer: navigation.showDrawer,
   };
@@ -214,13 +219,4 @@ export function useCallWorkspace(
     update(patch);
   };
   return { ...navigation, nav, key, draft, entry, change };
-}
-
-function selectedJob(
-  session: LiveSession | null,
-  reviewed: LiveSession | undefined,
-  draft: Draft,
-) {
-  const current = session ?? reviewed;
-  return current ? current.job?.id : draft.job?.id;
 }

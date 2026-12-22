@@ -129,8 +129,11 @@ const QuestionSettingsSchema = z.object({
   mode: z.enum(["suggest", "automatic", "manual"]).default("suggest"),
   /** A picture of the connected meeting goes with questions about the screen. */
   screenQuestions: z.boolean().default(true),
-  /** Reads short speech excerpts with the Background model to keep only questions. */
-  skipSmallTalk: z.boolean().default(true),
+  /**
+   * Sends speech that may or may not be a question to the Background model,
+   * which decides. offer: off since before the update, and asked about once.
+   */
+  checkUnclear: z.enum(["on", "off", "offer"]).default("on"),
   meetingChat: z.boolean().default(false),
   cropPresentation: z.boolean().default(false),
   speakerNames: z.boolean().default(false),
@@ -138,9 +141,10 @@ const QuestionSettingsSchema = z.object({
 });
 
 /**
- * Settings saved when on-screen questions had a mode of their own. The merged
- * switch is on only where pictures were already as automatic as the one mode
- * would now make them, so nobody starts sending more than they chose.
+ * Settings saved when on-screen questions had a mode of their own. Nobody
+ * starts sending more than they chose: speech is checked only where it was
+ * already, and pictures go only where they were as automatic as the one mode
+ * would now make them.
  */
 function oneAnswerMode(saved: unknown): unknown {
   if (!saved || typeof saved !== "object" || "screenQuestions" in saved)
@@ -149,6 +153,7 @@ function oneAnswerMode(saved: unknown): unknown {
   const spoken = "mode" in saved ? saved.mode : "suggest";
   return {
     ...saved,
+    checkUnclear: "smart" in saved && saved.smart ? "on" : "offer",
     screenQuestions:
       saved.visuals === "automatic" ||
       (saved.visuals === "suggest" && spoken !== "automatic"),

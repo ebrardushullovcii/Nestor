@@ -19,7 +19,7 @@ import { CallLeaveGuard } from "./session/call-leave-guard";
 
 import { SettingsScreen } from "./settings/settings-screen";
 import { LiveAssistantHeader } from "./shell/live-assistant-header";
-import { WorkspaceNavigation } from "./shell/workspace-navigation";
+import { WorkspaceNavigation } from "./sidebar/workspace-navigation";
 import { ShortcutGuide } from "./shell/shortcut-guide";
 import type { LiveViewState } from "./state/apply-live-event";
 import { OverviewPage } from "./schedule/overview-page";
@@ -71,12 +71,7 @@ function Workspace(props: WorkspaceProps) {
           <CallLeaveGuard view={view} />
           {tab === "interviews" ? <OverviewPage {...nav} /> : null}
           {tab === "schedule" ? <SchedulePage {...nav} rail={rail} /> : null}
-          <CallScreens
-            rail={rail}
-            view={view}
-            workspace={workspace}
-            settings={settings}
-          />
+          <CallScreens rail={rail} view={view} workspace={workspace} />
         </OpenSettings.Provider>
       </div>
       {workspace.settingsOpen ? (

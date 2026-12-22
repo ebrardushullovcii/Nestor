@@ -1,6 +1,6 @@
 import { closingInvitation } from "./question-parts";
 import type { LiveServices } from "../live-services";
-import type { Utterance } from "../transcription/utterance-grouper";
+import type { Utterance } from "../transcription/their-phrases";
 import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
 import { autoAnswer } from "./auto-answer";
 import { reportCapture } from "./capture-problem";
@@ -49,6 +49,11 @@ export function visualQuestion(
     },
     auto,
     card,
+    /** They went on, and it was no question after all. */
+    withdraw(id: string) {
+      priority.cancelCard(id);
+      suggestions.take(id);
+    },
     cards,
     canLook: pictures.available,
     /** A picture for a question that is already waiting. */

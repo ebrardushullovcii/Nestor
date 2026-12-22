@@ -1,7 +1,7 @@
 import { screen, type BrowserWindow } from "electron";
 
-/** The detached strip: the docked one with its border, a grip and all six tiles. */
-export const STRIP = { width: 90, height: 372 };
+/** The detached strip: its border, a grip, the status and all six tiles. */
+export const STRIP = { width: 90, height: 424 };
 const MENU_WIDTH = 256;
 
 /** A small window can't show a menu outside itself, so the strip grows. */

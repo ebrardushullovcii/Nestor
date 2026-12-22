@@ -52,7 +52,6 @@ function watch(root: Document, settings: TabSettings, revision: number) {
   const enabled =
     settings.speakerNames ||
     settings.detectSharing ||
-    settings.participants ||
     settings.meetingChat ||
     settings.cropPresentation;
   // Teams shows who is talking through the style of a ring.
@@ -80,7 +79,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
     }
   }
   const observer = new MutationObserver((records) => {
-    if (settings.captionNames)
+    if (settings.speakerNames)
       for (const record of records) {
         // Speaker animations send many attribute records. Only text and
         // node changes mark a caption row.
@@ -108,7 +107,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
   observer.observe(root.documentElement, {
     subtree: true,
     childList: true,
-    characterData: !!(settings.captionNames || settings.meetingChat),
+    characterData: !!(settings.speakerNames || settings.meetingChat),
     attributeFilter: enabled
       ? [
           "aria-label",
@@ -119,15 +118,13 @@ function watch(root: Document, settings: TabSettings, revision: number) {
           "data-active-speaker",
           "data-is-muted",
           "data-muted",
-          "data-hand-raised",
-          "data-video-off",
           "data-participant-name",
           "data-is-presentation",
           "data-tile-media-id",
           "data-stream-type",
           "data-type",
           "data-tid",
-          ...(settings.visualSpeaker || voiceRings ? ["class", "style"] : []),
+          ...(voiceRings ? ["class", "style"] : []),
         ]
       : ["data-meeting-ended"],
   });

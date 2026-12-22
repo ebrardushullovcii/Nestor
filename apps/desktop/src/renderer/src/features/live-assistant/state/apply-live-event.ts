@@ -2,7 +2,6 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
-  type LiveLaneState,
   type LiveSightProblem,
   type LiveImageInput,
   type LiveSpeaker,
@@ -10,24 +9,23 @@ import {
 } from "@nestor/contracts";
 import { renameLines } from "./rename-lines";
 
-/** Why a screenshot failed, with the question to send again. */
-type ScreenshotProblem = LiveSightProblem & { question: string };
+/** What didn’t work in the call. A failed screenshot has its question, to send again. */
+type CallProblem = LiveSightProblem & { question: string };
 
-/** What a window shows: main's state plus each lane's latest report. */
+/** What a window shows: main's state and what only this window keeps. */
 export interface LiveViewState extends LiveAssistantState {
   readonly windowHidden?: boolean;
-  readonly screenshotProblem?: ScreenshotProblem | null;
+  readonly problem?: CallProblem | null;
   /** The last picture added to this window's chat box; a new object each time. */
   readonly draftImage?: LiveImageInput;
   readonly captionSpeaker?: string | null | undefined;
   readonly captions: Partial<Record<LiveSpeaker, string>>;
-  readonly lanes: Readonly<Partial<Record<LiveSpeaker, LiveLaneState>>>;
   /** Bumps when the list of past calls changed. */
   readonly historyVersion: number;
 }
 
 export function initialViewState(state: LiveAssistantState): LiveViewState {
-  return { ...state, captions: {}, lanes: {}, historyVersion: 0 };
+  return { ...state, captions: {}, historyVersion: 0 };
 }
 
 const keepLast = <T>(items: readonly T[], limit: number) =>
@@ -62,9 +60,8 @@ type Handlers = {
 const inCall = (state: LiveViewState, sessionId: string) =>
   sessionId === state.session?.id;
 
-function unavailable(meeting: NonNullable<LiveViewState["meeting"]>) {
-  return meeting.blocked || meeting.mixed;
-}
+const unavailable = (meeting: NonNullable<LiveViewState["meeting"]>) =>
+  meeting.blocked || meeting.mixed;
 
 // Silence often precedes the final caption. A conflicting name or overlap
 // invalidates attribution for this draft, without changing the saved line.
@@ -112,9 +109,9 @@ const HANDLERS: Handlers = {
     ...state,
     windowHidden: event.hidden,
   }),
-  "screenshot-error": (state, event) => ({
+  problem: (state, event) => ({
     ...state,
-    screenshotProblem: event.message
+    problem: event.message
       ? {
           message: event.message,
           question: event.question ?? "",
@@ -124,6 +121,12 @@ const HANDLERS: Handlers = {
   }),
   "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
   layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
+  ending: (state, event) => ({ ...state, ending: event.ending }),
+  popup: (state, { shown, pinned }) => ({
+    ...state,
+    popupShown: shown,
+    pinned,
+  }),
   toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
   "question-preview": (state, event) => ({
     ...state,
@@ -169,13 +172,12 @@ const HANDLERS: Handlers = {
           session: event.session,
           captions: {},
           captionSpeaker: undefined,
-          lanes: {},
         }
       : {
           ...state,
           session: event.session,
           checklists: {},
-          screenshotProblem: null,
+          problem: null,
           meeting: null,
           answerContext: null,
           draft: null,
@@ -184,7 +186,6 @@ const HANDLERS: Handlers = {
           lines: [],
           turns: [],
           suggestions: [],
-          lanes: {},
           captions: {},
           captionSpeaker: undefined,
         },
@@ -213,15 +214,8 @@ const HANDLERS: Handlers = {
     ...state,
     turns: appendDelta(state.turns, event.turnId, event.text),
   }),
-  lane: (state, event) => ({
-    ...state,
-    lanes: { ...state.lanes, [event.lane.speaker]: event.lane },
-  }),
   sound: (state, event) => ({ ...state, sound: event.sound }),
-  suggestions: (state, event) => ({
-    ...state,
-    suggestions: event.suggestions,
-  }),
+  suggestions: (state, { suggestions }) => ({ ...state, suggestions }),
   history: (state) => ({ ...state, historyVersion: state.historyVersion + 1 }),
 };
 

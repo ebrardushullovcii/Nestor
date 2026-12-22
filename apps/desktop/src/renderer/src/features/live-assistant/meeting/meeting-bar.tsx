@@ -1,4 +1,8 @@
-import type { LiveMeetingOptions, LiveMeetingState } from "@nestor/contracts";
+import type {
+  LiveMeetingOptions,
+  LiveMeetingState,
+  LiveSightProblem,
+} from "@nestor/contracts";
 import { MonitorUp, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
@@ -12,12 +16,32 @@ import { WindowList } from "./window-list";
 const PROMPT =
   "grid shrink-0 gap-2 rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-2.5 text-xs popup-tight:flex popup-tight:items-center popup-tight:gap-1 popup-tight:border-0 popup-tight:bg-transparent popup-tight:p-0";
 
+/** The main one comes first, and alone in a tight popup. */
+function OfferButton(props: {
+  main: boolean;
+  press: () => void;
+  children: string;
+}) {
+  return (
+    <Button
+      size="xs"
+      variant={props.main ? "primary" : "ghost"}
+      className={props.main ? undefined : "order-last popup-tight:hidden"}
+      onClick={props.press}
+    >
+      {props.children}
+    </Button>
+  );
+}
+
 /** "Use this meeting?": one button, and what pressing it means. */
-function Offer(props: { title: string; problem?: string }) {
+function Offer(props: { title: string; problem?: LiveSightProblem }) {
   const { title } = props;
   const [choosing, choose] = useState(false);
   const { attempt, problem: failed } = useAttempt();
-  const problem = failed || props.problem;
+  const problem = failed || props.problem?.message;
+  // Pressing the same again would only say the same.
+  const pick = props.problem?.fix === "choose-source";
   const meetingTab = (action: "connect" | "dismiss") =>
     void attempt(() => window.nestor.liveAssistant.meetingTab(action));
   if (choosing) return <WindowList close={() => choose(false)} />;
@@ -48,17 +72,12 @@ function Offer(props: { title: string; problem?: string }) {
           "Nestor sends a picture of it to your AI when they ask about something on screen."}
       </p>
       <div className="flex flex-wrap gap-1.5 popup-tight:contents">
-        <Button size="xs" onClick={() => meetingTab("connect")}>
+        <OfferButton main={!pick} press={() => meetingTab("connect")}>
           {problem ? "Try again" : "Use it"}
-        </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          className="popup-tight:hidden"
-          onClick={() => choose(true)}
-        >
-          Choose another
-        </Button>
+        </OfferButton>
+        <OfferButton main={pick} press={() => choose(true)}>
+          {pick ? "Choose" : "Choose another"}
+        </OfferButton>
       </div>
     </section>
   );
@@ -141,7 +160,7 @@ function offerOf({ offer, problem }: LiveMeetingOptions) {
     return <Offer title={offer.title} {...(problem ? { problem } : {})} />;
   return problem ? (
     <div className="shrink-0">
-      <SightFix problem={{ message: problem, fix: "choose-source" }} />
+      <SightFix problem={{ ...problem, fix: "choose-source" }} />
     </div>
   ) : null;
 }
@@ -152,14 +171,12 @@ export function MeetingBar() {
   const options = useLiveValue((view) => view.meetingOptions);
   const paused = useLiveValue((view) => view.session?.status !== "active");
   if (options?.connecting) return <Connecting />;
-  const state = meeting ? (
-    <Connected meeting={meeting} />
-  ) : options && !paused ? (
-    offerOf(options)
-  ) : null;
+  // A meeting that is gone for now leaves room for another that is open.
+  const open = options && !paused && (!meeting || options.offer);
   return (
     <>
-      {state}
+      {meeting ? <Connected meeting={meeting} /> : null}
+      {open ? offerOf(options) : null}
       {options?.soundHint ? (
         <p role="status" className="shrink-0 text-xs text-foreground-soft">
           {options.soundHint}

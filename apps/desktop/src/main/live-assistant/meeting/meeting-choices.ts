@@ -1,29 +1,20 @@
 import type {
   LiveAudioApplication,
+  LiveMeetingApp,
   LiveMeetingOptions,
+  LiveSightProblem,
   LiveTabCounts,
 } from "@nestor/contracts";
 import { meetingWindows, type MeetingTarget } from "@nestor/os-integration";
-import { app, systemPreferences } from "electron";
+import { systemPreferences } from "electron";
 import { randomUUID } from "node:crypto";
-import path from "node:path";
+import { meetingHelper } from "./meeting-helper";
 import {
   friendlyName,
   provider,
   windowOrder,
   windowRow,
 } from "./window-details";
-
-export function meetingHelper() {
-  if (process.platform !== "win32" && process.platform !== "darwin")
-    throw new Error("Meeting windows require macOS or Windows.");
-  return path.join(
-    app.isPackaged
-      ? process.resourcesPath
-      : path.join(app.getAppPath(), "dist"),
-    process.platform === "win32" ? "meeting-window.exe" : "meeting-window",
-  );
-}
 
 /** Windows that look like a meeting, without asking for any permission. */
 async function discover() {
@@ -38,17 +29,20 @@ async function discover() {
 export class MeetingChoices {
   private generation = 0;
   private listed = new Map<string, MeetingTarget>();
-  private found: string | undefined;
+  private found: LiveMeetingApp | undefined;
   private dismissed = false;
   private connecting = false;
-  private problem: string | undefined;
+  private problem: LiveSightProblem | undefined;
   private soundHint: string | undefined;
   constructor(
     private readonly publish: (options: LiveMeetingOptions) => void,
   ) {}
   state(): LiveMeetingOptions {
     return {
-      offer: this.found && !this.dismissed ? { title: this.found } : null,
+      offer:
+        this.found && !this.dismissed
+          ? { title: friendlyName(this.found) }
+          : null,
       connecting: this.connecting,
       ...(this.problem ? { problem: this.problem } : {}),
       ...(this.soundHint ? { soundHint: this.soundHint } : {}),
@@ -58,6 +52,10 @@ export class MeetingChoices {
     const before = JSON.stringify(this.state());
     apply();
     if (JSON.stringify(this.state()) !== before) this.publish(this.state());
+  }
+  /** The app of the meeting "Use it" is about. */
+  offered() {
+    return this.dismissed ? undefined : this.found;
   }
   busy() {
     return this.connecting;
@@ -70,12 +68,12 @@ export class MeetingChoices {
   /** Keeps looking during the call: people often join after pressing Start. */
   async scan(tabs: LiveTabCounts | undefined) {
     const { generation } = this;
-    const [tab] = Object.keys(tabs ?? {});
+    const [tab] = Object.keys(tabs ?? {}) as LiveMeetingApp[];
     const window = tab ? undefined : (await discover())[0];
     if (generation !== this.generation) return;
     const app = tab ?? (window && provider(window));
     this.change(() => {
-      this.found = app ? friendlyName(app) : undefined;
+      this.found = app;
     });
   }
   start() {
@@ -84,11 +82,17 @@ export class MeetingChoices {
       this.problem = undefined;
     });
   }
-  finish(problem?: string) {
+  finish(problem?: LiveSightProblem) {
     this.change(() => {
       this.connecting = false;
       this.problem = problem;
       if (!problem) this.found = undefined;
+    });
+  }
+  /** The meeting of this call is in sight, so no other is offered. */
+  withdraw() {
+    this.change(() => {
+      this.found = undefined;
     });
   }
   dismiss() {

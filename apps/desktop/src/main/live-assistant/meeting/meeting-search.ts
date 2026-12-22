@@ -1,3 +1,4 @@
+import { wantedAgain } from "./call-link";
 import { soundHint } from "./meeting-browser";
 import type { MeetingParts } from "./meeting-recovery";
 
@@ -26,7 +27,13 @@ export class MeetingSearch {
     // Open for the whole call, so a click in the browser always works.
     await standby.refresh(browser.audio);
     this.hint();
-    if (this.offers() && !source.title && !chooser.busy())
+    if (chooser.busy()) return;
+    if (source.insteadOf)
+      return void (await standby.connect(
+        browser.audio,
+        wantedAgain(source.insteadOf),
+      ));
+    if (this.offers() && (!source.title || source.missing))
       await chooser.scan(standby.counts);
   }
   hint() {

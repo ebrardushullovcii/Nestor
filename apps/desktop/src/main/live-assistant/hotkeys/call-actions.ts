@@ -1,9 +1,14 @@
-import type { LiveHotkeyAction, LiveSound } from "@nestor/contracts";
+import type {
+  LiveHotkeyAction,
+  LiveSound,
+  LiveSoundState,
+} from "@nestor/contracts";
 import type { LiveAssistant } from "@nestor/live-assistant";
 import type { EventBroadcast } from "../event-broadcast";
 import type { PopupWindow } from "../popup/popup-window";
 
 interface CallActions {
+  readonly ending: () => boolean;
   readonly core: LiveAssistant;
   readonly broadcast: EventBroadcast;
   readonly popup: PopupWindow;
@@ -39,19 +44,15 @@ const ACTIONS: Record<
   screenshot_and_answer: (parts) => parts.core.screenshotAndAnswer(""),
 };
 
-/** The worst of both sides: broken, a muted microphone, or only quiet. */
-function soundOf(
-  sound: LiveSound | undefined,
-): "heard" | "quiet" | "muted" | "broken" {
-  if (!sound) return "heard";
-  const { me, them, captions } = sound;
-  const states = [me.problem?.state, them.problem?.state, captions?.state];
-  if (
-    ["lost", "reconnecting", "stopped"].some((s) => states.some((x) => x === s))
-  )
-    return "broken";
-  if (states.includes("muted")) return "muted";
-  return states.some(Boolean) ? "quiet" : "heard";
+const WORST_FIRST: readonly LiveSoundState[] = [
+  ...(["lost", "reconnecting", "stopped", "unread", "muted"] as const),
+  ...(["behind", "starting", "silent", "quiet"] as const),
+];
+/** The worst of both sides and the captions. */
+function soundOf(sound: LiveSound | undefined): LiveSoundState | "heard" {
+  const { me, them, captions } = sound ?? {};
+  const states = [me?.problem?.state, them?.problem?.state, captions?.state];
+  return WORST_FIRST.find((state) => states.includes(state)) ?? "heard";
 }
 
 /** The running call as the menu bar and tray show it. */
@@ -65,6 +66,7 @@ export function runningCall(
   const run = (action: LiveHotkeyAction) =>
     void runAction(parts, action).catch(() => broadcast.reveal());
   return {
+    ending: parts.ending(),
     paused: session.status === "paused",
     sound: soundOf(core.getState().sound),
     popupShown: popup.visible(),
@@ -78,5 +80,7 @@ export async function runAction(
   parts: CallActions,
   action: LiveHotkeyAction,
 ): Promise<void> {
+  if (parts.ending() && action !== "toggle_popup" && action !== "toggle_layer")
+    throw new Error("The call is ending.");
   await ACTIONS[action](parts);
 }

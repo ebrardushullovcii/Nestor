@@ -95,7 +95,13 @@ export function rememberBounds(
     if (!timer) return;
     clearTimeout(timer);
     timer = undefined;
-    if (!window.isDestroyed()) onBounds(window.getBounds());
+    if (window.isDestroyed()) return;
+    try {
+      onBounds(window.getBounds());
+    } catch (error) {
+      // Its place is not worth stopping a call, or the end of one.
+      console.error("[Popup] Couldn’t save where it is.", error);
+    }
   };
   const save = () => {
     clearTimeout(timer);

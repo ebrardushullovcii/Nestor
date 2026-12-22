@@ -1,13 +1,8 @@
 import { z } from "zod";
-import { NonEmptyStringSchema } from "../base";
 import type { LiveSession } from "./session";
 
-export const LIVE_HISTORY_LIMITS = {
-  sessions: 25,
-  lines: 100,
-  turns: 20,
-} as const;
-const offset = z.number().int().nonnegative().safe();
+/** Calls in one page of the history. */
+export const LIVE_HISTORY_PAGE = 25;
 export const LiveHistoryQuerySchema = z.object({
   filter: z.string().trim().max(400),
   job: z
@@ -17,20 +12,9 @@ export const LiveHistoryQuerySchema = z.object({
       title: z.string(),
     })
     .nullable(),
-  offset,
+  offset: z.number().int().nonnegative().safe(),
 });
 export type LiveHistoryQuery = z.infer<typeof LiveHistoryQuerySchema>;
-
-const page = z.object({
-  lines: offset,
-  turns: offset,
-  only: z.enum(["lines", "turns"]).optional(),
-});
-export type LiveReviewPage = z.infer<typeof page>;
-export const LiveReviewRequestSchema = z.object({
-  sessionId: NonEmptyStringSchema,
-  page: page.optional(),
-});
 
 /** What a finished call still lacks. */
 export type LiveCallNeed = "cut-off" | "summary" | "follow-up";

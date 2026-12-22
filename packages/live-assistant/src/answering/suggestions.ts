@@ -1,10 +1,7 @@
 import type { LiveSuggestion, LiveSuggestionPicture } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { OwnSpeech } from "../transcription/own-speech";
-import {
-  speechGapMs,
-  type Utterance,
-} from "../transcription/utterance-grouper";
+import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 
 export type Suggestions = ReturnType<typeof createSuggestions>;
 

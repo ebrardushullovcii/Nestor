@@ -1,5 +1,5 @@
 import { LIVE_MISSING_SOUND, type LiveTranscriptLine } from "@nestor/contracts";
-import { clockTime } from "../shell/clock-time";
+import { formatTime } from "@renderer/lib/format-date";
 import { SpeakerEdit } from "./speaker-edit";
 import { memo, useEffect, useRef } from "react";
 import { cva } from "class-variance-authority";
@@ -106,7 +106,7 @@ function Speaker({
   name?: string | undefined;
   at?: string;
 }) {
-  const time = clockTime(at);
+  const time = formatTime(at);
   return (
     <div className="flex items-baseline gap-2 text-xs">
       <span className={speakerVariants({ speaker })}>

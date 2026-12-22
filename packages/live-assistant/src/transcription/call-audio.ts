@@ -1,23 +1,25 @@
 import type {
   LiveAudioChunkInput,
-  LiveCaptionDelay,
   LiveTranscriptLine,
 } from "@nestor/contracts";
 import { speechLink, storeGap, storeLine } from "./transcript-lines";
 import { correctSpelling } from "./vocabulary";
+import type { soundHealth } from "./sound-health";
 import { overlapOutput } from "./overlap-output";
 import { createLiveCaptions } from "./live-captions";
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import type { TranscribedChunk } from "./transcribed-chunk";
-import { createUtteranceGrouper, type Utterance } from "./utterance-grouper";
+import { theirPhrases, type Utterance } from "./their-phrases";
 
 /** Audio in; transcript lines and finished utterances from them out. */
 export interface CallAudio {
   readonly resetMicrophone: () => void;
   readonly showPending: (text: string) => void;
   readonly preview: () => string;
+  /** The same words are shown elsewhere, until they go on. */
+  readonly hidePreview: () => void;
   readonly receive: (chunk: LiveAudioChunkInput) => void;
   /** Ends what they are saying now and returns it, for "answer now". */
   readonly takeOpen: () => Utterance | null;
@@ -37,7 +39,7 @@ interface CallAudioDeps {
   readonly onUtterance: (utterance: Utterance) => void;
   /** The person said something themselves. */
   readonly onOwn: (line: LiveTranscriptLine) => void;
-  readonly onDelay: (delay: LiveCaptionDelay | null) => void;
+  readonly sound: Pick<ReturnType<typeof soundHealth>, "delayed" | "unread">;
 }
 
 function wanted(
@@ -59,7 +61,7 @@ export function createCallAudio(
     services,
     deps,
   );
-  const utterances = createUtteranceGrouper(services, onUtterance, preview);
+  const utterances = theirPhrases(services, onUtterance, preview);
 
   const correct = correctSpelling(services);
   let finishing = false;
@@ -95,7 +97,8 @@ export function createCallAudio(
     settled,
     preview,
     speaking: deps.onSpeaking,
-    delay: deps.onDelay,
+    delay: deps.sound.delayed,
+    unread: deps.sound.unread,
     missing: (span) => storeGap(services, deps.session, span),
   });
 
@@ -111,6 +114,7 @@ export function createCallAudio(
     retry: captions.retry,
     showPending,
     preview: read,
+    hidePreview: () => preview(""),
     takeOpen() {
       output.flush();
       preview("");

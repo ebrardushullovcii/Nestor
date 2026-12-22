@@ -178,8 +178,5 @@ port.onMessage.addListener((raw) => {
     case "capture":
       void screenshot(message).catch(stop);
       break;
-    case "stop":
-      stop();
-      break;
   }
 });

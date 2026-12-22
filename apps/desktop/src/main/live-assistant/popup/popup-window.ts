@@ -20,6 +20,8 @@ export interface PopupWindow {
   /** The window with the chat box for a button pressed in any of them. */
   readonly chatFor: (sender: WebContents) => WebContents;
   readonly visible: () => boolean;
+  /** There are pinned notes. */
+  readonly pinned: () => boolean;
   readonly show: () => void;
   readonly toggle: () => void;
   readonly apply: (settings: PopupSettings) => void;
@@ -36,12 +38,13 @@ interface PopupDeps {
   readonly currentDir: string;
   readonly settings: PopupSettings;
   readonly onBounds: (bounds: Rectangle) => void;
+  readonly onChanged: (now: Windows) => void;
   /** Live Assistant's settings in the main window. */
   readonly openSettings: (section: LiveSettingsSection) => void;
 }
 
 function popupCommands(
-  { entries, layer }: ReturnType<typeof createRegistry>,
+  { entries, layer }: Registry,
   {
     toolbar,
     openSettings,
@@ -61,10 +64,39 @@ function popupCommands(
   };
 }
 
+interface Windows {
+  readonly shown: boolean;
+  readonly pinned: boolean;
+}
+function tellChanges(
+  tell: (now: Windows) => void,
+  shown: () => boolean,
+  pinned: () => boolean,
+) {
+  let last: Windows = { shown: false, pinned: false };
+  return () => {
+    const now = { shown: shown(), pinned: pinned() };
+    if (now.shown === last.shown && now.pinned === last.pinned) return;
+    last = now;
+    tell(now);
+  };
+}
+
+type Registry = ReturnType<typeof createRegistry>;
+function closeWindows({ entries }: Registry, closePins: boolean) {
+  for (const { window, pinned } of entries.values()) {
+    if ((!pinned || closePins) && !window.isDestroyed()) window.destroy();
+  }
+}
+
 export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
-  const registry = createRegistry(deps);
   let live: BrowserWindow | null = null;
+  const visible = () => !!toolbar.window()?.isVisible();
+  const pinned = () =>
+    [...registry.entries.values()].some((entry) => entry.pinned);
+  const changed = tellChanges(deps.onChanged, visible, pinned);
+  const registry = createRegistry({ ...deps, changed });
   const toolbar = new PopupToolbar(registry, () => live);
   let flushBounds: (() => void) | undefined;
   const pins = createPinWindows((grouped) => {
@@ -86,17 +118,13 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       toolbar.close();
       flushBounds = undefined;
       registry.want(false);
+      changed();
     });
-  }
-  const visible = () => !!toolbar.window()?.isVisible();
-  function closeWindows(closePins: boolean) {
-    for (const { window, pinned } of registry.entries.values()) {
-      if ((!pinned || closePins) && !window.isDestroyed()) window.destroy();
-    }
   }
   return {
     bounds: () => (visible() ? toolbar.window()?.getBounds() : undefined),
     visible,
+    pinned,
     chatFor(sender) {
       if (!live || !toolbar.owns(sender.id)) return sender;
       toolbar.reveal();
@@ -132,11 +160,11 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     endCall(closePins = true) {
       registry.want(false);
       flushBounds?.();
-      closeWindows(closePins);
+      closeWindows(registry, closePins);
       registry.setHidden(false);
     },
     close() {
-      closeWindows(true);
+      closeWindows(registry, true);
       registry.setHidden(false);
     },
   };

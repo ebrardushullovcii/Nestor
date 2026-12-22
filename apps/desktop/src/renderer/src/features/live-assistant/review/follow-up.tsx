@@ -1,8 +1,9 @@
 import type { LiveSessionRecord } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { CopyMessage } from "../answering/copy-message";
+import { CopyMessage } from "../conversation/copy-message";
 import { AiAction } from "../shell/ai-action";
+import { failureText } from "../shell/attempt";
 
 /** The follow-up email: written on request, edited here, kept with the call. */
 export function FollowUp({ record }: { record: LiveSessionRecord }) {
@@ -18,11 +19,7 @@ export function FollowUp({ record }: { record: LiveSessionRecord }) {
     try {
       edit(await bridge.draftEmail(session.id));
     } catch (reason) {
-      fail(
-        reason instanceof Error
-          ? reason.message
-          : "Couldn’t write the email. Try again.",
-      );
+      fail(failureText(reason, "Couldn’t write the email. Try again."));
     } finally {
       pending(false);
     }

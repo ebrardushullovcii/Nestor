@@ -1,16 +1,18 @@
 import { interviewTimeline } from "@nestor/live-assistant";
 import type { LiveSessionRecord } from "@nestor/contracts";
-import { useEffect, useMemo, useState } from "react";
-import { Button } from "@renderer/components/ui/button";
-import { hasInterviewer, heardLabel } from "../answering/asked-by";
-import { CopyMessage } from "../answering/copy-message";
-import { HeardQuestion } from "../answering/heard-question";
-import { TurnCard } from "../session/turn-card";
-import { clockTime } from "../shell/clock-time";
-import { LoadingNote } from "../shell/loading-note";
+import { useMemo } from "react";
+import { cn } from "@renderer/lib/cn";
+import { formatTime } from "@renderer/lib/format-date";
+import { hasInterviewer, heardLabel } from "../conversation/asked-by";
+import { CopyMessage } from "../conversation/copy-message";
+import { HeardQuestion } from "../conversation/heard-question";
+import { TurnCard } from "../conversation/turn-card";
 
 type Exchange = ReturnType<typeof interviewTimeline>[number];
 type Session = LiveSessionRecord["session"];
+
+const answered = ({ ai }: Exchange) =>
+  ai.some((turn) => turn.status !== "skipped");
 
 /** One name only when everyone who spoke here has that name. */
 function speakerName({ them }: Exchange) {
@@ -28,19 +30,55 @@ function spokenText({ them }: Exchange, name: string | undefined) {
     .join(" ");
 }
 
-function Theirs({ entry, session }: { entry: Exchange; session: Session }) {
+/** What someone said: plain text, so the questions and answers stand out. */
+function Said(props: {
+  /** Left out while the same person goes on. */
+  label: string | null;
+  at: string;
+  text: string;
+  copy?: boolean;
+}) {
+  const { label, at, text } = props;
+  return (
+    <div className="group/message grid gap-0.5 text-(length:--text-small) leading-5">
+      {label ? (
+        <p className="text-xs text-foreground-soft">
+          <span className="font-semibold">{label}</span>{" "}
+          <time dateTime={at} className="tabular-nums">
+            {"· " + formatTime(at)}
+          </time>
+        </p>
+      ) : null}
+      <div className="flex items-start gap-1">
+        <p className="min-w-0">{text}</p>
+        {props.copy ? <CopyMessage text={text} kind="question" reveal /> : null}
+      </div>
+    </div>
+  );
+}
+
+function Theirs(props: {
+  entry: Exchange;
+  previous: Exchange | undefined;
+  session: Session;
+}) {
+  const { entry, previous, session } = props;
   const first = entry.them[0];
   if (!first) return null;
   const name = speakerName(entry);
-  const asked = entry.ai.some((turn) => turn.status !== "skipped");
   const text = spokenText(entry, name);
+  if (!answered(entry))
+    return (
+      <Said
+        copy
+        label={goesOn(entry, previous) ? null : (name ?? "They") + " said"}
+        at={first.startedAt}
+        text={text}
+      />
+    );
   return (
     <HeardQuestion
-      label={
-        asked
-          ? heardLabel(name, hasInterviewer(session))
-          : (name ?? "They") + " said"
-      }
+      label={heardLabel(name, hasInterviewer(session))}
       at={first.startedAt}
       text={text}
       aside={<CopyMessage text={text} kind="question" reveal />}
@@ -48,32 +86,33 @@ function Theirs({ entry, session }: { entry: Exchange; session: Session }) {
   );
 }
 
-function Mine({ entry }: { entry: Exchange }) {
-  const first = entry.me[0];
-  if (!first) return null;
+/** The same speaker's next words, with nothing in between. */
+function goesOn(entry: Exchange, previous: Exchange | undefined) {
   return (
-    <div className="grid gap-0.5 text-(length:--text-small) leading-5">
-      <p className="text-xs text-foreground-soft">
-        <span className="font-semibold">You said</span>{" "}
-        <time dateTime={first.startedAt} className="tabular-nums">
-          {"· " + clockTime(first.startedAt)}
-        </time>
-      </p>
-      <p>{entry.me.map((line) => line.text).join(" ")}</p>
-    </div>
+    !!previous?.them.length &&
+    !previous.me.length &&
+    !previous.ai.length &&
+    speakerName(previous) === speakerName(entry)
   );
 }
 
-function ExchangeCard({
-  entry,
-  session,
-}: {
+function ExchangeRow(props: {
   entry: Exchange;
+  previous: Exchange | undefined;
   session: Session;
 }) {
+  const { entry, previous, session } = props;
+  const mine = entry.me[0];
   return (
-    <li className="grid min-w-0 gap-3">
-      <Theirs entry={entry} session={session} />
+    <li
+      className={cn(
+        "grid min-w-0 scroll-mt-14 gap-3",
+        answered(entry)
+          ? "py-3 first:pt-0"
+          : goesOn(entry, previous) && "-mt-2",
+      )}
+    >
+      <Theirs entry={entry} previous={previous} session={session} />
       {entry.ai.map((turn) => (
         <TurnCard
           key={turn.id}
@@ -83,65 +122,30 @@ function ExchangeCard({
           interviewer={hasInterviewer(session)}
         />
       ))}
-      <Mine entry={entry} />
+      {mine ? (
+        <Said
+          label="You said"
+          at={mine.startedAt}
+          text={entry.me.map((line) => line.text).join(" ")}
+        />
+      ) : null}
     </li>
   );
 }
 
-const pageSize = 20;
-/** Independently paged answers and transcript cannot be safely zipped.
- * Only fetch the complete record on explicit timeline access for long calls. */
-export function InterviewTimeline({ record }: { record: LiveSessionRecord }) {
-  const { id, lineCount, turnCount } = record.session;
-  const complete =
-    record.lines.length >= lineCount && record.turns.length >= turnCount;
-  const [full, setFull] = useState<LiveSessionRecord | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [limit, setLimit] = useState(pageSize);
-  useEffect(() => {
-    if (complete || failed) return;
-    let active = true;
-    void window.nestor.liveAssistant.getSession(id).then(
-      (result) => {
-        if (!active) return;
-        if (result) setFull(result);
-        else setFailed(true);
-      },
-      () => {
-        if (active) setFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [id, complete, failed]);
-  const data = complete ? record : full;
-  const entries = useMemo(() => (data ? interviewTimeline(data) : []), [data]);
-  if (!data)
-    return failed ? (
-      <Button variant="outline" onClick={() => setFailed(false)}>
-        Retry loading the conversation
-      </Button>
-    ) : (
-      <LoadingNote>Loading the conversation…</LoadingNote>
-    );
+/** The whole call in the order it happened. */
+export function CallTimeline({ record }: { record: LiveSessionRecord }) {
+  const entries = useMemo(() => interviewTimeline(record), [record]);
   return (
-    <section aria-label="Everything" className="grid gap-4">
-      <ol className="grid min-w-0 gap-6">
-        {entries.slice(0, limit).map((entry) => (
-          <ExchangeCard key={entry.id} entry={entry} session={record.session} />
-        ))}
-      </ol>
-      {entries.length > limit ? (
-        <Button
-          size="sm"
-          variant="outline"
-          className="justify-self-start"
-          onClick={() => setLimit((n) => n + pageSize)}
-        >
-          Show more
-        </Button>
-      ) : null}
-    </section>
+    <ol aria-label="Everything" className="grid min-w-0 gap-4">
+      {entries.map((entry, index) => (
+        <ExchangeRow
+          key={entry.id}
+          entry={entry}
+          previous={entries[index - 1]}
+          session={record.session}
+        />
+      ))}
+    </ol>
   );
 }

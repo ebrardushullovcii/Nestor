@@ -5,6 +5,7 @@ import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { useLiveValue } from "../state/live-store";
 import { useDismiss } from "../shell/use-dismiss";
+import { failureText } from "../shell/attempt";
 
 const bridge = () => window.nestor.liveAssistant;
 
@@ -66,9 +67,7 @@ function useWindows(done: () => void) {
       if (!found.length) setError("No open windows found.");
     } catch (reason) {
       setWindows([]);
-      setError(
-        reason instanceof Error ? reason.message : "Couldn’t list windows.",
-      );
+      setError(failureText(reason, "Couldn’t list windows."));
     }
   }, []);
   useEffect(() => void list(), [list]);
@@ -174,7 +173,7 @@ export function WindowList({ close }: { close: () => void }) {
         <div
           data-scroll-gutter="none"
           // Gives way to the answers, a waiting question and the chat box.
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain scroll-edge-shadow [--scroll-edge-inset:0px]"
         >
           <Rows
             label="Meetings"

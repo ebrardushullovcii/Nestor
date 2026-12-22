@@ -9,10 +9,7 @@ import {
   eventStatusLabel,
   isTrackedRoundKind,
 } from "@renderer/features/applications/event-outcome";
-import {
-  formatDate,
-  formatTime,
-} from "@renderer/features/job-finder/lib/format-date";
+import { formatDate, formatTime } from "@renderer/lib/format-date";
 
 /**
  * Pure grouping and wording for the Schedule screen: which entries are past

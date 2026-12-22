@@ -1,9 +1,7 @@
 import { LIVE_MISSING_SOUND } from "@nestor/contracts";
-import { Button } from "@renderer/components/ui/button";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
-import { useHearingProblem } from "../session/hearing-notice";
-import { popupSend } from "./popup-view";
+import { AudioSettings, useHearingProblem } from "../session/hearing-notice";
 
 const SHOWN = 3;
 
@@ -59,14 +57,9 @@ export function RecentTranscript({ off }: { off: boolean }) {
         </p>
       )}
       {off ? (
-        <Button
-          size="xs"
-          variant="secondary"
-          className="justify-self-start"
-          onClick={() => popupSend({ settings: "audio" })}
-        >
-          Open audio settings
-        </Button>
+        <div>
+          <AudioSettings>Open audio settings</AudioSettings>
+        </div>
       ) : null}
     </div>
   );

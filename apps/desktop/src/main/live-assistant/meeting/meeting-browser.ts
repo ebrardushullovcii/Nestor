@@ -6,7 +6,7 @@ import {
 } from "@nestor/contracts";
 import type { TabLabels } from "./meeting-observer";
 import type { ConnectedTab, MeetingLink } from "./call-link";
-import { SHARED_ONLY, tabLost } from "./meeting-problems";
+import { SHARED_ONLY } from "./meeting-problems";
 import type { TabSight } from "./meeting-sight";
 import { meetingTab, type TabView } from "./meeting-tab";
 import { friendlyName } from "./window-details";
@@ -15,11 +15,10 @@ import { friendlyName } from "./window-details";
 export class MeetingBrowser {
   private tab: ReturnType<typeof meetingTab> | undefined;
   private listener: ((samples: Float32Array) => void) | undefined;
-  title: string | undefined;
+  /** The meeting in it, which stays known after the tab is lost. */
+  meeting: ConnectedTab | undefined;
   /** Call audio comes from the meeting tab. */
   audio = false;
-  /** Connected by the click in the browser, which also allows its sound. */
-  everywhere = false;
   note: string | undefined;
   constructor(
     private readonly events: {
@@ -43,9 +42,15 @@ export class MeetingBrowser {
     this.audio = enabled;
     return true;
   }
-  connect(client: MeetingLink, { app, everywhere }: ConnectedTab) {
-    this.title = friendlyName(app);
-    this.everywhere = !!everywhere;
+  get title() {
+    return this.meeting && friendlyName(this.meeting.app);
+  }
+  /** Connected by the click in the browser, which also allows its sound. */
+  get everywhere() {
+    return !!this.tab && !!this.meeting?.everywhere;
+  }
+  connect(client: MeetingLink, meeting: ConnectedTab) {
+    this.meeting = meeting;
     this.note = undefined;
     this.tab = meetingTab(client, {
       track: this.events.track,
@@ -54,7 +59,6 @@ export class MeetingBrowser {
       showing: (view) => this.show(view),
       disconnected: () => {
         this.tab = undefined;
-        this.everywhere = false;
         this.note = undefined;
         this.events.sight("gone");
       },
@@ -67,9 +71,8 @@ export class MeetingBrowser {
   clear() {
     this.tab?.close();
     this.tab = undefined;
-    this.title = undefined;
+    this.meeting = undefined;
     this.note = undefined;
-    this.everywhere = false;
   }
   configure(settings: LiveTabSettings) {
     this.tab?.configure(settings);
@@ -77,9 +80,9 @@ export class MeetingBrowser {
   sampleFor(bytes: Uint8Array) {
     return this.tab?.sampleFor(bytes);
   }
+  /** Nothing while the tab is lost. */
   capture(options: { sample: boolean; whole: boolean }) {
-    if (!this.tab) throw tabLost();
-    return this.tab.capture(options);
+    return this.tab?.capture(options);
   }
 }
 

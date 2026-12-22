@@ -1,97 +1,99 @@
-import type { LiveSessionRecord } from "@nestor/contracts";
-import { memo, useState } from "react";
-import { Button } from "@renderer/components/ui/button";
+import type { LiveSessionRecord, LiveTurn } from "@nestor/contracts";
+import { useRef, useState, type RefObject } from "react";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { hasInterviewer } from "../answering/asked-by";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@renderer/components/ui/select";
+import { hasInterviewer } from "../conversation/asked-by";
 import { TranscriptList } from "../session/transcript-list";
-import { TurnCard } from "../session/turn-card";
-import { InterviewTimeline } from "./call-timeline";
-import type { useReview } from "./use-history";
+import { TurnCard } from "../conversation/turn-card";
+import { CallTimeline } from "./call-timeline";
 
-const Answer = memo(TurnCard);
-const Transcript = memo(TranscriptList);
-type Paging = Pick<ReturnType<typeof useReview>, "busy" | "more">;
-
-function Answers({
-  record,
-  busy,
-  more,
-}: { record: LiveSessionRecord } & Paging) {
+function Answers({ record }: { record: LiveSessionRecord }) {
   const interviewer = hasInterviewer(record.session);
   return (
-    <section aria-label="Answers" className="grid gap-6">
+    <ol aria-label="Answers" className="grid gap-6">
       {record.turns.map((turn) => (
-        <Answer review key={turn.id} turn={turn} interviewer={interviewer} />
+        <li key={turn.id} className="min-w-0 scroll-mt-14">
+          <TurnCard review turn={turn} interviewer={interviewer} />
+        </li>
       ))}
-      {record.turns.length < record.session.turnCount ? (
-        <Button
-          size="sm"
-          variant="outline"
-          className="justify-self-start"
-          disabled={busy}
-          onClick={() => more("turns")}
-        >
-          Load more answers
-        </Button>
-      ) : null}
-    </section>
+    </ol>
   );
 }
 
-function Spoken({
-  record,
-  busy,
-  more,
-}: { record: LiveSessionRecord } & Paging) {
+/** Goes straight to one question of a long call. */
+function GoToQuestion(props: {
+  turns: readonly LiveTurn[];
+  list: RefObject<HTMLDivElement | null>;
+}) {
+  const asked = props.turns.filter((turn) => turn.status !== "skipped");
+  if (asked.length < 2) return null;
+  const go = (id: string) =>
+    props.list.current
+      ?.querySelector(`[data-turn-id="${CSS.escape(id)}"]`)
+      ?.closest("li")
+      ?.scrollIntoView();
   return (
-    <section aria-label="What was said" className="grid gap-3">
-      <Transcript lines={record.lines} empty="Nothing was transcribed." />
-      {record.lines.length < record.session.lineCount ? (
-        <Button
-          size="sm"
-          variant="outline"
-          className="justify-self-start"
-          disabled={busy}
-          onClick={() => more("lines")}
-        >
-          Load more
-        </Button>
-      ) : null}
-    </section>
+    <Select value="" onValueChange={go}>
+      <SelectTrigger
+        size="toolbar"
+        aria-label="Go to a question"
+        className="w-52"
+      >
+        <SelectValue placeholder={`Go to a question (${asked.length})`} />
+      </SelectTrigger>
+      <SelectContent position="popper" align="end" className="max-w-120">
+        {asked.map((turn) => (
+          <SelectItem key={turn.id} value={turn.id}>
+            {turn.question || turn.heard || "Screenshot"}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
 /** The whole call in order, or only what was said, or only the answers. */
-export function Conversation(props: { record: LiveSessionRecord } & Paging) {
-  const { lineCount, turnCount } = props.record.session;
+export function Conversation({ record }: { record: LiveSessionRecord }) {
+  const { lines, turns } = record;
   const [show, setShow] = useState<"all" | "said" | "answers">("all");
-  if (!lineCount && !turnCount)
+  const list = useRef<HTMLDivElement>(null);
+  if (!lines.length && !turns.length)
     return (
       <p className="text-sm text-foreground-soft">
         No speech or questions were recorded.
       </p>
     );
   // With only one side there is nothing to filter.
-  const both = lineCount > 0 && turnCount > 0;
-  const view = both ? show : lineCount ? "said" : "answers";
+  const both = lines.length > 0 && turns.length > 0;
+  const view = both ? show : lines.length ? "said" : "answers";
   return (
-    <div className="grid max-w-[80ch] gap-4">
-      {both ? (
-        <SegmentedControl
-          label="Show"
-          className="w-fit"
-          value={show}
-          onValueChange={setShow}
-          options={[
-            { value: "all", label: "Everything" },
-            { value: "said", label: "What was said" },
-            { value: "answers", label: "Answers" },
-          ]}
-        />
+    <div ref={list} className="grid max-w-[80ch] gap-3">
+      <div className="sticky top-0 z-10 -my-2 flex flex-wrap items-center justify-between gap-2 bg-background py-2 empty:hidden">
+        {both ? (
+          <SegmentedControl
+            label="Show"
+            value={show}
+            onValueChange={setShow}
+            options={[
+              { value: "all", label: "Everything" },
+              { value: "said", label: "What was said" },
+              { value: "answers", label: "Answers" },
+            ]}
+          />
+        ) : null}
+        {view === "said" ? null : <GoToQuestion turns={turns} list={list} />}
+      </div>
+      {view === "all" ? <CallTimeline record={record} /> : null}
+      {view === "said" ? (
+        <TranscriptList lines={lines} empty="Nothing was transcribed." />
       ) : null}
-      {view === "all" ? <InterviewTimeline record={props.record} /> : null}
-      {view === "said" ? <Spoken {...props} /> : null}
-      {view === "answers" ? <Answers {...props} /> : null}
+      {view === "answers" ? <Answers record={record} /> : null}
     </div>
   );
 }

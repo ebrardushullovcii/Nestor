@@ -46,11 +46,6 @@ export const LivePracticeSchema = z.object({
 });
 export type LivePractice = z.infer<typeof LivePracticeSchema>;
 
-export interface LiveReadiness {
-  microphone: string;
-  screen: string;
-  shortcuts: string[];
-}
 export interface LiveProgress {
   sessionId: string;
   title: string;
@@ -92,7 +87,6 @@ export interface LiveCoachingBridge {
   draftEmail(sessionId: string): Promise<string>;
   saveFollowUp(input: LiveFollowUp): Promise<void>;
   practice(input: LivePractice): Promise<string>;
-  readiness(): Promise<LiveReadiness>;
   progress(): Promise<LiveProgress[]>;
   reflect(input: LiveReflection): Promise<void>;
 }

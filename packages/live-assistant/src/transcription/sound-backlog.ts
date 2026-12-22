@@ -129,7 +129,6 @@ export function soundBacklog() {
       const oldest = current ?? waiting.find(isPacket);
       return oldest ? Math.max(0, now - Date.parse(oldest.endedAt)) : 0;
     },
-    empty: () => !current && waiting.length === 0,
     clear() {
       unfinished = [];
       waiting = [];

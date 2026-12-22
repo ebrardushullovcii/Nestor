@@ -18,7 +18,7 @@ export function reportCapture(
   { question, sent }: { question: string; sent?: boolean },
 ) {
   services.emit({
-    type: "screenshot-error",
+    type: "problem",
     message: sent ? "Answered without a picture. " + message : message,
     ...(fix ? { fix, question } : {}),
   });

@@ -6,7 +6,7 @@ import { X } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
-import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import { formatDateTime } from "@renderer/lib/format-date";
 
 export function RecentUpdates({
   changes,

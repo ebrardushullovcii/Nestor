@@ -18,7 +18,6 @@ import {
   LiveExportInputSchema,
   LiveHotkeyActionSchema,
   LiveHistoryQuerySchema,
-  LiveReviewRequestSchema,
   LiveJobSearchSchema,
   LiveLinkJobSchema,
   LivePrepareSchema,
@@ -39,7 +38,6 @@ import { soundRoutes } from "./transcription/sound-routes";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
 import { explainInChat } from "./popup/popup-problem";
 import { meetingRoutes } from "./meeting/meeting-routes";
-import { readiness } from "./readiness";
 import { testModel } from "./answering/test-model";
 import { providerRoutes } from "./answering/provider-keys";
 import { listInterviews, searchJobs } from "./job-context-port";
@@ -54,7 +52,6 @@ type Handler = (
 
 type Routed = Exclude<keyof typeof CHANNEL, "event" | "openRound">;
 const HANDLERS: Record<Routed, Handler> = {
-  readiness: (host) => readiness(host.core, host.hotkeys),
   practice: async (host, input) => {
     const p = LivePracticeSchema.parse(input);
     return host.core.practice(await refreshed(p, p.resume && p.jobId));
@@ -136,6 +133,9 @@ const HANDLERS: Record<Routed, Handler> = {
     meeting: host.meeting.state(),
     meetingOptions: host.meeting.choices(),
     layerHidden: host.popup.hidden(),
+    popupShown: host.popup.visible(),
+    pinned: host.popup.pinned(),
+    ending: host.ending(),
   }),
   subscribe: (host, _input, event) => host.broadcast.add(event.sender),
   updateSettings: async (host, input) => {
@@ -169,10 +169,8 @@ const HANDLERS: Record<Routed, Handler> = {
     host.core.dismissSuggestion(NonEmptyStringSchema.parse(input)),
   listSessions: (host, input) =>
     host.core.listSessions(LiveHistoryQuerySchema.optional().parse(input)),
-  getSession: (host, input) => {
-    const { sessionId, page } = LiveReviewRequestSchema.parse(input);
-    return host.core.getSession(sessionId, page);
-  },
+  getSession: (host, input) =>
+    host.core.getSession(NonEmptyStringSchema.parse(input)),
   addNote: (host, input) => {
     host.core.addNote(LiveAddNoteInputSchema.parse(input));
   },

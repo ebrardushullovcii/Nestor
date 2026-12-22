@@ -8,7 +8,7 @@ import {
 import { useState } from "react";
 
 import { cn } from "@renderer/lib/cn";
-import { formatDate } from "@renderer/features/job-finder/lib/format-date";
+import { formatDate } from "@renderer/lib/format-date";
 import { formatHomePercent } from "./home-percent";
 
 // A chart day ("2026-11-02") in the shared date wording, read at local noon
@@ -78,7 +78,10 @@ export function ActivityChart(props: {
     >
       <figcaption className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <HintTip content="The top bars count applications on the day sent. The lower bars count reply emails on the day received. Use the arrow keys to explore each day.">
-          <span tabIndex={0} className="rounded-(--radius-small) text-sm font-semibold text-(--text-headline) focus-ring">
+          <span
+            tabIndex={0}
+            className="rounded-(--radius-small) text-sm font-semibold text-(--text-headline) focus-ring"
+          >
             Sent per day
           </span>
         </HintTip>
@@ -96,17 +99,14 @@ export function ActivityChart(props: {
             data-window-note
           >
             {outsideChart.toLocaleString()} more{" "}
-            {outsideChart === 1 ? "was" : "were"} sent{" "}
-            {windowDays + 1}–{HOME_RECENT_DAYS} days ago: counted in the{" "}
-            {HOME_RECENT_DAYS}-day answered share, before this chart starts.
+            {outsideChart === 1 ? "was" : "were"} sent {windowDays + 1}–
+            {HOME_RECENT_DAYS} days ago: counted in the {HOME_RECENT_DAYS}-day
+            answered share, before this chart starts.
           </span>
         ) : null}
       </figcaption>
 
-      <div
-        aria-hidden
-        className="grid min-w-0 gap-2"
-      >
+      <div aria-hidden className="grid min-w-0 gap-2">
         <Columns
           days={days}
           height="h-16"
@@ -155,13 +155,20 @@ export function ActivityChart(props: {
         </div>
       </div>
 
-      <p aria-live="polite" className="min-h-5 text-xs text-foreground-soft tabular-nums">
+      <p
+        aria-live="polite"
+        className="min-h-5 text-xs text-foreground-soft tabular-nums"
+      >
         {active ? (
           <>
             <span className="font-semibold text-(--text-headline)">
-              {active === days.at(-1) ? `Today (${formatDay(active.day)})` : formatDay(active.day)}:
+              {active === days.at(-1)
+                ? `Today (${formatDay(active.day)})`
+                : formatDay(active.day)}
+              :
             </span>{" "}
-            {active.sent.toLocaleString()} sent · {active.replies.toLocaleString()}{" "}
+            {active.sent.toLocaleString()} sent ·{" "}
+            {active.replies.toLocaleString()}{" "}
             {active.replies === 1 ? "reply" : "replies"}
           </>
         ) : (
@@ -339,7 +346,13 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
               {groups
                 .filter((group) => group.count > 0)
                 .map((group, index, shown) => (
-                  <HintTip key={group.label} content={group.hint ?? `${group.label}: ${group.count.toLocaleString()}`}>
+                  <HintTip
+                    key={group.label}
+                    content={
+                      group.hint ??
+                      `${group.label}: ${group.count.toLocaleString()}`
+                    }
+                  >
                     <div
                       className={cn(
                         "min-w-1",
@@ -408,12 +421,18 @@ export function StandingBar(props: { recent: Record<TrackerStatus, number> }) {
 }
 
 function SingleStandingBar(props: {
-  group: { label: string; fill: string; edge?: string; hint: string | undefined };
+  group: {
+    label: string;
+    fill: string;
+    edge?: string;
+    hint: string | undefined;
+  };
   total: number;
 }) {
   const { group } = props;
   // A hatched mark (withdrawn) uses its edge colour.
-  const solid = group.fill.includes("gradient(") && group.edge ? group.edge : group.fill;
+  const solid =
+    group.fill.includes("gradient(") && group.edge ? group.edge : group.fill;
   return (
     <HintTip content={group.hint}>
       <div

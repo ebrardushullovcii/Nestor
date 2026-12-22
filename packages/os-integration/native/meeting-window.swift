@@ -143,10 +143,10 @@ private func frame(_ node: AXUIElement) -> CGRect? {
 
 // Only dedicated caption-author controls may supply their visible text.
 // Text fields and the actual caption transcript never leave the application.
-private func scan(_ window: AXUIElement, captions: Bool, borders: Bool, zoom: Bool) -> SpeakerCandidates {
+private func scan(_ window: AXUIElement, captions: Bool, zoom: Bool) -> SpeakerCandidates {
     var queue = [window]
     var index = 0
-    var candidates = SpeakerCandidates(captions: captions, borders: borders)
+    var candidates = SpeakerCandidates(captions: captions)
     let start = ProcessInfo.processInfo.systemUptime
     while index < queue.count && ProcessInfo.processInfo.systemUptime - start < 0.45 {
         let node = queue[index]
@@ -159,7 +159,7 @@ private func scan(_ window: AXUIElement, captions: Bool, borders: Bool, zoom: Bo
         for key in keys {
             guard let label: String = attribute(node,key), !label.isEmpty else { continue }
             let presentation = zoom ? zoomPresenter(label, role: role) : nil
-            candidates.inspect(presentation ?? label, authorID: author) { frame(node) }
+            candidates.inspect(presentation ?? label, authorID: author)
             if author { break }
         }
         if queue.count < 400, let children: [AXUIElement] = attribute(node,kAXChildrenAttribute) {
@@ -169,31 +169,27 @@ private func scan(_ window: AXUIElement, captions: Bool, borders: Bool, zoom: Bo
     return candidates
 }
 
-private func observe(_ target: Target, captions: Bool, borders: Bool, watch: inout PresentationWatch) async throws {
+private func observe(_ target: Target, captions: Bool, watch: inout PresentationWatch) throws {
     guard AXIsProcessTrusted() else { try output(["error":"access"]); return }
     let app = AXUIElementCreateApplication(target.pid)
     AXUIElementSetMessagingTimeout(app, 0.15)
     guard let window = accessibilityWindow(target, in: app) else { try output(["error":"ambiguous"]); return }
     let zoom = target.appId == "us.zoom.xos"
-    var candidates = watch.read(zoom: zoom) {
-        autoreleasepool { scan(window, captions: captions, borders: borders, zoom: zoom) }
-    }
-    if candidates.needsImage, #available(macOS 14.0, *), CGPreflightScreenCaptureAccess(),
-       let (image, bounds) = try? await readImage(target, maxEdge: 960, maxScale: 1) {
-        autoreleasepool { candidates.classify(image, window: bounds) }
+    let candidates = watch.read(zoom: zoom) {
+        autoreleasepool { scan(window, captions: captions, zoom: zoom) }
     }
     _ = try selectedWindow(target)
     try output(candidates.sample)
 }
 
 @available(macOS 14.0, *)
-private func readImage(_ target: Target, maxEdge: CGFloat, maxScale: CGFloat) async throws -> (CGImage, CGRect) {
+private func capture(_ target: Target) async throws {
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     guard let window = content.windows.first(where: {
         $0.windowID == target.id && $0.owningApplication?.processID == target.pid
     }) else { throw Unavailable.hidden }
     let config = SCStreamConfiguration()
-    let scale = min(maxScale, maxEdge / max(window.frame.width, window.frame.height, 1))
+    let scale = min(2, 1920 / max(window.frame.width, window.frame.height, 1))
     config.width = max(1,Int(window.frame.width * scale))
     config.height = max(1,Int(window.frame.height * scale))
     config.showsCursor = false
@@ -201,18 +197,13 @@ private func readImage(_ target: Target, maxEdge: CGFloat, maxScale: CGFloat) as
         contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config)
     // A tab can change while the image is taken. Discard it then.
     _ = try selectedWindow(target)
-    return (image, window.frame)
+    write(image)
 }
 
 private func write(_ image: CGImage) {
     guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor:0.85])
     else { exit(2) }
     FileHandle.standardOutput.write(jpeg)
-}
-
-@available(macOS 14.0, *)
-private func capture(_ target: Target) async throws {
-    write(try await readImage(target, maxEdge: 1920, maxScale: 2).0)
 }
 
 private struct Shown: Encodable { let app: String? }
@@ -305,14 +296,12 @@ struct MeetingWindow {
                 return
             }
             guard args[1] == "watch" else { exit(2) }
-            let borders = args.contains("--visual-speaker")
             let captions = args.contains("--caption-names")
-            if borders { _ = NSApplication.shared }
             var watch = PresentationWatch()
             while readLine() != nil {
                 do {
                     let current = try selectedWindow(target)
-                    try await observe(current, captions: captions, borders: borders, watch: &watch)
+                    try observe(current, captions: captions, watch: &watch)
                 } catch let reason as Unavailable {
                     try output(["error": reason.rawValue])
                     if reason == .closed { return }

@@ -1,4 +1,4 @@
-import type { Utterance } from "../transcription/utterance-grouper";
+import type { Utterance } from "../transcription/their-phrases";
 import type { Intent } from "./question-intent";
 
 /** Something they said, from its first pause until it is decided. */
@@ -13,6 +13,8 @@ export interface Said {
 interface Events {
   /** They paused. Often the end, so everything that takes time starts here. */
   readonly start: (said: Said) => void;
+  /** Decided at a pause, with nothing before it still open. They may go on. */
+  readonly early: (speech: Utterance, verdict: Intent) => void;
   readonly changed: () => void;
   /** Finished, but not decided yet. */
   readonly undecided: (speech: Utterance) => void;
@@ -71,6 +73,8 @@ export function speechQueue(on: Events) {
     decide: (said: Said, verdict: Intent) => {
       if (said.signal.aborted) return;
       said.verdict = verdict;
+      if (!said.finished && items[0]?.said === said)
+        on.early(said.speech, verdict);
       advance();
     },
     last: () => items.at(-1)?.said.speech,

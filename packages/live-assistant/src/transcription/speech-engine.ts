@@ -17,6 +17,16 @@ function deferred() {
   return { promise, resolve: () => resolve() };
 }
 
+/** It starts from a timer, where nobody else would notice a failure. */
+function launched(run: Parameters<typeof engineRun>[0]) {
+  try {
+    return engineRun(run);
+  } catch (error) {
+    console.error("[Captions] Couldn’t start.", error);
+    return undefined;
+  }
+}
+
 type Events = SpeechEvents & {
   readonly delay: (delay: LiveCaptionDelay | null) => void;
   /** Words that will never come. */
@@ -47,7 +57,7 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
   function start() {
     clearTimeout(retry);
     retry = undefined;
-    engine = engineRun({
+    engine = launched({
       ...events,
       launch,
       sound,
@@ -59,6 +69,7 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
         delay.working();
       },
     });
+    if (!engine) fail("Captions couldn’t start.");
   }
   function fail(reason: string, now = false) {
     const worked = !!engine?.worked();

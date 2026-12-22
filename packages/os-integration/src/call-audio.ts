@@ -77,7 +77,9 @@ export function captureApplicationAudio(
   child.stderr.setEncoding("utf8").on("data", (text: string) => {
     reason = (reason + text).slice(-1000);
   });
-  child.once("error", (error: NodeJS.ErrnoException) => {
+  // Closing it can fail when the helper is already gone; "close" says why.
+  child.stdin.on("error", () => undefined);
+  child.on("error", (error: NodeJS.ErrnoException) => {
     console.error("[Call audio]", error);
     fail(
       "Can’t hear the chosen app.",

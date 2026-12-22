@@ -3,13 +3,13 @@ import {
   AI_REQUESTS,
   download,
   needs,
-  screenPermission,
   SettingRow,
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
 import { AdvancedSettings, turnedOn } from "./advanced-settings";
+import { PrivacyAccess } from "./privacy-access";
 import { BrowserExtension } from "../meeting/browser-extension";
 import { answerModeHint, QuestionMode } from "../session/question-mode";
 
@@ -34,7 +34,7 @@ export function QuestionSettings(props: {
         <ToggleSetting
           label="Screen questions"
           hint="When they ask about something on screen, a picture of the connected meeting goes to your AI with the question."
-          tags={screenPermission()}
+          footer={<PrivacyAccess page="screen" />}
           checked={questions.screenQuestions}
           onChange={(screenQuestions) => save({ screenQuestions })}
         />
@@ -75,7 +75,7 @@ function AdvancedQuestions({
   return (
     <AdvancedSettings
       note={turnedOn([
-        questions.skipSmallTalk,
+        questions.checkUnclear === "on",
         interviewTools.closingQuestions,
         questions.meetingChat,
         questions.cropPresentation,
@@ -84,10 +84,10 @@ function AdvancedQuestions({
     >
       <ToggleSetting
         label="Check unclear questions"
-        hint="When it isn’t clear whether they asked something, your AI decides. Off, only clear questions count."
+        hint="When it isn’t clear whether they asked something, your AI gets those words and decides. Off, only clear questions count."
         tags={[AI_REQUESTS]}
-        checked={questions.skipSmallTalk}
-        onChange={(skipSmallTalk) => save({ skipSmallTalk })}
+        checked={questions.checkUnclear === "on"}
+        onChange={(on) => save({ checkUnclear: on ? "on" : "off" })}
       />
       <ToggleSetting
         label="Questions to ask them"

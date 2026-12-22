@@ -34,7 +34,7 @@ export function buildAnswerRoute(
     return {
       ok: false,
       label,
-      detail: `No API key is saved for ${preset.label}. Add one in Live Assistant settings › AI model.`,
+      detail: `No API key is saved for ${preset.label}.`,
     };
   return {
     ok: true,

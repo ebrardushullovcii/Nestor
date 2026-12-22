@@ -6,8 +6,8 @@ import {
   ItemDescription,
   ItemTitle,
 } from "@renderer/components/ui/item";
-import type { JobNavigation } from "../shell/job-list";
-import { dateLabel } from "./schedule";
+import { formatDate } from "@renderer/lib/format-date";
+import type { JobNavigation } from "../sidebar/job-list";
 
 const NEEDS: Record<LiveCallNeed, string> = {
   "cut-off": "Cut off before it ended",
@@ -46,7 +46,7 @@ export function CallAttention(props: {
                   {call.title}
                 </ItemTitle>
                 <ItemDescription>
-                  {dateLabel(call.startedAt) + " · " + NEEDS[need]}
+                  {formatDate(call.startedAt) + " · " + NEEDS[need]}
                 </ItemDescription>
               </ItemContent>
               <span className="shrink-0 text-(length:--text-small) font-medium text-primary">

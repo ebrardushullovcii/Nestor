@@ -11,8 +11,13 @@ import type { MeetingLabels } from "@nestor/os-integration";
 import { meetingSignals, speakerSamples } from "./meeting-signals";
 import { NAMES_NEED_ACCESS } from "./meeting-problems";
 
-/** A tab can also tell that a call has only one other person. */
-export type TabLabels = MeetingLabels & { other?: string };
+/** What only a tab can tell. */
+export type TabLabels = MeetingLabels & {
+  /** The only other person in the call. */
+  other?: string;
+  /** Marked as speaking at the same time. */
+  activePair?: readonly string[];
+};
 
 export interface MeetingListeners {
   emit(event: LiveAssistantEvent): void;
@@ -31,16 +36,16 @@ export function signalSettings({ questions, capture }: LiveAssistantSettings) {
     capture.application?.id === LIVE_TAB_AUDIO.id
       ? { participantAudio: true }
       : {}),
-    captionNames: speakerNames,
-    // A colored tile border is a guess, and a wrong name is worse than none.
-    visualSpeaker: false,
     detectSharing: questions.screenQuestions,
     meetingChat: questions.meetingChat,
     cropPresentation: questions.cropPresentation,
+    // For Companion 0.3.0 only.
+    captionNames: speakerNames,
+    visualSpeaker: false as const,
   };
 }
 
-function activePair(data: MeetingLabels, direct?: string[]) {
+function activePair(data: TabLabels, direct?: string[]) {
   if (!data.mixed) return direct;
   return meetingSignals(
     (data.activePair ?? []).map((name) => "Speaking: " + name),
@@ -63,11 +68,8 @@ function voiceOf(
 function speakerLabel(data: TabLabels, options: LiveTabSettings) {
   const explicit = meetingSignals(data.labels ?? []);
   const mixed = explicit.mixed || !!data.mixed;
-  const caption = named(options.captionNames && data.captionName);
-  const name =
-    explicit.speaker ??
-    caption ??
-    named(options.visualSpeaker && data.borderName);
+  const caption = named(options.speakerNames && data.captionName);
+  const name = explicit.speaker ?? caption;
   return {
     sharing:
       !!(options.detectSharing || options.cropPresentation) && explicit.sharing,
@@ -93,7 +95,6 @@ function detailsFor(
     ...(sharing
       ? {
           loading: data.loading,
-          resolution: data.resolution,
           shareId: data.shareId,
           ...(options.speakerNames && who ? { presenter: who } : {}),
         }

@@ -2,8 +2,6 @@ import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
 } from "@nestor/contracts";
-import { Alert, AlertDescription } from "@renderer/components/ui/alert";
-import { Button } from "@renderer/components/ui/button";
 import { QuestionMode } from "../session/question-mode";
 import { AudioSources } from "../settings/capture-settings";
 import {
@@ -12,22 +10,15 @@ import {
   type SaveSettings,
 } from "../settings/setting-fields";
 import { SpeechModel } from "../settings/speech-options";
-import type { LiveSettingsSection } from "@nestor/contracts";
 
 export interface SetupProps {
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
-  configure: (id: LiveSettingsSection) => void;
 }
 
 /** What the call will hear, in one phrase, and whether that needs a look. */
-export function audioLabel({
-  settings,
-  status,
-}: Pick<SetupProps, "settings" | "status">) {
+export function audioLabel({ settings }: Pick<SetupProps, "settings">) {
   const { microphone, systemAudio, application } = settings.capture;
-  if (!status.transcription.ready)
-    return { text: "Set up audio to listen", warning: true };
   const call = systemAudio ? (application?.label ?? "all call audio") : null;
   const sources = [microphone && "your microphone", call].filter(Boolean);
   return sources.length
@@ -61,24 +52,11 @@ export function SetupAudio({
 
 export function SetupAnswers({
   settings,
-  status,
   save,
-  configure,
-}: SetupProps & { save: SaveSettings }) {
-  const { ready, detail, label } = status.answer;
+}: Pick<SetupProps, "settings"> & { save: SaveSettings }) {
   return (
-    <SettingsSection title="Answers" detail={ready ? label : null}>
+    <SettingsSection title="Answers">
       <div className="grid gap-3 pb-3">
-        {!ready ? (
-          <Alert variant="warning">
-            <AlertDescription>
-              {detail}
-              <Button variant="link" onClick={() => configure("model")}>
-                Set up an AI model
-              </Button>
-            </AlertDescription>
-          </Alert>
-        ) : null}
         <QuestionMode mode={settings.questions.mode} />
       </div>
       <ToggleSetting

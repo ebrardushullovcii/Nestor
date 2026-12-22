@@ -1,6 +1,11 @@
 import { LiveTabCountsSchema, type LiveTabCounts } from "@nestor/contracts";
 import { loadCompanionRelay } from "../../services/browser/companion/load-companion-relay";
-import { callLink, type ConnectedTab, type MeetingLink } from "./call-link";
+import {
+  callLink,
+  type ConnectedTab,
+  type MeetingLink,
+  type WantedTab,
+} from "./call-link";
 import { OLD_EXTENSION } from "./meeting-problems";
 
 /** Longer than the browser needs to open a tab for pictures. */
@@ -84,10 +89,12 @@ export class MeetingStandby {
     if (generation !== this.generation) link.close();
   }
   /** Asks for the meeting tab. False when there is none to connect. */
-  async connect(audio: boolean) {
+  async connect(audio: boolean, wanted: WantedTab) {
     await this.refresh(audio);
     const { link } = this;
     if (!link || !this.counts) return false;
+    // It would take any meeting for the one that was lost.
+    if (wanted.lost && this.outdated) return false;
     this.settle(false);
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => this.settle(false), CONNECT_MS);
@@ -95,7 +102,7 @@ export class MeetingStandby {
         clearTimeout(timer);
         resolve(connected);
       };
-      link.connect().catch(() => this.settle(false));
+      link.connect(wanted).catch(() => this.settle(false));
     });
   }
   private settle(connected: boolean) {

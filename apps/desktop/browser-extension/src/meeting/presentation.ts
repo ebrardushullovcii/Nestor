@@ -63,7 +63,7 @@ function meetPresentation(node: Element, remote: string) {
     if (control.closest(selector) !== tile) continue;
     // Which control the tile carries depends on its layout and on hover.
     const match =
-      /^(?:don['’]t watch|(?:un)?pin|more options for|more actions for|zoom in(?:to| on)?|expand|maximize|open) (.+?)['’]s presentation\b/iu.exec(
+      /^(?:don['’]t watch|(?:un)?pin|mute|more options for|more actions for|zoom in(?:to| on)?|expand|maximize|open) (.+?)['’]s presentation\b/iu.exec(
         control.getAttribute("aria-label")!,
       );
     if (match && nameOf(match[1]) === remote) return true;

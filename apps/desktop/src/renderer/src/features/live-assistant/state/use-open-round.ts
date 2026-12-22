@@ -21,7 +21,10 @@ export function useOpenRound(
   const settings = params.get("settings");
   useEffect(() => {
     if (!settings && (!round || schedule.status === "loading")) return;
-    if (settings) openSettings(LiveSettingsSectionSchema.parse(settings));
+    if (settings)
+      openSettings(
+        LiveSettingsSectionSchema.catch("questions").parse(settings),
+      );
     const entry =
       round && schedule.entries.find((e) => LiveInterviewKey(e) === round);
     if (entry) open(entry);

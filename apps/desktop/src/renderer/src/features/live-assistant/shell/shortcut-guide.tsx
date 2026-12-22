@@ -47,13 +47,13 @@ export function ShortcutGuide(props: {
               {
                 rowId: "help",
                 label: "Show keyboard shortcuts",
-                scope: "Outside text fields, controls, and dialogs",
+                scope: "When you’re not typing",
                 combos: [["?"]],
               },
               {
                 rowId: "sidebar",
                 label: "Show or hide the sidebar",
-                scope: "Wide layout only, outside overlays and text fields",
+                scope: "When you’re not typing, in a wide window",
                 combos: [shortcutKeys("CmdOrCtrl+B", platform)],
               },
             ],

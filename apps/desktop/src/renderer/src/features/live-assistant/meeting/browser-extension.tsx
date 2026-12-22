@@ -39,7 +39,7 @@ function stateOf(status: CompanionStatus) {
         }
       : {
           label: "Connected to " + name,
-          hint: "Pictures come from the meeting tab. Nothing else to do.",
+          hint: "Pictures come from the meeting tab. To see it from behind other tabs, click the Nestor icon on that tab once.",
           connected: true,
         };
   if (browser)

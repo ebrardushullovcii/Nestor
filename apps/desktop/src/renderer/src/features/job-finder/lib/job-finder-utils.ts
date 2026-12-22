@@ -13,7 +13,7 @@ import type {
   SourceDebugRunRecord,
 } from "@nestor/contracts";
 import { isDeclinedReadyError } from "./application-work-state";
-import { formatDate, formatDateTime } from "./format-date";
+import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 import type {
   BadgeTone,
   BooleanSelectValue,

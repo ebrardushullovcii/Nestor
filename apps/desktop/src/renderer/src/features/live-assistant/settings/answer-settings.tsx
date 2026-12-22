@@ -15,7 +15,9 @@ import {
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
+import { modelLabel, useModelChoices } from "../models/model-choices";
 import { ModelPicker } from "./model-picker";
+import { failureText } from "../shell/attempt";
 
 const tasks = [
   { value: "chat", label: "Chat" },
@@ -61,8 +63,7 @@ function ModelTest({
         firstTextMs === null ? "" : ` · First text in ${firstTextMs} ms`;
       setResult(`${label}${first} · ${latencyMs} ms total`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setProblem(message);
+      setProblem(failureText(error));
     } finally {
       setBusy(false);
     }
@@ -152,6 +153,7 @@ function ProviderSettings({ settings, status, save }: AnswerProps) {
   const [task, setTask] = useState<LiveModelTask>("chat");
   const { answer } = settings;
   const chat = LiveModelSettingsSchema.parse(answer);
+  const { choices } = useModelChoices(false, chat.model);
   const override = task === "chat" ? null : answer[task];
   const selected = override ?? chat;
   const route =
@@ -165,7 +167,7 @@ function ProviderSettings({ settings, status, save }: AnswerProps) {
       key={JSON.stringify([task, selected])}
       task={task}
       route={route}
-      model={selected.model}
+      model={modelLabel(selected.model, choices)}
     />
   );
   return (
@@ -187,7 +189,7 @@ function ProviderSettings({ settings, status, save }: AnswerProps) {
         {task !== "chat" ? (
           <ToggleSetting
             label="Use chat model"
-            hint={chat.model}
+            hint={modelLabel(chat.model, choices)}
             checked={!override}
             onChange={(inherit) =>
               save({ answer: { [task]: inherit ? null : chat } })

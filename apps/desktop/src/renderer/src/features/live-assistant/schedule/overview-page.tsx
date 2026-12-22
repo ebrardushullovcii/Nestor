@@ -10,7 +10,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@renderer/components/ui/empty";
-import type { JobNavigation } from "../shell/job-list";
+import type { JobNavigation } from "../sidebar/job-list";
 import { LoadingNote } from "../shell/loading-note";
 import { CallAttention } from "./call-attention";
 import { MonthNumbers } from "./month-numbers";
@@ -153,7 +153,7 @@ export function OverviewPage(nav: JobNavigation) {
   const broken = failed || status === "error";
   return (
     <div className="screen-scroll-area min-h-0 flex-1 overflow-y-auto p-4 pr-2">
-      <div className="mx-auto grid min-w-0 max-w-260 gap-6">
+      <div className="grid min-w-0 max-w-260 gap-6">
         <PageHeader
           title="Overview"
           description="Your next interview, and what your calls still need."

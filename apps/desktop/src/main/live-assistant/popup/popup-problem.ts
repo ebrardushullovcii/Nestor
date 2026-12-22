@@ -21,7 +21,7 @@ export async function explainInChat(
     const chat = popup.chatFor(sender);
     if (chat === sender || chat.isDestroyed()) throw error;
     const event: LiveAssistantEvent = {
-      type: "screenshot-error",
+      type: "problem",
       message: plainFailure(error),
     };
     chat.send(LIVE_ASSISTANT_CHANNELS.event, event);

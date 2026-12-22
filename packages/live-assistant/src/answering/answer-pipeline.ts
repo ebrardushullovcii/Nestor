@@ -19,7 +19,6 @@ export type { AnswerAsk } from "./turn-prompt";
 export interface AnswerPipeline {
   readonly retry: ReturnType<typeof failedRequests>;
   readonly images: (turnId: string) => readonly LiveImageInput[];
-  readonly streaming: () => boolean;
   readonly textProblem: () => string | undefined;
   /** Starts a turn, cancelling the one still streaming; resolves when it finishes. */
   readonly ask: (ask: AnswerAsk, accepted?: () => void) => Promise<LiveTurn>;
@@ -131,7 +130,6 @@ export function createAnswerPipeline(
       accepted?.();
       return run.done;
     },
-    streaming: () => streaming.size > 0,
     history,
     cancel() {
       retry.reset();

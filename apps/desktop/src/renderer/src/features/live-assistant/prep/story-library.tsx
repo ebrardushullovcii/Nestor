@@ -127,8 +127,8 @@ export function StoryLibrary(props: Parameters<typeof useLibrary>[0]) {
   return (
     <div className="grid gap-3 text-sm">
       <p className="text-muted-foreground">
-        Saved on this device. Only examples you add to the call context go to
-        AI. Editing the library leaves existing copies unchanged.
+        Stories from your work, saved on this device. Your AI only sees the ones
+        you add to a call.
       </p>
       <Button
         size="sm"

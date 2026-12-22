@@ -118,9 +118,10 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
     return session.end(status);
   };
   const openSessionId = () => session.current()?.id ?? null;
+  const reviewed = { openSessionId, linkOpen: session.link, resolveJob };
   return {
     ...coaching({ services, session, coach, summaries, pipelines }),
-    ...createSessionReview(services, { openSessionId, resolveJob }, summaries),
+    ...createSessionReview(services, reviewed, summaries),
     updateDraft(next) {
       if (next.sessionId !== session.current()?.id) return;
       draft = next;

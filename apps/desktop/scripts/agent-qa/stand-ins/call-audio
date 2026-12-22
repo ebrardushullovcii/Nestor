@@ -1,0 +1,3 @@
+#!/bin/sh
+# Made-up call sound for test copies: no app plays anything, none is recorded.
+[ "$1" = "--list" ] && echo "[]" || exit 1

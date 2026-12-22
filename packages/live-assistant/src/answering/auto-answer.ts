@@ -1,6 +1,6 @@
 import type { LiveTurn } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
-import { speechGapMs } from "../transcription/utterance-grouper";
+import { speechGapMs } from "../transcription/their-phrases";
 import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
 import type { AnswerRun } from "./answer-run";
 import type { Verdict } from "./answer-verdict";

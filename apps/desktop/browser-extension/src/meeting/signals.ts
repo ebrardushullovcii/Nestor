@@ -106,21 +106,13 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
     if (
       !settings.speakerNames &&
       !settings.detectSharing &&
-      !settings.participants &&
       !settings.cropPresentation
     ) {
       if (settings.meetingChat) result.chat = recentChat(root);
       return { data: result, media };
     }
-    const {
-      people,
-      other,
-      speakers,
-      borders,
-      duplicate,
-      localNames,
-      audioTiles,
-    } = readTiles(settings);
+    const { other, speakers, duplicate, localNames, audioTiles } =
+      readTiles(settings);
     const presenters =
       settings.detectSharing || settings.cropPresentation
         ? stagePresenters(root)
@@ -168,42 +160,27 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
     if (remote) {
       result.shareId = shareId;
       result.labels.push("Remote presenter is presenting");
-      if (settings.speakerNames || settings.participants)
-        result.presenter = remote;
+      if (settings.speakerNames) result.presenter = remote;
       if (media && "loading" in media) result.loading = true;
-      else if (media && "box" in media)
-        result.resolution = media.width + "×" + media.height;
     }
     if (settings.meetingChat) result.chat = recentChat(root);
-    if (settings.participants) result.people = people;
     if (!settings.speakerNames) return { data: result, media, video };
     if (other) result.other = other;
-    const candidates = speakers.size
-      ? speakers
-      : settings.captionNames
-        ? captionAuthors()
-        : new Set<string>();
-    const source = candidates.size ? candidates : borders;
-    const [speaker] = source;
-    if (
-      source.size > 1 ||
-      (speaker && (duplicate.has(speaker) || localNames.has(speaker)))
-    ) {
-      // Captions of two people are mostly turns, not two voices at once.
-      if (source !== candidates || speakers.size) result.mixed = true;
+    // Captions of two people are mostly turns, not two voices at once.
+    const names = speakers.size ? speakers : captionAuthors();
+    const known = [...names].every(
+      (name) => !duplicate.has(name) && !localNames.has(name),
+    );
+    const [speaker] = names;
+    if (names.size > 1 || !known) {
+      if (speakers.size) result.mixed = true;
     } else if (speaker) {
       if (speakers.size) result.labels.push("Active speaker: " + speaker);
-      else if (candidates.size) result.captionName = speaker;
-      else result.borderName = speaker;
+      else result.captionName = speaker;
     }
-    // Two fresh caption rows may describe successive turns. Require active
-    // indicators for both people before trying to separate their audio.
-    if (
-      source.size === 2 &&
-      (speakers.size || !candidates.size) &&
-      [...source].every((name) => !duplicate.has(name) && !localNames.has(name))
-    )
-      result.activePair = [...source] as [string, string];
+    // Two marked as speaking are told apart by their own audio.
+    if (speakers.size === 2 && known)
+      result.activePair = [...speakers] as [string, string];
     return { data: result, media, video, audioTiles };
   };
 }

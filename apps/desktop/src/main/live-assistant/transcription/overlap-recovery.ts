@@ -62,7 +62,7 @@ function run(paths: Paths, voices: Float32Array[], signal: AbortSignal) {
       resolve(lines);
     }
     signal.addEventListener("abort", cancel, { once: true });
-    worker.once("error", cancel);
+    worker.on("error", cancel);
     worker.once("exit", () => finish([], false));
     worker.once("message", (lines: unknown) =>
       finish(LiveOverlapResultSchema.safeParse(lines).data ?? []),

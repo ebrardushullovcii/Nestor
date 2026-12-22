@@ -33,7 +33,11 @@ function renderPin(section: HTMLElement, pin: LivePin) {
         "grid gap-0.5 rounded-(--radius-small) border-l-2 border-l-primary bg-muted px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft",
         [
           element("p", "text-xs font-semibold", [pin.asked]),
-          element("h1", "font-normal", [pin.title]),
+          element(
+            "h1",
+            "text-(length:--text-small) font-normal leading-5 tracking-normal",
+            [pin.title],
+          ),
         ],
       ),
     );
@@ -97,7 +101,10 @@ function makeCard({ id, pin }: LivePinnedNote, grouped: boolean) {
     return card;
   }
   card.className =
-    "flex flex-col shrink-0 min-h-28 min-w-48 max-w-full h-52 resize overflow-hidden rounded-lg border border-(--surface-panel-border)";
+    "flex flex-col shrink-0 min-h-28 min-w-48 max-w-full resize overflow-hidden rounded-lg border border-(--surface-panel-border)";
+  card
+    .querySelector("section")!
+    .classList.add("scroll-edge-shadow", "[--scroll-edge-inset:0.625rem]");
   const [handle, detach, close] = header.querySelectorAll("button");
   handle!.lastElementChild!.textContent = labels[pin.kind];
   reorder(handle!, card);
@@ -113,29 +120,6 @@ function makeCard({ id, pin }: LivePinnedNote, grouped: boolean) {
   return card;
 }
 
-function installFocus(root: HTMLElement) {
-  let selected: HTMLElement | null = null;
-  function highlight(card: HTMLElement | null) {
-    selected = card;
-    for (const other of root.querySelectorAll("article"))
-      other.style.opacity = card && other !== card ? "0.55" : "";
-  }
-  root.onpointerdown = (event) => {
-    const target = event.target as HTMLElement;
-    if (target.closest("button") && !target.closest("article")) return;
-    highlight(target.closest("article"));
-    void window.nestor.liveAssistant.setPopupView("focus");
-  };
-  watchPopupView((view) => {
-    if (view !== "focused") highlight(null);
-  });
-  return () => {
-    if (selected && !selected.isConnected)
-      void window.nestor.liveAssistant.setPopupView("restore");
-    highlight(selected?.isConnected ? selected : null);
-  };
-}
-
 /** One initial read, then only the added or removed note crosses IPC. */
 export function showPinnedReference() {
   const api = window.nestor.liveAssistant;
@@ -145,7 +129,7 @@ export function showPinnedReference() {
   const label = document.getElementById("label")!;
   const close = root.querySelector("button")!;
   close.onclick = () => void window.nestor.window.close();
-  const refreshFocus = installFocus(root);
+  watchPopupView(() => undefined);
   const cards = new Map<number, HTMLElement>();
   const pending: LivePinChange[] = [];
   let grouped: boolean | undefined;
@@ -162,10 +146,12 @@ export function showPinnedReference() {
       cards.set(change.id, card);
       board.prepend(card);
       board.scrollTop = 0;
+      // As tall as its text, but a long one leaves room for the next.
+      const most = board.clientHeight * 0.75;
+      if (grouped && card.offsetHeight > most) card.style.height = most + "px";
       if (!grouped) label.textContent = labels[change.pin.kind];
     }
     if (grouped) label.textContent = "Pinned notes · " + cards.size;
-    refreshFocus();
   }
   api.onPinChange(update);
   void api

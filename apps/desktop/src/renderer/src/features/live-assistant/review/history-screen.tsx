@@ -3,8 +3,8 @@ import type { LiveJobLink, LiveSession } from "@nestor/contracts";
 import { LIVE_INTERVIEWS } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
-import { dateLabel } from "../schedule/schedule";
-import type { JobNavigation } from "../shell/job-list";
+import { formatDate, formatDateTime } from "@renderer/lib/format-date";
+import type { JobNavigation } from "../sidebar/job-list";
 import {
   NAV_ROW_DETAIL,
   NAV_ROW_TITLE,
@@ -25,7 +25,7 @@ export function SavedCall({
     call.job?.company ?? "Unlinked call",
     call.title,
     LIVE_INTERVIEWS[call.interview ?? "general"],
-    new Date(call.startedAt).toLocaleString(),
+    formatDateTime(call.startedAt),
   ].join(" · ");
   return (
     <button
@@ -38,7 +38,7 @@ export function SavedCall({
         <Check className="mt-0.5 size-3.5 shrink-0" />
         <span className="line-clamp-2 min-w-0 flex-1">{call.title}</span>
         <span className="shrink-0 text-muted-foreground">
-          {dateLabel(call.startedAt)}
+          {formatDate(call.startedAt)}
         </span>
       </span>
     </button>
@@ -129,6 +129,9 @@ function archived(nav: JobNavigation, rows: readonly LiveSession[]) {
   }
   return { groups, unlinked };
 }
+const nothing = ({ sessions, stale }: ReturnType<typeof useHistory>) =>
+  !stale && sessions?.length === 0;
+
 export function PastGroups({
   nav,
   previous,
@@ -141,6 +144,16 @@ export function PastGroups({
     nav.schedule.query,
   );
   const { groups, unlinked } = archived(nav, history.sessions ?? []);
+  if (nav.schedule.query && !nav.schedule.jobs.length && nothing(history))
+    return (
+      <p
+        role="status"
+        className="px-2.5 py-2 text-(length:--text-small) leading-5 text-muted-foreground"
+      >
+        Nothing found. Search looks at companies, roles and call names, not at
+        what was said.
+      </p>
+    );
   return (
     <>
       {groups.size && !previous ? <GroupLabel>Previous</GroupLabel> : null}

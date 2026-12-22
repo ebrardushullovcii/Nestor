@@ -1,6 +1,6 @@
-import type { LiveInterviewEntry } from "@nestor/contracts";
+import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
 import { CalendarDays, ChevronRight } from "lucide-react";
-import type { JobNavigation } from "../shell/job-list";
+import type { JobNavigation } from "../sidebar/job-list";
 import {
   Empty,
   EmptyDescription,
@@ -14,8 +14,8 @@ import {
   ItemDescription,
   ItemTitle,
 } from "@renderer/components/ui/item";
-import { meetingPlace } from "./meeting-place";
-import { dateLabel, entryKey } from "./schedule";
+import { formatDate, formatTime } from "@renderer/lib/format-date";
+import { entryKey } from "./schedule";
 
 const NEAR_DAYS: Record<number, string> = {
   [-1]: "Yesterday",
@@ -30,12 +30,7 @@ const NEAR_DAYS: Record<number, string> = {
  */
 function dayHeading(key: number, today: number) {
   const date = new Date(key);
-  const sameYear = date.getFullYear() === new Date(today).getFullYear();
-  const detail = date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: sameYear ? undefined : "numeric",
-  });
+  const detail = formatDate(date, new Date(today));
   const near = NEAR_DAYS[Math.round((key - today) / 86_400_000)];
   if (near) {
     const weekday = date.toLocaleDateString(undefined, { weekday: "short" });
@@ -54,7 +49,7 @@ function InterviewRow({
   dated: boolean;
 }) {
   const { job, round, dueAt } = entry;
-  const place = meetingPlace(entry.place)?.label;
+  const place = LiveMeetingPlace(entry.place)?.label;
 
   return (
     // Job Finder's Schedule row: its inset, height, divider and time face.
@@ -71,13 +66,10 @@ function InterviewRow({
           >
             {dated ? (
               <span className="block text-foreground-soft">
-                {dateLabel(dueAt)}
+                {formatDate(dueAt)}
               </span>
             ) : null}
-            {new Date(dueAt).toLocaleTimeString(undefined, {
-              hour: "numeric",
-              minute: "2-digit",
-            })}
+            {formatTime(dueAt)}
           </time>
         ) : dated ? (
           <span className="w-24 shrink-0 text-(length:--text-small) leading-5 text-foreground-soft">
@@ -182,7 +174,7 @@ export function Agenda({
           <EmptyTitle>
             <h2>
               {day !== null
-                ? "No interviews on " + new Date(day).toLocaleDateString()
+                ? "No interviews on " + formatDate(day)
                 : query
                   ? "No matching interviews"
                   : "No interviews yet"}

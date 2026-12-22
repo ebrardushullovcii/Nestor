@@ -2,10 +2,12 @@ import type { LiveSightProblem, LiveTabFailure } from "@nestor/contracts";
 import { CaptureProblem } from "@nestor/live-assistant";
 import {
   MeetingUnavailable,
-  meetingImage,
   type MeetingProblem,
-  type MeetingTarget,
 } from "@nestor/os-integration";
+
+/** Pictures of the meeting and of the screen need the same permission. */
+export const SCREEN_ACCESS =
+  "Nestor isn’t allowed to see other windows. Allow Screen Recording for it in System Settings, under Privacy & Security.";
 
 /** The status, a card without a picture and a failed send all say the same. */
 const problems: Record<MeetingProblem, LiveSightProblem> = {
@@ -27,8 +29,7 @@ const problems: Record<MeetingProblem, LiveSightProblem> = {
     fix: "choose-source",
   },
   permission: {
-    message:
-      "Nestor isn’t allowed to see other windows. Allow Screen Recording for it in System Settings, under Privacy & Security.",
+    message: SCREEN_ACCESS,
     fix: "reconnect",
   },
   access: {
@@ -45,7 +46,12 @@ export const TAB_LOST: LiveSightProblem = {
 };
 export const TAB_MISSING: LiveSightProblem = {
   message:
-    "Can’t find the meeting tab. Open the meeting again and Nestor connects by itself.",
+    "The meeting tab is gone. Open the meeting again, or choose its window.",
+  fix: "choose-source",
+};
+export const TAB_OFFLINE: LiveSightProblem = {
+  message:
+    "Nestor can’t reach the browser or its Nestor extension. Open the browser again, or choose the meeting’s window.",
   fix: "choose-source",
 };
 export const TAB_COVERED: LiveSightProblem = {
@@ -79,22 +85,17 @@ export const outOfSight = (problem: LiveSightProblem | undefined) =>
 export const NAMES_NEED_ACCESS =
   "To show names, allow Accessibility for Nestor in System Settings, under Privacy & Security.";
 
-const asError = ({ message, fix }: LiveSightProblem) =>
+export const asError = ({ message, fix }: LiveSightProblem) =>
   new CaptureProblem(message, fix);
-export const tabLost = () => asError(TAB_LOST);
+/** What went wrong in words, unless it already says so itself. */
 export const captureProblem = (error: unknown) =>
-  asError(
-    problems[
-      error instanceof MeetingUnavailable ? error.problem : "unavailable"
-    ],
-  );
-
-/** A picture of the window, or why not in words. */
-export function windowImage(helper: string, target: MeetingTarget) {
-  return meetingImage(helper, target).catch((error: unknown) => {
-    throw captureProblem(error);
-  });
-}
+  error instanceof CaptureProblem
+    ? error
+    : asError(
+        problems[
+          error instanceof MeetingUnavailable ? error.problem : "unavailable"
+        ],
+      );
 
 const tab: Record<LiveTabFailure, string> = {
   loading: "The shared screen is still loading in the meeting tab.",

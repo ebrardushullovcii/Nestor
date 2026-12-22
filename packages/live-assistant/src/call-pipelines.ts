@@ -38,7 +38,12 @@ export function callPipelines(
     suggestions,
     routes,
     own,
+    onEarly: () => audio.hidePreview(),
     sessionId: () => session.current()?.id ?? "",
+  });
+  const sound = soundHealth(services, {
+    session: session.current,
+    ready: () => !!routes.engine(),
   });
   const audio = createCallAudio(services, {
     session,
@@ -47,11 +52,7 @@ export function callPipelines(
     onSettled: flow.settled,
     onUtterance: flow.finished,
     onOwn: flow.answering,
-    onDelay: (delay) => sound.delayed(delay),
-  });
-  const sound = soundHealth(services, {
-    session: session.current,
-    ready: () => !!routes.engine(),
+    sound,
   });
 
   function stop() {
@@ -69,14 +70,14 @@ export function callPipelines(
     const change = audioChange(before, next);
     const changed = change === "all";
     const prior = before.questions;
-    const { mode, screenQuestions, skipSmallTalk } = next.questions;
+    const { mode, screenQuestions, checkUnclear } = next.questions;
     const visualChange = prior.screenQuestions !== screenQuestions;
     clearDisabledOverlap(services, prior, next.questions);
     expireRetry(answers, { changed: change !== "none", visualChange }, patch);
     if (changed) audio.stop(true);
     if (change === "microphone") audio.resetMicrophone();
     if (prior.mode !== mode) audio.showPending(flow.changeMode(mode));
-    else if (changed || prior.skipSmallTalk !== skipSmallTalk || patch.answer)
+    else if (changed || prior.checkUnclear !== checkUnclear || patch.answer)
       flow.pause(!changed && mode === "manual");
     if (visualChange && !screenQuestions) flow.picturesOff();
   }

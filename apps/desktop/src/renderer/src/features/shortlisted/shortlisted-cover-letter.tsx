@@ -7,7 +7,7 @@ import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
-import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import { formatDateTime } from "@renderer/lib/format-date";
 
 import { aiAccessWait } from "../applications/ai-access-wait";
 import { buildCoverLetterPdfBytes } from "../applications/sent-review";
@@ -18,7 +18,8 @@ type LetterBridge = Pick<
   "getJobCoverLetter" | "saveJobCoverLetter" | "draftJobCoverLetter"
 >;
 
-const WRITE_FAILED = "Job Finder couldn’t write the letter right now. Try again.";
+const WRITE_FAILED =
+  "Job Finder couldn’t write the letter right now. Try again.";
 const SAVE_FAILED = "The letter wasn’t saved. Try again.";
 
 /** The calls this section needs, when the bridge has them. */

@@ -1,14 +1,13 @@
 import { renameLines } from "../state/rename-lines";
 import {
-  LIVE_HISTORY_LIMITS,
+  LIVE_HISTORY_PAGE,
   type LiveJobLink,
   type LiveSession,
   type LiveSessionRecord,
-  type LiveReviewPage,
 } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const pageSize = LIVE_HISTORY_LIMITS.sessions;
+const pageSize = LIVE_HISTORY_PAGE;
 
 export function useHistory(
   { job, historyVersion }: { job: LiveJobLink | null; historyVersion: number },
@@ -76,67 +75,33 @@ export function useHistory(
   };
 }
 
+/** One saved call with everything in it, read again after each change to it. */
 export function useReview(sessionId: string, version: number) {
   const [record, setRecord] = useState<LiveSessionRecord | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const generation = useRef(0);
-  const load = useCallback(
-    async (page: LiveReviewPage) => {
-      const token = ++generation.current;
-      setBusy(true);
-      setError(null);
-      try {
-        const next = await window.nestor.liveAssistant.getSession(
-          sessionId,
-          page,
-        );
-        if (token !== generation.current) return;
-        if (!next) {
-          setError("This call is no longer available.");
-          return;
-        }
-        setRecord((current) => {
-          if (!current) return next;
-          if (page.only)
-            return {
-              ...next,
-              lines: [...current.lines, ...next.lines],
-              turns: [...current.turns, ...next.turns],
-            };
-          // A note, job link or summary update preserves already loaded history.
-          return {
-            ...next,
-            lines: [...next.lines, ...current.lines.slice(next.lines.length)],
-            turns: [...next.turns, ...current.turns.slice(next.turns.length)],
-          };
-        });
-      } catch {
-        if (token === generation.current)
-          setError("Couldn’t load the call. Try again.");
-      } finally {
-        if (token === generation.current) setBusy(false);
-      }
-    },
-    [sessionId],
-  );
+  const reload = useCallback(() => {
+    const token = ++generation.current;
+    const fail = (problem: string) => {
+      if (token === generation.current) setError(problem);
+    };
+    setError(null);
+    window.nestor.liveAssistant.getSession(sessionId).then(
+      (next) => {
+        if (!next) fail("This call is no longer available.");
+        else if (token === generation.current) setRecord(next);
+      },
+      () => fail("Couldn’t load the call. Try again."),
+    );
+  }, [sessionId]);
   useSpeakerEdits(sessionId, setRecord);
-  const reload = useCallback(() => void load({ lines: 0, turns: 0 }), [load]);
   useEffect(() => {
     reload();
     return () => {
       generation.current++;
     };
   }, [reload, version]);
-  function more(only: "lines" | "turns") {
-    if (record && !busy)
-      void load({
-        lines: record.lines.length,
-        turns: record.turns.length,
-        only,
-      });
-  }
-  return { record, error, setError, reload, more, busy };
+  return { record, error, setError, reload };
 }
 
 function useSpeakerEdits(

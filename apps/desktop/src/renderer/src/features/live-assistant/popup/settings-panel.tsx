@@ -5,7 +5,8 @@ import { cn } from "@renderer/lib/utils";
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { QuickSettings } from "../session/quick-settings";
 import { useDismiss } from "../shell/use-dismiss";
-import { dragRegion, popupSend } from "./popup-view";
+import { useOpenSettings } from "../settings/open-settings";
+import { dragRegion } from "./popup-view";
 
 /** Quick settings: a window of its own, or over the answers when there's no room beside them. */
 export function SettingsPanel({
@@ -18,6 +19,7 @@ export function SettingsPanel({
   inside?: boolean;
 }) {
   const panel = useRef<HTMLElement>(null);
+  const openSettings = useOpenSettings();
   useDismiss(panel, close);
   return (
     <section
@@ -51,7 +53,7 @@ export function SettingsPanel({
         <QuickSettings
           settings={settings}
           openAll={() => {
-            popupSend({ settings: "questions" });
+            openSettings("questions");
             close();
           }}
         />

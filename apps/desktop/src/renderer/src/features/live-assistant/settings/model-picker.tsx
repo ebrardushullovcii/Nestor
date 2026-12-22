@@ -8,10 +8,10 @@ import {
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
-import { ProviderDialog } from "../answering/provider-dialog";
-import { useProviders } from "../answering/use-providers";
+import { ProviderDialog } from "../models/provider-dialog";
+import { useProviders } from "../models/use-providers";
 import { ChoiceSetting } from "./setting-fields";
-import { EFFORT_LEVELS, useModelChoices } from "../answering/model-choices";
+import { EFFORT_LEVELS, useModelChoices } from "../models/model-choices";
 
 /** Providers with a key, plus the one in use. A custom one is set up in Job Finder. */
 function useProviderOptions(current: AiProviderPresetId) {
@@ -115,7 +115,7 @@ function ProviderSetting(props: {
         hint={
           props.current === "custom"
             ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
-            : "Lists providers with a key saved under AI providers above."
+            : "Lists providers with a key saved under AI providers below."
         }
         footer={
           <Button

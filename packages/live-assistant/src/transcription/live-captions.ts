@@ -1,5 +1,5 @@
 import type { LiveAudioChunkInput } from "@nestor/contracts";
-import type { LiveCaptionDelay } from "@nestor/contracts";
+import type { LiveCaptionDelay, LiveSpeaker } from "@nestor/contracts";
 import type { Heard, StreamingEngine } from "../live-routes";
 import { speechEngine, type SpeechStream } from "./speech-engine";
 import type { SoundSpan } from "./sound-backlog";
@@ -42,6 +42,8 @@ interface CaptionEvents {
   readonly preview: (text: string) => void;
   readonly speaking: (active: boolean) => void;
   readonly delay: (delay: LiveCaptionDelay | null) => void;
+  /** Sound arrives, but no words can be made out in it. */
+  readonly unread: (speaker: LiveSpeaker, unread: boolean) => void;
   /** Their or the person's words that will never come. */
   readonly missing: (span: SoundSpan) => void;
 }
@@ -130,14 +132,14 @@ interface Connection {
     heard: Heard,
     engine: StreamingEngine,
   ) => void;
-  readonly events: Pick<CaptionEvents, "delay" | "missing">;
+  readonly events: Pick<CaptionEvents, "delay" | "missing" | "unread">;
 }
 
 function captionConnection(
   services: CaptionServices,
   { clear, accept, events }: Connection,
 ) {
-  const health = captionHealth(services);
+  const health = captionHealth(events.unread);
   let stream: SpeechStream | undefined;
   const noDraft = () =>
     services.emit({ type: "caption", speaker: "me", text: "" });

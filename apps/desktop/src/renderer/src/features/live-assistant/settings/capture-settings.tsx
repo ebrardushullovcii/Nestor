@@ -3,8 +3,6 @@ import type {
   LiveAssistantStatus,
 } from "@nestor/contracts";
 import {
-  permission,
-  screenPermission,
   SettingsSection,
   TextSetting,
   ToggleSetting,
@@ -14,6 +12,7 @@ import { AdvancedSettings } from "./advanced-settings";
 
 import { Microphones, CallApplications } from "./audio-devices";
 import { AudioTest } from "./audio-test";
+import { PrivacyAccess } from "./privacy-access";
 import { SpeechModel } from "./speech-options";
 
 /** Kept visible before every call so the person knows which audio is shared. */
@@ -32,7 +31,7 @@ export function AudioSources({
       <ToggleSetting
         label="Your microphone"
         hint="Writes down what you say."
-        tags={[permission("Microphone")]}
+        footer={<PrivacyAccess page="microphone" />}
         checked={capture.microphone}
         onChange={(microphone) => save({ capture: { microphone } })}
       />
@@ -46,7 +45,7 @@ export function AudioSources({
             ? "Only " + capture.application.label + " is heard."
             : "Every app on this computer is heard. Pause music and videos first."
         }
-        tags={screenPermission()}
+        footer={<PrivacyAccess page="screen" />}
         checked={capture.systemAudio}
         onChange={(systemAudio) => save({ capture: { systemAudio } })}
       />

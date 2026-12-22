@@ -1,7 +1,7 @@
 import { Agenda } from "./schedule-agenda";
 import { PageHeader } from "@renderer/components/page-header";
 import { Button } from "@renderer/components/ui/button";
-import { InterviewSearch, type JobNavigation } from "../shell/job-list";
+import { InterviewSearch, type JobNavigation } from "../sidebar/job-list";
 import { CalendarPanel } from "./schedule-calendar";
 import { LoadingNote } from "../shell/loading-note";
 

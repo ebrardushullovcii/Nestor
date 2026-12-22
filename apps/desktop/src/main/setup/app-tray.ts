@@ -5,32 +5,48 @@ import {
   Tray,
   type MenuItemConstructorOptions,
 } from "electron";
+import type { LiveSoundState } from "@nestor/contracts";
 import { resolveBrandIconPaths } from "./brand-icons";
 
 /** The running call, as far as the menu needs it. */
 export interface TrayCall {
+  /** The last words are being written down. */
+  readonly ending: boolean;
   readonly paused: boolean;
-  readonly sound: "heard" | "quiet" | "muted" | "broken";
+  readonly sound: "heard" | LiveSoundState;
   readonly popupShown: boolean;
   togglePopup(): void;
   togglePause(): void;
   end(): void;
 }
 
-const SOUND = {
+const DEAF = "in a call, can’t hear it";
+const LATE = "in a call, captions are behind";
+const NO_SOUND = "in a call, no sound from it";
+const SOUND: Record<TrayCall["sound"], string> = {
   heard: "in a call",
-  quiet: "in a call, no sound from it",
+  lost: DEAF,
+  reconnecting: DEAF,
+  stopped: "in a call, captions stopped",
+  unread: "in a call, can’t make out words",
   muted: "in a call, your microphone is silent",
-  broken: "in a call, can’t hear it",
-} as const;
-const callState = (call: TrayCall) =>
-  call.paused ? "call paused" : SOUND[call.sound];
+  behind: LATE,
+  starting: LATE,
+  silent: NO_SOUND,
+  quiet: NO_SOUND,
+};
+const callState = (call: TrayCall) => {
+  if (call.ending) return "ending the call and saving it";
+  return call.paused ? "call paused" : SOUND[call.sound];
+};
 const sentence = (text: string) => text[0]?.toUpperCase() + text.slice(1);
 
 function callItems(call: TrayCall | null): MenuItemConstructorOptions[] {
   if (!call) return [{ label: "No call right now", enabled: false }];
+  const state = { label: sentence(callState(call)), enabled: false };
+  if (call.ending) return [state];
   return [
-    { label: sentence(callState(call)), enabled: false },
+    state,
     {
       label: call.popupShown ? "Hide popup" : "Show popup",
       click: () => call.togglePopup(),

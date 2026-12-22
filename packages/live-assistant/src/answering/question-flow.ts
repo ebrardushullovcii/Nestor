@@ -2,17 +2,20 @@ import type { LiveSendSuggestionInput, LiveTurn } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
 import type { OwnSpeech } from "../transcription/own-speech";
-import type { Utterance } from "../transcription/utterance-grouper";
+import type { Utterance } from "../transcription/their-phrases";
 import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
 import type { Suggestions } from "./suggestions";
 import { visualQuestion } from "./visual-question";
 import { questionThread } from "./question-thread";
+import { immediateAnswer } from "./answer-now";
 
 interface FlowDeps {
   readonly answers: AnswerPipeline;
   readonly suggestions: Suggestions;
   readonly routes: LiveRoutes;
   readonly own: OwnSpeech;
+  /** What they are saying is on a card now. */
+  readonly onEarly: () => void;
   readonly sessionId: () => string;
 }
 
@@ -21,13 +24,15 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   let last: Utterance | null = null;
   /** Dismissed words go along with nothing, but Answer now may still ask them. */
   let dismissed: string | undefined;
-  const recent = () => (last?.utteranceId === dismissed ? null : last);
+  const newest = () => thread.early()?.speech ?? last;
+  const recent = () => (newest()?.utteranceId === dismissed ? null : newest());
   const image = visualQuestion(services, deps, (card) => thread.asked(card));
   const thread = questionThread(services, {
     image,
     own: deps.own,
     model: () => deps.routes.model("compaction"),
     sessionId: deps.sessionId,
+    onEarly: deps.onEarly,
   });
   const send = suggestionSender(deps, image, thread);
   const listening = () => services.settings().questions.mode !== "manual";
@@ -52,6 +57,13 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     image.interrupt();
     if (!keepManualQuestion) last = null;
   }
+  const context = {
+    last: () => last,
+    consume() {
+      stop();
+      last = null;
+    },
+  };
   return {
     speaking: thread.speaking,
     settled: (speech: Utterance) =>
@@ -63,17 +75,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     },
     send,
     ...automation(services, image, deps),
-    answerNow: immediateAnswer(
-      deps,
-      { send, image, thread },
-      {
-        last: () => last,
-        consume() {
-          stop();
-          last = null;
-        },
-      },
-    ),
+    answerNow: immediateAnswer(deps, { send, image, thread }, context),
     reserve: () => {
       thread.invalidate();
       return image.reserve();
@@ -158,55 +160,6 @@ function suggestionSender(
         suggestions.passBefore(suggestion);
         thread.sent(suggestion.id);
       });
-    } finally {
-      request.release();
-    }
-  };
-}
-
-function immediateAnswer(
-  { answers, suggestions }: FlowDeps,
-  {
-    send,
-    image,
-    thread,
-  }: {
-    send: ReturnType<typeof suggestionSender>;
-    image: ReturnType<typeof visualQuestion>;
-    thread: ReturnType<typeof questionThread>;
-  },
-  context: {
-    last: () => Utterance | null;
-    consume(): void;
-  },
-) {
-  return async (open: Utterance | null) => {
-    const ready = open ? null : await image.auto.now();
-    if (ready) return ready;
-    if (!open && !thread.pending() && suggestions.waiting().length)
-      return send();
-    const speech = thread.complete(
-      open ?? thread.pendingSpeech() ?? context.last(),
-    );
-    if (!speech?.text.trim())
-      throw new Error("Nothing to answer yet. Waiting for them to speak.");
-    context.consume();
-    const request = image.reserve();
-    try {
-      const ask = await image.forNow(
-        {
-          trigger: "answer_now",
-          question: speech.text,
-          heard: speech.text,
-          utteranceId: speech.utteranceId,
-          images: [],
-        },
-        speech,
-        request.signal,
-      );
-      if (!request.current())
-        throw new Error("Another question went out first.");
-      return answers.ask(ask);
     } finally {
       request.release();
     }

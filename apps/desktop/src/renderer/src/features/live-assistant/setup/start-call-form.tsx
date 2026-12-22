@@ -1,12 +1,9 @@
-import {
-  LIVE_CONTEXT_LIMIT,
-  LIVE_TECHNICAL_INTERVIEWS,
-} from "@nestor/contracts";
+import { LIVE_CONTEXT_LIMIT } from "@nestor/contracts";
 import { AudioLines } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { cn } from "@renderer/lib/cn";
-import { InterviewBrief } from "../prep/job-brief";
+import { InterviewBrief, PrepArea } from "../prep/job-brief";
+import { answerRoute } from "../settings/answer-route";
 import { SentApplication } from "../prep/sent-application";
 import { PrepTools } from "../prep/preparation-tools";
 import { JoinMeeting } from "../schedule/meeting-place";
@@ -53,11 +50,7 @@ function SetupPanel(props: FormProps & { call: Call; details: ReactNode }) {
         {props.visible !== false && !call.pending ? (
           <SetupAudio {...props} save={call.save} />
         ) : null}
-        <SetupAnswers
-          {...props}
-          status={answerStatus(props)}
-          save={call.save}
-        />
+        <SetupAnswers settings={props.settings} save={call.save} />
       </div>
     </div>
   );
@@ -96,14 +89,7 @@ export function StartCallForm(props: FormProps) {
       {setup ? (
         <SetupPanel {...props} call={call} details={linked ? details : null} />
       ) : null}
-      <div
-        className={cn(
-          "min-h-0 flex-1",
-          linked
-            ? "flex flex-col"
-            : "grid content-start gap-4 p-4 min-[53rem]:grid-cols-2 min-[53rem]:content-stretch",
-        )}
-      >
+      <PrepArea linked={linked}>
         {linked ? null : details}
         {prep.brief ? (
           <InterviewBrief
@@ -112,7 +98,7 @@ export function StartCallForm(props: FormProps) {
             hasNotes={!!draft.context.trim()}
             browse={nav.active}
             brief={prep.brief}
-            ready={answerStatus(props).answer.ready}
+            ready={answerRoute(props.status, draft.interview).ready}
             sent={<SentApplication jobId={prep.brief.facts.job.id} />}
             tools={
               nav.active ? null : (
@@ -124,9 +110,13 @@ export function StartCallForm(props: FormProps) {
             }
           />
         ) : null}
-      </div>
+      </PrepArea>
       {call.asking ? (
-        <FirstCall close={() => call.ask(false)} agree={call.run} />
+        <FirstCall
+          checks={props.settings.questions.checkUnclear === "on"}
+          close={() => call.ask(false)}
+          agree={call.run}
+        />
       ) : null}
     </div>
   );
@@ -135,11 +125,4 @@ export function StartCallForm(props: FormProps) {
 function prepContext(title: string, notes: string) {
   const named = `Call: ${title.trim()}\n${notes}`;
   return title.trim() && named.length <= LIVE_CONTEXT_LIMIT ? named : notes;
-}
-
-function answerStatus({ status, workspace }: FormProps) {
-  const technical =
-    LIVE_TECHNICAL_INTERVIEWS.includes(workspace.draft.interview) &&
-    status.overrides?.technical;
-  return technical ? { ...status, answer: technical } : status;
 }

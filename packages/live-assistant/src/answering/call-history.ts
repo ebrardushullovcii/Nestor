@@ -166,11 +166,12 @@ export function createCallHistory() {
      * Asked for by hand: where a summary of the older half (at most down to
      * `keep`) should end. The next answer swaps it in once it is ready.
      */
-    compactNow(id: string): Floor | undefined {
-      if (id !== sessionId || !last) return undefined;
+    compactNow(id: string): Floor {
+      const none = new Error("There is nothing older to shorten yet.");
+      if (id !== sessionId || !last) throw none;
       const keep = Math.min(last.keep, size(last.grouped) / 2);
       const to = trimmed(last.grouped, last.floor, keep);
-      if (!beyond(to, last.floor)) return undefined;
+      if (!beyond(to, last.floor)) throw none;
       swapSoon = true;
       return to;
     },

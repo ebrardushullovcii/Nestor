@@ -4,6 +4,7 @@ import type {
   LivePrepare,
 } from "@nestor/contracts";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
+import { formatDate } from "@renderer/lib/format-date";
 import { AiAction } from "../shell/ai-action";
 import { PostingLink } from "./posting-link";
 
@@ -29,9 +30,7 @@ function JobFacts({ facts }: { facts: LiveJobFacts }) {
       </div>
       <p className="text-xs text-muted-foreground">
         {facts.submittedAt
-          ? "Applied " +
-            new Date(facts.submittedAt).toLocaleDateString() +
-            " · "
+          ? "Applied " + formatDate(facts.submittedAt) + " · "
           : null}
         <PostingLink url={facts.url} label={facts.source || "Saved posting"} />
       </p>

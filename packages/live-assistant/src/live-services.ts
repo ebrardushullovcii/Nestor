@@ -74,7 +74,15 @@ export function servicesFor(
   return {
     store: deps.store,
     meeting: deps.meeting,
-    emit: (event) => listeners.forEach((listener) => listener(event)),
+    // A window that can't show something must not stop the call itself.
+    emit: (event) =>
+      listeners.forEach((listener) => {
+        try {
+          listener(event);
+        } catch (error) {
+          console.error(`[Live Assistant] "${event.type}" failed.`, error);
+        }
+      }),
     settings,
     clock: deps.clock ?? Date.now,
     newId: deps.newId ?? (() => globalThis.crypto.randomUUID()),

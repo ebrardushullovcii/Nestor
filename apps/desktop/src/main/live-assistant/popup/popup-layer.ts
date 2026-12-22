@@ -10,15 +10,14 @@ import { resizePopup } from "./popup-resize";
 
 type Settings = LiveAssistantSettings["popup"];
 interface Appearance {
-  focus: number | "all" | null;
+  /** Someone chose "Dim for now". Working in one window never dims the others. */
+  dim: boolean;
   controls: number | null;
 }
 
 function viewFor(id: number, state: Appearance, idle: boolean): LivePopupView {
   if (state.controls === id) return "click-through";
-  if (idle || state.controls !== null) return "dimmed";
-  if (state.focus === null) return "normal";
-  return state.focus === id ? "focused" : "dimmed";
+  return idle || state.dim || state.controls !== null ? "dimmed" : "normal";
 }
 
 /** Appearance is transient. Pinned windows receive only their own display state. */
@@ -26,7 +25,7 @@ export function createPopupLayer(settings: Settings) {
   const windows = new Map<number, BrowserWindow>();
   const ignored = new WeakSet<BrowserWindow>();
   const solid = new WeakSet<BrowserWindow>();
-  const state: Appearance = { focus: null, controls: null };
+  const state: Appearance = { dim: false, controls: null };
   const idle = createPopupIdle(settings.autoDim, () => windows.forEach(paint));
 
   function paint(window: BrowserWindow) {
@@ -49,10 +48,10 @@ export function createPopupLayer(settings: Settings) {
       ? Math.min(settings.dimOpacity, settings.opacity)
       : settings.opacity;
   }
-  function select(focus: Appearance["focus"], controls: number | null = null) {
+  function select(dim: boolean, controls: number | null = null) {
     idle.wake();
-    if (state.focus === focus && state.controls === controls) return;
-    state.focus = focus;
+    if (state.dim === dim && state.controls === controls) return;
+    state.dim = dim;
     state.controls = controls;
     windows.forEach(paint);
   }
@@ -65,8 +64,7 @@ export function createPopupLayer(settings: Settings) {
       window.once("closed", () => {
         windows.delete(id);
         idle.visibility(window, false);
-        if (state.focus === id || state.controls === id || !windows.size)
-          select(null);
+        if (state.controls === id || !windows.size) select(false);
       });
       window.once("ready-to-show", () => paint(window));
     },
@@ -81,9 +79,9 @@ export function createPopupLayer(settings: Settings) {
     },
     clickThrough(controls: BrowserWindow) {
       if (!controls.isDestroyed() && controls.isVisible())
-        select(null, controls.webContents.id);
+        select(false, controls.webContents.id);
     },
-    reset: () => select(null),
+    reset: () => select(false),
     command(
       sender: number,
       command: Exclude<
@@ -94,11 +92,11 @@ export function createPopupLayer(settings: Settings) {
       const window = windows.get(sender);
       if (!window) return;
       if (command === "read") return paint(window);
-      if (command === "restore") return select(null);
+      if (command === "restore") return select(false);
       if (state.controls !== null || !window.isVisible()) return;
       if (typeof command === "object")
         return resizePopup(window, command.resize);
-      select(command === "dim" ? "all" : sender);
+      select(true);
     },
   };
 }

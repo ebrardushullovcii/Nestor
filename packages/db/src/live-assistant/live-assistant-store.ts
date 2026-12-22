@@ -1,6 +1,5 @@
 import {
   type LiveHistoryQuery,
-  type LiveReviewPage,
   LiveAssistantSettingsSchema,
   type LiveAssistantSettings,
   type LiveNote,
@@ -21,7 +20,7 @@ import {
   turnValues,
   type Row,
 } from "./rows";
-import { historyQuery, pageBounds, previousSummaries } from "./history";
+import { historyQuery, previousSummaries } from "./history";
 import { contextBatch, tailQuery } from "./context-batch";
 import { interviewReview, lookupSession } from "./call-reflections";
 import { callPrep, prepChat } from "./prep-chat";
@@ -61,10 +60,7 @@ export interface LiveAssistantStore {
   listSessions(query?: LiveHistoryQuery): LiveSession[];
   /** The last `lines` lines and `turns` turns, oldest first. */
   readonly readTail: ReturnType<typeof tailQuery>;
-  readRecord(
-    sessionId: string,
-    page?: LiveReviewPage,
-  ): LiveSessionRecord | null;
+  readRecord(sessionId: string): LiveSessionRecord | null;
   deleteSession(sessionId: string): void;
   close(): void;
 }
@@ -116,11 +112,9 @@ function prepareStatements(database: DatabaseSync) {
     getSession: sql(`${SESSION_SELECT} WHERE s.id = ?`),
 
     allLines: sql(
-      "SELECT * FROM transcript_lines WHERE session_id = ? ORDER BY seq LIMIT ? OFFSET ?",
+      "SELECT * FROM transcript_lines WHERE session_id = ? ORDER BY seq",
     ),
-    allTurns: sql(
-      "SELECT * FROM turns WHERE session_id = ? ORDER BY seq LIMIT ? OFFSET ?",
-    ),
+    allTurns: sql("SELECT * FROM turns WHERE session_id = ? ORDER BY seq"),
     allNotes: sql(
       "SELECT * FROM notes WHERE session_id = ? ORDER BY created_at",
     ),
@@ -155,15 +149,6 @@ const rows = (
   statement: { all(...args: Array<string | number>): unknown[] },
   ...args: Array<string | number>
 ) => statement.all(...args) as Row[];
-
-const recordPage = (
-  q: ReturnType<typeof prepareStatements>,
-  id: string,
-  page: Parameters<typeof pageBounds>[0],
-) => ({
-  lines: rows(q.allLines, id, ...pageBounds(page, "lines")).map(toLine),
-  turns: rows(q.allTurns, id, ...pageBounds(page, "turns")).map(toTurn),
-});
 
 export function createLiveAssistantStore(
   options: LiveAssistantStoreOptions,
@@ -220,7 +205,7 @@ export function createLiveAssistantStore(
       new Set(rows(q.completed).map((row) => String(row.round_key))),
     listSessions: historyQuery(database, SESSION_SELECT),
     readTail: tailQuery(database),
-    readRecord: (id, page) => {
+    readRecord: (id) => {
       return inTransaction(database, () => {
         const session = getSession(id);
         if (!session) return null;
@@ -228,7 +213,8 @@ export function createLiveAssistantStore(
           ...readSummary(q.summary.get(id)),
           ...interviews.afterwards(id),
           session,
-          ...recordPage(q, id, page),
+          lines: rows(q.allLines, id).map(toLine),
+          turns: rows(q.allTurns, id).map(toTurn),
           notes: rows(q.allNotes, id).map(toNote),
         };
       });

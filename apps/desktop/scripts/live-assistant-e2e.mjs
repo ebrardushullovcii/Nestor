@@ -2,14 +2,14 @@
 /**
  * Drives the built app through Live Assistant on macOS and prints what it saw.
  *
- * 1. Loopback probe: a short call with real system-audio capture while a
- *    spoken clip plays quietly through the speakers, to show call audio
- *    reaches transcription.
+ * 1. Call sound probe: a short call that hears one spoken question. It is a
+ *    virtual stream unless --real-call-sound plays it through the speakers and
+ *    captures this computer's sound.
  * 2. Main flow. The microphone and call audio are virtual streams in the
  *    workspace, so nothing on this machine interferes. Speech is made with
  *    macOS `say` and played into those streams, so it takes the app's real
- *    path: capture, 96 ms PCM packets, local Parakeet captions. Only the
- *    synthetic window is sent for the screenshot question.
+ *    path: capture, 96 ms PCM packets, local Parakeet captions. The
+ *    screenshot question gets the stand-in screen.
  *    - suggest mode (the default): a question said in two parts becomes one
  *      suggestion, sent as is; another is edited then sent; a third closes on
  *      their pause and is dismissed;
@@ -25,8 +25,10 @@
  * ~/.cache/nestor/e2e-speech) and shared by those profiles.
  *
  *   node ./scripts/live-assistant-e2e.mjs [--effort low|medium|high]
- *     [--speech-cache <folder>] [--isolated-audio] [--loopback-only | --flow-only]
+ *     [--speech-cache <folder>] [--real-call-sound] [--loopback-only | --flow-only]
  *     [--stub-model]
+ *
+ * The real microphone and screen are always blocked (agent-qa/block-capture.cjs).
  *
  * --stub-model answers from a small local server instead of a provider, so no
  * key is used and nothing leaves this computer. It checks the app, not answers.
@@ -55,6 +57,7 @@ const speechCache =
   flag("--speech-cache") ??
   path.join(os.homedir(), ".cache", "nestor", "e2e-speech");
 const effort = flag("--effort");
+const realCallSound = process.argv.includes("--real-call-sound");
 const work = await mkdtemp(path.join(os.tmpdir(), "nestor-la-e2e-"));
 const report = { steps: {}, latencies: [], consoleErrors: [] };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -125,7 +128,7 @@ async function until(label, read, ok, timeoutMs = 60_000) {
 }
 
 /** Launches the built app on a fresh profile and opens Live Assistant. */
-async function open(name, args = []) {
+async function open(name) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const profile = path.join(work, name);
@@ -134,9 +137,13 @@ async function open(name, args = []) {
   await mkdir(profile, { recursive: true });
   await symlink(speechCache, path.join(profile, "speech"), "dir");
   const app = await electron.launch({
-    args: [".", ...args],
+    args: ["-r", "./scripts/agent-qa/block-capture.cjs", "."],
     cwd: desktopDir,
-    env: { ...env, NESTOR_USER_DATA_DIR: profile },
+    env: {
+      ...env,
+      NESTOR_USER_DATA_DIR: profile,
+      NESTOR_TEST_REAL_CAPTURE: realCallSound ? "call-sound" : "",
+    },
   });
   const win = await app.firstWindow();
   win.on("console", (message) => {
@@ -163,11 +170,12 @@ async function open(name, args = []) {
     window.nestor.liveAssistant.onEvent((event) => {
       if (event.type === "caption" && event.text)
         window.__captionLog.push({ speaker: event.speaker, text: event.text });
-      if (event.type === "lane" && event.lane.state === "error")
-        window.__captionLog.push({
-          speaker: event.lane.speaker,
-          error: event.lane.detail,
-        });
+      if (event.type === "sound")
+        for (const speaker of ["me", "them"]) {
+          const { problem } = event.sound[speaker];
+          if (problem?.state === "unread")
+            window.__captionLog.push({ speaker, error: problem.message });
+        }
     });
   });
   if (stubUrl)
@@ -200,7 +208,7 @@ async function loopbackProbe() {
   const page = await open("probe");
   const { win, la, state } = page;
   try {
-    const isolated = process.argv.includes("--isolated-audio");
+    const isolated = !realCallSound;
     if (isolated)
       await la(async (base64) => {
         const context = new AudioContext();
@@ -242,7 +250,7 @@ async function loopbackProbe() {
       ))
     ) {
       throw new Error(
-        "System audio was already active before the test clip. Run with --isolated-audio to test capture without other apps.",
+        "System audio was already active before the test clip. Run without --real-call-sound to test capture without other apps.",
       );
     }
     if (isolated) await la(() => window.playQuestion());
@@ -537,11 +545,7 @@ async function manualMode({ win, state }, { send, answered }) {
 }
 
 async function mainFlow() {
-  const fakeMic = [
-    "--use-fake-device-for-media-stream",
-    "--use-fake-ui-for-media-stream",
-  ];
-  const page = await open("main", fakeMic);
+  const page = await open("main");
   const { app, win, la, state } = page;
   const kit = await callKit(page);
   const { answered } = kit;
@@ -651,29 +655,26 @@ async function mainFlow() {
       ).answer.slice(0, 160),
     );
 
-    // The picture is of whatever window is in front, so it never goes to a real provider.
-    if (stubUrl) {
-      sentAt = Date.now();
-      await popup
-        .getByRole("button", { name: "Add a screenshot to the chat box" })
-        .click();
-      // A small popup shows a count instead of the tile.
-      await popup
-        .locator('[aria-label^="Remove "]')
-        .first()
-        .waitFor({ state: "attached" });
-      const added = (await state()).turns.length;
-      await popup.getByLabel("Question", { exact: true }).fill("What is this?");
-      await popup.getByLabel("Question", { exact: true }).press("Enter");
-      const shot = await answered(
-        "screenshot",
-        (turn) => turn.question === "What is this?",
-        sentAt,
-      );
-      assert.equal((await state()).turns.length, added + 1);
-      assert.equal(shot.attachments.length ?? shot.attachments, 1);
-      step("screenshot", { attachments: shot.attachments });
-    }
+    sentAt = Date.now();
+    await popup
+      .getByRole("button", { name: "Add a screenshot to the chat box" })
+      .click();
+    // A small popup shows a count instead of the tile.
+    await popup
+      .locator('[aria-label^="Remove "]')
+      .first()
+      .waitFor({ state: "attached" });
+    const added = (await state()).turns.length;
+    await popup.getByLabel("Question", { exact: true }).fill("What is this?");
+    await popup.getByLabel("Question", { exact: true }).press("Enter");
+    const shot = await answered(
+      "screenshot",
+      (turn) => turn.question === "What is this?",
+      sentAt,
+    );
+    assert.equal((await state()).turns.length, added + 1);
+    assert.equal(shot.attachments.length ?? shot.attachments, 1);
+    step("screenshot", { attachments: shot.attachments });
 
     await win.getByRole("button", { name: "Pause", exact: true }).click();
     await until("pause", state, (s) => s.session?.status === "paused");

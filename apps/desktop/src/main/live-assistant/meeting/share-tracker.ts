@@ -5,7 +5,6 @@ type Capture = () => Promise<LiveImageInput>;
 type Run = {
   frames: ShareFrames;
   sample: ReturnType<typeof makeSampler>;
-  changed: () => void;
   waiting: Set<() => void>;
   timer?: ReturnType<typeof setTimeout>;
 };
@@ -36,8 +35,8 @@ export class ShareTracker {
     private readonly sharing: () => boolean,
     private readonly sampleFor?: (bytes: Uint8Array) => Uint8Array | undefined,
   ) {}
-  get count() {
-    return this.run?.frames.count;
+  get running() {
+    return !!this.run;
   }
   stop() {
     const run = this.run;
@@ -46,13 +45,12 @@ export class ShareTracker {
     clearTimeout(run.timer);
     wake(run);
   }
-  sync(enabled: boolean, changed: () => void) {
+  sync(enabled: boolean) {
     if (!enabled) return this.stop();
     if (this.run) return;
     const run = {
       frames: new ShareFrames(),
       sample: makeSampler(),
-      changed,
       waiting: new Set<() => void>(),
     };
     this.run = run;
@@ -69,7 +67,6 @@ export class ShareTracker {
     this.busy = true;
     const { frames } = run;
     let delay = 850;
-    const before = frames.count;
     const started = Date.now();
     try {
       const image = await this.capture();
@@ -88,7 +85,6 @@ export class ShareTracker {
     } finally {
       this.busy = false;
       if (this.run === run) {
-        if (before !== frames.count) run.changed();
         this.schedule(run, run.waiting.size ? Math.min(delay, 450) : delay);
         wake(run);
       }

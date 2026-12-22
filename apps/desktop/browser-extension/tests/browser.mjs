@@ -80,11 +80,9 @@ const settings = {
   paused: false,
   speakerNames: true,
   detectSharing: true,
-  captionNames: false,
-  visualSpeaker: false,
 };
 const packets = [];
-let client, bridge, cancel;
+let client, bridge, cancel, connectedTab;
 let peak = 0,
   chunks = 0,
   disconnected = false;
@@ -93,11 +91,13 @@ const showing = [];
 async function openCall(audio, app, everywhere) {
   cancel?.();
   disconnected = false;
+  connectedTab = undefined;
   const call = callLink(relay, audio, {
     connected(link, tab) {
       assert.equal(tab.app, app);
       assert.equal(tab.everywhere, everywhere.shift());
       client = link;
+      connectedTab = tab;
       bridge = meetingTab(
         {
           ...link,
@@ -122,6 +122,7 @@ async function openCall(audio, app, everywhere) {
       );
       bridge.configure(settings);
     },
+    refused() {},
     ended() {
       disconnected = true;
     },
@@ -204,7 +205,7 @@ try {
   // is the tab showing, and no other tab is ever sent in its place.
   async function checkWithoutClick() {
     const call = await openCall(false, "Meet", [false, true]);
-    await call.connect();
+    await call.connect({});
     await waitFor(() => showing.at(-1) === true, "Tab not reported as showing");
     const capture = () => bridge.capture(NOW);
     const picture = await capture();
@@ -253,7 +254,35 @@ try {
       targetId: targetInfo.targetId,
     });
   }
+  // Only the meeting that was lost comes back by itself, never another one.
+  async function checkLostMeeting() {
+    const call = await openCall(false, "Meet", [false, false, false]);
+    await call.connect({ app: "Meet" });
+    const { meeting } = await waitFor(() => connectedTab, "No meeting tab");
+    assert.match(meeting, /^[0-9a-f]{64}$/);
+    const lost = { lost: { meeting } };
+    await page.goto("https://meet.google.com/xyz-abcd-xyz");
+    await waitFor(() => disconnected, "A new address kept the connection");
+    connectedTab = undefined;
+    await assert.rejects(call.connect(lost), "Took another meeting's tab");
+    const again = await context.newPage();
+    await again.goto("https://meet.google.com/abc-defg-hij?authuser=1");
+    await call.connect(lost);
+    await waitFor(() => connectedTab, "The same meeting did not come back");
+    assert.equal(connectedTab.meeting, meeting);
+    await again.close();
+    connectedTab = undefined;
+    // Asked for by hand, the other one is fine.
+    await call.connect({ app: "Meet" });
+    await waitFor(() => connectedTab, "The other meeting did not connect");
+    assert.notEqual(connectedTab.meeting, meeting);
+    call.close();
+    await page.bringToFront();
+    await page.goto("https://meet.google.com/abc-defg-hij");
+    packets.length = observations.length = showing.length = 0;
+  }
   await checkWithoutClick();
+  await checkLostMeeting();
   await connect();
   const first = await waitFor(
     () => packets.find((i) => i.type === "signals"),
@@ -351,15 +380,9 @@ try {
     document.querySelector("[data-caption-speaker]").hidden = false;
     document.querySelector("button").remove();
   });
-  request({ ...settings, captionNames: true });
   await waitFor(
     () => packets.some((item) => item.captionName === "Asha"),
     "No caption speaker",
-  );
-  request({ ...settings, visualSpeaker: true });
-  await waitFor(
-    () => packets.some((item) => item.borderName === "Jana"),
-    "No highlighted speaker",
   );
   request({ ...settings, paused: true });
   await assert.rejects(bridge.capture(NOW));
@@ -506,7 +529,7 @@ try {
     "Offscreen did not close after desktop disconnected",
   );
   process.stdout.write(
-    "PASS: no-click pictures, other tab refused, selected inactive tab, role labels, captions, CSS borders, pause/resume, tab sound, Job Finder concurrency, unpin & cleanup\n",
+    "PASS: no-click pictures, other tab refused, selected inactive tab, role labels, captions, pause/resume, tab sound, Job Finder concurrency, unpin & cleanup\n",
   );
 } finally {
   bridge?.close();

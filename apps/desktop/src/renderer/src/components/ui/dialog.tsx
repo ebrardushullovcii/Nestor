@@ -196,7 +196,7 @@ function Dialog({
         aria-labelledby={titleId}
         aria-modal={presence.exiting ? undefined : "true"}
         className={cn(
-          "surface-panel-shell grid w-full max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5 shadow-(--modal-shadow)",
+          "surface-panel-shell grid w-full outline-none max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5 shadow-(--modal-shadow)",
           DIALOG_WIDTH_CLASS[size],
           className,
         )}

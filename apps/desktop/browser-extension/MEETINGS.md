@@ -19,7 +19,7 @@ The extension loads its new files by itself after a Nestor update, from version 
 3. To see the meeting from anywhere, and to hear only this tab, click the Nestor icon on the meeting tab once. It works at any time during the call and needs no step in Nestor first. More clicks change nothing. **Stop using it** in Nestor ends it. The badge shows LIVE while pictures work.
 4. For tab-only sound, enable **Call audio** and choose **Connected meeting tab** under **Call source**. The microphone stays separate.
 5. The answer mode decides when a picture is sent. In **Automatic** it goes with a question about something on screen, in **Suggest** it waits for you, in **Manual** nothing is sent by itself. **Screen questions** turns it off altogether. When someone shares their screen, **Answer what’s on screen** appears beside the status. Nothing is sent until you press it. The whole visible tab can appear, including chat and names.
-6. Pausing suspends pictures, speaker checks and sound. Ending the call releases the tab. If the page reloads, the tab is reopened, or the browser or Nestor restarts, Nestor connects again by itself. If the tab stays away for about ten seconds, it uses the meeting’s window when it can see one and says so. Otherwise it offers **Reconnect**.
+6. Pausing suspends pictures, speaker checks and sound. Ending the call releases the tab. If the page reloads, the tab is reopened, or the browser or Nestor restarts, Nestor connects again by itself, but only to the same meeting. If the tab stays away for about ten seconds, a window with the same Google Meet code stands in until the tab is back, and Nestor says so. Teams and Zoom windows don’t name their meeting, so they never stand in. Any other open meeting is only offered.
 
 ## Options
 
@@ -29,7 +29,7 @@ These are off by default and sit under **Settings → Questions**.
 - **Meeting chat** (Advanced) shows the last three visible messages of up to 1,200 characters. Select one to add it to your draft. The reader does not open panels, follow links or submit messages.
 - **Send only the shared screen** (Advanced) needs one identifiable remote screen-share video or canvas. Nestor checks its location before and after capture, looks again for about a second while the layout settles and retakes a frame once if the page moved. If the region is unavailable or ambiguous, it gives the reason and offers to send the whole tab this time. Controls inside that rectangle can still appear. It does not limit window or screen pictures.
 
-A connected Companion also reports how many meeting tabs are open per service, never their addresses or titles. A matching address can be a lobby or an ended call.
+A connected Companion also reports how many meeting tabs are open per service, never their addresses or titles. The connected tab adds a fingerprint of its meeting code, so Nestor can tell the same meeting from another. A matching address can be a lobby or an ended call.
 
 ## Implementation and checks
 

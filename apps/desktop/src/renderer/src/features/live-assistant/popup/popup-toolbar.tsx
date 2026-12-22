@@ -12,10 +12,11 @@ import { useRef, useState } from "react";
 import type { LiveHotkeyAction, LivePopupView } from "@nestor/contracts";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
+import { answerRoute } from "../settings/answer-route";
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
 import { MoreMenu } from "./more-menu";
-import { RestoreToolbar, ToolbarGrip } from "./strip-window";
+import { RestoreToolbar, StripStatus, ToolbarGrip } from "./strip-window";
 import { StripButton } from "./strip-button";
 import { popupAttempt, popupCommand, toolbarVariants } from "./popup-view";
 
@@ -25,7 +26,7 @@ type Props = {
   collapsed: boolean;
   /** The floating strip's menu is open, on this side of it. */
   menu: "left" | "right" | undefined;
-  view: Pick<LiveViewState, "settings" | "session" | "status">;
+  view: Pick<LiveViewState, "settings" | "session" | "status" | "ending">;
   appearance: LivePopupView;
 };
 
@@ -67,6 +68,7 @@ function CallButtons({ strip, ...props }: Props & { strip: Strip }) {
         label="Answer now"
         hint={strip.hint("Answer what they said so far", "answer_now")}
         floating={floating}
+        disabled={!answerRoute(view.status, view.session?.interview).ready}
         onClick={() => strip.run("answer_now")}
       />
       <StripButton
@@ -124,7 +126,6 @@ function More({ strip, ...props }: Props & { strip: Strip }) {
           <MoreMenu
             {...strip}
             collapsed={collapsed}
-            notes={!!props.view.session?.job}
             detached={false}
             appearance={appearance}
             close={(picked) => {
@@ -154,7 +155,10 @@ export function PopupToolbar(props: Props) {
         )}
       >
         {floating ? <ToolbarGrip /> : null}
-        <CallButtons {...props} strip={strip} />
+        {collapsed ? <StripStatus /> : null}
+        <fieldset disabled={!!props.view.ending} className="contents">
+          <CallButtons {...props} strip={strip} />
+        </fieldset>
         <div className="min-h-1 flex-1" />
         <StripButton
           icon={Minus}
@@ -172,6 +176,7 @@ export function PopupToolbar(props: Props) {
           label="End call"
           hint="End the call and save it"
           floating={floating}
+          disabled={!!props.view.ending}
           onClick={() => popupCommand("end")}
         />
       </aside>
@@ -185,7 +190,6 @@ export function PopupToolbar(props: Props) {
           <MoreMenu
             {...strip}
             collapsed={collapsed}
-            notes={!!props.view.session?.job}
             detached
             appearance={appearance}
             close={() => popupCommand("menu")}

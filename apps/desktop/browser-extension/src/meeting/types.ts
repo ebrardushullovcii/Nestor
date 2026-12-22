@@ -2,14 +2,23 @@
 // from @nestor/contracts as types only, so the bundle gains no code and a
 // change on either side fails the type check instead of the call.
 import type {
+  LiveMeetingApp,
   LiveTabCommand,
   LiveTabFailure,
   LiveTabResponse,
 } from "@nestor/contracts";
 import type { FrameRequest } from "./frame-image";
 
-export type MeetingApp = "Meet" | "Teams" | "Zoom";
-export type TabSettings = Extract<LiveTabCommand, { type: "settings" }>;
+export type MeetingApp = LiveMeetingApp;
+export type TabSettings = Omit<
+  Extract<LiveTabCommand, { type: "settings" }>,
+  "captionNames" | "visualSpeaker"
+>;
+/** Which meeting tab Nestor asks for. */
+export type WantedTab = Omit<
+  Extract<LiveTabCommand, { type: "connect" }>,
+  "type"
+>;
 export type TabCapture = {
   type: "capture";
   id: string;
@@ -26,7 +35,6 @@ export type ParticipantAudioData = Extract<
   LiveTabResponse,
   { type: "participantAudio" }
 >;
-export type Person = NonNullable<SignalsData["people"]>[number];
 export type ChatMessage = NonNullable<SignalsData["chat"]>[number];
 
 /** A presentation's place in the tab, as fractions of the viewport. */
@@ -52,8 +60,7 @@ export type ToOffscreen =
       sample?: true;
       since?: string;
       crop: Crop | undefined;
-    }
-  | { type: "stop" };
+    };
 /** Offscreen document → service worker. */
 export type FromOffscreen =
   | { type: "ready" }

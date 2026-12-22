@@ -3,6 +3,7 @@ import {
   type LiveInterview,
   type LiveInterviewBrief,
   type LivePrepare,
+  type LiveSession,
 } from "@nestor/contracts";
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
@@ -118,6 +119,7 @@ export function createInterviewPrep(
   const { prepChat } = services.store;
   const live = prepSurface(services, routes, { type: "brief", saved });
   const browsing = prepSurface(services, routes, { type: "browsing", saved });
+  /** The prep that belongs to a call without a job. */
   return {
     ...live,
     browsing: browsing.current,
@@ -126,10 +128,10 @@ export function createInterviewPrep(
       live.bind();
     },
     /** A call without a job starts: the prep made for it becomes its own. */
-    adopt(sessionId: string, interview: LiveInterview) {
-      prepChat.keep(sessionId);
-      live.bind(withoutJob(prepChat.ofCall(sessionId)), interview);
-    },
+    adopt: prepChat.keep,
+    /** The prep of a running call: its job's, or its own without one. */
+    link: ({ id, interview }: LiveSession, job?: JobPreparation) =>
+      live.bind(job ?? withoutJob(prepChat.ofCall(id)), interview),
     async prepare(input: LivePrepare, session: SessionController) {
       const browse = "browse" in input && input.browse;
       const surface = browse ? browsing : live;

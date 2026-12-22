@@ -4,6 +4,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
 import type { LivePractice } from "@nestor/contracts";
 import type { Draft } from "../setup/call-details";
+import { failureText } from "../shell/attempt";
 
 function usePractice(draft: Draft) {
   const [history, save] = useState<LivePractice["history"]>([]);
@@ -36,11 +37,7 @@ function usePractice(draft: Draft) {
         ask("");
       } else ask(result);
     } catch (reason) {
-      fail(
-        reason instanceof Error
-          ? reason.message
-          : "Practice failed. Your answer is still here.",
-      );
+      fail(failureText(reason, "Practice failed. Your answer is still here."));
     } finally {
       pending(false);
     }
@@ -65,17 +62,19 @@ function PracticeIntro({
   draft: Draft;
   history: LivePractice["history"];
 }) {
+  const { job, posting, resume, context } = draft;
+  const sees = [
+    job && posting && "the posting",
+    job && resume && "your résumé",
+    context.trim() && "your notes",
+  ].filter(Boolean);
   return (
     <>
-      {" "}
       <p className="text-muted-foreground">
-        Text practice with your Chat model. Uses{" "}
-        {draft.job?.title ?? "your chosen round"}
-        {draft.job && draft.posting ? ", the posting" : ""}
-        {draft.job && draft.resume ? ", your résumé" : ""}
-        {draft.context.trim() ? " and call context" : ""}. No recording. Closing
-        clears the practice session. Follow-ups and feedback use the latest ten
-        replies.
+        Your AI asks interview questions for {job?.title ?? "this call"} and
+        gives feedback on what you type.
+        {sees.length ? ` It sees ${sees.join(", ")}.` : ""} Nothing is kept when
+        you close this.
       </p>
       {history.length ? (
         <details>

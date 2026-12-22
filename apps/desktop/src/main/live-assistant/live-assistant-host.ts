@@ -43,6 +43,8 @@ export interface LiveAssistantHost {
   readonly audioTest: ReturnType<typeof createAudioTest>;
   readonly popup: PopupWindow;
   readonly endSession: (sessionId: string, closePins: boolean) => Promise<void>;
+  /** End was pressed and the last words are being written down. */
+  readonly ending: () => boolean;
   readonly installOverlap: () => Promise<void>;
   readonly installSpeechModel: () => Promise<void>;
   readonly broadcast: EventBroadcast;
@@ -104,6 +106,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     currentDir,
     settings: popupSettings,
     onBounds: (bounds) => core.updateSettings({ popup: { bounds } }),
+    onChanged: (now) => broadcast.send({ type: "popup", ...now }),
     openSettings: (settings) => openWorkspace({ settings }),
   });
   const hotkeys = createSessionHotkeys((action) => void run(action));
@@ -114,11 +117,18 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     hotkeys,
     armHotkeys: hotkeyArming(core, hotkeys),
   };
+  const calls = {
+    ...parts,
+    ...followCore(parts, (ending) => {
+      broadcast.send({ type: "ending", ending });
+      callChanged();
+    }),
+  };
   const run = (action: LiveHotkeyAction) =>
-    runAction(parts, action).catch((error: unknown) =>
+    runAction(calls, action).catch((error: unknown) =>
       // A shortcut that did nothing says why, like the button would.
       broadcast.send({
-        type: "screenshot-error",
+        type: "problem",
         message: plainFailure(error),
       }),
     );
@@ -132,8 +142,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   host = {
     meeting,
     audioTest: createAudioTest(core, transcription),
-    endSession: followCore(parts),
-    ...parts,
+    ...calls,
     installOverlap: () =>
       installSpeechModel(speechModelFolder(home, "overlap"), "overlap"),
     async installSpeechModel() {
@@ -141,7 +150,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
       // The route reads the folder when built; an empty update rebuilds it.
       if (host?.core === core) core.updateSettings({});
     },
-    runAction: (action) => runAction(parts, action),
+    runAction: (action) => runAction(calls, action),
     testHotkeys: () =>
       parts.hotkeys.test(
         planHotkeys(core.getState().settings.hotkeys).bindings,
@@ -153,6 +162,13 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
 /** Runs whenever a call starts, pauses, resumes, ends, or stops being heard. */
 export function onLiveAssistantCall(listener: () => void): void {
   callChanged = listener;
+}
+
+/** Says something in the windows of the running call. False when there is none. */
+export function tellLiveAssistantCall(message: string): boolean {
+  if (!host?.core.getState().session) return false;
+  host.broadcast.send({ type: "problem", message });
+  return true;
 }
 
 /** The running call, for the menu bar and tray. */

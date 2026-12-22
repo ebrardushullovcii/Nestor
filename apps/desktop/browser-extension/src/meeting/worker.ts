@@ -1,5 +1,5 @@
 import { isJsonObject, type JsonObject } from "../shared/protocol";
-import { provider, parseCommand } from "./protocol";
+import { fingerprint, provider, parseCommand } from "./protocol";
 import {
   candidates,
   documentView,
@@ -17,6 +17,7 @@ import type {
   TabSettings,
   ToDesktop,
   ToOffscreen,
+  WantedTab,
 } from "./types";
 
 type Reply = Extract<ToDesktop, { type: "failed" | "image" | "unchanged" }>;
@@ -89,7 +90,7 @@ export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
   if (command?.type === "stop") endMeetings();
   else if (command?.type === "release") release();
   else if (command?.type === "connect") {
-    const tab = await likelyMeeting(previous);
+    const tab = await likelyMeeting(command as WantedTab, previous);
     if (tab?.id === undefined) throw new Error("No meeting tab.");
     attach(tab.id, tab.url, "visible");
   } else {
@@ -316,7 +317,14 @@ async function started(current: MeetingSession) {
   current.started = true;
   clearTimeout(current.deadline);
   const everywhere = current.mode === "stream";
-  send({ type: "connected", app: current.app, everywhere });
+  const meeting = await fingerprint(current.url);
+  if (session !== current) return;
+  send({
+    type: "connected",
+    app: current.app,
+    everywhere,
+    ...(meeting ? { meeting } : {}),
+  });
   if (everywhere) return;
   // Nothing tells the worker that another window now covers this one.
   current.looking = setInterval(() => look(false), 1000);

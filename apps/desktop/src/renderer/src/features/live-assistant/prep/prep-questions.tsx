@@ -8,10 +8,10 @@ import {
   ChatQuestion,
   ChatReply,
   ReplyFooter,
-} from "../answering/chat-parts";
+} from "../conversation/chat-parts";
 import { SendHorizontal } from "lucide-react";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { PinButton } from "../popup/pin-button";
+import { PinButton } from "../conversation/pin-button";
 import { ClearChat } from "./clear-chat";
 import { prepSuggestions } from "./prep-suggestions";
 
@@ -48,13 +48,15 @@ export function PrepQuestions({
       action: "ask",
       question,
     });
-  const started = !!brief.chat?.length || !!brief.pendingChat;
+  const asked = new Set(brief.chat?.map(({ question }) => question));
+  if (brief.pendingChat) asked.add(brief.pendingChat.question);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
       <div className="flex flex-wrap items-center gap-2">
-        {ready && !started
-          ? prepSuggestions(brief, context, hasNotes).map(
-              ({ label, question }) => (
+        {ready
+          ? prepSuggestions(brief, context, hasNotes)
+              .filter(({ question }) => !asked.has(question))
+              .map(({ label, question }) => (
                 <HintTip key={label} content={label}>
                   <Button
                     type="button"
@@ -67,22 +69,17 @@ export function PrepQuestions({
                     <span className="truncate">{label}</span>
                   </Button>
                 </HintTip>
-              ),
-            )
+              ))
           : null}
         {tools}
         {brief.chat?.length ? <ClearChat brief={brief} run={run} /> : null}
       </div>
-      {started ? <PrepResults brief={brief} /> : null}
+      {asked.size ? <PrepResults brief={brief} /> : null}
       <PrepAsk brief={brief} ready={ready} ask={ask} />
       {ready ? (
         <p className="text-(length:--text-small) text-foreground-soft">
           Saved here. Your AI receives{" "}
           {brief.facts.job.id ? "the posting and " : ""}your call details.
-        </p>
-      ) : brief.facts.job.id ? (
-        <p className="text-(length:--text-small) text-muted-foreground">
-          Set up an AI model in Settings to ask about this call.
         </p>
       ) : null}
       {brief.error ? (

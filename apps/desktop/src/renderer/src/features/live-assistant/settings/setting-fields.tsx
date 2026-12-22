@@ -11,9 +11,7 @@ import {
 import { Switch } from "@renderer/components/ui/switch";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { Badge } from "@renderer/components/ui/badge";
-import { Download, Link2, ShieldCheck, Sparkles } from "lucide-react";
-import { desktopPlatform } from "@renderer/components/workspace/platform";
-import { cn } from "@renderer/lib/cn";
+import { Download, Link2, Sparkles } from "lucide-react";
 
 import {
   SettingsRow,
@@ -28,7 +26,7 @@ import {
 
 /** What a setting costs or needs, shown beside its name. */
 interface SettingTag {
-  kind: "ai" | "download" | "needs" | "permission";
+  kind: "ai" | "download" | "needs";
   label: string;
 }
 /** Sends extra requests to your AI provider, which may charge for them. */
@@ -41,21 +39,10 @@ export const needs = (what: string): SettingTag => ({
   kind: "needs",
   label: "Needs " + what,
 });
-/** A system permission the operating system asks for once. */
-export const permission = (what: string): SettingTag => ({
-  kind: "permission",
-  label: what + " permission",
-});
-/** macOS asks once before Nestor can see windows or hear other apps. */
-export const screenPermission = (): SettingTag[] =>
-  desktopPlatform() === "darwin"
-    ? [permission("Screen & System Audio Recording")]
-    : [];
 const tagLook = {
   ai: { Icon: Sparkles, variant: "default" },
   download: { Icon: Download, variant: "outline" },
   needs: { Icon: Link2, variant: "secondary" },
-  permission: { Icon: ShieldCheck, variant: "secondary" },
 } as const;
 
 function Tags({ tags }: { tags?: readonly SettingTag[] | undefined }) {
@@ -87,13 +74,7 @@ export function SettingRow(
 ) {
   return (
     <SettingsRow
-      className={cn(
-        props.toggle
-          ? "grid-cols-[minmax(0,1fr)_auto] items-center md:grid-cols-[minmax(0,1fr)_auto]"
-          : "md:grid-cols-[minmax(0,1fr)_16rem]",
-        // A bare label sits level with its field, not at the field's top edge.
-        !props.hint && "md:items-center",
-      )}
+      layout={props.toggle ? "switch" : "field"}
       label={
         <>
           {props.label}
@@ -131,8 +112,6 @@ export function TextSetting(
     multiline?: boolean;
     placeholder?: string;
     invalid?: boolean;
-    /** What puts an invalid value right, under the field. */
-    fix?: ReactNode;
     onSave: (value: string) => Promise<void>;
   },
 ) {
@@ -151,7 +130,7 @@ export function TextSetting(
     onBlur: () => void save(),
   };
   return (
-    <SettingRow label={props.label} hint={props.hint} tags={props.tags}>
+    <SettingRow {...props}>
       {props.multiline ? (
         <Textarea
           {...shared}
@@ -166,7 +145,6 @@ export function TextSetting(
           }
         />
       )}
-      {props.fix}
     </SettingRow>
   );
 }

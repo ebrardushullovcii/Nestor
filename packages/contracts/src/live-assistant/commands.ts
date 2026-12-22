@@ -1,6 +1,6 @@
 import type { LiveCoachingBridge } from "./coaching";
 import type { LiveMeetingTabAction } from "./meeting";
-import type { LiveHistoryQuery, LiveOverview, LiveReviewPage } from "./history";
+import type { LiveHistoryQuery, LiveOverview } from "./history";
 import type { LiveDiagnosticBridge } from "./diagnostics";
 import type { LiveSoundBridge } from "./sound";
 import {
@@ -70,11 +70,11 @@ export const LivePopupCommandSchema = z.union([
     })
     .strict(),
   z.strictObject({ settings: LiveSettingsSectionSchema }),
-  z.enum(["focus", "dim", "restore", "read"]),
+  z.enum(["dim", "restore", "read"]),
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);
 export type LivePopupCommand = z.infer<typeof LivePopupCommandSchema>;
-export type LivePopupView = "normal" | "focused" | "dimmed" | "click-through";
+export type LivePopupView = "normal" | "dimmed" | "click-through";
 
 export const LiveEndSessionSchema = z.object({
   sessionId: NonEmptyStringSchema,
@@ -229,10 +229,7 @@ export interface DesktopLiveAssistantBridge
   sendSuggestion(input: LiveSendSuggestionInput): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;
   listSessions(query?: LiveHistoryQuery): Promise<readonly LiveSession[]>;
-  getSession(
-    sessionId: string,
-    page?: LiveReviewPage,
-  ): Promise<LiveSessionRecord | null>;
+  getSession(sessionId: string): Promise<LiveSessionRecord | null>;
   addNote(input: LiveAddNoteInput): Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
   exportSession(input: LiveExportInput): Promise<LiveExportResult>;

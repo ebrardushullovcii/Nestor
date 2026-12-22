@@ -1,4 +1,5 @@
 import { LiveInterviewKey, type LiveInterviewEntry } from "@nestor/contracts";
+import { formatDate, formatTime } from "@renderer/lib/format-date";
 
 export function dayKey(date: Date) {
   return new Date(
@@ -48,21 +49,10 @@ export function resolveRound(
   );
 }
 
-export function dateLabel(iso: string | null) {
-  return iso
-    ? new Date(iso).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-      })
-    : "No date";
-}
-
 /** The time for something today, the day for anything else. */
 export function rowTime(iso: string | null, today: number) {
-  const date = iso ? new Date(iso) : null;
-  return date && dayKey(date) === today
-    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : dateLabel(iso);
+  if (!iso) return "No date";
+  return dayKey(new Date(iso)) === today ? formatTime(iso) : formatDate(iso);
 }
 
 export function scheduleFor(

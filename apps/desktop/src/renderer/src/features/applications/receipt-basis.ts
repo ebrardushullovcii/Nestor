@@ -1,5 +1,5 @@
 import type { ApplicationDetails, ReceiptCheck } from "@nestor/contracts";
-import { formatDate } from "@renderer/features/job-finder/lib/format-date";
+import { formatDate } from "@renderer/lib/format-date";
 
 type Receipt = NonNullable<ApplicationDetails["receipt"]>;
 type Evidence = Receipt["evidence"][number];
@@ -17,11 +17,12 @@ export function receiptCheckSource(check: ReceiptCheck): string {
   const channels = checkedChannels(check);
   const mailbox = channels.has("mailbox");
   const employer = channels.has("employer_site");
-  const source = employer && mailbox
-    ? "the employer’s site and your mailbox"
-    : employer
-      ? "the employer’s site"
-      : null;
+  const source =
+    employer && mailbox
+      ? "the employer’s site and your mailbox"
+      : employer
+        ? "the employer’s site"
+        : null;
   const who = check.automatic ? "Automatic receipt check" : "Receipt check";
   if (source) return `${who} on ${source}`;
   return mailbox ? `${who} in your mailbox` : who;
@@ -31,13 +32,18 @@ export function unavailableReceiptSources(check: ReceiptCheck): string {
   const checked = checkedChannels(check);
   const unavailable = new Set(
     check.investigations
-      .filter(({ channel, result }) => result === "unavailable" && !checked.has(channel))
+      .filter(
+        ({ channel, result }) =>
+          result === "unavailable" && !checked.has(channel),
+      )
       .map(({ channel }) => channel),
   );
   return [
     unavailable.has("employer_site") && "The employer’s site was unavailable.",
     unavailable.has("mailbox") && "Nestor couldn’t access your mailbox.",
-  ].filter(Boolean).join(" ");
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function unclearReceiptCheck(
@@ -57,9 +63,13 @@ export function unclearReceiptCheck(
   return [
     `${receiptCheckSource(check)} couldn’t confirm delivery.`,
     unavailable,
-    channels.has("employer_site") && mailboxUnrecorded && "No mailbox check was recorded.",
+    channels.has("employer_site") &&
+      mailboxUnrecorded &&
+      "No mailbox check was recorded.",
     channels.size === 0 && !unavailable && "No source was recorded.",
-  ].filter(Boolean).join(" ");
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** Reason the ledger gives a confirmation the person reopened for checking. */
@@ -142,10 +152,7 @@ export function receiptCheckedBy(receipt: Receipt): string {
  * Display only the stored host and safe path for each address.
  */
 function formatAddress(destination: Evidence["destination"]): string {
-  const host = destination.origin.replace(
-    /^[a-z][a-z0-9+.-]*:\/\//iu,
-    "",
-  );
+  const host = destination.origin.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "");
   const path = destination.safePath;
   return path && path !== "/" ? `${host}${path}` : host;
 }
@@ -155,11 +162,18 @@ export function evidenceDestination(entry: Evidence): string {
 }
 
 export function receiptCheckPages(check: ReceiptCheck): string[] {
-  return [...new Set(check.investigations.flatMap(({ channel, result, observedPage }) =>
-    channel === "employer_site" && result !== "unavailable" && result !== "visited" && observedPage
-      ? [formatAddress(observedPage)]
-      : [],
-  ))];
+  return [
+    ...new Set(
+      check.investigations.flatMap(({ channel, result, observedPage }) =>
+        channel === "employer_site" &&
+        result !== "unavailable" &&
+        result !== "visited" &&
+        observedPage
+          ? [formatAddress(observedPage)]
+          : [],
+      ),
+    ),
+  ];
 }
 
 /**

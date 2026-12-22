@@ -25,9 +25,16 @@ export type LiveAudioChunkInput = z.infer<typeof LiveAudioChunkInputSchema>;
  * `lost`: it needs the person. `muted`: the microphone sends exact zeros.
  * The last two are not failures. `silent`: nothing has been heard yet, so the
  * source may be wrong. `quiet`: it was heard before; people read and think.
+ * `unread`: it is heard, but no words can be made out in it.
  */
 export interface LiveSoundProblem {
-  readonly state: "reconnecting" | "lost" | "muted" | "silent" | "quiet";
+  readonly state:
+    | "reconnecting"
+    | "lost"
+    | "unread"
+    | "muted"
+    | "silent"
+    | "quiet";
   readonly message: string;
 }
 
@@ -36,6 +43,11 @@ export interface LiveCaptionDelay {
   readonly state: "starting" | "behind" | "stopped";
   readonly message: string;
 }
+
+/** Everything that can be wrong with hearing a call. */
+export type LiveSoundState =
+  | LiveSoundProblem["state"]
+  | LiveCaptionDelay["state"];
 
 /** The one answer to "can Nestor hear it", for every window. */
 export type LiveSound = {
@@ -62,7 +74,14 @@ export const LiveSoundReportSchema = z.object({
 });
 export type LiveSoundReport = z.infer<typeof LiveSoundReportSchema>;
 
+/** The pages of the computer's privacy settings Nestor depends on. */
+export const LivePrivacyPageSchema = z.enum(["microphone", "screen"]);
+export type LivePrivacyPage = z.infer<typeof LivePrivacyPageSchema>;
+
 export interface LiveSoundBridge {
+  /** "granted", or what the computer says instead. */
+  readAccess(): Promise<Record<LivePrivacyPage, string>>;
+  openPrivacy(page: LivePrivacyPage): Promise<void>;
   sendAudio(input: LiveAudioChunkInput): Promise<void>;
   reportSound(input: LiveSoundReport): Promise<void>;
   /** Opens one source again; never another one instead. */

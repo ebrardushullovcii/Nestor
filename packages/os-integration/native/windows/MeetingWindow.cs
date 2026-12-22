@@ -138,13 +138,8 @@ class MeetingWindow {
             return found[0];
         }
     }
-    static bool IsTeams(uint pid) {
-        using (var app = System.Diagnostics.Process.GetProcessById((int)pid)) {
-            return String.Equals(app.ProcessName, "ms-teams", StringComparison.OrdinalIgnoreCase);
-        }
-    }
-    static void Observe(IntPtr window, Target target, bool captions, bool borders, bool gallery) {
-        var candidates = new MeetingSpeaker(captions,borders);
+    static void Observe(IntPtr window, Target target, bool captions) {
+        var candidates = new MeetingSpeaker(captions);
         var root = AutomationElement.FromHandle(window);
         Condition condition = new OrCondition(
             new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
@@ -152,8 +147,6 @@ class MeetingWindow {
             new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
             new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Pane),
             new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Custom));
-        if (gallery) condition = new OrCondition(condition,
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
         if (captions) {
             // Do not request arbitrary text, even with the caption option enabled.
             string[] names = { "caption-speaker", "caption-speaker-name", "caption-author", "caption-author-name",
@@ -166,40 +159,26 @@ class MeetingWindow {
         }
         var cache = new CacheRequest();
         if (captions) cache.Add(AutomationElement.AutomationIdProperty);
-        if (gallery) cache.Add(AutomationElement.ControlTypeProperty);
-        if (borders) cache.Add(AutomationElement.BoundingRectangleProperty);
         cache.Add(AutomationElement.NameProperty);
         cache.Add(AutomationElement.IsOffscreenProperty);
         cache.AutomationElementMode = AutomationElementMode.None;
         using (cache.Activate()) {
             foreach (AutomationElement item in root.FindAll(TreeScope.Descendants,condition)) {
                 if (item.Cached.IsOffscreen) continue;
-                if (gallery && item.Cached.ControlType == ControlType.MenuItem) {
-                    candidates.InspectGalleryTile(item.Cached.Name, item.Cached.BoundingRectangle);
-                    continue;
-                }
-                candidates.Inspect(item.Cached.Name, captions ? item.Cached.AutomationId : null,
-                    borders ? item.Cached.BoundingRectangle : System.Windows.Rect.Empty);
+                candidates.Inspect(item.Cached.Name, captions ? item.Cached.AutomationId : null);
                 if (candidates.Labels.Count >= 400) break;
             }
         }
         Check(window,target);
-        if (candidates.NeedsImage) {
-            try { Render(window,target,candidates); }
-            catch (ExternalException) { }
-            catch (InvalidOperationException) { }
-            Check(window,target);
-        }
         Console.WriteLine(Json.Serialize(new {
-            labels = candidates.Labels, captionName = candidates.CaptionName,
-            borderName = candidates.BorderName, mixed = candidates.Mixed, activePair = candidates.ActivePair
+            labels = candidates.Labels, captionName = candidates.CaptionName, mixed = candidates.Mixed
         }));
     }
-    static void Render(IntPtr window, Target target, MeetingSpeaker candidates) {
+    static void Render(IntPtr window, Target target) {
         Rect bounds;
         if (!GetWindowRect(window,out bounds)) throw new InvalidOperationException();
         int w = bounds.Right - bounds.Left, h = bounds.Bottom - bounds.Top;
-        if (w < 1 || h < 1 || (long)w*h > (candidates == null ? 36000000 : 9000000)) throw new InvalidOperationException();
+        if (w < 1 || h < 1 || (long)w*h > 36000000) throw new InvalidOperationException();
         using (var full = new Bitmap(w,h,PixelFormat.Format24bppRgb)) {
             using (var graphics = Graphics.FromImage(full)) {
                 var dc = graphics.GetHdc();
@@ -207,10 +186,6 @@ class MeetingWindow {
                 finally { graphics.ReleaseHdc(dc); }
             }
             Check(window,target);
-            if (candidates != null) {
-                candidates.Classify(full,bounds.Left,bounds.Top);
-                return;
-            }
             double scale = Math.Min(1.0,1920.0/Math.Max(w,h));
             using (var result = new Bitmap(full,Math.Max(1,(int)(w*scale)),Math.Max(1,(int)(h*scale)))) {
                 bool content = false;
@@ -265,7 +240,7 @@ class MeetingWindow {
         else window = GetShellWindow();
         var head = new UTF8Encoding(false).GetBytes(Json.Serialize(new { app = app }) + "\n");
         Console.OpenStandardOutput().Write(head, 0, head.Length);
-        Render(window, null, null);
+        Render(window, null);
     }
     static int Main(string[] args) {
         try {
@@ -297,12 +272,11 @@ class MeetingWindow {
                 return 0;
             }
             var target = Json.Deserialize<Target>(Console.ReadLine());
-            if (args[0]=="capture") { Render(Locate(target),target,null); return 0; }
+            if (args[0]=="capture") { Render(Locate(target),target); return 0; }
             if (args[0]!="watch") return 2;
-            bool captions = args.Contains("--caption-names"), borders = args.Contains("--visual-speaker");
-            bool gallery = borders && IsTeams(target.pid);
+            bool captions = args.Contains("--caption-names");
             while (Console.ReadLine()!=null) {
-                try { Observe(Locate(target),target,captions,borders,gallery); }
+                try { Observe(Locate(target),target,captions); }
                 catch (Unavailable reason) {
                     // A hidden or renamed window can come back. A closed one can't.
                     Console.WriteLine(Json.Serialize(new { error = reason.Message }));

@@ -2,22 +2,22 @@
 
 ## Code tests vs. testing the app
 
-| Dimension | Code tests (`pnpm test:core` / vitest) | Dogfooding (`pnpm dogfood` + blind persona QA) |
-| --- | --- | --- |
-| What it checks | Invisible safety mechanics against author expectations in Node/JSDOM | The real built Electron app under active Search/Fit/Daily load with real-size data |
-| What belongs here | Send ledger & no-duplicate-send, SQLite schema/migrations, contracts & preload IPC, secrets/vault/redaction, process ownership, pure identity/dedup/export | UI workflows, responsiveness/LoAF/INP/event-loop stalls, dropdown & focus stability, layout geometry, live-AI copy, first-attempt user friction |
-| When to run | Only when touching a core safety/contract boundary (never full-repo vitest per small edit; no new JSDOM `.test.tsx` or mocked-LLM tests by default) | Build once per batch, then run serially (1 Electron instance per machine); `--quick` or `--area <names>` for UI/perf PR loops, `--full --data <real-profile-copy>` + blind multi-model council & persona QA before install/ready |
-| Counts as "tested"? | **No.** Passing code tests alone never proves the app works or is ready | **Yes.** Required for any `"ready"`, `"done"`, `"fixed"`, or `pnpm desktop:install` claim (`AGENTS.md` `## Ready`) |
+| Dimension           | Code tests (`pnpm test:core` / vitest)                                                                                                                     | Dogfooding (`pnpm dogfood` + blind persona QA)                                                                                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What it checks      | Invisible safety mechanics against author expectations in Node/JSDOM                                                                                       | The real built Electron app under active Search/Fit/Daily load with real-size data                                                                                                                                               |
+| What belongs here   | Send ledger & no-duplicate-send, SQLite schema/migrations, contracts & preload IPC, secrets/vault/redaction, process ownership, pure identity/dedup/export | UI workflows, responsiveness/LoAF/INP/event-loop stalls, dropdown & focus stability, layout geometry, live-AI copy, first-attempt user friction                                                                                  |
+| When to run         | Only when touching a core safety/contract boundary (never full-repo vitest per small edit; no new JSDOM `.test.tsx` or mocked-LLM tests by default)        | Build once per batch, then run serially (1 Electron instance per machine); `--quick` or `--area <names>` for UI/perf PR loops, `--full --data <real-profile-copy>` + blind multi-model council & persona QA before install/ready |
+| Counts as "tested"? | **No.** Passing code tests alone never proves the app works or is ready                                                                                    | **Yes.** Required for any `"ready"`, `"done"`, `"fixed"`, or `pnpm desktop:install` claim (`AGENTS.md` `## Ready`)                                                                                                               |
 
 ## Automated checks by change
 
-| Change                                 | Run                                                                                                               |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| package-local code                     | typecheck touched package (`pnpm --filter <pkg> typecheck`); add `pnpm test:core` only if touching a core boundary |
-| contracts, DB, vault, or preload IPC   | `pnpm test:core` plus typecheck of affected packages                                                              |
-| discovery or source-debug              | `pnpm source-generic:check` plus typecheck of affected packages                                                   |
-| desktop UI (edit loop → batch verify)  | edit loop: `pnpm --filter @nestor/desktop typecheck`; batch verify: build once, then `pnpm dogfood --area <names>` or `pnpm dogfood --quick` |
-| broad cross-package behavior           | `pnpm verify:affected`                                                                                            |
+| Change                                 | Run                                                                                                                                           |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| package-local code                     | typecheck touched package (`pnpm --filter <pkg> typecheck`); add `pnpm test:core` only if touching a core boundary                            |
+| contracts, DB, vault, or preload IPC   | `pnpm test:core` plus typecheck of affected packages                                                                                          |
+| discovery or source-debug              | `pnpm source-generic:check` plus typecheck of affected packages                                                                               |
+| desktop UI (edit loop → batch verify)  | edit loop: `pnpm --filter @nestor/desktop typecheck`; batch verify: build once, then `pnpm dogfood --area <names>` or `pnpm dogfood --quick`  |
+| broad cross-package behavior           | `pnpm verify:affected`                                                                                                                        |
 | integrated desktop build / pre-install | `pnpm dogfood --full --data <real-profile-copy>` (video ON by default) plus fresh blind multi-model council & persona QA (`docs/AGENT_QA.md`) |
 
 Other entry points: `pnpm test:core`, `pnpm test:correctness`, `pnpm test:coverage`, `pnpm format`, `pnpm knip`, `pnpm structure:check`.
@@ -51,7 +51,7 @@ Proportionality applies to fast edit loops only and never waives `AGENTS.md` `##
 
 ## Dogfood & Performance
 
-`pnpm dogfood` runs all three modes through one shared canonical area registry (`packages/ai-evals/scripts/isolated-app/dogfood-areas.mjs`) so targeted and full runs use the exact same invariants, visual evidence captures, and clip routines with zero drift. Run `pnpm dogfood --list-areas` to inspect all 12 canonical areas: `shell`, `home`, `find-jobs`, `shortlisted`, `needs-you`, `applications`, `profile`, `job-sites`, `settings`, `assistant`, `live-assistant` *(report issues only; coordinate with Vigan before editing)*, and `onboarding` *(forced `fresh-start` empty DB)*.
+`pnpm dogfood` runs all three modes through one shared canonical area registry (`packages/ai-evals/scripts/isolated-app/dogfood-areas.mjs`) so targeted and full runs use the exact same invariants, visual evidence captures, and clip routines with zero drift. Run `pnpm dogfood --list-areas` to inspect all 12 canonical areas: `shell`, `home`, `find-jobs`, `shortlisted`, `needs-you`, `applications`, `profile`, `job-sites`, `settings`, `assistant`, `live-assistant` _(report issues only; coordinate with Vigan before editing)_, and `onboarding` _(forced `fresh-start` empty DB)_.
 
 - **Quick gate (`pnpm dogfood --quick [--preset <name>] [--out <dir>]`)**: launches the built desktop app on a worst-case kitchen-sink seed with active background replica load, verifies responsiveness, dropdown stability, permanent UI/state invariants, and 1280×720+ geometry, and exits non-zero on any failure. Video is OFF by default; writes `<out>/verdict.json` (v3, `scope: "quick"`, `installEligible: false`) and `<out>/report.md`. Never install-eligible.
 - **Targeted full-fidelity gate (`pnpm dogfood --area <id[,id...]> [--preset <name> | --data <real-profile-dir>] [--no-video] [--load-seconds 15] [--replica-delay-ms 120] [--out <dir>]`)**: exercises 1+ canonical areas with full visual evidence (light, dark, narrow `1050×760`, sub-tabs, overlays), 8s 30fps smoothness video (ON by default; 60Hz CDP wheel input with active replica load kept alive via `--replica-delay-ms`), `verdict.json` v3, `evidence-manifest.json` v3, and a completely blind `council-brief.md`. Never install-eligible (`installEligible: false`), and a newer targeted FAIL blocks `pnpm desktop:install` even after an older `--full` PASS on the same commit SHA.
@@ -61,7 +61,8 @@ Proportionality applies to fast edit loops only and never waives `AGENTS.md` `##
 ## Safety rules
 
 - CI and synthetic regression tests send applications only to the local replica job sites (below). Never send a synthetic applicant to a real employer. Without an owner grant, real-site runs stay prepare-only; authorized live runs follow Real-site runs.
-- The Live Assistant e2e (`test:live-assistant-e2e`, macOS) uses the configured AI key and a local transcription command, plays a short quiet clip to check call-audio loopback, and otherwise feeds generated speech through the bridge; it uses throwaway user data (see `docs/modules/LIVE_ASSISTANT.md`).
+- The Live Assistant e2e (`test:live-assistant-e2e`, macOS) uses the configured AI key and a local transcription command, and feeds generated speech through the bridge; it uses throwaway user data (see `docs/modules/LIVE_ASSISTANT.md`).
+- Every test launcher blocks the real microphone, call sound and screen in the main process (`apps/desktop/scripts/agent-qa/block-capture.cjs`): a missing stand-in is silent or fails. A run that needs a real one names it in `NESTOR_TEST_REAL_CAPTURE` (`microphone`, `call-sound`, `screen`).
 - Never add personal resumes, live workspaces, credentials, or authenticated browser state to benchmark corpora.
 - Apply takes ready resumes approved or not (ADR 0079). When Apply is the behavior under test, cover both an unapproved ready resume and one approved through `approve_resume` (or the store test seed for a precondition).
 

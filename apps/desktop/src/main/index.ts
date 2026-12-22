@@ -27,7 +27,10 @@ import { resolveBrandIconPaths } from "./setup/brand-icons";
 import { createAppTray } from "./setup/app-tray";
 import { hideWindow, showWindow } from "./setup/background-window";
 import { createMainWindow } from "./setup/window-shell";
-import { registerFinishedWorkWindow } from "./setup/finished-work-notifier-instance";
+import {
+  registerFinishedWorkWindow,
+  showAppNotification,
+} from "./setup/finished-work-notifier-instance";
 import { createDeferredBackgroundInitController } from "./setup/deferred-background-init";
 import { importJobFinderServices } from "./setup/import-job-finder-services";
 import { createQuitLifecycleController } from "./setup/quit-lifecycle";
@@ -55,6 +58,7 @@ import { registerTrackerRoutes } from "./routes/tracker";
 import { stopRegisteredServices } from "./services/service-stoppers";
 import type * as CandidateAssetLibraryApi from "./services/job-finder/candidate-asset-library-instance";
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
+import { carryOnAfterErrors } from "./setup/carry-on-after-errors";
 import type * as LiveAssistantHost from "./live-assistant/live-assistant-host";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -90,6 +94,8 @@ function recordStartupDiagnostic(message: string, error?: unknown) {
 }
 
 const jobFinderShutdownTimeoutMs = 15_000;
+const CARRIED_ON =
+  "Nestor had a problem and carried on. If something looks wrong, restart Nestor after the call.";
 enableSystemAudioLoopback();
 
 type CandidateAssetLibraryModule = typeof CandidateAssetLibraryApi;
@@ -401,6 +407,14 @@ void app
       return;
     }
     recordStartupDiagnostic("main window created");
+    carryOnAfterErrors(() => {
+      // In a call only its own windows say it: they stay out of a shared screen.
+      if (liveAssistantHost?.tellLiveAssistantCall(CARRIED_ON)) return;
+      showAppNotification(
+        { title: "Something went wrong in Nestor", body: CARRIED_ON },
+        () => showWindow(mainWindow()),
+      );
+    });
     // Open SQLite and attach change watchers right after `loadFile` has started
     // so main-process DB open overlaps with Chromium booting the renderer.
     try {

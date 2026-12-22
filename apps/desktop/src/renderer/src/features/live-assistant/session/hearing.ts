@@ -8,8 +8,13 @@ export const LISTENING: ReadonlySet<string> = new Set([
   "Call audio only",
 ]);
 
+const ENDING = "Saving the call";
+/** After End, in every window, until the call is saved. */
+export const ENDING_NOTE = "Writing down the last words, then saving the call.";
+
 /** Nothing is wrong, only silent: said without an alarm. */
 const QUIET: ReadonlySet<string> = new Set([
+  ENDING,
   "No sound yet",
   "Call is quiet",
   "Captions behind",
@@ -22,7 +27,9 @@ export function callLook(status: string | undefined) {
   return QUIET.has(status) ? "quiet" : "warning";
 }
 
-const SILENCE = {
+/** With the sound coming in, worst first. */
+const HEARD_BUT = {
+  unread: "Not transcribing",
   muted: "Mic is silent",
   silent: "No sound yet",
   quiet: "Call is quiet",
@@ -45,23 +52,8 @@ function captionProblem(delay: LiveCaptionDelay | null | undefined) {
     : null;
 }
 
-function laneProblem(lanes: LiveViewState["lanes"] | undefined) {
-  const lane = [lanes?.them, lanes?.me].find((l) => l?.state === "error");
-  return lane?.detail
-    ? {
-        speaker: lane.speaker,
-        status: "Not transcribing",
-        message: lane.detail,
-        state: "lost" as const,
-      }
-    : null;
-}
-
 /** What stops Nestor from hearing the call, the other side first. */
-export function hearingProblem(
-  sound: LiveViewState["sound"],
-  lanes: LiveViewState["lanes"] | undefined,
-) {
+export function hearingProblem(sound: LiveViewState["sound"]) {
   const speakers = ["them", "me"] as const;
   const at = (speaker: LiveSpeaker) => sound?.[speaker].problem;
   const deaf = speakers.filter((who) =>
@@ -80,28 +72,23 @@ export function hearingProblem(
       message: at(first)!.message,
       state: at(first)!.state,
     };
-  const unread = captionProblem(sound?.captions) ?? laneProblem(lanes);
-  if (unread) return unread;
-  for (const speaker of ["me", "them"] as const) {
-    const quiet = at(speaker);
-    if (quiet && quiet.state in SILENCE)
-      return {
-        speaker,
-        status: SILENCE[quiet.state as keyof typeof SILENCE],
-        message: quiet.message,
-        state: quiet.state,
-      };
+  const late = captionProblem(sound?.captions);
+  if (late) return late;
+  for (const [state, status] of Object.entries(HEARD_BUT)) {
+    const speaker = speakers.find((who) => at(who)?.state === state);
+    if (speaker) return { speaker, status, ...at(speaker)! };
   }
   return null;
 }
 
 /** Whether the call is heard, in two or three words. The same in every window. */
 export function callStatus(view: LiveViewState): string {
+  if (view.ending) return ENDING;
   if (view.session?.status === "paused") return "Paused";
   const { microphone, systemAudio } = view.settings.capture;
   if (!view.status.transcription.ready || !(microphone || systemAudio))
     return "Audio off";
-  const problem = hearingProblem(view.sound, view.lanes);
+  const problem = hearingProblem(view.sound);
   if (problem) return problem.status;
   if (!systemAudio) return "Mic only";
   return microphone ? "Listening" : "Call audio only";

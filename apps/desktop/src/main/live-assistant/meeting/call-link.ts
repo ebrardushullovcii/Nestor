@@ -17,6 +17,15 @@ export type ConnectedTab = Omit<
   "type"
 >;
 
+/** Any meeting tab, one of an app, or only the one that was lost. */
+export type WantedTab = Omit<
+  Extract<LiveTabCommand, { type: "connect" }>,
+  "type"
+>;
+export const wantedAgain = ({ meeting }: ConnectedTab): WantedTab => ({
+  lost: meeting ? { meeting } : {},
+});
+
 /**
  * The call's line to the paired browser, open from start to end. A meeting tab
  * connects when Nestor asks for it, or whenever the person clicks the Nestor
@@ -84,7 +93,8 @@ export function callLink(
   }
   return {
     ready: channel.send({ type: "arm", audio }),
-    connect: () => channel.send({ type: "connect" }),
+    connect: (wanted: WantedTab) =>
+      channel.send({ type: "connect", ...wanted }),
     close() {
       closed = true;
       listener = undefined;

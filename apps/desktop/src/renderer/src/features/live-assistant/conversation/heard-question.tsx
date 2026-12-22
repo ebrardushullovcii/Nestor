@@ -1,0 +1,128 @@
+import { ChevronDown, ChevronUp } from "lucide-react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Bubble, BubbleContent } from "@renderer/components/ui/bubble";
+import { Button } from "@renderer/components/ui/button";
+import { Message } from "@renderer/components/ui/message";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/utils";
+import { formatTime } from "@renderer/lib/format-date";
+
+/** Whether some of the text is above the box's edge, checked again as either changes. */
+function useClipped(text: RefObject<HTMLSpanElement | null>, shown: string) {
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const node = text.current;
+    const box = node?.parentElement;
+    if (!node || !box) return;
+    const measure = () => setClipped(node.offsetHeight > box.clientHeight + 2);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [text, shown]);
+  return clipped;
+}
+
+/**
+ * They ask at the end, so a long set-up is cut at its start. One line in a
+ * short popup, so the answer stays readable.
+ */
+function Words(props: {
+  inner: RefObject<HTMLSpanElement | null>;
+  text: string;
+  open: boolean;
+  clipped: boolean;
+}) {
+  const cut = cn(
+    "max-h-15 justify-end overflow-hidden popup-short:max-h-5",
+    props.clipped &&
+      "[mask-image:linear-gradient(to_bottom,transparent,black_0.75rem)]",
+  );
+  return (
+    <span
+      className={cn(
+        "flex flex-col whitespace-pre-wrap",
+        props.open ? "max-h-40 overflow-y-auto" : cut,
+      )}
+    >
+      <span ref={props.inner}>{props.text}</span>
+    </span>
+  );
+}
+
+/**
+ * A question from the call: a quiet tinted box on the left, across the full
+ * width, so it is neither the person's own bubble nor the answer below it.
+ */
+export function HeardQuestion(props: {
+  label: string;
+  /** Said after the label: when it was heard, or what to check. */
+  at?: string | undefined;
+  note?: string | undefined;
+  text: string;
+  /** Buttons at the end of the label's row. */
+  aside?: ReactNode;
+  children?: ReactNode;
+}) {
+  const words = useRef<HTMLSpanElement>(null);
+  const clipped = useClipped(words, props.text);
+  const [open, setOpen] = useState(false);
+  const time = formatTime(props.at);
+  const Icon = open ? ChevronUp : ChevronDown;
+  return (
+    <Message data-asked-by="heard">
+      <Bubble variant="muted" className="w-full max-w-full">
+        <BubbleContent className="grid w-full gap-0.5 rounded-(--radius-small) border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft popup-short:py-0.5">
+          <div
+            className={cn(
+              "flex min-h-6 min-w-0 items-center gap-1",
+              // Being edited: a short popup needs the room for the words.
+              !props.text && "popup-short:hidden",
+            )}
+          >
+            <p className="min-w-0 flex-1 truncate text-xs">
+              <span className="font-semibold">{props.label}</span>
+              {props.note ? " · " + props.note : null}
+              {time ? (
+                <time dateTime={props.at} className="tabular-nums">
+                  {" · " + time}
+                </time>
+              ) : null}
+            </p>
+            {props.aside}
+            {clipped || open ? (
+              <HintTip content={open ? "Show less" : "Show the whole question"}>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-expanded={open}
+                  aria-label={open ? "Show less" : "Show the whole question"}
+                  onClick={() => setOpen(!open)}
+                >
+                  <Icon />
+                </Button>
+              </HintTip>
+            ) : null}
+          </div>
+          {props.text ? (
+            <Words
+              inner={words}
+              text={props.text}
+              open={open}
+              clipped={clipped}
+            />
+          ) : null}
+          {props.children}
+        </BubbleContent>
+      </Bubble>
+    </Message>
+  );
+}

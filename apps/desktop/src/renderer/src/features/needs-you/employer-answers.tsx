@@ -5,7 +5,7 @@ import {
   type EmployerAnswerUse,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { formatDate } from "@renderer/features/job-finder/lib/format-date";
+import { formatDate } from "@renderer/lib/format-date";
 import { AnswerField } from "./answer-field";
 import { onApplicationChanges } from "./application-changes";
 import { describeError } from "./task-pane";

@@ -178,14 +178,11 @@ export interface MeetingLabels {
   labels?: string[];
   error?: MeetingProblem;
   captionName?: string;
-  borderName?: string;
   mixed?: boolean;
-  activePair?: readonly string[];
 }
 
 interface SpeakerOptions {
-  captionNames: boolean;
-  visualSpeaker: boolean;
+  speakerNames: boolean;
 }
 
 function validName(value: unknown): value is string {
@@ -198,7 +195,7 @@ function validName(value: unknown): value is string {
   );
 }
 
-/** The native side never serializes caption text or tile pixels. */
+/** The native side never serializes caption text. */
 function readLabels(
   line: string,
   options: SpeakerOptions,
@@ -214,34 +211,10 @@ function readLabels(
   )
     return null;
   const labels: string[] = data.labels;
-  if (
-    (options.captionNames || options.visualSpeaker) &&
-    "mixed" in data &&
-    data.mixed === true
-  ) {
-    if (
-      options.visualSpeaker &&
-      "activePair" in data &&
-      Array.isArray(data.activePair) &&
-      data.activePair.length === 2 &&
-      data.activePair.every(validName) &&
-      data.activePair[0] !== data.activePair[1]
-    )
-      return { labels, mixed: true, activePair: data.activePair };
-    return { labels, mixed: true };
-  }
-  if (
-    options.captionNames &&
-    "captionName" in data &&
-    validName(data.captionName)
-  )
+  if (!options.speakerNames) return { labels };
+  if ("mixed" in data && data.mixed === true) return { labels, mixed: true };
+  if ("captionName" in data && validName(data.captionName))
     return { labels, captionName: data.captionName };
-  if (
-    options.visualSpeaker &&
-    "borderName" in data &&
-    validName(data.borderName)
-  )
-    return { labels, borderName: data.borderName };
   return { labels };
 }
 
@@ -253,24 +226,30 @@ export function watchMeeting(
   binary: string,
   target: MeetingTarget,
   receive: (data: MeetingLabels) => void,
-  options: SpeakerOptions = { captionNames: false, visualSpeaker: false },
+  options: SpeakerOptions = { speakerNames: false },
 ) {
   let stopHelper: () => void = () => undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
+  const died = () => {
+    failures++;
+    timer = setTimeout(start, Math.min(30_000, 2000 * failures));
+    receive({ error: "unavailable" });
+  };
   const start = () => {
-    stopHelper = runHelper(
-      { binary, target, options },
-      (data) => {
-        if (!data.error) failures = 0;
-        receive(data);
-      },
-      () => {
-        failures++;
-        receive({ error: "unavailable" });
-        timer = setTimeout(start, Math.min(30_000, 2000 * failures));
-      },
-    );
+    try {
+      stopHelper = runHelper(
+        { binary, target, options },
+        (data) => {
+          if (!data.error) failures = 0;
+          receive(data);
+        },
+        died,
+      );
+    } catch {
+      // The computer has no room for another process right now.
+      died();
+    }
   };
   start();
   return () => {
@@ -290,8 +269,7 @@ function runHelper(
   died: () => void,
 ) {
   const args = ["watch"];
-  if (options.captionNames) args.push("--caption-names");
-  if (options.visualSpeaker) args.push("--visual-speaker");
+  if (options.speakerNames) args.push("--caption-names");
   const child = spawn(binary, args, { windowsHide: true, stdio: "pipe" });
   let closed = false;
   let timer: ReturnType<typeof setTimeout>;

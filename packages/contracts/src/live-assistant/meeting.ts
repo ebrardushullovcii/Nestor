@@ -8,6 +8,9 @@ export const LiveMeetingTabActionSchema = z.enum([
 ]);
 export type LiveMeetingTabAction = z.infer<typeof LiveMeetingTabActionSchema>;
 
+const LiveMeetingAppSchema = z.enum(["Meet", "Teams", "Zoom"]);
+export type LiveMeetingApp = z.infer<typeof LiveMeetingAppSchema>;
+
 export const LIVE_TAB_AUDIO = {
   id: "nestor.meeting-tab",
   label: "Connected meeting tab",
@@ -27,8 +30,11 @@ const pcm = z
 export type LiveTabCommand =
   | { type: "arm"; audio: boolean }
   | { type: "stop" }
-  /** Pictures of the meeting tab while it shows, without a toolbar click. */
-  | { type: "connect" }
+  /**
+   * Pictures of the meeting tab while it shows, without a toolbar click. After
+   * `lost`, only that same meeting: its own tab, or one with its fingerprint.
+   */
+  | { type: "connect"; app?: LiveMeetingApp; lost?: { meeting?: string } }
   /** Lets go of the tab. The call stays ready for another. */
   | { type: "release" }
   | ({ type: "settings" } & LiveTabSettings)
@@ -57,14 +63,6 @@ const LiveTabFailureSchema = z.enum([
 export type LiveTabFailure = z.infer<typeof LiveTabFailureSchema>;
 
 const speaker = z.string().trim().min(1).max(70).optional();
-const person = z
-  .object({
-    name: z.string().trim().min(1).max(70),
-    muted: z.boolean().optional(),
-    hand: z.boolean().optional(),
-    cameraOff: z.boolean().optional(),
-  })
-  .strict();
 const message = z
   .object({ author: speaker, text: z.string().trim().min(1).max(1200) })
   .strict();
@@ -80,7 +78,15 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("connected"),
-      app: z.enum(["Meet", "Teams", "Zoom"]),
+      app: LiveMeetingAppSchema,
+      /**
+       * A fingerprint of the meeting in the tab's address, which tells whether
+       * two are the same but not which. Not every address names its meeting.
+       */
+      meeting: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/)
+        .optional(),
       /** Connected by the toolbar click: sound, and pictures from any tab. */
       everywhere: z.boolean().optional(),
     })
@@ -114,15 +120,15 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
       type: z.literal("signals"),
       labels: z.array(z.string().max(180)).max(24),
       captionName: speaker,
-      borderName: speaker,
       /** The only other person, in a call that itself counts two people. */
       other: speaker,
       mixed: z.boolean().optional(),
       activePair: z.tuple([speaker.unwrap(), speaker.unwrap()]).optional(),
-      people: z.array(person).max(24).optional(),
       chat: z.array(message).max(3).optional(),
       presenter: speaker,
       shareId: z.number().int().nonnegative().optional(),
+      // Unused. Companion 0.3.0 sends it during a share, and an unknown field
+      // would lose the whole message. Goes when 0.3.0 is no longer supported.
       resolution: z
         .string()
         .regex(/^\d{1,5}×\d{1,5}$/)
@@ -152,12 +158,16 @@ export interface LiveTabSettings {
   readonly paused: boolean;
   readonly speakerNames: boolean;
   readonly participantAudio?: boolean;
-  readonly captionNames: boolean;
-  readonly visualSpeaker: boolean;
-  readonly participants?: boolean;
   readonly meetingChat?: boolean;
   readonly cropPresentation?: boolean;
   readonly detectSharing: boolean;
+  /**
+   * Nothing reads these any more: captions count whenever names are wanted, and
+   * a coloured tile border never does. Companion 0.3.0 refuses settings without
+   * them, so they are sent until it is no longer supported.
+   */
+  readonly captionNames: boolean;
+  readonly visualSpeaker: false;
 }
 
 export type LiveTabResponse = z.infer<typeof LiveTabResponseSchema>;

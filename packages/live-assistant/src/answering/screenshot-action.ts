@@ -27,7 +27,7 @@ export function screenshotAction(
 ): LiveAssistant["screenshotAndAnswer"] {
   return async (question, from = "screen") => {
     if (!session.current()) throw new Error("Start a call first.");
-    services.emit({ type: "screenshot-error", message: null });
+    services.emit({ type: "problem", message: null });
     const prompt = question.trim() || spoken();
     const request = reserve();
     const epoch = session.epoch();

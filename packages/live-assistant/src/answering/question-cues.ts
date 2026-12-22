@@ -1,5 +1,5 @@
 import type { LiveServices } from "../live-services";
-import type { Utterance } from "../transcription/utterance-grouper";
+import type { Utterance } from "../transcription/their-phrases";
 import { announcesShare } from "./question-intent";
 
 // How long "I'll share my screen" still explains what "these" points at.
@@ -16,13 +16,10 @@ export function pendingPreview(services: LiveServices) {
   return {
     read: () => current?.text ?? "",
     start: publish,
-    replace: (speech: Utterance, next: Utterance) => {
-      if (current === speech) publish(next);
-    },
     speech: () => current,
     clear: () => publish(),
-    finish: (speech: Utterance, wait: boolean) => {
-      if (speech === current && !wait) publish();
+    finish: (speech: Utterance) => {
+      if (speech === current) publish();
     },
   };
 }

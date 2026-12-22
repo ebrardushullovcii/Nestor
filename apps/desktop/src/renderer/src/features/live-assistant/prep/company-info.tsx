@@ -2,7 +2,7 @@ import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
 import { AiAction } from "../shell/ai-action";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 
-import { PinButton } from "../popup/pin-button";
+import { PinButton } from "../conversation/pin-button";
 import { PostingLink } from "./posting-link";
 
 function companyDetails({ facts }: LiveInterviewBrief) {

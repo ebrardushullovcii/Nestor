@@ -3,7 +3,8 @@ import { CalendarPlus } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { hasInterviewer } from "../answering/asked-by";
+import { hasInterviewer } from "../conversation/asked-by";
+import { failureText } from "../shell/attempt";
 import { CALL_TAB, CALL_TABS } from "../shell/call-styles";
 import { LoadingNote } from "../shell/loading-note";
 import { Conversation } from "./conversation";
@@ -27,18 +28,18 @@ interface ReviewProps {
 
 /** One past call: its summary and next steps, the conversation, and notes. */
 export function SessionReview(props: ReviewProps) {
-  const review = useReview(props.sessionId, props.historyVersion);
-  const { record, error, setError } = review;
+  const { record, error, setError, reload } = useReview(
+    props.sessionId,
+    props.historyVersion,
+  );
   const run: Run = (action) => {
     setError(null);
-    action().catch((reason: unknown) =>
-      setError(reason instanceof Error ? reason.message : String(reason)),
-    );
+    action().catch((reason: unknown) => setError(failureText(reason)));
   };
-  if (!record) return <LoadingCall error={error} reload={review.reload} />;
+  if (!record) return <LoadingCall error={error} reload={reload} />;
   return (
     <article
-      className="grid min-w-0 content-start gap-4 p-4 [overflow-wrap:anywhere]"
+      className="grid min-w-0 content-start gap-4 p-4 pr-2 [overflow-wrap:anywhere]"
       aria-label={record.session.title}
     >
       <ReviewHeader
@@ -54,7 +55,7 @@ export function SessionReview(props: ReviewProps) {
       ) : null}
       <ReviewTabs
         record={record}
-        review={review}
+        reload={reload}
         run={run}
         addRound={props.addRound}
       />
@@ -64,11 +65,11 @@ export function SessionReview(props: ReviewProps) {
 
 function ReviewTabs(props: {
   record: LiveSessionRecord;
-  review: ReturnType<typeof useReview>;
+  reload: () => void;
   run: Run;
   addRound: ReviewProps["addRound"];
 }) {
-  const { record, review, run, addRound } = props;
+  const { record, reload, run, addRound } = props;
   const [tab, select] = useState<(typeof TABS)[number]>("Summary");
   return (
     <>
@@ -77,7 +78,7 @@ function ReviewTabs(props: {
         value={tab}
         onValueChange={select}
         variant="tabs"
-        className={`${CALL_TABS} -mx-4 w-[calc(100%+2rem)]`}
+        className={`${CALL_TABS} -mr-2 -ml-4 w-[calc(100%+1.5rem)]`}
         segmentClassName={CALL_TAB}
         options={TABS.map((value) => ({ value, label: value }))}
       />
@@ -96,12 +97,10 @@ function ReviewTabs(props: {
           <NextSteps record={record} addRound={addRound} />
         </div>
       </div>
-      {tab === "Conversation" ? (
-        <Conversation record={record} busy={review.busy} more={review.more} />
-      ) : null}
+      {tab === "Conversation" ? <Conversation record={record} /> : null}
       <div hidden={tab !== "Notes"}>
         <section aria-label="Notes" className="grid max-w-[75ch] gap-3">
-          <NoteForm sessionId={record.session.id} onAdded={review.reload} />
+          <NoteForm sessionId={record.session.id} onAdded={reload} />
           {record.notes.length ? (
             <ul className="grid gap-2 text-sm leading-6">
               {record.notes.map((note) => (

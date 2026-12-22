@@ -1,7 +1,7 @@
 import type { NeedsYouCounts } from "@nestor/contracts";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
-import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import { formatDateTime } from "@renderer/lib/format-date";
 
 export type SiteProfileStep = NonNullable<
   NeedsYouCounts["siteProfileSteps"]
@@ -41,8 +41,8 @@ export function SiteProfileStepsNotice(props: {
     >
       <h2 className="font-medium">{title}</h2>
       <p className="text-sm text-foreground-soft">
-        Setup stopped at a step only you can take. Open the site in Job sites
-        to sign in yourself or fix it, then mark its report reviewed there.
+        Setup stopped at a step only you can take. Open the site in Job sites to
+        sign in yourself or fix it, then mark its report reviewed there.
       </p>
       <ul className="m-0 grid list-none gap-2 p-0">
         {props.steps.map((step) => (

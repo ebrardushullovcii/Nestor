@@ -11,12 +11,13 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useContext, useState, type ComponentProps } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
-import { OpenSettings } from "../settings/open-settings";
+import { answerRoute } from "../settings/answer-route";
+import { useOpenSettings } from "../settings/open-settings";
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useAttempt } from "../shell/attempt";
@@ -42,11 +43,11 @@ function ControlButton({
 /** Beside its button, so the answer stays in view while a setting changes. */
 function CallSettings({ view }: { view: LiveViewState }) {
   const [open, show] = useState(false);
-  const openAll = useContext(OpenSettings);
+  const openAll = useOpenSettings();
   return (
     <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger asChild>
-        <Button type="button" size="sm" variant="ghost" className="ml-auto">
+        <Button type="button" size="sm" variant="ghost">
           <SlidersHorizontal />
           Quick settings
         </Button>
@@ -66,7 +67,7 @@ function CallSettings({ view }: { view: LiveViewState }) {
             settings={view.settings}
             openAll={() => {
               show(false);
-              openAll?.("questions");
+              openAll("questions");
             }}
           />
         </Popover.Content>
@@ -94,8 +95,48 @@ function EndCall({ session }: { session: LiveSession }) {
   );
 }
 
+/** Says what pressing it does: the popup may be hidden, or everything of Nestor's. */
+function PopupSwitch(props: {
+  view: LiveViewState;
+  act: (action: LiveHotkeyAction) => void;
+  hint: (label: string, action: LiveHotkeyAction) => string;
+}) {
+  const { view, act, hint } = props;
+  const [icon, name, tip, action] = view.layerHidden
+    ? ([Eye, "Show popups", "Show the popups again", "toggle_layer"] as const)
+    : view.popupShown
+      ? ([
+          PictureInPicture2,
+          "Hide popup",
+          "Hide the popup",
+          "toggle_popup",
+        ] as const)
+      : ([
+          PictureInPicture2,
+          "Show popup",
+          "Show the popup over your meeting",
+          "toggle_popup",
+        ] as const);
+  return (
+    <ControlButton
+      icon={icon}
+      // One width for every name, so nothing beside it moves.
+      className="min-w-32 justify-start"
+      hint={hint(tip, action)}
+      onClick={() => act(action)}
+    >
+      {name}
+    </ControlButton>
+  );
+}
+
 /** The running call's buttons; the same actions as the popup and the shortcuts. */
-export function CallControls({ view }: { view: LiveViewState }) {
+export function CallControls(props: {
+  view: LiveViewState;
+  /** The status, in the free space between the two groups of buttons. */
+  children: ReactNode;
+}) {
+  const { view } = props;
   const { session } = view;
   const { attempt, problem } = useAttempt();
   const act = (action: LiveHotkeyAction) =>
@@ -103,7 +144,6 @@ export function CallControls({ view }: { view: LiveViewState }) {
   const hint = (label: string, action: LiveHotkeyAction) =>
     shortcutHint(label, activeShortcut(view, action));
   const paused = session?.status === "paused";
-  const hidden = !!view.layerHidden;
   return (
     <div className="grid min-w-0 flex-1 gap-1">
       <div
@@ -115,6 +155,7 @@ export function CallControls({ view }: { view: LiveViewState }) {
           icon={Sparkles}
           variant="primary"
           hint={hint("Answer what they said so far", "answer_now")}
+          disabled={!answerRoute(view.status, session?.interview).ready}
           onClick={() => act("answer_now")}
         >
           Answer now
@@ -141,17 +182,10 @@ export function CallControls({ view }: { view: LiveViewState }) {
         >
           {paused ? "Resume" : "Pause"}
         </ControlButton>
-        <ControlButton
-          icon={hidden ? Eye : PictureInPicture2}
-          hint={
-            hidden
-              ? hint("Show the popups again", "toggle_layer")
-              : hint("Show or hide the popup", "toggle_popup")
-          }
-          onClick={() => act(hidden ? "toggle_layer" : "toggle_popup")}
-        >
-          {hidden ? "Show popups" : "Popup"}
-        </ControlButton>
+        <PopupSwitch view={view} act={act} hint={hint} />
+        <div className="ml-auto flex min-w-0 justify-end px-1">
+          {props.children}
+        </div>
         <CallSettings view={view} />
         {session ? <EndCall session={session} /> : null}
       </div>

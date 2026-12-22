@@ -1,8 +1,9 @@
-import type { LiveInterviewEntry } from "@nestor/contracts";
+import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
 import { AudioLines } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import type { JobNavigation } from "../shell/job-list";
-import { JoinMeeting, meetingPlace } from "./meeting-place";
+import { formatDateTime } from "@renderer/lib/format-date";
+import type { JobNavigation } from "../sidebar/job-list";
+import { JoinMeeting } from "./meeting-place";
 
 const MINUTE = 60_000;
 /** From here on the call itself matters more than preparing for it. */
@@ -36,13 +37,6 @@ export function NextInterview(props: {
   const { job, round, dueAt, place } = entry;
   const start = dueAt ? Date.parse(dueAt) : now;
   const soon = start - now <= SOON_MINUTES * MINUTE;
-  const when = new Date(start).toLocaleString(undefined, {
-    weekday: "long",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
   return (
     <section
       aria-label={start <= now ? "Interview happening now" : "Next interview"}
@@ -56,7 +50,12 @@ export function NextInterview(props: {
           {job.company}
         </h2>
         <p className="text-sm text-foreground-soft [overflow-wrap:anywhere]">
-          {[job.title, round, when, meetingPlace(place)?.label]
+          {[
+            job.title,
+            round,
+            formatDateTime(start),
+            LiveMeetingPlace(place)?.label,
+          ]
             .filter(Boolean)
             .join(" · ")}
         </p>

@@ -74,8 +74,7 @@ export function createLiveAssistantBridge(
     sendSuggestion: (input) => call(CHANNEL.sendSuggestion, input),
     dismissSuggestion: (id) => call(CHANNEL.dismissSuggestion, id),
     listSessions: (query) => call(CHANNEL.listSessions, query),
-    getSession: (sessionId, page) =>
-      call(CHANNEL.getSession, { sessionId, page }),
+    getSession: (sessionId) => call(CHANNEL.getSession, sessionId),
     addNote: (input) => call(CHANNEL.addNote, input),
     deleteSession: (sessionId) => call(CHANNEL.deleteSession, sessionId),
     exportSession: (input) => call(CHANNEL.exportSession, input),
@@ -177,6 +176,5 @@ function coachingBridge(
     progress: () => call(CHANNEL.progress),
     draftEmail: (input) => call(CHANNEL.draftEmail, input),
     saveFollowUp: (input) => call(CHANNEL.saveFollowUp, input),
-    readiness: () => call(CHANNEL.readiness),
   };
 }

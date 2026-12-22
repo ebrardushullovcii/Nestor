@@ -1,6 +1,11 @@
 import type { LiveImageInput } from "@nestor/contracts";
 import { CaptureProblem } from "@nestor/live-assistant";
-import { lookedAtImage, MeetingUnavailable } from "@nestor/os-integration";
+import {
+  lookedAtImage,
+  meetingImage,
+  MeetingUnavailable,
+  type MeetingTarget,
+} from "@nestor/os-integration";
 import {
   BrowserWindow,
   desktopCapturer,
@@ -8,17 +13,23 @@ import {
   type Display,
   type Rectangle,
 } from "electron";
-import { meetingHelper } from "./meeting-choices";
+import { meetingHelper } from "./meeting-helper";
+import { captureProblem, SCREEN_ACCESS } from "./meeting-problems";
 
 const MAX_EDGE = 1920;
-const ALLOW =
-  "To take screenshots, allow Screen Recording for Nestor in System Settings, under Privacy & Security.";
 
 const picture = (name: string, bytes: Uint8Array): LiveImageInput => ({
   name: name.slice(0, 200) + ".jpg",
   mimeType: "image/jpeg",
   bytes,
 });
+
+/** A picture of the meeting's window, or why not in words. */
+export function windowImage(target: MeetingTarget) {
+  return meetingImage(meetingHelper(), target).catch((error: unknown) => {
+    throw captureProblem(error);
+  });
+}
 
 // The helpers count the way their system does: Windows in physical pixels.
 function areaOf({ bounds }: Display) {
@@ -42,7 +53,8 @@ async function readDisplay({ id, size, scaleFactor }: Display) {
     },
   });
   const source = sources.find((entry) => entry.display_id === String(id));
-  if (!source || source.thumbnail.isEmpty()) throw new CaptureProblem(ALLOW);
+  if (!source || source.thumbnail.isEmpty())
+    throw new CaptureProblem(SCREEN_ACCESS);
   return picture("Screen", new Uint8Array(source.thumbnail.toJPEG(85)));
 }
 
@@ -77,7 +89,7 @@ export async function captureScreen(
     return picture(app?.replace(/[\\/:]/g, " ").trim() || "Screen", bytes);
   } catch (error) {
     if (error instanceof MeetingUnavailable && error.problem === "permission")
-      throw new CaptureProblem(ALLOW);
+      throw new CaptureProblem(SCREEN_ACCESS);
     return wholeDisplay(
       display ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()),
     );

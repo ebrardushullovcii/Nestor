@@ -6,8 +6,9 @@ import {
 } from "@nestor/os-integration";
 import type { ConnectedTab, MeetingLink } from "./call-link";
 import type { MeetingBrowser } from "./meeting-browser";
-import { meetingHelper } from "./meeting-choices";
-import { windowImage } from "./meeting-problems";
+import { meetingHelper } from "./meeting-helper";
+import { asError, TAB_LOST } from "./meeting-problems";
+import { windowImage } from "./screen-capture";
 import { MeetingShot } from "./meeting-shot";
 import { MeetingSight } from "./meeting-sight";
 import { friendlyName, provider } from "./window-details";
@@ -23,8 +24,11 @@ export class MeetingSource {
   private options: LiveTabSettings | undefined;
   private round = 0;
   private lastCheck = 0;
+  private checking: Promise<boolean> | undefined;
   private sight = new MeetingSight();
   note: string | undefined;
+  /** The lost tab that this window stands in for until the tab is back. */
+  insteadOf: ConnectedTab | undefined;
   private readonly shot = new MeetingShot((whole) => this.image(whole));
   constructor(
     private readonly browser: MeetingBrowser,
@@ -42,6 +46,9 @@ export class MeetingSource {
     const app = provider(target);
     return app ? friendlyName(app) : (target.appName ?? target.title);
   }
+  get app() {
+    return this.target ? provider(this.target) : this.browser.meeting?.app;
+  }
   get kind(): "tab" | "window" {
     return this.target ? "window" : "tab";
   }
@@ -50,6 +57,10 @@ export class MeetingSource {
   }
   get lostTab() {
     return !this.target && !!this.title && this.sight.lostTab;
+  }
+  /** Looked for in vain, so another meeting may be offered. */
+  get missing() {
+    return this.lostTab && this.sight.missing;
   }
   get proven() {
     return this.sight.proven;
@@ -60,11 +71,12 @@ export class MeetingSource {
     this.events.changed();
     this.begin();
   }
-  useWindow(target: MeetingTarget, note?: string) {
+  useWindow(target: MeetingTarget, note?: string, insteadOf?: ConnectedTab) {
     this.replace();
     this.browser.clear();
     this.target = target;
     this.note = note;
+    this.insteadOf = insteadOf;
     this.events.changed();
     this.begin();
   }
@@ -77,12 +89,14 @@ export class MeetingSource {
     this.halt();
     this.target = undefined;
     this.note = undefined;
+    this.insteadOf = undefined;
     this.sight = new MeetingSight();
     this.lastCheck = 0;
   }
   private halt() {
     this.round++;
     clearTimeout(this.timer);
+    this.checking = undefined;
     this.shot.reset();
     this.stop?.();
     this.stop = undefined;
@@ -120,7 +134,17 @@ export class MeetingSource {
     if (!now) void this.check();
   }
   /** Takes a picture that goes nowhere, to know rather than assume it works. */
-  async check(): Promise<boolean> {
+  check(): Promise<boolean> {
+    if (!this.title) return Promise.resolve(false);
+    // Everyone who asks while one is being taken gets the same answer.
+    if (this.checking) return this.checking;
+    const task = this.test().finally(() => {
+      if (this.checking === task) this.checking = undefined;
+    });
+    this.checking = task;
+    return task;
+  }
+  private async test(): Promise<boolean> {
     clearTimeout(this.timer);
     const { round } = this;
     const before = this.sight.proven;
@@ -135,10 +159,12 @@ export class MeetingSource {
     if (failure) this.sight.failed(failure.error);
     else this.sight.worked();
     if (!before || failure) this.events.changed();
-    if (failure) this.retry();
+    // Telling the others may have ended this round.
+    if (failure && round === this.round) this.retry();
     return this.sight.proven;
   }
   private retry() {
+    clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       if (this.sight.gone) this.retry();
       else void this.check();
@@ -159,10 +185,13 @@ export class MeetingSource {
     this.shot.reset();
   }
   private async image(whole: boolean) {
-    if (this.target) return windowImage(meetingHelper(), this.target);
-    return this.browser.capture({
+    if (this.target) return windowImage(this.target);
+    const picture = this.browser.capture({
       sample: !whole && this.events.sampling(),
       whole,
     });
+    // In the words of the status, so they never disagree.
+    if (!picture) throw asError(this.sight.blocked ?? TAB_LOST);
+    return picture;
   }
 }

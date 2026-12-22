@@ -1,0 +1,10 @@
+#!/bin/sh
+# Made-up screen for test copies: one picture in front, no meeting windows.
+case "$1" in
+  list | passive) echo "[]" ;;
+  looked-at)
+    echo '{"app":"Stand-in"}'
+    cat "$(dirname "$0")/screen.jpg"
+    ;;
+  *) exit 5 ;; # closed
+esac

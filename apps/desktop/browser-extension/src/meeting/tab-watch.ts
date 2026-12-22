@@ -1,4 +1,4 @@
-import { provider } from "./protocol";
+import { fingerprint, provider } from "./protocol";
 import type {
   FromWatcher,
   MeetingApp,
@@ -6,6 +6,7 @@ import type {
   MeetingView,
   ToDesktop,
   ToWatcher,
+  WantedTab,
 } from "./types";
 
 async function meetingTabs() {
@@ -49,16 +50,40 @@ export async function candidates(): Promise<{
   return { counts };
 }
 
+/** The tab it had, unless that now names another meeting, or one that names the same. */
+async function sameMeeting(
+  tab: chrome.tabs.Tab,
+  { meeting }: NonNullable<WantedTab["lost"]>,
+  previous: number | undefined,
+) {
+  const found = await fingerprint(tab.url);
+  return found && meeting ? found === meeting : tab.id === previous;
+}
+
+async function wantedTabs(
+  { app: only, lost }: WantedTab,
+  previous: number | undefined,
+) {
+  const tabs = (await meetingTabs())
+    .filter(({ app }) => !only || app === only)
+    .map(({ tab }) => tab);
+  if (!lost) return tabs;
+  const same = await Promise.all(
+    tabs.map((tab) => sameMeeting(tab, lost, previous)),
+  );
+  return tabs.filter((_, index) => same[index]);
+}
+
 /** With several meeting tabs open: the last one used here, with sound, showing, used last. */
 export async function likelyMeeting(
+  wanted: WantedTab,
   previous: number | undefined,
 ): Promise<chrome.tabs.Tab | undefined> {
   const rank = (tab: chrome.tabs.Tab) =>
     (tab.id === previous ? 4 : 0) +
     (tab.audible ? 2 : 0) +
     (tab.active ? 1 : 0);
-  const tabs = (await meetingTabs()).map(({ tab }) => tab);
-  return tabs.sort(
+  return (await wantedTabs(wanted, previous)).sort(
     (a, b) =>
       rank(b) - rank(a) || (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0),
   )[0];

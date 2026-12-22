@@ -1,6 +1,6 @@
 import type { LiveImageInput, LiveSightProblem } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
-import type { Utterance } from "../transcription/utterance-grouper";
+import type { Utterance } from "../transcription/their-phrases";
 import { sightProblem } from "./capture-problem";
 import { announcesShare } from "./question-intent";
 import type { Question } from "./question-topics";

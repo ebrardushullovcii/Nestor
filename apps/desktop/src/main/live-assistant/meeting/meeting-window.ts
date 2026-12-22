@@ -43,9 +43,10 @@ export class MeetingWindow {
   });
   private readonly source: MeetingSource = new MeetingSource(this.browser, {
     read: (data) => this.observer.read(data, this.options()),
-    sampling: () => this.tracker.count !== undefined,
+    sampling: () => this.tracker.running,
     changed: () => {
       if (this.source.blocked) this.observer.clear();
+      if (this.source.proven) this.chooser.withdraw();
       this.search.hint();
       this.publish(this.sharing(), this.current?.speaker);
       this.listeners?.changed();
@@ -160,8 +161,7 @@ export class MeetingWindow {
     const { session } = this;
     const live = () => this.active && this.session === session;
     this.chooser.start();
-    const { source, standby, chooser } = this;
-    const problem = await connectMeeting({ source, standby }, chooser, {
+    const problem = await connectMeeting(this.parts, {
       audio: this.browser.audio,
       live,
     });
@@ -191,17 +191,13 @@ export class MeetingWindow {
       this.tracker.stop();
       this.source.reset();
     }
-    this.tracker.sync(this.follow && sharing && !details.loading, () => {
-      const { current } = this;
-      if (current?.sharing) this.publish(true, current.speaker);
-    });
+    this.tracker.sync(this.follow && sharing && !details.loading);
     const { title, kind, blocked, proven } = this.source;
     this.update(
       meetingState({
         title,
         kind,
         ...details,
-        viewCount: this.tracker.count,
         sharing,
         speaker: speaker ?? null,
         blocked,

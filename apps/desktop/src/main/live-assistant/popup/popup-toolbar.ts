@@ -31,7 +31,8 @@ type Registry = ReturnType<typeof createRegistry>;
 export class PopupToolbar {
   private controls: BrowserWindow | null = null;
   private collapsed = false;
-  private temporary = false;
+  /** Taken out of the popup for as long as that is hidden or clicked through. */
+  private lent = false;
   private readonly recovery: ReturnType<typeof createRecoveryControl>;
   private readonly menu = stripMenu(() => this.controls);
   private readonly settings: ReturnType<typeof createSettingsWindow>;
@@ -46,9 +47,13 @@ export class PopupToolbar {
       changed: () => this.publish(),
     });
   }
-  /** The strip stands in for the popup while that is collapsed. */
+  /**
+   * The strip stands in for the popup while that is collapsed. Asked while
+   * either closes, there is none: a closed window answers nothing.
+   */
   window() {
-    return this.collapsed ? this.controls : this.chat();
+    const window = this.collapsed ? this.controls : this.chat();
+    return window?.isDestroyed() ? null : window;
   }
   private publish(panel?: "settings" | "end" | "notes") {
     const live = this.chat();
@@ -81,7 +86,7 @@ export class PopupToolbar {
       if (this.controls !== window) return;
       this.menu.forget();
       this.controls = null;
-      this.temporary = false;
+      this.lent = false;
       this.collapsed = false;
       this.publish();
     });
@@ -105,7 +110,7 @@ export class PopupToolbar {
   }
   restore() {
     this.recovery.cancel();
-    if (this.temporary) this.dock();
+    if (this.lent && !this.collapsed) this.dock();
   }
   read(id: number) {
     if (this.controls?.webContents.id === id) this.recovery.read(this.controls);
@@ -113,13 +118,14 @@ export class PopupToolbar {
   }
   reveal() {
     if (!this.collapsed) return;
+    if (this.lent) return this.dock();
     this.collapsed = false;
     this.publish();
   }
   private clickThrough(live: BrowserWindow) {
     if (!live.isVisible()) return;
     this.settings.close();
-    if (!this.controls) this.temporary = true;
+    if (!this.controls) this.lent = true;
     this.recovery.request(this.detach(live));
     this.publish();
   }
@@ -136,12 +142,14 @@ export class PopupToolbar {
   }
   private arrange(live: BrowserWindow, action: Command) {
     this.recovery.cancel();
-    this.temporary = false;
     if (action === "dock") return this.dock();
+    if (action === "expand") return this.reveal();
     // Inside the popup only when neither side has room for its own window.
     if (action === "settings")
       return this.publish(this.settings.toggle() ? undefined : action);
-    if (action !== "expand") this.settings.close();
+    this.settings.close();
+    if (action === "detach") this.lent = false;
+    else if (action === "collapse" && !this.controls) this.lent = true;
     if (action === "detach" || action === "collapse") this.detach(live);
     this.collapsed = action === "collapse";
     this.publish(action === "end" || action === "notes" ? action : undefined);
