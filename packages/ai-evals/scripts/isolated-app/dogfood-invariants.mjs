@@ -15701,11 +15701,20 @@ export async function runGateC_GeometryVisual({
                         !el.closest('[data-kept-route="hidden"], [inert]') &&
                         /^\s*Add a file\s*$/i.test(el.textContent || ""),
                     );
-                    if (!btn) return false;
-                    return !btn.disabled && Number.parseFloat(getComputedStyle(btn).opacity || "1") >= 0.99;
+                    if (!btn || btn.disabled) return false;
+                    let effOpacity = 1;
+                    for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
+                      effOpacity *= Number.parseFloat(getComputedStyle(cur).opacity || "1");
+                      const anims = typeof cur.getAnimations === "function" ? cur.getAnimations() : [];
+                      if (anims.some((a) => a.playState === "running")) return false;
+                    }
+                    const btc = getComputedStyle(btn).borderTopColor || "";
+                    const alphaMatch = btc.match(/rgba\([^)]+,\s*([0-9.]+)\s*\)/i);
+                    if (alphaMatch && Number.parseFloat(alphaMatch[1]) < 0.99) return false;
+                    return effOpacity >= 0.995;
                   },
                   null,
-                  { timeout: 2_000 },
+                  { timeout: 2_500 },
                 )
                 .catch(() => {});
             }
