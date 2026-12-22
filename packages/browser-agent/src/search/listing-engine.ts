@@ -601,25 +601,28 @@ const STILL_LOADING_TEXT = /\b(?:loading|please wait|wird geladen)\b/iu;
  * markup for every state it can be in: the "no open positions" line, a zero
  * counter and the loading placeholder are all there before its script has
  * fetched the list. Its words only count once nothing is left to load or
- * operate, and in a browser only when they are actually shown.
+ * operate, and only when they are actually shown.
  */
 function readUnlistedPage(
   page: { html: string; visibleText?: string },
   lane: "http" | "browser" | undefined,
 ) {
   const body = readListingHtml(page.html, "");
+  // The placeholder is often a sibling of the list's own section, so the
+  // whole page is read for it, not only the part that holds the list.
+  const shown = cleanTextForRead(page);
   const settled =
     Boolean(body.text) &&
     (lane === "browser" || !body.renderSuggested) &&
     !STILL_LOADING_TEXT.test(body.text) &&
+    !STILL_LOADING_TEXT.test(shown) &&
     !body.hasInteractiveContent;
   return {
     settled,
     reportsNoOpenings:
       settled &&
       NO_OPENINGS_TEXT.test(body.text) &&
-      (page.visibleText === undefined ||
-        NO_OPENINGS_TEXT.test(page.visibleText)),
+      NO_OPENINGS_TEXT.test(shown),
   };
 }
 
@@ -841,6 +844,13 @@ async function collectSourceObserved(
         });
       }
   };
+  /**
+   * Pages that showed no listing and did not say they have none. Such a page
+   * is finished only when the rest of the source was read without it. When
+   * it was not, the browser has to read this very page, and a page in the log
+   * is never read again.
+   */
+  const bare: Array<() => void> = [];
   /** A page finished earlier in this search: its cards are accepted. */
   let resumed = false;
   const logged = (url: string, streamKey: string): boolean => {
@@ -1145,7 +1155,7 @@ async function collectSourceObserved(
           if (unlisted?.settled) {
             recognized = true;
             notes.push(`No listings found at ${page.finalUrl}.`);
-            done([], selectedDirectories);
+            bare.push(() => done([], selectedDirectories));
           } else {
             unfinished();
             notes.push(
@@ -1291,6 +1301,7 @@ async function collectSourceObserved(
       emptyConfirmed ||
       alreadyRead > 0 ||
       outsideWindowCount > 0);
+  if (covered) for (const record of bare) record();
   if (!covered && input.navigateFallback) {
     const fallback = await input.navigateFallback([...visited].at(-1));
     let accessRead: SourceInventory | undefined;
@@ -1413,7 +1424,11 @@ type ScreenedCard = ListingCard & {
   };
 };
 
-function cleanTextForRead(page: NonNullable<ListingCard["listingPage"]>): string {
+/**
+ * The text a page shows: what the browser rendered, or from the markup alone
+ * its text without the parts the markup itself marks as hidden.
+ */
+function cleanTextForRead(page: { html: string; visibleText?: string }): string {
   return page.visibleText?.trim()
     ? page.visibleText
     : readCleanPageText(page.html);
