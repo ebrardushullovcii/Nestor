@@ -399,7 +399,7 @@ export function SettingsAiProviderForm({
           ) : (
             <p className="text-xs text-muted-foreground">
               Keys are encrypted with your OS keychain and never written to
-              SQLite or logs.
+              the local database or logs.
             </p>
           )}
         </div>

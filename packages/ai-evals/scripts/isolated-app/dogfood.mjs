@@ -586,7 +586,11 @@ async function seedPresetWorkspace(
   const server = await createServer({
     root: checkout,
     logLevel: "silent",
-    server: { middlewareMode: true },
+    // The server only transpiles `dogfood-seed.ts` once and is closed again, so
+    // it needs no file watcher. Leaving the watcher on made Vite crawl the whole
+    // monorepo while loading the seed module: about 15s per seed on Windows
+    // against about 3s without it, paid again by the onboarding sub-session.
+    server: { middlewareMode: true, watch: null },
     appType: "custom",
     resolve: {
       alias: [
