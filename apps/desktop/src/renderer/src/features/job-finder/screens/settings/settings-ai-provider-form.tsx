@@ -129,6 +129,12 @@ export function SettingsAiProviderForm({
   const activeKeyInfo = keyStatusLabel(state, draft.providerId, draft.model);
   const hasPendingApiKey = Boolean(apiKeyInput.trim());
   const hasUnsavedChanges = dirty || hasPendingApiKey;
+  const saveSettingsDisabledReason =
+    hasPendingApiKey && !state.encryptionAvailable
+      ? "OS keychain encryption is unavailable here, so API keys cannot be saved in-app."
+      : !hasUnsavedChanges
+        ? "Make a provider, model, or API key change to enable saving."
+        : undefined;
   const normalizedDraftModel = draft.model.trim().toLowerCase();
   const isFreePromoModel =
     normalizedDraftModel.endsWith("-free") ||
@@ -417,6 +423,7 @@ export function SettingsAiProviderForm({
             (hasPendingApiKey && !state.encryptionAvailable)
           }
           pending={saving}
+          title={saveSettingsDisabledReason}
           onClick={onSaveSettings}
         >
           Save AI settings

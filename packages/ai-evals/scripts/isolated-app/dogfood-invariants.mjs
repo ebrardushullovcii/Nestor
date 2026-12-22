@@ -393,7 +393,7 @@ async function parkCursorNeutral(page) {
 export async function captureWindowPngBuffer(
   app,
   page,
-  { keepHover = false } = {},
+  { keepHover = false, timeoutMs = 12_000, skipPlaywrightFallback = false } = {},
 ) {
   if (!keepHover) {
     await parkCursorNeutral(page);
@@ -407,11 +407,12 @@ export async function captureWindowPngBuffer(
           .toString("base64"),
       ),
       new Promise((_, reject) =>
-        setTimeout(() => reject(new Error("capturePage timed out")), 12_000),
+        setTimeout(() => reject(new Error("capturePage timed out")), timeoutMs),
       ),
     ]);
     return Buffer.from(pngBase64, "base64");
-  } catch {
+  } catch (err) {
+    if (skipPlaywrightFallback) throw err;
     return await page.screenshot({ fullPage: false, timeout: 20_000 });
   }
 }
@@ -5775,10 +5776,12 @@ async function ensureAssistantClosed(page) {
     .locator('aside[data-assistant-sidebar], aside[aria-label="Assistant"]')
     .first();
 
+  const isPressed = async () =>
+    (await toggle.count().catch(() => 0)) > 0 &&
+    (await toggle.getAttribute("aria-pressed").catch(() => null)) === "true";
+
   const isOpen = async () => {
-    const pressed =
-      (await toggle.count().catch(() => 0)) > 0 &&
-      (await toggle.getAttribute("aria-pressed").catch(() => null)) === "true";
+    const pressed = await isPressed();
     const visible =
       (await sidebar.count().catch(() => 0)) > 0 &&
       (await sidebar.isVisible().catch(() => false));
@@ -5786,6 +5789,33 @@ async function ensureAssistantClosed(page) {
   };
 
   if (!(await isOpen())) return false;
+
+  const waitClosed = async (timeoutMs = 700) => {
+    await page
+      .waitForFunction(
+        () => {
+          const btn = document.querySelector(
+            '[data-assistant-toggle], header:not(main header) button[aria-label*="Assistant" i]',
+          );
+          if (btn?.getAttribute("aria-pressed") === "true") return false;
+          const aside = document.querySelector(
+            'aside[data-assistant-sidebar], aside[aria-label="Assistant"]',
+          );
+          if (!aside) return true;
+          const r = aside.getBoundingClientRect();
+          const st = getComputedStyle(aside);
+          return (
+            r.width <= 2 ||
+            st.display === "none" ||
+            st.visibility === "hidden" ||
+            Number.parseFloat(st.opacity || "1") < 0.05
+          );
+        },
+        null,
+        { timeout: timeoutMs },
+      )
+      .catch(() => {});
+  };
 
   const closeBtn = sidebar
     .getByRole("button", { name: /Close the assistant|Close/i })
@@ -5795,15 +5825,19 @@ async function ensureAssistantClosed(page) {
     (await closeBtn.isVisible().catch(() => false))
   ) {
     await closeBtn.click({ timeout: 5_000 }).catch(() => {});
+    await waitClosed(700);
     await waitForUiSettled(page, { frames: 2 });
   }
 
+  // Only click the header toggle when aria-pressed is still "true" — clicking
+  // it while aria-pressed is already "false" (during slide-out) would RE-OPEN it!
   if (
-    (await isOpen()) &&
+    (await isPressed()) &&
     (await toggle.count().catch(() => 0)) > 0 &&
     (await toggle.isVisible().catch(() => false))
   ) {
     await toggle.click({ timeout: 5_000 }).catch(() => {});
+    await waitClosed(700);
     await waitForUiSettled(page, { frames: 2 });
   }
 
@@ -5817,10 +5851,17 @@ async function ensureAssistantClosed(page) {
 async function getDetailSheetOverlayState(page) {
   return page
     .evaluate(() => {
-      const panel = document.querySelector("[data-detail-sheet-panel]");
-      const panelVisible = Boolean(
-        panel && (panel.checkVisibility?.() ?? panel.offsetParent !== null),
+      const panels = [...document.querySelectorAll("[data-detail-sheet-panel]")].filter(
+        (el) =>
+          !el.closest('[data-kept-route="hidden"], [inert]') &&
+          (el.checkVisibility?.() ?? el.offsetParent !== null),
       );
+      const panel =
+        panels.find((el) => {
+          const p = getComputedStyle(el).position;
+          return p === "absolute" || p === "fixed";
+        }) ?? panels[0] ?? null;
+      const panelVisible = Boolean(panel);
       const pos = panel ? getComputedStyle(panel).position : "";
       const covering = panelVisible && (pos === "absolute" || pos === "fixed");
       const hasIframe = Boolean(
@@ -5860,7 +5901,7 @@ async function dismissDetailSheetIfCovering(page) {
   if (!state.covering) return false;
   const backBtn = page
     .locator(
-      '[data-detail-sheet-panel] [data-detail-sheet-back] button, [data-detail-sheet-panel] button:has-text("Back to")',
+      '[data-detail-sheet-panel]:visible [data-detail-sheet-back]:visible button:visible, [data-detail-sheet-panel]:visible button:visible:has-text("Back to")',
     )
     .first();
   if (
@@ -15651,6 +15692,23 @@ export async function runGateC_GeometryVisual({
         ];
         for (const sub of profileSubTabs) {
           if (await clickProfileTab(page, sub.pattern)) {
+            if (sub.label === "Files") {
+              await page
+                .waitForFunction(
+                  () => {
+                    const btn = [...document.querySelectorAll("main button")].find(
+                      (el) =>
+                        !el.closest('[data-kept-route="hidden"], [inert]') &&
+                        /^\s*Add a file\s*$/i.test(el.textContent || ""),
+                    );
+                    if (!btn) return false;
+                    return !btn.disabled && Number.parseFloat(getComputedStyle(btn).opacity || "1") >= 0.99;
+                  },
+                  null,
+                  { timeout: 2_000 },
+                )
+                .catch(() => {});
+            }
             await waitForUiSettled(page, { frames: 2 });
             const subLabel = `Profile:${sub.label}`;
             await inspectScreen(subLabel);
@@ -16300,21 +16358,81 @@ export async function runGateC_GeometryVisual({
       "Applications",
       "Shortlisted",
     ];
+    const isDismissControlActuallyVisible = async (ariaLabel) =>
+      page
+        .evaluate((label) => {
+          const buttons = [...document.querySelectorAll("main button[aria-label]")].filter(
+            (btn) => btn.getAttribute("aria-label") === label,
+          );
+          return buttons.some((btn) => {
+            if (btn.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+              return false;
+            }
+            const rect = btn.getBoundingClientRect();
+            if (rect.width <= 1 || rect.height <= 1) return false;
+            for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
+              const st = getComputedStyle(cur);
+              if (
+                st.display === "none" ||
+                st.visibility === "hidden" ||
+                Number.parseFloat(st.opacity || "1") < 0.05
+              ) {
+                return false;
+              }
+              if (/(clip|hidden)/.test(st.overflowY) && cur.getBoundingClientRect().height <= 2) {
+                return false;
+              }
+            }
+            return true;
+          });
+        }, ariaLabel)
+        .catch(() => false);
+
     for (const screenName of dismissCandidateScreens) {
       await navTo(page, screenName).catch(() => {});
       await waitForUiSettled(page, { frames: 2 });
       const dismissBtn = page
-        .locator('main button[aria-label^="Dismiss"]:visible')
+        .locator('main button[aria-label^="Dismiss"]:not([inert] *):not([aria-hidden="true"] *):visible')
         .first();
       if ((await dismissBtn.count().catch(() => 0)) > 0) {
         const ariaLabel = await dismissBtn.getAttribute("aria-label").catch(() => "Dismiss");
+        if (!(await isDismissControlActuallyVisible(ariaLabel))) continue;
         await dismissBtn.click({ timeout: 5_000 }).catch(() => {});
+        // Wait cleanly for animated notice bars (e.g. NoticeStack grid-rows-[0fr]) to collapse
+        await page
+          .waitForFunction(
+            (label) => {
+              const buttons = [...document.querySelectorAll("main button[aria-label]")].filter(
+                (btn) => btn.getAttribute("aria-label") === label,
+              );
+              return !buttons.some((btn) => {
+                if (btn.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
+                  return false;
+                }
+                const rect = btn.getBoundingClientRect();
+                if (rect.width <= 1 || rect.height <= 1) return false;
+                for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
+                  const st = getComputedStyle(cur);
+                  if (
+                    st.display === "none" ||
+                    st.visibility === "hidden" ||
+                    Number.parseFloat(st.opacity || "1") < 0.05
+                  ) {
+                    return false;
+                  }
+                  if (/(clip|hidden)/.test(st.overflowY) && cur.getBoundingClientRect().height <= 2) {
+                    return false;
+                  }
+                }
+                return true;
+              });
+            },
+            ariaLabel,
+            { timeout: 600 },
+          )
+          .catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
-        const goneImmediately =
-          (await page
-            .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
-            .count()
-            .catch(() => 0)) === 0;
+        const goneImmediately = !(await isDismissControlActuallyVisible(ariaLabel));
         // Navigate away and back to confirm dismissal persists across route switches,
         // AND across a full module round-trip (Job Finder -> Live Assistant -> Job Finder)
         // which unmounts and remounts JobFinderPage!
@@ -16323,11 +16441,7 @@ export async function runGateC_GeometryVisual({
         await waitForUiSettled(page, { frames: 2 });
         await navTo(page, screenName).catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
-        const stillGoneAfterNav =
-          (await page
-            .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
-            .count()
-            .catch(() => 0)) === 0;
+        const stillGoneAfterNav = !(await isDismissControlActuallyVisible(ariaLabel));
         let stillGoneAfterModuleSwitch = stillGoneAfterNav;
         if (stillGoneAfterNav) {
           const switchedOut = await switchModuleViaTopBar(page, "live-assistant")
@@ -16339,11 +16453,7 @@ export async function runGateC_GeometryVisual({
             await waitForUiSettled(page, { frames: 2 });
             await navTo(page, screenName).catch(() => {});
             await waitForUiSettled(page, { frames: 2 });
-            stillGoneAfterModuleSwitch =
-              (await page
-                .locator(`main button[aria-label="${ariaLabel.replaceAll('"', '\\"')}"]:visible`)
-                .count()
-                .catch(() => 0)) === 0;
+            stillGoneAfterModuleSwitch = !(await isDismissControlActuallyVisible(ariaLabel));
           }
         }
         dismissCheck = {
@@ -19260,11 +19370,18 @@ export async function captureFullVisualEvidence({
           const deadline = Date.now() + 3_000;
           let popup = null;
           while (!popup && Date.now() < deadline) {
-            popup = app.windows().find((w) => /popup/.test(w.url())) ?? null;
+            popup =
+              app
+                .windows()
+                .find((w) => /#\/live-assistant\/popup(?:$|\?)/.test(w.url())) ??
+              app
+                .windows()
+                .find((w) => /popup/.test(w.url()) && !/\/(?:toolbar|pinned)/.test(w.url())) ??
+              null;
             if (!popup) await page.waitForTimeout(50);
           }
           if (!popup) return;
-          await popup.waitForLoadState("domcontentloaded").catch(() => {});
+          await popup.waitForLoadState("domcontentloaded", { timeout: 3_000 }).catch(() => {});
           await popup
             .waitForFunction(
               () => Boolean(document.body && (document.body.innerText || "").trim().length > 0),
@@ -19281,7 +19398,11 @@ export async function captureFullVisualEvidence({
             await waitForUiSettled(popup, { frames: 2 });
             const fileName = `evidence-live-assistant-popup${theme === "dark" ? "-dark" : ""}.png`;
             const absPath = path.join(screenshotsDir, fileName);
-            const popupBuf = await captureWindowPngBuffer(app, popup, { keepHover: true });
+            const popupBuf = await captureWindowPngBuffer(app, popup, {
+              keepHover: true,
+              timeoutMs: 3_000,
+              skipPlaywrightFallback: true,
+            });
             pendingPngWrites.push(writeFileAsync(absPath, popupBuf));
             const size = await popup.evaluate(() => `${innerWidth}x${innerHeight}`);
             records.push({
@@ -20216,6 +20337,7 @@ export async function captureFullVisualEvidence({
   } finally {
     await Promise.all(pendingPngWrites);
     await closeSettingsModal(page).catch(() => {});
+    await ensureAssistantClosed(page).catch(() => {});
     await setEvidenceTheme(app, page, "restore");
     await setWindowContentSize(app, page, 1280, 720);
   }
@@ -20300,12 +20422,14 @@ export async function runGateD_SmoothnessClip({
     await clickProfileTab(page, /^(?:Job sites|Sources)$/i);
   }
   if (wantShortlisted && initialScreen !== "Shortlisted") {
-    // Ensure Shortlisted isn't left in bulk Select mode from earlier gates
+    // Ensure Shortlisted isn't left in bulk Select mode or covered by a narrow detail sheet from earlier gates
     await navTo(page, "Shortlisted").catch(() => {});
-    await page.waitForTimeout(200);
+    await waitForUiSettled(page, { frames: 2 });
+    await dismissDetailSheetIfCovering(page).catch(() => {});
     await ensureShortlistedPopulatedTab(page);
+    await dismissDetailSheetIfCovering(page).catch(() => {});
     await navTo(page, initialScreen).catch(() => {});
-    await page.waitForTimeout(200);
+    await waitForUiSettled(page, { frames: 2 });
   }
   await resetPrimaryScrollTop(page);
   await moveMouseToScrollableMain(page);
