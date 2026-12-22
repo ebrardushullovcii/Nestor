@@ -216,6 +216,12 @@ export const JobFitSchema = z.object({
   short: z.string().optional(),
   inputFingerprint: z.string().optional(),
   contextFingerprint: z.string().optional(),
+  /**
+   * The fit rubric's version that made this judgment, so scores from
+   * different rubrics are never compared as one scale. Absent on judgments
+   * saved before it was kept.
+   */
+  scorerVersion: z.number().int().positive().optional(),
   limit: z
     .object({
       kind: z.enum([

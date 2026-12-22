@@ -158,7 +158,7 @@ export const loadToolsTool = defineTool({
   name: "load_tools",
   group: "workspace",
   description:
-    "Load more tools by name or group for this turn. Large groups show a menu. Misspelled names return suggestions. Groups cover profile (preferences, setup), files (imports, exports), resume (write, edit, approve, history, PDF), jobs (search, shortlist, hide, sources), applications (forms, letters, send), tracking (statuses, notes, replies, reminders, interviews, tags, views, CSV, Undo), settings (Apply, AI, appearance, reset, alerts), browser (lent tab) and workspace (Home, response rate, Activity, questions, navigation, clipboard).",
+    "Load more tools by name or group for this turn. Large groups show a menu. Misspelled names return suggestions. Groups cover profile (preferences, setup), files (imports, exports), resume (write, edit, approve, history, PDF), jobs (search, shortlist, hide, sources), applications (forms, letters, send), tracking (statuses, notes, replies, reminders, interviews, outcomes by what was sent, tags, views, CSV, Undo), settings (Apply, AI, appearance, reset, alerts), browser (lent tab) and workspace (Home, response rate, Activity, questions, navigation, clipboard).",
   parameters: json.object({
     groups: json.array(json.enumOf(assistantToolGroupValues)),
     names: json.ids(

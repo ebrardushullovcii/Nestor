@@ -9,7 +9,11 @@ import {
   type TrackerCommandOutputs,
   type TrackerCommandParsedInput,
 } from "@nestor/contracts";
-import { createTrackerStore, type JobStore } from "@nestor/db/job-store";
+import {
+  createSendRecordStore,
+  createTrackerStore,
+  type JobStore,
+} from "@nestor/db/job-store";
 
 type Handlers = {
   [K in TrackerCommandName]: (
@@ -37,6 +41,7 @@ export function createTrackerCommandRunner(
   },
 ): RunTrackerCommand {
   const tracker = createTrackerStore(store);
+  const sends = createSendRecordStore(store);
   const handlers: Handlers = {
     check_replies: (input) => {
       if (!options?.checkReplies)
@@ -60,6 +65,7 @@ export function createTrackerCommandRunner(
       const row = tracker.getRow(jobId);
       return job && row ? { job, row, events: tracker.events(jobId) } : null;
     },
+    get_application_outcomes: (input) => sends.outcomes(input),
     set_status: ({ selection, status }) =>
       tracker.setStatus(tracker.selectedIds(selection), status),
     set_archived: ({ selection, archived }) =>
