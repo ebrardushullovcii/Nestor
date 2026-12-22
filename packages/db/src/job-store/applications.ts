@@ -105,7 +105,11 @@ import {
   NOT_ELIGIBILITY_CONFLICT_CONFIRM,
   recordFactsRecheck,
 } from "./answer-recheck";
-import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
+import {
+  EMPLOYER_MAIL_AFTER_SEND,
+  RECEIPT_CHECK_AT,
+  RECEIPT_CHECK_PENDING,
+} from "./application-schema";
 import { applicationModelWaits, modelWaitFor } from "./application-model-waits";
 import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
 import {
@@ -1351,17 +1355,32 @@ export function createApplicationStore(store: JobStore) {
     },
 
     getMailboxReceipt(id: number) {
-      const row = sql(`SELECT r.result, r.received_at, r.checked_at
-          FROM applications a JOIN application_mailbox_receipts r
+      const row = sql(`SELECT r.result, r.received_at, r.checked_at,
+            ${EMPLOYER_MAIL_AFTER_SEND} AS employer_mail_at
+          FROM applications a LEFT JOIN application_mailbox_receipts r
             ON r.application_id = a.id AND r.attempt = a.attempt
           WHERE a.id = ? AND a.state = 'submitted' AND a.submitted_at IS NOT NULL`).get(id) as
-        | { result: "receipt_observed" | "no_receipt_observed"; received_at: number | null; checked_at: number }
+        | {
+            result: "receipt_observed" | "no_receipt_observed" | null;
+            received_at: number | null;
+            checked_at: number | null;
+            employer_mail_at: number | null;
+          }
         | undefined;
-      return row && {
-        result: row.result,
-        receivedAt: row.received_at === null ? null : toIso(row.received_at),
-        checkedAt: toIso(row.checked_at),
-      };
+      if (!row) return undefined;
+      if (row.result !== "receipt_observed" && row.employer_mail_at !== null)
+        return {
+          result: "receipt_observed" as const,
+          receivedAt: toIso(row.employer_mail_at),
+          checkedAt: toIso(row.checked_at ?? row.employer_mail_at),
+        };
+      return row.result && row.checked_at !== null
+        ? {
+            result: row.result,
+            receivedAt: row.received_at === null ? null : toIso(row.received_at),
+            checkedAt: toIso(row.checked_at),
+          }
+        : undefined;
     },
 
     getSubmissionReceipt(id: number): SubmissionOutcomeRecord | null {

@@ -42,6 +42,36 @@ const NO_WAITING_APPLICATION = `NOT EXISTS (
     AND a.state IN ('queued', 'running', 'needs_you', 'failed')
 )`;
 
+/**
+ * When the employer first wrote about a sent application, if it did. Their
+ * reply shows the application arrived even when no separate receipt was seen.
+ * Mail dated by day only can carry an hour before the send, hence the day.
+ */
+export const EMPLOYER_MAIL_AFTER_SEND = `(
+  SELECT MIN(e.at) FROM tracker_events e
+  WHERE e.job_id = a.job_id AND e.kind <> 'status' AND e.source = 'mailbox'
+    AND COALESCE(e.reply_source, 'mailbox') = 'mailbox'
+    AND e.at >= a.submitted_at - 86400000)`;
+
+/**
+ * Checks once recorded "no receipt" for every application they had not matched,
+ * including ones whose mail they never read. Those go back to waiting, once per
+ * database, so the next check looks for them.
+ */
+export function reopenUnreadReceiptMisses(db: DatabaseSync): void {
+  const key = "mailbox_receipt_dates_read";
+  if (
+    db.prepare("SELECT 1 FROM job_store_maintenance_meta WHERE key = ?").get(key)
+  )
+    return;
+  db.exec(
+    "DELETE FROM application_mailbox_receipts WHERE result = 'no_receipt_observed'",
+  );
+  db.prepare(
+    "INSERT INTO job_store_maintenance_meta (key, value) VALUES (?, '1')",
+  ).run(key);
+}
+
 /** Widen the released kind constraint, retaining row IDs for links, drafts and FTS. */
 export function migrateNeedsYouKinds(db: DatabaseSync): void {
   const table = db

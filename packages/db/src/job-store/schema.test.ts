@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { addMissingColumns, openJobStore } from "./job-store";
-import { invalidateEmployerFits } from "./applications";
+import { createApplicationStore, invalidateEmployerFits } from "./applications";
 import { createHomeStore } from "./home";
 import { createPreferencesStore } from "./preferences-store";
 import { createReplyScheduleStore } from "./reply-schedule";
@@ -911,6 +911,75 @@ describe("legacy state startup reconciliation", () => {
       } finally {
         reopened.close();
       }
+    });
+  });
+
+  it("looks once more for receipt emails recorded as missing before checks said which dates they read", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const { added } = store.saveFoundJobs({
+        searchId: null,
+        jobs: [foundJob(1), foundJob(2), foundJob(3)],
+      });
+      store.setStage(added, "applied");
+      const sentAt = Date.parse("2026-03-02T09:00:00Z");
+      const [missed, seen, replied] = added.map(
+        (jobId) =>
+          (
+            store
+              .sql(
+                `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+                 VALUES (?, 'autonomous_submit', 'submitted', 1, 100, 200, ?) RETURNING id`,
+              )
+              .get(jobId, sentAt) as { id: number }
+          ).id,
+      );
+      store
+        .sql(
+          `INSERT INTO tracker (job_id, status, status_at, applied_at)
+           SELECT job_id, 'applied', submitted_at, submitted_at FROM applications WHERE true
+           ON CONFLICT (job_id) DO UPDATE SET status = 'applied', applied_at = excluded.applied_at`,
+        )
+        .run();
+      const record = store.sql(
+        "INSERT INTO application_mailbox_receipts VALUES (?, 1, ?, NULL, 300)",
+      );
+      record.run(missed!, "no_receipt_observed");
+      record.run(seen!, "receipt_observed");
+      // An employer's reply shows the application arrived.
+      store
+        .sql(
+          "INSERT INTO tracker_events (job_id, kind, at, title, source) VALUES (?, 'reply', ?, 'Application rejected', 'mailbox')",
+        )
+        .run(added[2]!, sentAt + 3_600_000);
+      store
+        .sql(
+          "DELETE FROM job_store_maintenance_meta WHERE key = 'mailbox_receipt_dates_read'",
+        )
+        .run();
+      store.close();
+
+      const state = (opened: ReturnType<typeof openJobStore>) =>
+        added.map(
+          (jobId) =>
+            createTrackerStore(opened)
+              .eligibleApplicationsForReplyCheck([jobId])
+              .map((app) => app.mailboxReceipt)[0],
+        );
+      const upgraded = openJobStore(file);
+      expect(state(upgraded)).toEqual(["awaiting", "receipt_observed", "receipt_observed"]);
+      expect(createApplicationStore(upgraded).getMailboxReceipt(replied!)).toMatchObject({
+        result: "receipt_observed",
+        receivedAt: new Date(sentAt + 3_600_000).toISOString(),
+      });
+      // A miss recorded since then stands on later opens.
+      upgraded
+        .sql("INSERT INTO application_mailbox_receipts VALUES (?, 1, 'no_receipt_observed', NULL, 400)")
+        .run(missed!);
+      upgraded.close();
+      const later = openJobStore(file);
+      expect(state(later)[0]).toBe("no_receipt_observed");
+      later.close();
     });
   });
 

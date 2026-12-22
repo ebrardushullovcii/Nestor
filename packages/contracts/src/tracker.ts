@@ -563,6 +563,18 @@ export const ReplyCheckAgentResultSchema = z
   .strict();
 export type ReplyCheckAgentResult = z.infer<typeof ReplyCheckAgentResultSchema>;
 
+/**
+ * What the model reports: the receipt emails it found, and the sent dates whose
+ * mail it read to the end. Only an application sent on one of those dates can
+ * be recorded as having no receipt.
+ */
+export const ReplyCheckReportSchema = ReplyCheckAgentResultSchema.extend({
+  receipts: z.array(ReplyCheckReceiptSchema.omit({ result: true })).default([]),
+  receiptDatesRead: z
+    .array(z.object({ from: z.string().date(), to: z.string().date() }).strict())
+    .default([]),
+}).strict();
+
 export const replyCheckAvailabilityValues = [
   "available",
   "signed_out",

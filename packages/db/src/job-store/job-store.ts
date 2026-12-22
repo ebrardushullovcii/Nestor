@@ -73,6 +73,7 @@ import { createSearches, type JobSearches } from "./searches";
 import {
   migrateNeedsYouKinds,
   migrateSiteQuotaCooldowns,
+  reopenUnreadReceiptMisses,
 } from "./application-schema";
 import { createStatements, type Statements } from "./statements";
 import { lookupSeenCards, rememberSeenCards } from "./seen-cards";
@@ -441,6 +442,7 @@ export function openJobStore(
     migrateTrackerReplyTablesForAssessmentCompleted(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (!found.empty) reconcileLegacyJobStore(db);
+    reopenUnreadReceiptMisses(db);
     if (
       addedColumns.some(
         (entry) =>

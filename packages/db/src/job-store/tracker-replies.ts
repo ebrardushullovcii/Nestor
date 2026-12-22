@@ -20,6 +20,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 
 import type { JobStore } from "./job-store";
+import { EMPLOYER_MAIL_AFTER_SEND } from "./application-schema";
 import { toIso } from "./job-list";
 import type { createRowUndo } from "./row-undo";
 
@@ -660,12 +661,13 @@ export function saveReplyCheckMemory(
 
 /**
  * A confirmed send's receipt-email state. A receipt the apply run itself
- * already saw in the mailbox (its receipt check investigations) counts as
- * observed, so the scheduled check never looks for it twice.
+ * already saw in the mailbox (its receipt check investigations) or a later
+ * reply from the employer counts as observed, so the scheduled check never
+ * looks for it again.
  */
 const MAILBOX_RECEIPT_STATE = `CASE
   WHEN a.state <> 'submitted' OR a.submitted_at IS NULL THEN NULL
-  WHEN r.result = 'receipt_observed' THEN 'receipt_observed'
+  WHEN r.result = 'receipt_observed' OR ${EMPLOYER_MAIL_AFTER_SEND} IS NOT NULL THEN 'receipt_observed'
   WHEN json_valid(a.submission_outcome_json) AND EXISTS (
     SELECT 1 FROM json_each(a.submission_outcome_json, '$.evidence') e,
       json_each(e.value, '$.receiptCheck.investigations') i
