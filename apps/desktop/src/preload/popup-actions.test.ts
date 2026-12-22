@@ -37,3 +37,18 @@ test("the sandboxed popup forwards live interview actions and leaves preparation
   expect(bridge.draftEmail).toBeUndefined();
   expect(bridge.progress).toBeUndefined();
 });
+
+test("every popup method reaches its own channel, so no button is dead", async () => {
+  await import("./popup");
+  const bridge = expose.mock.calls[0]![1].liveAssistant;
+  const renamed: Record<string, string> = { setPopupView: "popupView" };
+  for (const [name, call] of Object.entries(bridge)) {
+    if (name.startsWith("on")) continue;
+    invoke.mockClear();
+    await (call as (input?: unknown) => unknown)("input");
+    const channel = renamed[name] ?? name;
+    expect(invoke.mock.calls[0]?.[0], name).toBe(
+      LIVE_ASSISTANT_CHANNELS[channel as keyof typeof LIVE_ASSISTANT_CHANNELS],
+    );
+  }
+});

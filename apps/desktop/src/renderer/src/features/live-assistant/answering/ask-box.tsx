@@ -114,7 +114,7 @@ export function AskBox(props: { disabled: boolean }) {
           aria-label="Question"
           maxLength={16000}
           rows={1}
-          className="max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-tight:max-h-16 popup-short:max-h-11"
+          className="max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-tight:max-h-18 popup-short:max-h-13!"
           disabled={props.disabled}
           onChange={(event) => draft.setQuestion(event.target.value)}
           onKeyDown={draft.onKeyDown}

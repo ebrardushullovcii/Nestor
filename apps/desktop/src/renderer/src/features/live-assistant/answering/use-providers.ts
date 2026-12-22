@@ -27,13 +27,12 @@ export function useProviders() {
   }, [bridge, read]);
   const run = async (
     providerId: string,
-    work: () => Promise<readonly LiveProviderStatus[] | void>,
+    work: () => Promise<readonly LiveProviderStatus[]>,
   ) => {
     setBusy(providerId);
     setProblem(null);
     try {
-      const list = await work();
-      if (list) setProviders(list);
+      setProviders(await work());
       return true;
     } catch (error) {
       setProblem({ providerId, message: failureText(error) });
@@ -53,6 +52,10 @@ export function useProviders() {
     disconnect: (providerId: string) =>
       run(providerId, () => bridge.disconnectProvider(providerId)),
     openKeyPage: (providerId: string) =>
-      void run(providerId, () => bridge.openProviderKeyPage(providerId)),
+      void bridge
+        .openProviderKeyPage(providerId)
+        .catch((reason: unknown) =>
+          setProblem({ providerId, message: failureText(reason) }),
+        ),
   };
 }

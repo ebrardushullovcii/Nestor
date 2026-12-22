@@ -26,7 +26,7 @@ function restingPlace(pane: HTMLElement, id: string | undefined) {
   const question = item.querySelector<HTMLElement>("[data-asked-by]");
   const asked = question?.offsetHeight ?? 0;
   // Too small for both: the answer is what they need to see.
-  const start = asked + ANSWER > pane.clientHeight ? asked : 0;
+  const start = asked + ANSWER > pane.clientHeight ? asked + MARGIN : 0;
   const target = Math.min(offset + start + pane.scrollTop - MARGIN, end);
   return { end, target: Math.max(0, target), offset };
 }
@@ -91,8 +91,10 @@ export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
       if (size !== pane.clientWidth + "x" + pane.clientHeight) return sized();
       if (Math.abs(pane.scrollTop - state.placed) <= 1) return;
       const { target, end } = restingPlace(pane, id);
+      const away = Math.abs(pane.scrollTop - target);
+      // The first small step away already counts; only coming back settles.
+      state.following = away < NEAR && away < Math.abs(state.placed - target);
       state.placed = pane.scrollTop;
-      state.following = Math.abs(pane.scrollTop - target) < NEAR;
       state.atEnd = end - pane.scrollTop < NEAR;
       settle();
     };

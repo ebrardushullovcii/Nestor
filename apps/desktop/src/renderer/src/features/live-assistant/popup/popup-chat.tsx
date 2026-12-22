@@ -131,14 +131,14 @@ export function AnswerChat() {
         </>
       )}
       {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}
-      <section aria-label="Answer chat" className="relative -mr-2 min-h-12 flex-1">
+      <section aria-label="Answer chat" className="relative -mr-2 min-h-12 flex-1 popup-short:popup-picking:min-h-6">
         <AnswerList
           turns={turns}
           empty={turns.length || waiting ? "" : EMPTY[mode]}
         />
       </section>
       <div
-        className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-tight:shrink-0 popup-short:max-h-28 popup-short:gap-0 popup-short:[overflow-anchor:none] popup-short:popup-picking:hidden"
+        className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-tight:shrink-0 popup-short:max-h-28 popup-short:gap-0 popup-short:[overflow-anchor:none] popup-picking:hidden"
       >
         <Suggestions
           suggestions={suggestions}

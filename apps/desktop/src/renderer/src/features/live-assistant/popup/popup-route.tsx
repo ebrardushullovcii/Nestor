@@ -85,7 +85,7 @@ function CallPane(props: {
   return (
     <div
       data-scroll-gutter="none"
-      className="call-popup flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 pr-5 popup-small:pr-2.5 popup-short:gap-1 popup-short:py-1.5"
+      className="call-popup flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 pr-5 [@media(width<384px),(max-height:460px)]:pr-2.5 [@media(max-height:460px)]:gap-1 [@media(max-height:460px)]:py-1.5"
     >
       <PopupHeader title={session.title} />
       <PopupProblem error={props.error} dismiss={props.dismiss} />
