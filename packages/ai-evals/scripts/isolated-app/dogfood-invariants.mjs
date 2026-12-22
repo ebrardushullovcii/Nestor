@@ -195,7 +195,7 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     bugRef: "schedule+seams",
     gate: "B",
     title:
-      "Schedule screen (Look A agenda, mini-month, Needs a date, BoardDetailSheet, menu .ics/Reschedule, narrow collapse, quiet empty state) + sidebar badge, Home View schedule, Find jobs Daily search/Manage sites, and Applications Sending|Sent divider",
+      "Schedule screen (Look A agenda, mini-month, Needs a date, BoardDetailSheet, menu .ics/Reschedule, narrow collapse, quiet empty state) + sidebar badge, Home View schedule, Find jobs Daily search/Manage sites, and Applications Sending|Sent divider and Unconfirmed filter in the stage row or the Filters menu",
   },
   {
     id: "gate_b_transition_stability",
@@ -5458,6 +5458,54 @@ export function evaluateApplicationsStageDivider({
       kind: "applications_orphaned_leading_divider",
       rule: "S3",
       detail: "Unexpected leading divider before Awaiting reply when no pre-send stage chips are visible",
+    });
+  }
+  return violations;
+}
+
+/**
+ * Pure evaluator for where the Applications list keeps its Unconfirmed filter
+ * (`gate_b_19_schedule_and_seams`, `C4`). It ends the stage row while the row
+ * has room for it and otherwise sits in the Filters menu: always in exactly
+ * one of the two. Owner escape (Dec 22, 2026): at 1050px it left a row with
+ * about 350px to spare.
+ *
+ * `roomPx` is the space after the last stage chip and `chipPx` the chip's own
+ * width. In the row the chip also takes a divider, gaps and room for its
+ * focus ring (about 25px), so "room" is only called with clear room to spare.
+ */
+export function evaluateApplicationsUnconfirmedFilter({
+  inRow = false,
+  inMenu = null,
+  roomPx = null,
+  chipPx = null,
+} = {}) {
+  const violations = [];
+  if (inRow && inMenu === true) {
+    violations.push({
+      kind: "applications_unconfirmed_filter_duplicated",
+      rule: "C4",
+      detail: "Unconfirmed is both in the stage row and in the Filters menu",
+    });
+  }
+  if (!inRow && inMenu === false) {
+    violations.push({
+      kind: "applications_unconfirmed_filter_unreachable",
+      rule: "C4",
+      detail: "Unconfirmed is in neither the stage row nor the Filters menu",
+    });
+  }
+  if (
+    !inRow &&
+    Number.isFinite(roomPx) &&
+    Number.isFinite(chipPx) &&
+    roomPx >= chipPx + 48
+  ) {
+    violations.push({
+      kind: "applications_unconfirmed_filter_hidden_with_room",
+      rule: "C4",
+      roomPx,
+      chipPx,
     });
   }
   return violations;
@@ -11063,6 +11111,76 @@ export async function runGateB_ControlCrawler({
     for (const v of dividerViolations) {
       scheduleFailures.push(`applications:${v.kind}`);
     }
+    // Where the list keeps its Unconfirmed filter: at the end of the stage
+    // row while the row has room, otherwise in the Filters menu. The menu is
+    // opened to look, then closed again. `inMenu` stays null when the menu
+    // could not be read, which is not a finding.
+    const snapUnconfirmedFilter = async () => {
+      const row = await page
+        .evaluate(() => {
+          const isVis = (el) =>
+            Boolean(el) &&
+            !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+            (el.checkVisibility?.() ?? el.offsetParent !== null);
+          const width = (el) => Math.round(el.getBoundingClientRect().width * 10) / 10;
+          const filters = [
+            ...document.querySelectorAll("main [data-application-filters]"),
+          ].find(isVis);
+          const slot = filters?.querySelector("[data-unconfirmed-slot]");
+          // The board keeps the chip in its one filter row at every width.
+          if (!filters || !slot) return null;
+          const chip = [...filters.querySelectorAll("button")].find(
+            (b) => isVis(b) && /^Unconfirmed\b/i.test((b.innerText || "").trim()),
+          );
+          return {
+            inRow: Boolean(chip),
+            roomPx: width(slot),
+            chipPx: chip ? width(chip) : null,
+          };
+        })
+        .catch(() => null);
+      if (!row) return null;
+      let inMenu = null;
+      let menuChipPx = null;
+      const trigger = page
+        .locator("main [data-application-filters-menu]:visible")
+        .first();
+      if ((await trigger.count().catch(() => 0)) > 0) {
+        await trigger.click({ timeout: 5_000 }).catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
+        const menu = await page
+          .evaluate(() => {
+            const surface = document.querySelector(
+              '[data-slot="popover"][aria-label="More filters"]',
+            );
+            if (!surface) return null;
+            const chip = [...surface.querySelectorAll("button")].find((b) =>
+              /^Unconfirmed\b/i.test((b.innerText || "").trim()),
+            );
+            return {
+              inMenu: Boolean(chip),
+              chipPx: chip
+                ? Math.round(chip.getBoundingClientRect().width * 10) / 10
+                : null,
+            };
+          })
+          .catch(() => null);
+        if (menu) {
+          inMenu = menu.inMenu;
+          menuChipPx = menu.chipPx;
+        }
+        await page.keyboard.press("Escape").catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
+      }
+      return { ...row, inMenu, chipPx: row.chipPx ?? menuChipPx };
+    };
+    const unconfirmedSnap = await snapUnconfirmedFilter();
+    scheduleTelemetry.applicationsUnconfirmedFilter = unconfirmedSnap;
+    if (unconfirmedSnap) {
+      for (const v of evaluateApplicationsUnconfirmedFilter(unconfirmedSnap)) {
+        scheduleFailures.push(`applications:${v.kind}`);
+      }
+    }
     // The same row at the narrowest common window (1050x760): the stages must
     // still fit one row, with the divider clear of both neighbours.
     try {
@@ -11076,6 +11194,13 @@ export async function runGateB_ControlCrawler({
       })) {
         scheduleFailures.push(`applications@1050:${v.kind}`);
       }
+      const narrowUnconfirmedSnap = await snapUnconfirmedFilter();
+      scheduleTelemetry.applicationsUnconfirmedFilterAt1050 = narrowUnconfirmedSnap;
+      if (narrowUnconfirmedSnap) {
+        for (const v of evaluateApplicationsUnconfirmedFilter(narrowUnconfirmedSnap)) {
+          scheduleFailures.push(`applications@1050:${v.kind}`);
+        }
+      }
     } finally {
       await setWindowContentSize(app, page, 1280, 720).catch(() => {});
       await waitForUiSettled(page, { frames: 2 });
@@ -11087,7 +11212,7 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: scheduleTelemetry,
         threshold:
-          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows at 1280, stage chips one row at 1050)",
+          "Schedule sidebar badge honest (`N upcoming`) & neutral, Home View schedule navigates to /job-finder/schedule, elapsed >15m events never show `Due now`, Schedule › Past rows never show `Join`, expanded Needs a date rows >= 48px (D2) & bottom clearance >= 12px (S6), Look A Schedule renders cleanly with working tabs/filter/mini-month/BoardDetailSheet/+Add/overflow menu (.ics & Reschedule, S4) & 1050px collapse, Find jobs shows Daily search + clickable Manage sites, Applications Sending|Sent divider clears S3 (>=4px) & C4 (<=2 rows at 1280, stage chips one row at 1050), the Unconfirmed filter is in the stage row when the row has room and otherwise in the Filters menu (never neither) at 1280 and 1050",
         detail:
           scheduleFailures.length === 0
             ? `Schedule (${isPopulated ? `${openScheduleEvents.length} open, ${pastScheduleEvents.length} past` : "calm empty"}, ${undatedItems.length} undated, badge=${expectedThisWeekCount} upcoming), Home View schedule + elapsed-event truth, Past-tab no-Join truth, Needs a date D2/S6, Find jobs Daily search + Manage sites, and Applications divider all verified`
