@@ -1,5 +1,6 @@
 import {
   TRACKER_STATUS_LABEL,
+  describeApplicationStatus,
   type SentApplication,
   type TrackerRow,
 } from "@nestor/contracts";
@@ -38,7 +39,15 @@ const CSV_COLUMNS: readonly Column[] = [
   ["Company", (row) => row.company],
   ["Job", (row) => row.title],
   ["Location", (row) => row.location],
-  ["Status", (row) => TRACKER_STATUS_LABEL[row.status]],
+  // The words the row itself shows: its hiring stage once sent, and before
+  // that where it stands ("Needs you", "Ready to send", "Stopped").
+  [
+    "Status",
+    (row) =>
+      row.lane === "sent"
+        ? TRACKER_STATUS_LABEL[row.status]
+        : describeApplicationStatus(row).label,
+  ],
   [
     "Status since",
     (row) => row.statusAtPrecision === "unknown"

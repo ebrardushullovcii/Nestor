@@ -78,6 +78,15 @@ describe("Applications CSV", () => {
     expect(known).toContain(",Interview,2026-10-26,");
   });
 
+  it("says where an application that was not sent stands, in the row's own words", () => {
+    const [, waiting, ended] = trackerCsv([
+      { ...row, status: "applying", lane: "needs_you", reason: "question", live: true },
+      { ...row, status: "not_sent", lane: "not_sent", reason: "failed" },
+    ]).split("\r\n");
+    expect(waiting).toContain(",Needs you,2026-10-26,");
+    expect(ended).toContain(",Could not apply,2026-10-26,");
+  });
+
   it("writes days and appointment times as the person sees them, with the offset", () => {
     const [, line] = trackerCsv([row]).split("\r\n");
     // 23:30 UTC is already the 26th in Berlin; 14:00 UTC is 15:00 there.
