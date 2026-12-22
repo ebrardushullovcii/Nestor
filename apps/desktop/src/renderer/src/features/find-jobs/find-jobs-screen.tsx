@@ -197,7 +197,7 @@ function SummaryPart(props: {
       {props.first ? null : (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-0 right-full w-3.5 text-center select-none"
+          className="pointer-events-none absolute inset-y-0 right-full flex w-3.5 items-center justify-center select-none"
         >
           {" · "}
         </span>

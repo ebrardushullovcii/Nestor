@@ -1727,7 +1727,7 @@ function UpcomingHeader({
 }) {
   return (
     <div className="mb-2 flex items-start gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
         <h2
           className="inline-flex min-h-6 items-center text-sm font-semibold text-(--text-headline)"
           id="home-upcoming"
@@ -1739,7 +1739,7 @@ function UpcomingHeader({
             className="inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) tabular-nums text-foreground-soft hover:underline focus-ring"
             to={JOB_FINDER_ROUTE_PATHS.schedule}
           >
-            {plural(interviews, "interview")} in the next 7 days
+            {plural(interviews, "interview")} next 7 days
           </Link>
         ) : null}
         {awaitingOutcome > 0 ? (

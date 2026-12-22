@@ -374,7 +374,9 @@ function EventOutcomeForm(props: {
               ? target.kind === "assessment"
                 ? "Keeps the application in Assessment and clears it from Schedule’s Needs a date."
                 : "Moves this interview to Past on Schedule while keeping the application’s stage."
-              : "Stays open until you mark it submitted, completed, or closed."}
+              : target.kind === "assessment"
+                ? "Stays open until you mark it submitted, completed, or closed."
+                : "Stays open until you mark it completed or closed."}
           </p>
         </div>
         <div className="grid gap-1.5">

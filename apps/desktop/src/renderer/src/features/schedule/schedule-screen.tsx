@@ -285,9 +285,10 @@ export function ScheduleScreen() {
               header's hairline, 8px clear of it at rest (S3, S5), and a soft
               shadow at the bottom edge while more is below. */}
           <div
-            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 pr-1 pb-6 scroll-edge-shadow"
+            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 pb-6 xl:pr-1 scroll-edge-shadow"
             data-locked-pane-scroll-region
             data-schedule-agenda
+            data-scroll-gutter="none"
             ref={agendaRef}
           >
             {schedule.error ? (

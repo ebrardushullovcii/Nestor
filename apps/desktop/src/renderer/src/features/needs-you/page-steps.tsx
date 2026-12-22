@@ -462,7 +462,7 @@ function PageStep(props: {
       {hasForm ? (
         <Disclosure
           className="pl-7"
-          summary="Answer sheet and résumé"
+          summary="Answer sheet and resume"
           open={showResources}
           onOpenChange={setShowResources}
         >

@@ -21,14 +21,21 @@ export function ListRowMeta(props: { className: string; meta: string }) {
   }
   return (
     <span
-      className={cn(props.className, "flex items-baseline")}
+      className={cn(props.className, "flex h-lh flex-wrap items-baseline overflow-hidden")}
       title={props.meta}
     >
       <span className="max-w-full shrink-0 truncate">
         {props.meta.slice(0, cut)}
       </span>
-      <span className="shrink-0 whitespace-pre">{META_SEPARATOR}</span>
-      <span className="min-w-0 truncate">{rest}</span>
+      <span
+        className={cn(
+          "flex flex-1 items-baseline overflow-hidden",
+          rest.length > 4 ? "min-w-12" : "min-w-8",
+        )}
+      >
+        <span className="shrink-0 whitespace-pre">{META_SEPARATOR}</span>
+        <span className="min-w-0 truncate">{rest}</span>
+      </span>
     </span>
   );
 }
