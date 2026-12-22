@@ -492,7 +492,7 @@ export function StoredProfileScreen() {
         data-bulk-site-check
       >
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-foreground">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-foreground">
             {widespreadSiteOutage ? (
               <>
                 <HintTip content={widespreadOutageHint}>

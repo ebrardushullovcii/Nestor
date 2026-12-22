@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   FolderOpen,
+  Minus,
   Upload,
 } from "lucide-react";
 import { useEffect, useId, useState, type DragEvent } from "react";
@@ -523,14 +524,16 @@ export function ProfileSetupPathCard(props: {
                     isComplete
                       ? "text-(--success-text)"
                       : isSkippedImport
-                        ? "text-foreground-muted"
+                        ? "border border-(--border-subtle) text-foreground-muted"
                         : isActive
                           ? "bg-primary text-primary-foreground"
                           : "border border-(--border-subtle) text-foreground-muted",
                   )}
                 >
-                  {isComplete || isSkippedImport ? (
+                  {isComplete ? (
                     <Check className="size-4" />
+                  ) : isSkippedImport ? (
+                    <Minus className="size-3.5" />
                   ) : (
                     index + 1
                   )}

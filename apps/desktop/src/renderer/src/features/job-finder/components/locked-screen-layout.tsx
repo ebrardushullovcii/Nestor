@@ -786,11 +786,11 @@ export function LockedScreenLayout({
           // scrolling routes: every route's content ends 27px from the
           // window's right edge (16px page padding and the 11px lane).
           "screen-scroll-area overflow-x-hidden overflow-y-auto",
-          // Over a sticky footer, the "more below" shadow marks content that
-          // continues under it, so a heading cut by the footer's edge reads
-          // as scrolling on, not as a clipped sliver (S5, S6).
+          // Over a sticky footer, a soft bottom fade marks content that
+          // continues under it, so a heading cut by the footer's edge fades
+          // cleanly instead of peeking as a clipped sliver (S5, S6).
           bottomContent
-            ? "min-h-0 flex-1 scroll-edge-shadow [--scroll-edge-inset:0px]"
+            ? "min-h-0 flex-1 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
             : "h-full",
         )}
         data-locked-screen-scroll-area
@@ -799,6 +799,7 @@ export function LockedScreenLayout({
         <div
           className={cn(
             "grid min-h-full min-w-0 grid-rows-[auto_minmax(0,1fr)] transition-[padding-right] duration-200",
+            bottomContent && "pb-6",
             lockContentHeight
               ? lockStacked
                 ? "h-full"

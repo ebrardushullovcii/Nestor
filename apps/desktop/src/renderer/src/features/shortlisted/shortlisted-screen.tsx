@@ -1647,7 +1647,11 @@ export function ShortlistedScreen() {
         ? `${rest.toLocaleString()} writing, failed, or not ready yet`
         : null,
     ].filter(Boolean);
-    const breakdown = `${list.total.toLocaleString()}${list.totalCapped ? "+" : ""} in ${where}: ${parts.join(" · ")}.`;
+    const unverifiedNote =
+      unverifiedPostings > 0
+        ? ` ${plural(unverifiedPostings, "posting")} here ${unverifiedPostings === 1 ? "is" : "are"} still unverified.`
+        : "";
+    const breakdown = `${list.total.toLocaleString()}${list.totalCapped ? "+" : ""} in ${where}: ${parts.join(" · ")}.${unverifiedNote}`;
     if (bulkReadyTotal === 0)
       return approval > 0
         ? `${breakdown} Approve each Aggressive draft first.`

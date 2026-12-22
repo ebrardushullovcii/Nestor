@@ -1,4 +1,5 @@
 import type {
+  JobChange,
   JobDetail,
   JobSelectionInput,
   ResumeCommandOutputs,
@@ -125,7 +126,32 @@ function invalidateResumeCache(ids: readonly number[] | null): void {
   for (const id of ids) resumeCache.delete(id);
 }
 
-const PREFETCH_IDLE_DELAY_MS = 120;
+const PREFETCH_IDLE_DELAY_MS = 60;
+
+const RESUME_RELEVANT_CAUSES = new Set<JobChange["cause"]>([
+  "resume",
+  "stage",
+  "move",
+  "undo",
+  "application",
+  "application_fit",
+  "fit",
+  "profile",
+  "settings",
+]);
+
+function affectsShortlistedResumes(change: JobChange): boolean {
+  if (!RESUME_RELEVANT_CAUSES.has(change.cause)) return false;
+  if (
+    (change.cause === "fit" || change.cause === "move") &&
+    change.stages.length > 0 &&
+    !change.stages.includes("shortlisted") &&
+    !change.stages.includes("resume")
+  ) {
+    return false;
+  }
+  return true;
+}
 
 async function prefetchOneResume(jobId: number): Promise<void> {
   if (resumeCache.has(jobId) || prefetching.has(jobId)) return;
@@ -803,6 +829,7 @@ export function useResume(jobId: number | null) {
   useEffect(
     () =>
       window.nestor.jobs.onChange((change) => {
+        if (!affectsShortlistedResumes(change)) return;
         invalidateResumeCache(change.ids);
         const id = latest.current.jobId;
         if (id !== null && (change.ids === null || change.ids.includes(id))) {

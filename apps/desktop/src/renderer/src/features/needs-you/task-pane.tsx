@@ -1336,7 +1336,7 @@ export function TaskPane(props: {
               {single && record && (task.kind === "captcha" || task.kind === "other") &&
               (record.handoffStep || record.reviewCard?.answers.length || record.reviewCard?.letter ||
                 record.resumeFilePath || record.reviewCard?.attachments.length) ? (
-                <Disclosure summary="Answer sheet and résumé">
+                <Disclosure summary="Answer sheet and resume">
                   <OwnBrowserFinish
                     resourcesOnly
                     record={record}

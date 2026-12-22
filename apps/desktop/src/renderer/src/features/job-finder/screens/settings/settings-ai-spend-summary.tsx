@@ -419,21 +419,15 @@ export function SettingsAiSpendSummary(props: {
                 >
                   Set
                 </Button>
-                {/* Always in the row and only hidden with no target, so
-                    choosing one never shifts the presets beside it. */}
-                <Button
-                  aria-hidden={monthlyBudgetUsd === null || undefined}
-                  className={
-                    monthlyBudgetUsd === null ? "invisible" : undefined
-                  }
-                  disabled={monthlyBudgetUsd === null}
-                  size="sm"
-                  tabIndex={monthlyBudgetUsd === null ? -1 : undefined}
-                  variant="ghost"
-                  onClick={() => applyBudgetTarget(null)}
-                >
-                  Clear
-                </Button>
+                {monthlyBudgetUsd !== null ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => applyBudgetTarget(null)}
+                  >
+                    Clear
+                  </Button>
+                ) : null}
               </div>
             </div>
 

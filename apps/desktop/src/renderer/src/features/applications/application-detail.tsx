@@ -614,8 +614,32 @@ function TextWithLinks(props: { text: string }) {
  */
 function HandoffText(props: { text: string }) {
   const { showToast } = useToast();
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    setExpanded(false);
+  }, [props.text]);
+  const renderClamped = (text: string) => {
+    const clean = describeRedactions(text);
+    const long = clean.length > 260;
+    return (
+      <span className="grid min-w-0 gap-1">
+        <span className={cn("min-w-0 wrap-anywhere", long && !expanded && "line-clamp-3")}>
+          <TextWithLinks text={clean} />
+        </span>
+        {long ? (
+          <button
+            className="w-fit text-xs font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover) focus-ring"
+            onClick={() => setExpanded((open) => !open)}
+            type="button"
+          >
+            {expanded ? "Show less" : "Show full instructions"}
+          </button>
+        ) : null}
+      </span>
+    );
+  };
   const marker = /answer sheet:\s*/iu.exec(props.text);
-  if (!marker) return <TextWithLinks text={describeRedactions(props.text)} />;
+  if (!marker) return renderClamped(props.text);
   const lead = props.text.slice(0, marker.index).trim();
   const rest = props.text.slice(marker.index + marker[0].length);
   // The sheet runs to the first sentence end that is not inside an address.
@@ -625,11 +649,7 @@ function HandoffText(props: { text: string }) {
   const items = splitAnswerSheetItems(sheet);
   return (
     <span className="grid min-w-0 gap-2" data-handoff-text>
-      {lead ? (
-        <span className="min-w-0 wrap-anywhere">
-          <TextWithLinks text={describeRedactions(lead)} />
-        </span>
-      ) : null}
+      {lead ? renderClamped(lead) : null}
       <span className="grid min-w-0 gap-1" data-handoff-answer-sheet>
         <span className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium">Answer sheet</span>
@@ -1364,6 +1384,12 @@ export function ApplicationDetail(props: {
               markingNoReply={markingNoReply}
               statusSource={row.statusSource}
               stageEventStatus={row.stageEventStatus}
+              hasFutureRoundEvent={Boolean(
+                activeStageEvent &&
+                  activeStageEvent.doneAt === null &&
+                  activeStageEvent.dueAt !== null &&
+                  Date.parse(activeStageEvent.dueAt) > Date.now(),
+              )}
               onUpdateRoundStatus={
                 stageRoundKind && !row.archivedAt
                   ? () =>
@@ -1810,6 +1836,7 @@ function StageStatus(props: {
   status: TrackerStatus;
   statusSource?: TrackerRow["statusSource"];
   stageEventStatus?: TrackerRow["stageEventStatus"];
+  hasFutureRoundEvent?: boolean;
   onUpdateRoundStatus?: (() => void) | undefined;
   onChange: (status: Exclude<TrackerStatus, "applying" | "not_sent">) => void;
   archived?: boolean;
@@ -1832,7 +1859,9 @@ function StageStatus(props: {
     ? "Update status"
     : roundKind === "assessment"
       ? "Mark submitted"
-      : "Log outcome";
+      : props.hasFutureRoundEvent
+        ? "Update status"
+        : "Log outcome";
   return (
     <div className="grid gap-2" data-application-stage>
       <div className="flex flex-wrap items-center gap-2">
