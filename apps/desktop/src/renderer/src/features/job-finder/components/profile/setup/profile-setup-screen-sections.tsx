@@ -521,19 +521,19 @@ export function ProfileSetupPathCard(props: {
                   aria-hidden
                   className={cn(
                     "inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs tabular-nums",
-                    isComplete
-                      ? "text-(--success-text)"
-                      : isSkippedImport
-                        ? "border border-(--border-subtle) text-foreground-muted"
+                    isSkippedImport
+                      ? "border border-(--border-subtle) text-foreground-muted"
+                      : isComplete
+                        ? "text-(--success-text)"
                         : isActive
                           ? "bg-primary text-primary-foreground"
                           : "border border-(--border-subtle) text-foreground-muted",
                   )}
                 >
-                  {isComplete ? (
-                    <Check className="size-4" />
-                  ) : isSkippedImport ? (
+                  {isSkippedImport ? (
                     <Minus className="size-3.5" />
+                  ) : isComplete ? (
+                    <Check className="size-4" />
                   ) : (
                     index + 1
                   )}

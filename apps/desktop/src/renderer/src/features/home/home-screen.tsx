@@ -1739,7 +1739,7 @@ function UpcomingHeader({
             className="inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) tabular-nums text-foreground-soft hover:underline focus-ring"
             to={JOB_FINDER_ROUTE_PATHS.schedule}
           >
-            {plural(interviews, "interview")} next 7 days
+            {plural(interviews, "interview")} this week
           </Link>
         ) : null}
         {awaitingOutcome > 0 ? (
