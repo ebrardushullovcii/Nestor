@@ -16,11 +16,11 @@ import { effectiveLedgerOutcomes } from "./sent-postings";
  * (`application_own_send_reports`, see `own-send-report-schema.ts`).
  *
  * The report moves a row Apply had left unsent to Applied on the person's
- * word. Undo puts the row, its job, its tracker entry and the Needs you
- * items the report closed back as they were, and leaves the report in its
- * table with a correction. Undo never queues, claims or sends anything, and
- * it writes nothing to the send ledger: every key, marker and outcome there
- * stays as it is.
+ * word. Undo puts the row, its job and its tracker entry back as they were,
+ * has the row wait again on the Needs you items it waited on, and leaves the
+ * report in its table with a correction. Undo never queues, claims or sends
+ * anything, and it writes nothing to the send ledger: every key, marker and
+ * outcome there stays as it is.
  */
 
 /** What the correction says in the report's own record. */
@@ -37,8 +37,14 @@ interface Before {
   tracker: Cells | null;
   /** The newest tracker event when the report was made. */
   lastTrackerEventId: number;
-  /** Open Needs you items the report closed, and when it closed each. */
-  resolvedTasks: { id: number; resolvedAt: number }[];
+  /**
+   * The fields that waited on an open Needs you item when the report was
+   * made. An item closes only once nothing waits on it, so one shared with
+   * another application closes later than this report, or not at all.
+   */
+  openFields?: string[];
+  /** As an earlier build kept them: only the items the report itself closed. */
+  resolvedTasks?: { id: number }[];
 }
 
 /**
@@ -211,12 +217,6 @@ export function beginOwnSendReport(
     | Cells
     | undefined;
   if (!job) return null;
-  const openTaskIds = (
-    sql(`SELECT t.id FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
-      WHERE n.application_id = ? AND t.resolved_at IS NULL`).all(id) as {
-      id: number;
-    }[]
-  ).map((task) => task.id);
   const before: Before = {
     application,
     details:
@@ -238,16 +238,14 @@ export function beginOwnSendReport(
         ).get(jobId) as { id: number }
       ).id,
     ),
-    resolvedTasks: [],
+    openFields: (
+      sql(`SELECT n.field_key FROM application_needs_you n
+        JOIN needs_you t ON t.id = n.task_id
+        WHERE n.application_id = ? AND t.resolved_at IS NULL
+        ORDER BY n.field_key`).all(id) as { field_key: string }[]
+    ).map((link) => link.field_key),
   };
   return () => {
-    for (const taskId of openTaskIds) {
-      const task = sql("SELECT resolved_at FROM needs_you WHERE id = ?").get(
-        taskId,
-      ) as { resolved_at: number | null } | undefined;
-      if (task && task.resolved_at !== null)
-        before.resolvedTasks.push({ id: taskId, resolvedAt: task.resolved_at });
-    }
     // An earlier report this row moved on from can no longer be taken back.
     sql(
       "DELETE FROM application_own_send_reports WHERE application_id = ? AND undone_at IS NULL",
@@ -333,14 +331,36 @@ export function readOwnSendReport(store: JobStore, id: number): OwnSendReport {
 }
 
 /**
- * Takes back the person's own "sent" report: the row, its job, its tracker
- * entry and the Needs you items the report closed go back as they were, and
- * the report keeps a correction. Nothing is queued, claimed or sent, and the
+ * The fields this report found waiting on an open Needs you item. A report
+ * kept by an earlier build names only the items it closed itself.
+ */
+function waitingFields(store: JobStore, id: number, before: Before): string[] {
+  if (before.openFields) return before.openFields;
+  return (
+    store
+      .sql(
+        `SELECT field_key FROM application_needs_you
+        WHERE application_id = ? AND task_id IN (SELECT value FROM json_each(?))
+        ORDER BY field_key`,
+      )
+      .all(
+        id,
+        JSON.stringify((before.resolvedTasks ?? []).map((task) => task.id)),
+      ) as { field_key: string }[]
+  ).map((link) => link.field_key);
+}
+
+/**
+ * Takes back the person's own "sent" report: the row, its job and its
+ * tracker entry go back as they were, the row waits again on its Needs you
+ * items (`waitAgain`, the Needs you store's own rule for that), and the
+ * report keeps a correction. Nothing is queued, claimed or sent, and the
  * send ledger is not touched.
  */
 export function undoOwnSendReport(
   store: JobStore,
   id: number,
+  needsYou: { waitAgain(applicationId: number, fieldKey: string): void },
   now: Date = new Date(),
 ): UndoOwnSendReportResult {
   const { sql } = store;
@@ -408,40 +428,11 @@ export function undoOwnSendReport(
         before.tracker,
         TRACKER_COLUMNS,
       );
-    for (const { id: taskId, resolvedAt } of before.resolvedTasks) {
-      const task =
-        sql(`SELECT kind, answer_key, country, site_origin, resolved_at, answer
-        FROM needs_you WHERE id = ?`).get(taskId) as
-          | {
-              kind: string;
-              answer_key: string;
-              country: string;
-              site_origin: string;
-              resolved_at: number | null;
-              answer: string | null;
-            }
-          | undefined;
-      // Answered or settled by something else since: that stands.
-      if (!task || task.resolved_at !== resolvedAt || task.answer !== null)
-        continue;
-      // Another application has asked the same thing meanwhile: wait on its
-      // open item instead of opening a second one.
-      const twin =
-        sql(`SELECT id FROM needs_you WHERE kind = ? AND answer_key = ?
-        AND country = ? AND site_origin = ? AND resolved_at IS NULL AND id <> ?`).get(
-          task.kind,
-          task.answer_key,
-          task.country,
-          task.site_origin,
-          taskId,
-        ) as { id: number } | undefined;
-      if (twin)
-        sql(
-          "UPDATE application_needs_you SET task_id = ? WHERE application_id = ? AND task_id = ?",
-        ).run(twin.id, id, taskId);
-      else
-        sql("UPDATE needs_you SET resolved_at = NULL WHERE id = ?").run(taskId);
-    }
+    // Last, once the row and its job stand as they did: a row that waits
+    // again has its unanswered items open again, whichever report or other
+    // change closed them, and Needs you decides which open item each joins.
+    for (const fieldKey of waitingFields(store, id, before))
+      needsYou.waitAgain(id, fieldKey);
 
     const report = SubmissionOutcomeRecordSchema.parse(JSON.parse(open.report));
     const at = new Date(
