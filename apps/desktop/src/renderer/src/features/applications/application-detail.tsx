@@ -628,7 +628,7 @@ function HandoffText(props: { text: string }) {
         </span>
         {long ? (
           <button
-            className="w-fit text-xs font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover) focus-ring"
+            className="inline-flex min-h-6 w-fit items-center text-xs font-medium text-(--link) underline underline-offset-2 hover:text-(--link-hover) focus-ring"
             onClick={() => setExpanded((open) => !open)}
             type="button"
           >
