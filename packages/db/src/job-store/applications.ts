@@ -593,6 +593,11 @@ export function createApplicationStore(store: JobStore) {
     return row ? toRow(row) : null;
   };
   const needsYou = createNeedsYouStore(store, changed);
+  /** A sent application waits for a reply, so it stands with the active ones. */
+  const leaveArchive = (jobId: number) =>
+    sql(
+      "UPDATE tracker SET archived_at = NULL WHERE job_id = ? AND archived_at IS NOT NULL",
+    ).run(jobId);
 
   return {
     applyHistory() {
@@ -2589,6 +2594,7 @@ export function createApplicationStore(store: JobStore) {
               outcome,
               submittedAtMs ?? Date.now(),
             );
+            leaveArchive(current.jobId);
             invalidateEmployerFits(store, current.company, id);
             deliveryChanged(current.jobId);
             return true;
@@ -2630,6 +2636,7 @@ export function createApplicationStore(store: JobStore) {
             outcome,
             submittedAtMs ?? Date.now(),
           );
+          leaveArchive(current.jobId);
         }
         keepForUndo?.();
         invalidateEmployerFits(store, current.company, id);

@@ -373,7 +373,11 @@ it("puts a Blocked application back exactly as it was: stage, reason, its Needs 
     stage: "applied",
     apply_url: `${SITE}/o/platform-engineer-1/c/new`,
   });
-  expect(reported.tracker).toMatchObject({ status: "applied" });
+  // Sent now, so it waits for a reply among the active applications.
+  expect(reported.tracker).toMatchObject({
+    status: "applied",
+    archived_at: null,
+  });
   expect(reported.tasks[0]).not.toMatchObject({ resolved_at: null });
   expect(applications.ownSendReport(app.id)).toEqual({ undoable: true });
 
