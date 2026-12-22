@@ -1,12 +1,11 @@
 import type { ApplicationDetails } from "@nestor/contracts";
-import { aiAccessWait } from "./ai-access-wait";
 import {
   classifyFailure,
   plainBrowserFailureText,
 } from "@renderer/features/job-finder/lib/describe-failure";
 
 export interface StructuredOutcomeCopy {
-  kind: "employer_refusal" | "software_error" | "person_not_sent" | "checked_not_sent" | "ai_access";
+  kind: "employer_refusal" | "software_error" | "person_not_sent" | "checked_not_sent";
   /** Short badge label when distinct from the default work-state label. */
   badgeLabel?: string;
   cause: string;
@@ -16,35 +15,19 @@ export interface StructuredOutcomeCopy {
 /**
  * Derives a clear cause and recovery ONLY from structured persisted evidence
  * (receipt outcome/requests/reason, blockerCode, requestRejected,
- * siteQuotaReached and the same persisted access messages as Apply).
+ * siteQuotaReached). An application waiting for AI access is named by its
+ * status, not here.
  */
 export function describeStructuredFailure(
   details: ApplicationDetails,
 ): StructuredOutcomeCopy | null {
   const { receipt, blockerCode, requestRejected, siteQuotaReached } = details;
-  // A queued retry paused by per-employer pacing or site-quota cooldown owns
-  // its current stop reason; never let an earlier attempt's `browser_blocked`
-  // or refusal metadata contradict it.
-  if (
-    details.application.state === "stopped" &&
-    (!receipt || receipt.outcome === "not_submitted") &&
-    /^Paused\s+(?:by your per-employer pacing limit|because\b)/iu.test(
-      details.application.error?.trim() ?? "",
-    )
-  ) {
+  // A retry paused by per-employer pacing or a site limit owns its current
+  // stop reason; never let an earlier attempt's `browser_blocked` or refusal
+  // metadata contradict it.
+  const { reason } = details.application.status;
+  if (reason === "paused_by_pacing" || reason === "paused_by_site_limit")
     return null;
-  }
-  const paused =
-    details.application.state === "failed" &&
-    (!receipt || receipt.outcome === "not_submitted") &&
-    aiAccessWait(details.application.error);
-  if (paused)
-    return {
-      kind: "ai_access",
-      badgeLabel: paused.label,
-      cause: paused.cause,
-      recovery: paused.recovery,
-    };
   if (
     receipt?.outcome === "not_submitted" &&
     receipt.evidence.some((entry) => entry.kind === "operator_confirmation")

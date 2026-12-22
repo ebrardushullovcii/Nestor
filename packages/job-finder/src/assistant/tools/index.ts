@@ -243,6 +243,9 @@ export function buildAssistantToolCatalog(options: {
         const smallGroups = input.groups.filter(include).flatMap((group) => {
           const catalog = groupTools(group);
           // Bound schema expansion, including the large complete-draft schema.
+          // The tracking group loads whole (about 12,050 bytes since its
+          // filters name every lane and outcomes joined it); resume, at
+          // about 16,700, stays a menu.
           const bytes = JSON.stringify(
             catalog.map(({ name, description, parameters }) => ({
               name,
@@ -251,7 +254,7 @@ export function buildAssistantToolCatalog(options: {
             })),
           ).length;
           if (!catalog.length) return [];
-          if (bytes <= 12_000) {
+          if (bytes <= 13_000) {
             wholeGroups.push(group);
             return catalog.map((tool) => tool.name);
           }

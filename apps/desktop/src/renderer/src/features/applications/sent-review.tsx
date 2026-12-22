@@ -32,7 +32,6 @@ import {
   CopyIconButton,
 } from "@renderer/features/job-finder/components/copy-button";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
-import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 import {
   LEVEL_HINT,
   LEVEL_LABEL,
@@ -1118,7 +1117,7 @@ export function describeRecord(details: ApplicationDetails): {
     (application.state === "skipped" ||
       application.state === "blocked" ||
       application.state === "stopped" ||
-      isUnfilledDeclinedApplication(details)) &&
+      application.status.reason === "declined") &&
     !receipt &&
     !hasFormContent &&
     !profileDetails.length

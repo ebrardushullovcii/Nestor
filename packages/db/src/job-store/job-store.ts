@@ -50,7 +50,9 @@ import {
 import { readFitHistory, recordFitChange } from "./fit-history";
 import { selectedFitIds } from "./selected-fit";
 import { registerReviewCache, releaseReviewCache } from "./saved-job-review";
+import { registerEmployerHold } from "./employer-needs-you";
 import { registerShortlistReads } from "./shortlist-status";
+import { countSentInAll, registerApplicationStatus } from "./status";
 import {
   CHANGE_ID_LIMIT,
   writeMove,
@@ -493,6 +495,8 @@ export function openJobStore(
     registerReviewCache(statements, db);
     registerFitCountsCache(statements, db);
     registerShortlistReads(db);
+    registerEmployerHold(db, statements);
+    registerApplicationStatus(db, statements);
     migrateHideOwners(statements);
     return statements;
   });
@@ -1021,7 +1025,15 @@ export function openJobStore(
       countJobs(sql, JobFilterSchema.parse(filter), stages),
     getJob: (id) => getJob(sql, id),
     getJobForFit: (id) => getJob(sql, id, true),
-    stageCounts: () => readStageCounts(sql),
+    // The shell's counts: each stage, plus the status rule's own "sent in
+    // all" when it differs from the applied stage, so the sidebar shows the
+    // number Home does. Left out of a list page's counts, which are read
+    // far more often.
+    stageCounts: () => {
+      const counts = readStageCounts(sql);
+      const sentInAll = countSentInAll(sql);
+      return sentInAll === counts.applied ? counts : { ...counts, sentInAll };
+    },
 
     moveJobs({ selection, to }) {
       return transaction(() =>
@@ -1111,6 +1123,10 @@ export type { JobSearches } from "./searches";
 
 export { resetJobStore } from "./reset";
 export {
+  readApplicationStatusCounts,
+  readApplicationStatuses,
+} from "./status";
+export {
   boardCheckTargets,
   type BoardCheckTarget,
   type BoardSignInState,
@@ -1141,6 +1157,8 @@ export { readProfileWithRevision } from "./profile-workspace";
 export { createJobFinderRepository } from "./repository";
 export {
   buildEmployerNeedsYouSummaryForJob,
+  employerHoldsApply,
+  readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
   summarizeEmployerNeedsYouRows,
 } from "./employer-needs-you";

@@ -58,6 +58,12 @@ export const JobStageCountsSchema = z.object({
   resume: z.number().int().nonnegative(),
   applied: z.number().int().nonnegative(),
   /**
+   * Every sent application, archived ones included, by the status rule:
+   * the sidebar's "sent" and Home's "sent in all". Omitted when equal to
+   * `applied`, which it is unless the stage and the application drifted.
+   */
+  sentInAll: z.number().int().nonnegative().optional(),
+  /**
    * Open dated interviews, assessments and reminders on active applications
    * that have not passed yet (an interview counts while it is likely still
    * going on, an hour after it starts): Schedule's upcoming dated rows.
@@ -93,7 +99,7 @@ export const SavedJobReviewSchema = z.enum([
 export type SavedJobReview = z.infer<typeof SavedJobReviewSchema>;
 
 export const ShortlistStatusSchema = z.enum([
-  "can_apply", "needs_approval", "approved_ready", "resume_ready", "on_demand", "ready", "needs_you", "uncertain",
+  "can_apply", "apply_now", "needs_approval", "approved_ready", "resume_ready", "on_demand", "ready", "needs_you", "uncertain",
   "applying", "checking_receipt", "apply_paused", "apply_failed", "not_sent", "stopped", "writing", "paused", "waiting",
   "ai_access", "write_failed", "unverified", "place", "person_exclusion", "mismatch", "closed", "not_a_listing",
 ]);

@@ -1,6 +1,5 @@
-import type { ApplicationRow } from "@nestor/contracts";
+import { describeApplicationStatus, type ApplicationRow } from "@nestor/contracts";
 import { applyFailureLine } from "./apply-failure";
-import { isUnfilledDeclinedApplication } from "../job-finder/lib/application-work-state";
 
 export type ApplicationNotice = {
   text: string;
@@ -19,39 +18,46 @@ export const unavailable: ApplicationNotice = {
 };
 
 /**
+ * What became of an application the person just acted on, from its status.
  * Short status labels ("Application submitted", "Application skipped") carry
  * no trailing period; full sentences ("Another step is waiting…") do.
  */
 export function applicationOutcome(row: ApplicationRow): ApplicationNotice {
-  switch (row.state) {
-    case "running":
-    case "queued":
-      return checking;
-    case "submitting":
-      return { text: "Submitting application…", pending: true };
+  const { lane, reason } = row.status;
+  switch (lane) {
+    case "working":
+      if (reason === "sending")
+        return { text: "Submitting application…", pending: true };
+      if (reason === "filling" || reason === "queued") return checking;
+      if (reason === "checking_send" || reason === "email_code")
+        return { text: "Checking whether it was sent…", pending: true };
+      // Waiting on something that is not Apply's next move: say what.
+      return { text: describeApplicationStatus(row.status).hint };
     case "ready":
-      if (isUnfilledDeclinedApplication(row))
-        return { text: "Application stopped" };
       return row.error
         ? { text: applyFailureLine(row.error), review: true }
         : { text: "Ready to review", review: true };
-    case "submitted":
+    case "sent":
       return row.submittedAt ? { text: "Application submitted" } : unavailable;
-    case "uncertain":
+    case "unconfirmed":
       return {
         text: "Submission unconfirmed. Check the site before sending again.",
       };
     case "needs_you":
-      return { text: "Another step is waiting in Needs you." };
-    case "blocked":
-      return { text: "Open Needs you to finish in your own browser." };
-    case "failed":
-      return { text: applyFailureLine(row.error) };
-    case "closed":
-      return { text: "Posting closed" };
-    case "skipped":
-      return { text: "Application skipped" };
-    case "stopped":
+      return reason === "own_browser"
+        ? { text: "Open Needs you to finish in your own browser." }
+        : { text: "Another step is waiting in Needs you." };
+    case "parked":
+      return { text: "Its question is parked in Needs you." };
+    case "awaiting_approval":
+      return { text: "Approve the resume in Shortlisted to continue." };
+    case "not_sent":
+      if (reason === "failed" || reason === "checked_not_sent")
+        return { text: applyFailureLine(row.error) };
+      if (reason === "closed") return { text: "Posting closed" };
+      if (reason === "skipped") return { text: "Application skipped" };
+      if (reason === "resume_failed" || reason === "left_shortlist")
+        return { text: describeApplicationStatus(row.status).hint };
       return { text: "Application stopped" };
   }
 }

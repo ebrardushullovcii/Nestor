@@ -1,7 +1,7 @@
 import {
-  APPLICATION_NOT_SENT_BY_PERSON,
   AddTrackerEventInputSchema,
   ScheduleQuerySchema,
+  TRACKER_FILTER_OF_LANE,
   TRACKER_STATUS_LABEL,
   TrackerFilterSchema,
   TrackerListQuerySchema,
@@ -11,6 +11,9 @@ import {
   normalizeEmployerKey,
   trackerFilterStatusValues,
   type AddTrackerEventInput,
+  type ApplicationLane,
+  type ApplicationReason,
+  type ApplicationStatusCounts,
   type ReplyCheckAmbiguous,
   type ReplyCheckFinding,
   type ReplyCheckState,
@@ -25,6 +28,7 @@ import {
   type TrackerReplySource,
   type TrackerFilter,
   type TrackerFilterInput,
+  type TrackerFilterStatus,
   type TrackerListQueryInput,
   type TrackerPage,
   type TrackerRow,
@@ -38,17 +42,20 @@ import {
 import { randomUUID } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 
-import { ACTIONABLE_READY_APPLICATION, applicationSendReviews, reviewQueue } from "./application-send-review";
-import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
+import { applicationSendReviews } from "./application-send-review";
+import { RECEIPT_CHECK_AT } from "./application-schema";
 import { modelWaitFor } from "./application-model-waits";
 import { invalidateEmployerFits } from "./applications";
 import type { JobStore } from "./job-store";
 import { countScheduleUpcoming, jobTextFilterSql, toIso } from "./job-list";
+import { fixedPlan } from "./statements";
 import { createRowUndo } from "./row-undo";
 import {
-  APPLICATION_AWAITS_AI,
-  APPLICATION_AWAITS_APPROVAL,
-} from "./shortlist-status";
+  APPLICATION_REASON_SQL,
+  applicationStatusFrom,
+  laneOfReasonSql,
+  readApplicationLaneCounts,
+} from "./status";
 import {
   applyReplyFindings,
   eligibleApplicationsForReplyCheck,
@@ -76,12 +83,12 @@ const DAY_MS = 86_400_000;
 type RowRecord = {
   application_id: number | null;
   application_attempt: number | null;
-  submission_outcome_id: string | null;
   job_id: number;
   title: string;
   company: string;
   location: string;
-  status: TrackerStatus;
+  tracker_status: TrackerStatus;
+  reason: ApplicationReason;
   stage_event_status: TrackerEventStatus | null;
   status_at: number;
   status_at_precision: TrackerEventAtPrecision | null;
@@ -93,29 +100,8 @@ type RowRecord = {
   archived_at: number | null;
   work: TrackerRow["work"];
   work_error: string | null;
-  resume_approval_required: number;
-  receipt_check_pending: number;
   receipt_check_at: number | null;
 };
-
-/**
- * The applications an open Needs you item holds up, as Needs you counts them
- * ("holding up N applications"): an unresolved, unparked item linked to the
- * application's current attempt, for a live posting it has not sent to.
- * Answering continues each one, a failed one included, so Home's "waiting on
- * you" and Applications' Needs you read this same set.
- */
-export const HELD_UP_BY_NEEDS_YOU = `SELECT hn.application_id FROM application_needs_you hn
-  JOIN needs_you ht ON ht.id = hn.task_id
-  JOIN applications ha ON ha.id = hn.application_id AND ha.attempt = hn.attempt
-  JOIN jobs hj ON hj.id = ha.job_id
-  LEFT JOIN tracker tr ON tr.job_id = ha.job_id
-  WHERE tr.archived_at IS NULL AND ht.resolved_at IS NULL AND ht.parked_at IS NULL
-    AND (ha.state IN ('needs_you', 'failed')
-      OR (ht.kind <> 'question' AND ha.state IN ('queued', 'running')))
-    AND ha.posting_closed = 0 AND hj.hide_owner IS NOT 'closed_listing'
-    AND (ha.disposition IS NULL OR ha.disposition = 'blocked')
-    AND ha.submitted_at IS NULL`;
 
 /**
  * An active application (alias `t`) at the interview, assessment or offer
@@ -147,12 +133,17 @@ export const SCHEDULE_NEEDS_A_DATE = `t.archived_at IS NULL
       )
   )`;
 
-/** Held up by Needs you while its stored state still reads failed or in flight. */
-const HELD_UP_ELSEWHERE = `(a.disposition IS NULL AND a.state IN ('failed', 'queued', 'running')
-  AND a.id IN (${HELD_UP_BY_NEEDS_YOU}))`;
+/** A tracker status (alias `t`) that is not yet a sent stage. */
+const UNSENT = "('applying', 'not_sent')";
 
-const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, a.submission_outcome_id, t.job_id, j.title, j.company, j.location,
-  CASE WHEN t.status = 'not_sent' AND (${APPLICATION_AWAITS_AI} OR ${HELD_UP_ELSEWHERE}) THEN 'applying' ELSE t.status END AS status,
+/**
+ * One row's columns for a tracker row `t`, its job `j` and its application
+ * `a`. The status comes from the one rule; `work` is Apply's stored step,
+ * kept for what an action may do next.
+ */
+const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, t.job_id, j.title, j.company, j.location,
+  t.status AS tracker_status,
+  ${APPLICATION_REASON_SQL} AS reason,
   CASE WHEN t.status IN ('assessment', 'interview') THEN (
     SELECT COALESCE(
       e.event_status,
@@ -164,11 +155,9 @@ const ROW_COLUMNS = `a.id AS application_id, a.attempt AS application_attempt, a
   ) END AS stage_event_status,
   t.status_at, t.status_source, t.status_reply_source, ${TRACKER_STATUS_PRECISION},
   t.applied_at, t.next_at, t.next_title, t.archived_at,
-  CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' WHEN ${HELD_UP_ELSEWHERE} THEN 'needs_you' ELSE COALESCE(a.disposition,a.state) END END AS work,
-  CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error,
-  ${RECEIPT_CHECK_PENDING} AS receipt_check_pending,
-  ${RECEIPT_CHECK_AT} AS receipt_check_at,
-  ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
+  CASE WHEN t.status IN ${UNSENT} THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
+  CASE WHEN t.status IN ${UNSENT} THEN a.error END AS work_error,
+  ${RECEIPT_CHECK_AT} AS receipt_check_at`;
 
 /**
  * Each order is an indexed column or expression, then `job_id`, so a page
@@ -184,51 +173,71 @@ const SORT: Record<TrackerSort, { key: string; dir: "ASC" | "DESC" }> = {
 /** One page of the tracker list, in `sort` order; exported for its plan test. */
 export function trackerPageSql(sort: TrackerSort, where: string): string {
   const order = SORT[sort];
-  return `SELECT ${ROW_COLUMNS}, ${order.key} AS sort_key
+  return fixedPlan(`SELECT ${ROW_COLUMNS}, ${order.key} AS sort_key
     FROM tracker t JOIN jobs j ON j.id = t.job_id
     LEFT JOIN applications a ON a.job_id = t.job_id
-    WHERE ${where} ORDER BY ${order.key} ${order.dir}, t.job_id ${order.dir} LIMIT ?`;
+    WHERE ${where} ORDER BY ${order.key} ${order.dir}, t.job_id ${order.dir} LIMIT ?`);
 }
 
 const parseTime = (value: string | null | undefined) =>
   value ? Date.parse(value) : null;
 
+/** The lane of a tracker row `t`, its job `j` and its application `a`. */
+const LANE_SQL = laneOfReasonSql(APPLICATION_REASON_SQL);
+
+const LANE_OF_FILTER = new Map(
+  (
+    Object.entries(TRACKER_FILTER_OF_LANE) as [ApplicationLane, TrackerFilterStatus][]
+  ).map(([lane, filter]) => [filter, lane]),
+);
+
+const LANE_OF_FILTER_ENTRIES = Object.entries(TRACKER_FILTER_OF_LANE) as [
+  Exclude<ApplicationLane, "sent">,
+  TrackerFilterStatus,
+][];
+
 /**
- * The same read-only bucket drives every page, selection and counter. Needs
- * you holds the sends to check and every application Needs you holds up.
+ * The status filter a tracker row `t` is listed under: its stored hiring
+ * stage once sent, its lane's filter until then. A confirmed send whose
+ * tracker row never moved on is Applied like the rest.
  */
-const APPLY_BUCKET = `CASE
-  WHEN a.id IN (SELECT value FROM json_each(?)) OR ${HELD_UP_ELSEWHERE} THEN 'needs_you'
-  WHEN ${RECEIPT_CHECK_PENDING} OR ${APPLICATION_AWAITS_AI} THEN 'applying'
-  WHEN ${ACTIONABLE_READY_APPLICATION} THEN 'ready'
-  WHEN t.status = 'not_sent' OR a.state IN ('stopped', 'uncertain', 'ready')
-    OR (a.state = 'failed' AND a.disposition IS NULL)
-    OR a.posting_closed = 1 OR a.disposition = 'skipped' THEN 'not_sent'
-  WHEN a.state = 'needs_you' OR (a.state = 'failed' AND a.disposition = 'blocked') THEN 'needs_you'
-  ELSE 'applying' END`;
+const FILTER_OF_ROW = `CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE ${LANE_SQL}
+    WHEN 'sent' THEN 'applied' ${LANE_OF_FILTER_ENTRIES.map(
+      ([lane, filter]) => `WHEN '${lane}' THEN '${filter}'`,
+    ).join(" ")} END
+  ELSE t.status END`;
 
-export const UNCONFIRMED_SEND = "a.state = 'uncertain'";
+/** Sends whose time of the original press a correction or check never changes. */
+const TRIED_REASONS: ReadonlySet<ApplicationReason> = new Set([
+  "check_send",
+  "checking_send",
+  "email_code",
+  "checked_not_sent",
+  "reported_not_sent",
+]);
 
-function toFilterSql(filter: TrackerFilter, now: number, sql: JobStore["sql"]) {
+function toFilterSql(filter: TrackerFilter, now: number) {
   const clauses: string[] = [
     filter.archived ? "t.archived_at IS NOT NULL" : "t.archived_at IS NULL",
   ];
   const params: SQLInputValue[] = [];
   if (filter.statuses.length > 0) {
-    const active = filter.statuses.filter((status) =>
-      ["applying", "ready", "needs_you", "not_sent"].includes(status),
-    );
-    const plain = filter.statuses.filter((status) => !active.includes(status));
+    // A sent application is listed by its stored stage, an unsent one by its lane.
+    const lanes = filter.statuses.flatMap((status) => LANE_OF_FILTER.get(status) ?? []);
+    const stages = filter.statuses.filter((status) => !LANE_OF_FILTER.has(status));
     const any: string[] = [];
-    if (plain.length) {
-      any.push(`t.status IN (${plain.map(() => "?").join(", ")})`);
-      params.push(...plain);
+    if (stages.length) {
+      any.push(`t.status IN (${stages.map(() => "?").join(", ")})`);
+      params.push(...stages);
     }
-    if (active.length) {
+    // A confirmed send whose tracker row never moved on is Applied like the rest.
+    if (stages.includes("applied"))
+      any.push(`(t.status IN ${UNSENT} AND ${LANE_SQL} = 'sent')`);
+    if (lanes.length) {
       any.push(
-        `(t.status IN ('applying','not_sent') AND ${APPLY_BUCKET} IN (${active.map(() => "?").join(", ")}))`,
+        `(t.status IN ${UNSENT} AND ${LANE_SQL} IN (${lanes.map(() => "?").join(", ")}))`,
       );
-      params.push(reviewQueue(sql), ...active);
+      params.push(...lanes);
     }
     clauses.push(`(${any.join(" OR ")})`);
   }
@@ -243,7 +252,8 @@ function toFilterSql(filter: TrackerFilter, now: number, sql: JobStore["sql"]) {
   const textFilter = jobTextFilterSql(filter.text);
   clauses.push(...textFilter.clauses);
   params.push(...textFilter.params);
-  if (filter.activity === "unconfirmed") clauses.push(UNCONFIRMED_SEND);
+  if (filter.activity === "unconfirmed")
+    clauses.push(`(t.status IN ${UNSENT} AND ${LANE_SQL} = 'unconfirmed')`);
   if (filter.activity === "recent_replies") {
     // Keep replies visible after a later stage change. Use the same event
     // kinds as Home's reply chart, including mailbox interview invitations.
@@ -302,28 +312,59 @@ export function createTrackerStore(store: JobStore) {
     }
   };
 
-  const counts = (): TrackerStatusCounts => {
+  const counts = (
+    applications: Pick<ApplicationStatusCounts, "lanes"> = readApplicationLaneCounts(sql),
+  ): TrackerStatusCounts => {
     const result = Object.fromEntries(
       trackerFilterStatusValues.map((status) => [status, 0]),
     ) as TrackerStatusCounts;
+    // Sent stages are kept counters. Unsent ones are counted by lane.
+    let atSentStage = 0;
     for (const row of sql("SELECT status, n FROM tracker_counts").all() as {
       status: TrackerStatus;
       n: number;
     }[])
-      result[row.status] = row.n;
-    result.applying = result.not_sent = 0;
+      if (row.status !== "applying" && row.status !== "not_sent") {
+        result[row.status] = row.n;
+        atSentStage += row.n;
+      }
+    for (const [lane, filter] of LANE_OF_FILTER_ENTRIES)
+      result[filter] = applications.lanes[lane];
+    // A confirmed send whose tracker row never moved on is Applied like the rest.
+    result.applied += applications.lanes.sent - atSentStage;
+    return result;
+  };
+
+  /**
+   * The counts among the unarchived applications matching a company, tag and
+   * text: what each stage chip opens while those stay set. Each row is asked
+   * for its status once.
+   */
+  const countsMatching = (
+    query: TrackerFilter,
+    now: number,
+  ): TrackerStatusCounts => {
+    const result = Object.fromEntries(
+      trackerFilterStatusValues.map((status) => [status, 0]),
+    ) as TrackerStatusCounts;
+    const within = toFilterSql(
+      {
+        ...query,
+        archived: false,
+        statuses: [],
+        activity: null,
+        due: false,
+        quietForDays: null,
+      },
+      now,
+    );
     for (const row of sql(
-      `SELECT ${APPLY_BUCKET} AS bucket, COUNT(*) AS n
-       FROM tracker t
-       LEFT JOIN applications a ON a.job_id = t.job_id
-       WHERE t.status IN ('applying','not_sent') AND t.archived_at IS NULL
-       GROUP BY bucket`,
-    ).all(reviewQueue(sql)) as {
-      bucket: "applying" | "ready" | "needs_you" | "not_sent";
-      n: number;
-    }[]) {
-      result[row.bucket] += row.n;
-    }
+      fixedPlan(`SELECT ${FILTER_OF_ROW} AS filter, COUNT(*) AS n
+        FROM tracker t JOIN jobs j ON j.id = t.job_id
+        LEFT JOIN applications a ON a.job_id = t.job_id
+        WHERE ${within.where} GROUP BY 1`),
+    ).all(...within.params) as { filter: TrackerFilterStatus; n: number }[])
+      result[row.filter] = row.n;
     return result;
   };
 
@@ -347,34 +388,33 @@ export function createTrackerStore(store: JobStore) {
 
   const toRows = (records: RowRecord[]): TrackerRow[] => {
     const tags = tagsFor(records.map((row) => row.job_id));
-    const reviews = applicationSendReviews(sql);
+    const reviews = records.some((row) => TRIED_REASONS.has(row.reason))
+      ? applicationSendReviews(sql)
+      : null;
     return records.map((row) => {
-      const review =
-        row.application_id && row.work ? reviews.get(row.application_id) : null;
-      const uncertain = Boolean(review?.uncertainCount);
-      // An older receipt can remain in history after a new attempt fails to
-      // open. Only the outcome attached to this row explains its failure.
-      const checkedNotSent =
-        row.work === "failed" &&
-        review?.receipt?.outcome === "not_submitted" &&
-        review.receipt.id === row.submission_outcome_id &&
-        review.receipt.evidence.some((entry) => entry.receiptCheck);
-      const settled =
-        review?.receipt?.outcome === "not_submitted" &&
-        (row.work === "uncertain" ||
-          (row.work === "blocked" && row.status === "not_sent"));
+      const status = applicationStatusFrom(row.reason, row.archived_at !== null);
+      const sent = status.lane === "sent";
       // Keep sorting by the latest status change. A correction never changes
       // the date of the earlier send that the person is checking.
       const attemptedAt =
-        uncertain || checkedNotSent || row.work_error === APPLICATION_NOT_SENT_BY_PERSON
-          ? review?.receipt?.attemptedAt
+        reviews && row.application_id !== null && TRIED_REASONS.has(status.reason)
+          ? reviews.get(row.application_id)?.receipt?.attemptedAt
           : undefined;
       return {
         id: row.job_id,
         title: row.title,
         company: row.company,
         location: row.location,
-        status: uncertain ? "applying" : settled ? "not_sent" : row.status,
+        status: sent
+          ? row.tracker_status === "applying" || row.tracker_status === "not_sent"
+            ? "applied"
+            : row.tracker_status
+          : status.lane === "not_sent"
+            ? "not_sent"
+            : "applying",
+        lane: status.lane,
+        reason: status.reason,
+        live: status.live,
         ...(row.stage_event_status ? { stageEventStatus: row.stage_event_status } : {}),
         statusAt: toIso(row.status_at),
         ...(row.status_at_precision ? { statusAtPrecision: row.status_at_precision } : {}),
@@ -382,24 +422,19 @@ export function createTrackerStore(store: JobStore) {
           ? { statusSource: trackerStatusSource(row.status_source, row.status_reply_source) }
           : {}),
         ...(attemptedAt ? { attemptedAt } : {}),
-        ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
-        ...(checkedNotSent ? { checkedNotSent: true } : {}),
-        ...(row.receipt_check_pending && row.receipt_check_at !== null
+        ...(status.reason === "checking_send" && row.receipt_check_at !== null
           ? { receiptCheckAt: toIso(row.receipt_check_at) }
           : {}),
-        ...(uncertain || settled
-          ? {}
-          : modelWaitFor(store, {
+        // Only while Apply fills in the form: sending and checks keep their own words.
+        ...(status.reason === "filling"
+          ? modelWaitFor(store, {
               id: row.application_id,
-              state: row.work,
+              state: "running",
               attempt: row.application_attempt,
-              receiptCheckPending: row.receipt_check_pending,
-            })),
-        work: uncertain ? "uncertain" : settled ? "stopped" : row.work,
-        workError: settled ? null : row.work_error,
-        ...(!uncertain && !settled && row.resume_approval_required
-          ? { resumeApprovalRequired: true }
+            })
           : {}),
+        work: sent ? null : row.work,
+        workError: sent ? null : row.work_error,
         appliedAt: row.applied_at === null ? null : toIso(row.applied_at),
         nextAt: row.next_at === null ? null : toIso(row.next_at),
         nextTitle: row.next_title,
@@ -411,8 +446,8 @@ export function createTrackerStore(store: JobStore) {
 
   const getRow = (jobId: number): TrackerRow | null => {
     const record = sql(
-      `SELECT ${ROW_COLUMNS} FROM tracker t JOIN jobs j ON j.id = t.job_id
-       LEFT JOIN applications a ON a.job_id = t.job_id WHERE t.job_id = ?`,
+      fixedPlan(`SELECT ${ROW_COLUMNS} FROM tracker t JOIN jobs j ON j.id = t.job_id
+       LEFT JOIN applications a ON a.job_id = t.job_id WHERE t.job_id = ?`),
     ).get(jobId) as RowRecord | undefined;
     return record ? (toRows([record])[0] ?? null) : null;
   };
@@ -615,7 +650,7 @@ export function createTrackerStore(store: JobStore) {
     list(input: TrackerListQueryInput = {}): TrackerPage {
       const query = TrackerListQuerySchema.parse(input);
       const now = Date.now();
-      const filter = toFilterSql(query, now, sql);
+      const filter = toFilterSql(query, now);
       const order = SORT[query.sort];
       const cmp = order.dir === "DESC" ? "<" : ">";
       let where = filter.where;
@@ -653,9 +688,9 @@ export function createTrackerStore(store: JobStore) {
         ? [...stages].reduce((sum, stage) => sum + statusCounts[stage], 0)
         : (
             sql(
-              `SELECT count(*) AS n FROM tracker t JOIN jobs j ON j.id = t.job_id
+              fixedPlan(`SELECT count(*) AS n FROM tracker t JOIN jobs j ON j.id = t.job_id
                LEFT JOIN applications a ON a.job_id = t.job_id
-               WHERE ${filter.where}`,
+               WHERE ${filter.where}`),
             ).get(...filter.params) as { n: number }
           ).n;
       return {
@@ -669,6 +704,12 @@ export function createTrackerStore(store: JobStore) {
         total,
         totalCapped: false,
         counts: statusCounts,
+        // A stage chip keeps the search, company and tag, so its number is
+        // counted within them: it opens exactly the rows it counted.
+        matchingCounts:
+          query.company?.trim() || query.tag || query.text.trim()
+            ? countsMatching(query, now)
+            : statusCounts,
         archivedCount: archivedCount(),
       };
     },
@@ -801,11 +842,11 @@ export function createTrackerStore(store: JobStore) {
     selectedIds(input: TrackerSelectionInput): number[] {
       const selection = TrackerSelectionSchema.parse(input);
       if ("ids" in selection) return selection.ids;
-      const filter = toFilterSql(selection.filter, Date.now(), sql);
+      const filter = toFilterSql(selection.filter, Date.now());
       return (
-        sql(`SELECT t.job_id FROM tracker t JOIN jobs j ON j.id = t.job_id
+        sql(fixedPlan(`SELECT t.job_id FROM tracker t JOIN jobs j ON j.id = t.job_id
         LEFT JOIN applications a ON a.job_id = t.job_id
-        WHERE ${filter.where} AND t.job_id NOT IN (SELECT value FROM json_each(?))`).all(
+        WHERE ${filter.where} AND t.job_id NOT IN (SELECT value FROM json_each(?))`)).all(
           ...filter.params,
           JSON.stringify(selection.except),
         ) as { job_id: number }[]
@@ -913,20 +954,24 @@ export function createTrackerStore(store: JobStore) {
     },
 
     /**
-     * Archives inactive rows (`not_sent` or closed `rejected`/`withdrawn`/`no_reply`)
-     * out of the active queue while strictly preserving receipts, history, and
-     * artifacts — or restores archived rows back to their exact status.
+     * Archives inactive rows (ended without sending, or closed as
+     * `rejected`/`withdrawn`/`no_reply`) out of the active queue while
+     * strictly preserving receipts, history, and artifacts, or restores
+     * archived rows. Where a row stands is read from the one rule either
+     * way. A row Apply still holds (queued, running or sending) is never
+     * archived under the worker: Stop ends it first.
      */
     setArchived(ids: readonly number[], archived: boolean) {
       return store.transaction(() => {
         const current = archived
           ? (sql(
-              `SELECT job_id FROM tracker
-               WHERE job_id IN (SELECT value FROM json_each(?))
-                 AND archived_at IS NULL
-                 AND status IN ('not_sent', 'rejected', 'withdrawn', 'no_reply')
-                 AND NOT EXISTS (SELECT 1 FROM applications a
-                   WHERE a.job_id = tracker.job_id AND ${APPLICATION_AWAITS_AI})`,
+              `SELECT t.job_id FROM tracker t JOIN jobs j ON j.id = t.job_id
+               LEFT JOIN applications a ON a.job_id = t.job_id
+               WHERE t.job_id IN (SELECT value FROM json_each(?))
+                 AND t.archived_at IS NULL
+                 AND (t.status IN ('rejected', 'withdrawn', 'no_reply')
+                   OR (t.status IN ${UNSENT} AND ${LANE_SQL} = 'not_sent'
+                     AND (a.id IS NULL OR a.state NOT IN ('queued', 'running', 'submitting'))))`,
             ).all(JSON.stringify(ids)) as { job_id: number }[])
           : (sql(
               `SELECT job_id FROM tracker
@@ -937,10 +982,16 @@ export function createTrackerStore(store: JobStore) {
         const at = archived ? Date.now() : null;
         for (const row of current) {
           change.capture({ table: "tracker", job_id: row.job_id });
-          sql("UPDATE tracker SET archived_at = ? WHERE job_id = ?").run(
-            at,
-            row.job_id,
-          );
+          // An application that ended is stored as not sent with its
+          // archive: Apply taking it up again looks for that status to
+          // bring the row back, so no archived row is ever worked on unseen.
+          sql(
+            archived
+              ? `UPDATE tracker SET archived_at = ?,
+                   status = CASE WHEN status = 'applying' THEN 'not_sent' ELSE status END
+                 WHERE job_id = ?`
+              : "UPDATE tracker SET archived_at = ? WHERE job_id = ?",
+          ).run(at, row.job_id);
           if (archived) {
             for (const run of sql(
               `SELECT r.id FROM application_answer_runs r JOIN applications a ON a.id = r.application_id
@@ -1048,7 +1099,7 @@ export function createTrackerStore(store: JobStore) {
         change.capture({ table: "tracker_events", id: patch.id });
         if (patch.nextStatus !== undefined) {
           const row = getRow(event.job_id);
-          if (!row || row.archivedAt || row.status === "applying" || row.status === "not_sent" ||
+          if (!row || row.archivedAt || row.lane !== "sent" ||
               patch.nextStatus === "applying" || patch.nextStatus === "not_sent")
             throw new Error("That application cannot change hiring stage.");
           if (row.status !== patch.nextStatus) {

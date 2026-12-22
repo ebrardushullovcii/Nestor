@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+import {
+  ApplicationLaneSchema,
+  ApplicationReasonSchema,
+} from "./application-lanes";
 import { EmployerNeedsYouSummarySchema } from "./employer-needs-you";
 import { JobRowSchema } from "./jobs";
 import type { ResumeDraft } from "./resume";
@@ -150,29 +154,17 @@ export const ResumeStatusSchema = z.object({
 export type ResumeStatus = z.infer<typeof ResumeStatusSchema>;
 
 /**
- * The job's newest application while Apply works on it: filling it in
- * (`applying`), filled and waiting for the person's Send (`ready`), waiting
- * on the person (`needs_you`), or stopped by a failure before anything was
- * sent (`failed`, with Apply's reason), so the job never returns to plain
- * Approved as if nothing had happened.
+ * The job's application while it is still in play, or once it failed or its
+ * posting closed, so the job never returns to plain Approved as if nothing
+ * had happened. `lane` and `reason` are the application's status as every
+ * screen names it.
  */
 export const ShortlistedApplicationSchema = z.object({
   id: z.number().int().positive(),
-  /**
-   * `uncertain`: Apply pressed Send but could not confirm it went through;
-   * the person checks the site. Not "applying": no work is under way.
-   */
-  status: z.enum([
-    "applying",
-    "checking_receipt",
-    "ready",
-    "needs_you",
-    "uncertain",
-    "failed",
-    "closed",
-  ]),
-  /** Why Apply could not finish; only for `failed`. */
-  reason: z.string().nullable().optional(),
+  lane: ApplicationLaneSchema,
+  reason: ApplicationReasonSchema,
+  /** The sentence Apply recorded when it could not finish or found the posting closed. */
+  detail: z.string().nullable().optional(),
   /** When Apply last tried it. */
   triedAt: z.string().optional(),
 });
@@ -180,10 +172,33 @@ export type ShortlistedApplication = z.infer<
   typeof ShortlistedApplicationSchema
 >;
 
+/**
+ * An application that ended without sending and is not carried forward:
+ * stopped, skipped, blocked, paused or marked not sent. `superseded` when the
+ * job was approved or shortlisted again afterwards, so the ending is history.
+ */
+export const ShortlistedEndedApplicationSchema = z.object({
+  id: z.number().int().positive(),
+  reason: ApplicationReasonSchema,
+  superseded: z.literal(true).optional(),
+  /**
+   * The list files this job under "Stopped or skipped" or "Marked as not
+   * sent" because of this ending, so its row and its pane say so too, on
+   * either tab. Absent while the resume has more to say first (it is being
+   * written, failed, or waits for approval) or the job was approved again.
+   */
+  shown: z.literal(true).optional(),
+});
+export type ShortlistedEndedApplication = z.infer<
+  typeof ShortlistedEndedApplicationSchema
+>;
+
 /** One Shortlisted row: the job and, once writing has started, its resume. */
 export const ShortlistedRowSchema = JobRowSchema.extend({
   resume: ResumeStatusSchema.nullable(),
   application: ShortlistedApplicationSchema.nullable(),
+  /** How this job's earlier application ended, when it has no application in play. */
+  endedApplication: ShortlistedEndedApplicationSchema.nullable().optional(),
   canApplyInBulk: z.boolean(),
   canApply: z.boolean().optional(),
   employerNeedsYou: EmployerNeedsYouSummarySchema.nullable().optional(),

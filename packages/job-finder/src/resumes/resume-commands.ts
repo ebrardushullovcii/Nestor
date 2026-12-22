@@ -1,10 +1,13 @@
 import {
   buildEmployerNeedsYouSummaryForJob,
   createResumeStore,
-  readOpenEmployerNeedsYouRows,
+  employerHoldsApply,
+  readApplicationStatuses,
+  readEmployerRowsHoldingApply,
   type JobStore,
 } from "@nestor/db/job-store";
 import {
+  describeApplicationStatus,
   RESUME_COMMANDS,
   JOB_COMMANDS,
   JobListQuerySchema,
@@ -38,7 +41,7 @@ export const ASSISTANT_JOB_COMMANDS = {
   list_jobs: {
     ...JOB_COMMANDS.list_jobs,
     description:
-      "One page of jobs with resumeStatus and current counts. stage shortlisted lists all Shortlisted jobs, including writing, to-review and approved resumes. stage resume lists only approved jobs. Other stages: found (Find jobs), hidden, applied. Filters and nextCursor paginate the combined list.",
+      "One page of jobs with resumeStatus, applicationStatus (where its application stands, when it has one) and current counts. stage shortlisted lists all Shortlisted jobs, including writing, to-review and approved resumes. stage resume lists only approved jobs. Other stages: found (Find jobs), hidden, applied. Filters and nextCursor paginate the combined list.",
   },
   count_jobs: {
     ...JOB_COMMANDS.count_jobs,
@@ -98,14 +101,15 @@ export function assistantJobListPage(
   store: JobStore,
   page: JobListPage,
 ): AssistantJobListPage {
-  const statuses = createResumeStore(store).statuses(
-    page.rows.map((row) => row.id),
-  );
+  const ids = page.rows.map((row) => row.id);
+  const statuses = createResumeStore(store).statuses(ids);
+  const applications = readApplicationStatuses(store.sql, ids);
   return {
     ...page,
     counts: assistantJobCounts(page.counts),
     rows: page.rows.map(({ id, stage, title, company, location, fitScore }) => {
       const resume = statuses.get(id);
+      const application = applications.get(id);
       return {
         id,
         stage,
@@ -121,6 +125,13 @@ export function assistantJobListPage(
               ? "writing"
               : "none",
         resumeError: resume?.error?.slice(0, 300) ?? null,
+        // An archived application is named only in the Archived view.
+        ...(application && !application.archived
+          ? {
+              applicationLane: application.lane,
+              applicationStatus: describeApplicationStatus(application).label,
+            }
+          : {}),
       };
     }),
   };
@@ -325,10 +336,12 @@ export function createResumeCommandReads(
       const page = store.listJobs(query);
       const ids = page.rows.map((row) => row.id);
       const statuses = resumes.statuses(ids);
-      const applications = resumes.openApplications(ids);
+      const applications = resumes.shortlistApplications(ids);
       const applyReady = resumes.applyReadyIds(ids);
       const bulkApplyReady = resumes.bulkApplyReadyIds(ids);
-      const openEmployerRows = readOpenEmployerNeedsYouRows(store);
+      // What bulk Apply would skip: Apply's own employer test, so the
+      // counts here are the ones a press on Apply produces.
+      const openEmployerRows = readEmployerRowsHoldingApply(store);
       const bulkReadyCompanies = resumes.listBulkApplyReadyCompanies(query);
       const bulkBlockerMap = new Map<string, EmployerNeedsYouSummary>();
       let unblockedBulkCount = 0;
@@ -357,9 +370,22 @@ export function createResumeCommandReads(
           return a.company.localeCompare(b.company);
         },
       );
+      // What a press on "Apply to all" takes now, within this search
+      // whatever status is picked: the `apply_now` filter's own rows.
+      const applyNow = query.shortlistStatus
+        ? resumes
+            .listBulkApplyReadyCompanies({ ...query, shortlistStatus: undefined })
+            .filter(
+              (candidate) =>
+                !employerHoldsApply(openEmployerRows, candidate.id, candidate.company),
+            ).length
+        : unblockedBulkCount;
       return {
         ...page,
-        statusCounts: resumes.statusCounts(query),
+        statusCounts: {
+          ...resumes.statusCounts(query),
+          ...(applyNow > 0 ? { apply_now: applyNow } : {}),
+        },
         readyResumeCount: resumes.countReady(query),
         readyAggressiveResumeCount: resumes.countReadyAggressive(query),
         resumeRetryCounts: resumes.retryCounts(query),
@@ -380,7 +406,9 @@ export function createResumeCommandReads(
           return {
             ...row,
             resume: statuses.get(row.id) ?? null,
-            application: applications.get(row.id) ?? null,
+            application: applications.get(row.id)?.application ?? null,
+            endedApplication:
+              applications.get(row.id)?.endedApplication ?? null,
             canApplyInBulk: bulkApplyReady.has(row.id),
             canApply: applyReady.has(row.id),
             ...(employerNeedsYou ? { employerNeedsYou } : {}),

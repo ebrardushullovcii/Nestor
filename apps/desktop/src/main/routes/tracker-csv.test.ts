@@ -9,6 +9,9 @@ const row: TrackerRow = {
   company: "Dusk Acorn Collective",
   location: "Remote, Europe",
   status: "interview",
+  lane: "sent",
+  reason: "sent",
+  live: false,
   statusAt: "2026-10-25T23:30:00.000Z",
   work: null,
   workError: null,
@@ -73,6 +76,15 @@ describe("Applications CSV", () => {
     ]).split("\r\n");
     expect(recorded).toContain(",Interview,Recorded 2026-10-26,");
     expect(known).toContain(",Interview,2026-10-26,");
+  });
+
+  it("says where an application that was not sent stands, in the row's own words", () => {
+    const [, waiting, ended] = trackerCsv([
+      { ...row, status: "applying", lane: "needs_you", reason: "question", live: true },
+      { ...row, status: "not_sent", lane: "not_sent", reason: "failed" },
+    ]).split("\r\n");
+    expect(waiting).toContain(",Needs you,2026-10-26,");
+    expect(ended).toContain(",Could not apply,2026-10-26,");
   });
 
   it("writes days and appointment times as the person sees them, with the offset", () => {

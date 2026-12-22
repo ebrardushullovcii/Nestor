@@ -71,6 +71,7 @@ import {
   runGateW_HumanWorkflows,
   waitForUiSettled,
 } from "./dogfood-invariants.mjs";
+import { readStatusFacts } from "./evaluators/status-rule-truth.mjs";
 import { pickSites, startReplicaSites } from "./perf-load.mjs";
 import { startPerfModel } from "./perf-model.mjs";
 
@@ -640,12 +641,16 @@ async function seedPresetWorkspace(
     const { seedDogfoodWorkspace } = await server.ssrLoadModule(
       path.join(import.meta.dirname, "dogfood-seed.ts"),
     );
-    return await seedDogfoodWorkspace({
-      file: path.join(dataDir, "job-finder.sqlite"),
+    const file = path.join(dataDir, "job-finder.sqlite");
+    const seedInfo = await seedDogfoodWorkspace({
+      file,
       preset,
       siteUrls,
       resumeFile,
     });
+    // The stored facts as the seed left them. Gate W compares them later to
+    // tell which seeded applications the run has not touched since.
+    return { ...seedInfo, statusFacts: readStatusFacts(file) ?? [] };
   } finally {
     await server.close();
   }

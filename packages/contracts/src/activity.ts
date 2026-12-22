@@ -1,7 +1,5 @@
-import type {
-  ApplicationModelWait,
-  ApplicationWorkState,
-} from "./applications";
+import type { ApplicationLane, ApplicationReason } from "./application-lanes";
+import type { ApplicationModelWait } from "./applications";
 import type { JobStage, TriageStage } from "./jobs";
 import type {
   ResumeFailure,
@@ -61,8 +59,9 @@ export interface ActivityApplication {
   jobId: number;
   title: string;
   company: string;
-  state: ApplicationWorkState;
-  receiptCheckPending?: boolean;
+  /** Where the application stands, as every screen names it. */
+  lane: ApplicationLane;
+  reason: ApplicationReason;
   /** When the pending receipt check is scheduled to run (ISO-8601), if delayed for an observed release window. */
   receiptCheckAt?: string;
   /** True only while a worker is investigating this pending receipt. */

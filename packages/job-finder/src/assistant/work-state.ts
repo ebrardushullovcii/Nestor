@@ -64,7 +64,7 @@ export async function readAssistantLiveWork(
       .then(read)
       .then(shape)
       .catch(() => undefined);
-  const [search, applications, needsYouWaiting, resumesWriting] =
+  const [search, applications, needsYouSteps, resumesWriting] =
     await Promise.all([
       settle(
         () => ports.readCommand("search_status", {}),
@@ -86,10 +86,15 @@ export async function readAssistantLiveWork(
       ),
       settle(
         () => ports.readCommand("list_applications", { limit: 1 }),
+        // Applications by where they stand. Each one is in exactly one, so
+        // these never count the same application twice.
         ({ counts }) => ({
           applying: count(counts.applying),
           readyToSend: count(counts.ready),
-          needsYou: count(counts.needs_you),
+          waitingOnThePerson: count(counts.needs_you),
+          sendsToCheck: count(counts.unconfirmed),
+          awaitingResumeApproval: count(counts.awaiting_approval),
+          parked: count(counts.parked),
         }),
       ),
       settle(
@@ -109,7 +114,9 @@ export async function readAssistantLiveWork(
     ...readAssistantWorkState(ports, snapshot),
     ...(search !== undefined ? { search } : {}),
     ...(applications ? { applications } : {}),
-    ...(needsYouWaiting !== undefined ? { needsYouWaiting } : {}),
+    // Steps in Needs you (one per card, plus forms to send, sends to check
+    // and setup steps), not applications: one step can hold up several.
+    ...(needsYouSteps !== undefined ? { needsYouSteps } : {}),
     ...(resumesWriting !== undefined ? { resumesWriting } : {}),
   };
 }

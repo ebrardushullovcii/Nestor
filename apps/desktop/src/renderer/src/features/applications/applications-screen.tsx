@@ -4,6 +4,7 @@ import {
   TRACKER_STATUS_LABEL,
   matchesAssistantListView,
   trackerFilterStatusValues,
+  trackerStatusValues,
   type TrackerFilter,
   type TrackerReplySource,
   type TrackerRow,
@@ -225,7 +226,11 @@ export function ApplicationsScreen() {
   const list = useStoreList<
     TrackerRow,
     TrackerStatusCounts,
-    { filter: FilterState; archivedCount?: number }
+    {
+      filter: FilterState;
+      archivedCount?: number;
+      matchingCounts?: TrackerStatusCounts;
+    }
   >({
     key: JSON.stringify(query),
     refreshOn: affectsTracker,
@@ -592,18 +597,23 @@ export function ApplicationsScreen() {
   };
 
   const counts = list.counts;
+  // A stage chip keeps the search, the company and the tag, so its number is
+  // counted within them: it opens exactly the rows it counted.
+  const stageCounts = list.matchingCounts ?? counts;
   // Every application once: the tracker's statuses (Applying counts only
   // those in flight) plus the ones Apply could not finish.
   const total = trackerFilterStatusValues.reduce(
     (sum, s) => sum + (counts[s] ?? 0),
     0,
   );
-  const sentTrackedCount =
-    total -
-    (counts.applying ?? 0) -
-    (counts.ready ?? 0) -
-    (counts.needs_you ?? 0) -
-    (counts.not_sent ?? 0);
+  // Sent applications, by hiring stage: every status that is not a lane's.
+  const sentTrackedCount = trackerStatusValues.reduce(
+    (sum, status) =>
+      status === "applying" || status === "not_sent"
+        ? sum
+        : sum + (counts[status] ?? 0),
+    0,
+  );
   const hasSentApplications = sentTrackedCount > 0 || archivedCount > 0;
   const replyCheck = useReplyCheck(hasSentApplications);
   const [replyTracking, setReplyTracking] = useState<"settings" | TrackerReplySource | null>(null);
@@ -637,7 +647,7 @@ export function ApplicationsScreen() {
   // through Awaiting reply, then Heard back, Assessment, Interview, Offer and
   // Closed. The row wraps on a narrow window instead of folding the hiring
   // stages into a menu.
-  const visibleGroups = shownGroups(counts);
+  const visibleGroups = shownGroups(stageCounts);
   const showQuickNoReply =
     filter.quietForDays !== null && !filter.archived && !selecting;
   const showBulkArchive =
@@ -820,15 +830,12 @@ export function ApplicationsScreen() {
               }
             : {})}
           label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
+          // Like the other quick filters, turning it on opens the list its
+          // count is of: every application, whatever was being searched.
           onClick={() =>
-            setFilter((f) => ({
-              ...f,
-              archived: false,
-              activity: null,
-              due: false,
-              statuses: [],
-              quietForDays: f.quietForDays === null ? QUIET_DAYS : null,
-            }))
+            filter.quietForDays === null
+              ? quickView({ quietForDays: QUIET_DAYS })
+              : setFilter((f) => ({ ...f, quietForDays: null }))
           }
         />
         {archivedCount > 0 || filter.archived ? (
@@ -1020,7 +1027,7 @@ export function ApplicationsScreen() {
           {visibleGroups.map((group) => (
             <option key={group.id} value={group.id}>
               {group.label} (
-              {countText(countGroup(counts, group.statuses), list.countsKnown)})
+              {countText(countGroup(stageCounts, group.statuses), list.countsKnown)})
             </option>
           ))}
         </select>
@@ -1041,7 +1048,7 @@ export function ApplicationsScreen() {
           ) : null}
           {visibleGroups
             .filter((group) => {
-              const groupCount = countGroup(counts, group.statuses);
+              const groupCount = countGroup(stageCounts, group.statuses);
               return (
                 !list.countsKnown ||
                 group.id === "applied" ||
@@ -1056,7 +1063,7 @@ export function ApplicationsScreen() {
                 {group.id === "applied" && index > 0 ? stageDivider : null}
                 <FilterChip
                   active={!filter.archived && groupId === group.id}
-                  count={countGroup(counts, group.statuses)}
+                  count={countGroup(stageCounts, group.statuses)}
                   countKnown={list.countsKnown}
                   label={group.label}
                   stageCount={group.id}

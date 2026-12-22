@@ -13,7 +13,7 @@ import {
   JobIdSchema,
   JobDetailSchema,
   NonEmptyStringSchema,
-  TRACKER_STATUS_LABEL,
+  TRACKER_FILTER_LABEL,
   type ApplicationRow,
   type JobStage,
   type TrackerFilterStatus,
@@ -35,7 +35,7 @@ export const getWorkspaceSummaryTool = defineTool({
   name: "get_workspace_summary",
   group: "workspace",
   description:
-    "Overall progress in one read: jobs by stage, applications by status, the running or last search and whether one can start, Needs you steps by kind, interviews and reminders due in the next 14 days (overdue included), profile setup and saved Apply mode. Use narrower reads only for one detail. Read list_sites for current site IDs, addresses and enabled counts. A resume is not required for searching.",
+    "Overall progress in one read: jobs by stage, applications by status (each application is in exactly one), the running or last search and whether one can start, Needs you steps, interviews and reminders due in the next 14 days (overdue included), profile setup and saved Apply mode. needsYou counts steps (one per card, plus filled forms to send, sends to check and setup steps); applications.needs_you counts the applications those steps hold up. Use narrower reads only for one detail. Read list_sites for current site IDs, addresses and enabled counts. A resume is not required for searching.",
   parameters: json.object({}),
   input: z.object({}).passthrough(),
   label: () => "Reading your workspace",
@@ -54,7 +54,9 @@ export const getWorkspaceSummaryTool = defineTool({
         }),
         ports.readPersonalState(),
       ]);
-    const needsYouByKind = {
+    // Raw open items by kind, parked ones included: several can sit behind
+    // one card, so these never add up to the steps in `needsYou`.
+    const needsYouItemsByKind = {
       question: needs.question,
       sign_in: needs.sign_in,
       captcha: needs.captcha,
@@ -68,7 +70,7 @@ export const getWorkspaceSummaryTool = defineTool({
       .filter(([, count]) => count > 0)
       .map(
         ([status, count]) =>
-          `${count} ${SUMMARY_APPLICATION_STATUS[status as TrackerFilterStatus]}`,
+          `${count} ${TRACKER_FILTER_LABEL[status as TrackerFilterStatus]}`,
       );
     return {
       summary: [
@@ -87,7 +89,7 @@ export const getWorkspaceSummaryTool = defineTool({
         },
         applyMode: personal.settings.applicationAutomationMode,
         needsYou,
-        needsYouByKind,
+        needsYouItemsByKind,
         needsYouWorkload: workload,
         aiAccountSteps,
         siteProfileSteps: needs.siteProfileSteps ?? [],
@@ -100,13 +102,6 @@ export const getWorkspaceSummaryTool = defineTool({
 
 const SUMMARY_AGENDA_DAYS = 14;
 const SUMMARY_AGENDA_LIMIT = 5;
-/** Applications' own status names, as the screen shows them. */
-const SUMMARY_APPLICATION_STATUS: Record<TrackerFilterStatus, string> = {
-  ...TRACKER_STATUS_LABEL,
-  ready: "Ready to send",
-  needs_you: "Needs you",
-};
-
 /** Where a page sits in a stored list, stated plainly when it is empty. */
 function pagePosition(cursor: number, count: number, total: number): string {
   if (total === 0) return "it has no items";
@@ -461,11 +456,8 @@ export const followWorkTool = defineTool({
             jobIds: jobIds.slice(offset, offset + 200),
           })),
         );
-      const active = rows.filter(
-        (row) =>
-          ["queued", "running", "submitting"].includes(row.state) ||
-          (row.state === "uncertain" && row.receiptCheckPending === true),
-      );
+      // What Apply itself is carrying: the working lane, as every screen reads it.
+      const active = rows.filter((row) => row.status.lane === "working");
       const what =
         "The application the person started, which they asked this chat to follow";
       let followedApplications = 0;

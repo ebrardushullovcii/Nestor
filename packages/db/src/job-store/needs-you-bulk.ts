@@ -62,6 +62,7 @@ import {
 import { normalizeEmployerKey, strictEmployerKey } from "./employer-needs-you";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
+import { readSiteProfileSteps } from "./job-sites";
 import { groupAnswerCards } from "./needs-you-answer-cards";
 import { createPreferencesStore } from "./preferences-store";
 import {
@@ -71,6 +72,12 @@ import {
   type Task,
 } from "./needs-you";
 import { createProfileStore } from "./profile-store";
+import {
+  APPLICATION_NOT_ARCHIVED,
+  NEEDS_YOU_ITEM_IS_OPEN_WORK,
+  liveApplicationWaitsOnItem,
+  countApplicationActions,
+} from "./status";
 
 const SKIPPED_IN_NEEDS_YOU = "Skipped in Needs you.";
 /** A standing fact line for a question the person chose not to answer. */
@@ -87,22 +94,8 @@ const DRAFTED_QUESTION_IDS = `WITH drafts AS (
 )
 SELECT task_id AS id FROM drafts
 UNION SELECT member.value AS id FROM drafts, json_each(drafts.workbench_json,'$.taskIds') member`;
-export const UNARCHIVED_APPLICATION = `NOT EXISTS (
-  SELECT 1 FROM tracker tr WHERE tr.job_id = a.job_id AND tr.archived_at IS NOT NULL
-)`;
-
-/** Keep standalone and site tasks. A shared task stays visible until its last
- * current application is archived. */
-export const VISIBLE_NEEDS_YOU_TASK = `(
-  NOT EXISTS (SELECT 1 FROM application_needs_you n WHERE n.task_id = t.id)
-  OR EXISTS (SELECT 1 FROM source_needs_you sn WHERE sn.task_id = t.id)
-  OR EXISTS (SELECT 1 FROM application_needs_you n
-    JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
-    WHERE n.task_id = t.id AND ${UNARCHIVED_APPLICATION})
-)`;
-
 // Automatic reuse also respects an editor opened to change only its scope.
-export const SHARED_ANSWER_TARGET = `${VISIBLE_NEEDS_YOU_TASK} AND t.parked_at IS NULL AND t.id NOT IN (${DRAFTED_QUESTION_IDS})
+export const SHARED_ANSWER_TARGET = `${NEEDS_YOU_ITEM_IS_OPEN_WORK} AND t.parked_at IS NULL AND t.id NOT IN (${DRAFTED_QUESTION_IDS})
   AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id=t.id)`;
 
 /** The country or job-conditional eligibility scope a question is asked for. */
@@ -509,10 +502,11 @@ interface Link {
   application_id: number;
   state: string;
   posting_closed: number;
-  archived_at: number | null;
   disposition: string | null;
   submitted_at: number | null;
   hide_owner: string | null;
+  /** 1 when a live application waits on the item through this link. */
+  waits: number;
   company: string;
   title: string;
   location: string;
@@ -533,18 +527,8 @@ function waitingApplications(links: readonly Link[]) {
 /** A posting that closed, or that the app hid as closed. */
 const isClosedPosting = (link: Link) =>
   link.posting_closed === 1 || link.hide_owner === "closed_listing";
-/** An application waiting on the item for a live posting, as Needs you counts it. */
-type LiveState = Pick<Link,
-  "state" | "kind" | "posting_closed" | "archived_at" | "hide_owner" | "disposition" | "submitted_at"
->;
-const isLive = (link: LiveState) =>
-  (["needs_you", "failed"].includes(link.state) ||
-    (link.kind !== "question" && ["queued", "running"].includes(link.state))) &&
-  link.archived_at === null &&
-  link.posting_closed === 0 &&
-  link.hide_owner !== "closed_listing" &&
-  (link.disposition === null || link.disposition === "blocked") &&
-  link.submitted_at === null;
+/** A link through which a live application waits on its item (status.ts decides). */
+const waitsOnItem = (link: Pick<Link, "waits">) => link.waits === 1;
 
 function rankCompanies(links: readonly Link[]): string[] {
   const counts = new Map<string, number>();
@@ -724,7 +708,7 @@ function taskLinkedCompanies(
        JOIN applications a ON a.id = n.application_id
        JOIN jobs j ON j.id = a.job_id
        JOIN needs_you t ON t.id = n.task_id
-       WHERE t.resolved_at IS NULL AND ${UNARCHIVED_APPLICATION}
+       WHERE t.resolved_at IS NULL AND ${APPLICATION_NOT_ARCHIVED}
          ${taskIds ? "AND n.task_id IN (SELECT value FROM json_each(?))" : ""}
        ORDER BY n.task_id, a.id`,
     )
@@ -901,22 +885,47 @@ function relatedChoices(
 }
 
 /**
- * What the Workbench shows, counted the way it shows it, without building
- * the cards: one per answer card (however many items it covers), page step
- * and employer item, parked items left out; and the distinct applications
- * those cards hold up. Raw items are untouched and still counted by kind.
+ * What Needs you holds, counted once for the badge, the Workbench, Home and
+ * the Assistant, each number named by what it counts:
+ *
+ * - `cards`: what the Workbench shows, without building the cards. One per
+ *   answer card (however many items it covers), page step and employer
+ *   item, parked items left out. Raw items are still counted by kind.
+ * - `blocked`: the distinct live applications those cards hold up. One
+ *   question holding up five applications is one card and five here.
+ * - `applicationActions`: filled forms to send and sends to check.
+ * - `siteSetupSteps`: steps finished job site setups left for the person.
+ * - `total`: cards + applicationActions + siteSetupSteps.
  */
-export function readNeedsYouWorkload(store: JobStore): {
+export function readNeedsYouWorkload(
+  store: JobStore,
+  actions: { ready: number; unconfirmed: number } = countApplicationActions(
+    store.sql,
+  ),
+): {
   cards: number;
   questionCards: number;
   blocked: number;
+  applicationActions: number;
+  siteSetupSteps: number;
+  total: number;
 } {
   const { sql } = store;
+  const applicationActions = actions.ready + actions.unconfirmed;
+  const siteSetupSteps = readSiteProfileSteps(store).length;
+  const totals = (cards: number, questionCards: number, blocked: number) => ({
+    cards,
+    questionCards,
+    blocked,
+    applicationActions,
+    siteSetupSteps,
+    total: cards + applicationActions + siteSetupSteps,
+  });
   const tasks = sql(`SELECT t.*, s.id AS source_id FROM needs_you t
       LEFT JOIN source_needs_you sn ON sn.task_id = t.id
       LEFT JOIN job_sites s ON s.id = sn.source_id
-      WHERE t.resolved_at IS NULL AND ${VISIBLE_NEEDS_YOU_TASK} ORDER BY t.id`).all() as Task[];
-  if (!tasks.length) return { cards: 0, questionCards: 0, blocked: 0 };
+      WHERE t.resolved_at IS NULL AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK} ORDER BY t.id`).all() as Task[];
+  if (!tasks.length) return totals(0, 0, 0);
   const drafted = new Set(
     (
       sql(`SELECT d.task_id, d.answer FROM needs_you_drafts d
@@ -953,14 +962,12 @@ export function readNeedsYouWorkload(store: JobStore): {
           COALESCE(json_extract(n.question_context_json,'$.siteOrigin'), t.site_origin) AS field_origin,
           COALESCE(json_extract(n.question_context_json,'$.country'), t.country) AS field_country,
           json_extract(n.question_context_json,'$.options') AS field_options,
-          t.kind, a.state, a.posting_closed, tr.archived_at, j.hide_owner, a.disposition, a.submitted_at
+          t.kind
         FROM application_needs_you n
         JOIN needs_you t ON t.id = n.task_id
-        JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+        JOIN applications a ON a.id = n.application_id
         JOIN jobs j ON j.id = a.job_id
-        LEFT JOIN tracker tr ON tr.job_id = a.job_id
-        WHERE t.resolved_at IS NULL AND t.parked_at IS NULL AND tr.archived_at IS NULL`).all() as (ChoiceLink & LiveState)[])
-    .filter(isLive);
+        WHERE t.parked_at IS NULL AND ${liveApplicationWaitsOnItem("t")}`).all() as ChoiceLink[]);
   const blocked = new Set(live.map((link) => link.application_id)).size;
   const candidates = tasks.filter((t) =>
     t.kind === "question" && t.answer_scope === "employer" && !t.parked_at && t.source_id == null);
@@ -969,7 +976,7 @@ export function readNeedsYouWorkload(store: JobStore): {
     cards -= group.taskIds.length - 1;
     questionCards -= group.taskIds.length - 1;
   }
-  return { cards, questionCards, blocked };
+  return totals(cards, questionCards, blocked);
 }
 
 export interface NeedsYouBulkDeps {
@@ -1016,17 +1023,18 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         w.company AS waiting_company, w.title AS waiting_title,
         (SELECT count(DISTINCT a.id) FROM application_needs_you n
           JOIN applications a ON a.id = n.application_id
-          WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed') AND ${UNARCHIVED_APPLICATION}) AS waiting_count
+          WHERE n.task_id = t.id AND ${liveApplicationWaitsOnItem("t")}) AS waiting_count
       FROM needs_you t LEFT JOIN source_needs_you sn ON sn.task_id = t.id
       LEFT JOIN job_sites s ON s.id = sn.source_id
       LEFT JOIN jobs w ON w.id = (SELECT a.job_id FROM application_needs_you n
         JOIN applications a ON a.id = n.application_id
-        WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed') AND ${UNARCHIVED_APPLICATION}
+        WHERE n.task_id = t.id AND ${liveApplicationWaitsOnItem("t")}
         ORDER BY a.id LIMIT 1)
-      WHERE t.resolved_at IS NULL AND ${VISIBLE_NEEDS_YOU_TASK} ORDER BY t.id`).all() as Task[];
+      WHERE t.resolved_at IS NULL AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK} ORDER BY t.id`).all() as Task[];
   /** Each open item's applications in their current attempt. */
   const openLinks = (taskIds?: number[], withQuestions = false) =>
-    sql(`SELECT n.task_id, t.kind, a.id AS application_id, a.job_id, a.error, a.state, a.posting_closed, tr.archived_at, d.access_recheck,
+    sql(`SELECT n.task_id, t.kind, a.id AS application_id, a.job_id, a.error, a.state, a.posting_closed, d.access_recheck,
+        ${liveApplicationWaitsOnItem("t")} AS waits,
         n.attempt, ${
           withQuestions
             ? `
@@ -1044,8 +1052,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
       LEFT JOIN application_details d ON d.application_id=a.id AND d.attempt=a.attempt
       JOIN jobs j ON j.id = a.job_id
-      LEFT JOIN tracker tr ON tr.job_id = a.job_id
-      WHERE t.resolved_at IS NULL AND tr.archived_at IS NULL
+      WHERE t.resolved_at IS NULL AND ${APPLICATION_NOT_ARCHIVED}
       ${taskIds ? "AND n.task_id IN (SELECT value FROM json_each(?))" : ""}
       ORDER BY n.task_id, a.id, n.field_key`).all(
       ...(taskIds ? [JSON.stringify(taskIds)] : []),
@@ -1070,7 +1077,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     const companiesByTask = taskLinkedCompanies(store, [...tasks.keys()]);
     const rows: WaitingQuestion[] = [];
     for (const link of openLinks([...tasks.keys()], true)) {
-      if (!isLive(link)) continue;
+      if (!waitsOnItem(link)) continue;
       const source = tasks.get(link.task_id)!;
       const rawPrompt = link.field_prompt ?? source.prompt;
       const prompt = sanitizePromptForCompanies(
@@ -1160,7 +1167,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
       JOIN jobs j ON j.id=a.job_id
       WHERE t.resolved_at IS NULL AND t.kind='question'
-        AND ${UNARCHIVED_APPLICATION} AND t.answer_key=? || a.id AND n.field_key=t.answer_key
+        AND ${APPLICATION_NOT_ARCHIVED} AND t.answer_key=? || a.id AND n.field_key=t.answer_key
         AND a.state='needs_you' AND a.disposition IS NULL AND a.daily_run_owned=0
         AND a.submitted_at IS NULL AND a.posting_closed=0 AND j.hide_owner IS NOT 'closed_listing'
       ORDER BY t.id`).all(ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX) as Array<{
@@ -1229,7 +1236,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         ...(linksByTask.get(link.task_id) ?? []),
         link,
       ]);
-      if (isLive(link))
+      if (waitsOnItem(link))
         openByApplication.set(
           link.application_id,
           (openByApplication.get(link.application_id) ?? new Set()).add(
@@ -1238,7 +1245,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         );
     }
     const liveLinks = (ids: Iterable<number>) =>
-      [...ids].flatMap((id) => (linksByTask.get(id) ?? []).filter(isLive));
+      [...ids].flatMap((id) => (linksByTask.get(id) ?? []).filter(waitsOnItem));
     const taskById = new Map(tasks.map((task) => [task.id, task]));
     // Earlier one-role answers to each question, shown with their own scope.
     const prior = priorDecisions.forQuestions(
@@ -1332,7 +1339,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     };
     const item = (task: Task, bucket: NeedsYouBucket): NeedsYouTriageItem => {
       const all = linksByTask.get(task.id) ?? [];
-      const live = all.filter(isLive);
+      const live = all.filter(waitsOnItem);
       const checkable =
         task.kind !== "question" && task.source_id == null && !task.blocked_url;
       const failedChecks = checkable
@@ -1596,7 +1603,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       ...writeUpload.map((item) => item.task.id),
     ]);
     const related = relatedChoices(
-      store, tasks.filter((t) => singles.has(t.id)), links.filter(isLive),
+      store, tasks.filter((t) => singles.has(t.id)), links.filter(waitsOnItem),
       (id) => !!drafts.get(id)?.answer.trim(),
     );
     return NEEDS_YOU_TRIAGE_COMMANDS.needs_you_triage.output.parse({
@@ -1969,7 +1976,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       JOIN needs_you t ON t.id = n.task_id
       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
       WHERE t.resolved_at IS NULL AND t.kind = 'question' AND t.input <> 'file'
-        AND ${UNARCHIVED_APPLICATION} AND a.state = 'needs_you' AND COALESCE(t.answer_scope,'') <> 'employer'
+        AND ${APPLICATION_NOT_ARCHIVED} AND a.state = 'needs_you' AND COALESCE(t.answer_scope,'') <> 'employer'
         AND NOT EXISTS (SELECT 1 FROM needs_you_drafts d WHERE d.task_id=t.id AND trim(d.answer)='')
         AND (
           n.task_id IN (SELECT value FROM json_each(?))
@@ -2094,7 +2101,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     const resolve: NeedsYouBulkDeps["resolve"] = (row, text, origin) => {
       if (entry) {
         captureTasks(entry, [row.id]);
-        recipients.push(...openLinks([row.id]).filter(isLive));
+        recipients.push(...openLinks([row.id]).filter(waitsOnItem));
       }
       resolved++;
       return deps.resolve(row, text, origin, answerId);
@@ -2202,7 +2209,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       });
     }
     return others.length
-      ? waitingApplications(openLinks(others).filter(isLive))
+      ? waitingApplications(openLinks(others).filter(waitsOnItem))
       : [];
   }
 
@@ -2382,7 +2389,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       let savedToProfile = false;
 
       if (isEligibilityConflictConfirmKey(lead.answer_key)) {
-        const live = openLinks([lead.id]).filter(isLive);
+        const live = openLinks([lead.id]).filter(waitsOnItem);
         const waitingIds = [
           ...new Set(live.map((link) => link.application_id)),
         ];
@@ -2520,7 +2527,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       }
 
       if (value.answerScope === "employer") {
-        const live = openLinks(chosen.map((task) => task.id)).filter(isLive);
+        const live = openLinks(chosen.map((task) => task.id)).filter(waitsOnItem);
         const roles = waitingApplications(live);
         const selected = new Set(
           value.applicationIds ?? (roles.length === 1 ? [roles[0]!.id] : []),
@@ -2659,7 +2666,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       );
       // Resolve changes the application state and closes its question. Read
       // the current links here, including matches added since the preview.
-      const recipients = waitingApplications(openLinks([...fitted.keys()]).filter(isLive));
+      const recipients = waitingApplications(openLinks([...fitted.keys()]).filter(waitsOnItem));
       // Save ONCE under the actual question the person answered (`lead`) so
       // provenance stays attached to its own prompt, options, and terms. Never
       // fabricate separate `form_answers` rows under other tasks' prompts/keys.
@@ -2776,7 +2783,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
         JOIN needs_you t ON t.id = n.task_id AND t.resolved_at IS NULL
         JOIN applications a ON a.id = n.application_id AND n.attempt = a.attempt
         JOIN jobs j ON j.id = a.job_id
-        WHERE n.task_id IN (SELECT value FROM json_each(?)) AND a.submitted_at IS NULL AND ${UNARCHIVED_APPLICATION}
+        WHERE n.task_id IN (SELECT value FROM json_each(?)) AND a.submitted_at IS NULL AND ${APPLICATION_NOT_ARCHIVED}
           AND a.state IN ('queued', 'running', 'submitting', 'needs_you', 'failed')`).all(
         ids,
       ) as Array<{
@@ -3036,7 +3043,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       }
       const waiting = new Set(
         openLinks(questions.map((task) => task.id))
-          .filter((link) => link.kind === "question" && isLive(link))
+          .filter((link) => link.kind === "question" && waitsOnItem(link))
           .map((link) => link.application_id),
       );
       const requested = recheck(entry, waiting);

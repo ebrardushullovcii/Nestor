@@ -31,6 +31,7 @@ export * from "./source-debug";
 export * from "./discovery";
 export * from "./jobs";
 export * from "./applications";
+export * from "./application-lanes";
 export * from "./application-commands";
 export * from "./tracker";
 export * from "./application-send-record";

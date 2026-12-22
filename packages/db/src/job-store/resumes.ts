@@ -13,25 +13,31 @@ import {
   type ResumePostingResult,
   legacyResumePostingResult,
   type ShortlistedApplication,
+  type ShortlistedEndedApplication,
   type StoredResume,
   type ResumeChangeResult,
 } from "@nestor/contracts";
 
 import type { JobStore } from "./job-store";
-import type { Statements } from "./statements";
+import { fixedPlan, type Statements } from "./statements";
 import { toFilterSql } from "./job-list";
 import { FIT_LOCKED_JOB } from "./fit";
 import { invalidateEmployerFits } from "./confirmed-submission-details";
-import { RECEIPT_CHECK_PENDING } from "./application-schema";
 import { syncListingCardRecordFingerprint } from "./listing-card-evidence";
 import {
-  APPLICATION_IN_PROGRESS_OR_CLOSED,
   CAN_APPLY_TO_SELECTION,
   CAN_QUEUE_BULK_APPLICATION,
   HAS_APPLY_READY_RESUME,
   HAS_WRITTEN_READY_RESUME,
   SHORTLIST_STATUS,
+  shortlistStatusJoins,
+  shortlistStatusOf,
 } from "./shortlist-status";
+import {
+  APPLICATION_STATUS_VIEW,
+  JOB_HAS_OPEN_OR_CLOSED_APPLICATION,
+  applicationStatusFrom,
+} from "./status";
 import {
   profileDataDirectory,
   rebaseApplicationResumeArtifacts,
@@ -405,8 +411,19 @@ export interface ResumeStore {
   ): Array<{ id: number; company: string }>;
   applyReadyIds(ids: readonly number[]): Set<number>;
   bulkApplyReadyIds(ids: readonly number[]): Set<number>;
-  /** Each job's newest application Apply has not finished, for the ids on screen. */
-  openApplications(ids: readonly number[]): Map<number, ShortlistedApplication>;
+  /**
+   * Each job's application as Shortlisted shows it, for the ids on screen:
+   * the one in play (or failed, or closed), or how an earlier one ended.
+   * An application the person archived is left out: it is in the Archived
+   * view and nowhere else.
+   */
+  shortlistApplications(ids: readonly number[]): Map<
+    number,
+    {
+      application: ShortlistedApplication | null;
+      endedApplication: ShortlistedEndedApplication | null;
+    }
+  >;
   get(jobId: number): StoredResume | null;
 
   /**
@@ -819,11 +836,10 @@ export function createResumeStore(store: JobStore): ResumeStore {
       // Counts describe the choices within this search, before picking a status.
       const { where, params } = toFilterSql({ ...filter, shortlistStatus: undefined });
       const groups = sql(
-        `SELECT ${SHORTLIST_STATUS} AS current_status, COUNT(*) AS n,
+        fixedPlan(`SELECT ${SHORTLIST_STATUS} AS current_status, COUNT(*) AS n,
                 SUM(${CAN_APPLY_TO_SELECTION}) AS available
-           FROM jobs j LEFT JOIN resumes r ON r.job_id = j.id
-           LEFT JOIN applications a ON a.job_id = j.id
-           WHERE ${where} GROUP BY current_status`,
+           FROM jobs j ${shortlistStatusJoins("j")}
+           WHERE ${where} GROUP BY current_status`),
       ).all(...params) as { current_status: ShortlistStatus; n: number; available: number }[];
       const counts: Partial<Record<ShortlistStatus, number>> = {};
       for (const group of groups) {
@@ -838,11 +854,9 @@ export function createResumeStore(store: JobStore): ResumeStore {
       if (filter.stage !== "shortlisted") return counts;
       const { where, params } = toFilterSql(filter);
       const rows = sql(
-        `SELECT r.error, r.posting_result_json, r.recoverable_read FROM jobs j JOIN resumes r ON j.id = r.job_id
+        fixedPlan(`SELECT r.error, r.posting_result_json, r.recoverable_read FROM jobs j JOIN resumes r ON j.id = r.job_id
          WHERE ${where} AND r.state = 'failed'
-           AND NOT (r.recoverable_read = 1 AND EXISTS (
-             SELECT 1 FROM applications a WHERE a.job_id = j.id AND ${APPLICATION_IN_PROGRESS_OR_CLOSED}
-           ))`,
+           AND NOT (r.recoverable_read = 1 AND ${JOB_HAS_OPEN_OR_CLOSED_APPLICATION})`),
       ).all(...params) as Pick<
         ResumeRow,
         "error" | "posting_result_json" | "recoverable_read"
@@ -913,43 +927,78 @@ export function createResumeStore(store: JobStore): ResumeStore {
       return new Set(rows.map((row) => row.id));
     },
 
-    openApplications(ids) {
+    shortlistApplications(ids) {
+      // Each application's reason is set down once, then its place in the
+      // list is read from it: the same status the list's filter files it
+      // under, without asking the rule a second time.
       const rows = sql(
-        `SELECT a.job_id, a.id, CASE WHEN a.posting_closed=1 THEN 'closed'
-           WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_receipt' ELSE a.state END AS state,
-           a.error, a.updated_at FROM applications a
-         WHERE a.job_id IN (SELECT value FROM json_each(?))
-           AND (${APPLICATION_IN_PROGRESS_OR_CLOSED}
-             OR (a.state = 'failed' AND a.disposition IS NULL AND a.submitted_at IS NULL))
-           AND a.id = (SELECT max(b.id) FROM applications b WHERE b.job_id = a.job_id)`,
+        `WITH page AS MATERIALIZED (
+           SELECT a.id AS id, s.reason AS reason
+           FROM applications a JOIN ${APPLICATION_STATUS_VIEW} s ON s.job_id = a.job_id
+           WHERE a.job_id IN (SELECT value FROM json_each(?)) AND s.archived = 0
+         )
+         SELECT a.job_id, a.id, page.reason, a.error, a.updated_at,
+           (j.stage_at > a.updated_at OR COALESCE(r.approved_at, 0) > a.updated_at) AS superseded,
+           ${shortlistStatusOf("page.reason")} AS shortlist_status
+         FROM page JOIN applications a ON a.id = page.id
+         JOIN jobs j ON j.id = a.job_id
+         LEFT JOIN resumes r ON r.job_id = a.job_id
+         LEFT JOIN tracker t ON t.job_id = a.job_id`,
       ).all(JSON.stringify(ids)) as {
         job_id: number;
         id: number;
-        state: string;
+        reason: string;
         error: string | null;
         updated_at: number;
+        superseded: number;
+        shortlist_status: ShortlistStatus;
       }[];
       return new Map(
-        rows.map((row) => [
-          row.job_id,
-          row.state === "failed" || row.state === "closed"
-            ? {
-                id: row.id,
-                status: row.state,
-                reason: row.error,
-                triedAt: new Date(row.updated_at).toISOString(),
-              }
-            : {
-                id: row.id,
-                status:
-                  row.state === "ready" ||
-                  row.state === "checking_receipt" ||
-                  row.state === "needs_you" ||
-                  row.state === "uncertain"
-                    ? row.state
-                    : "applying",
-              },
-        ]),
+        rows.flatMap((row) => {
+          const { lane, reason } = applicationStatusFrom(row.reason, false);
+          if (lane === "sent") return [];
+          // Ended, and Apply can take the job up again from Shortlisted. A
+          // closed posting, a failure and an application left waiting with
+          // nothing open keep leading the row: each has its own way on.
+          const ended =
+            lane === "not_sent" &&
+            reason !== "closed" &&
+            reason !== "failed" &&
+            reason !== "checked_not_sent" &&
+            reason !== "nothing_open";
+          return [
+            [
+              row.job_id,
+              ended
+                ? {
+                    application: null,
+                    endedApplication: {
+                      id: row.id,
+                      reason,
+                      ...(row.superseded ? { superseded: true as const } : {}),
+                      ...(row.shortlist_status === "stopped" ||
+                      row.shortlist_status === "not_sent"
+                        ? { shown: true as const }
+                        : {}),
+                    },
+                  }
+                : {
+                    application: {
+                      id: row.id,
+                      lane,
+                      reason,
+                      ...(lane === "not_sent"
+                        ? {
+                            detail: row.error,
+                            triedAt: new Date(row.updated_at).toISOString(),
+                          }
+                        : {}),
+                    },
+                    endedApplication: null,
+                  },
+            ] as const,
+          ];
+        }),
       );
     },
 

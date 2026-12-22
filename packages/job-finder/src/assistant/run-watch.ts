@@ -1,7 +1,8 @@
-import type {
-  ApplicationRow,
-  AssistantRunRef,
-  JobSearchStatus,
+import {
+  describeApplicationStatus,
+  type ApplicationRow,
+  type AssistantRunRef,
+  type JobSearchStatus,
 } from "@nestor/contracts";
 import type { AssistantHostPorts } from "./ports";
 import type { AssistantToolContext, AssistantToolResult } from "./tool-kit";
@@ -125,55 +126,61 @@ export async function readRunStatus(
         details: { batchId: run.id, total: 0 },
       };
     }
+    // Count each application once, by where it stands. Apply's own work is
+    // the working lane; everything else has settled for now.
     let active = 0;
-    let submitted = 0;
+    let sent = 0;
     let ready = 0;
     let needsYou = 0;
-    let failed = 0;
-    let stopped = 0;
-    let skipped = 0;
-    let uncertain = 0;
+    let parked = 0;
+    let awaitingApproval = 0;
+    let unconfirmed = 0;
+    const notSent = new Map<string, number>();
     for (const row of rows) {
-      if (
-        ["queued", "running", "submitting"].includes(row.state) ||
-        awaitingReceipt(row)
-      ) {
-        active += 1;
-      } else if (row.state === "submitted") submitted += 1;
-      else if (row.state === "ready") ready += 1;
-      else if (row.state === "needs_you") needsYou += 1;
-      else if (row.state === "failed") failed += 1;
-      else if (row.state === "stopped") stopped += 1;
-      else if (row.state === "skipped") skipped += 1;
-      else if (row.state === "uncertain") uncertain += 1;
+      const { lane } = row.status;
+      if (lane === "working") active += 1;
+      else if (lane === "sent") sent += 1;
+      else if (lane === "ready") ready += 1;
+      else if (lane === "needs_you") needsYou += 1;
+      else if (lane === "parked") parked += 1;
+      else if (lane === "awaiting_approval") awaitingApproval += 1;
+      else if (lane === "unconfirmed") unconfirmed += 1;
+      else {
+        const label = describeApplicationStatus(row.status).label.toLowerCase();
+        notSent.set(label, (notSent.get(label) ?? 0) + 1);
+      }
     }
     const settled = total - active;
     const breakdown = formatBreakdown([
-      [submitted, "sent"],
+      [sent, "sent"],
       [ready, "ready to send"],
       [needsYou, "waiting on you"],
-      [failed, "failed"],
-      [uncertain, "uncertain"],
-      [skipped, "skipped"],
-      [stopped, "stopped"],
+      [unconfirmed, "to check on the site"],
+      [awaitingApproval, "awaiting resume approval"],
+      [parked, "parked"],
+      ...[...notSent].map(([label, count]) => [count, label] as const),
     ]);
     const counts = {
       total,
       active,
       settled,
-      submitted,
+      sent,
       ready,
       needsYou,
-      failed,
-      stopped,
-      skipped,
-      uncertain,
+      unconfirmed,
+      awaitingApproval,
+      parked,
+      notSent: Object.fromEntries(notSent),
     };
     const attentionRows = rows
       .filter(
-        (row) =>
-          ["needs_you", "failed", "ready"].includes(row.state) ||
-          (row.state === "uncertain" && !awaitingReceipt(row)),
+        ({ status }) =>
+          status.lane === "needs_you" ||
+          status.lane === "ready" ||
+          status.lane === "unconfirmed" ||
+          status.lane === "awaiting_approval" ||
+          status.reason === "failed" ||
+          status.reason === "checked_not_sent",
       )
       .slice(0, 25);
     const attentionNeeds =
@@ -181,7 +188,7 @@ export async function readRunStatus(
         ? new Map(
             await Promise.all(
               attentionRows
-                .filter((row) => row.state === "needs_you")
+                .filter((row) => row.status.lane === "needs_you")
                 .slice(0, 12)
                 .map(async (row) => {
                   const needs = await Promise.resolve()
@@ -209,7 +216,9 @@ export async function readRunStatus(
         jobId: row.jobId,
         title: row.title,
         company: row.company,
-        state: row.state,
+        status: describeApplicationStatus(row.status).label,
+        lane: row.status.lane,
+        reason: row.status.reason,
         ...(row.error ? { error: row.error } : {}),
         ...(needs && needs.length > 0 ? { needs } : {}),
       };
@@ -356,6 +365,7 @@ export async function readRunStatus(
       details: null,
     };
   const row = value.application;
+  const words = describeApplicationStatus(row.status);
   // Apply owns the scheduled check. Keep the conversation attached to
   // this job until the receipt arrives or the check is inconclusive.
   if (awaitingReceipt(row))
@@ -366,7 +376,7 @@ export async function readRunStatus(
       jobIds: [String(row.jobId)],
       details: value,
     };
-  const waiting = row.state === "needs_you";
+  const waiting = row.status.lane === "needs_you";
   const needs = waiting
     ? await ports.readCommand("application_needs", { id: row.id })
     : [];
@@ -389,18 +399,20 @@ export async function readRunStatus(
       jobIds: [String(row.jobId)],
       details: { ...value, needs },
     };
-  const resultKey = `${row.attempt}:${row.state}:${row.updatedAt}`;
-  const activeSingle = ["queued", "running", "submitting"].includes(row.state);
+  const resultKey = `${row.attempt}:${row.status.reason}:${row.updatedAt}`;
+  // Apply still has it: the run is done only once it leaves the working lane.
+  const activeSingle = row.status.lane === "working";
+  const unconfirmed = row.status.lane === "unconfirmed";
   return {
     done: !activeSingle,
     ...(activeSingle
       ? {
-          liveActivity: `${row.title} at ${row.company}: ${row.state.replaceAll("_", " ")}`,
+          liveActivity: `${row.title} at ${row.company}: ${words.label.toLowerCase()}`,
         }
       : {}),
-    summary: `${row.title} at ${row.company}: ${waiting ? "waiting on the person" : row.state.replaceAll("_", " ")}.${needs.length ? " " + needs.map((need) => need.prompt).join("; ") : ""}${row.state === "uncertain" ? " Check the site; do not send again." : ""}`,
+    summary: `${row.title} at ${row.company}: ${waiting ? "waiting on the person" : words.label.toLowerCase()}.${needs.length ? " " + needs.map((need) => need.prompt).join("; ") : ""}${unconfirmed ? " Check the site; do not send again." : waiting || activeSingle ? "" : ` ${words.hint}`}`,
     jobIds: [String(row.jobId)],
-    details: { ...value, needs, ...(row.state === "uncertain" ? { recovery: "Check the site and ask the person to record the outcome. Do not send again or change sending settings.", sendPermission: "blocked_until_person_checks_outcome" } : {}) },
+    details: { ...value, needs, ...(unconfirmed ? { recovery: "Check the site and ask the person to record the outcome. Do not send again or change sending settings.", sendPermission: "blocked_until_person_checks_outcome" } : {}) },
     resultKey,
     ...(waiting
       ? {
@@ -410,8 +422,11 @@ export async function readRunStatus(
   };
 }
 
+/** Nestor itself is still checking this send, or finishing its emailed code step. */
 function awaitingReceipt(row: ApplicationRow): boolean {
-  return row.state === "uncertain" && row.receiptCheckPending === true;
+  return (
+    row.status.reason === "checking_send" || row.status.reason === "email_code"
+  );
 }
 
 type WatchingSession = Pick<AssistantToolContext["session"], "watchRun">;
@@ -461,11 +476,7 @@ export async function followApplications(
 ): Promise<number[]> {
   const followed: number[] = [];
   for (const application of applications) {
-    if (
-      !["queued", "running", "submitting"].includes(application.state) &&
-      !awaitingReceipt(application)
-    )
-      continue;
+    if (application.status.lane !== "working") continue;
     await session.watchRun(
       {
         kind: "apply_run",

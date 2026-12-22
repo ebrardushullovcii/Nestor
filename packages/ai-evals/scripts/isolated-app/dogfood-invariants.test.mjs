@@ -3900,22 +3900,15 @@ test("Dec 21 escape guards catch contradictory Needs you caught-up copy, Shortli
 });
 
 test("evaluateTruthEquations enforces algebraic coherence and NEVER silently passes on missing UI observations", () => {
-  // 1) Clean green snapshot passes all 6 equations
+  // 1) Clean green snapshot passes all 4 equations. Where each application
+  //    stands is checked by id in status-rule-truth.test.mjs.
   const clean = evaluateTruthEquations({
     headerNeedsYouBadge: 4,
     needsYouWorkbenchCount: 4,
     sqlActionableNeedsYouCount: 4,
-    homeApplyWorking: 5,
-    homeApplyWorkingDisplayed: 1,
-    sqlActiveInFlight: 1,
-    homeWaitingNeedsYou: 2,
-    homeWaitingReady: 1,
-    homeWaitingResumeApproval: 1,
     homeReadyToApply: 7,
     sqlBulkApplyReadyApprovedCount: 7,
     shortlistedApprovedBulkReadyCount: 7,
-    applicationsReadyCount: 1,
-    sqlActionableReadyApplicationsCount: 1,
     archivedLeakedNeedsYouCount: 0,
     externalBrowser: {
       status: {
@@ -3931,23 +3924,16 @@ test("evaluateTruthEquations enforces algebraic coherence and NEVER silently pas
   assert.equal(clean.ok, true);
   assert.deepEqual(clean.issues, []);
   assert.deepEqual(clean.missingObservations, []);
-  assert.equal(clean.checkedEquations.length, 6);
+  assert.equal(clean.checkedEquations.length, 4);
 
   // 2) Missing UI observations when SQLite > 0 MUST fail deterministically
   const missing = evaluateTruthEquations({
     headerNeedsYouBadge: null,
     needsYouWorkbenchCount: null,
     sqlActionableNeedsYouCount: 3,
-    homeApplyWorking: null,
-    sqlActiveInFlight: 1,
-    homeWaitingNeedsYou: 1,
-    homeWaitingReady: 1,
-    homeWaitingResumeApproval: 0,
     homeReadyToApply: null,
     sqlBulkApplyReadyApprovedCount: 5,
     shortlistedApprovedBulkReadyCount: null,
-    applicationsReadyCount: null,
-    sqlActionableReadyApplicationsCount: 1,
     archivedLeakedNeedsYouCount: null,
   });
   assert.equal(missing.ok, false);
@@ -3955,36 +3941,18 @@ test("evaluateTruthEquations enforces algebraic coherence and NEVER silently pas
   for (const expectedKind of [
     "missing_ui_observation:headerNeedsYouBadge",
     "missing_ui_observation:needsYouWorkbenchCount",
-    "missing_ui_observation:homeApplyWorking",
     "missing_ui_observation:homeReadyToApply",
     "missing_ui_observation:shortlistedApprovedBulkReadyCount",
-    "missing_ui_observation:applicationsReadyCount",
     "missing_ui_observation:archivedLeakedNeedsYouCount",
   ]) {
     assert.ok(missingKinds.has(expectedKind), `Expected ${expectedKind}`);
   }
 
-  // 3) Ghost "Apply is working" caught when sqlActiveInFlight === 0
-  const ghostWorking = evaluateTruthEquations({
-    homeApplyWorking: 3,
-    homeApplyWorkingDisplayed: 2,
-    sqlActiveInFlight: 0,
-    homeWaitingNeedsYou: 1,
-    homeWaitingReady: 0,
-    homeWaitingResumeApproval: 0,
-  });
-  assert.equal(ghostWorking.ok, false);
-  const ghostKinds = new Set(ghostWorking.issues.map((i) => i.kind));
-  assert.ok(ghostKinds.has("ghost_home_apply_working"));
-  assert.ok(ghostKinds.has("ghost_home_apply_working_copy"));
-
-  // 4) homeReadyToApply vs Shortlisted Approved bulk eligibility & Applications Ready mismatch
+  // 3) homeReadyToApply vs Shortlisted Approved bulk eligibility
   const mismatches = evaluateTruthEquations({
     homeReadyToApply: 2,
     sqlBulkApplyReadyApprovedCount: 4,
     shortlistedApprovedBulkReadyCount: 4,
-    applicationsReadyCount: 3,
-    homeWaitingReady: 1,
     archivedLeakedNeedsYouCount: 2,
     externalBrowser: {
       status: {
@@ -4001,7 +3969,6 @@ test("evaluateTruthEquations enforces algebraic coherence and NEVER silently pas
   const mismatchKinds = new Set(mismatches.issues.map((i) => i.kind));
   assert.ok(mismatchKinds.has("home_ready_to_apply_vs_sqlite_mismatch"));
   assert.ok(mismatchKinds.has("home_ready_to_apply_vs_shortlisted_approved_mismatch"));
-  assert.ok(mismatchKinds.has("applications_ready_vs_home_waiting_ready_mismatch"));
   assert.ok(mismatchKinds.has("archived_leaked_into_needs_you"));
   assert.ok(
     mismatchKinds.has(
@@ -4040,7 +4007,7 @@ test("evaluateCrossScreenCounts catches missing UI observations when SQLite > 0"
   assert.deepEqual(zeroSql, []);
 });
 
-test("readSqlTruthSnapshot matches real product schema (dismissed=0, HELD_UP_BY_NEEDS_YOU, DECLINED_TEXT_SQL, REAPPROVED_AFTER_STOP, CAN_QUEUE_BULK_APPLICATION)", async () => {
+test("readSqlTruthSnapshot matches real product schema (dismissed=0, REAPPROVED_AFTER_STOP, CAN_QUEUE_BULK_APPLICATION)", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-truth-sql-"));
   try {
@@ -4148,13 +4115,10 @@ test("readSqlTruthSnapshot matches real product schema (dismissed=0, HELD_UP_BY_
 
     const snap = readSqlTruthSnapshot(dbPath);
     assert.equal(snap.available, true);
-    assert.equal(snap.sqlActiveInFlight, 1);
     assert.equal(snap.sqlBulkApplyReadyApprovedCount, 4);
     assert.deepEqual(snap.sqlBulkApplyReadyApprovedIds, [1, 2, 10, 15]);
     assert.equal(snap.sqlBulkApplyReadyUnblockedCount, 3);
     assert.deepEqual(snap.sqlBulkApplyReadyUnblockedIds, [1, 2, 10]);
-    assert.equal(snap.sqlActionableReadyApplicationsCount, 2);
-    assert.equal(snap.sqlUnfilledOrStaleReadyCount, 2);
     assert.deepEqual(snap.sqlArchivedTrackerJobIds, [7, 8, 12]);
     assert.deepEqual(snap.sqlArchivedAnswerRunJobIds, [7]);
   } finally {
