@@ -41,6 +41,8 @@ const RELEASED_COLUMNS: Record<string, string> = {
   application_needs_you: "application_id attempt field_key task_id",
   answer_approvals: "id profile_id revision value",
   application_origins: "application_id origin",
+  application_own_send_reports:
+    "id application_id outcome_id reported_at report_json before_json undone_at correction_json",
   application_receipt_checks: "application_id attempt",
   application_mailbox_receipts:
     "application_id attempt result received_at checked_at",

@@ -57,6 +57,7 @@ import {
   APPLICATION_SCHEMA,
   STOPPED_WITHOUT_RECORDED_REASON,
 } from "./application-schema";
+import { OWN_SEND_REPORT_SCHEMA } from "./own-send-report-schema";
 import { SEEN_CARDS_SCHEMA } from "./seen-cards";
 import { LISTING_CARD_EVIDENCE_SCHEMA } from "./listing-card-evidence";
 import { RESUME_SOURCE_REFS_SCHEMA } from "./resume-source-refs";
@@ -2060,6 +2061,7 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   SEARCHES,
   RESUMES,
   APPLICATION_SCHEMA,
+  OWN_SEND_REPORT_SCHEMA,
   SEEN_CARDS_SCHEMA,
   LISTING_CARD_EVIDENCE_SCHEMA,
   TRACKER_SCHEMA,

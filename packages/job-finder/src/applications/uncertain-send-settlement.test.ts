@@ -800,6 +800,96 @@ function ledgerFixture(env: Awaited<ReturnType<typeof setupUnmockedEnv>>) {
   return insertKeyAndOutcome;
 }
 
+it("the person's own send on a Blocked row, reported through the service, is taken back with the ledger untouched and nothing started", async () => {
+  const env = await setupUnmockedEnv({
+    rawPage: makeRawPage(),
+    aiClient: scriptedAiClient([]),
+  });
+  env.applications.applyJobs({ selection: { ids: env.ids } });
+  const row = env.applications.claimNext()!;
+  // A send of ours the site refused, under a real, used key, then the
+  // hand-off to the person's own browser.
+  const refused = ledgerFixture(env)(row.id, row.jobId, row.attempt, {
+    key: "refused_send",
+    outcome: "not_submitted",
+    at: "2026-12-01T10:00:00.000Z",
+    origin: "https://replica.test",
+    safePath: "/jobs/0/apply",
+  });
+  env.jobs
+    .sql(
+      "UPDATE applications SET submission_outcome_id = ?, submission_outcome_json = ? WHERE id = ?",
+    )
+    .run(refused.id, JSON.stringify(refused), row.id);
+  const step = env.applications.needsYou.request({
+    applicationId: row.id,
+    attempt: row.attempt,
+    fieldKey: "own_browser",
+    key: "own_browser",
+    kind: "other",
+    scope: { siteOrigin: "https://replica.test" },
+    prompt: "Finish this application in your own browser.",
+    input: "text",
+    options: [],
+    blockedUrl: "https://replica.test/jobs/0/apply",
+    pageUrl: "https://replica.test/jobs/0/apply",
+  });
+  expect(step.status).toBe("needs_you");
+  env.applications.block(
+    row.id,
+    row.attempt,
+    "Finish this application in your own browser.",
+  );
+  const picture = () => ({
+    application: env.jobs
+      .sql("SELECT * FROM applications WHERE id = ?")
+      .get(row.id),
+    job: env.jobs
+      .sql("SELECT stage, stage_at, apply_url FROM jobs WHERE id = ?")
+      .get(row.jobId),
+    tracker: env.jobs
+      .sql(
+        "SELECT status, status_at, applied_at, archived_at FROM tracker WHERE job_id = ?",
+      )
+      .get(row.jobId),
+    tasks: env.jobs
+      .sql(
+        `SELECT t.id, t.resolved_at FROM application_needs_you n
+          JOIN needs_you t ON t.id = n.task_id WHERE n.application_id = ?`,
+      )
+      .all(row.id),
+    keys: env.jobs.sql("SELECT * FROM send_keys ORDER BY id").all(),
+    outcomes: env.jobs.sql("SELECT * FROM send_outcomes ORDER BY id").all(),
+  });
+  const before = picture();
+  expect(env.applications.getApplication(row.id)?.state).toBe("blocked");
+  expect(before.tasks).toMatchObject([{ resolved_at: null }]);
+
+  expect(await env.service.reportSendByPerson(row.id, true)).toBe(true);
+
+  const reported = picture();
+  expect(env.applications.getApplication(row.id)?.state).toBe("submitted");
+  expect(reported.job).toMatchObject({ stage: "applied" });
+  // Their word on the row only: the refused send keeps its key and record.
+  expect(reported.keys).toEqual(before.keys);
+  expect(reported.outcomes).toEqual(before.outcomes);
+  expect(env.applications.ownSendReport(row.id)).toEqual({ undoable: true });
+
+  expect(env.applications.undoOwnSendReport(row.id)).toEqual({ undone: true });
+
+  expect(picture()).toEqual(before);
+  expect(env.applications.getApplication(row.id)).toMatchObject({
+    state: "blocked",
+    error: "Finish this application in your own browser.",
+  });
+  expect(env.applications.getSubmissionReceipt(row.id)?.id).toBe(refused.id);
+  // Neither the report nor its Undo asked to send, pressed or clicked.
+  expect(env.authorizeSending).not.toHaveBeenCalled();
+  expect(env.executeExactlyOneFinalAction).not.toHaveBeenCalled();
+  expect(env.clickElement).not.toHaveBeenCalled();
+  expect(env.applications.claimNext()).toBeNull();
+});
+
 it.each([true, false])(
   "settles siblings only after the selected confirmation is durable (dangling pointer %s)",
   async (danglingPointer) => {
