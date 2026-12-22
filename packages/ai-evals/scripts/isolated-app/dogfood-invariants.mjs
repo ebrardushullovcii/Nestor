@@ -23429,6 +23429,13 @@ export async function runGateF_RestartPersistence({
       await setWindowContentSize(activeApp, activePage, 1280, 720).catch(() => {});
       await ensureAssistantClosed(activePage).catch(() => {});
       await navTo(activePage, "Shortlisted").catch(() => {});
+      // Shortlisted reopens on the tab last used, which can be an empty
+      // Approved. The ready resumes counted above are in To review.
+      await activePage
+        .locator('main [data-tab-count="to_review"]')
+        .first()
+        .click({ timeout: 5_000 })
+        .catch(() => {});
       // Wait for Shortlisted's resume pane to hydrate on cold relaunch (on Windows
       // with a 450MB+ real SQLite DB, hydration can exceed 350ms, and unapproved
       // Aggressive drafts intentionally default to the Changes tab until Resume is
@@ -23470,6 +23477,8 @@ export async function runGateF_RestartPersistence({
                 .querySelector("main [data-resume-page-count]")
                 ?.textContent?.trim() ?? "";
             let iframeMeasuredPages = null;
+            let iframePageHeight = null;
+            let cutOffPx = 0;
             try {
               const doc = visibleIframe?.contentDocument;
               const pageEl = doc?.querySelector(".page") ?? doc?.body ?? null;
@@ -23482,6 +23491,13 @@ export async function runGateF_RestartPersistence({
                   iframeMeasuredPages = Math.max(
                     1,
                     Math.ceil((measuredHeight - 8) / 1056),
+                  );
+                  iframePageHeight = measuredHeight;
+                  // The frame never scrolls, so anything past its own height
+                  // cannot be reached.
+                  cutOffPx = Math.max(
+                    0,
+                    Math.round(measuredHeight - visibleIframe.offsetHeight),
                   );
                 }
               }
@@ -23509,6 +23525,8 @@ export async function runGateF_RestartPersistence({
               canvasText,
               pageCountText,
               iframeMeasuredPages,
+              iframePageHeight,
+              cutOffPx,
             };
           })
           .catch(() => ({
@@ -23538,6 +23556,8 @@ export async function runGateF_RestartPersistence({
           canvasText: coldSnap.canvasText,
           pageCountText: coldSnap.pageCountText,
           iframeMeasuredPages: coldSnap.iframeMeasuredPages,
+          iframePageHeight: coldSnap.iframePageHeight,
+          cutOffPx: coldSnap.cutOffPx,
         }),
       };
     }

@@ -521,8 +521,19 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
             const updateJob = cloneDb.prepare(
               "UPDATE jobs SET stage = 'shortlisted', stage_at = ? WHERE id = ?",
             );
+            // A resume in To review has not been approved yet. An approval kept
+            // from an earlier shortlisting would open it on Resume instead of
+            // Changes, and hide faults of a page that loads behind Changes.
+            const awaitApproval = cloneDb
+              .prepare("SELECT 1 FROM pragma_table_info('resumes') WHERE name = 'approved_at'")
+              .get()
+              ? cloneDb.prepare(
+                  "UPDATE resumes SET approved_at = NULL WHERE job_id = ? AND level = 'aggressive'",
+                )
+              : null;
             for (const pick of picks) {
               updateJob.run(nowMs, pick.id);
+              awaitApproval?.run(pick.id);
               clonePromotedShortlisted.push({
                 id: pick.id,
                 company: pick.company,

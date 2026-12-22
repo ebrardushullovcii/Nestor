@@ -3647,6 +3647,34 @@ test("cross-screen needs_approval count parity and cold Shortlisted first-paint 
   assert.equal(falseOnePage.ok, false);
   assert.ok(falseOnePage.issues.some((i) => i.kind === "cold_shortlisted_page_count_mismatch"));
 
+  const opened = {
+    applicable: true,
+    firstRowHasReadyDraft: true,
+    hasIframe: true,
+    canvasText: "",
+  };
+  // A page loaded behind Changes, shown with only its first sheet.
+  const cutOff = evaluateColdShortlistedFirstPaint({
+    ...opened,
+    pageCountText: "1 page",
+    iframeMeasuredPages: 3,
+    iframePageHeight: 2146,
+    cutOffPx: 1090,
+  });
+  assert.deepEqual(
+    cutOff.issues.map((i) => i.kind),
+    ["cold_shortlisted_page_cut_off", "cold_shortlisted_page_count_mismatch"],
+  );
+  // One printed page that runs a few lines longer on screen, all of it shown.
+  const looserOnScreen = evaluateColdShortlistedFirstPaint({
+    ...opened,
+    pageCountText: "1 page",
+    iframeMeasuredPages: 2,
+    iframePageHeight: 1100,
+    cutOffPx: 0,
+  });
+  assert.equal(looserOnScreen.ok, true);
+
   // Regression: catch raw colon evidence IDs in assumption text without flagging prose
   const leakHits = scanForRawDevText(
     "supported by 7+ years overall (profile:yearsExperience, 2019-01 to present timeline)",
