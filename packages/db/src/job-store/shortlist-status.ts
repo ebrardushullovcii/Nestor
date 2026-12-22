@@ -212,8 +212,21 @@ export const shortlistStatusJoins = (job: string) => `LEFT JOIN resumes r ON r.j
 
 export const CAN_APPLY_TO_SELECTION = `(${HAS_APPLY_READY_RESUME}) AND ${CAN_QUEUE_BULK_APPLICATION}`;
 
+/**
+ * What a press on "Apply to all" takes now, for a job `j`: one Apply can
+ * take, at an employer no open Needs you item holds back. The employer test
+ * is Apply's own, asked through `_employer_holds_apply`
+ * (employer-needs-you.ts), and reads its rows again only after a write. A
+ * count of these and the list it opens are the same jobs, and a bulk Apply
+ * that skips employers that need you queues exactly them.
+ */
+export const APPLY_TAKES_NOW = `(${CAN_APPLY_TO_SELECTION})
+  AND NOT _employer_holds_apply(j.id, j.company,
+    (SELECT total_changes() || ':' || data_version FROM pragma_data_version))`;
+
 export function shortlistCondition(status: ShortlistStatus) {
   if (status === "can_apply") return { clause: CAN_APPLY_TO_SELECTION, params: [] };
+  if (status === "apply_now") return { clause: APPLY_TAKES_NOW, params: [] };
   return {
     clause: `EXISTS (SELECT 1 FROM jobs s
       ${shortlistStatusJoins("s")}

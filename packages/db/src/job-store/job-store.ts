@@ -50,6 +50,7 @@ import {
 import { readFitHistory, recordFitChange } from "./fit-history";
 import { selectedFitIds } from "./selected-fit";
 import { registerReviewCache, releaseReviewCache } from "./saved-job-review";
+import { registerEmployerHold } from "./employer-needs-you";
 import { registerShortlistReads } from "./shortlist-status";
 import { countSentInAll, registerApplicationStatus } from "./status";
 import {
@@ -493,6 +494,7 @@ export function openJobStore(
     registerReviewCache(statements, db);
     registerFitCountsCache(statements, db);
     registerShortlistReads(db);
+    registerEmployerHold(db, statements);
     registerApplicationStatus(db, statements);
     migrateHideOwners(statements);
     return statements;
@@ -1152,6 +1154,7 @@ export { readProfileWithRevision } from "./profile-workspace";
 export { createJobFinderRepository } from "./repository";
 export {
   buildEmployerNeedsYouSummaryForJob,
+  employerHoldsApply,
   readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
   summarizeEmployerNeedsYouRows,

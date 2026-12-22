@@ -25,6 +25,8 @@ import { expect, it, onTestFinished } from "vitest";
 import { createActivityStore } from "./activity";
 import { createApplicationStore } from "./applications";
 import {
+  buildEmployerNeedsYouSummaryForJob,
+  employerHoldsApply,
   readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
 } from "./employer-needs-you";
@@ -966,6 +968,87 @@ it("calls a send the ledger has confirmed sent on every reading", () => {
       .rows.map((row) => row.jobId),
   ).toEqual([2]);
   expect(store.stageCounts().sentInAll).toBe(1);
+});
+
+it("opens from Home's Apply step exactly the approved jobs it counted", () => {
+  const store = open([
+    { name: "skipped, then approved again", state: "stopped", disposition: "skipped", error: "Skipped.", lane: "not_sent", reason: "skipped" },
+    { name: "a send still to check", state: "uncertain", receipt: "uncertain", lane: "unconfirmed", reason: "check_send" },
+    { name: "waiting on a question", state: "needs_you", items: [{}], lane: "needs_you", reason: "question" },
+  ]);
+  // Two more jobs with no application yet: one at the employer whose other
+  // application waits on that question, one somewhere else.
+  for (const [id, company] of [[4, "Company 3"], [5, "Company 5"]] as const)
+    store
+      .sql(
+        `INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url)
+         VALUES (?, 'shortlisted', 1, ?, ?, 'Remote', 0, 0, 'Board', ?)`,
+      )
+      .run(id, `Role ${id}`, company, `https://board.test/${id}`);
+  approveOriginalResumesForTests(store, [1, 2, 3, 4, 5]);
+
+  const approved = JobFilterSchema.parse({ stage: "resume" });
+  const takesNow = JobFilterSchema.parse({ stage: "resume", shortlistStatus: "apply_now" });
+  const listed = () =>
+    store
+      .listJobs({ ...takesNow, limit: 50 })
+      .rows.map((row) => row.id)
+      .sort((a, b) => a - b);
+  // Five approved jobs, two of which "Apply to all" takes now: not the send
+  // still to check, not the one waiting on its question, and not the other
+  // role at that employer.
+  expect(store.countJobs(approved)).toBe(5);
+  expect(listed()).toEqual([1, 5]);
+  expect(store.countJobs(takesNow)).toBe(2);
+  expect(createHomeStore(store).summary({ utcOffsetMinutes: 0 }).readyToApply).toBe(2);
+  // The short employer test agrees with the one bulk Apply reports by.
+  const holding = readEmployerRowsHoldingApply(store);
+  for (const [id, company] of [[1, "Company 1"], [4, "Company 3"], [5, "Company 5"]] as const)
+    expect([id, employerHoldsApply(holding, id, company)]).toEqual([
+      id,
+      buildEmployerNeedsYouSummaryForJob(holding, id, company) !== null,
+    ]);
+
+  // And a press on "Apply to all" queues exactly those.
+  const result = createApplicationStore(store).applyJobs({
+    selection: { filter: approved, except: [] },
+    bulk: true,
+    skipEmployersWithOpenNeedsYou: true,
+  });
+  expect([...result.queuedJobIds].sort((a, b) => a - b)).toEqual([1, 5]);
+  expect(result.skipped.map((skip) => [skip.jobId, skip.reason])).toEqual([
+    [4, "employer_needs_you"],
+  ]);
+  // Nothing is left for the step to count, and the filter is empty with it.
+  expect(listed()).toEqual([]);
+  expect(createHomeStore(store).summary({ utcOffsetMinutes: 0 }).readyToApply).toBe(0);
+});
+
+it("counts each stage within the search a stage chip keeps", () => {
+  // A stage chip keeps the search, the company and the tag. Its number must
+  // be the rows it then lists, not every application in that stage.
+  const store = open(CASES);
+  const tracker = createTrackerStore(store);
+  const company = `Company ${CASES.findIndex((entry) => entry.name === "an open question") + 1}`;
+  const all = tracker.list({ limit: 1 });
+  expect(all.matchingCounts).toEqual(all.counts);
+  expect(all.counts.needs_you).toBeGreaterThan(3);
+  store.sql("INSERT INTO tracker_tags (job_id, tag) VALUES (1, 'keep'), (30, 'keep'), (40, 'keep')").run();
+  for (const scope of [{ company }, { text: "Role 2" }, { tag: "keep" }, { company, text: "Role" }]) {
+    const page = tracker.list({ ...scope, limit: 1 });
+    // The whole-profile counts stay what they were.
+    expect(page.counts).toEqual(all.counts);
+    let listed = 0;
+    for (const filter of trackerFilterStatusValues) {
+      const rows = [...tracker.each({ ...scope, statuses: [filter] })];
+      expect([scope, filter, rows.length]).toEqual([scope, filter, page.matchingCounts![filter]]);
+      listed += rows.length;
+    }
+    expect(listed).toBe(page.total);
+    expect(listed).toBeGreaterThan(0);
+  }
+  // One of several waiting applications is at this employer.
+  expect(tracker.list({ company, limit: 1 }).matchingCounts!.needs_you).toBe(1);
 });
 
 it("keeps an archived application out of Shortlisted and Home", () => {

@@ -17,10 +17,6 @@ import {
 
 import type { JobStore } from "./job-store";
 import {
-  buildEmployerNeedsYouSummaryForJob,
-  readEmployerRowsHoldingApply,
-} from "./employer-needs-you";
-import {
   SCHEDULE_NOT_PASSED_SQL,
   readStageCounts,
   scheduleNotPassedParams,
@@ -29,7 +25,7 @@ import {
 import { readNeedsYouWorkload } from "./needs-you-bulk";
 import { createResumeStore } from "./resumes";
 import {
-  CAN_QUEUE_BULK_APPLICATION,
+  APPLY_TAKES_NOW,
   SHORTLIST_STATUS,
   shortlistStatusJoins,
 } from "./shortlist-status";
@@ -252,25 +248,13 @@ export function createHomeStore(store: JobStore) {
         `SELECT COUNT(*) AS n FROM tracker t WHERE ${SCHEDULE_NEEDS_A_DATE}`,
       );
 
-      // Match Shortlisted > Approved's default bulk-apply count by excluding
-      // approved jobs at employers with open non-archived Needs you tasks.
-      const openEmployerRows = readEmployerRowsHoldingApply(store);
-      const bulkReadyCandidates = sql(
-        `SELECT j.id, j.company FROM jobs j JOIN resumes r ON r.job_id = j.id
-         WHERE j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL
-           AND ${CAN_QUEUE_BULK_APPLICATION}`,
-      ).all() as Array<{ id: number; company: string }>;
-      const readyToApply =
-        openEmployerRows.length === 0
-          ? bulkReadyCandidates.length
-          : bulkReadyCandidates.filter(
-              (candidate) =>
-                !buildEmployerNeedsYouSummaryForJob(
-                  openEmployerRows,
-                  candidate.id,
-                  candidate.company,
-                ),
-            ).length;
+      // What a press on "Apply to all" in Shortlisted > Approved takes now.
+      // Counted by the filter Home's step opens, so the step lists exactly
+      // the jobs it counted: the ones Apply can take, without those at an
+      // employer an open Needs you item holds back.
+      const readyToApply = count(
+        `SELECT COUNT(*) AS n FROM jobs j WHERE j.stage = 'resume' AND ${APPLY_TAKES_NOW}`,
+      );
 
       return {
         jobs,

@@ -655,9 +655,9 @@ export function nextSteps(
       count: summary.readyToApply,
       text: `Apply to ${plural(summary.readyToApply, "approved job")}`,
       action: "Apply",
-      // The whole Approved tab: readyToApply also counts jobs approved again
-      // after an Apply skip, which the approved_ready filter leaves out.
-      to: shortlistedViewHref({ tab: "approved" }),
+      // Exactly the jobs counted: what "Apply to all" takes now, which
+      // leaves out a send still to check and an employer Needs you holds.
+      to: shortlistedViewHref({ tab: "approved", shortlistStatus: "apply_now" }),
     });
   if (summary.jobs.found > 0)
     steps.push({

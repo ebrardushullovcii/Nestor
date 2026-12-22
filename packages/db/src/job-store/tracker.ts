@@ -196,6 +196,17 @@ const LANE_OF_FILTER_ENTRIES = Object.entries(TRACKER_FILTER_OF_LANE) as [
   TrackerFilterStatus,
 ][];
 
+/**
+ * The status filter a tracker row `t` is listed under: its stored hiring
+ * stage once sent, its lane's filter until then. A confirmed send whose
+ * tracker row never moved on is Applied like the rest.
+ */
+const FILTER_OF_ROW = `CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE ${LANE_SQL}
+    WHEN 'sent' THEN 'applied' ${LANE_OF_FILTER_ENTRIES.map(
+      ([lane, filter]) => `WHEN '${lane}' THEN '${filter}'`,
+    ).join(" ")} END
+  ELSE t.status END`;
+
 /** Sends whose time of the original press a correction or check never changes. */
 const TRIED_REASONS: ReadonlySet<ApplicationReason> = new Set([
   "check_send",
@@ -321,6 +332,39 @@ export function createTrackerStore(store: JobStore) {
       result[filter] = applications.lanes[lane];
     // A confirmed send whose tracker row never moved on is Applied like the rest.
     result.applied += applications.lanes.sent - atSentStage;
+    return result;
+  };
+
+  /**
+   * The counts among the unarchived applications matching a company, tag and
+   * text: what each stage chip opens while those stay set. Each row is asked
+   * for its status once.
+   */
+  const countsMatching = (
+    query: TrackerFilter,
+    now: number,
+  ): TrackerStatusCounts => {
+    const result = Object.fromEntries(
+      trackerFilterStatusValues.map((status) => [status, 0]),
+    ) as TrackerStatusCounts;
+    const within = toFilterSql(
+      {
+        ...query,
+        archived: false,
+        statuses: [],
+        activity: null,
+        due: false,
+        quietForDays: null,
+      },
+      now,
+    );
+    for (const row of sql(
+      fixedPlan(`SELECT ${FILTER_OF_ROW} AS filter, COUNT(*) AS n
+        FROM tracker t JOIN jobs j ON j.id = t.job_id
+        LEFT JOIN applications a ON a.job_id = t.job_id
+        WHERE ${within.where} GROUP BY 1`),
+    ).all(...within.params) as { filter: TrackerFilterStatus; n: number }[])
+      result[row.filter] = row.n;
     return result;
   };
 
@@ -660,6 +704,12 @@ export function createTrackerStore(store: JobStore) {
         total,
         totalCapped: false,
         counts: statusCounts,
+        // A stage chip keeps the search, company and tag, so its number is
+        // counted within them: it opens exactly the rows it counted.
+        matchingCounts:
+          query.company?.trim() || query.tag || query.text.trim()
+            ? countsMatching(query, now)
+            : statusCounts,
         archivedCount: archivedCount(),
       };
     },

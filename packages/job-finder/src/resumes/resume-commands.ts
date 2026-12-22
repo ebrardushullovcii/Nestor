@@ -1,6 +1,7 @@
 import {
   buildEmployerNeedsYouSummaryForJob,
   createResumeStore,
+  employerHoldsApply,
   readApplicationStatuses,
   readEmployerRowsHoldingApply,
   type JobStore,
@@ -369,9 +370,22 @@ export function createResumeCommandReads(
           return a.company.localeCompare(b.company);
         },
       );
+      // What a press on "Apply to all" takes now, within this search
+      // whatever status is picked: the `apply_now` filter's own rows.
+      const applyNow = query.shortlistStatus
+        ? resumes
+            .listBulkApplyReadyCompanies({ ...query, shortlistStatus: undefined })
+            .filter(
+              (candidate) =>
+                !employerHoldsApply(openEmployerRows, candidate.id, candidate.company),
+            ).length
+        : unblockedBulkCount;
       return {
         ...page,
-        statusCounts: resumes.statusCounts(query),
+        statusCounts: {
+          ...resumes.statusCounts(query),
+          ...(applyNow > 0 ? { apply_now: applyNow } : {}),
+        },
         readyResumeCount: resumes.countReady(query),
         readyAggressiveResumeCount: resumes.countReadyAggressive(query),
         resumeRetryCounts: resumes.retryCounts(query),

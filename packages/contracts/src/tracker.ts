@@ -297,7 +297,14 @@ export interface TrackerPage {
   /** Rows matching the full filter across all pages. */
   total: number;
   totalCapped: boolean;
+  /** Every unarchived application by status, whatever this query searches for. */
   counts: TrackerStatusCounts;
+  /**
+   * The same counts among the applications that match this query's company,
+   * tag and text: what each stage opens while those stay set. Equal to
+   * `counts` when none of the three is set.
+   */
+  matchingCounts?: TrackerStatusCounts;
   /** Total archived applications (receipts, history and artifacts preserved). */
   archivedCount?: number;
 }

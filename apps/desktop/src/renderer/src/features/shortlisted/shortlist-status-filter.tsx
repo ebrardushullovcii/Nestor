@@ -3,6 +3,7 @@ import { useState } from "react";
 
 const labels: Record<ShortlistStatus, string> = {
   can_apply: "Available to Apply",
+  apply_now: "Ready to apply now",
   needs_approval: "Needs approval",
   approved_ready: "Approved, not started",
   needs_you: "Needs you",
@@ -81,8 +82,13 @@ export function ShortlistStatusFilter({
     >
       <option value="">All statuses</option>
       {option("can_apply")}
+      {/* What "Apply to all" takes: available, and not at an employer with
+          an open Needs you item. */}
+      {option("apply_now")}
       <optgroup label="Current status">
-        {statuses.filter((key) => key !== "can_apply").map(option)}
+        {statuses
+          .filter((key) => key !== "can_apply" && key !== "apply_now")
+          .map(option)}
       </optgroup>
     </select>
   );

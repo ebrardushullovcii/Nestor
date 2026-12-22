@@ -79,7 +79,11 @@ export interface HomeSummary {
   resumes: { writing: number; toReview: number; failed: number };
   /** Structured Shortlisted status and retry counts for both tabs. */
   shortlisted?: HomeShortlistedSummary;
-  /** Approved resumes not yet handed to Apply. */
+  /**
+   * The approved jobs a press on "Apply to all" takes now: the ones Apply
+   * can take, without those at an employer an open Needs you item holds
+   * back. The `apply_now` filter on Shortlisted's Approved tab lists them.
+   */
   readyToApply: number;
   /**
    * Applications by where they stand, each number named by what it counts:
