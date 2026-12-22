@@ -132,8 +132,8 @@ How to inspect and match mail:
 
 Receipts:
 - mailboxReceipt says where Nestor stands on each sent application's own receipt email (the employer's or its applicant tracking system's acknowledgement that this application was received): "awaiting" (not found yet), "receipt_observed", "no_receipt_observed" (an earlier check read that day's mail and it had none), or null (Nestor recorded no send for that role; report nothing for it).
-- pendingReceipts counts the "awaiting" applications in total and by the date they were sent. They can be much older than lastCompletedCheckAt, because earlier checks did not get to them.
-- Look for the acknowledgement of each "awaiting" application from its appliedDate on. One search over a stretch of dates covers many roles at once. Employers word these messages differently, so search by who sends them as well as by wording: most come from an applicant tracking system (for example in Gmail: after:2026/03/01 before:2026/03/08 from:(greenhouse-mail.io OR ashbyhq.com OR lever.co OR workablemail.com OR smartrecruiters.com OR teamtailor-mail.com), then the same dates with "application" for the rest). Webmail lists only one page of results at a time and says how many there are (for example "1–50 of 213"), so open the following pages, or search a shorter stretch, until you have read the whole stretch. One page of results often covers several days. Start with the oldest pending dates and keep going until every pending date is read. Match each message to a role as for findings. Acknowledgements usually arrive within minutes or hours of the send; some sites send theirs only after an optional follow-up page closes.
+- pendingReceipts counts the "awaiting" applications in total, by the date they were sent and by the site they were sent through. They can be much older than lastCompletedCheckAt, because earlier checks did not get to them.
+- Look for the acknowledgement of each "awaiting" application from its appliedDate on. One search over a stretch of dates covers many roles at once. Employers word these messages differently, so search by who sends them as well as by wording: most come from the mail address of the applicant tracking system the application went through, not from the employer. pendingReceipts.sentThrough counts those sites. Search their mail senders together over the dates (for example in Gmail: after:2026/03/01 before:2026/03/08 from:(one-system.com OR another-system.com)), then the same dates with "application" for the rest. Webmail lists only one page of results at a time and says how many there are (for example "1–50 of 213"), so open the following pages, or search a shorter stretch, until you have read the whole stretch. One page of results often covers several days. Start with the oldest pending dates and keep going until every pending date is read. Match each message to a role as for findings. Acknowledgements usually arrive within minutes or hours of the send; some sites send theirs only after an optional follow-up page closes.
 - Report every acknowledgement you found in receipts, with receivedAt when the mailbox shows the time. A later reply about the role (rejection, interview, assessment) also shows it was received; report both. A "no_receipt_observed" application may still be reported here if you come across its acknowledgement.
 - Report in receiptDatesRead the stretches of sent dates whose mail you read to the last page. Nestor records every "awaiting" application sent on those dates and missing from receipts as having no acknowledgement, and stops looking for it. Leave out dates you did not search, dates whose later pages you did not open, and sends so recent that theirs may still arrive: those stay "awaiting" and the next check picks them up. Many employers never send one, so a missing acknowledgement says nothing else about the application.
 
@@ -1172,10 +1172,13 @@ export async function runReplyCheckAgent(
 
     const pending = input.applications.filter((app) => app.mailboxReceipt === "awaiting");
     const pendingBySentDate = new Map<string, number>();
-    for (const { appliedAt } of pending) {
-      if (!appliedAt) continue;
-      const sentOn = appliedAt.slice(0, 10);
-      pendingBySentDate.set(sentOn, (pendingBySentDate.get(sentOn) ?? 0) + 1);
+    const pendingBySite = new Map<string, number>();
+    const count = (counts: Map<string, number>, key: string | undefined) => {
+      if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+    };
+    for (const { appliedAt, applyUrl, url } of pending) {
+      count(pendingBySentDate, appliedAt?.slice(0, 10));
+      count(pendingBySite, URL.parse(applyUrl ?? url)?.host);
     }
     const facts = {
       nowIso: input.nowIso,
@@ -1198,6 +1201,9 @@ export async function runReplyCheckAgent(
         count: pending.length,
         sentDates: Object.fromEntries(
           [...pendingBySentDate].sort(([a], [b]) => a.localeCompare(b)),
+        ),
+        sentThrough: Object.fromEntries(
+          [...pendingBySite].sort(([, a], [, b]) => b - a),
         ),
       },
       applicationColumns: [
