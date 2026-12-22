@@ -10,6 +10,7 @@ import { REPLY_SCHEDULE_SCHEMA } from "./reply-schedule";
 import { ACTIVITY_CONTROL_SCHEMA } from "./activity-control";
 import { SEND_GUARDS_SCHEMA } from "./send-guards";
 import { SENT_POSTING_INDEX_SCHEMA } from "./sent-postings";
+import { SEND_REVIEW_REVISION_SCHEMA } from "./application-send-review";
 import { PREPARED_FORMS_SCHEMA } from "./prepared-forms";
 /**
  * The Job Finder store: one SQLite file, one row per job.
@@ -2086,5 +2087,6 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   LEGACY_WORKSPACE_SCHEMA,
   JOB_STORE_DEDUPE_TRIGGERS,
   SENT_POSTING_INDEX_SCHEMA,
+  SEND_REVIEW_REVISION_SCHEMA,
   POSTING_FACTS_INDEX_SCHEMA,
 ];

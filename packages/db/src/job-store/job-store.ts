@@ -51,6 +51,7 @@ import { readFitHistory, recordFitChange } from "./fit-history";
 import { selectedFitIds } from "./selected-fit";
 import { registerReviewCache, releaseReviewCache } from "./saved-job-review";
 import { registerShortlistReads } from "./shortlist-status";
+import { registerApplicationStatus } from "./status";
 import {
   CHANGE_ID_LIMIT,
   writeMove,
@@ -490,6 +491,7 @@ export function openJobStore(
     registerReviewCache(statements, db);
     registerFitCountsCache(statements, db);
     registerShortlistReads(db);
+    registerApplicationStatus(db, statements);
     migrateHideOwners(statements);
     return statements;
   });

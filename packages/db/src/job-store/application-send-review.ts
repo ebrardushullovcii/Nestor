@@ -43,40 +43,48 @@ export interface SendReview {
 const REVIEW_STATES = "('stopped','failed','uncertain')";
 export const REVIEWABLE_APPLICATION = `submitted_at IS NULL AND state IN ${REVIEW_STATES}`;
 
-/** Updating the running form's journal changes sent posting URLs, but cannot
- * change which presses need review. Track just the review inputs. As with
- * sentPostingRevision, TEMP writes roll back and data_version covers peers. */
-function reviewRevision(sql: Statements) {
-  if (
-    !sql(`SELECT 1 FROM sqlite_temp_master WHERE type='trigger'
-    AND name='send_review_applications_update'`).get()
-  ) {
-    // Raw ledger readers without store schema tracking always read through.
-    if (sentPostingRevision(sql) === undefined) return undefined;
-    sql(
-      "CREATE TEMP TABLE IF NOT EXISTS send_review_revision (revision INTEGER NOT NULL)",
-    ).run();
-    sql("DELETE FROM temp.send_review_revision").run();
-    sql(
-      "INSERT INTO temp.send_review_revision VALUES (total_changes()+1)",
-    ).run();
-    for (const table of ["send_keys", "send_outcomes", "applications"]) {
-      for (const event of ["insert", "delete", "update"]) {
-        const action =
-          table === "applications" && event === "update"
-            ? `UPDATE OF id, rowid, _rowid_, oid, job_id, attempt, state, submitted_at,
+const REVIEW_TRIGGERS = ["send_keys", "send_outcomes", "applications"]
+  .flatMap((table) =>
+    ["insert", "delete", "update"].map((event) => {
+      const action =
+        table === "applications" && event === "update"
+          ? `UPDATE OF id, rowid, _rowid_, oid, job_id, attempt, state, submitted_at,
               submission_outcome_id, submission_outcome_json ON main.applications
             WHEN OLD.state IN ${REVIEW_STATES} OR NEW.state IN ${REVIEW_STATES}
               OR OLD.id != NEW.id OR OLD.job_id != NEW.job_id
               OR OLD.submission_outcome_id IS NOT NEW.submission_outcome_id`
-            : `${event} ON main.${table}`;
-        sql(`CREATE TEMP TRIGGER IF NOT EXISTS send_review_${table}_${event}
+          : `${event} ON main.${table}`;
+      return `DROP TRIGGER IF EXISTS temp.send_review_${table}_${event};
+        CREATE TEMP TRIGGER send_review_${table}_${event}
           AFTER ${action} BEGIN
             UPDATE send_review_revision SET revision = total_changes()+1;
-          END`).run();
-      }
-    }
-  }
+          END;`;
+    }),
+  )
+  .join("\n");
+
+/**
+ * Updating the running form's journal changes sent posting URLs, but cannot
+ * change which presses need review. Track just the review inputs. As with
+ * sentPostingRevision, TEMP writes roll back and data_version covers peers.
+ * Installed with the schema, never on first read: the status rule reads the
+ * reviews from inside a running query, where nothing may be created.
+ */
+export const SEND_REVIEW_REVISION_SCHEMA = `
+  CREATE TEMP TABLE IF NOT EXISTS send_review_revision (revision INTEGER NOT NULL);
+  DELETE FROM temp.send_review_revision;
+  INSERT INTO temp.send_review_revision VALUES (total_changes()+1);
+  ${REVIEW_TRIGGERS}
+`;
+
+function reviewRevision(sql: Statements) {
+  // Raw ledger readers without store schema tracking always read through.
+  if (
+    sentPostingRevision(sql) === undefined ||
+    !sql(`SELECT 1 FROM sqlite_temp_master WHERE type='trigger'
+      AND name='send_review_applications_update'`).get()
+  )
+    return undefined;
   return String(
     sql(`SELECT revision || ':' || data_version AS version
     FROM temp.send_review_revision, pragma_data_version`).get()!.version,

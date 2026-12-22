@@ -1,0 +1,407 @@
+import {
+  AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
+  AI_ACCESS_MESSAGES,
+  APPLICATION_NOT_SENT_BY_PERSON,
+  APPLICATION_STOP_REASONS,
+  NESTOR_REQUEST_REJECTED_MESSAGE,
+  SubmissionOutcomeRecordSchema,
+  applicationLaneValues,
+  laneOfReason,
+  type ApplicationLane,
+  type ApplicationReason,
+} from "@nestor/contracts";
+import { expect, it, onTestFinished } from "vitest";
+
+import { openJobStore, type JobStore } from "./job-store";
+import {
+  APPLICATION_STATUS_VIEW,
+  NEEDS_YOU_ITEM_IS_OPEN_WORK,
+  jobIdsInLanes,
+  readApplicationStatus,
+  readApplicationStatusCounts,
+  readApplicationStatuses,
+} from "./status";
+
+/**
+ * The status rule against a real store. Each row is one application as the
+ * store would hold it; the table says which lane, reason and `live` it gets.
+ */
+
+type Resume = {
+  level?: "original" | "tailored" | "aggressive";
+  state?: "queued" | "writing" | "ready" | "failed";
+  approved?: boolean;
+};
+
+interface Item {
+  kind?: "question" | "sign_in" | "captcha" | "mfa" | "other";
+  parked?: boolean;
+  /** Linked to an earlier attempt than the application's current one. */
+  earlierAttempt?: boolean;
+  /** A handoff to the person's own browser. */
+  ownBrowser?: boolean;
+}
+
+interface Case {
+  name: string;
+  stage?: "found" | "hidden" | "shortlisted" | "resume" | "applied";
+  hideOwner?: "person" | "closed_listing";
+  /** Null: a tracker row with no Apply run. */
+  state:
+    | "queued"
+    | "running"
+    | "needs_you"
+    | "ready"
+    | "submitting"
+    | "submitted"
+    | "stopped"
+    | "failed"
+    | "uncertain"
+    | null;
+  disposition?: "skipped" | "blocked";
+  closed?: boolean;
+  error?: string;
+  resume?: Resume | null;
+  items?: Item[];
+  /** `pending`: Nestor checks the send. Otherwise how the check ended. */
+  receiptCheck?: "pending" | "stopped" | "failed";
+  /** The send record kept on the row. */
+  receipt?: "uncertain" | "email_code" | "not_sent";
+  trackerStatus?: string;
+  archived?: boolean;
+  sitePaused?: boolean;
+  lane: ApplicationLane;
+  reason: ApplicationReason;
+}
+
+const READY: Resume = { level: "tailored", state: "ready" };
+
+const CASES: Case[] = [
+  // Sent.
+  { name: "a confirmed send", stage: "applied", state: "submitted", lane: "sent", reason: "sent" },
+  { name: "marked applied by hand, no Apply run", stage: "applied", state: null, trackerStatus: "applied", lane: "sent", reason: "sent" },
+  { name: "sent and the employer replied", stage: "applied", state: "submitted", trackerStatus: "interview", lane: "sent", reason: "sent" },
+  { name: "sent, then rejected, then archived", stage: "applied", state: "submitted", trackerStatus: "rejected", archived: true, lane: "sent", reason: "sent" },
+
+  // A send still open.
+  { name: "Nestor is checking the send", state: "uncertain", receiptCheck: "pending", lane: "working", reason: "checking_send" },
+  { name: "Send turned into an emailed code step", state: "uncertain", receipt: "email_code", lane: "working", reason: "email_code" },
+  { name: "a send with no receipt at all", state: "uncertain", lane: "unconfirmed", reason: "check_send" },
+  { name: "an uncertain send", state: "uncertain", receipt: "uncertain", lane: "unconfirmed", reason: "check_send" },
+  { name: "a check that ended without a finding", state: "uncertain", receipt: "uncertain", receiptCheck: "failed", lane: "unconfirmed", reason: "check_send" },
+  { name: "an uncertain send whose listing closed later", stage: "hidden", hideOwner: "closed_listing", state: "uncertain", receipt: "uncertain", lane: "unconfirmed", reason: "check_send" },
+  { name: "a send settled as not sent", state: "uncertain", receipt: "not_sent", lane: "not_sent", reason: "stopped" },
+
+  // An older uncertain press is history once the attempt stopped.
+  { name: "stopped after an uncertain press", state: "stopped", receipt: "uncertain", lane: "not_sent", reason: "stopped" },
+  { name: "failed after an uncertain press", state: "failed", error: "The page did not load.", receipt: "uncertain", lane: "not_sent", reason: "failed" },
+  { name: "closed after an uncertain press", state: "stopped", closed: true, receipt: "uncertain", lane: "not_sent", reason: "closed" },
+
+  // Waiting on the person.
+  { name: "an open question", state: "needs_you", items: [{}], lane: "needs_you", reason: "question" },
+  { name: "a failed attempt with an open question", state: "failed", error: "The browser closed.", items: [{}], lane: "needs_you", reason: "question" },
+  { name: "a sign-in holding a queued application", state: "queued", resume: READY, items: [{ kind: "sign_in" }], lane: "needs_you", reason: "sign_in" },
+  { name: "a CAPTCHA holding a running application", state: "running", resume: READY, items: [{ kind: "captcha" }], lane: "needs_you", reason: "site_check" },
+  { name: "a page step", state: "needs_you", items: [{ kind: "other" }], lane: "needs_you", reason: "page_step" },
+  { name: "a sign-in outranks a question", state: "needs_you", items: [{}, { kind: "sign_in" }], lane: "needs_you", reason: "sign_in" },
+  { name: "a handoff to the person's own browser", state: "needs_you", disposition: "blocked", items: [{ kind: "other", ownBrowser: true }], lane: "needs_you", reason: "own_browser" },
+  { name: "a question does not hold a queued application", state: "queued", resume: READY, items: [{}], lane: "working", reason: "queued" },
+  { name: "waiting with no item on this attempt", state: "needs_you", items: [{ earlierAttempt: true }], lane: "needs_you", reason: "waiting_on_you" },
+  { name: "one parked question and one open", state: "needs_you", items: [{ parked: true }, {}], lane: "needs_you", reason: "question" },
+  { name: "every question parked", state: "needs_you", items: [{ parked: true }], lane: "parked", reason: "parked" },
+  { name: "a question before its resume approval", state: "needs_you", resume: { level: "aggressive", state: "ready" }, items: [{}], lane: "needs_you", reason: "question" },
+  { name: "queued behind an unapproved Aggressive resume", state: "queued", resume: { level: "aggressive", state: "ready" }, lane: "awaiting_approval", reason: "resume_approval" },
+  { name: "queued with an approved Aggressive resume", state: "queued", resume: { level: "aggressive", state: "ready", approved: true }, lane: "working", reason: "queued" },
+  { name: "a filled form", state: "ready", resume: READY, lane: "ready", reason: "ready_to_send" },
+  { name: "a legacy ready row that declined", state: "ready", resume: READY, error: "Did not apply: the role is on site.", lane: "not_sent", reason: "declined" },
+
+  // Working.
+  { name: "filling in", state: "running", resume: READY, lane: "working", reason: "filling" },
+  { name: "sending", state: "submitting", resume: READY, lane: "working", reason: "sending" },
+  { name: "queued and claimable", state: "queued", resume: READY, lane: "working", reason: "queued" },
+  { name: "queued while its resume is written", state: "queued", resume: { level: "tailored", state: "writing" }, lane: "working", reason: "writing_resume" },
+  { name: "queued with no resume yet", state: "queued", resume: null, lane: "working", reason: "writing_resume" },
+  { name: "queued until Nestor restarts", state: "queued", resume: READY, error: NESTOR_REQUEST_REJECTED_MESSAGE, lane: "working", reason: "waiting_for_restart" },
+  { name: "waiting for AI credit", state: "failed", resume: READY, error: AI_ACCESS_MESSAGES.funding, lane: "working", reason: "ai_funding" },
+  { name: "waiting for an AI model", state: "failed", resume: READY, error: `Apply: ${AI_ACCESS_MESSAGES.route}`, lane: "working", reason: "ai_route" },
+
+  // A queued row the worker cannot claim says what it waits for.
+  { name: "queued but its resume failed", state: "queued", resume: { level: "tailored", state: "failed" }, lane: "not_sent", reason: "resume_failed" },
+  { name: "queued but no longer shortlisted", stage: "found", state: "queued", resume: READY, lane: "not_sent", reason: "left_shortlist" },
+
+  // Ended without sending, with the reason.
+  { name: "could not apply", state: "failed", error: "The page did not load.", lane: "not_sent", reason: "failed" },
+  { name: "posting closed", state: "stopped", closed: true, lane: "not_sent", reason: "closed" },
+  { name: "the listing closed under an open question", stage: "hidden", hideOwner: "closed_listing", state: "failed", error: "The browser closed.", items: [{}], lane: "not_sent", reason: "failed" },
+  { name: "the listing closed under a filled form", stage: "hidden", hideOwner: "closed_listing", state: "ready", lane: "not_sent", reason: "closed" },
+  { name: "skipped", state: "stopped", disposition: "skipped", error: "Skipped in Needs you.", lane: "not_sent", reason: "skipped" },
+  { name: "blocked and ended", state: "stopped", disposition: "blocked", error: "The site refused this browser.", lane: "not_sent", reason: "blocked" },
+  { name: "the person stopped it", state: "stopped", error: APPLICATION_STOP_REASONS.person, lane: "not_sent", reason: "stopped_by_you" },
+  { name: "the assistant stopped it", state: "stopped", error: APPLICATION_STOP_REASONS.assistant, lane: "not_sent", reason: "stopped_by_assistant" },
+  { name: "the daily run was stopped", state: "stopped", error: APPLICATION_STOP_REASONS.daily_run_stop, lane: "not_sent", reason: "stopped_daily_run" },
+  { name: "the person said it was not sent", state: "stopped", error: APPLICATION_NOT_SENT_BY_PERSON, receipt: "not_sent", lane: "not_sent", reason: "reported_not_sent" },
+  { name: "stopped for an unapproved resume", state: "stopped", error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR, lane: "not_sent", reason: "approval_required" },
+  { name: "paused by the employer pacing limit", state: "stopped", error: "Paused by your per-employer pacing limit (2 applications to Acme in 7 days). Change this in Settings > Applying.", lane: "not_sent", reason: "paused_by_pacing" },
+  { name: "paused by a site limit before starting", state: "stopped", sitePaused: true, error: 'Paused by site application quota on jobs.example: "Weekly limit" (reset time unknown).', lane: "not_sent", reason: "paused_by_site_limit" },
+  { name: "the model declined", state: "stopped", error: "Declined: the posting requires on-site work.", lane: "not_sent", reason: "stopped" },
+  { name: "archived after stopping", state: "stopped", error: "Declined.", archived: true, lane: "not_sent", reason: "stopped" },
+];
+
+const at = (minute: number) =>
+  `2026-12-05T10:${String(minute).padStart(2, "0")}:00.000Z`;
+
+function receiptFor(
+  jobId: number,
+  applicationId: number,
+  kind: NonNullable<Case["receipt"]>,
+) {
+  return SubmissionOutcomeRecordSchema.parse({
+    id: `outcome_${applicationId}`,
+    preflightId: `pre_${applicationId}`,
+    idempotencyKey: `send_${applicationId}`,
+    authorityEnvelopeId: `application_${applicationId}`,
+    authorityRevision: 1,
+    runId: `application_run_${applicationId}`,
+    jobId: String(jobId),
+    resultId: `application_${applicationId}_attempt_1`,
+    applicationRecordId: `application_${applicationId}`,
+    outcome: kind === "not_sent" ? "not_submitted" : "outcome_uncertain",
+    attemptedAt: at(0),
+    verifiedAt: null,
+    evidence: [],
+    retry:
+      kind === "not_sent"
+        ? { eligible: true, blockReason: null }
+        : { eligible: false, blockReason: "outcome_uncertain" },
+    ...(kind === "email_code"
+      ? { browserAction: { reason: "awaiting_email_verification" } }
+      : {}),
+  });
+}
+
+function seed(store: JobStore, cases: readonly Case[]) {
+  const { sql } = store;
+  let taskId = 0;
+  cases.forEach((entry, index) => {
+    const jobId = index + 1;
+    const stage = entry.stage ?? "shortlisted";
+    sql(
+      `INSERT INTO jobs (id, stage, stage_at, hide_owner, title, company, location, found_at, seen_at, source_label, url)
+       VALUES (?, ?, 0, ?, ?, ?, 'Remote', 0, 0, 'Board', ?)`,
+    ).run(
+      jobId,
+      stage,
+      entry.hideOwner ?? null,
+      `Role ${jobId}`,
+      `Company ${jobId}`,
+      `https://board.test/${jobId}`,
+    );
+    const resume = entry.resume === undefined ? READY : entry.resume;
+    if (resume)
+      sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at, approved_at) VALUES (?, ?, ?, 1, ?)`,
+      ).run(
+        jobId,
+        resume.level ?? "tailored",
+        resume.state ?? "ready",
+        resume.approved ? 2 : null,
+      );
+    if (entry.state === null) {
+      sql(
+        "INSERT INTO tracker (job_id, status, status_at, applied_at) VALUES (?, ?, 1, 1)",
+      ).run(jobId, entry.trackerStatus ?? "applied");
+    } else {
+      // Queue it the way Apply does, then put it in the state under test.
+      // The application takes its job's id, so one number names both.
+      sql(
+        `INSERT INTO applications (id, job_id, mode, state, queued_at, updated_at)
+         VALUES (?, ?, 'autonomous_submit', 'queued', 1, 1)`,
+      ).run(jobId, jobId);
+      const receipt = entry.receipt
+        ? receiptFor(jobId, jobId, entry.receipt)
+        : null;
+      sql(
+        `UPDATE applications SET state = ?, disposition = ?, posting_closed = ?,
+           error = ?, submitted_at = ?, site_quota_paused = ?, attempt = ?,
+           submission_outcome_id = ?, submission_outcome_json = ? WHERE job_id = ?`,
+      ).run(
+        entry.state,
+        entry.disposition ?? null,
+        entry.closed ? 1 : 0,
+        entry.error ?? null,
+        entry.state === "submitted" ? 5 : null,
+        entry.sitePaused ? 1 : 0,
+        entry.sitePaused ? 0 : 1,
+        receipt?.id ?? null,
+        receipt ? JSON.stringify(receipt) : null,
+        jobId,
+      );
+      if (entry.trackerStatus)
+        sql("UPDATE tracker SET status = ? WHERE job_id = ?").run(
+          entry.trackerStatus,
+          jobId,
+        );
+    }
+    if (entry.receiptCheck)
+      sql(
+        "INSERT INTO application_receipt_checks (application_id, attempt, interruption) VALUES (?, 1, ?)",
+      ).run(jobId, entry.receiptCheck === "pending" ? null : entry.receiptCheck);
+    for (const [position, item] of (entry.items ?? []).entries()) {
+      taskId += 1;
+      sql(
+        `INSERT INTO needs_you (id, kind, answer_key, country, site_origin, prompt, input, options_json, opened_at, parked_at, blocked_url)
+         VALUES (?, ?, ?, '', '', ?, 'text', '[]', 1, ?, ?)`,
+      ).run(
+        taskId,
+        item.kind ?? "question",
+        `key_${taskId}`,
+        `Prompt ${taskId}`,
+        item.parked ? 2 : null,
+        item.ownBrowser ? `https://board.test/${jobId}/apply` : null,
+      );
+      sql(
+        `INSERT INTO application_needs_you (application_id, attempt, field_key, task_id) VALUES (?, ?, ?, ?)`,
+      ).run(jobId, item.earlierAttempt ? 0 : 1, `field_${position}`, taskId);
+    }
+    if (entry.archived)
+      sql("UPDATE tracker SET archived_at = 9 WHERE job_id = ?").run(jobId);
+  });
+}
+
+function open(cases: readonly Case[]) {
+  const store = openJobStore(":memory:");
+  onTestFinished(() => store.close());
+  seed(store, cases);
+  return store;
+}
+
+it.each(CASES.map((entry, index) => [entry.name, entry, index] as const))(
+  "%s",
+  (_name, entry, index) => {
+    const store = open(CASES);
+    const jobId = index + 1;
+    const status = readApplicationStatuses(store.sql, [jobId]).get(jobId);
+    expect(status).toEqual({
+      lane: entry.lane,
+      reason: entry.reason,
+      archived: entry.archived === true,
+      live:
+        !entry.archived && entry.lane !== "sent" && entry.lane !== "not_sent",
+    });
+    // A job with an Apply run reads the same by its application.
+    if (entry.state !== null)
+      expect(readApplicationStatus(store.sql, jobId)).toEqual(status);
+  },
+);
+
+it("names a lane for every reason and never two", () => {
+  for (const entry of CASES) expect(laneOfReason(entry.reason)).toBe(entry.lane);
+});
+
+it("gives SQL the lane and live the readers give", () => {
+  const store = open(CASES);
+  const rows = store
+    .sql(
+      `SELECT s.job_id, s.lane, s.reason, s.live, s.archived FROM ${APPLICATION_STATUS_VIEW} s ORDER BY s.job_id`,
+    )
+    .all() as { job_id: number; lane: string; reason: string; live: number; archived: number }[];
+  expect(rows).toHaveLength(CASES.length);
+  for (const row of rows) {
+    const entry = CASES[row.job_id - 1]!;
+    expect([row.lane, row.reason, row.live === 1, row.archived === 1]).toEqual([
+      entry.lane,
+      entry.reason,
+      !entry.archived && entry.lane !== "sent" && entry.lane !== "not_sent",
+      entry.archived === true,
+    ]);
+  }
+});
+
+it("counts every unarchived application in exactly one lane", () => {
+  const store = open(CASES);
+  const counts = readApplicationStatusCounts(store.sql);
+  const active = CASES.filter((entry) => !entry.archived);
+  for (const lane of applicationLaneValues)
+    expect([lane, counts.lanes[lane]]).toEqual([
+      lane,
+      active.filter((entry) => entry.lane === lane).length,
+    ]);
+  expect(Object.values(counts.lanes).reduce((sum, n) => sum + n, 0)).toBe(
+    active.length,
+  );
+  expect(Object.values(counts.reasons).reduce((sum, n) => sum + n, 0)).toBe(
+    active.length,
+  );
+  expect(counts.archived).toBe(CASES.filter((entry) => entry.archived).length);
+  // "Sent in all" keeps the archived ones.
+  expect(counts.sentInAll).toBe(
+    CASES.filter((entry) => entry.lane === "sent").length,
+  );
+});
+
+it("lists exactly the jobs it counted", () => {
+  const store = open(CASES);
+  const counts = readApplicationStatusCounts(store.sql);
+  for (const lane of applicationLaneValues) {
+    const ids = jobIdsInLanes(store.sql, [lane]);
+    expect([lane, ids.length]).toEqual([lane, counts.lanes[lane]]);
+    expect(ids).toEqual(
+      CASES.flatMap((entry, index) =>
+        entry.lane === lane && !entry.archived ? [index + 1] : [],
+      ),
+    );
+  }
+});
+
+it("keeps a Needs you item only while a live application waits on it", () => {
+  const cases: Case[] = [
+    { name: "waiting", state: "needs_you", items: [{}], lane: "needs_you", reason: "question" },
+    { name: "archived", state: "failed", error: "x", items: [{}], archived: true, lane: "needs_you", reason: "question" },
+    { name: "stopped", state: "stopped", items: [{}], lane: "not_sent", reason: "stopped" },
+    { name: "closed", state: "stopped", closed: true, items: [{}], lane: "not_sent", reason: "closed" },
+    { name: "skipped", state: "stopped", disposition: "skipped", items: [{}], lane: "not_sent", reason: "skipped" },
+    { name: "ready", state: "ready", items: [{}], lane: "ready", reason: "ready_to_send" },
+    { name: "parked", state: "needs_you", items: [{ parked: true }], lane: "parked", reason: "parked" },
+  ];
+  const store = open(cases);
+  // A stop resolves its own items; reopen them to prove the rule alone hides them.
+  store.sql("UPDATE needs_you SET resolved_at = NULL").run();
+  store
+    .sql(
+      `INSERT INTO needs_you (id, kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+       VALUES (90, 'question', 'standalone', '', '', 'Standalone', 'text', '[]', 1)`,
+    )
+    .run();
+  const open_ = (
+    store
+      .sql(
+        `SELECT t.id FROM needs_you t WHERE t.resolved_at IS NULL AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK} ORDER BY t.id`,
+      )
+      .all() as { id: number }[]
+  ).map((row) => row.id);
+  // The waiting application's item, the parked one, and the one no application holds.
+  expect(open_).toEqual([1, 7, 90]);
+});
+
+it("moves with the facts: archive and restore, park and unpark", () => {
+  const store = open([
+    { name: "stopped", state: "stopped", lane: "not_sent", reason: "stopped" },
+    { name: "waiting", state: "needs_you", items: [{}], lane: "needs_you", reason: "question" },
+  ]);
+  const read = (jobId: number) =>
+    readApplicationStatuses(store.sql, [jobId]).get(jobId)!;
+  store.sql("UPDATE tracker SET archived_at = 5 WHERE job_id = 1").run();
+  expect(read(1)).toMatchObject({ lane: "not_sent", archived: true, live: false });
+  expect(readApplicationStatusCounts(store.sql).lanes.not_sent).toBe(0);
+  store.sql("UPDATE tracker SET archived_at = NULL WHERE job_id = 1").run();
+  expect(read(1)).toMatchObject({ lane: "not_sent", archived: false });
+  expect(readApplicationStatusCounts(store.sql).lanes.not_sent).toBe(1);
+
+  store.sql("UPDATE needs_you SET parked_at = 5 WHERE id = 1").run();
+  expect(read(2)).toMatchObject({ lane: "parked", reason: "parked", live: true });
+  store.sql("UPDATE needs_you SET parked_at = NULL WHERE id = 1").run();
+  expect(read(2)).toMatchObject({ lane: "needs_you", reason: "question" });
+  // Archiving a waiting application takes it out of every live reading.
+  store.sql("UPDATE tracker SET archived_at = 5 WHERE job_id = 2").run();
+  expect(read(2)).toMatchObject({ lane: "needs_you", archived: true, live: false });
+});
