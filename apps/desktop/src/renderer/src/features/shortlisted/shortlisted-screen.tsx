@@ -2843,7 +2843,12 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
       }
       title={row.title}
       trailing={
-        <span className="inline-flex min-w-0 items-center gap-1.5">
+        <span
+          className="inline-flex min-w-0 items-center gap-1.5"
+          // The row's status, also when it goes unsaid because it is the
+          // tab's own name: checks hold it against the job's pane.
+          data-shortlist-row-status={status.label}
+        >
           {props.approvedSettled ? (
             <ApprovedSettledStatus />
           ) : showStatus ? (

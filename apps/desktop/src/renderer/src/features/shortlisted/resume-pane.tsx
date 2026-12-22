@@ -1326,6 +1326,10 @@ export function ResumePane(props: {
               four outlined boxes competing with it. */}
           <div
             className="flex min-w-0 flex-wrap items-center gap-0.5 empty:hidden @min-[40rem]/resume:flex-nowrap"
+            // The job and the status this pane shows for it, for checks
+            // that hold it against the job's row.
+            data-resume-pane-job={job.id}
+            data-resume-pane-status={status.label}
             data-resume-toolbar-tools
           >
             {/* What happened to this application sits with the decision
