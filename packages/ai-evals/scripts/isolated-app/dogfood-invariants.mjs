@@ -17577,8 +17577,13 @@ export async function runGateC_GeometryVisual({
             const optMatch = activeMain.querySelector('select[data-shortlist-status] option[value="needs_approval"]')?.textContent?.match(/\((\d[\d,]*)\)/);
             const bannerMatch = (activeMain.innerText || "").match(/(\d[\d,]*)\s+needs?\s+approval\s+first/i);
             const list = await window.nestor?.resumes?.run?.("list_shortlisted", { stage: "shortlisted", limit: 1 }).catch(() => null);
-            if (list?.bulkApplyReadyCount === 0) return bannerMatch ? Number(bannerMatch[1].replaceAll(",", "")) : null;
-            return optMatch ? Number(optMatch[1].replaceAll(",", "")) : bannerMatch ? Number(bannerMatch[1].replaceAll(",", "")) : null;
+            // The banner shows only beside resumes that are ready to send; the
+            // status menu lists the count either way.
+            const counted = (list?.bulkApplyReadyCount === 0
+              ? [bannerMatch, optMatch]
+              : [optMatch, bannerMatch]
+            ).find(Boolean);
+            return counted ? Number(counted[1].replaceAll(",", "")) : null;
           })
           .catch(() => null);
 
