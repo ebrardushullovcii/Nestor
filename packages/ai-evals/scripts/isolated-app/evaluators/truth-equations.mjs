@@ -126,19 +126,9 @@ export function evaluateTruthEquations(snapshot = {}) {
     needsYouWorkbenchCount = undefined,
     sqlActionableNeedsYouCount = undefined,
 
-    homeApplyWorking = undefined,
-    homeApplyWorkingDisplayed = undefined,
-    sqlActiveInFlight = undefined,
-    homeWaitingNeedsYou = undefined,
-    homeWaitingReady = undefined,
-    homeWaitingResumeApproval = undefined,
-
     homeReadyToApply = undefined,
     sqlBulkApplyReadyApprovedCount = undefined,
     shortlistedApprovedBulkReadyCount = undefined,
-
-    applicationsReadyCount = undefined,
-    sqlActionableReadyApplicationsCount = undefined,
 
     archivedLeakedNeedsYouCount = undefined,
 
@@ -238,116 +228,12 @@ export function evaluateTruthEquations(snapshot = {}) {
     }
   }
 
-  // 2) Home Apply working coherence (zero ghost "Apply is working"):
-  //    homeApplyWorking === sqlActiveInFlight + homeWaitingNeedsYou + homeWaitingReady + homeWaitingResumeApproval
-  if (
-    homeApplyWorking !== undefined ||
-    homeApplyWorkingDisplayed !== undefined ||
-    sqlActiveInFlight !== undefined ||
-    homeWaitingNeedsYou !== undefined ||
-    homeWaitingResumeApproval !== undefined
-  ) {
-    checkedEquations.push("home_apply_working_coherence");
-    const waitingNeedsYou = isFiniteNumber(homeWaitingNeedsYou)
-      ? homeWaitingNeedsYou
-      : 0;
-    const waitingReady = isFiniteNumber(homeWaitingReady)
-      ? homeWaitingReady
-      : 0;
-    const waitingResumeApproval = isFiniteNumber(homeWaitingResumeApproval)
-      ? homeWaitingResumeApproval
-      : 0;
-    const activeInFlight = isFiniteNumber(sqlActiveInFlight)
-      ? sqlActiveInFlight
-      : 0;
-    const expectedHomeApplyWorking =
-      activeInFlight + waitingNeedsYou + waitingReady + waitingResumeApproval;
+  // Where each application stands (Apply working, ready, waiting on the
+  // person, unconfirmed) is no longer swept here against a copy of the
+  // product's SQL: status-rule-truth.mjs holds every screen against the
+  // others by id, and against the seed's own word.
 
-    if (
-      expectedHomeApplyWorking > 0 &&
-      (homeApplyWorking === null ||
-        (homeApplyWorking === undefined && !skip.has("homeApplyWorking")))
-    ) {
-      pushMissing(
-        "homeApplyWorking",
-        expectedHomeApplyWorking,
-        `Expected homeApplyWorking=${expectedHomeApplyWorking}, but Home observed ${String(homeApplyWorking)}`,
-      );
-    }
-    if (
-      isFiniteNumber(homeApplyWorking) &&
-      homeApplyWorking > 0 &&
-      homeWaitingNeedsYou === null
-    ) {
-      pushMissing(
-        "homeWaitingNeedsYou",
-        homeApplyWorking,
-        "homeWaitingNeedsYou observed null while homeApplyWorking > 0",
-      );
-    }
-    if (
-      isFiniteNumber(homeApplyWorking) &&
-      homeApplyWorking > 0 &&
-      homeWaitingReady === null
-    ) {
-      pushMissing(
-        "homeWaitingReady",
-        homeApplyWorking,
-        "homeWaitingReady observed null while homeApplyWorking > 0",
-      );
-    }
-    if (
-      isFiniteNumber(homeApplyWorking) &&
-      homeApplyWorking > 0 &&
-      homeWaitingResumeApproval === null
-    ) {
-      pushMissing(
-        "homeWaitingResumeApproval",
-        homeApplyWorking,
-        "homeWaitingResumeApproval observed null while homeApplyWorking > 0",
-      );
-    }
-
-    if (isFiniteNumber(homeApplyWorking) && isFiniteNumber(sqlActiveInFlight)) {
-      if (homeApplyWorking !== expectedHomeApplyWorking) {
-        const isGhost =
-          sqlActiveInFlight === 0 &&
-          homeApplyWorking > expectedHomeApplyWorking;
-        issues.push({
-          kind: isGhost
-            ? "ghost_home_apply_working"
-            : "home_apply_working_equation_mismatch",
-          rule: "D3/T2/C3",
-          homeApplyWorking,
-          expectedHomeApplyWorking,
-          sqlActiveInFlight,
-          homeWaitingNeedsYou: waitingNeedsYou,
-          homeWaitingReady: waitingReady,
-          homeWaitingResumeApproval: waitingResumeApproval,
-          ghostDelta: homeApplyWorking - expectedHomeApplyWorking,
-        });
-      }
-    }
-
-    if (
-      isFiniteNumber(homeApplyWorkingDisplayed) &&
-      isFiniteNumber(sqlActiveInFlight) &&
-      homeApplyWorkingDisplayed !== sqlActiveInFlight
-    ) {
-      const isGhostCopy =
-        sqlActiveInFlight === 0 && homeApplyWorkingDisplayed > 0;
-      issues.push({
-        kind: isGhostCopy
-          ? "ghost_home_apply_working_copy"
-          : "home_apply_working_copy_vs_sqlite_mismatch",
-        rule: "D3/T2/C3",
-        homeApplyWorkingDisplayed,
-        sqlActiveInFlight,
-      });
-    }
-  }
-
-  // 3) Home readyToApply === sqlBulkApplyReadyApprovedCount === shortlistedApprovedBulkReadyCount
+  // 2) Home readyToApply === sqlBulkApplyReadyApprovedCount === shortlistedApprovedBulkReadyCount
   if (
     homeReadyToApply !== undefined ||
     sqlBulkApplyReadyApprovedCount !== undefined ||
@@ -414,87 +300,7 @@ export function evaluateTruthEquations(snapshot = {}) {
     }
   }
 
-  // 4) Applications Ready === Home waiting Ready (and SQLite actionable Ready if provided)
-  if (
-    applicationsReadyCount !== undefined ||
-    sqlActionableReadyApplicationsCount !== undefined ||
-    (homeWaitingReady !== undefined && !skip.has("applicationsReadyCount"))
-  ) {
-    if (
-      applicationsReadyCount !== undefined ||
-      sqlActionableReadyApplicationsCount !== undefined
-    ) {
-      checkedEquations.push("applications_ready_coherence");
-    }
-    const positiveExpectedReady = isFiniteNumber(
-      sqlActionableReadyApplicationsCount,
-    )
-      ? sqlActionableReadyApplicationsCount
-      : isFiniteNumber(homeWaitingReady)
-        ? homeWaitingReady
-        : 0;
-    if (
-      applicationsReadyCount === null &&
-      positiveExpectedReady > 0 &&
-      !skip.has("applicationsReadyCount")
-    ) {
-      pushMissing(
-        "applicationsReadyCount",
-        positiveExpectedReady,
-        `Expected ${positiveExpectedReady} Ready application(s), but Applications observed null`,
-      );
-    }
-    if (
-      homeWaitingReady === null &&
-      isFiniteNumber(applicationsReadyCount) &&
-      applicationsReadyCount > 0 &&
-      !skip.has("homeWaitingReady")
-    ) {
-      pushMissing(
-        "homeWaitingReady",
-        applicationsReadyCount,
-        `Applications reports ${applicationsReadyCount} Ready application(s), but Home waiting Ready observed null`,
-      );
-    }
-    if (
-      isFiniteNumber(applicationsReadyCount) &&
-      isFiniteNumber(homeWaitingReady) &&
-      applicationsReadyCount !== homeWaitingReady
-    ) {
-      issues.push({
-        kind: "applications_ready_vs_home_waiting_ready_mismatch",
-        rule: "D3/T2",
-        applicationsReadyCount,
-        homeWaitingReady,
-      });
-    }
-    if (isFiniteNumber(sqlActionableReadyApplicationsCount)) {
-      if (
-        isFiniteNumber(applicationsReadyCount) &&
-        applicationsReadyCount !== sqlActionableReadyApplicationsCount
-      ) {
-        issues.push({
-          kind: "applications_ready_vs_sqlite_mismatch",
-          rule: "D3/T2",
-          applicationsReadyCount,
-          sqlActionableReadyApplicationsCount,
-        });
-      }
-      if (
-        isFiniteNumber(homeWaitingReady) &&
-        homeWaitingReady !== sqlActionableReadyApplicationsCount
-      ) {
-        issues.push({
-          kind: "home_waiting_ready_vs_sqlite_mismatch",
-          rule: "D3/T2",
-          homeWaitingReady,
-          sqlActionableReadyApplicationsCount,
-        });
-      }
-    }
-  }
-
-  // 5) Archived Needs you isolation: archivedLeakedNeedsYouCount === 0
+  // 3) Archived Needs you isolation: archivedLeakedNeedsYouCount === 0
   if (archivedLeakedNeedsYouCount !== undefined) {
     checkedEquations.push("archived_needs_you_isolation");
     if (archivedLeakedNeedsYouCount === null) {
@@ -515,7 +321,7 @@ export function evaluateTruthEquations(snapshot = {}) {
     }
   }
 
-  // 6) Settings external-browser truth: externalBrowserTruthIssues.length === 0
+  // 4) Settings external-browser truth: externalBrowserTruthIssues.length === 0
   if (
     externalBrowserTruthIssues !== undefined ||
     externalBrowser !== undefined
@@ -538,7 +344,7 @@ export function evaluateTruthEquations(snapshot = {}) {
     }
   }
 
-  // 7) Optional DOM `data-count` vs preload total parity checks
+  // 5) Optional DOM `data-count` vs preload total parity checks
   if (Array.isArray(domParityChecks) && domParityChecks.length > 0) {
     checkedEquations.push("dom_data_count_parity");
     for (const check of domParityChecks) {
@@ -581,11 +387,8 @@ export function readSqlTruthSnapshot(sqlitePath) {
   if (!sqlitePath || !existsSync(sqlitePath)) {
     return {
       available: false,
-      sqlActiveInFlight: null,
       sqlBulkApplyReadyApprovedCount: null,
       sqlBulkApplyReadyApprovedIds: [],
-      sqlActionableReadyApplicationsCount: null,
-      sqlUnfilledOrStaleReadyCount: null,
       sqlArchivedAnswerRunJobIds: [],
       sqlArchivedTrackerJobIds: [],
       sqlOpenNeedsYouTaskCount: null,
@@ -616,8 +419,6 @@ export function readSqlTruthSnapshot(sqlitePath) {
     const hasApps = tableExists("applications");
     const hasResumes = tableExists("resumes");
     const hasTracker = tableExists("tracker");
-    const hasProfileSettings = tableExists("profile_settings");
-    const hasProfileGoals = tableExists("profile_goals");
     const hasNeedsYou = tableExists("needs_you");
     const hasAppNeedsYou = tableExists("application_needs_you");
 
@@ -631,111 +432,13 @@ export function readSqlTruthSnapshot(sqlitePath) {
     const hasQuotaPaused = columnExists("applications", "site_quota_paused");
     const hasAttempt = columnExists("applications", "attempt");
     const hasAppError = columnExists("applications", "error");
-    const hasJobHideOwner = columnExists("jobs", "hide_owner");
     const hasTrackerArchivedAt = columnExists("tracker", "archived_at");
 
     const appNotClosed = hasPostingClosed ? "a.posting_closed = 0" : "1=1";
     const appNotDisposed = hasDisposition ? "a.disposition IS NULL" : "1=1";
-    const appActiveDisposition = hasDisposition
-      ? "(a.disposition IS NULL OR a.disposition = 'blocked')"
-      : "1=1";
     const appNotSubmitted = hasSubmittedAt ? "a.submitted_at IS NULL" : "1=1";
-    const jobNotClosedListing = hasJobHideOwner
-      ? "j.hide_owner IS NOT 'closed_listing'"
-      : "1=1";
 
-    // 1) Active in-flight applications, aligned verbatim with `home.ts` (`work` CTE)
-    //    and `tracker.ts` (`HELD_UP_BY_NEEDS_YOU`): excludes queued/running access
-    //    handoffs counted in `waitingOnYou`, queued rows awaiting Aggressive resume
-    //    approval, archived rows, closed postings, submitted rows, and skipped rows.
-    let sqlActiveInFlight = 0;
-    if (hasApps) {
-      const defaultAggExpr =
-        hasProfileSettings && hasProfileGoals
-          ? `(
-              COALESCE((SELECT resume_application_mode FROM profile_settings WHERE id = 1), 'tailored_per_job') <> 'original_resume'
-              AND COALESCE((SELECT tailoring_mode FROM profile_goals WHERE id = 1), 'balanced') = 'aggressive'
-            )`
-          : "0";
-      const awaitsApprovalExpr = hasResumes
-        ? `CASE WHEN a.state IN ('queued', 'needs_you') AND j.stage IN ('shortlisted', 'resume')
-             THEN COALESCE((SELECT r.level = 'aggressive' AND (r.state <> 'ready' OR r.approved_at IS NULL)
-               FROM resumes r WHERE r.job_id = a.job_id), ${defaultAggExpr})
-             ELSE 0 END`
-        : "0";
-
-      let notHeldUpByNeedsYou = "1=1";
-      if (hasAppNeedsYou && hasNeedsYou) {
-        const hasLinkAttempt =
-          hasAttempt && columnExists("application_needs_you", "attempt");
-        const hasTaskKind = columnExists("needs_you", "kind");
-        const heldTrackerJoin =
-          hasTracker && hasTrackerArchivedAt
-            ? "LEFT JOIN tracker tr ON tr.job_id = ha.job_id"
-            : "";
-        const heldNotArchived =
-          hasTracker && hasTrackerArchivedAt ? "tr.archived_at IS NULL" : "1=1";
-        const heldAttemptJoin = hasLinkAttempt
-          ? "AND ha.attempt = hn.attempt"
-          : "";
-        const heldKindClause = hasTaskKind
-          ? "OR (ht.kind <> 'question' AND ha.state IN ('queued', 'running'))"
-          : "";
-        const heldNotClosed = hasPostingClosed ? "ha.posting_closed = 0" : "1=1";
-        const heldNotClosedListing = hasJobHideOwner
-          ? "hj.hide_owner IS NOT 'closed_listing'"
-          : "1=1";
-        const heldActiveDisp = hasDisposition
-          ? "(ha.disposition IS NULL OR ha.disposition = 'blocked')"
-          : "1=1";
-        const heldNotSubmitted = hasSubmittedAt
-          ? "ha.submitted_at IS NULL"
-          : "1=1";
-        const heldUpByNeedsYouSql = `SELECT hn.application_id
-          FROM application_needs_you hn
-          JOIN needs_you ht ON ht.id = hn.task_id
-          JOIN applications ha ON ha.id = hn.application_id ${heldAttemptJoin}
-          JOIN jobs hj ON hj.id = ha.job_id
-          ${heldTrackerJoin}
-          WHERE ${heldNotArchived}
-            AND ht.resolved_at IS NULL
-            AND ht.parked_at IS NULL
-            AND (ha.state IN ('needs_you', 'failed') ${heldKindClause})
-            AND ${heldNotClosed}
-            AND ${heldNotClosedListing}
-            AND ${heldActiveDisp}
-            AND ${heldNotSubmitted}`;
-        notHeldUpByNeedsYou = `a.id NOT IN (${heldUpByNeedsYouSql})`;
-      }
-
-      const trackerJoin =
-        hasTracker && hasTrackerArchivedAt
-          ? "LEFT JOIN tracker t ON t.job_id = a.job_id"
-          : "";
-      const trackerNotArchived =
-        hasTracker && hasTrackerArchivedAt ? "t.archived_at IS NULL" : "1=1";
-
-      sqlActiveInFlight = Number(
-        db
-          .prepare(
-            `SELECT COUNT(*) AS n
-             FROM applications a
-             JOIN jobs j ON j.id = a.job_id
-             ${trackerJoin}
-             WHERE ${trackerNotArchived}
-               AND ${appNotClosed}
-               AND ${appActiveDisposition}
-               AND ${appNotSubmitted}
-               AND ${jobNotClosedListing}
-               AND a.state IN ('queued', 'running', 'submitting')
-               AND ${notHeldUpByNeedsYou}
-               AND NOT (a.state = 'queued' AND (${awaitsApprovalExpr}))`,
-          )
-          .get()?.n ?? 0,
-      );
-    }
-
-    // 2) Bulk-apply-ready approved jobs (`stage = 'resume'`), matching `home.ts`
+    // 1) Bulk-apply-ready approved jobs (`stage = 'resume'`), matching `home.ts`
     //    `readyToApply` + `shortlist-status.ts` (`REAPPROVED_AFTER_STOP` and
     //    `CAN_QUEUE_BULK_APPLICATION`) verbatim, including re-approved `failed`
     //    rows, archived exclusion, `posting_closed = 0`, `outcome_uncertain`
@@ -956,85 +659,7 @@ export function readSqlTruthSnapshot(sqlitePath) {
         .map((candidate) => candidate.id);
     }
 
-    // 3) Actionable Ready applications (`ACTIONABLE_READY_APPLICATION` verbatim
-    //    from `packages/db/src/job-store/application-send-review.ts`) vs total `state='ready'`
-    let sqlActionableReadyApplicationsCount = 0;
-    let sqlUnfilledOrStaleReadyCount = 0;
-    if (hasApps) {
-      const hasDetails = tableExists("application_details");
-      const notArchived =
-        hasTracker && hasTrackerArchivedAt
-          ? "NOT EXISTS (SELECT 1 FROM tracker t WHERE t.job_id = a.job_id AND t.archived_at IS NOT NULL)"
-          : "1=1";
-      const declinedClause = (expr) =>
-        `(lower(trim(coalesce(${expr}, ''))) LIKE 'did not apply%' OR lower(trim(coalesce(${expr}, ''))) LIKE 'the model finished without sending%')`;
-      const outcomeNull = hasOutcomeJson
-        ? "a.submission_outcome_json IS NULL"
-        : "1=1";
-      const unfilledDeclined = hasDetails
-        ? `(
-            a.state = 'ready'
-            AND ${outcomeNull}
-            AND (
-              ${hasAppError ? declinedClause("a.error") : "0"}
-              OR (
-                NOT EXISTS (
-                  SELECT 1 FROM application_details d
-                  WHERE d.application_id = a.id
-                    AND d.execution_json IS NOT NULL
-                    AND d.review_json IS NOT NULL
-                    AND (
-                      json_array_length(d.review_json, '$.answers') > 0
-                      OR json_array_length(d.review_json, '$.attachments') > 0
-                      OR json_extract(d.review_json, '$.letter') IS NOT NULL
-                      OR json_extract(d.review_json, '$.intermediateSaved')
-                    )
-                )
-                AND (
-                  ${hasAppError ? "trim(coalesce(a.error, '')) <> ''" : "0"}
-                  OR EXISTS (
-                    SELECT 1 FROM application_details d
-                    WHERE d.application_id = a.id
-                      AND d.review_json IS NOT NULL
-                      AND d.execution_json IS NOT NULL
-                      AND (
-                        ${declinedClause("json_extract(d.execution_json, '$.detail')")}
-                        OR ${declinedClause("json_extract(d.execution_json, '$.summary')")}
-                      )
-                  )
-                )
-              )
-            )
-          )`
-        : "0";
-
-      const totalReady = Number(
-        db
-          .prepare(
-            "SELECT COUNT(*) AS n FROM applications WHERE state = 'ready'",
-          )
-          .get()?.n ?? 0,
-      );
-      sqlActionableReadyApplicationsCount = Number(
-        db
-          .prepare(
-            `SELECT COUNT(*) AS n
-             FROM applications a
-             WHERE a.state = 'ready'
-               AND ${appNotClosed}
-               AND ${appNotDisposed}
-               AND ${notArchived}
-               AND NOT ${unfilledDeclined}`,
-          )
-          .get()?.n ?? 0,
-      );
-      sqlUnfilledOrStaleReadyCount = Math.max(
-        0,
-        totalReady - sqlActionableReadyApplicationsCount,
-      );
-    }
-
-    // 4) Archived tracker job IDs (for checking archived leaks into Needs you)
+    // 2) Archived tracker job IDs (for checking archived leaks into Needs you)
     let sqlArchivedTrackerJobIds = [];
     let sqlArchivedAnswerRunJobIds = [];
     if (hasTracker && hasTrackerArchivedAt) {
@@ -1105,13 +730,10 @@ export function readSqlTruthSnapshot(sqlitePath) {
 
     return {
       available: true,
-      sqlActiveInFlight,
       sqlBulkApplyReadyApprovedCount: sqlBulkApplyReadyApprovedIds.length,
       sqlBulkApplyReadyApprovedIds,
       sqlBulkApplyReadyUnblockedCount: sqlBulkApplyReadyUnblockedIds.length,
       sqlBulkApplyReadyUnblockedIds,
-      sqlActionableReadyApplicationsCount,
-      sqlUnfilledOrStaleReadyCount,
       sqlArchivedAnswerRunJobIds,
       sqlArchivedTrackerJobIds,
       sqlOpenNeedsYouTaskCount,

@@ -505,6 +505,8 @@ export interface DogfoodSeedResult {
   submittedUndatedAssessmentJobId: number | null;
   uncertainAppIds: number[];
   needsYouTaskIds: number[];
+  /** What each seeded application is meant to be: the truth check's own expectations. */
+  statusExpectations?: { jobId: number; lane: string; archived: boolean }[];
   staleCompanionSeed: StaleCompanionSeed;
   seedMs: number;
 }
@@ -567,6 +569,23 @@ export async function seedDogfoodWorkspace(input: {
     let emptyFormReadyJobId: number | null = null;
     let archivedAnswerRunJobId: number | null = null;
     let submittedUndatedAssessmentJobId: number | null = null;
+    // What the seed means each application it writes to be, said in the
+    // status rule's own words. The truth check holds the running app to
+    // these; it never asks the product's rule what they should be.
+    const statusExpectations = new Map<number, { lane: string; archived: boolean }>();
+    const SEEDED_LANE: Record<string, string> = {
+      submitted: "sent",
+      needs_you: "needs_you", // each one is linked to an open item below
+      uncertain: "unconfirmed",
+      ready: "ready",
+      stopped: "not_sent",
+      failed: "not_sent",
+    };
+    const expectStatus = (jobId: number, state: string, archived = false) => {
+      const lane = SEEDED_LANE[state];
+      if (!lane) throw new Error(`The seed has no expected lane for a "${state}" application.`);
+      statusExpectations.set(jobId, { lane, archived });
+    };
 
     if (cfg.freshStart) {
       await repository.saveProfileAndSearchPreferences(
@@ -1425,6 +1444,7 @@ export async function seedDogfoodWorkspace(input: {
            VALUES (?, 'confirm_before_submit', 'failed', 1, ?, ?, NULL, ?)`,
         )
         .run(kitchenSinkJobId, BASE_MS, BASE_MS + 6_000, fourLineStopReason);
+      expectStatus(kitchenSinkJobId, "failed");
 
       // Bulk shortlisted mix (for `scale`, `needs-you-storm`, `daily-run`):
       // Mix of ready/tailored, approved, aggressive, light, queued-writing, stale-queued, and failed reads!
@@ -1475,6 +1495,7 @@ export async function seedDogfoodWorkspace(input: {
               earlierSkipAt,
               "Skipped in Needs you.",
             );
+            expectStatus(jobId, "stopped");
             reapprovedSkippedJobId = jobId;
           }
         } else if (mod === 5 || mod === 6) {
@@ -1511,6 +1532,7 @@ export async function seedDogfoodWorkspace(input: {
                 "You reported that this application was not sent.",
               );
             }
+            expectStatus(jobId, "stopped");
             mixedHistoryAggressiveSeeded += 1;
           }
         } else if (mod === 7) {
@@ -1974,6 +1996,7 @@ export async function seedDogfoodWorkspace(input: {
         opts.dailyRunOwned ?? 0,
       );
       totalApplicationsInserted += 1;
+      expectStatus(jobId, state);
       return Number(res.lastInsertRowid);
     };
 
@@ -2370,6 +2393,7 @@ export async function seedDogfoodWorkspace(input: {
               error: "You reported that this application was not sent.",
             });
             insertArchivedTrackerStmt.run(jobId, ts, ts + 60_000);
+            expectStatus(jobId, "stopped", true);
             const resolvedTaskId = Number(
               insertNeedsYouStmt.run(
                 "question",
@@ -3252,6 +3276,10 @@ export async function seedDogfoodWorkspace(input: {
       submittedUndatedAssessmentJobId,
       uncertainAppIds,
       needsYouTaskIds,
+      statusExpectations: [...statusExpectations].map(([jobId, expected]) => ({
+        jobId,
+        ...expected,
+      })),
       staleCompanionSeed,
       seedMs: Math.round(performance.now() - started),
     };
