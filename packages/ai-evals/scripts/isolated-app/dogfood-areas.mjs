@@ -728,6 +728,10 @@ export function renderCouncilBriefMarkdown({
     "4. **Unverified / Blind Spots:** Any requested area, sub-tab, or state that looked empty, unexercised, or missing from the evidence pack.",
   );
   lines.push("");
+  lines.push(
+    "**Scratch files:** Put video frames and crops you extract in one `nestor-review-<your name>` folder inside the system temp folder, and delete it once your verdict is written.",
+  );
+  lines.push("");
 
   return lines.join("\n");
 }
