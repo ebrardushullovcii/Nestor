@@ -148,7 +148,12 @@ export function createScaleRouter(options) {
   const cards = (items, id, port) =>
     id % 3 === 0
       ? `<script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "ItemList", itemListElement: items.map((job) => structured(job, port)) })}</script>`
-      : `<${id % 3 === 1 ? "ul" : "section"}>${items.map((job) => `<${id % 3 === 1 ? "li" : "article"} class="posting"><p class="company">${escape(job.company)}</p><h2><a href="${jobUrl(job, port)}">${escape(job.title)}</a></h2><p class="location">${escape(job.location)}</p><p>${job.employment === "PART_TIME" ? "Part-time" : "Full-time"}</p></${id % 3 === 1 ? "li" : "article"}>`).join("")}</${id % 3 === 1 ? "ul" : "section"}>`;
+      : id % 9 === 8
+        ? // The whole card is one link: an empty link laid over it carries the
+          // posting's address and name, the title holds no link of its own,
+          // and the only link with text goes back to the board.
+          `<section>${items.map((job) => `<article class="posting"><a class="cover" href="${jobUrl(job, port)}" aria-label="${escape(job.title)} at ${escape(job.company)}"></a><p class="company">${escape(job.company)}</p><h2>${escape(job.title)}</h2><p class="location">${escape(job.location)}</p><p>${job.employment === "PART_TIME" ? "Part-time" : "Full-time"}</p><a href="./">More from this board</a></article>`).join("")}</section>`
+        : `<${id % 3 === 1 ? "ul" : "section"}>${items.map((job) => `<${id % 3 === 1 ? "li" : "article"} class="posting"><p class="company">${escape(job.company)}</p><h2><a href="${jobUrl(job, port)}">${escape(job.title)}</a></h2><p class="location">${escape(job.location)}</p><p>${job.employment === "PART_TIME" ? "Part-time" : "Full-time"}</p></${id % 3 === 1 ? "li" : "article"}>`).join("")}</${id % 3 === 1 ? "ul" : "section"}>`;
   const ensureAliases = () =>
     (initializing ??= Promise.all(
       Array.from({ length: 11 }, async (_, i) => {

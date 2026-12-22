@@ -992,6 +992,14 @@ async function collectSourceObserved(
             `${parsed.unlinked} published vacancies at ${page.finalUrl} have no address of their own; browser navigation can read them from the page.`,
           );
         }
+        // Cards the reader could see but not read may be the listings.
+        // Whatever else it read here does not make the page covered.
+        if (parsed.unread) {
+          unfinished();
+          notes.push(
+            `${parsed.unread} linked ${parsed.unread === 1 ? "card" : "cards"} at ${page.finalUrl} could not be read from the page markup; browser navigation can read them from the page.`,
+          );
+        }
         // Category and directory sections are indexes: their postings are
         // collected from their own pages, never read as one vacancy.
         follow(selectedDirectories, streamKey, true);

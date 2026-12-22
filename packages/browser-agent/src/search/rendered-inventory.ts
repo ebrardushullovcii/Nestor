@@ -260,6 +260,7 @@ export async function collectRenderedInventory(input: {
       finished:
         !deferMultiDirectoryHub &&
         !inventory.unlinked &&
+        !inventory.unread &&
         (streamStopped || !inventory.needsInteraction),
     });
 
@@ -273,6 +274,10 @@ export async function collectRenderedInventory(input: {
     if (inventory.unlinked)
       return partial(
         `${inventory.unlinked} published vacancies on ${url} have no address of their own; read them from the page.`,
+      );
+    if (inventory.unread)
+      return partial(
+        `${inventory.unread} linked ${inventory.unread === 1 ? "card" : "cards"} on ${url} could not be read from the page markup; read them from the page.`,
       );
     if (inventory.needsInteraction && !streamStopped) {
       const action = observation.actions.find(
