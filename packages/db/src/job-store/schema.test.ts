@@ -45,6 +45,8 @@ const RELEASED_COLUMNS: Record<string, string> = {
   application_mailbox_receipts:
     "application_id attempt result received_at checked_at",
   application_resume_archive: "application_id attempt resume_artifact_json",
+  application_send_records:
+    "application_id attempt job_id sent_at recorded_at capture sent_by company title listing_url fit_score fit_short fit_summary fit_scored_at fit_scorer_version posted_at found_on sent_to resume_level resume_file_name resume_sha256 resume_basis",
   applications:
     "id job_id mode state attempt queued_at updated_at submitted_at error submission_outcome_id submission_outcome_json",
   employer_answer_edits: "task_id answer scope updated_at",

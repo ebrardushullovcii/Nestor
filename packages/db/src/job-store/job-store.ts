@@ -118,6 +118,7 @@ import {
   mergeSamePostings,
   type SamePostingMergeReport,
 } from "./same-postings";
+import { ensureSendRecords } from "./send-records";
 
 export { isSpecificApplyUrl };
 export { createProfileStore, type ProfileStore } from "./profile-store";
@@ -136,6 +137,7 @@ export {
 } from "./search-sources";
 export { readInterviews } from "./interviews";
 export { createTrackerStore, type TrackerStore } from "./tracker";
+export { createSendRecordStore } from "./send-outcomes";
 export {
   computeReplyFingerprint,
   mailboxRootUrl,
@@ -1084,6 +1086,16 @@ export function openJobStore(
         inMemory ? undefined : filePath,
       );
     if (!inMemory && !found.empty) rebaseStoredDocumentPaths(store);
+    // After the import, so the sends it brought are recorded too. Never the
+    // reason a store fails to open: the next read of them tries again.
+    try {
+      ensureSendRecords(store);
+    } catch (error) {
+      console.error(
+        "[send records] sent applications were not recorded",
+        error,
+      );
+    }
     return store;
   } catch (error) {
     store.close();

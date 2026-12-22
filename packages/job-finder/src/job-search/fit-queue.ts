@@ -16,6 +16,7 @@ import {
 import { readFitCompanyApplicationHistory } from "@nestor/db/applications";
 import { createPreferencesStore, type JobStore } from "@nestor/db/job-store";
 import {
+  LISTING_FIT_SCORER_VERSION,
   fitContextFingerprint,
   fitContextInput,
   fitInputFingerprint,
@@ -413,12 +414,21 @@ export function createFitQueue(
       // from a change that left them as they were is not a reason to pay again.
       // Explicit user-requested re-scores (`fitForceRescore`) intentionally
       // bypass fingerprint reuse once so the model issues a fresh judgment.
+      // The fingerprint covers the rubric version, so a match also says which
+      // rubric made a judgment saved before the version was kept with it.
       const kept = stillEligibleJobs.flatMap((job) =>
         !job.fitForceRescore &&
         job.fit &&
         job.fitScore !== null &&
         job.fit.inputFingerprint === fingerprints.get(job.id)
-          ? [{ ...job.fit, contextFingerprint: contextKey, id: job.id }]
+          ? [
+              {
+                ...job.fit,
+                contextFingerprint: contextKey,
+                scorerVersion: LISTING_FIT_SCORER_VERSION,
+                id: job.id,
+              },
+            ]
           : [],
       );
       if (kept.length) {
@@ -539,6 +549,7 @@ export function createFitQueue(
               ...update,
               inputFingerprint: fingerprint,
               contextFingerprint: latestKey,
+              scorerVersion: LISTING_FIT_SCORER_VERSION,
             },
           ];
         });
