@@ -1,8 +1,3 @@
-import {
-  ACTIONABLE_READY_APPLICATION,
-  IN_SEND_REVIEW,
-  reviewQueue,
-} from "./application-send-review";
 import { readSiteProfileSteps } from "./job-sites";
 import {
   sameSavedChoice,
@@ -86,14 +81,18 @@ import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { createRowUndo } from "./row-undo";
 import { createPriorRoleDecisions } from "./prior-role-decisions";
+import { fixedPlan } from "./statements";
 import {
   createNeedsYouBulk,
   readNeedsYouDraft,
   readNeedsYouWorkload,
   SHARED_ANSWER_TARGET,
-  UNARCHIVED_APPLICATION,
-  VISIBLE_NEEDS_YOU_TASK,
 } from "./needs-you-bulk";
+import {
+  APPLICATION_NOT_ARCHIVED,
+  NEEDS_YOU_ITEM_IS_OPEN_WORK,
+  liveApplicationWaitsOnItem,
+} from "./status";
 
 export type Task = {
   ask_reason_json?: string | null;
@@ -331,7 +330,7 @@ function selectionFilter(
   kind: NeedsYouTask["kind"] | null,
   employer = "",
 ) {
-  const filters = tab === "tasks" ? ["resolved_at IS NULL", VISIBLE_NEEDS_YOU_TASK] : ["1"];
+  const filters = tab === "tasks" ? ["resolved_at IS NULL", NEEDS_YOU_ITEM_IS_OPEN_WORK] : ["1"];
   const params: SQLInputValue[] = [];
   if (tab === "tasks" && kind !== null) {
     filters.push("kind = ?");
@@ -767,7 +766,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
          JOIN applications a ON a.id = n.application_id
          WHERE n.task_id = ? AND n.attempt = a.attempt AND a.state IN ('needs_you','failed')
            -- A closed posting does not continue; Archive closed settles it.
-           AND a.posting_closed = 0 AND a.submitted_at IS NULL AND ${UNARCHIVED_APPLICATION}
+           AND a.posting_closed = 0 AND a.submitted_at IS NULL AND ${APPLICATION_NOT_ARCHIVED}
        ) AND NOT EXISTS (
          SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
          WHERE n.application_id = applications.id AND n.attempt = applications.attempt
@@ -795,7 +794,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           SELECT n.application_id FROM application_needs_you n
           JOIN applications a ON a.id = n.application_id
           WHERE n.task_id = ? AND n.attempt = a.attempt AND a.state = 'needs_you'
-            AND a.posting_closed = 0 AND a.disposition IS NULL AND a.submitted_at IS NULL AND ${UNARCHIVED_APPLICATION}
+            AND a.posting_closed = 0 AND a.disposition IS NULL AND a.submitted_at IS NULL AND ${APPLICATION_NOT_ARCHIVED}
         )
         AND facts_triaged > facts_revision`).run(task.id);
     }
@@ -816,18 +815,19 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     for (const row of sql(
       `SELECT kind, n FROM needs_you_counts WHERE kind = 'saved'
        UNION ALL SELECT t.kind, COUNT(*) AS n FROM needs_you t
-       WHERE t.resolved_at IS NULL AND ${VISIBLE_NEEDS_YOU_TASK} GROUP BY t.kind`,
+       WHERE t.resolved_at IS NULL AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK} GROUP BY t.kind`,
     ).all() as Array<{ kind: Exclude<keyof NeedsYouCounts, "siteProfileSteps">; n: number }>)
       value[row.kind] = row.n;
-    const { parked, applicationActions } = sql(
-      `SELECT (SELECT COUNT(*) FROM needs_you t
-               WHERE resolved_at IS NULL AND parked_at IS NOT NULL AND ${VISIBLE_NEEDS_YOU_TASK}) AS parked,
-              (SELECT COUNT(*) FROM applications a
-               WHERE (${ACTIONABLE_READY_APPLICATION})
-                 OR (${IN_SEND_REVIEW})) AS applicationActions`,
-    ).get(reviewQueue(sql)) as { parked: number; applicationActions: number };
+    const { parked } = sql(
+      `SELECT COUNT(*) AS parked FROM needs_you t
+       WHERE resolved_at IS NULL AND parked_at IS NOT NULL AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK}`,
+    ).get() as { parked: number };
+    // The Workbench's own units, read once: its cards, the applications they
+    // hold up, and the filled forms and unconfirmed sends beside them.
+    const workload = readNeedsYouWorkload(store);
     if (parked) value.parked = parked;
-    if (applicationActions) value.applicationActions = applicationActions;
+    if (workload.applicationActions)
+      value.applicationActions = workload.applicationActions;
     // A withdrawn answer is kept as a record but no form uses it.
     const { kept, withdrawn } = sql(
       `SELECT COUNT(*) FILTER (WHERE ${EFFECTIVE_EMPLOYER_SCOPE} <> 'withdrawn') AS kept,
@@ -838,10 +838,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     if (withdrawn) value.withdrawnEmployerAnswers = withdrawn;
     const siteProfileSteps = readSiteProfileSteps(store);
     if (siteProfileSteps.length) value.siteProfileSteps = siteProfileSteps;
-    // The Workbench's own units: its cards and the applications they hold up.
-    const { cards, blocked } = readNeedsYouWorkload(store);
-    value.cards = cards;
-    value.blocked = blocked;
+    value.cards = workload.cards;
+    value.blocked = workload.blocked;
     return NeedsYouCountsSchema.parse(value);
   };
   const savedAnswer = (id: number): SavedFormAnswer | null => {
@@ -981,7 +979,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     const targets =
       sql(`SELECT n.application_id,n.field_key,n.task_id,t.prompt FROM application_needs_you n
       JOIN needs_you t ON t.id=n.task_id JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
-      WHERE a.state IN ('needs_you','failed') AND ${UNARCHIVED_APPLICATION} AND t.resolved_at IS NULL AND t.reuse_prompt=1 AND n.application_id IN
+      WHERE a.state IN ('needs_you','failed') AND ${APPLICATION_NOT_ARCHIVED} AND t.resolved_at IS NULL AND t.reuse_prompt=1 AND n.application_id IN
         (SELECT application_id FROM application_needs_you WHERE task_id=?)`).all(
         task.id,
       ) as {
@@ -1120,7 +1118,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
        JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
        JOIN jobs j ON j.id = a.job_id
        LEFT JOIN application_details d ON d.application_id = a.id
-       WHERE n.task_id = ? AND ${UNARCHIVED_APPLICATION}
+       WHERE n.task_id = ? AND ${APPLICATION_NOT_ARCHIVED}
          AND a.posting_closed = 0
          AND (a.disposition IS NULL OR a.disposition = 'blocked')
          AND a.submitted_at IS NULL`,
@@ -1338,7 +1336,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         sql(
           `SELECT * FROM needs_you t
            WHERE t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
-             AND ${VISIBLE_NEEDS_YOU_TASK} AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
+             AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK} AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
            ORDER BY t.id`,
         ).all() as Task[]
       ).map((row) => {
@@ -1383,8 +1381,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         sql(`SELECT DISTINCT t.id AS taskId, a.id, a.job_id AS jobId, j.title, j.company, j.location
         FROM needs_you t JOIN application_needs_you n ON n.task_id=t.id
         JOIN applications a ON a.id=n.application_id JOIN jobs j ON j.id=a.job_id
-        WHERE t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
-          AND ${UNARCHIVED_APPLICATION} AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
+        WHERE t.kind='question' AND t.input<>'file'
+          AND ${liveApplicationWaitsOnItem("t")} AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
         ORDER BY t.id, a.id`).all() as Array<{
           taskId: number;
           id: number;
@@ -1533,12 +1531,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       // current attempt was handed back and not yet claimed by Apply.
       const rows =
         sql(`SELECT DISTINCT a.id, a.job_id AS jobId, j.title, j.company, j.location, COALESCE(a.disposition,a.state) AS state,
-          (? <> 'question' AND a.state='needs_you' AND d.access_recheck IS 2) AS checkPending
-        FROM application_needs_you n JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
+          (t.kind <> 'question' AND a.state='needs_you' AND d.access_recheck IS 2) AS checkPending
+        FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+        JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
         LEFT JOIN application_details d ON d.application_id = a.id AND d.attempt = a.attempt
-        WHERE n.task_id = ? AND n.attempt = a.attempt AND ${UNARCHIVED_APPLICATION}
-          AND (a.state IN ('needs_you','failed') OR (? <> 'question' AND a.state IN ('queued','running')))
-        ORDER BY a.id`).all(task.kind, id, task.kind) as Array<
+        WHERE n.task_id = +? AND ${liveApplicationWaitsOnItem("t")}
+        ORDER BY a.id`).all(id) as Array<
           Omit<NeedsYouDetails["applications"][number], "checkPending"> & {
             checkPending: number;
           }
@@ -1559,9 +1557,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                   fields: (
                     sql(`SELECT DISTINCT j.company,
                         json_extract(n.question_context_json, '$.options') AS options_json
-                      FROM application_needs_you n JOIN applications a ON a.id = n.application_id
+                      FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+                      JOIN applications a ON a.id = n.application_id
                       JOIN jobs j ON j.id = a.job_id
-                      WHERE n.task_id = ? AND n.attempt = a.attempt AND ${UNARCHIVED_APPLICATION}`).all(id) as Array<{
+                      WHERE n.task_id = +? AND ${liveApplicationWaitsOnItem("t")}`).all(id) as Array<{
                       company: string;
                       options_json: string | null;
                     }>
@@ -1642,7 +1641,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       const read = ({ where, params }: ReturnType<typeof selectionFilter>) =>
         (
           sql(
-            `SELECT id FROM ${table} WHERE id IN (SELECT value FROM json_each(?)) AND ${where}`,
+            fixedPlan(`SELECT id FROM ${table} WHERE id IN (SELECT value FROM json_each(?)) AND ${where}`),
           ).all(JSON.stringify(ids), ...params) as { id: number }[]
         ).map((row) => row.id);
       return { existingIds: read(existing), matchingIds: read(matching) };
@@ -1991,7 +1990,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         const applications =
           sql(`SELECT DISTINCT n.application_id AS id FROM application_needs_you n
           JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
-          WHERE n.task_id=? AND a.state IN ('needs_you','failed') AND ${UNARCHIVED_APPLICATION}
+          WHERE n.task_id=? AND a.state IN ('needs_you','failed') AND ${APPLICATION_NOT_ARCHIVED}
           ORDER BY n.application_id`).all(row.id) as {
             id: number;
           }[];
@@ -2646,18 +2645,18 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         : filter.where;
       const { params } = filter;
       const records = sql(
-        `SELECT t.*, s.id AS source_id, s.label AS source_label, s.url AS source_url,
+        fixedPlan(`SELECT t.*, s.id AS source_id, s.label AS source_label, s.url AS source_url,
            w.company AS waiting_company, w.title AS waiting_title,
            (SELECT count(DISTINCT a.id) FROM application_needs_you n
              JOIN applications a ON a.id = n.application_id
-             WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed') AND ${UNARCHIVED_APPLICATION}) AS waiting_count
+             WHERE n.task_id = t.id AND ${liveApplicationWaitsOnItem("t")}) AS waiting_count
          FROM (SELECT * FROM needs_you t WHERE ${where} AND id > ? ORDER BY id LIMIT ?) t
          LEFT JOIN jobs w ON w.id = (SELECT a.job_id FROM application_needs_you n
            JOIN applications a ON a.id = n.application_id
-           WHERE n.task_id = t.id AND n.attempt = a.attempt AND a.state IN ('needs_you','failed') AND ${UNARCHIVED_APPLICATION}
+           WHERE n.task_id = t.id AND ${liveApplicationWaitsOnItem("t")}
            ORDER BY a.id LIMIT 1)
          LEFT JOIN source_needs_you n ON n.task_id = t.id
-         LEFT JOIN job_sites s ON s.id = n.source_id ORDER BY t.id`,
+         LEFT JOIN job_sites s ON s.id = n.source_id ORDER BY t.id`),
       ).all(...params, after, limit + 1) as Task[];
       const rows = records.slice(0, limit).map(toTask);
       const countsNow = counts();
@@ -2668,7 +2667,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         text || group || employer.trim()
           ? (
               sql(
-                `SELECT count(*) AS n FROM (SELECT id FROM needs_you t WHERE ${where} LIMIT ?)`,
+                fixedPlan(`SELECT count(*) AS n FROM (SELECT id FROM needs_you t WHERE ${where} LIMIT ?)`),
               ).get(...params, totalCap + 1) as { n: number }
             ).n
           : kind
@@ -2756,7 +2755,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           (requested.kind='sign_in' AND t.kind='sign_in' AND t.site_origin=requested.site_origin))
         JOIN application_needs_you n ON n.task_id=t.id
         JOIN applications a ON a.id=n.application_id AND a.attempt=n.attempt
-        WHERE requested.id=? AND requested.kind<>'question' AND ${UNARCHIVED_APPLICATION}
+        WHERE requested.id=? AND requested.kind<>'question' AND ${APPLICATION_NOT_ARCHIVED}
           AND requested.resolved_at IS NULL AND requested.blocked_url IS NULL
           AND t.resolved_at IS NULL AND t.blocked_url IS NULL AND a.state='needs_you'`).all(
         taskId,
@@ -2765,7 +2764,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
 
     blockedSite(origin: string): NeedsYouTask | null {
       const row = sql(
-        `SELECT * FROM needs_you t WHERE site_origin=? AND blocked_url IS NOT NULL AND resolved_at IS NULL AND ${VISIBLE_NEEDS_YOU_TASK} ORDER BY id LIMIT 1`,
+        `SELECT * FROM needs_you t WHERE site_origin=+? AND blocked_url IS NOT NULL AND resolved_at IS NULL AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK} ORDER BY id LIMIT 1`,
       ).get(origin) as Task | undefined;
       return row ? toTask(row) : null;
     },
@@ -2783,7 +2782,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           return false;
         const linked =
           sql(`SELECT 1 FROM application_needs_you n JOIN applications a ON a.id=n.application_id
-          WHERE n.task_id=? AND n.application_id=? AND n.attempt=a.attempt AND ${UNARCHIVED_APPLICATION} AND a.state IN ('needs_you','running','failed')`).get(
+          WHERE n.task_id=? AND n.application_id=? AND n.attempt=a.attempt AND ${APPLICATION_NOT_ARCHIVED} AND a.state IN ('needs_you','running','failed')`).get(
             id,
             verifiedApplicationId,
           );
@@ -3035,7 +3034,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       return store.transaction(() => {
         const link = sql(`SELECT n.task_id FROM application_needs_you n
           JOIN needs_you t ON t.id=n.task_id JOIN applications a ON a.id=n.application_id
-          WHERE n.application_id=? AND n.field_key=? AND a.attempt=? AND n.attempt<=? AND ${UNARCHIVED_APPLICATION}
+          WHERE n.application_id=? AND n.field_key=? AND a.attempt=? AND n.attempt<=? AND ${APPLICATION_NOT_ARCHIVED}
             AND t.resolved_at IS NULL`).get(
           applicationId,
           fieldKey,

@@ -58,6 +58,12 @@ export const JobStageCountsSchema = z.object({
   resume: z.number().int().nonnegative(),
   applied: z.number().int().nonnegative(),
   /**
+   * Every sent application, archived ones included, by the status rule:
+   * the sidebar's "sent" and Home's "sent in all". Omitted when equal to
+   * `applied`, which it is unless the stage and the application drifted.
+   */
+  sentInAll: z.number().int().nonnegative().optional(),
+  /**
    * Open dated interviews, assessments and reminders on active applications
    * that have not passed yet (an interview counts while it is likely still
    * going on, an hour after it starts): Schedule's upcoming dated rows.

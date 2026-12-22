@@ -693,9 +693,11 @@ export function JobFinderShell({
       {
         id: "applications",
         label: "Applications",
-        // The recorded job stage includes historical and self-reported
-        // outcomes across every status (awaiting reply, interview, offer, closed).
-        count: toDestinationBadgeCount(stageCounts?.applied ?? 0),
+        // Every sent application, at any hiring stage and archived or not:
+        // the same count, from the same rule, as Home's "sent in all".
+        count: toDestinationBadgeCount(
+          stageCounts?.sentInAll ?? stageCounts?.applied ?? 0,
+        ),
         countKind: "inventory",
         // "sent", as Home's "407 sent in all": Applications' "All" chip also
         // counts unsent, queued and failed ones, so "total" read as a

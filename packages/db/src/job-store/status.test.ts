@@ -1,23 +1,37 @@
 import {
   AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
   AI_ACCESS_MESSAGES,
+  AI_SERVICE_PAUSED_MESSAGE,
   APPLICATION_NOT_SENT_BY_PERSON,
   APPLICATION_STOP_REASONS,
+  JobFilterSchema,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   SubmissionOutcomeRecordSchema,
+  TRACKER_FILTER_OF_LANE,
   applicationLaneValues,
+  applicationReasonValues,
   laneOfReason,
+  trackerFilterStatusValues,
   type ApplicationLane,
   type ApplicationReason,
 } from "@nestor/contracts";
 import { expect, it, onTestFinished } from "vitest";
 
+import { createActivityStore } from "./activity";
+import { createApplicationStore } from "./applications";
+import { createHomeStore } from "./home";
 import { openJobStore, type JobStore } from "./job-store";
+import { createNeedsYouStore } from "./needs-you";
+import { createResumeStore } from "./resumes";
+import { createTrackerStore } from "./tracker";
 import {
+  APPLICATION_MAY_BE_WORKING,
   APPLICATION_STATUS_VIEW,
   NEEDS_YOU_ITEM_IS_OPEN_WORK,
+  countApplicationActions,
+  countSentInAll,
   jobIdsInLanes,
-  readApplicationStatus,
+  liveApplicationWaitsOnItem,
   readApplicationStatusCounts,
   readApplicationStatuses,
 } from "./status";
@@ -65,8 +79,8 @@ interface Case {
   items?: Item[];
   /** `pending`: Nestor checks the send. Otherwise how the check ended. */
   receiptCheck?: "pending" | "stopped" | "failed";
-  /** The send record kept on the row. */
-  receipt?: "uncertain" | "email_code" | "not_sent";
+  /** The send record kept on the row. `checked_not_sent`: a receipt check found it was not sent. */
+  receipt?: "uncertain" | "email_code" | "not_sent" | "checked_not_sent";
   trackerStatus?: string;
   archived?: boolean;
   sitePaused?: boolean;
@@ -82,6 +96,8 @@ const CASES: Case[] = [
   { name: "marked applied by hand, no Apply run", stage: "applied", state: null, trackerStatus: "applied", lane: "sent", reason: "sent" },
   { name: "sent and the employer replied", stage: "applied", state: "submitted", trackerStatus: "interview", lane: "sent", reason: "sent" },
   { name: "sent, then rejected, then archived", stage: "applied", state: "submitted", trackerStatus: "rejected", archived: true, lane: "sent", reason: "sent" },
+  { name: "a confirmed send whose tracker row never moved on", stage: "applied", state: "submitted", trackerStatus: "applying", lane: "sent", reason: "sent" },
+  { name: "the same, archived", stage: "applied", state: "submitted", trackerStatus: "not_sent", archived: true, lane: "sent", reason: "sent" },
 
   // A send still open.
   { name: "Nestor is checking the send", state: "uncertain", receiptCheck: "pending", lane: "working", reason: "checking_send" },
@@ -124,6 +140,9 @@ const CASES: Case[] = [
   { name: "queued until Nestor restarts", state: "queued", resume: READY, error: NESTOR_REQUEST_REJECTED_MESSAGE, lane: "working", reason: "waiting_for_restart" },
   { name: "waiting for AI credit", state: "failed", resume: READY, error: AI_ACCESS_MESSAGES.funding, lane: "working", reason: "ai_funding" },
   { name: "waiting for an AI model", state: "failed", resume: READY, error: `Apply: ${AI_ACCESS_MESSAGES.route}`, lane: "working", reason: "ai_route" },
+  { name: "waiting for a working AI key", state: "failed", resume: READY, error: AI_ACCESS_MESSAGES.authentication, lane: "working", reason: "ai_authentication" },
+  { name: "waiting for access to the AI model", state: "failed", resume: READY, error: AI_ACCESS_MESSAGES.permission, lane: "working", reason: "ai_permission" },
+  { name: "waiting for Nestor's AI service", state: "failed", resume: READY, error: AI_SERVICE_PAUSED_MESSAGE, lane: "working", reason: "ai_unavailable" },
 
   // A queued row the worker cannot claim says what it waits for.
   { name: "queued but its resume failed", state: "queued", resume: { level: "tailored", state: "failed" }, lane: "not_sent", reason: "resume_failed" },
@@ -131,6 +150,8 @@ const CASES: Case[] = [
 
   // Ended without sending, with the reason.
   { name: "could not apply", state: "failed", error: "The page did not load.", lane: "not_sent", reason: "failed" },
+  { name: "a check found the send did not go out", state: "failed", error: "The site did not take the application.", receipt: "checked_not_sent", lane: "not_sent", reason: "checked_not_sent" },
+  { name: "sent by hand after Apply failed with a question open", stage: "applied", state: "failed", error: "The browser closed.", items: [{}], trackerStatus: "applied", lane: "sent", reason: "sent" },
   { name: "posting closed", state: "stopped", closed: true, lane: "not_sent", reason: "closed" },
   { name: "the listing closed under an open question", stage: "hidden", hideOwner: "closed_listing", state: "failed", error: "The browser closed.", items: [{}], lane: "not_sent", reason: "failed" },
   { name: "the listing closed under a filled form", stage: "hidden", hideOwner: "closed_listing", state: "ready", lane: "not_sent", reason: "closed" },
@@ -155,6 +176,7 @@ function receiptFor(
   applicationId: number,
   kind: NonNullable<Case["receipt"]>,
 ) {
+  const notSent = kind === "not_sent" || kind === "checked_not_sent";
   return SubmissionOutcomeRecordSchema.parse({
     id: `outcome_${applicationId}`,
     preflightId: `pre_${applicationId}`,
@@ -165,14 +187,37 @@ function receiptFor(
     jobId: String(jobId),
     resultId: `application_${applicationId}_attempt_1`,
     applicationRecordId: `application_${applicationId}`,
-    outcome: kind === "not_sent" ? "not_submitted" : "outcome_uncertain",
+    outcome: notSent ? "not_submitted" : "outcome_uncertain",
     attemptedAt: at(0),
-    verifiedAt: null,
-    evidence: [],
+    verifiedAt: kind === "checked_not_sent" ? at(2) : null,
+    evidence:
+      kind === "checked_not_sent"
+        ? [
+            {
+              id: `evidence_${applicationId}`,
+              kind: "employer_site_state",
+              observedAt: at(2),
+              destination: { origin: "https://board.test", safePath: `/${jobId}` },
+              receiptCheck: {
+                automatic: true,
+                investigations: [
+                  { channel: "employer_site", result: "no_receipt_observed" },
+                ],
+              },
+              artifactRefId: null,
+              summary: "The site shows no application.",
+            },
+          ]
+        : [],
     retry:
-      kind === "not_sent"
-        ? { eligible: true, blockReason: null }
-        : { eligible: false, blockReason: "outcome_uncertain" },
+      kind === "checked_not_sent"
+        ? { eligible: false, blockReason: "policy_decision" }
+        : notSent
+          ? { eligible: true, blockReason: null }
+          : { eligible: false, blockReason: "outcome_uncertain" },
+    ...(kind === "checked_not_sent"
+      ? { browserAction: { reason: "model_observed_outcome" } }
+      : {}),
     ...(kind === "email_code"
       ? { browserAction: { reason: "awaiting_email_verification" } }
       : {}),
@@ -288,14 +333,15 @@ it.each(CASES.map((entry, index) => [entry.name, entry, index] as const))(
       live:
         !entry.archived && entry.lane !== "sent" && entry.lane !== "not_sent",
     });
-    // A job with an Apply run reads the same by its application.
-    if (entry.state !== null)
-      expect(readApplicationStatus(store.sql, jobId)).toEqual(status);
   },
 );
 
 it("names a lane for every reason and never two", () => {
   for (const entry of CASES) expect(laneOfReason(entry.reason)).toBe(entry.lane);
+  // The table is complete: every reason the words name has a row here.
+  expect([...new Set(CASES.map((entry) => entry.reason))].sort()).toEqual(
+    [...applicationReasonValues].sort(),
+  );
 });
 
 it("gives SQL the lane and live the readers give", () => {
@@ -404,4 +450,247 @@ it("moves with the facts: archive and restore, park and unpark", () => {
   // Archiving a waiting application takes it out of every live reading.
   store.sql("UPDATE tracker SET archived_at = 5 WHERE job_id = 2").run();
   expect(read(2)).toMatchObject({ lane: "needs_you", archived: true, live: false });
+});
+
+it("archives exactly what ended, and brings back what Apply takes up again", () => {
+  const store = open(CASES);
+  const tracker = createTrackerStore(store);
+  const all = CASES.map((_entry, index) => index + 1);
+  const read = () => readApplicationStatuses(store.sql, all);
+  const before = read();
+  const counted = readApplicationStatusCounts(store.sql);
+
+  // "Archive everything": only an application that ended goes.
+  tracker.setArchived(all, true);
+  const archived = read();
+  const moved: number[] = [];
+  CASES.forEach((entry, index) => {
+    const jobId = index + 1;
+    const ended =
+      (entry.lane === "not_sent" && entry.state !== "queued") ||
+      ["rejected", "withdrawn", "no_reply"].includes(entry.trackerStatus ?? "");
+    expect([entry.name, archived.get(jobId)!.archived]).toEqual([
+      entry.name,
+      entry.archived === true || ended,
+    ]);
+    // Archiving never changes where an application stands.
+    expect([entry.name, archived.get(jobId)!.reason]).toEqual([
+      entry.name,
+      entry.reason,
+    ]);
+    if (!entry.archived && ended) moved.push(jobId);
+  });
+  // Everything still waiting or under way is untouched, by id and by count.
+  const after = readApplicationStatusCounts(store.sql);
+  for (const lane of applicationLaneValues)
+    if (lane !== "not_sent" && lane !== "sent")
+      expect([lane, jobIdsInLanes(store.sql, [lane]), after.lanes[lane]]).toEqual([
+        lane,
+        all.filter((id) => before.get(id)!.live && before.get(id)!.lane === lane),
+        counted.lanes[lane],
+      ]);
+  expect(jobIdsInLanes(store.sql, ["not_sent"])).toEqual(
+    all.filter((id) => {
+      const entry = CASES[id - 1]!;
+      return entry.lane === "not_sent" && entry.state === "queued";
+    }),
+  );
+  expect(after.sentInAll).toBe(counted.sentInAll);
+
+  // Restore them: every application reads exactly as it did.
+  tracker.setArchived(moved, false);
+  expect(read()).toEqual(before);
+  expect(readApplicationStatusCounts(store.sql)).toEqual(counted);
+
+  // An archived row Apply takes up again comes back on its own.
+  const declined = CASES.findIndex((entry) => entry.reason === "declined") + 1;
+  tracker.setArchived([declined], true);
+  expect(read().get(declined)).toMatchObject({ archived: true, live: false });
+  store
+    .sql("UPDATE applications SET state = 'queued', error = NULL WHERE job_id = ?")
+    .run(declined);
+  expect(read().get(declined)).toEqual({
+    lane: "working",
+    reason: "queued",
+    archived: false,
+    live: true,
+  });
+});
+
+it("lists under each Applications filter exactly the rows its chip counted", () => {
+  const store = open(CASES);
+  const tracker = createTrackerStore(store);
+  const { counts } = tracker.list({ limit: 1 });
+  const seen = new Map<number, string>();
+  for (const filter of trackerFilterStatusValues) {
+    const rows = [...tracker.each({ statuses: [filter] })];
+    expect([filter, rows.length]).toEqual([filter, counts[filter]]);
+    for (const row of rows) {
+      // Each application sits under exactly one filter, the one its lane names.
+      expect([row.id, seen.get(row.id)]).toEqual([row.id, undefined]);
+      seen.set(row.id, filter);
+      expect([row.id, filter]).toEqual([
+        row.id,
+        row.lane === "sent" ? row.status : TRACKER_FILTER_OF_LANE[row.lane],
+      ]);
+    }
+  }
+  // Together the filters hold every application the person has not archived.
+  expect([...seen.keys()].sort((a, b) => a - b)).toEqual(
+    CASES.flatMap((entry, index) => (entry.archived ? [] : [index + 1])),
+  );
+  expect([...tracker.each({ archived: true })].map((row) => row.id).sort((a, b) => a - b)).toEqual(
+    CASES.flatMap((entry, index) => (entry.archived ? [index + 1] : [])),
+  );
+  // The Unconfirmed quick filter is the unconfirmed lane, nothing more.
+  expect([...tracker.each({ activity: "unconfirmed" })].map((row) => row.id)).toEqual(
+    [...tracker.each({ statuses: ["unconfirmed"] })].map((row) => row.id),
+  );
+});
+
+
+/** Every seeded item with the application it is linked to, all reopened. */
+function reopenedLinks(store: JobStore) {
+  // A stop resolves its own items; reopen them so the rule alone decides.
+  store.sql("UPDATE needs_you SET resolved_at = NULL").run();
+  return store
+    .sql(
+      `SELECT n.task_id AS taskId, a.job_id AS jobId, a.state, a.attempt AS attempt,
+         n.attempt AS linkAttempt, nt.kind,
+         ${liveApplicationWaitsOnItem("nt")} AS waits
+       FROM application_needs_you n JOIN applications a ON a.id = n.application_id
+       JOIN needs_you nt ON nt.id = n.task_id ORDER BY n.task_id`,
+    )
+    .all() as {
+    taskId: number;
+    jobId: number;
+    state: string;
+    attempt: number;
+    linkAttempt: number;
+    kind: string;
+    waits: number;
+  }[];
+}
+
+it("holds an item up only for a live application that waits on it", () => {
+  // The same tests the rule makes, said again in the table's own terms, so
+  // the short form Needs you reads cannot drift from the rule unnoticed.
+  const extra: Case[] = [
+    { name: "archived while waiting", state: "needs_you", items: [{}], archived: true, lane: "needs_you", reason: "question" },
+    { name: "stopped with its question left open", state: "stopped", items: [{}], lane: "not_sent", reason: "stopped" },
+    { name: "closed with its question left open", state: "needs_you", closed: true, items: [{}], lane: "not_sent", reason: "closed" },
+    { name: "skipped with its question left open", state: "needs_you", disposition: "skipped", items: [{}], lane: "not_sent", reason: "skipped" },
+    { name: "a filled form with an old question", state: "ready", items: [{}], lane: "ready", reason: "ready_to_send" },
+    { name: "an uncertain send with an old question", state: "uncertain", items: [{}], lane: "unconfirmed", reason: "check_send" },
+  ];
+  const cases = [...CASES, ...extra];
+  const store = open(cases);
+  const links = reopenedLinks(store);
+  const statuses = readApplicationStatuses(
+    store.sql,
+    cases.map((_entry, index) => index + 1),
+  );
+  expect(links.length).toBeGreaterThan(20);
+  for (const link of links) {
+    const entry = cases[link.jobId - 1]!;
+    const waits =
+      link.linkAttempt === link.attempt &&
+      (["needs_you", "failed"].includes(link.state) ||
+        (link.kind !== "question" && ["queued", "running"].includes(link.state)));
+    expect([entry.name, link.waits === 1]).toEqual([
+      entry.name,
+      waits && statuses.get(link.jobId)!.live,
+    ]);
+  }
+  // Each reading is exercised: some items held up, some not.
+  expect(new Set(links.map((link) => link.waits))).toEqual(new Set([0, 1]));
+});
+
+it("narrows a lane only to the states it can come from", () => {
+  const store = open(CASES);
+  const counts = readApplicationStatusCounts(store.sql);
+  // Needs you's two lists count what the lanes count.
+  expect(countApplicationActions(store.sql)).toEqual({
+    ready: counts.lanes.ready,
+    unconfirmed: counts.lanes.unconfirmed,
+  });
+  const applications = createApplicationStore(store);
+  for (const [state, lane] of [
+    ["ready", "ready"],
+    ["uncertain", "unconfirmed"],
+  ] as const)
+    expect(
+      applications
+        .listApplications({ state, limit: 200 })
+        .rows.map((row) => row.jobId)
+        .sort((a, b) => a - b),
+    ).toEqual(jobIdsInLanes(store.sql, [lane]));
+  // Nothing Apply is working on sits outside the states Activity looks in.
+  expect(
+    store
+      .sql(
+        `SELECT s.job_id FROM ${APPLICATION_STATUS_VIEW} s
+         JOIN applications a ON a.id = s.application_id
+         WHERE s.lane = 'working' AND NOT (${APPLICATION_MAY_BE_WORKING})`,
+      )
+      .all(),
+  ).toEqual([]);
+  // "Sent in all" is every sent application, however it is counted.
+  expect(countSentInAll(store.sql)).toBe(counts.sentInAll);
+  expect(store.stageCounts().sentInAll ?? store.stageCounts().applied).toBe(
+    counts.sentInAll,
+  );
+});
+
+it("never compiles the rule again to read it", () => {
+  // The rule makes a statement long. SQLite compiles a statement again when
+  // a value it read while planning is bound once more, which for these would
+  // cost more than running them (statements.ts, `fixedPlan`). It asks the
+  // authorizer about every table and column each time it compiles.
+  const store = open(CASES);
+  const tracker = createTrackerStore(store);
+  const applications = createApplicationStore(store);
+  const home = createHomeStore(store);
+  const activity = createActivityStore(store);
+  const needsYou = createNeedsYouStore(store, () => undefined);
+  const resumes = createResumeStore(store);
+  const readers: Record<string, () => unknown> = {
+    "applications list": () => tracker.list({ limit: 50 }),
+    "applications filter": () =>
+      tracker.list({ limit: 50, statuses: ["applying", "needs_you", "applied"] }),
+    "applications search": () => tracker.list({ limit: 50, text: "role", company: "Company 3" }),
+    "one application": () => tracker.getRow(1),
+    home: () => home.summary({ utcOffsetMinutes: 0 }),
+    "needs you counts": () => needsYou.counts(),
+    "needs you list": () => needsYou.list({ limit: 50, kind: "question" }),
+    "needs you details": () => needsYou.details(1),
+    activity: () => activity.feed(),
+    "sidebar counts": () => store.stageCounts(),
+    "forms to send": () => applications.listApplications({ state: "ready", limit: 50 }),
+    "applications for jobs": () => applications.forJobs([1, 2, 3]),
+    "shortlisted statuses": () =>
+      resumes.statusCounts(JobFilterSchema.parse({ stage: "shortlisted" })),
+    "shortlisted filter": () =>
+      store.listJobs({ stage: "shortlisted", shortlistStatus: "needs_you", limit: 50 }),
+    "shortlisted applications": () => resumes.shortlistApplications([1, 2, 3]),
+    "command palette": () => store.searchPalette("role", 8),
+  };
+  // Setting the authorizer makes every statement compile once more, so it
+  // goes on first and each reader then runs until its statements are ready.
+  let asked = 0;
+  store.db.setAuthorizer(() => {
+    asked += 1;
+    return 0;
+  });
+  for (const read of Object.values(readers)) {
+    read();
+    read();
+  }
+  for (const [name, read] of Object.entries(readers)) {
+    asked = 0;
+    read();
+    // A text search and the ledger's version each compile a line of their
+    // own (a handful of questions). The rule alone asks hundreds.
+    expect([name, asked < 150]).toEqual([name, true]);
+  }
 });

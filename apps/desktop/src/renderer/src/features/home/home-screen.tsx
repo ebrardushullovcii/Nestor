@@ -2,6 +2,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   HOME_RECENT_DAYS,
   TRACKER_QUIET_DAYS,
+  applyWorkCounts,
   type AiAccountNeed,
   type AssistantTrackerView,
   type HomeSummary,
@@ -190,9 +191,7 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
   }
 
   const { statusCounts, approvedStatusCounts, exclusionKinds } = structured;
-  const approvedUncertain = approvedStatusCounts?.uncertain ?? 0;
   const approvedFailed = approvedStatusCounts?.apply_failed ?? 0;
-  const uncertain = statusCounts.uncertain ?? 0;
   const needsApproval = statusCounts.needs_approval ?? 0;
   const resumeReady = statusCounts.resume_ready ?? 0;
   const aiAccess = statusCounts.ai_access ?? 0;
@@ -202,26 +201,6 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
   const onDemand = statusCounts.on_demand ?? 0;
   const paused = statusCounts.paused ?? 0;
   const inProgress = (statusCounts.writing ?? 0) + (statusCounts.waiting ?? 0);
-
-  if (uncertain > 0 && !summary.unconfirmed)
-    steps.push({
-      id: "shortlisted-uncertain",
-      text: `Check ${plural(uncertain, "uncertain application")} on the site`,
-      detail:
-        "It’s unclear whether the employer received it. Check the site before retrying.",
-      action: "Check",
-      to: shortlistedViewHref({ shortlistStatus: "uncertain" }),
-    });
-
-  if (approvedUncertain > 0 && !summary.unconfirmed)
-    steps.push({
-      id: "approved-uncertain",
-      text: `Check the send result for ${plural(approvedUncertain, "approved job")}`,
-      detail:
-        "The send result is unconfirmed. Check the employer site before retrying.",
-      action: "Check",
-      to: shortlistedViewHref({ tab: "approved", shortlistStatus: "uncertain" }),
-    });
 
   for (const [tab, count] of [
     ["shortlisted", statusCounts.apply_paused ?? 0],
@@ -623,7 +602,7 @@ export function nextSteps(
     });
   // Filled-in forms waiting for Send count on the Needs you badge too: say
   // so here, so this list never reads "Nothing is waiting on you" under it.
-  const readyToSend = summary.applyWaiting.ready;
+  const readyToSend = summary.applications.lanes.ready;
   if (readyToSend > 0)
     steps.push({
       id: "needs-you-ready",
@@ -657,13 +636,14 @@ export function nextSteps(
       }),
     });
   appendShortlistedSteps(steps, summary);
-  if (summary.unconfirmed) {
-    // The tracker includes pending automatic checks as well as jobs on
-    // either shortlist tab. Link to one complete queue, once.
+  const unconfirmed = summary.applications.lanes.unconfirmed;
+  if (unconfirmed) {
+    // The sends only the person can settle, wherever their jobs sit. The
+    // link opens exactly these applications: the same lane, counted once.
     steps.push({
       id: "unconfirmed",
-      count: summary.unconfirmed,
-      text: `Check ${plural(summary.unconfirmed, "unconfirmed send")}`,
+      count: unconfirmed,
+      text: `Check ${plural(unconfirmed, "unconfirmed send")}`,
       detail: "Review the receipt before retrying.",
       action: "Check",
       to: applicationsViewHref({ activity: "unconfirmed", layout: "list", sort: "recent" }),
@@ -705,23 +685,16 @@ export function HomeScreen() {
     useLaunchReads().context?.profileSetupState?.status ?? null;
   const searchStatus = useSearchStatus();
   const aiAccount = useAiAccountNeeds();
-  // On Frame 0 before `needs_you_counts` resolves, derive the same actionable
-  // count from `summary` so Home never briefly omits or undercounts Needs you.
+  // On Frame 0 before `needs_you_counts` resolves, the summary carries the
+  // badge's own number, so Home never briefly omits or miscounts Needs you.
   const needsYouBadge =
     needsYouCounts !== null || !summary
       ? liveNeedsYouBadge
-      : summary.needsYou.questions +
-        (summary.needsYou.siteProfiles ?? 0) +
-        summary.needsYou.signInSites +
-        summary.needsYou.checks +
-        summary.needsYou.applicationHandoffs +
-        summary.applyWaiting.ready +
-        (summary.unconfirmed ?? 0) +
-        aiAccount.length;
+      : summary.needsYou.total + aiAccount.length;
   const navigate = useNavigate();
   const hasSentApplications = Boolean(
     summary &&
-    ((summary.sentTotal ?? 0) > 0 ||
+    (summary.applications.sentInAll > 0 ||
       summary.tracker.applied +
         summary.tracker.replied +
         summary.tracker.assessment +
@@ -802,8 +775,12 @@ export function HomeScreen() {
     sentRecently > 0 ||
     Object.values(summary.tracker).some((count) => count > 0);
 
+  // Nothing in flight: no application Apply is working on, and none waiting
+  // on an answer, an approval or a Send.
+  const { lanes } = summary.applications;
   const showHighlights =
-    hasApplications && !summary.applyWorking && !summary.applyWaiting.parked;
+    hasApplications &&
+    lanes.working + lanes.needs_you + lanes.parked + lanes.awaiting_approval + lanes.ready === 0;
   const highlights: { id: string; text: string; to: string }[] = [];
   if (showHighlights) {
     if (summary.followUpsDue)
@@ -927,46 +904,51 @@ export function HomeScreen() {
 
 /**
  * What Apply is doing, by real state: "Apply is working on 1 application ·
- * 1 waiting on you · 2 ready to send". Applications waiting on the person
- * are never counted as Apply's work.
+ * 1 waiting on you · 2 ready to send". Every number is a lane's own count,
+ * the same one Applications lists and Activity shows; Home works none out.
  */
 export function describeApply(summary: HomeSummary, badgeCount = 0): string {
-  const {
-    needsYou: waiting,
-    ready,
-    parked = 0,
-    resumeApproval = 0,
-  } = summary.applyWaiting;
-  const unconfirmed = summary.unconfirmed ?? 0;
-  const needsYou = waiting - parked;
-  const working = Math.max(
-    0,
-    summary.applyWorking - waiting - ready - resumeApproval,
+  const { lanes } = summary.applications;
+  const { underWay, waitingForAi, waitingForRestart } = applyWorkCounts(
+    summary.applications,
   );
+  const {
+    needs_you: needsYou,
+    ready,
+    unconfirmed,
+    awaiting_approval: resumeApproval,
+    parked,
+  } = lanes;
   // A count that leads the line names what it counts ("3 applications
   // waiting on you"): alone under the header's Needs you badge, a bare "3
   // waiting on you" read as a different number from the same thing.
   const count = (n: number, lead: boolean) =>
     lead ? plural(n, "application") : n.toLocaleString();
   const parts = [
-    working > 0
-      ? `Apply is working on ${plural(working, "application")}`
+    underWay > 0
+      ? `Apply is working on ${plural(underWay, "application")}`
+      : null,
+    waitingForAi > 0
+      ? `${count(waitingForAi, underWay === 0)} waiting for AI access`
+      : null,
+    waitingForRestart > 0
+      ? `${count(waitingForRestart, lanes.working === waitingForRestart)} waiting for a restart`
       : null,
     badgeCount > 0 ? `${plural(badgeCount, "item")} waiting in Needs you` : null,
     needsYou > 0
       ? `${plural(needsYou, "paused application")}${badgeCount ? "" : " in Needs you"}`
       : null,
     ready > 0
-      ? `${count(ready, working === 0 && needsYou === 0)} ready to send`
+      ? `${count(ready, lanes.working === 0 && needsYou === 0)} ready to send`
       : null,
     unconfirmed > 0
       ? `${unconfirmed.toLocaleString()} ${unconfirmed === 1 ? "send" : "sends"} to check`
       : null,
     resumeApproval > 0
-      ? `${count(resumeApproval, working + needsYou + ready + unconfirmed === 0)} awaiting resume approval`
+      ? `${count(resumeApproval, lanes.working + needsYou + ready + unconfirmed === 0)} awaiting resume approval`
       : null,
     parked > 0
-      ? `${count(parked, working + needsYou + ready + unconfirmed + resumeApproval === 0)} parked`
+      ? `${count(parked, lanes.working + needsYou + ready + unconfirmed + resumeApproval === 0)} parked`
       : null,
   ].filter(Boolean);
   return parts.length > 0
@@ -1030,8 +1012,8 @@ function HomeDashboard(props: {
                   ? "Same as last week"
                   : `${Math.abs(week - lastWeek).toLocaleString()} ${week > lastWeek ? "more" : "fewer"} than last week`}
               </span>
-              {summary.sentTotal ? (
-                <span>{summary.sentTotal.toLocaleString()} sent in all</span>
+              {summary.applications.sentInAll ? (
+                <span>{summary.applications.sentInAll.toLocaleString()} sent in all</span>
               ) : null}
               <span className="w-full text-(length:--text-small) leading-5">
                 {sentRecently ? (
@@ -1107,10 +1089,12 @@ function HomeDashboard(props: {
               const needsYouSteps = queue.filter(isNeedsYouStep);
               const otherSteps = queue.filter((step) => !isNeedsYouStep(step));
               const orderedQueue = [...needsYouSteps, ...otherSteps];
+              // The applications behind those items: the three lanes that wait
+              // in Needs you, each counted once.
               const needsYouApplications =
-                Math.max(0, summary.applyWaiting.needsYou - (summary.applyWaiting.parked ?? 0)) +
-                summary.applyWaiting.ready +
-                (summary.unconfirmed ?? 0);
+                summary.applications.lanes.needs_you +
+                summary.applications.lanes.ready +
+                summary.applications.lanes.unconfirmed;
               const subtitleParts = [
                 needsYouBadge > 0
                   ? needsYouApplications > needsYouBadge

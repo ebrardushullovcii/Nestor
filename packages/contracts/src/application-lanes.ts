@@ -51,6 +51,15 @@ interface ReasonWords {
   since: string;
 }
 
+/** Why AI access is missing, in the person's words, by its cause. */
+export const AI_ACCESS_CAUSE = {
+  funding: "Your AI account has reached its credit or usage limit.",
+  authentication: "The AI service didn’t accept your API key.",
+  permission: "Your AI account can’t use the selected model.",
+  route: "The selected AI model is unavailable or hasn’t been set up.",
+  unavailable: "AI service is temporarily unavailable.",
+} as const;
+
 const AI_RETRY =
   "Apply will retry automatically when AI access returns. Stop Apply first if you want to apply by hand.";
 
@@ -120,7 +129,7 @@ export const APPLICATION_STATUS_WORDS = {
     lane: "working",
     label: "Waiting for AI access",
     tone: "warning",
-    hint: `Your AI account has reached its credit or usage limit. ${AI_RETRY}`,
+    hint: `${AI_ACCESS_CAUSE.funding} ${AI_RETRY}`,
     next: { text: "Check AI account", act: true },
     since: "Waiting since",
   },
@@ -128,7 +137,7 @@ export const APPLICATION_STATUS_WORDS = {
     lane: "working",
     label: "Waiting for AI access",
     tone: "warning",
-    hint: `The AI service didn’t accept your API key. ${AI_RETRY}`,
+    hint: `${AI_ACCESS_CAUSE.authentication} ${AI_RETRY}`,
     next: { text: "Check AI account", act: true },
     since: "Waiting since",
   },
@@ -136,7 +145,7 @@ export const APPLICATION_STATUS_WORDS = {
     lane: "working",
     label: "Waiting for AI access",
     tone: "warning",
-    hint: `Your AI account can’t use the selected model. ${AI_RETRY}`,
+    hint: `${AI_ACCESS_CAUSE.permission} ${AI_RETRY}`,
     next: { text: "Check AI account", act: true },
     since: "Waiting since",
   },
@@ -144,7 +153,7 @@ export const APPLICATION_STATUS_WORDS = {
     lane: "working",
     label: "Waiting for AI access",
     tone: "warning",
-    hint: `The selected AI model is unavailable or hasn’t been set up. ${AI_RETRY}`,
+    hint: `${AI_ACCESS_CAUSE.route} ${AI_RETRY}`,
     next: { text: "Open AI settings", act: true },
     since: "Waiting since",
   },
@@ -152,7 +161,7 @@ export const APPLICATION_STATUS_WORDS = {
     lane: "working",
     label: "Waiting for AI access",
     tone: "warning",
-    hint: `AI service is temporarily unavailable. ${AI_RETRY}`,
+    hint: `${AI_ACCESS_CAUSE.unavailable} ${AI_RETRY}`,
     next: { text: "Waiting for AI", act: false },
     since: "Waiting since",
   },
@@ -464,6 +473,26 @@ export interface ApplicationStatusCounts {
   archived: number;
   /** Every application ever sent, archived ones included. */
   sentInAll: number;
+}
+
+/**
+ * What "Apply is working" covers, split by whether it is moving: `underWay`
+ * (being filled in or sent, waiting for its turn or its resume, or having a
+ * send checked) and the applications that wait for AI access or a restart
+ * before Apply can go on. The three add up to `lanes.working`.
+ */
+export function applyWorkCounts(counts: Pick<ApplicationStatusCounts, "reasons">) {
+  let underWay = 0;
+  let waitingForAi = 0;
+  let waitingForRestart = 0;
+  for (const reason of applicationReasonValues) {
+    if (laneOfReason(reason) !== "working") continue;
+    const n = counts.reasons[reason] ?? 0;
+    if (reason === "waiting_for_restart") waitingForRestart += n;
+    else if (reason.startsWith("ai_")) waitingForAi += n;
+    else underWay += n;
+  }
+  return { underWay, waitingForAi, waitingForRestart };
 }
 
 export function emptyApplicationStatusCounts(): ApplicationStatusCounts {

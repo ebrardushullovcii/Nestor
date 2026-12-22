@@ -1,4 +1,4 @@
-import type { JobStage, PaletteJobMatch } from "@nestor/contracts";
+import { describeApplicationStatus, type JobStage } from "@nestor/contracts";
 import { STAGE_LABEL } from "@renderer/features/job-lists/job-format";
 import type { JobFinderGlobalSearchEntry } from "./job-finder-global-search";
 import { JOB_FINDER_ROUTE_PATHS, savedJobHref } from "./job-finder-route-hrefs";
@@ -94,25 +94,6 @@ const SEARCHED_STAGES: readonly JobStage[] = [
 ];
 
 /**
- * How each application state reads in search, so a stopped, failed, closed
- * or unconfirmed application never reads as its resume's "Approved".
- */
-const APPLICATION_STATE_LABEL: Readonly<
-  Record<NonNullable<PaletteJobMatch["applicationState"]>, string>
-> = {
-  queued: "Applying",
-  running: "Applying",
-  needs_you: "Needs you",
-  ready: "Ready to send",
-  submitting: "Sending",
-  uncertain: "Sent? Check the site",
-  checking_receipt: "Checking receipt",
-  stopped: "Stopped",
-  failed: "Stopped",
-  closed: "Closed",
-};
-
-/**
  * The saved jobs whose title, company or place match `query`, read from the
  * job store a few per stage, best fit first. Applied jobs are applications.
  * A stage that can't be read leaves the rest and marks the search incomplete.
@@ -146,9 +127,11 @@ export async function searchSavedJobs(
         subtitle: [
           row.company,
           row.location,
-          (row.applicationState
-            ? APPLICATION_STATE_LABEL[row.applicationState]
-            : undefined) ?? STAGE_LABEL[row.stage],
+          // A job with an application reads as that application stands, in
+          // the words every screen uses, never as its resume's "Approved".
+          row.applicationReason
+            ? describeApplicationStatus({ reason: row.applicationReason }).label
+            : STAGE_LABEL[row.stage],
         ]
           .filter(Boolean)
           .join(" · "),
@@ -177,41 +160,6 @@ export async function searchSavedJobs(
       }),
     ),
   );
-  // An approved job with an application reads as that application stands
-  // ("Needs you", "Ready to send", "Applying", "Stopped", "Sent? Check the
-  // site"), not as its resume's readiness ("Approved"), so search agrees
-  // with Applications.
-  const approved = pages.some(
-    (page) =>
-      page.status === "fulfilled" &&
-      page.value.rows.some((row) => row.stage === "resume"),
-  );
-  const applicationState = new Map<number, string>();
-  if (approved) {
-    const states = (
-      [
-        "queued",
-        "running",
-        "needs_you",
-        "ready",
-        "submitting",
-        "uncertain",
-        "stopped",
-        "failed",
-        "closed",
-      ] as const
-    ).map((state) => [state, APPLICATION_STATE_LABEL[state]] as const);
-    const read = await Promise.all(
-      states.map(([state, label]) =>
-        window.nestor.jobFinder
-          .listApplications({ state, limit: 50 })
-          .then((page) => page.rows.map((row) => [row.jobId, label] as const))
-          .catch(() => []),
-      ),
-    );
-    for (const [jobId, label] of read.flat())
-      applicationState.set(jobId, label);
-  }
   const entries = pages.flatMap((page) =>
     page.status === "fulfilled"
       ? page.value.rows.map((row) => ({
@@ -225,7 +173,7 @@ export async function searchSavedJobs(
           subtitle: [
             row.company,
             row.location,
-            applicationState.get(row.id) ?? STAGE_LABEL[row.stage],
+            STAGE_LABEL[row.stage],
           ]
             .filter(Boolean)
             .join(" · "),

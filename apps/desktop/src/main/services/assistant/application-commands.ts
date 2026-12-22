@@ -141,10 +141,8 @@ export function assistantApplicationCommands() {
                 { jobIds: picked.slice(offset, offset + 200) },
               );
               for (const row of rows) {
-                if (
-                  ["queued", "running", "submitting"].includes(row.state) ||
-                  (row.state === "uncertain" && row.receiptCheckPending)
-                ) {
+                // Apply has it: the same lane every screen calls working.
+                if (row.status.lane === "working") {
                   activeRows.push(row);
                   activeJobIds.add(row.jobId);
                 }

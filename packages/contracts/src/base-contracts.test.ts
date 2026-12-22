@@ -35,15 +35,22 @@ describe("contracts base schemas", () => {
     expect(SetJobFinderActivityControlInputSchema.parse(pause)).toEqual(pause);
     expect(JobFinderActivityControlSchema.parse(pause).reason).toBe(reason);
     expect(
-      ShortlistedApplicationSchema.parse({ id: 1, status: "failed", reason })
-        .reason,
+      ShortlistedApplicationSchema.parse({
+        id: 1,
+        lane: "not_sent",
+        reason: "failed",
+        detail: reason,
+      }).detail,
     ).toBe(reason);
   });
 
-  test("carries a sent-but-unconfirmed Shortlisted application as uncertain", () => {
-    expect(
-      ShortlistedApplicationSchema.parse({ id: 1, status: "uncertain" }),
-    ).toEqual({ id: 1, status: "uncertain" });
+  test("carries a sent-but-unconfirmed Shortlisted application as unconfirmed", () => {
+    const unconfirmed = { id: 1, lane: "unconfirmed", reason: "check_send" };
+    expect(ShortlistedApplicationSchema.parse(unconfirmed)).toEqual(unconfirmed);
+    // A reason belongs to the one table of words, never a free sentence.
+    expect(() =>
+      ShortlistedApplicationSchema.parse({ ...unconfirmed, reason: "uncertain" }),
+    ).toThrow();
   });
 
   test("bounds clipboard text and its success result", () => {

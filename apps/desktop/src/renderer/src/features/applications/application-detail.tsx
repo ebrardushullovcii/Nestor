@@ -1,6 +1,8 @@
 import {
+  APPLICATION_STATUS_WORDS,
   applicationPageUrl,
   CLOSED_TRACKER_STATUSES,
+  describeApplicationStatus,
   isSettledTrackerEventStatus,
   type AddTrackerEventInput,
   type ApplicationDetails,
@@ -56,10 +58,6 @@ import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/compone
 import { TrackerBadge } from "./tracker-badge";
 import { useDeviceOffline } from "@renderer/features/job-finder/lib/use-device-offline";
 import {
-  effectiveApplicationWorkState,
-  isUnfilledDeclinedApplication,
-} from "@renderer/features/job-finder/lib/application-work-state";
-import {
   DetailSheetBack,
   EmptyPane,
   type BesideList,
@@ -89,7 +87,6 @@ import {
   isQuietAppliedRow,
   OPEN_STATUSES,
   MODEL_WAIT_WORDS,
-  WORK_HINT,
 } from "./tracker-format";
 import {
   ApplicationWork,
@@ -823,7 +820,7 @@ function UnconfirmedSendFallback(props: {
       <p className="min-w-0 wrap-anywhere text-sm text-foreground-soft">
         {canCheck
           ? "Use “Check with AI” to check without resending, or check the employer’s site and your email, then mark what you find."
-          : WORK_HINT.uncertain}
+          : APPLICATION_STATUS_WORDS.check_send.hint}
       </p>
       <div className="flex flex-wrap gap-2">
         {canCheck ? (
@@ -1147,53 +1144,50 @@ export function ApplicationDetail(props: {
       }))
     : "";
   const record = work ? describeRecord(work) : null;
-  const unfilledDeclined = work
-    ? isUnfilledDeclinedApplication(work)
-    : isUnfilledDeclinedApplication({ state: row.work, error: row.workError });
-  const effectiveWork = record?.sent
-    ? "submitted"
-    : work?.receipt?.outcome === "outcome_uncertain"
-      ? "uncertain"
-      : work?.receipt?.outcome === "not_submitted" && row.work === "stopped"
-        ? "stopped"
-        : work
-          ? effectiveApplicationWorkState(work)
-          : effectiveApplicationWorkState({
-              state: row.work,
-              error: row.workError,
-            });
+  // Where the application stands comes from the store's one rule. The detail
+  // read can be a moment newer than the list row, so it leads when loaded.
+  const lane = work?.application.status.lane ?? row.lane;
+  const reason = work?.application.status.reason ?? row.reason;
+  const words = describeApplicationStatus({ reason });
+  const applyOwned = lane !== "sent";
+  // A send whose outcome is still open: Nestor is checking it, or only the
+  // person can settle it.
+  const sendOpen =
+    lane === "unconfirmed" ||
+    reason === "checking_send" ||
+    reason === "email_code";
+  const couldNotApply = reason === "failed" || reason === "checked_not_sent";
+  // Ended by a stop, whoever made it: its own recorded sentence says why.
+  const endedByStop =
+    lane === "not_sent" &&
+    !couldNotApply &&
+    reason !== "skipped" &&
+    reason !== "closed" &&
+    reason !== "blocked" &&
+    reason !== "resume_failed" &&
+    reason !== "left_shortlist";
   const structuredOutcome =
-    work &&
-    effectiveWork !== "submitted" &&
-    effectiveWork !== "uncertain" &&
-    (effectiveWork === "failed" || effectiveWork === "stopped")
+    work && (couldNotApply || endedByStop)
       ? describeStructuredFailure(work)
       : null;
-  const rawStopReason =
+  const stopReason =
     work?.application.state === "stopped"
       ? work.application.error?.trim() || null
       : !work && row.work === "stopped"
         ? row.workError?.trim() || null
         : null;
-  const stopReason =
-    effectiveWork === "uncertain" &&
-    rawStopReason ===
-      "Stopped before submitting (reason not recorded in earlier build)."
-      ? null
-      : rawStopReason;
   // A stop's own reason leads under the badge, in plain words with its
   // next step; a machine code never reaches the screen.
+  // The site refused Nestor's browser: the page is the person's to finish.
+  const handedToOwnBrowser = reason === "own_browser" || reason === "blocked";
   const stopCopy =
-    effectiveWork === "stopped" && !structuredOutcome && !unfilledDeclined
+    endedByStop && !structuredOutcome && reason !== "declined"
       ? describeApplyReason(stopReason, "stopped")
       : null;
-  const applyOwned = row.status === "applying" || row.status === "not_sent";
   // The tracker follows live progress. The full form and receipt are only
   // read again when saved application details change.
-  const modelWait = effectiveWork === "running" ? row.modelWait : undefined;
-  const baseStatus = describeStatus(
-    applyOwned ? { ...row, work: effectiveWork } : row,
-  );
+  const modelWait = reason === "filling" ? row.modelWait : undefined;
+  const baseStatus = describeStatus({ ...row, lane, reason });
   const status =
     structuredOutcome?.badgeLabel && applyOwned
       ? {
@@ -1217,10 +1211,10 @@ export function ApplicationDetail(props: {
       null)
     : null;
   const formUrl = work?.reviewCard?.pageUrl ?? null;
+  // Never offer the form again beside a press nobody has settled, on this
+  // attempt or an earlier one still on record.
   const hideFormLinks =
-    row.work === "uncertain" ||
-    (work?.application.state === "uncertain" && !work.receipt) ||
-    work?.receipt?.outcome === "outcome_uncertain";
+    sendOpen || work?.receipt?.outcome === "outcome_uncertain";
   const hideListingLink =
     hideFormLinks &&
     isRecordedEmployerForm(job.url, formUrl ? URL.parse(formUrl) : null);
@@ -1348,7 +1342,7 @@ export function ApplicationDetail(props: {
               {recordJumpsShown ? null : identityActions}
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {!row.archivedAt && row.status === "not_sent" ? (
+              {!row.archivedAt && lane === "not_sent" && row.work !== "queued" ? (
                 <Button
                   data-archive-application
                   disabled={archiving}
@@ -1463,19 +1457,19 @@ export function ApplicationDetail(props: {
         ) : null}
         {applyOwned ? (
           <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 empty:hidden">
-            {effectiveWork === "uncertain" && work ? (
+            {sendOpen && work ? (
               <UnconfirmedSendNote details={work} offline={offline} />
-            ) : effectiveWork === "uncertain" && row.receiptCheckPending ? (
+            ) : reason === "checking_send" ? (
               <PendingReceiptCheck
                 offline={offline}
-                checkAt={work?.application.receiptCheckAt ?? row.receiptCheckAt}
+                checkAt={row.receiptCheckAt}
               />
-            ) : effectiveWork === "uncertain" && !work ? (
+            ) : sendOpen ? (
               <UnconfirmedSendFallback
                 jobId={job.id}
                 listingUrl={applicationPageUrl(job)}
               />
-            ) : effectiveWork === "failed" ? (
+            ) : couldNotApply ? (
               <div
                 className="grid gap-0.5"
                 data-outcome-kind={structuredOutcome?.kind}
@@ -1502,10 +1496,8 @@ export function ApplicationDetail(props: {
                   </p>
                 ) : null}
               </div>
-            ) : work &&
-              (effectiveWork === "uncertain" ||
-                effectiveWork === "skipped") ? null : effectiveWork ===
-                "stopped" && structuredOutcome ? (
+            ) : work && reason === "skipped" ? null : endedByStop &&
+              structuredOutcome ? (
               <div
                 className="grid gap-0.5"
                 data-outcome-kind={structuredOutcome.kind}
@@ -1521,10 +1513,8 @@ export function ApplicationDetail(props: {
               </div>
             ) : (
               <div className="grid gap-0.5 empty:hidden">
-                {((effectiveWork === "blocked" &&
-                  work &&
-                  row.workError?.trim()) ||
-                  (effectiveWork === "needs_you" && work)) &&
+                {((handedToOwnBrowser && work && row.workError?.trim()) ||
+                  (lane === "needs_you" && work)) &&
                 !stopCopy ? null : (
                 <p
                   className={cn(
@@ -1535,26 +1525,20 @@ export function ApplicationDetail(props: {
                 >
                   {stopCopy
                     ? stopCopy.cause
-                    : unfilledDeclined
-                    ? "Apply stopped without filling the form."
-                    : effectiveWork === "queued" && row.resumeApprovalRequired
-                      ? "Your application will continue after you approve the resume."
-                      : effectiveWork === "queued" && offline && !row.workError
-                        ? "You’re offline. This application stays in the queue and can continue when you reconnect."
-                        : effectiveWork === "stopped" && !stopReason
-                          ? "Apply stopped (no reason recorded)."
-                          : modelWait
-                            ? MODEL_WAIT_WORDS[modelWait].hint
-                            : WORK_HINT[effectiveWork ?? "queued"]}
+                    : reason === "queued" && offline && !row.workError
+                      ? "You’re offline. This application stays in the queue and can continue when you reconnect."
+                      : reason === "stopped" && !stopReason
+                        ? "Apply stopped (no reason recorded)."
+                        : modelWait
+                          ? MODEL_WAIT_WORDS[modelWait].hint
+                          : words.hint}
                 </p>
                 )}
                 {stopCopy?.recovery ? (
                   <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft">
                     {stopCopy.recovery}
                   </p>
-                ) : effectiveWork === "stopped" &&
-                  canRetryOutcome &&
-                  !unfilledDeclined ? (
+                ) : endedByStop && canRetryOutcome && reason !== "declined" ? (
                   <p className="min-w-0 wrap-anywhere text-xs text-foreground-soft">
                     Use Apply again to start a new attempt, or Apply by hand.
                   </p>
@@ -1563,10 +1547,10 @@ export function ApplicationDetail(props: {
             )}
             {row.workError?.trim() &&
             !stopReason &&
-            effectiveWork !== "failed" &&
-            effectiveWork !== "uncertain" &&
-            row.work !== "skipped" &&
-            !unfilledDeclined ? (
+            !couldNotApply &&
+            !sendOpen &&
+            reason !== "skipped" &&
+            reason !== "declined" ? (
               <div className="flex min-w-0 max-w-[70ch] items-baseline gap-2 text-sm text-foreground">
                 <span
                   aria-hidden="true"
@@ -1616,9 +1600,7 @@ export function ApplicationDetail(props: {
           applyUrl={applicationPageUrl(job)}
           details={work}
           hideActionNeededLine={
-            applyOwned &&
-            effectiveWork === "blocked" &&
-            Boolean(row.workError?.trim())
+            handedToOwnBrowser && Boolean(row.workError?.trim())
           }
           showStop={!applyOwned}
           trackerStatus={row.status}

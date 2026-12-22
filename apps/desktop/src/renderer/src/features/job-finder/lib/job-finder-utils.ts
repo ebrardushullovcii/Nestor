@@ -1,18 +1,11 @@
-import {
-  APPLICATION_NOT_SENT_BY_PERSON,
-  isAiProviderAccessMessage,
-} from "@nestor/contracts";
 import type {
-  ApplicationAttemptListRow,
   ApplicationEvent,
-  ApplicationRecord,
   ApplicationStatus,
   AssetStatus,
   CandidateProfile,
   ProfileSetupState,
   SourceDebugRunRecord,
 } from "@nestor/contracts";
-import { isDeclinedReadyError } from "./application-work-state";
 import { formatDate, formatDateTime } from "./format-date";
 import type {
   BadgeTone,
@@ -244,60 +237,6 @@ export function formatRunStateLabel(
       return "Running";
     default:
       return "Not started";
-  }
-}
-
-export function getAttemptLabel(
-  value:
-    | ApplicationAttemptListRow["state"]
-    | ApplicationRecord["lastAttemptState"],
-  error?: string | null,
-): string {
-  if (!value) {
-    return "No apply attempt";
-  }
-
-  switch (value) {
-    case "paused":
-      return "Needs follow-up";
-    case "ready":
-      return isDeclinedReadyError(error) ? "Stopped" : "Ready to send";
-    case "unsupported":
-      return "Needs you on the site";
-    case "cancelled":
-      return "Cancelled by you";
-    case "failed":
-      if (error === APPLICATION_NOT_SENT_BY_PERSON) return "Not sent";
-      if (isAiProviderAccessMessage(error)) return "Waiting for AI access";
-      return "Attempt failed";
-    case "submitted":
-      return "Submitted";
-    case "in_progress":
-      return "In progress";
-    case "not_started":
-      return "Not started";
-    default:
-      return formatStatusLabel(value);
-  }
-}
-
-export function getAttemptTone(
-  value:
-    | ApplicationAttemptListRow["state"]
-    | ApplicationRecord["lastAttemptState"]
-    | null,
-): BadgeTone {
-  switch (value) {
-    case "submitted":
-      return "positive";
-    case "failed":
-    case "unsupported":
-      return "critical";
-    case "paused":
-    case "in_progress":
-      return "active";
-    default:
-      return "muted";
   }
 }
 

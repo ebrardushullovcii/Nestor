@@ -1,4 +1,4 @@
-import { APPLICATION_NOT_SENT_BY_PERSON } from "@nestor/contracts";
+import { describeApplicationStatus } from "@nestor/contracts";
 import type {
   ResumeFailure,
   ResumeLevel,
@@ -6,11 +6,10 @@ import type {
   ResumePostingResult,
   ResumeStatus,
   ShortlistedApplication,
+  ShortlistedEndedApplication,
   ShortlistedRow,
 } from "@nestor/contracts";
 
-import { APPLICATION_WORK_TONE } from "@renderer/features/job-finder/lib/application-status-tone";
-import { aiAccessWait } from "../applications/ai-access-wait";
 import { plainBrowserFailureText } from "@renderer/features/job-finder/lib/describe-failure";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 
@@ -199,33 +198,33 @@ export function describeResume(
   }
 }
 
-/** The badge in the shortlist and its detail pane agrees with Applications. */
-export function applicationBadge(application: ShortlistedApplication) {
-  if (
-    application.status === "failed" &&
-    application.reason === APPLICATION_NOT_SENT_BY_PERSON
-  )
-    return { label: "Not sent", tone: "neutral" as const };
-  const paused =
-    application.status === "failed" && aiAccessWait(application.reason);
-  return paused
-    ? { label: paused.label, tone: "warning" as const }
-    : APPLICATION_BADGE[application.status];
+/**
+ * The badge in the shortlist and its detail pane: the application's status in
+ * the words every screen uses, so it reads here as it does in Applications.
+ */
+export function applicationBadge(
+  application: Pick<ShortlistedApplication, "reason">,
+): { label: string; tone: BadgeTone } {
+  const { label, tone } = describeApplicationStatus(application);
+  return { label, tone };
 }
 
-const APPLICATION_BADGE: Record<
-  ShortlistedApplication["status"],
-  { label: string; tone: BadgeTone }
-> = {
-  applying: { label: "Applying…", tone: APPLICATION_WORK_TONE.running },
-  checking_receipt: { label: "Receipt check", tone: APPLICATION_WORK_TONE.running },
-  ready: { label: "Ready to send", tone: APPLICATION_WORK_TONE.ready },
-  needs_you: { label: "Needs you", tone: APPLICATION_WORK_TONE.needs_you },
-  // Sent, but Apply could not confirm it: the same words Applications uses.
-  uncertain: {
-    label: "Sent? Check the site",
-    tone: APPLICATION_WORK_TONE.uncertain,
-  },
-  failed: { label: "Could not apply", tone: APPLICATION_WORK_TONE.failed },
-  closed: { label: "Posting closed", tone: APPLICATION_WORK_TONE.closed },
-};
+/** Apply could not finish it: nothing was sent, and it can be tried again. */
+export function applyFailed(
+  application: ShortlistedApplication | null | undefined,
+): application is ShortlistedApplication {
+  return (
+    application?.reason === "failed" || application?.reason === "checked_not_sent"
+  );
+}
+
+/**
+ * How a job's earlier application ended, beside its approved resume:
+ * "Skipped", or "Previously skipped" once the job was approved again.
+ */
+export function endedApplicationLabel(
+  ended: ShortlistedEndedApplication,
+): string {
+  const { label } = describeApplicationStatus(ended);
+  return ended.superseded ? `Previously ${label.toLowerCase()}` : label;
+}

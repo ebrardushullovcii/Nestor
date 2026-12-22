@@ -1,7 +1,7 @@
 import { openedApplicationMessage } from "./open-application";
 import { SentReview } from "./sent-review";
 import { unclearReceiptCheck } from "./receipt-basis";
-import { aiAccessWait } from "./ai-access-wait";
+import { aiAccessStep } from "./ai-access-wait";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import {
   AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
@@ -26,7 +26,6 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { useToast, type ToastInput } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
-import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 import {
   JOB_FINDER_SETTINGS_AI_HREF,
   savedJobHref,
@@ -150,7 +149,7 @@ export function useApplicationWork(jobId: number | null) {
  * historical declined run) is not ready to send.
  */
 export function isUnfilledDeclinedReady(details: ApplicationDetails): boolean {
-  return isUnfilledDeclinedApplication(details);
+  return details.application.status.reason === "declined";
 }
 
 /**
@@ -239,9 +238,8 @@ function canStopApply(details: ApplicationDetails) {
       ["queued", "running", "needs_you", "ready"].includes(
       details.application.state,
     ) ||
-      (details.application.state === "failed" &&
-        (!details.receipt || details.receipt.outcome === "not_submitted") &&
-        Boolean(aiAccessWait(details.application.error))))
+      // Waiting for AI access: Stop is the way out of the automatic retry.
+      aiAccessStep(details.application.status.reason) !== null)
   );
 }
 
@@ -471,10 +469,9 @@ function ApplyActions(props: {
       props.details.reviewCard.attachments.length > 0);
   const canStop = props.showStop && canStopApply(props.details);
   const paused =
-    application.state === "failed" &&
-    !confirmedSent &&
-    !unconfirmed &&
-    aiAccessWait(application.error);
+    !confirmedSent && !unconfirmed
+      ? aiAccessStep(application.status.reason)
+      : null;
   const needsAggressiveResumeReview =
     !confirmedSent &&
     !unconfirmed &&

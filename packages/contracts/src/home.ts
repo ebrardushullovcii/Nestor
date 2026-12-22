@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { ApplicationStatusCounts } from "./application-lanes";
 import type { JobStageCounts, ShortlistStatus } from "./jobs";
 import type { ResumePostingExclusionKind } from "./resumes";
 import type {
@@ -80,20 +81,26 @@ export interface HomeSummary {
   shortlisted?: HomeShortlistedSummary;
   /** Approved resumes not yet handed to Apply. */
   readyToApply: number;
-  /** Applications Apply has not finished: queued, running, waiting on the person, or sending. */
-  applyWorking: number;
   /**
-   * Of those, the ones that wait on the person rather than on Apply: a
-   * question only they can answer, an answered form still waiting for
-   * resume approval, or a filled form waiting for their Send.
+   * Applications by where they stand, each number named by what it counts:
+   * `lanes.working` is what Apply is working on, `lanes.needs_you` the
+   * applications paused on the person, `lanes.unconfirmed` the sends to
+   * check, and so on. The same counts Applications lists and Needs you
+   * waits on; Home adds and subtracts nothing.
    */
-  applyWaiting: { needsYou: number; ready: number; parked?: number; resumeApproval?: number };
+  applications: ApplicationStatusCounts;
   /**
    * Open Needs you items: questions for applications, site sign-ins, and
    * CAPTCHA or verification codes, and application handoffs. `signInSites` counts the sign-ins as
    * Needs you shows them, one per job site (host, without "www.").
    */
   needsYou: {
+    /**
+     * What the Needs you badge counts: one per card, plus filled forms to
+     * send, sends to check and job site setup steps. AI account steps live
+     * outside the job store and are added by the screen.
+     */
+    total: number;
     questions: number;
     signIns: number;
     signInSites: number;
@@ -123,8 +130,6 @@ export interface HomeSummary {
    * Applications' "Follow-ups due" filter (archived ones excluded).
    */
   followUpsDue: number;
-  /** Active applications whose Send has no settled outcome. */
-  unconfirmed?: number;
   /** Latest reversible updates, newest first. */
   recentChanges?: TrackerReplyChange[];
   /**
@@ -132,8 +137,6 @@ export interface HomeSummary {
    * scheduled: the same rows as Applications' "Quiet" filter.
    */
   quietApplied?: number;
-  /** Every application ever sent, archived ones included. */
-  sentTotal?: number;
   /** Every open interview and reminder `upcoming` was cut from. */
   upcomingTotal?: number;
   /** Jobs found since the person's midnight that are still in Find jobs. */

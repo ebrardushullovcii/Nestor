@@ -4,6 +4,7 @@ import {
   TRACKER_STATUS_LABEL,
   matchesAssistantListView,
   trackerFilterStatusValues,
+  trackerStatusValues,
   type TrackerFilter,
   type TrackerReplySource,
   type TrackerRow,
@@ -597,12 +598,14 @@ export function ApplicationsScreen() {
     (sum, s) => sum + (counts[s] ?? 0),
     0,
   );
-  const sentTrackedCount =
-    total -
-    (counts.applying ?? 0) -
-    (counts.ready ?? 0) -
-    (counts.needs_you ?? 0) -
-    (counts.not_sent ?? 0);
+  // Sent applications, by hiring stage: every status that is not a lane's.
+  const sentTrackedCount = trackerStatusValues.reduce(
+    (sum, status) =>
+      status === "applying" || status === "not_sent"
+        ? sum
+        : sum + (counts[status] ?? 0),
+    0,
+  );
   const hasSentApplications = sentTrackedCount > 0 || archivedCount > 0;
   const replyCheck = useReplyCheck(hasSentApplications);
   const [replyTracking, setReplyTracking] = useState<"settings" | TrackerReplySource | null>(null);

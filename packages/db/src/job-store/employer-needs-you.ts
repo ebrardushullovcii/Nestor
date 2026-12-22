@@ -10,6 +10,7 @@ import {
   sameFormEmployer,
 } from "./found-jobs";
 import type { JobStore } from "./job-store";
+import { liveApplicationWaitsOnItem } from "./status";
 
 const UNSTATED_EMPLOYER_LABELS = new Set([
   "company not stated",
@@ -367,18 +368,10 @@ export function readOpenEmployerNeedsYouRows(
          j.company
        FROM needs_you t
        JOIN application_needs_you n ON n.task_id = t.id
-       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+       JOIN applications a ON a.id = n.application_id
        JOIN jobs j ON j.id = a.job_id
-       LEFT JOIN tracker tr ON tr.job_id = a.job_id
-       WHERE t.resolved_at IS NULL AND tr.archived_at IS NULL
-         AND (? = 1 OR t.parked_at IS NULL)
-         AND a.posting_closed = 0
-         AND (a.disposition IS NULL OR a.disposition = 'blocked')
-         AND a.submitted_at IS NULL
-         AND (
-           a.state IN ('needs_you', 'failed')
-           OR (t.kind <> 'question' AND a.state IN ('queued', 'running'))
-         )
+       WHERE (+? = 1 OR t.parked_at IS NULL)
+         AND ${liveApplicationWaitsOnItem("t")}
        ORDER BY t.id, a.id`,
     )
     .all(options.includeParked ? 1 : 0) as Array<{

@@ -1,6 +1,7 @@
-import type {
-  ApplicationRow,
-  NeedsYouTriageCommandOutput,
+import {
+  describeApplicationStatus,
+  type ApplicationRow,
+  type NeedsYouTriageCommandOutput,
 } from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -124,7 +125,7 @@ export function useAnswerProgress(recipients: Props["recipients"] | null) {
     const stop = onApplicationChanges(
       read,
       () => revision++,
-      ["move", "undo", "stage", "resume", "application_progress"],
+      ["application_progress"],
       jobs,
     );
     void read();
@@ -166,16 +167,13 @@ export function AnswerProgressRows({
       </LoadingPlaceholder>
     );
 
-  const open = async (
-    role: AnswerRecipient,
-    { state, resumeApprovalRequired }: ApplicationRow,
-  ) => {
+  const open = async (role: AnswerRecipient, { status }: ApplicationRow) => {
     const action = ++navigation.current;
     setError(false);
     let to = `/job-finder/applications?jobId=${role.jobId}`;
-    if (state === "queued" && resumeApprovalRequired) {
+    if (status.lane === "awaiting_approval") {
       to = savedJobHref(role.jobId, "shortlisted");
-    } else if (state === "needs_you" || state === "blocked") {
+    } else if (status.lane === "needs_you") {
       try {
         const steps = await window.nestor.needsYou.run("application_needs", {
           id: role.id,
@@ -206,35 +204,22 @@ export function AnswerProgressRows({
   // Count each recipient once. A resumed attempt can still be in the queue.
   const progressCounts = new Map<string, number>();
   for (const { row, resumed } of applications) {
+    // Each one by where it stands, in the words every screen uses. A form
+    // that started again with the answer says so until it comes to rest.
     const label = !row
       ? "unavailable"
-      : row.state === "queued"
-        ? row.resumeApprovalRequired ? "awaiting resume approval" : "queued"
-        : resumed
-          ? "resumed automatically"
-          : {
-              running: "in progress",
-              submitting: "sending",
-              ready: "ready to review",
-              submitted: "submitted",
-              uncertain: "unconfirmed",
-              needs_you: "waiting for you",
-              blocked: "blocked",
-              failed: "failed",
-              closed: "closed",
-              skipped: "skipped",
-              stopped: "stopped",
-            }[row.state];
+      : resumed && (row.status.reason === "filling" || row.status.reason === "sending")
+        ? "resumed automatically"
+        : describeApplicationStatus(row.status).label.toLowerCase();
     progressCounts.set(label, (progressCounts.get(label) ?? 0) + 1);
   }
   const describeRowStatus = (row: ApplicationRow | undefined) => {
     const status = row && applicationOutcome(row);
-    const review = row?.state === "queued" && row.resumeApprovalRequired;
-    return review
+    return row?.status.lane === "awaiting_approval"
       ? "Answer saved. Approve the resume to continue."
-      : row?.state === "queued"
+      : row?.status.reason === "queued"
         ? "Queued for Apply"
-        : row?.state === "running"
+        : row?.status.reason === "filling"
           ? row.modelWait
             ? `${MODEL_WAIT_WORDS[row.modelWait].detail}…`
             : "Filling in application…"
@@ -403,8 +388,8 @@ export function AnswerProgressRows({
         <ul className="grid min-w-0 gap-2" aria-live="polite">
           {shownRows.map(({ role, row, resumed, kept }) => {
             const status = row && applicationOutcome(row);
-            const review = row?.state === "queued" && row.resumeApprovalRequired;
-            const step = row?.state === "needs_you" || row?.state === "blocked";
+            const review = row?.status.lane === "awaiting_approval";
+            const step = row?.status.lane === "needs_you";
             const label = [role.company, role.title]
               .filter(Boolean)
               .join(" · ");

@@ -1,10 +1,11 @@
 import {
-  APPLICATION_NOT_SENT_BY_PERSON,
+  APPLICATION_LANE_WORDS,
   CLOSED_TRACKER_STATUSES,
   TRACKER_QUIET_DAYS,
   TRACKER_STATUS_LABEL,
+  changesApplicationStatus,
+  describeApplicationStatus,
   type ApplicationModelWait,
-  type ApplicationWorkState,
   type JobChange,
   type TrackerEvent,
   type TrackerFilterStatus,
@@ -18,8 +19,6 @@ import {
   formatDateTime,
   formatTime,
 } from "@renderer/features/job-finder/lib/format-date";
-import { APPLICATION_WORK_TONE } from "@renderer/features/job-finder/lib/application-status-tone";
-import { effectiveApplicationWorkState } from "@renderer/features/job-finder/lib/application-work-state";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 import type { DateTimeValue } from "@renderer/features/schedule/schedule-event-fields";
 import {
@@ -32,7 +31,6 @@ import {
   eventStatusLabel,
   isTrackedRoundKind,
 } from "./event-outcome";
-import { aiAccessWait } from "./ai-access-wait";
 
 /** The tracker includes queued/unsent applications as well as sent ones. */
 export function affectsTracker(change: JobChange): boolean | "immediate" {
@@ -40,7 +38,9 @@ export function affectsTracker(change: JobChange): boolean | "immediate" {
   // Frequent form edits and model progress still use the coalesced refresh.
   if (change.cause === "tracker" || change.deliveryChanged) return "immediate";
   return (
-    change.cause === "application" ||
+    // Every write that can move an application between lanes: the one
+    // policy each screen that shows a status reads again on.
+    changesApplicationStatus(change) ||
     change.cause === "application_progress" ||
     change.stages.includes("resume") ||
     change.stages.includes("applied")
@@ -57,27 +57,34 @@ export const STAGE_GROUPS: readonly {
   /** What its count counts, where a nearby number could read as the same. */
   hint: string;
 }[] = [
-  { id: "applying", label: "Applying", statuses: ["applying"], hint: "Applications queued or in progress, including forms being filled in." },
+  {
+    id: "applying",
+    label: APPLICATION_LANE_WORDS.working.label,
+    statuses: ["applying"],
+    hint: APPLICATION_LANE_WORDS.working.hint,
+  },
   {
     id: "ready",
-    label: "Ready",
+    label: APPLICATION_LANE_WORDS.ready.label,
     statuses: ["ready"],
     onlyWhenAny: true,
-    hint: "Filled-in applications ready for you to send",
+    hint: APPLICATION_LANE_WORDS.ready.hint,
   },
+  // Everything that waits on the person, one lane each: an answer or step in
+  // Needs you, a send to check, a resume to approve, a question set aside.
   {
     id: "needs_you",
     label: "Waiting",
-    statuses: ["needs_you"],
+    statuses: ["needs_you", "unconfirmed", "awaiting_approval", "parked"],
     onlyWhenAny: true,
-    hint: "Applications waiting for an answer, a browser step or a receipt check. Includes unconfirmed sends.",
+    hint: "Applications waiting on you: an answer or step in Needs you, a send to check, a resume to approve, or a question you parked.",
   },
   // Terminal attempts have their own place, separate from active work.
   {
     id: "not_sent",
-    label: TRACKER_STATUS_LABEL.not_sent,
+    label: APPLICATION_LANE_WORDS.not_sent.label,
     statuses: ["not_sent"],
-    hint: "Applications that stopped before sending, including skipped jobs and failed attempts.",
+    hint: APPLICATION_LANE_WORDS.not_sent.hint,
     onlyWhenAny: true,
   },
   {
@@ -169,84 +176,28 @@ export function isQuietAppliedRow(
 }
 
 /**
- * The date line under a row's status: "Applying since Nov 2" while Apply
- * actively works on it, "Filled in Nov 2" / "Waiting on you since Nov 2"
- * while it waits on the person, accurate terminal wording once work ended (such as
- * "Tried Nov 2", "Checked Nov 2", "Closed Nov 2", "Blocked Nov 2"), else
- * "Since Nov 2".
+ * The date line under a row's status: the status's own lead-in from the one
+ * words table ("Queued Nov 2", "Filled in Nov 2", "Waiting since Nov 2",
+ * "Stopped Nov 2"), else "Since Nov 2". A send being checked or corrected
+ * keeps the date it was tried.
  */
 export function describeSince(
-  row: Pick<TrackerRow, "status" | "work" | "statusAt" | "statusAtPrecision"> &
-    Partial<Pick<TrackerRow, "attemptedAt" | "workError" | "resumeApprovalRequired">>,
+  row: Pick<
+    TrackerRow,
+    "status" | "lane" | "reason" | "statusAt" | "statusAtPrecision"
+  > &
+    Partial<Pick<TrackerRow, "attemptedAt">>,
 ): string {
   // Keep month + day together ("Dec 20") so the Status · Since column never
   // orphans a bare day number on a second line.
   const nbDate = (iso: string | null | undefined) =>
     formatDate(iso).replace(/ /gu, "\u00A0");
   const day = nbDate(row.statusAt);
-  if (row.status !== "applying" && row.status !== "not_sent")
+  if (row.lane === "sent")
     return row.statusAtPrecision === "unknown" ? `Recorded ${day}` : `Since ${day}`;
-  const work = effectiveApplicationWorkState({
-    state: row.work,
-    error: row.workError,
-  });
-  switch (work) {
-    case "failed":
-    case "uncertain":
-      if (row.attemptedAt) return `Tried ${nbDate(row.attemptedAt)}`;
-      if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) return `Marked not sent ${day}`;
-      if (work === "uncertain") return `Since ${day}`;
-      return `Tried ${day}`;
-    case "skipped":
-      return `Checked ${day}`;
-    case "closed":
-      return `Closed ${day}`;
-    case "blocked":
-      return `Blocked ${day}`;
-    case "stopped":
-      if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) {
-        if (row.attemptedAt) return `Tried ${nbDate(row.attemptedAt)}`;
-        return `Marked not sent ${day}`;
-      }
-      return `Stopped ${day}`;
-    case "submitted":
-      return `Applied ${day}`;
-    // Every in-flight Apply row keeps tracker status "applying", but the
-    // Applying chip counts only rows Apply is working on: Ready, Needs you
-    // (including queued rows held up there) and Not sent have their own
-    // chips. The date line follows the work, so a row never says "Applying
-    // since" beside "Applying 0".
-    case "ready":
-      return `Filled in ${day}`;
-    case "needs_you":
-      return `Waiting since ${day}`;
-    case "queued":
-      return row.resumeApprovalRequired
-        ? `Awaiting approval ${day}`
-        : `Queued ${day}`;
-    default:
-      return row.status === "not_sent"
-        ? `Not sent ${day}`
-        : `Applying since ${day}`;
-  }
+  if (row.attemptedAt) return `Tried ${nbDate(row.attemptedAt)}`;
+  return `${describeApplicationStatus(row).since} ${day}`;
 }
-
-export const WORK_LABEL: Record<ApplicationWorkState, string> = {
-  queued: "Waiting to apply",
-  running: "Filling in the form",
-  needs_you: "Needs you",
-  ready: "Ready to send",
-  submitting: "Sending",
-  submitted: "Applied",
-  stopped: "Stopped",
-  // A skip can also mean the posting was ineligible. Only the detail
-  // record has evidence of a previous application.
-  skipped: "Skipped",
-  blocked: "Blocked",
-  failed: "Could not apply",
-  closed: "Posting closed",
-  uncertain: "Sent? Check the site",
-};
 
 /**
  * While Apply fills in a form and its AI request has no model output yet:
@@ -268,71 +219,22 @@ export const MODEL_WAIT_WORDS: Record<
   },
 };
 
-/** What Apply's work state means for the person, under the badge. */
-export const WORK_HINT: Record<ApplicationWorkState, string> = {
-  queued: "Apply will get to it soon, and it moves to Applied once sent.",
-  running: "Apply is filling in the form.",
-  needs_you: "Apply is waiting for an answer from you in Needs you.",
-  ready: "Filled in and waiting for you to send it.",
-  submitting: "Apply is sending it.",
-  submitted: "Sent. It moves to Applied.",
-  stopped: "Apply stopped.",
-  skipped: "Apply skipped this posting.",
-  blocked:
-    "The site blocked this browser. Your card is waiting in Needs you with the application link and resume file to finish in your browser.",
-  failed: "Apply couldn’t finish this application.",
-  closed: "The employer is no longer accepting applications for this posting.",
-  uncertain:
-    "Apply could not tell whether it went through. Check the site, then say what you found.",
-};
-
+/**
+ * The badge for a row: its lane's words until it is sent, its hiring stage
+ * after. No screen works a status out; this only names the one it was given.
+ */
 export function describeStatus(
-  row: Pick<TrackerRow, "status" | "work"> &
-    Partial<
-      Pick<
-        TrackerRow,
-        | "stageEventStatus"
-        | "workError"
-        | "resumeApprovalRequired"
-        | "receiptCheckPending"
-        | "checkedNotSent"
-        | "modelWait"
-      >
-    >,
+  row: Pick<TrackerRow, "status" | "lane" | "reason"> &
+    Partial<Pick<TrackerRow, "stageEventStatus" | "modelWait">>,
 ): {
   label: string;
   tone: BadgeTone;
 } {
-  if (row.status === "applying" || row.status === "not_sent") {
-    const work = effectiveApplicationWorkState({
-      state: row.work,
-      error: row.workError,
-    });
-    if (work === "uncertain" && row.receiptCheckPending)
-      return { label: "Receipt check", tone: "active" };
-    if (work === "failed" && row.checkedNotSent)
-      return { label: TRACKER_STATUS_LABEL.not_sent, tone: "warning" };
-    if (work === "queued" && row.resumeApprovalRequired)
-      return { label: "Needs resume approval", tone: "warning" };
-    if (work === "running" && row.modelWait)
-      return {
-        label: MODEL_WAIT_WORDS[row.modelWait].label,
-        tone: APPLICATION_WORK_TONE.running,
-      };
-    const paused = work === "failed" && aiAccessWait(row.workError);
-    if (paused) return { label: paused.label, tone: "warning" };
-    if (
-      (work === "failed" || work === "stopped") &&
-      row.workError === APPLICATION_NOT_SENT_BY_PERSON
-    )
-      return { label: TRACKER_STATUS_LABEL.not_sent, tone: "neutral" };
-    if (work) {
-      return { label: WORK_LABEL[work], tone: APPLICATION_WORK_TONE[work] };
-    }
-    if (row.status === "not_sent") {
-      return { label: TRACKER_STATUS_LABEL.not_sent, tone: "warning" };
-    }
-    return { label: WORK_LABEL.queued, tone: APPLICATION_WORK_TONE.queued };
+  if (row.lane !== "sent") {
+    const { label, tone } = describeApplicationStatus(row);
+    return row.reason === "filling" && row.modelWait
+      ? { label: MODEL_WAIT_WORDS[row.modelWait].label, tone }
+      : { label, tone };
   }
   const tone: BadgeTone =
     row.status === "offer"
@@ -554,41 +456,18 @@ export function describeDueTime(
   return formatTime(at);
 }
 
-/** What comes next on an application with nothing scheduled, by its stage. */
-const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
-  {
-    queued: { text: "Apply fills it in next", act: false },
-    running: { text: "Apply is filling it in", act: false },
-    needs_you: { text: "Answer in Needs you", act: true },
-    ready: { text: "Review it and send", act: true },
-    submitting: { text: "Apply is sending it", act: false },
-    submitted: { text: "Moves to Applied", act: false },
-    stopped: { text: "Review details", act: true },
-    skipped: { text: "Review details", act: false },
-    blocked: { text: "Finish in your browser from Needs you", act: true },
-    failed: { text: "Review details", act: true },
-    closed: { text: "Posting closed", act: false },
-    uncertain: { text: "Check the site", act: true },
-  };
-
 /**
  * A row's next step: the next interview, assessment or reminder when set, else
- * what its stage waits on. `act` marks a step that is the person's to take.
+ * what its status waits on. `act` marks a step that is the person's to take.
  * Closed applications have none.
  */
 export function describeNext(
-  row: Pick<TrackerRow, "status" | "work" | "nextAt" | "nextTitle"> &
+  row: Pick<
+    TrackerRow,
+    "status" | "lane" | "reason" | "nextAt" | "nextTitle"
+  > &
     Partial<
-      Pick<
-        TrackerRow,
-        | "workError"
-        | "statusAt"
-        | "archivedAt"
-        | "resumeApprovalRequired"
-        | "receiptCheckPending"
-        | "receiptCheckAt"
-        | "modelWait"
-      >
+      Pick<TrackerRow, "statusAt" | "archivedAt" | "receiptCheckAt" | "modelWait">
     >,
   now = Date.now(),
 ): { text: string; act: boolean } | null {
@@ -600,29 +479,18 @@ export function describeNext(
       ),
       act: true,
     };
-  if (row.status === "applying" || row.status === "not_sent") {
-    const work = effectiveApplicationWorkState({
-      state: row.work,
-      error: row.workError,
-    });
-    if (work === "uncertain" && row.receiptCheckPending) {
+  if (row.lane !== "sent") {
+    if (row.reason === "checking_send") {
       const checkAtMs = row.receiptCheckAt ? Date.parse(row.receiptCheckAt) : Number.NaN;
-      return {
-        text:
-          Number.isFinite(checkAtMs) && checkAtMs > now
-            ? `Checks delivery after ${describeDueTime(row.receiptCheckAt!, now)}`
-            : "Nestor checks delivery automatically",
-        act: false,
-      };
+      if (Number.isFinite(checkAtMs) && checkAtMs > now)
+        return {
+          text: `Checks delivery after ${describeDueTime(row.receiptCheckAt!, now)}`,
+          act: false,
+        };
     }
-    if (work === "running" && row.modelWait)
+    if (row.reason === "filling" && row.modelWait)
       return { text: "Apply continues when AI responds", act: false };
-    if (work === "queued" && row.resumeApprovalRequired)
-      return { text: "Review in Shortlisted", act: true };
-    const paused = work === "failed" && aiAccessWait(row.workError);
-    if (paused) return { text: paused.next, act: paused.needsAction };
-    if (work) return WORK_NEXT[work];
-    return row.status === "not_sent" ? null : WORK_NEXT.queued;
+    return describeApplicationStatus(row).next;
   }
   if (row.status === "applied") {
     // The "Quiet" filter's rows: weeks without news are the person's call,

@@ -17,8 +17,11 @@ import {
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
-import { RECEIPT_CHECK_PENDING } from "./application-schema";
-import { applicationSendReviews } from "./application-send-review";
+import {
+  RECEIPT_CHECK_PENDING,
+  SEND_REVIEW_VERSION_SQL,
+} from "./application-schema";
+import { applicationSendReviewsAt } from "./application-send-review";
 import type { Statements } from "./statements";
 
 /**
@@ -156,6 +159,14 @@ const UNFILLED_DECLINED_READY = `(
   )
 )`;
 
+/**
+ * What the send ledger holds for the sends of an application (alias `a`);
+ * `registerApplicationStatus` names the answers. The ledger's version is read
+ * once per query and handed over, so a read of many applications checks it
+ * once instead of once per row.
+ */
+const SEND_REVIEW = `_send_review(a.id, a.submission_outcome_id, ${SEND_REVIEW_VERSION_SQL})`;
+
 /** Why a stopped application (alias `a`) stopped. */
 const STOPPED_REASON = `CASE
   WHEN a.disposition = 'blocked' THEN 'blocked'
@@ -173,24 +184,27 @@ const STOPPED_REASON = `CASE
 const FAILED_REASON = `CASE
   WHEN a.disposition = 'blocked' THEN 'blocked'
   WHEN a.error = ${quote(APPLICATION_NOT_SENT_BY_PERSON)} THEN 'reported_not_sent'
-  WHEN _send_review(a.id, a.submission_outcome_id) = 'checked_not_sent' THEN 'checked_not_sent'
+  WHEN ${SEND_REVIEW} = 'checked_not_sent' THEN 'checked_not_sent'
   ELSE 'failed' END`;
 
 /**
- * An application (alias `a`) waits on an open Needs you item (alias `nt`,
+ * An application (alias `a`) waits on an open Needs you item (alias `item`,
  * linked by `n`): the item belongs to its current attempt, and the
  * application is paused on it. A sign-in, check or page step also holds an
  * application that is still queued or running; a question does not.
  * Answering continues each one, a failed one included.
  */
-export const APPLICATION_WAITS_ON_ITEM = `n.attempt = a.attempt AND nt.resolved_at IS NULL
+const applicationWaitsOnItem = (item: string) => `n.attempt = a.attempt AND ${item}.resolved_at IS NULL
   AND (a.state IN ('needs_you', 'failed')
-    OR (nt.kind <> 'question' AND a.state IN ('queued', 'running')))`;
+    OR (${item}.kind <> 'question' AND a.state IN ('queued', 'running')))`;
 
-const waitsOnItem = (parked: boolean) => `EXISTS (
+const APPLICATION_WAITS_ON_ITEM = applicationWaitsOnItem("nt");
+
+// Only a state that can wait on an item looks for one.
+const waitsOnItem = (parked: boolean) => `(a.state IN ('needs_you', 'failed', 'queued', 'running') AND EXISTS (
   SELECT 1 FROM main.application_needs_you n JOIN main.needs_you nt ON nt.id = n.task_id
   WHERE n.application_id = a.id AND ${APPLICATION_WAITS_ON_ITEM}
-    AND nt.parked_at IS ${parked ? "NOT NULL" : "NULL"})`;
+    AND nt.parked_at IS ${parked ? "NOT NULL" : "NULL"}))`;
 
 /** What the first open, unparked item asks for: a page to finish first, then a sign-in, a check, a step, a question. */
 const OPEN_ITEM_REASON = `COALESCE((
@@ -205,6 +219,24 @@ const OPEN_ITEM_REASON = `COALESCE((
     CASE nt.kind WHEN 'sign_in' THEN 0 WHEN 'captcha' THEN 1 WHEN 'mfa' THEN 2 WHEN 'other' THEN 3 ELSE 4 END,
     nt.id
   LIMIT 1), 'waiting_on_you')`;
+
+/**
+ * What ends an application before the rule asks who it waits on, in order,
+ * for an application `a` and its job `j`: the posting closed, Apply skipped
+ * it, it was stopped, or the listing was closed. The rule lists these
+ * clauses and `WAITING_APPLICATION_IS_LIVE` denies the same list, so "ended"
+ * means one thing in both. Each test is `IS`, never `=`, so it is true or
+ * false and can be denied.
+ */
+const ENDED_FIRST = [
+  { when: "a.posting_closed IS 1", reason: "'closed'" },
+  { when: "a.disposition IS 'skipped'", reason: "'skipped'" },
+  { when: "a.state IS 'stopped'", reason: STOPPED_REASON },
+  {
+    when: "j.hide_owner IS 'closed_listing'",
+    reason: `CASE WHEN a.state = 'failed' THEN ${FAILED_REASON} ELSE 'closed' END`,
+  },
+] as const;
 
 /**
  * The rule. One reason per application, first match wins, for a tracker row
@@ -229,15 +261,12 @@ export const APPLICATION_REASON_SQL = `CASE
   WHEN a.id IS NULL THEN 'stopped'
   WHEN a.state = 'uncertain' THEN CASE
     WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_send'
-    ELSE CASE _send_review(a.id, a.submission_outcome_id)
+    ELSE CASE ${SEND_REVIEW}
       WHEN 'email_code' THEN 'email_code'
       WHEN 'not_sent' THEN 'stopped'
       WHEN 'checked_not_sent' THEN 'checked_not_sent'
       ELSE 'check_send' END END
-  WHEN a.posting_closed = 1 THEN 'closed'
-  WHEN a.disposition = 'skipped' THEN 'skipped'
-  WHEN a.state = 'stopped' THEN ${STOPPED_REASON}
-  WHEN j.hide_owner IS 'closed_listing' THEN CASE WHEN a.state = 'failed' THEN ${FAILED_REASON} ELSE 'closed' END
+  ${ENDED_FIRST.map((clause) => `WHEN ${clause.when} THEN ${clause.reason}`).join("\n  ")}
   WHEN ${waitsOnItem(false)} THEN CASE WHEN a.disposition = 'blocked' THEN 'own_browser' ELSE ${OPEN_ITEM_REASON} END
   WHEN ${waitsOnItem(true)} THEN 'parked'
   WHEN a.state = 'needs_you' THEN CASE WHEN a.disposition = 'blocked' THEN 'own_browser' ELSE 'waiting_on_you' END
@@ -259,7 +288,8 @@ export const APPLICATION_REASON_SQL = `CASE
   ELSE 'stopped'
 END`;
 
-const reasonsIn = (lanes: readonly ApplicationLane[]) =>
+/** The reasons of these lanes, as a quoted SQL list. */
+export const reasonsOfLanes = (lanes: readonly ApplicationLane[]) =>
   applicationReasonValues
     .filter((reason) => lanes.includes(laneOfReason(reason)))
     .map(quote)
@@ -271,9 +301,22 @@ export const laneOfReasonSql = (reason: string) =>
     .map((value) => `WHEN ${quote(value)} THEN ${quote(laneOfReason(value))}`)
     .join(" ")} END`;
 
-const LIVE_REASONS = reasonsIn(
-  applicationLaneValues.filter((lane) => lane !== "sent" && lane !== "not_sent"),
+const LIVE_LANES = applicationLaneValues.filter(
+  (lane) => lane !== "sent" && lane !== "not_sent",
 );
+
+const LIVE_REASONS = reasonsOfLanes(LIVE_LANES);
+
+/**
+ * A status row (alias given) that is live in one of these lanes, or whose
+ * posting Apply found closed. Written as one test on the reason, so the rule
+ * is worked out once for the row however many reasons it is compared with.
+ */
+const openOrClosed = (alias: string, lanes: readonly ApplicationLane[]) =>
+  `CASE ${alias}.reason WHEN 'closed' THEN 1 ${applicationReasonValues
+    .filter((reason) => lanes.includes(laneOfReason(reason)))
+    .map((reason) => `WHEN ${quote(reason)} THEN ${alias}.archived = 0`)
+    .join(" ")} ELSE 0 END`;
 
 /**
  * `application_status`: one row per job that has an application.
@@ -304,15 +347,94 @@ FROM (
   LEFT JOIN main.applications a ON a.job_id = t.job_id
 )`;
 
-/** A live application (alias `a`): not archived, not sent, still going somewhere. */
-export const APPLICATION_IS_LIVE = `EXISTS (
-  SELECT 1 FROM ${APPLICATION_STATUS_VIEW} live_status
-  WHERE live_status.application_id = a.id AND live_status.live)`;
+/**
+ * The only status rows (alias `s`) that can be live or working: not yet at a
+ * sent stage and not archived. A range of the tracker's status index, so a
+ * read of live work never visits sent or archived applications.
+ */
+export const UNSENT_UNARCHIVED_STATUS = `s.tracker_status IN ('applying', 'not_sent') AND s.archived = 0`;
+
+/**
+ * An application (alias `a`) that waits on a Needs you item is live: the
+ * person has not archived it, its tracker row is not at a sent stage, and
+ * none of the rule's earlier clauses ended it.
+ *
+ * Only for an application already known to wait on an item
+ * (`applicationWaitsOnItem`). For those the rule's answer is "needs you" or
+ * "parked" unless an earlier clause applies, so this is exactly `live`,
+ * read from a few columns: a Needs you list asks it for every item and
+ * every application behind it.
+ */
+const WAITING_APPLICATION_IS_LIVE = `EXISTS (
+  SELECT 1 FROM main.tracker t JOIN main.jobs j ON j.id = t.job_id
+  WHERE t.job_id = a.job_id AND t.archived_at IS NULL
+    AND t.status IN ('applying', 'not_sent')
+    AND NOT (${ENDED_FIRST.map((clause) => clause.when).join(" OR ")}))`;
+
+/**
+ * The stored state each of these lanes can only come from (the rule above):
+ * a filled form to send is always `ready`, a send to settle always
+ * `uncertain`, and Apply's own work is one of five. A read of one lane
+ * narrows to these by index before it asks the rule.
+ */
+const STATES_OF_LANE = {
+  ready: ["ready"],
+  unconfirmed: ["uncertain"],
+  working: ["queued", "running", "submitting", "uncertain", "failed"],
+} as const satisfies Partial<Record<ApplicationLane, readonly string[]>>;
+
+const statesOfLane = (lane: keyof typeof STATES_OF_LANE) =>
+  STATES_OF_LANE[lane].map(quote).join(", ");
+
+/**
+ * An application (alias `a`) that is live in one of the two lanes Needs you
+ * lists beside its cards.
+ */
+export function applicationIsLiveInLane(lane: "ready" | "unconfirmed"): string {
+  return `(a.state IN (${statesOfLane(lane)}) AND EXISTS (
+    SELECT 1 FROM ${APPLICATION_STATUS_VIEW} lane_status
+    WHERE lane_status.application_id = a.id AND lane_status.archived = 0
+      AND lane_status.reason IN (${reasonsOfLanes([lane])})))`;
+}
+
+/**
+ * An application (alias `a`) Apply may be working on. Not the answer, only
+ * the states it can come from: a read of Apply's work tests this first and
+ * asks the rule for the few rows left.
+ */
+export const APPLICATION_MAY_BE_WORKING = `a.state IN (${statesOfLane("working")})`;
 
 /** An application (alias `a`) the person has not archived. */
 export const APPLICATION_NOT_ARCHIVED = `NOT EXISTS (
   SELECT 1 FROM tracker archived_tracker
   WHERE archived_tracker.job_id = a.job_id AND archived_tracker.archived_at IS NOT NULL)`;
+
+/**
+ * A job (alias `j`) whose application is still in play, or whose posting
+ * Apply found closed: Shortlisted shows that work instead of offering to
+ * start on the same posting again.
+ */
+export const JOB_HAS_OPEN_OR_CLOSED_APPLICATION = `EXISTS (
+  SELECT 1 FROM ${APPLICATION_STATUS_VIEW} job_status
+  WHERE job_status.job_id = j.id AND ${openOrClosed("job_status", LIVE_LANES)})`;
+
+/**
+ * A status row (alias `s`) whose application is with Apply: live in any
+ * lane but "awaiting approval" (that one is the person's to review, not
+ * Apply's to carry), or its posting was found closed.
+ */
+export const STATUS_IS_WITH_APPLY = openOrClosed(
+  "s",
+  LIVE_LANES.filter((lane) => lane !== "awaiting_approval"),
+);
+
+/**
+ * A live application (alias `a`) waits on a Needs you item (alias `item`)
+ * through its link (alias `n`). This is "holding up": the one test for which
+ * applications an item lists, counts and continues when it is answered.
+ */
+export const liveApplicationWaitsOnItem = (item: string) =>
+  `(${applicationWaitsOnItem(item)} AND ${WAITING_APPLICATION_IS_LIVE})`;
 
 /**
  * A Needs you item (alias `t`) that still has someone waiting: one with no
@@ -326,7 +448,7 @@ export const NEEDS_YOU_ITEM_IS_OPEN_WORK = `(
   OR EXISTS (SELECT 1 FROM application_needs_you n
     JOIN applications a ON a.id = n.application_id
     JOIN needs_you nt ON nt.id = n.task_id
-    WHERE n.task_id = t.id AND ${APPLICATION_WAITS_ON_ITEM} AND ${APPLICATION_IS_LIVE})
+    WHERE n.task_id = t.id AND ${liveApplicationWaitsOnItem("nt")})
 )`;
 
 /**
@@ -353,8 +475,8 @@ export function registerApplicationStatus(db: DatabaseSync, sql: Statements) {
    * - `sent`: a confirmed send the row does not show yet.
    * - null: no send on record.
    */
-  db.function("_send_review", { deterministic: false }, (id, outcomeId) => {
-    const review = applicationSendReviews(sql).get(Number(id));
+  db.function("_send_review", { deterministic: false }, (id, outcomeId, version) => {
+    const review = applicationSendReviewsAt(sql, version).get(Number(id));
     if (!review) return null;
     if (review.uncertainCount > 0) return "uncertain";
     const receipt = review.receipt;
@@ -419,59 +541,87 @@ export function readApplicationStatuses(
   return statuses;
 }
 
-/** One application's status, or null when it is not recorded. */
-export function readApplicationStatus(
-  sql: Statements,
-  applicationId: number,
-): ApplicationLaneStatus | null {
-  const record = sql(
-    `SELECT s.reason, s.archived FROM ${APPLICATION_STATUS_VIEW} s
-     WHERE s.application_id = ?`,
-  ).get(applicationId) as Pick<StatusRecord, "reason" | "archived"> | undefined;
-  return record ? toStatus(record) : null;
-}
-
 /** A tracker status (alias column) that is not yet a sent stage. */
 const UNSENT_TRACKER_STATUS = "('applying', 'not_sent')";
 
 /**
- * Every count of applications by status, read once. Each number is named by
- * what it counts and is the size of a list a screen can open:
- * `lanes.unconfirmed` is the Unconfirmed filter's rows, `lanes.ready` the
- * Ready ones, and so on.
- *
- * Sent applications are counted from the tracker's own stage counters and
- * status index, so only unsent, unarchived rows are worked out: the read
- * stays as fast with thousands of sent or archived applications as with ten.
+ * Every sent application, archived ones included: the "sent in all" Home
+ * and the sidebar both show. Counted from the tracker's status index, plus
+ * a confirmed send whose tracker row was never moved on (an import from an
+ * earlier workspace can leave one).
  */
-export function readApplicationStatusCounts(
+export function countSentInAll(sql: Statements): number {
+  return (
+    sql(
+      `SELECT
+         (SELECT COUNT(*) FROM tracker WHERE status NOT IN ${UNSENT_TRACKER_STATUS})
+         + (SELECT COUNT(*) FROM applications a JOIN tracker t ON t.job_id = a.job_id
+            WHERE a.state = 'submitted' AND t.status IN ${UNSENT_TRACKER_STATUS}) AS n`,
+    ).get() as { n: number }
+  ).n;
+}
+
+/**
+ * How many applications stand in each lane, and for each reason, read once.
+ * Each number is named by what it counts and is the size of a list a screen
+ * can open: `lanes.unconfirmed` is the Unconfirmed filter's rows,
+ * `lanes.ready` the Ready ones, and so on.
+ *
+ * Sent applications are counted from the tracker's own stage counters, so
+ * only unsent, unarchived rows are worked out: the read stays as fast with
+ * thousands of sent or archived applications as with ten.
+ */
+export function readApplicationLaneCounts(
   sql: Statements,
-): ApplicationStatusCounts {
-  const counts = emptyApplicationStatusCounts();
-  const { sent, sentInAll, archived } = sql(
+): Omit<ApplicationStatusCounts, "sentInAll"> {
+  const empty = emptyApplicationStatusCounts();
+  const counts = {
+    lanes: empty.lanes,
+    reasons: empty.reasons,
+    archived: empty.archived,
+  };
+  const { sent, archived } = sql(
     `SELECT
        (SELECT COALESCE(SUM(n), 0) FROM tracker_counts
         WHERE status NOT IN ${UNSENT_TRACKER_STATUS}) AS sent,
-       (SELECT COUNT(*) FROM tracker
-        WHERE status NOT IN ${UNSENT_TRACKER_STATUS}) AS sentInAll,
        (SELECT COUNT(*) FROM tracker WHERE archived_at IS NOT NULL) AS archived`,
-  ).get() as { sent: number; sentInAll: number; archived: number };
+  ).get() as { sent: number; archived: number };
   counts.lanes.sent = sent;
-  counts.sentInAll = sentInAll;
   counts.archived = archived;
   if (sent) counts.reasons.sent = sent;
   for (const row of sql(
     `SELECT s.reason, COUNT(*) AS n FROM ${APPLICATION_STATUS_VIEW} s
-     WHERE s.tracker_status IN ${UNSENT_TRACKER_STATUS} AND s.archived = 0
+     WHERE ${UNSENT_UNARCHIVED_STATUS}
      GROUP BY s.reason`,
   ).all() as unknown as { reason: ApplicationReason; n: number }[]) {
     const { lane } = toStatus({ reason: row.reason, archived: 0 });
     counts.lanes[lane] += row.n;
     counts.reasons[row.reason] = (counts.reasons[row.reason] ?? 0) + row.n;
-    // A sent application whose tracker row was never moved on still counts once.
-    if (lane === "sent") counts.sentInAll += row.n;
   }
   return counts;
+}
+
+/** Every count of applications by status: the lanes, and "sent in all". */
+export function readApplicationStatusCounts(
+  sql: Statements,
+): ApplicationStatusCounts {
+  return { ...readApplicationLaneCounts(sql), sentInAll: countSentInAll(sql) };
+}
+
+/**
+ * The filled forms to send and the sends only the person can settle: the two
+ * lanes Needs you lists beside its cards, counted by the same test its two
+ * lists read (`applicationIsLiveInLane`).
+ */
+export function countApplicationActions(sql: Statements): {
+  ready: number;
+  unconfirmed: number;
+} {
+  return sql(
+    `SELECT
+       (SELECT COUNT(*) FROM applications a WHERE ${applicationIsLiveInLane("ready")}) AS ready,
+       (SELECT COUNT(*) FROM applications a WHERE ${applicationIsLiveInLane("unconfirmed")}) AS unconfirmed`,
+  ).get() as { ready: number; unconfirmed: number };
 }
 
 /** The jobs whose application is in one of these lanes, archived ones left out. */

@@ -1385,7 +1385,7 @@ it("searchPalette matches FTS5 listJobs exactly across selective, broad ASCII, u
   const resumeMatch = store
     .searchPalette("Engineer", 50)
     .find((row) => row.id === resumeId);
-  expect(resumeMatch?.applicationState).toBe("needs_you");
+  expect(resumeMatch?.applicationReason).toBe("waiting_on_you");
 });
 
 it("excludes shortlisted jobs already handled by Apply from shortlistedToReview while keeping valid review work", () => {
@@ -1436,16 +1436,9 @@ it("excludes shortlisted jobs already handled by Apply from shortlistedToReview 
     applied: 0,
   });
 
-  // Held in Needs you, Ready to send, Uncertain (with and without receipt check),
-  // AI access wait, and legacy blocked rows stay out of shortlistedToReview.
-  for (const update of [
-    ["needs_you", null, null, 0],
-    ["ready", null, null, 0],
-    ["uncertain", null, null, 0],
-    ["failed", null, AI_ACCESS_MESSAGES.authentication, 0],
-    ["failed", "blocked", "Security check", 0],
-    ["stopped", null, null, 1],
-  ] as const) {
+  const setApplication = (
+    update: readonly [string, string | null, string | null, number],
+  ) =>
     store
       .sql(
         `UPDATE applications
@@ -1453,11 +1446,33 @@ it("excludes shortlisted jobs already handled by Apply from shortlistedToReview 
          WHERE job_id = ?`,
       )
       .run(update[0], update[1], update[2], update[3], now + 1, directId!);
+
+  // Held in Needs you, Ready to send, Uncertain (with and without receipt check),
+  // AI access wait, and a closed posting stay out of shortlistedToReview.
+  for (const update of [
+    ["needs_you", null, null, 0],
+    ["ready", null, null, 0],
+    ["uncertain", null, null, 0],
+    ["failed", null, AI_ACCESS_MESSAGES.authentication, 0],
+    ["stopped", null, null, 1],
+  ] as const) {
+    setApplication(update);
     expect(store.stageCounts()).toMatchObject({
       shortlisted: 3,
       shortlistedToReview: 2,
     });
   }
+
+  // A blocked attempt with no step left in Needs you has ended: nothing
+  // carries it forward, so the job is back with the ones to review.
+  setApplication(["failed", "blocked", "Security check", 0]);
+  expect(store.stageCounts()).toEqual({
+    found: 0,
+    hidden: 0,
+    shortlisted: 3,
+    resume: 0,
+    applied: 0,
+  });
 
   // Pending automatic receipt check on directId is also excluded.
   store
@@ -1482,14 +1497,22 @@ it("excludes shortlisted jobs already handled by Apply from shortlistedToReview 
     shortlistedToReview: 2,
   });
 
-  // An Aggressive resume held in queued or needs_you specifically for approval
-  // remains valid review work.
+  // An application waiting on the person in Needs you is with Apply, whatever
+  // its resume. Once nothing else holds it, an unapproved Aggressive resume
+  // is the person's to review again.
   store
     .sql(
       `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
        VALUES (?, 'autonomous_submit', 'needs_you', ?, ?)`,
     )
     .run(aggressiveId!, now, now);
+  expect(store.stageCounts()).toMatchObject({
+    shortlisted: 3,
+    shortlistedToReview: 1,
+  });
+  store
+    .sql("UPDATE applications SET state = 'queued' WHERE job_id = ?")
+    .run(aggressiveId!);
   expect(store.stageCounts()).toMatchObject({
     shortlisted: 3,
     shortlistedToReview: 2,

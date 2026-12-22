@@ -1,10 +1,12 @@
+import { APPLICATION_STATUS_WORDS } from "@nestor/contracts";
+
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 import { cn } from "@renderer/lib/cn";
 
 export const NEEDS_APPROVAL_LABEL = "Needs approval";
-export const COULD_NOT_APPLY_LABEL = "Could not apply";
+export const COULD_NOT_APPLY_LABEL = APPLICATION_STATUS_WORDS.failed.label;
 
 const NEEDS_APPROVAL_HINT =
   "Review this Aggressive draft and approve it before applying";

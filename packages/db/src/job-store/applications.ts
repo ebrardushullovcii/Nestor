@@ -59,7 +59,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
-import type { Statements } from "./statements";
+import { fixedPlan, type Statements } from "./statements";
 import {
   applicationHistoryUrls,
   applyHistorySnapshot,
@@ -124,14 +124,15 @@ import {
   rebaseResumePdfPath,
 } from "./document-paths";
 import {
-  ACTIONABLE_READY_APPLICATION,
   applicationSendReviews,
-  IN_SEND_REVIEW,
   REVIEWABLE_APPLICATION,
-  UNFILLED_DECLINED_READY_SQL,
   isOwnApplicationAttemptLineage,
-  reviewQueue,
 } from "./application-send-review";
+import {
+  applicationIsLiveInLane,
+  applicationStatusFrom,
+  readApplicationStatuses,
+} from "./status";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
 import { readCachedFitCompanyApplicationHistory } from "./fit-company-history-cache";
 import {
@@ -184,12 +185,13 @@ const COLUMNS = `a.id, a.job_id, a.mode, j.title, j.company, j.location, CASE WH
     WHERE application_id=a.id AND attempt=a.attempt) END AS receipt_check_interruption,
   ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
-// Match the detail view's declined-blank detection without loading full resume
-// payloads. Legitimate ready preparations with no form answers on the listing
-// page (such as prepared email drafts) have no error and no decline narrative.
-const UNFILLED_READY_FLAG = `CASE WHEN ${UNFILLED_DECLINED_READY_SQL} THEN 1 ELSE 0 END AS unfilled_ready`;
+/**
+ * Queueing a job always makes its tracker row. An application without one is
+ * in no list, and nothing continues it.
+ */
+const NO_TRACKER_ROW_STATUS = applicationStatusFrom("stopped", false);
 
-function toStoredRow(row: Row): ApplicationRow {
+function toStoredRow(row: Row, status: ApplicationRow["status"]): ApplicationRow {
   return {
     id: row.id,
     jobId: row.job_id,
@@ -198,6 +200,7 @@ function toStoredRow(row: Row): ApplicationRow {
     company: row.company,
     location: row.location,
     state: row.state,
+    status,
     ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
     ...(row.receipt_check_pending && row.receipt_check_at !== null
       ? { receiptCheckAt: toIso(row.receipt_check_at) }
@@ -568,21 +571,34 @@ export function createApplicationStore(store: JobStore) {
     });
   const deliveryChanged = (jobId: number) => changed([jobId], true);
   const modelWaits = applicationModelWaits(store);
-  const toRow = (row: Row): ApplicationRow => ({
-    ...toStoredRow(row),
-    ...modelWaitFor(store, {
-      id: row.id,
-      state: row.state,
-      attempt: row.attempt,
-      receiptCheckPending: row.receipt_check_pending,
-    }),
-  });
+  /**
+   * Each row with where it stands. The status comes from the one rule in a
+   * read of its own, for all the rows at once: the statements above stay
+   * short, and the rule is compiled once however they are filtered.
+   */
+  const toRows = <T extends Row>(rows: readonly T[]): ApplicationRow[] => {
+    // Read by job: a job has one application, and its tracker row is
+    // looked up by the job's id.
+    const statuses = readApplicationStatuses(
+      sql,
+      rows.map((row) => row.job_id),
+    );
+    return rows.map((row) => ({
+      ...toStoredRow(row, statuses.get(row.job_id) ?? NO_TRACKER_ROW_STATUS),
+      ...modelWaitFor(store, {
+        id: row.id,
+        state: row.state,
+        attempt: row.attempt,
+        receiptCheckPending: row.receipt_check_pending,
+      }),
+    }));
+  };
 
   const getApplication = (id: number): ApplicationRow | null => {
     const row = sql(
       `SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.id = ?`,
     ).get(id) as Row | undefined;
-    return row ? toRow(row) : null;
+    return row ? (toRows([row])[0] ?? null) : null;
   };
 
   return {
@@ -628,7 +644,8 @@ export function createApplicationStore(store: JobStore) {
         journal_revision: number;
       })[];
       historyUrls.prefetch(appRecords);
-      const applications = appRecords.map((record) => {
+      const appRows = toRows(appRecords);
+      const applications = appRecords.map((record, index) => {
         const safeUrl = sanitizeRecordedUrl(record.url) ?? "";
         const safeApplyUrl = record.apply_url
           ? (sanitizeRecordedUrl(record.apply_url) ?? null)
@@ -642,7 +659,7 @@ export function createApplicationStore(store: JobStore) {
           (url) => !known.has(normalizeUrl(url)),
         );
         return {
-          ...toRow(record),
+          ...appRows[index]!,
           source: "applications" as const,
           ...(steps.has(record.id) ? { openSteps: steps.get(record.id)! } : {}),
           url: safeUrl,
@@ -1182,12 +1199,12 @@ export function createApplicationStore(store: JobStore) {
 
     forJobs(jobIds: readonly number[]): ApplicationRow[] {
       // A Daily run can span many UI pages. json_each uses one bound parameter.
-      return (
+      return toRows(
         sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
         WHERE a.job_id IN (SELECT value FROM json_each(?))`).all(
           JSON.stringify(jobIds),
-        ) as Row[]
-      ).map(toRow);
+        ) as Row[],
+      );
     },
 
     /** Remember an interrupted or scheduled-release send, including across a quit before it settles. */
@@ -1285,7 +1302,7 @@ export function createApplicationStore(store: JobStore) {
               JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
               JOIN jobs j ON j.id=a.job_id WHERE c.interruption IS NULL AND a.state='uncertain'
               ORDER BY COALESCE(c.check_at, 0), a.updated_at, a.id`).all() as Row[]);
-      return rows.map(toRow);
+      return toRows(rows);
     },
 
     finishReceiptCheck(
@@ -2670,18 +2687,18 @@ export function createApplicationStore(store: JobStore) {
           : "a.state = ? AND a.posting_closed <> 1";
       const params: SQLInputValue[] = state === "closed" ? [] : [state];
       if (limit === null || limit < 0) {
-        return (
+        return toRows(
           sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
-          WHERE ${where} ORDER BY a.updated_at, a.id`).all(...params) as Row[]
-        ).map(toRow);
+          WHERE ${where} ORDER BY a.updated_at, a.id`).all(...params) as Row[],
+        );
       }
-      return (
+      return toRows(
         sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
         WHERE ${where} ORDER BY a.updated_at, a.id LIMIT ?`).all(
           ...params,
           limit,
-        ) as Row[]
-      ).map(toRow);
+        ) as Row[],
+      );
     },
 
     hasActiveExecution(): boolean {
@@ -2713,14 +2730,16 @@ export function createApplicationStore(store: JobStore) {
       const query = ApplicationListQuerySchema.parse(input);
       const clauses: string[] = [];
       const params: SQLInputValue[] = [];
-      const ready = query.state === "ready";
-      const reviews =
-        query.state === "uncertain" ? applicationSendReviews(sql) : null;
-      if (reviews) {
-        clauses.push(IN_SEND_REVIEW);
-        params.push(reviewQueue(sql));
-      } else if (ready) {
-        clauses.push(ACTIONABLE_READY_APPLICATION);
+      // The two lists Needs you shows beside its cards are lanes: the filled
+      // forms to send, and the sends only the person can settle.
+      const lane =
+        query.state === "ready"
+          ? "ready"
+          : query.state === "uncertain"
+            ? "unconfirmed"
+            : null;
+      if (lane) {
+        clauses.push(applicationIsLiveInLane(lane));
       } else if (query.state !== null) {
         clauses.push(
           "CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END = ?",
@@ -2749,31 +2768,28 @@ export function createApplicationStore(store: JobStore) {
         params.push(cursor[0] as number, cursor[1] as number);
       }
       const records = sql(
-        `SELECT ${COLUMNS}${ready ? `, ${UNFILLED_READY_FLAG}` : ""}
+        fixedPlan(`SELECT ${COLUMNS}
          FROM applications a JOIN jobs j ON j.id = a.job_id
          ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
-         ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`,
-      ).all(...params, query.limit + 1) as (Row & {
-        unfilled_ready?: number;
-      })[];
+         ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`),
+      ).all(...params, query.limit + 1) as Row[];
       const page = records.slice(0, query.limit);
       const last = page.at(-1);
+      const reviews = lane === "unconfirmed" ? applicationSendReviews(sql) : null;
       return {
-        rows: page.map((row) => {
+        rows: toRows(page).map((row) => {
           const review = reviews?.get(row.id);
           if (review?.uncertainCount) {
             const finding = review.receipt?.evidence.find((entry) => entry.receiptCheck);
             return {
-              ...toRow(row), uncertainSendCount: review.uncertainCount,
+              ...row, uncertainSendCount: review.uncertainCount,
               ...(finding?.receiptCheck ? {
                 receiptCheck: finding.receiptCheck,
                 receiptCheckNote: finding.summary,
               } : {}),
             };
           }
-          return row.unfilled_ready === 1
-            ? { ...toRow(row), unfilledReady: true }
-            : toRow(row);
+          return row;
         }),
         nextCursor:
           records.length > query.limit && last

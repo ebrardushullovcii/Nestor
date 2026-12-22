@@ -32,6 +32,7 @@ export function sameStageCounts(
     left.shortlistedToReview === right.shortlistedToReview &&
     left.resume === right.resume &&
     left.applied === right.applied &&
+    left.sentInAll === right.sentInAll &&
     left.scheduleThisWeek === right.scheduleThisWeek
   );
 }

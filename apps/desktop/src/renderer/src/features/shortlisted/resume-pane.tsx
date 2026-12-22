@@ -72,7 +72,7 @@ import {
   CoverLetterToggle,
   ShortlistedCoverLetter,
 } from "./shortlisted-cover-letter";
-import { aiAccessWait } from "../applications/ai-access-wait";
+import { aiAccessStep } from "../applications/ai-access-wait";
 import {
   ResumeFailureNotice,
   resumeFailureNoticeKey,
@@ -87,6 +87,7 @@ import {
 import { OriginalResumeFile, useOriginalResumeFile } from "./original-resume";
 import {
   applicationBadge,
+  applyFailed,
   describeResume,
   LEVEL_CHOICE_HINT,
   LEVEL_LABEL,
@@ -562,9 +563,13 @@ export function ResumePane(props: {
   }, [hasJob]);
 
   const notices = useResumeNoticeDismissals();
-  const failedApply =
-    effectiveApplication?.status === "failed" ? effectiveApplication : null;
-  const waitingForAi = failedApply && aiAccessWait(failedApply.reason);
+  const failedApply = applyFailed(effectiveApplication)
+    ? effectiveApplication
+    : null;
+  // Waiting for AI access is Apply's own wait, not a failure to explain.
+  const waitingForAi = Boolean(
+    effectiveApplication && aiAccessStep(effectiveApplication.reason),
+  );
   const hasJobFinderApi = Boolean(
     (window.nestor as Partial<typeof window.nestor> | undefined)?.jobFinder
       ?.applicationsForJobs,
@@ -605,10 +610,12 @@ export function ResumePane(props: {
     );
   }
 
+  // The application keeps its questions or its place in line until then.
   const waitingForApproval =
     needsAggressiveApproval &&
-    (effectiveApplication?.status === "needs_you" ||
-      effectiveApplication?.status === "applying");
+    (effectiveApplication?.lane === "awaiting_approval" ||
+      effectiveApplication?.lane === "needs_you" ||
+      effectiveApplication?.lane === "parked");
   const reviewKey = `${job.id}:${draft?.id}`;
   const chooseView = (next: ResumeViewMode | "changes") => {
     setExpandedReview(null);
@@ -646,7 +653,8 @@ export function ResumePane(props: {
     !paused &&
     (canApply || profileDefaults.writeOnShortlist === false);
   const status =
-    effectiveApplication && (failedApply || unwritten || recoverableRead)
+    effectiveApplication &&
+    (failedApply || waitingForAi || unwritten || recoverableRead)
       ? { ...applicationBadge(effectiveApplication), detail: null }
       : describeResume(resume, canApply, onDemand);
   const isRegeneratingWithNote = regeneratingJobId === job.id;
@@ -720,7 +728,7 @@ export function ResumePane(props: {
     job.id,
     draft?.id ?? null,
     resume?.updatedAt ?? null,
-    effectiveApplication?.status ?? null,
+    effectiveApplication?.reason ?? null,
   ]);
   const loadErrorKey = displayed.loadError
     ? JSON.stringify(["load-error", job.id, displayed.loadError])
@@ -1398,7 +1406,7 @@ export function ResumePane(props: {
                   Try again
                 </Button>
               </>
-            ) : effectiveApplication?.status === "ready" ? (
+            ) : effectiveApplication?.lane === "ready" ? (
               <Button
                 onClick={() => {
                   const id = effectiveApplication.id;
@@ -1415,7 +1423,8 @@ export function ResumePane(props: {
               >
                 Review and send
               </Button>
-            ) : effectiveApplication?.status === "needs_you" ? (
+            ) : effectiveApplication?.lane === "needs_you" ||
+              effectiveApplication?.lane === "parked" ? (
               <OpenApplicationNeed
                 applicationId={effectiveApplication.id}
                 jobId={job.id}
@@ -1593,7 +1602,7 @@ export function ResumePane(props: {
           needsAggressiveApproval,
           waitingForApproval,
           failedApply,
-          waitingForAi: waitingForAi || null,
+          waitingForAi,
           stopReason,
           application: effectiveApplication,
           applyHasTakenOver: Boolean(applyHasTakenOver),
@@ -1630,17 +1639,19 @@ export function ResumePane(props: {
               : undefined,
           onRefresh: () => void view.refresh(),
         });
+        const lane = effectiveApplication?.lane;
         const steadyText =
-          effectiveApplication?.status === "uncertain" ||
-          effectiveApplication?.status === "checking_receipt"
+          lane === "unconfirmed" ||
+          effectiveApplication?.reason === "checking_send" ||
+          effectiveApplication?.reason === "email_code"
             ? "Send unconfirmed — check the site or mailbox in Applications before applying again."
-            : effectiveApplication?.status === "ready"
+            : lane === "ready"
               ? "Application prepared and ready to review in Applications."
-              : effectiveApplication?.status === "needs_you"
+              : lane === "needs_you" || lane === "parked"
                 ? "Application waiting on your answer in Needs you."
-                : effectiveApplication?.status === "applying"
+                : lane === "working"
                   ? "Application in progress — follow it in Applications."
-                  : effectiveApplication?.status === "closed"
+                  : effectiveApplication?.reason === "closed"
                     ? "This posting is closed."
                     : `${shownLevel ? LEVEL_LABEL[shownLevel] : "Resume"} draft ready to apply.`;
         const items =

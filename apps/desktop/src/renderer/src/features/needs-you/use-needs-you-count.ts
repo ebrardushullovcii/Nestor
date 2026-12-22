@@ -65,7 +65,7 @@ function subscribe(listener: () => void) {
         dirty = true;
       },
       // A finished site setup can add or clear a Job sites step.
-      ["tracker", "sites"],
+      ["sites"],
     );
     void refreshNeedsYouCounts();
   }
