@@ -143,7 +143,15 @@ function shortlistStatusOfApplication(reason: ApplicationReason): string | null 
   }
 }
 
-const APPLICATION_HALF = `CASE CASE WHEN t.job_id IS NULL THEN NULL ELSE ${APPLICATION_REASON_SQL} END
+/**
+ * No application of this job is in play: it has none, or the person
+ * archived it. An archived application shows in the Archived view and
+ * nowhere else, so Shortlisted reads the job by its resume. The job stays
+ * where it is.
+ */
+const NO_APPLICATION_IN_PLAY = "(t.job_id IS NULL OR t.archived_at IS NOT NULL)";
+
+const APPLICATION_HALF = `CASE CASE WHEN ${NO_APPLICATION_IN_PLAY} THEN NULL ELSE ${APPLICATION_REASON_SQL} END
   ${applicationReasonValues
     .flatMap((reason) => {
       const status = shortlistStatusOfApplication(reason);
@@ -161,7 +169,7 @@ const resumeHalf = (applicationEnded: boolean) => `CASE
   WHEN r.state = 'writing' THEN 'writing'
   ${applicationEnded ? `WHEN NOT ${AGGRESSIVE_DRAFT_IS_NEWER} THEN 'stopped'` : ""}
   WHEN r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL THEN 'needs_approval'
-  WHEN j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL AND a.id IS NULL THEN 'approved_ready'
+  WHEN j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL AND ${NO_APPLICATION_IN_PLAY} THEN 'approved_ready'
   WHEN r.state = 'ready' THEN 'resume_ready'
   WHEN r.error IS NOT NULL THEN 'paused'
   WHEN COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0 THEN 'on_demand'

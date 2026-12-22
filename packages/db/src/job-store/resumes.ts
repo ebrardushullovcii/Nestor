@@ -413,6 +413,8 @@ export interface ResumeStore {
   /**
    * Each job's application as Shortlisted shows it, for the ids on screen:
    * the one in play (or failed, or closed), or how an earlier one ended.
+   * An application the person archived is left out: it is in the Archived
+   * view and nowhere else.
    */
   shortlistApplications(ids: readonly number[]): Map<
     number,
@@ -930,8 +932,8 @@ export function createResumeStore(store: JobStore): ResumeStore {
            (j.stage_at > a.updated_at
              OR COALESCE((SELECT r.approved_at FROM resumes r WHERE r.job_id = a.job_id), 0) > a.updated_at) AS superseded
          FROM applications a JOIN jobs j ON j.id = a.job_id
-         JOIN ${APPLICATION_STATUS_VIEW} s ON s.application_id = a.id
-         WHERE a.job_id IN (SELECT value FROM json_each(?))`,
+         JOIN ${APPLICATION_STATUS_VIEW} s ON s.job_id = a.job_id
+         WHERE a.job_id IN (SELECT value FROM json_each(?)) AND s.archived = 0`,
       ).all(JSON.stringify(ids)) as {
         job_id: number;
         id: number;

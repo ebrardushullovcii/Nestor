@@ -363,14 +363,12 @@ const LIVE_REASONS = reasonsOfLanes(LIVE_LANES);
 
 /**
  * A status row (alias given) that is live in one of these lanes, or whose
- * posting Apply found closed. Written as one test on the reason, so the rule
- * is worked out once for the row however many reasons it is compared with.
+ * posting Apply found closed. An archived application is neither: it is in
+ * the Archived view and nowhere else. The reason is asked for once, so the
+ * rule is worked out once for the row however many reasons it is held to.
  */
 const openOrClosed = (alias: string, lanes: readonly ApplicationLane[]) =>
-  `CASE ${alias}.reason WHEN 'closed' THEN 1 ${applicationReasonValues
-    .filter((reason) => lanes.includes(laneOfReason(reason)))
-    .map((reason) => `WHEN ${quote(reason)} THEN ${alias}.archived = 0`)
-    .join(" ")} ELSE 0 END`;
+  `(${alias}.archived = 0 AND ${alias}.reason IN ('closed', ${reasonsOfLanes(lanes)}))`;
 
 /**
  * `application_status`: one row per job that has an application.

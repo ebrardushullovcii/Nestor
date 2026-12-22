@@ -968,6 +968,61 @@ it("calls a send the ledger has confirmed sent on every reading", () => {
   expect(store.stageCounts().sentInAll).toBe(1);
 });
 
+it("keeps an archived application out of Shortlisted and Home", () => {
+  // Two approved jobs. Apply could not finish one; the other's posting was
+  // found closed. Each shows on Shortlisted until the person archives it.
+  const store = open([
+    { name: "could not apply", stage: "resume", state: "failed", error: "The page did not load.", resume: { level: "tailored", state: "ready", approved: true }, lane: "not_sent", reason: "failed" },
+    { name: "posting closed", stage: "shortlisted", state: "stopped", closed: true, lane: "not_sent", reason: "closed" },
+  ]);
+  const resumes = createResumeStore(store);
+  const tracker = createTrackerStore(store);
+  const approved = JobFilterSchema.parse({ stage: "resume" });
+  const read = () => ({
+    approvedCounts: resumes.statusCounts(approved),
+    failedFilter: store.countJobs(JobFilterSchema.parse({ stage: "resume", shortlistStatus: "apply_failed" })),
+    rows: [...resumes.shortlistApplications([1, 2]).entries()].map(([jobId, entry]) => [
+      jobId,
+      entry.application?.reason ?? null,
+    ]),
+    homeFailures:
+      createHomeStore(store).summary({ utcOffsetMinutes: 0 }).shortlisted
+        ?.approvedStatusCounts?.apply_failed ?? 0,
+    toReview: store.stageCounts().shortlistedToReview ?? store.stageCounts().shortlisted,
+    stages: store.sql("SELECT stage FROM jobs ORDER BY id").all().map((row) => row.stage),
+  });
+  const before = read();
+  expect(before).toMatchObject({
+    approvedCounts: { apply_failed: 1 },
+    failedFilter: 1,
+    rows: [[1, "failed"], [2, "closed"]],
+    homeFailures: 1,
+    // The closed posting is not the person's to review.
+    toReview: 0,
+  });
+
+  tracker.setArchived([1, 2], true);
+  expect(
+    store.sql("SELECT job_id FROM tracker WHERE archived_at IS NOT NULL ORDER BY job_id").all(),
+  ).toEqual([{ job_id: 1 }, { job_id: 2 }]);
+  const archived = read();
+  expect(archived.approvedCounts.apply_failed).toBeUndefined();
+  // Each job reads by its resume again: approved, and to review.
+  expect(archived.approvedCounts).toMatchObject({ approved_ready: 1 });
+  expect(archived).toMatchObject({
+    failedFilter: 0,
+    rows: [],
+    homeFailures: 0,
+    toReview: 1,
+    // Archiving an application never moves its job.
+    stages: before.stages,
+  });
+
+  // Restored, both read exactly as they did.
+  tracker.setArchived([1, 2], false);
+  expect(read()).toEqual(before);
+});
+
 it("leaves what bulk Apply queues to Apply's own employer test", () => {
   // A failed application waits on a question, and its listing has since been
   // hidden as closed. The application has ended, so no screen lists the
