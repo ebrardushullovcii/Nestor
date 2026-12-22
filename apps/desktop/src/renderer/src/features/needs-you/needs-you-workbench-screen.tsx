@@ -206,7 +206,7 @@ export function NeedsYouWorkbenchScreen(props: {
   return (
     <LockedScreenLayout
       topContent={
-        <div className="grid gap-2 pb-3">
+        <div className="grid w-full min-w-0 max-w-6xl gap-2 pb-3">
           <PageHeader
             actions={<SavedAnswersLink />}
             description={

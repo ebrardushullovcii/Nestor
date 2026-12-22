@@ -1,5 +1,3 @@
-import { cn } from "@renderer/lib/cn";
-import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 import { useState, type ReactNode } from "react";
 import { SETTINGS_AI_JOB_SEARCH_ANCHOR_ID } from "../../lib/job-finder-route-hrefs";
 import {
@@ -18,6 +16,7 @@ import {
 } from "../../components/choice-cards";
 import { ToggleField } from "../../components/toggle-field";
 import { useAiBehaviorSliceSave } from "./settings-ai-behavior-draft";
+import { SettingsSectionHeading } from "./settings-section-heading";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
 
 /**
@@ -39,7 +38,7 @@ import { SettingsSectionSaveControl } from "./settings-section-save-control";
  * retry a failed save.
  */
 
-export const SETTINGS_AI_BEHAVIOR_LABEL =
+const SETTINGS_AI_BEHAVIOR_LABEL =
   JOB_FINDER_SETTINGS_SECTIONS["ai-behavior"].label;
 
 const initiativeOptions: readonly ChoiceCardOption<ProfileAssistantInitiative>[] =
@@ -76,7 +75,7 @@ function GroupHeading(props: { title: string; description: string }) {
 
 function ChoiceField(props: { label: string; children: ReactNode }) {
   return (
-    <div className={cn("grid min-w-0 gap-1.5", SETTINGS_MEASURE_CLASS)}>
+    <div className="grid min-w-0 gap-1.5">
       <p className="text-(length:--text-small) font-medium text-foreground">
         {props.label}
       </p>
@@ -243,19 +242,13 @@ export function SettingsAiBehaviorSection({
 
   return (
     <section
-      className="surface-panel-shell relative grid min-w-0 content-start gap-4 overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4"
+      className="mt-5 grid min-w-0 content-start gap-4 border-t border-(--border) pt-5"
       data-testid="settings-ai-behavior"
     >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="grid min-w-0 max-w-[72ch] flex-1 gap-1">
-          <h3 className="min-w-0 font-semibold text-(--text-headline)">
-            {SETTINGS_AI_BEHAVIOR_LABEL}
-          </h3>
-          <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-            How much the assistant suggests, how locations count when it
-            searches, and what it may do by itself in the in-app browser.
-          </p>
-        </div>
+      <SettingsSectionHeading
+        description="How much the assistant suggests, how locations count when it searches, and what it may do by itself in the in-app browser."
+        title={SETTINGS_AI_BEHAVIOR_LABEL}
+      >
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
           onSave={() => void sendTypedText()}
@@ -263,12 +256,12 @@ export function SettingsAiBehaviorSection({
           subject="AI behavior"
           effect="Applies from your next chat, search, application, or resume."
         />
-      </div>
+      </SettingsSectionHeading>
 
       {/* Groups inside a section are plain: a heading and a hairline above,
           never a box inside the section's box. */}
       <article
-        className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-4"
+        className="grid min-w-0 gap-3 border-t border-(--border) pt-4"
         data-testid="settings-ai-profile-assistant"
       >
         <GroupHeading
@@ -287,7 +280,7 @@ export function SettingsAiBehaviorSection({
       </article>
 
       <article
-        className="scroll-mt-(--settings-subnav-offset) grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-4 outline-none"
+        className="grid min-w-0 gap-3 border-t border-(--border) pt-4 outline-none"
         data-testid="settings-ai-job-search"
         id={SETTINGS_AI_JOB_SEARCH_ANCHOR_ID}
         tabIndex={-1}
@@ -308,7 +301,7 @@ export function SettingsAiBehaviorSection({
       </article>
 
       <article
-        className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-4"
+        className="grid min-w-0 gap-3 border-t border-(--border) pt-4"
         data-testid="settings-ai-browser"
       >
         <GroupHeading

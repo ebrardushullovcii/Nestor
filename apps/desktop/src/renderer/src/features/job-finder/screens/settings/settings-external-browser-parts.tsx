@@ -17,7 +17,7 @@ import {
 } from "@renderer/components/ui/select";
 import { cn } from "@renderer/lib/cn";
 import { CompanionUpdateCallout } from "./settings-external-browser-update-callout";
-import { SETTINGS_MEASURE_CLASS, SettingsRow } from "./settings-row";
+import { SettingsRow } from "./settings-row";
 
 export type Tone = "positive" | "warning" | "neutral" | "danger";
 export type Feedback = { tone: Tone; text: string } | null;
@@ -138,10 +138,7 @@ export function PairingCard(props: {
   const expires = expiryText(props.pairing.expiresAt);
   return (
     <div
-      className={cn(
-        "grid min-w-0 gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/30 p-3",
-        SETTINGS_MEASURE_CLASS,
-      )}
+      className="grid min-w-0 gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/30 p-3"
       data-testid="external-browser-pairing"
     >
       <ol className="grid list-decimal gap-1 pl-5 text-(length:--text-small) leading-5 text-foreground-soft">
@@ -382,7 +379,7 @@ export function ModePicker(props: {
   onChange: (mode: ExternalBrowserMode) => void;
 }) {
   return (
-    <div className={cn("grid gap-2", SETTINGS_MEASURE_CLASS)}>
+    <div className="grid gap-2">
       <div
         aria-label="Where searches and applications run"
         className="grid gap-2 sm:auto-rows-fr sm:grid-cols-3"

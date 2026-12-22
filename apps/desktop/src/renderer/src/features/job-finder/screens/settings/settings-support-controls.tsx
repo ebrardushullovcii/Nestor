@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { SettingsRow } from "./settings-row";
 
 type DiagnosticExportState =
   | { status: "idle"; message: string }
@@ -51,46 +52,31 @@ export function SettingsSupportControls() {
   }
 
   return (
-    <>
-      <section className="surface-panel-shell grid gap-3.5 rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4">
-        <div className="grid gap-1.5">
-          <p className="text-xs tracking-(--tracking-badge) text-muted-foreground">
-            Support
-          </p>
-          <h2 className="font-display font-semibold text-(--text-headline)">
-            Export diagnostic report
-          </h2>
-          <p className="text-sm leading-6 text-foreground-soft">
-            Save a local report with app status, performance timings, and
-            capability checks. It excludes credentials, resume content,
-            screenshots, transcripts, browser storage, private payloads, URL
-            secrets, and local paths.
-          </p>
-        </div>
-        <div className="grid justify-items-start gap-2">
-          <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-            Nothing is uploaded or transmitted. You choose whether and where to
-            save the report.
-          </p>
-          <Button
-            onClick={() => void exportDiagnostics()}
-            pending={isPending}
-            type="button"
-            variant="secondary"
-          >
-            {isPending ? "Preparing report" : "Export diagnostics"}
-          </Button>
-          <p
-            aria-atomic="true"
-            aria-live="polite"
-            className="text-(length:--text-description) leading-5 text-foreground-soft"
-            data-diagnostic-export-status={exportState.status}
-            role="status"
-          >
-            {exportState.message}
-          </p>
-        </div>
-      </section>
-    </>
+    <SettingsRow
+      control={
+        <Button
+          onClick={() => void exportDiagnostics()}
+          pending={isPending}
+          size="sm"
+          type="button"
+          variant="secondary"
+        >
+          {isPending ? "Preparing report" : "Export diagnostics"}
+        </Button>
+      }
+      description="Save a local report with app status, performance timings, and capability checks. It excludes credentials, resume content, screenshots, transcripts, browser storage, private payloads, URL secrets, and local paths. Nothing is uploaded or transmitted. You choose whether and where to save the report."
+      footer={
+        <p
+          aria-atomic="true"
+          aria-live="polite"
+          className="text-(length:--text-small) leading-5 text-foreground-soft"
+          data-diagnostic-export-status={exportState.status}
+          role="status"
+        >
+          {exportState.message}
+        </p>
+      }
+      label="Export diagnostic report"
+    />
   );
 }

@@ -15,6 +15,7 @@ import type {
 import { FormSelect } from "../../components/form-select";
 import { ResumeThemePicker } from "../../components/resume-theme-picker";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
+import { SettingsSectionHeading } from "./settings-section-heading";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
 import { SettingsRow } from "./settings-row";
 import { SettingsWriteOnShortlist } from "./settings-write-on-shortlist";
@@ -33,7 +34,7 @@ import {
  * only to retry a failed template or font save.
  */
 
-export const SETTINGS_RESUME_LOOK_LABEL =
+const SETTINGS_RESUME_LOOK_LABEL =
   JOB_FINDER_SETTINGS_SECTIONS["application-defaults"].label;
 
 const fontPresetOptions: ReadonlyArray<{
@@ -57,6 +58,7 @@ const fontPresetOptions: ReadonlyArray<{
 
 interface SettingsApplicationDefaultsSectionProps {
   availableResumeTemplates: readonly ResumeTemplateDefinition[];
+  headingId: string;
   onUpdateApplicationDefaults: (
     input: UpdateApplicationDefaultsInput,
   ) => Promise<boolean | void> | void;
@@ -73,6 +75,7 @@ interface SettingsApplicationDefaultsSectionProps {
 
 export function SettingsApplicationDefaultsSection({
   availableResumeTemplates,
+  headingId,
   onUpdateApplicationDefaults,
   onUpdateResumeApproach,
   onUpdateWorkspaceBehavior,
@@ -169,15 +172,10 @@ export function SettingsApplicationDefaultsSection({
   });
 
   return (
-    <section className="surface-panel-shell relative grid min-w-0 content-start gap-3 overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4">
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="grid min-w-0 max-w-[70ch] flex-1 gap-1">
-          <h3
-            className="min-w-0 font-semibold text-(--text-headline)"
-          >
-            {SETTINGS_RESUME_LOOK_LABEL}
-          </h3>
-          <p className="text-(length:--text-description) leading-5 text-foreground-soft">
+    <section className="grid min-w-0 content-start gap-4">
+      <SettingsSectionHeading
+        description={
+          <>
             How far each new job’s resume may go from yours, and how it looks.
             The template is the default for new tailored resumes. The font
             applies to every generated resume, and changing it means approving
@@ -189,8 +187,11 @@ export function SettingsApplicationDefaultsSection({
               Profile
             </Link>
             .
-          </p>
-        </div>
+          </>
+        }
+        id={headingId}
+        title={SETTINGS_RESUME_LOOK_LABEL}
+      >
         <SettingsSectionSaveControl
           hasUnsavedChanges={hasUnsavedChanges}
           onSave={() => void saveResumeLook()}
@@ -198,13 +199,11 @@ export function SettingsApplicationDefaultsSection({
           subject="resume look"
           effect="Template changes apply to new drafts. Font changes apply to all generated resumes."
         />
-      </div>
+      </SettingsSectionHeading>
 
       {onUpdateResumeApproach ? (
-        // This card's one right edge is its own: the template gallery takes
-        // the full width, so the level cards, dividers and controls do too.
         <div
-          className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4"
+          className="grid min-w-0 gap-2 border-t border-(--border) pt-4 outline-none"
           id={SETTINGS_RESUME_LEVEL_ANCHOR_ID}
           tabIndex={-1}
         >
@@ -224,7 +223,7 @@ export function SettingsApplicationDefaultsSection({
         </div>
       ) : null}
 
-      <div className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4">
+      <div className="grid min-w-0 gap-2 border-t border-(--border) pt-4">
         <h4
           className="text-(length:--text-body) font-medium text-foreground"
           id={resumeTemplateLabelId}
@@ -240,7 +239,7 @@ export function SettingsApplicationDefaultsSection({
         />
       </div>
 
-      <div className="grid min-w-0 border-t border-(--surface-panel-border) pt-4">
+      <div className="grid min-w-0 border-t border-(--border) pt-4">
         <SettingsRow
           control={
             <div className="w-64 max-w-full">

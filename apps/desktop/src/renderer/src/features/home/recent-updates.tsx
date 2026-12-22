@@ -89,7 +89,7 @@ export function RecentUpdates({
             key={`${change.undoId}-${change.jobId}`}
           >
             <button
-              className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] rounded-(--radius-small) px-1 py-0.5 text-left text-xs hover:bg-secondary/40 focus-ring"
+              className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] rounded-(--radius-small) px-1 py-0.5 text-left text-(length:--text-small) leading-5 hover:bg-secondary/40 focus-ring"
               type="button"
               onClick={() =>
                 navigate(
@@ -98,7 +98,7 @@ export function RecentUpdates({
               }
             >
               <span
-                className="truncate font-medium text-foreground"
+                className="line-clamp-2 wrap-anywhere text-(length:--text-item) font-medium text-foreground"
                 title={`${change.company} · ${change.title}`}
               >
                 {change.company} · {change.title}

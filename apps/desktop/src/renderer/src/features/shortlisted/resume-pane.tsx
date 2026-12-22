@@ -980,10 +980,10 @@ export function ResumePane(props: {
       // The one detail frame (Find jobs, Applications, Needs you share it):
       // a bordered panel, with the paper's desk as the only level inside.
       // `gap-1` (4px) preserves S3 >= 4px clearance between the action buttons,
-      // the notice hairline, and the paper desk while `py-0.5` keeps the
-      // long-title paper >= 55% of a 720px viewport (D4).
+      // the notice hairline, and the paper desk. Keep all 4px of vertical
+      // frame padding above the title so paper height stays unchanged (D4).
       className={cn(
-        "@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-0.5",
+        "@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 pt-1",
       )}
       id={detailId}
     >

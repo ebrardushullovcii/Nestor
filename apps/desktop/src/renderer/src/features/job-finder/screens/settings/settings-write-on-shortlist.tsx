@@ -42,7 +42,7 @@ export function SettingsWriteOnShortlist(props: {
   };
   return (
     <div
-      className="border-t border-(--surface-panel-border) pt-4"
+      className="border-t border-(--border) pt-4"
       data-testid="settings-resume-writing"
     >
       <ToggleField
