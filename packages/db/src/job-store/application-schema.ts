@@ -268,14 +268,16 @@ BEGIN
 END;
 
 -- What the scheduled mailbox check found for a sent application's own receipt
--- email, for the attempt that sent it. Structured result only, never mail
--- text. A later attempt that sends again is looked for anew.
+-- email, for the send it was looked up for (send_no, application_sends).
+-- Structured result only, never mail text. Another send of the application
+-- (a later attempt, a report taken back and made again) is looked for anew.
 CREATE TABLE IF NOT EXISTS application_mailbox_receipts (
   application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
   attempt INTEGER NOT NULL,
   result TEXT NOT NULL CHECK (result IN ('receipt_observed','no_receipt_observed')),
   received_at INTEGER,
-  checked_at INTEGER NOT NULL
+  checked_at INTEGER NOT NULL,
+  send_no INTEGER
 );
 
 -- Persist the latest edit so a restart during the quiet period keeps the work.

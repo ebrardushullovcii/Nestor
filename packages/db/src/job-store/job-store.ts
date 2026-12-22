@@ -119,6 +119,7 @@ import {
   mergeSamePostings,
   type SamePostingMergeReport,
 } from "./same-postings";
+import { bindMailboxReceiptsToSends } from "./send-identity";
 import { ensureSendRecords } from "./send-records";
 
 export { isSpecificApplyUrl };
@@ -1088,10 +1089,12 @@ export function openJobStore(
         inMemory ? undefined : filePath,
       );
     if (!inMemory && !found.empty) rebaseStoredDocumentPaths(store);
-    // After the import, so the sends it brought are recorded too. Never the
+    // After the import, so the sends it brought are recorded too, and then
+    // the mailbox results from before they named their send. Never the
     // reason a store fails to open: the next read of them tries again.
     try {
       ensureSendRecords(store);
+      bindMailboxReceiptsToSends(store);
     } catch (error) {
       console.error(
         "[send records] sent applications were not recorded",

@@ -19,7 +19,9 @@ import type { SQLInputValue } from "node:sqlite";
 
 import { toIso } from "./job-list";
 import type { JobStore } from "./job-store";
+import { STANDING_SEND_OF_ROW } from "./send-identity";
 import { ensureSendRecords } from "./send-records";
+import { OUTCOME_TARGET_STATUS } from "./tracker-replies";
 
 const DAY_MS = 86_400_000;
 const UNKNOWN = "unknown";
@@ -51,20 +53,17 @@ type RecordRow = {
 };
 
 /**
- * The record of each application's send that stands: the application is
- * still sent, and no later send of it was recorded. An earlier record of an
- * application sent again stays in the table and out of these reads.
+ * The record of the send each sent application has now. A send it no longer
+ * has (a report the person took back, an attempt that was sent again) keeps
+ * its record in the table and stays out of these reads.
  */
 const STANDING_SENDS = `SELECT r.*, a.job_id AS current_job_id, t.status
-  FROM application_send_records r
-  JOIN applications a ON a.id = r.application_id AND a.state = 'submitted'
+  FROM applications a
+  JOIN application_standing_sends p ON ${STANDING_SEND_OF_ROW}
+  JOIN application_sends r
+    ON r.application_id = p.application_id AND r.send_no = p.send_no
   JOIN tracker t ON t.job_id = a.job_id
-  WHERE NOT EXISTS (
-    SELECT 1 FROM application_send_records later
-    WHERE later.application_id = r.application_id
-      AND (later.recorded_at > r.recorded_at
-        OR (later.recorded_at = r.recorded_at AND later.attempt > r.attempt))
-  )`;
+  WHERE a.submitted_at IS NOT NULL`;
 
 const STEP_RANK = new Map(
   applicationProgressStepValues.map((step, rank) => [step, rank]),
@@ -75,6 +74,15 @@ const STEP_OF_LABEL = new Map(
     TRACKER_STATUS_LABEL[step],
     step,
   ]),
+);
+/** What a reply said, as the reply check recorded it, is a step reached. */
+const STEP_OF_REPLY = new Map(
+  Object.entries(OUTCOME_TARGET_STATUS).flatMap(([outcome, status]) => {
+    const step = applicationProgressStepValues.find(
+      (value) => value === status,
+    );
+    return step ? [[outcome, step] as const] : [];
+  }),
 );
 
 function further(
@@ -227,6 +235,10 @@ export function createSendRecordStore(store: JobStore) {
       `${STANDING_SENDS}${where} ORDER BY r.sent_at, r.application_id`,
     ).all(...params) as RecordRow[];
     const furthest = new Map<number, ApplicationProgressStep>();
+    const reached = (
+      jobId: number,
+      step: ApplicationProgressStep | undefined,
+    ) => furthest.set(jobId, further(furthest.get(jobId) ?? "applied", step));
     const jobIds = JSON.stringify(rows.map((row) => row.current_job_id));
     // Every status it held, and every interview or assessment still on its
     // timeline: a rejection that came later hides neither.
@@ -237,13 +249,21 @@ export function createSendRecordStore(store: JobStore) {
       kind: "status" | "interview" | "assessment";
       title: string;
     }[]) {
-      furthest.set(
+      reached(
         event.job_id,
-        further(
-          furthest.get(event.job_id) ?? "applied",
-          event.kind === "status" ? STEP_OF_LABEL.get(event.title) : event.kind,
-        ),
+        event.kind === "status" ? STEP_OF_LABEL.get(event.title) : event.kind,
       );
+    }
+    // What each reply still on its timeline said. One found after a later
+    // status was already set (an invitation that turns up once the rejection
+    // is recorded) is kept without a status entry, so only this says it.
+    for (const reply of sql(`SELECT e.job_id, d.kind FROM tracker_reply_dedupe d
+      JOIN tracker_events e ON e.id = d.event_id
+      WHERE e.job_id IN (SELECT value FROM json_each(?))`).all(jobIds) as {
+      job_id: number;
+      kind: string;
+    }[]) {
+      reached(reply.job_id, STEP_OF_REPLY.get(reply.kind));
     }
     return rows.map((row) => ({
       jobId: row.current_job_id,

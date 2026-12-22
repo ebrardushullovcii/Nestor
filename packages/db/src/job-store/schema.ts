@@ -579,6 +579,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "keep_current_status",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // Which send of the application a mailbox result was looked up for.
+  {
+    table: "application_mailbox_receipts",
+    column: "send_no",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS_TABLE = `

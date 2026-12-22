@@ -5,11 +5,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import {
+  ReplyCheckFindingSchema,
   SubmissionArmedMarkerSchema,
   SubmissionOutcomeRecordSchema,
   SubmissionPreflightRecordSchema,
   type ApplicationRow,
   type FoundJob,
+  type ReplyCheckOutcome,
   type ResumeLevel,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
@@ -279,7 +281,10 @@ function ledger(store: JobStore, receipt: SubmissionOutcomeRecord) {
         jobId: receipt.jobId,
         resultId: receipt.resultId,
         applicationRecordId: receipt.applicationRecordId,
-        status: "resolved",
+        status:
+          receipt.outcome === "outcome_uncertain"
+            ? "outcome_uncertain"
+            : "resolved",
         revision: 1,
         createdAt: receipt.attemptedAt,
         updatedAt: receipt.attemptedAt,
@@ -324,19 +329,19 @@ function sentBefore(
     );
 }
 
+/** Every record there is, each application's sends in their own order. */
 const records = (store: JobStore) =>
   store
-    .sql(
-      "SELECT * FROM application_send_records ORDER BY application_id, attempt",
-    )
+    .sql("SELECT * FROM application_sends ORDER BY application_id, send_no")
     .all();
 
-/** Every row of every table but the send records, as a digest per table. */
+/** Every row of every table but the two of send records, as a digest per table. */
 function everyOtherTable(database: DatabaseSync): Record<string, string> {
   const tables = database
     .prepare(
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%'
-        AND sql NOT LIKE 'CREATE VIRTUAL%' AND name <> 'application_send_records' ORDER BY name`,
+        AND sql NOT LIKE 'CREATE VIRTUAL%'
+        AND name NOT IN ('application_sends', 'application_standing_sends') ORDER BY name`,
     )
     .all() as { name: string }[];
   return Object.fromEntries(
@@ -362,6 +367,47 @@ function everyOtherTable(database: DatabaseSync): Record<string, string> {
 
 const sent = (store: JobStore, jobId: number) =>
   createSendRecordStore(store).forJobs([jobId]).get(jobId);
+
+/**
+ * The person's "I sent it myself" report as the application service words
+ * it: the same id each time it is made for an attempt, on the page they
+ * reported, and with the lineage of the row's last receipt when it has one.
+ */
+function ownReport(
+  row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
+  reportedAt: string,
+  previous?: SubmissionOutcomeRecord,
+): SubmissionOutcomeRecord {
+  const key = `person_application_${row.id}_attempt_${row.attempt}_checked`;
+  return SubmissionOutcomeRecordSchema.parse({
+    id: key,
+    preflightId: previous?.preflightId ?? key,
+    idempotencyKey: previous?.idempotencyKey ?? key,
+    authorityEnvelopeId: previous?.authorityEnvelopeId ?? key,
+    authorityRevision: previous?.authorityRevision ?? 1,
+    runId: `application_run_${row.id}`,
+    jobId: String(row.jobId),
+    resultId: `application_${row.id}_attempt_${row.attempt}`,
+    applicationRecordId: `application_${row.id}`,
+    outcome: "submitted",
+    attemptedAt: previous?.attemptedAt ?? reportedAt,
+    verifiedAt: reportedAt,
+    evidence: [
+      {
+        id: key,
+        kind: "operator_confirmation",
+        observedAt: reportedAt,
+        destination: {
+          origin: "https://careers.example.test",
+          safePath: "/apply",
+        },
+        artifactRefId: null,
+        summary: "You reported that this application was sent.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+}
 
 it("records what was true as an application is sent", async () => {
   const db = await onDisk();
@@ -489,17 +535,18 @@ it("never changes a record once written, whatever happens to the job afterwards"
 
   // The table itself refuses a second write of any kind.
   expect(() =>
-    db.store.sql("UPDATE application_send_records SET fit_score = 12").run(),
+    db.store.sql("UPDATE application_sends SET fit_score = 12").run(),
   ).toThrow(/written once/u);
-  expect(() =>
-    db.store.sql("DELETE FROM application_send_records").run(),
-  ).toThrow(/never deleted/u);
+  expect(() => db.store.sql("DELETE FROM application_sends").run()).toThrow(
+    /never deleted/u,
+  );
+  expect(written[0]).toMatchObject({ application_id: row.id, send_no: 1 });
   for (const verb of ["INSERT", "INSERT OR REPLACE", "INSERT OR IGNORE"])
     db.store
       .sql(
-        `${verb} INTO application_send_records
-          (application_id, attempt, job_id, sent_at, recorded_at, capture, company, title, listing_url, found_on, fit_score)
-         VALUES (?, ?, ?, ?, ?, 'backfill', 'Other', 'Other', 'https://other.example.test', 'other', 1)`,
+        `${verb} INTO application_sends
+          (application_id, send_no, attempt, job_id, sent_at, recorded_at, capture, company, title, listing_url, found_on, fit_score)
+         VALUES (?, 1, ?, ?, ?, ?, 'backfill', 'Other', 'Other', 'https://other.example.test', 'other', 1)`,
       )
       .run(row.id, row.attempt, jobId, ms(at(9)), ms(at(9)));
   expect(records(db.store)).toEqual(written);
@@ -627,14 +674,11 @@ it("records a send the person made themselves, from the form that was prepared",
   setFit(db.store, jobId, 64, at(4));
   const row = prepare(db, jobId, { sha256: sha("c"), level: "aggressive" });
   // Their own word that it went out: no press of Nestor's, so no preflight.
-  const report = receiptFor(row, {
-    sentAt: at(5),
-    key: `person_application_${row.id}_attempt_${row.attempt}_checked`,
-    kind: "operator_confirmation",
-    origin: "https://careers.example.test",
-  });
   expect(
-    createApplicationStore(db.store).reportSendByPerson(row.id, report),
+    createApplicationStore(db.store).reportSendByPerson(
+      row.id,
+      ownReport(row, at(5)),
+    ),
   ).toBe(true);
 
   expect(sent(db.store, jobId)?.record).toMatchObject({
@@ -655,7 +699,7 @@ it("still sends when the record cannot be written, and writes it afterwards", as
   const receipt = receiptFor(row, { sentAt: at(5) });
   press(db.store, receipt, sha("a"));
   db.store.db.exec(
-    `CREATE TRIGGER break_send_records BEFORE INSERT ON application_send_records
+    `CREATE TRIGGER break_send_records BEFORE INSERT ON application_sends
      BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`,
   );
   const reported = vi
@@ -796,11 +840,13 @@ it("gives an existing store's sends their records on upgrade, with only what is 
   sentBefore(db.store, twoRow, at(5, 2));
 
   // The file as a build without send records left it: opened before, so
-  // every earlier upgrade step has run, and with no table of send records.
+  // every earlier upgrade step has run, and with no tables of send records.
   db.restart();
   db.close();
   const old = new DatabaseSync(db.file);
-  old.exec("DROP TABLE application_send_records");
+  old.exec(
+    "DROP TABLE application_sends; DROP TABLE application_standing_sends",
+  );
   const before = everyOtherTable(old);
   old.close();
 
@@ -972,4 +1018,357 @@ it("counts the furthest step each application reached, however it ended", async 
   // Only what was sent in the window asked for.
   expect(sends.outcomes({ since: at(5, 1) }).total.sent).toBe(2);
   expect(sends.outcomes({ until: at(5, 1) }).total.sent).toBe(1);
+});
+
+it("treats a report taken back and made again as another send, with its own record and its own mailbox result", async () => {
+  const db = await onDisk();
+  const { added } = db.store.saveFoundJobs({ searchId: null, jobs: [job(1)] });
+  const jobId = added[0]!;
+  setFit(db.store, jobId, 64, at(4));
+  const row = prepare(db, jobId, { sha256: sha("c"), level: "aggressive" });
+  const applications = createApplicationStore(db.store);
+  const tracker = createTrackerStore(db.store);
+  const mailbox = () => tracker.eligibleApplicationsForReplyCheck([jobId]);
+  const found = (
+    check: ReturnType<typeof mailbox>,
+    result: "receipt_observed" | "no_receipt_observed",
+    checkedAt: string,
+    receivedAt: string | null = null,
+  ) =>
+    tracker.recordMailboxReceipts({
+      receipts: [{ jobId, result, receivedAt }],
+      applications: check,
+      now: ms(checkedAt),
+    });
+
+  // Apply left it unsent. On the 10th the person says they sent it themselves.
+  expect(
+    applications.stop(row.id, "You stopped Apply on this application."),
+  ).toBe(true);
+  expect(applications.reportSendByPerson(row.id, ownReport(row, at(10)))).toBe(
+    true,
+  );
+  expect(sent(db.store, jobId)?.record).toMatchObject({
+    sentAt: at(10),
+    sentBy: "person",
+    fit: { score: 64 },
+  });
+  // A mailbox check on the 11th finds no receipt for it. Another one starts.
+  expect(mailbox()[0]?.mailboxReceipt).toBe("awaiting");
+  found(mailbox(), "no_receipt_observed", at(11));
+  expect(mailbox()[0]?.mailboxReceipt).toBe("no_receipt_observed");
+  const stillRunning = mailbox();
+
+  // They take the report back, the job is rescored, and on the 12th they
+  // report it again.
+  expect(applications.undoOwnSendReport(row.id)).toEqual({ undone: true });
+  expect(sent(db.store, jobId)).toBeUndefined();
+  setFit(db.store, jobId, 30, at(11));
+  expect(applications.reportSendByPerson(row.id, ownReport(row, at(12)))).toBe(
+    true,
+  );
+
+  // The send the application has is the one of the 12th, and so is its record.
+  expect(applications.getApplication(row.id)?.submittedAt).toBe(at(12));
+  expect(sent(db.store, jobId)?.record).toMatchObject({
+    attempt: row.attempt,
+    sentAt: at(12),
+    capture: "send",
+    sentBy: "person",
+    fit: { score: 30 },
+  });
+  expect(createSendRecordStore(db.store).outcomes().total.sent).toBe(1);
+  // The withdrawn send keeps its own record, as it was written.
+  expect(records(db.store)).toMatchObject([
+    { send_no: 1, sent_at: ms(at(10)), fit_score: 64 },
+    { send_no: 2, sent_at: ms(at(12)), fit_score: 30 },
+  ]);
+
+  // The miss of the 11th was the withdrawn send's: this one is looked for.
+  expect(mailbox()[0]?.mailboxReceipt).toBe("awaiting");
+  expect(applications.getMailboxReceipt(row.id)).toBeUndefined();
+  // The check that started under the withdrawn report ends now, with the
+  // confirmation it found for that one. It is not this send's.
+  expect(found(stillRunning, "receipt_observed", at(12, 5), at(10, 30))).toBe(
+    0,
+  );
+  expect(mailbox()[0]?.mailboxReceipt).toBe("awaiting");
+  expect(applications.getMailboxReceipt(row.id)).toBeUndefined();
+  // What a check finds for the send it has now is that send's.
+  expect(found(mailbox(), "receipt_observed", at(13), at(12, 30))).toBe(1);
+  expect(applications.getMailboxReceipt(row.id)).toMatchObject({
+    result: "receipt_observed",
+    receivedAt: at(12, 30),
+  });
+
+  // The next start changes none of it.
+  const written = records(db.store);
+  const store = db.restart();
+  expect(records(store)).toEqual(written);
+  expect(sent(store, jobId)?.record.sentAt).toBe(at(12));
+  expect(
+    createTrackerStore(store).eligibleApplicationsForReplyCheck([jobId])[0]
+      ?.mailboxReceipt,
+  ).toBe("receipt_observed");
+});
+
+it("credits a send to the person when their report names a press of the app's that the site refused", async () => {
+  const db = await onDisk();
+  const { added } = db.store.saveFoundJobs({
+    searchId: null,
+    jobs: [job(1), job(2), job(3), job(4), job(5), job(6)],
+  });
+  const applications = createApplicationStore(db.store);
+  const guards = createSendGuards(db.store);
+  const ATS = "https://ats.example.test";
+
+  /** The app's press on the ATS with the prepared file, as the ledger and the row hold it. */
+  const pressed = (
+    jobId: number,
+    file: string,
+    outcome: "not_submitted" | "outcome_uncertain",
+  ) => {
+    const row = prepare(db, jobId, { sha256: file, level: "tailored" });
+    const receipt = receiptFor(row, { sentAt: at(5), outcome, origin: ATS });
+    press(db.store, receipt, file, ATS);
+    ledger(db.store, receipt);
+    expect(applications.beginSubmission(row.id, row.attempt)).toBe(true);
+    expect(
+      applications.recordSubmission(row.id, row.attempt, receipt, null, {
+        stopOnNotSubmitted: true,
+      }),
+    ).toBe(true);
+    return { row, receipt };
+  };
+
+  const report = async (jobs: readonly number[]) => {
+    const [own, settled, waiting] = jobs as [number, number, number];
+    // The site refused the app's press. The person then applied on the
+    // employer's own page and reported it: the service gives their report
+    // the refused press's key.
+    const refused = pressed(own, sha("a"), "not_submitted");
+    expect(applications.getApplication(refused.row.id)?.state).toBe("stopped");
+    expect(
+      applications.reportSendByPerson(
+        refused.row.id,
+        ownReport(refused.row, at(6), refused.receipt),
+      ),
+    ).toBe(true);
+
+    // The app could not tell what came of its press. The person checked and
+    // said it went out, which the ledger records as that press's outcome.
+    const unsure = pressed(settled, sha("b"), "outcome_uncertain");
+    const confirmed = SubmissionOutcomeRecordSchema.parse({
+      ...unsure.receipt,
+      id: `outcome_${unsure.receipt.idempotencyKey}_person`,
+      outcome: "submitted",
+      verifiedAt: at(6),
+      evidence: ownReport(unsure.row, at(6)).evidence,
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    expect(
+      (
+        await guards.resolveSubmissionOutcome({
+          expectedOutcomeId: unsure.receipt.id,
+          expectedIdempotencyRevision: 1,
+          outcome: confirmed,
+        })
+      ).status,
+    ).toBe("recorded");
+    expect(applications.reportSendByPerson(unsure.row.id, confirmed)).toBe(
+      true,
+    );
+
+    // The same, where the ledger still holds the press as unconfirmed (it
+    // waits on an emailed step): their word is on that press too.
+    const open = pressed(waiting, sha("c"), "outcome_uncertain");
+    expect(
+      applications.reportSendByPerson(
+        open.row.id,
+        ownReport(open.row, at(6), open.receipt),
+      ),
+    ).toBe(true);
+  };
+  const expectRecords = (
+    jobs: readonly number[],
+    capture: "send" | "backfill",
+  ) => {
+    const [own, settled, waiting] = jobs as [number, number, number];
+    // Their own send: not the refused press's page, and no file the ledger
+    // bound to a press.
+    expect(sent(db.store, own)?.record).toMatchObject({
+      capture,
+      sentAt: at(6),
+      sentBy: "person",
+      sentTo: "careers.example.test",
+      resume: { sha256: sha("a"), basis: "prepared" },
+    });
+    // The app's press, confirmed on their word: still that press.
+    expect(sent(db.store, settled)?.record).toMatchObject({
+      capture,
+      sentAt: at(5),
+      sentBy: "app",
+      sentTo: "ats.example.test",
+      resume: { sha256: sha("b"), basis: "send_ledger" },
+    });
+    expect(sent(db.store, waiting)?.record).toMatchObject({
+      capture,
+      sentAt: at(6),
+      sentBy: "app",
+      sentTo: "ats.example.test",
+      resume: { sha256: sha("c"), basis: "send_ledger" },
+    });
+  };
+
+  await report(added.slice(0, 3));
+  expectRecords(added.slice(0, 3), "send");
+
+  // The same three where no record was written at the time, as for every
+  // report made before records were kept: the next pass reads them alike.
+  db.store.db.exec(
+    `CREATE TRIGGER break_send_records BEFORE INSERT ON application_sends
+     BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`,
+  );
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  await report(added.slice(3));
+  db.store.db.exec("DROP TRIGGER break_send_records");
+  expect(records(db.store)).toHaveLength(3);
+  expect(ensureSendRecords(db.store)).toBe(3);
+  expectRecords(added.slice(3), "backfill");
+  expect(records(db.store)).toHaveLength(6);
+});
+
+it("counts an invitation recorded after the rejection it came before, for as long as that reply is kept", async () => {
+  const db = await onDisk();
+  const { added } = db.store.saveFoundJobs({ searchId: null, jobs: [job(1)] });
+  const jobId = added[0]!;
+  const row = prepare(db, jobId, { sha256: sha("a"), level: "tailored" });
+  const receipt = receiptFor(row, { sentAt: at(5) });
+  press(db.store, receipt, sha("a"));
+  send(db.store, row, receipt);
+  const tracker = createTrackerStore(db.store);
+  const reply = (
+    outcome: ReplyCheckOutcome,
+    receivedAt: string,
+    title: string,
+    keepCurrentStatus = false,
+  ) =>
+    tracker.applyReplyFindings({
+      findings: [
+        ReplyCheckFindingSchema.parse({
+          jobId,
+          outcome,
+          title,
+          receivedAt,
+          keepCurrentStatus,
+          messageRef: { messageDate: receivedAt, subjectKey: title },
+        }),
+      ],
+      now: ms(at(20)),
+      timeZone: "UTC",
+    });
+
+  // The mailbox check records the rejection first.
+  reply("rejected", at(9), "Your application");
+  expect(sent(db.store, jobId)).toMatchObject({
+    status: "rejected",
+    furthestStep: "applied",
+  });
+  // Then it finds an earlier message inviting them to interview, with no
+  // time set yet. The rejection stays the status.
+  const invitation = reply("interview", at(7), "Invitation to interview", true);
+  expect(invitation.addedEvents).toBe(1);
+  expect(tracker.events(jobId).map((event) => event.kind)).not.toContain(
+    "interview",
+  );
+  expect(sent(db.store, jobId)).toMatchObject({
+    status: "rejected",
+    furthestStep: "interview",
+  });
+  expect(createSendRecordStore(db.store).outcomes()).toMatchObject({
+    total: {
+      sent: 1,
+      invited: 1,
+      furthest: { interview: 1 },
+      closed: { rejected: 1 },
+    },
+    invited: [{ jobId, furthestStep: "interview", status: "rejected" }],
+  });
+
+  // Once that reply is taken back, so is the step it showed.
+  expect(tracker.undoChange(invitation.undoId!).changed).toBeGreaterThan(0);
+  expect(sent(db.store, jobId)).toMatchObject({
+    status: "rejected",
+    furthestStep: "applied",
+  });
+});
+
+it("ties the mailbox results an earlier build recorded to the sends they were for", async () => {
+  const db = await onDisk();
+  const { added } = db.store.saveFoundJobs({
+    searchId: null,
+    jobs: [job(1), job(2), job(3)],
+  });
+  const rows = added.map((jobId, index) => {
+    const row = prepare(db, jobId, { sha256: sha("a"), level: "tailored" });
+    const receipt = receiptFor(row, { sentAt: at(5, index) });
+    press(db.store, receipt, sha("a"));
+    send(db.store, row, receipt);
+    return row;
+  });
+  const [seen, missed, sentAgain] = rows as [
+    ApplicationRow,
+    ApplicationRow,
+    ApplicationRow,
+  ];
+
+  // The file as that build left it: results say which attempt, not which send.
+  db.close();
+  const old = new DatabaseSync(db.file);
+  old.exec("ALTER TABLE application_mailbox_receipts DROP COLUMN send_no");
+  const record = old.prepare(
+    `INSERT INTO application_mailbox_receipts (application_id, attempt, result, received_at, checked_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  );
+  record.run(
+    seen.id,
+    seen.attempt,
+    "receipt_observed",
+    ms(at(5, 30)),
+    ms(at(6)),
+  );
+  record.run(missed.id, missed.attempt, "no_receipt_observed", null, ms(at(6)));
+  // One for an attempt the application has sent again since.
+  record.run(
+    sentAgain.id,
+    sentAgain.attempt - 1,
+    "receipt_observed",
+    ms(at(1)),
+    ms(at(2)),
+  );
+  old.close();
+
+  const store = db.restart();
+  const tracker = createTrackerStore(store);
+  expect(
+    added.map(
+      (jobId) =>
+        tracker.eligibleApplicationsForReplyCheck([jobId])[0]?.mailboxReceipt,
+    ),
+  ).toEqual(["receipt_observed", "no_receipt_observed", "awaiting"]);
+  expect(
+    createApplicationStore(store).getMailboxReceipt(seen.id),
+  ).toMatchObject({ result: "receipt_observed", receivedAt: at(5, 30) });
+  // Each result is kept; the one for no send the application has names none.
+  expect(
+    store
+      .sql(
+        "SELECT application_id, result, send_no FROM application_mailbox_receipts ORDER BY application_id",
+      )
+      .all(),
+  ).toEqual([
+    { application_id: seen.id, result: "receipt_observed", send_no: 1 },
+    { application_id: missed.id, result: "no_receipt_observed", send_no: 1 },
+    { application_id: sentAgain.id, result: "receipt_observed", send_no: 0 },
+  ]);
 });

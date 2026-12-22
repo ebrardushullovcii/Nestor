@@ -135,6 +135,7 @@ import {
   reviewQueue,
 } from "./application-send-review";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
+import { STANDING_SEND_OF_ROW } from "./send-identity";
 import {
   beginOwnSendReport,
   readOwnSendReport,
@@ -1364,8 +1365,10 @@ export function createApplicationStore(store: JobStore) {
     getMailboxReceipt(id: number) {
       const row = sql(`SELECT r.result, r.received_at, r.checked_at,
             ${EMPLOYER_MAIL_AFTER_SEND} AS employer_mail_at
-          FROM applications a LEFT JOIN application_mailbox_receipts r
-            ON r.application_id = a.id AND r.attempt = a.attempt
+          FROM applications a
+          LEFT JOIN application_standing_sends p ON ${STANDING_SEND_OF_ROW}
+          LEFT JOIN application_mailbox_receipts r
+            ON r.application_id = a.id AND r.send_no = p.send_no
           WHERE a.id = ? AND a.state = 'submitted' AND a.submitted_at IS NOT NULL`).get(id) as
         | {
             result: "receipt_observed" | "no_receipt_observed" | null;
