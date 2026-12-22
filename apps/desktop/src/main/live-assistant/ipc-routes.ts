@@ -9,13 +9,10 @@ import {
   LivePracticeSchema,
   LiveReflectionSchema,
   LiveFollowUpSchema,
-  LiveAudioTestSchema,
   LiveModelTaskSchema,
-  LiveApplicationCaptureSchema,
   LiveAskInputSchema,
   LiveAnswerDraftSchema,
   LiveAssistantSettingsPatchSchema,
-  LiveAudioChunkInputSchema,
   LiveEndSessionSchema,
   LiveExportInputSchema,
   LiveHotkeyActionSchema,
@@ -37,11 +34,7 @@ import {
   type LiveAssistantHost,
 } from "./live-assistant-host";
 
-import {
-  audioApplications,
-  startApplication,
-  stopApplication,
-} from "./transcription/application-audio";
+import { soundRoutes } from "./transcription/sound-routes";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
 import { explainInChat } from "./popup/popup-problem";
 import { meetingRoutes } from "./meeting/meeting-routes";
@@ -91,19 +84,7 @@ const HANDLERS: Record<Routed, Handler> = {
   ...providerRoutes,
   testHotkeys: (host) => host.testHotkeys(),
   checkHotkeys: (host) => host.armHotkeys(),
-  cancelAudioTest: (host) => host.audioTest.cancel(),
-  testAudio: (host, input) =>
-    host.audioTest.run(LiveAudioTestSchema.parse(input)),
-  listAudioApplications: async (host, _input, event) =>
-    host.meeting.suggestAudio(await audioApplications(event.sender)),
-  captureApplication: (host, input, event) =>
-    startApplication(
-      host,
-      event.sender,
-      LiveApplicationCaptureSchema.parse(input),
-    ),
-  stopApplication: (_host, input, event) =>
-    stopApplication(event.sender, NonEmptyStringSchema.parse(input)),
+  ...soundRoutes,
   popupView: (host, input, event) =>
     host.popup.command(event.sender.id, LivePopupCommandSchema.parse(input)),
   pauseForSwitch: (host, input) => {
@@ -165,11 +146,6 @@ const HANDLERS: Record<Routed, Handler> = {
       await refreshed(start, start.includeResume && start.jobId),
     );
   },
-  finishCapture: (host, input, event) =>
-    host.broadcast.captureFinished(
-      event.sender,
-      NonEmptyStringSchema.parse(input),
-    ),
   endSession: (host, input) => {
     const { sessionId, closePins } = LiveEndSessionSchema.parse(input);
     return host.endSession(sessionId, closePins);
@@ -183,8 +159,6 @@ const HANDLERS: Record<Routed, Handler> = {
   ask: async (host, input) => {
     await host.core.ask(LiveAskInputSchema.parse(input));
   },
-  sendAudio: (host, input) =>
-    host.core.receiveAudio(LiveAudioChunkInputSchema.parse(input)),
   sendSuggestion: async (host, input) => {
     await host.core.sendSuggestion(LiveSendSuggestionInputSchema.parse(input));
   },

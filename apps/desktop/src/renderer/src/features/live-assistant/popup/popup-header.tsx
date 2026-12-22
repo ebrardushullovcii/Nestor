@@ -5,7 +5,7 @@ import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
-import { callStatus, LISTENING } from "../session/call-status";
+import { callStatus, LISTENING } from "../session/hearing";
 import { useLiveValue } from "../state/live-store";
 import { dragRegion } from "./popup-view";
 import { RecentTranscript } from "./recent-transcript";

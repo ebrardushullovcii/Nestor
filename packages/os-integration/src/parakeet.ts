@@ -126,6 +126,19 @@ const LONG_ENOUGH = 20_000 * RATE;
 /** Soft first sounds before the voice was noticed again. */
 const LEAD = 320 * RATE;
 
+/** Heard frames, pre-roll included, after which the first words are read. */
+const EARLY_READS = [24, 36];
+/** Without it, some lengths come back empty. */
+const TAIL = 320 * RATE;
+
+/** The first words, before the stream has any. The last one is still being said, so it waits. */
+async function readStart(session: Session, start: Float32Array) {
+  const audio = new Float32Array(start.length + TAIL);
+  audio.set(start);
+  const { text } = await session.run(audio, { timestamps: "none" });
+  return text.trim().replace(/\s*\S+$/u, "");
+}
+
 const joined = (before: string, text: string) =>
   before && text ? before + " " + text : before || text;
 
@@ -174,9 +187,12 @@ function speaker(
   /** Read earlier and no longer in `audio`. */
   let kept = "";
   let settled: Read | undefined;
+  /** Frames the stream gets once the early reads are done. */
+  let opening: Float32Array[] = [];
 
   async function read({ session }: Handle): Promise<Read> {
     const whole = audio.whole();
+    opening = [];
     if (stream) await stream.finalize();
     const drafted = stream ? stream.text.full.trim() : "";
     stream?.reset();
@@ -201,6 +217,7 @@ function speaker(
     stream?.reset();
     if (handle) release(handle);
     handle = stream = settled = undefined;
+    opening = [];
     audio.clear();
     previous = before = kept = "";
   }
@@ -211,25 +228,37 @@ function speaker(
     clear();
     return { ...result, final: true, durationMs };
   }
+  function shown(text: string): Heard | undefined {
+    if (!text || text === previous) return;
+    previous = text;
+    return { text, final: false };
+  }
+  /** The stream needs a second of speech for its first words; short reads don't. */
+  async function begin(current: Handle, frames: readonly Float32Array[]) {
+    const had = opening.length;
+    opening.push(...frames);
+    const due = EARLY_READS.some((at) => had < at && opening.length >= at);
+    const whole = due && audio.whole();
+    return whole ? shown(await readStart(current.session, whole)) : undefined;
+  }
   async function draft(
     current: Handle,
     frames: readonly Float32Array[],
   ): Promise<Heard | undefined> {
+    const lead = before ? audio.tail() : undefined;
+    for (const frame of frames) audio.add(frame);
+    if (!stream && !before && opening.length < EARLY_READS.at(-1)!)
+      return begin(current, frames);
     let changed = false;
     if (!stream) {
       stream = await openStream(current);
-      if (before) await stream.feed(audio.tail());
+      for (const frame of lead ? [lead] : opening) await stream.feed(frame);
+      opening = [];
     }
-    for (const frame of frames) {
-      audio.add(frame);
+    for (const frame of frames)
       changed = (await stream.feed(frame)).resultChanged || changed;
-    }
     // Text changes once per chunk, not on every 32 ms frame.
-    if (!changed) return;
-    const text = joined(before, stream.text.full.trim());
-    if (text === previous) return;
-    previous = text;
-    return { text, final: false };
+    return changed ? shown(joined(before, stream.text.full.trim())) : undefined;
   }
 
   return {

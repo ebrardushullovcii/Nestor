@@ -5,12 +5,11 @@ import { OpenSettings } from "../settings/open-settings";
 import { cn } from "@renderer/lib/utils";
 
 import { AudioLines, MessagesSquare } from "lucide-react";
-import { callStatus } from "./call-status";
+import { callStatus, hearingProblem, LISTENING } from "./hearing";
 
-import { LIVE_TECHNICAL_INTERVIEWS, type LiveSpeaker } from "@nestor/contracts";
+import { LIVE_TECHNICAL_INTERVIEWS } from "@nestor/contracts";
 import { AnswerChat } from "../popup/popup-chat";
 
-import type { CaptureProblems } from "../transcription/use-call-capture";
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
 import { SightFix } from "../meeting/sight-fix";
 import { CallReference } from "./call-reference";
@@ -18,41 +17,22 @@ import { CallControls } from "./call-controls";
 import { TranscriptList } from "./transcript-list";
 
 const Transcript = memo(TranscriptList);
-const SOURCE = { me: "Microphone", them: "Call audio" } as const;
 /** The transcript and answer pane titles: an icon and a small bold label. */
 const PANE_TITLE =
   "flex items-center gap-2 text-(length:--text-small) font-semibold";
 
-function Problems(props: { view: LiveViewState; capture: CaptureProblems }) {
-  const problems = (["me", "them"] as LiveSpeaker[]).flatMap((speaker) => {
-    const detail =
-      props.capture[speaker] ??
-      (props.view.lanes[speaker]?.state === "error"
-        ? props.view.lanes[speaker]?.detail
-        : null);
-    return detail ? [`${SOURCE[speaker]}: ${detail}`] : [];
-  });
-  const screenshot = props.view.screenshotProblem;
-  if (problems.length === 0 && !screenshot) return null;
-  return (
-    <div className="grid gap-1 px-4 py-2">
-      {problems.length ? (
-        <ul role="alert" className="grid gap-1 text-sm text-destructive">
-          {problems.map((problem) => (
-            <li key={problem}>{problem}</li>
-          ))}
-        </ul>
-      ) : null}
-      {screenshot ? (
-        <SightFix
-          problem={screenshot}
-          wholeTab={() =>
-            window.nestor.liveAssistant.screenshotWholeTab(screenshot.question)
-          }
-        />
-      ) : null}
+function Problems({ view }: { view: LiveViewState }) {
+  const screenshot = view.screenshotProblem;
+  return screenshot ? (
+    <div className="px-4 py-2">
+      <SightFix
+        problem={screenshot}
+        wholeTab={() =>
+          window.nestor.liveAssistant.screenshotWholeTab(screenshot.question)
+        }
+      />
     </div>
-  );
+  ) : null;
 }
 
 /**
@@ -92,18 +72,10 @@ function AudioFix() {
 }
 
 /** Said here only when the sidebar isn't showing it, or something is wrong. */
-function HeaderStatus(props: {
-  rail: boolean;
-  view: LiveViewState;
-  capture: CaptureProblems;
-}) {
-  const problem = Object.keys(props.capture).length > 0;
-  if (!props.rail && !problem) return null;
-  return (
-    <span className="text-xs text-muted-foreground">
-      {problem ? "Audio issue" : callStatus(props.view)}
-    </span>
-  );
+function HeaderStatus(props: { rail: boolean; status: string }) {
+  const { rail, status } = props;
+  if (!rail && (LISTENING.has(status) || status === "Paused")) return null;
+  return <span className="text-xs text-muted-foreground">{status}</span>;
 }
 
 /** The running call: transcript on one side, answers and the ask box on the other. */
@@ -111,20 +83,20 @@ function CallView(props: {
   visible: boolean;
   rail: boolean;
   view: LiveViewState;
-  capture: CaptureProblems;
 }) {
   const { view } = props;
   const session = view.session;
   if (!session) return null;
   const route = answerRoute(view);
-  const silent = callStatus(view) === "Audio off";
+  const status = callStatus(view);
+  const silent = status === "Audio off";
   return (
     <div className="flex min-h-full flex-col min-[760px]:h-full">
       <header className="flex shrink-0 items-center gap-3 border-b border-(--border-subtle) px-4 py-2">
-        <HeaderStatus {...props} />
+        <HeaderStatus rail={props.rail} status={status} />
         <CallControls view={view} />
       </header>
-      <Problems view={view} capture={props.capture} />
+      <Problems view={view} />
       {!route.ready && route.detail ? (
         <RouteNotice detail={route.detail} />
       ) : null}
@@ -158,7 +130,8 @@ function CallView(props: {
                 empty={
                   silent
                     ? "Nestor isn’t listening, so there is no transcript. You can still type a question or add a screenshot."
-                    : "Waiting for someone to speak…"
+                    : (hearingProblem(view.sound, view.lanes)?.message ??
+                      "Waiting for someone to speak…")
                 }
               />
               {silent && !view.lines.length ? <AudioFix /> : null}

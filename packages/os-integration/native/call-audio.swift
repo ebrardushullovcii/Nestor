@@ -60,7 +60,7 @@ struct CallAudio {
             return
         }
         guard let selected = apps.first(where: { $0.bundleIdentifier == id }) else {
-            fail("The selected application is not running.")
+            fail("The chosen app isn’t open.")
         }
         FileHandle.standardInput.readabilityHandler = { handle in
             if handle.availableData.isEmpty { exit(0) }
@@ -69,7 +69,7 @@ struct CallAudio {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             let matches = content.applications.filter { $0.processID == selected.processIdentifier }
             guard !matches.isEmpty, let display = content.displays.first else {
-                fail("Cannot access the selected application. Check Screen & System Audio Recording permission.")
+                fail("The chosen app has no open window.")
             }
             let filter = SCContentFilter(display: display, including: matches, exceptingWindows: [])
             let config = SCStreamConfiguration()
@@ -84,10 +84,10 @@ struct CallAudio {
             try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "nestor.audio"))
             try await stream.startCapture()
             while !selected.isTerminated {
-                try await Task.sleep(nanoseconds: 500_000_000)
+                try await Task.sleep(nanoseconds: 200_000_000)
             }
             try await stream.stopCapture()
-            fail("The selected application closed. Reopen it and resume transcription.")
+            fail("The chosen app was closed.")
         } catch { fail(error) }
     }
 }

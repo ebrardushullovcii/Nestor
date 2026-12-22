@@ -1,9 +1,10 @@
 import { X } from "lucide-react";
-import { useEffect } from "react";
+import { useRef } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { QuickSettings } from "../session/quick-settings";
+import { useDismiss } from "../shell/use-dismiss";
 import { dragRegion, popupCommand } from "./popup-view";
 
 /** Quick settings: a window of its own, or over the answers when there's no room beside them. */
@@ -16,15 +17,11 @@ export function SettingsPanel({
   close: () => void;
   inside?: boolean;
 }) {
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [close]);
+  const panel = useRef<HTMLElement>(null);
+  useDismiss(panel, close);
   return (
     <section
+      ref={panel}
       aria-label="Quick settings"
       className={cn(
         "flex min-h-0 min-w-0 flex-col bg-(--surface-panel)",

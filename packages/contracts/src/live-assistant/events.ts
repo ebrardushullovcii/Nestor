@@ -1,10 +1,11 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
+import type { LiveHotkeyConflict } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
 import type { LiveAnswerDraft, LiveImageInput } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
+import type { LiveSound } from "./sound";
 import type {
   LiveAssistantSettings,
-  LiveHotkeyAction,
   LiveLocalModel,
   LiveModelTask,
 } from "./settings";
@@ -21,15 +22,6 @@ export interface LiveLaneState {
   readonly state: "idle" | "busy" | "error";
   readonly pending: number;
   readonly detail: string | null;
-}
-
-export interface LiveHotkeyConflict {
-  readonly action: LiveHotkeyAction;
-  readonly accelerator: string;
-  /** `system`: macOS keeps this shortcut for itself. */
-  readonly reason: "duplicate" | "invalid" | "in_use" | "system";
-  /** A shortcut nothing here is known to use. */
-  readonly alternative?: string;
 }
 
 /** Whether each route can work, and why not. */
@@ -200,6 +192,7 @@ export interface LiveAssistantState {
     /** Shown inside the popup: settings without room beside it, ending the call, or the job notes. */
     panel?: "settings" | "end" | "notes";
   };
+  readonly sound?: LiveSound;
   readonly questionPreview?: string;
   readonly pendingQuestion?: string;
   readonly checklists?: LiveChecklists;
@@ -274,6 +267,7 @@ export type LiveAssistantEvent =
       readonly text: string;
     }
   | { readonly type: "lane"; readonly lane: LiveLaneState }
+  | { readonly type: "sound"; readonly sound: LiveSound }
   | {
       readonly type: "suggestions";
       readonly suggestions: readonly LiveSuggestion[];

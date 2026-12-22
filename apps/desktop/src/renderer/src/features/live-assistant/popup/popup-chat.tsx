@@ -10,6 +10,7 @@ import {
 } from "@renderer/components/ui/message-scroller";
 import type { LiveTranscriptLine, LiveTurn } from "@nestor/contracts";
 import { MeetingBar } from "../meeting/meeting-bar";
+import { HearingNotice, useHearingProblem } from "../session/hearing-notice";
 import { activeShortcut } from "../settings/shortcut-labels";
 import { CurrentQuestion } from "../answering/current-question";
 import { hasInterviewer } from "../answering/asked-by";
@@ -107,12 +108,19 @@ export function AnswerChat() {
   const dismissShortcut = useLiveValue((view) =>
     activeShortcut(view, "dismiss_suggestion"),
   );
+  const unheard = useHearingProblem();
   if (!turns || !suggestions || !mode) return null;
   const waiting = suggestions.length > 0;
   return (
     <>
-      <MeetingBar />
-      <ShortcutNotice />
+      <HearingNotice />
+      {/* One thing to fix at a time, the one that matters most. */}
+      {unheard ? null : (
+        <>
+          <MeetingBar />
+          <ShortcutNotice />
+        </>
+      )}
       {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}
       <section aria-label="Answer chat" className="relative -mr-2 min-h-12 flex-1">
         <AnswerList

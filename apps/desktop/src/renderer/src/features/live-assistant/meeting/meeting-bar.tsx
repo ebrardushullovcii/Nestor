@@ -12,7 +12,7 @@ const meetingTab = (action: "connect" | "dismiss") =>
   void window.nestor.liveAssistant.meetingTab(action).catch(() => undefined);
 
 const PROMPT =
-  "grid shrink-0 gap-2 rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-2.5 text-xs";
+  "grid shrink-0 gap-2 rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-2.5 text-xs popup-short:flex popup-short:items-center popup-short:gap-1 popup-short:border-0 popup-short:bg-transparent popup-short:p-0";
 
 /** "Use this meeting?": one button, and what pressing it means. */
 function Offer({ title, problem }: { title: string; problem?: string }) {
@@ -20,14 +20,19 @@ function Offer({ title, problem }: { title: string; problem?: string }) {
   if (choosing) return <WindowList close={() => choose(false)} />;
   return (
     <section aria-label="Use this meeting?" className={PROMPT}>
-      <div className="flex items-start gap-1">
-        <p className="min-w-0 flex-1 text-(length:--text-small) leading-5 font-semibold">
+      {/* A short popup keeps one line, so the answer has the room. */}
+      <div className="flex items-start gap-1 popup-short:contents">
+        <p className="min-w-0 flex-1 text-(length:--text-small) leading-5 font-semibold popup-short:hidden">
           Use this {title} call?
+        </p>
+        <p className="line-clamp-2 hidden min-w-0 flex-1 text-xs popup-short:block">
+          {problem ?? "Show your " + title + " call to your AI?"}
         </p>
         <HintTip content="Not now">
           <Button
             size="icon-xs"
             variant="ghost"
+            className="popup-short:order-last"
             aria-label="Not now"
             onClick={() => meetingTab("dismiss")}
           >
@@ -35,15 +40,20 @@ function Offer({ title, problem }: { title: string; problem?: string }) {
           </Button>
         </HintTip>
       </div>
-      <p className="text-xs text-foreground-soft">
+      <p className="text-xs text-foreground-soft popup-short:hidden">
         {problem ??
           "Nestor sends a picture of it to your AI when they ask about something on screen."}
       </p>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap gap-1.5 popup-short:contents">
         <Button size="xs" onClick={() => meetingTab("connect")}>
           {problem ? "Try again" : "Use it"}
         </Button>
-        <Button size="xs" variant="ghost" onClick={() => choose(true)}>
+        <Button
+          size="xs"
+          variant="ghost"
+          className="popup-short:hidden"
+          onClick={() => choose(true)}
+        >
           Choose another
         </Button>
       </div>

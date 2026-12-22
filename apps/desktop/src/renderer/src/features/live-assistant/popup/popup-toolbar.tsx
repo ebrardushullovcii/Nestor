@@ -125,7 +125,7 @@ function More({ strip, ...props }: Props & { strip: Strip }) {
           }}
           className={cn(
             POPOVER_SURFACE_CLASS,
-            "static max-h-(--radix-popover-content-available-height) w-60",
+            "static max-h-(--radix-popover-content-available-height) w-64",
           )}
         >
           <MoreMenu

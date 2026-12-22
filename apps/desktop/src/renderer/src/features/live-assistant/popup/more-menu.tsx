@@ -140,7 +140,7 @@ export function MoreMenu(props: MenuProps) {
           }}
         >
           <Icon className="size-4 shrink-0 text-muted-foreground" />
-          <span className="flex-1">{label}</span>
+          <span className="flex-1 whitespace-nowrap">{label}</span>
           {shortcut ? (
             <KbdGroup>
               {shortcutKeys(shortcut).map((key) => (

@@ -1,6 +1,10 @@
+import type { LiveSoundReport } from "@nestor/contracts";
 import { captureSource } from "./capture-source";
 
-type Plan = Parameters<typeof captureSource>[0];
+type Plan = Omit<Parameters<typeof captureSource>[0], "report"> & {
+  /** Why the source is not heard. Its next packet says it is back. */
+  failed: (problem: LiveSoundReport["problem"]) => void;
+};
 
 // Reopen only the failed source. Never widen an application selection or
 // replace an explicitly chosen microphone with the default device.
@@ -18,16 +22,12 @@ export function resilientSource(plan: Plan) {
     current = undefined;
     if (denied) retries = 0;
     if (finishing) return;
-    if (denied || retries >= 4) {
-      plan.report(
-        plan.speaker,
-        reason + " Check the source, then pause and resume.",
-      );
-      return;
-    }
-    plan.report(plan.speaker, "Reconnecting… " + reason);
-    const delay =
-      plan.speaker === "me" && retries === 0 ? 250 : 500 * 3 ** retries;
+    const state = denied ? "lost" : "reconnecting";
+    plan.failed({ state, message: reason.slice(0, 500) });
+    if (denied) return;
+    // A closed app or an unplugged headset may be back at any moment, and
+    // what is said until then is lost: never give up, only slow down.
+    const delay = retries < 60 ? Math.min(250 * 2 ** retries, 1000) : 3000;
     retries++;
     retry = setTimeout(start, delay);
   }
@@ -36,11 +36,8 @@ export function resilientSource(plan: Plan) {
     clearTimeout(retry);
     const id = ++generation;
     const valid = () => !closed && generation === id;
-    const heartbeat = monitor(valid, retries > 0, {
-      report: () => plan.report(plan.speaker, ""),
-      stable: () => {
-        retries = 0;
-      },
+    const heartbeat = monitor(valid, retries > 0, () => {
+      retries = 0;
     });
     const source = captureSource({
       ...plan,
@@ -98,15 +95,13 @@ function controls(
 function monitor(
   valid: () => boolean,
   recovering: boolean,
-  { report, stable }: { report: () => void; stable: () => void },
+  stable: () => void,
 ) {
   let started: number | undefined;
   return () => {
     if (!valid() || !recovering) return;
-    if (started === undefined) {
-      started = Date.now();
-      report();
-    } else if (Date.now() - started > 10000) {
+    started ??= Date.now();
+    if (Date.now() - started > 10000) {
       recovering = false;
       stable();
     }

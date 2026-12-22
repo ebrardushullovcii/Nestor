@@ -47,7 +47,9 @@ function createLiveStore() {
     if (snapshot.status !== "ready") return;
     snapshot = { status: "ready", view: applyLiveEvent(snapshot.view, event) };
     dirty = true;
-    if (["settings", "session", "status", "layer"].includes(event.type))
+    if (
+      ["settings", "session", "status", "layer", "sound"].includes(event.type)
+    )
       return paint();
     if (event.type === "window-visibility") return visibilityChanged();
     if (document.hidden || snapshot.view.windowHidden) return;

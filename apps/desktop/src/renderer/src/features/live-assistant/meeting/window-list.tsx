@@ -1,13 +1,18 @@
 import type { LiveMeetingWindow } from "@nestor/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { useDismiss } from "../shell/use-dismiss";
 
 const bridge = () => window.nestor.liveAssistant;
 
 /** The app and whether it is the small floating copy of a meeting. */
-const windowNote = ({ app, meeting, floating }: LiveMeetingWindow) =>
-  [app, meeting && floating ? "small floating window" : null]
+const windowNote = ({ app, title, meeting, floating }: LiveMeetingWindow) =>
+  [
+    app === title ? null : app,
+    meeting && floating ? "small floating window" : null,
+  ]
     .filter(Boolean)
     .join(" · ");
 
@@ -80,12 +85,39 @@ function useWindows(done: () => void) {
 /** Every open window, meetings first. Behind "Choose another". */
 export function WindowList({ close }: { close: () => void }) {
   const { windows, error, list, select } = useWindows(close);
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(box, close, { outside: true });
   return (
     <div
+      ref={box}
       role="group"
       aria-label="Choose the meeting"
       className="flex min-w-0 shrink-0 flex-col rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel) text-xs"
     >
+      <div className="flex shrink-0 items-center gap-1 border-b border-(--surface-panel-border) py-1 pr-1 pl-2">
+        <span className="min-w-0 flex-1 truncate font-semibold">
+          Choose the meeting
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() => void list()}
+        >
+          Refresh
+        </Button>
+        <HintTip content="Close">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Close the window list"
+            onClick={close}
+          >
+            <X />
+          </Button>
+        </HintTip>
+      </div>
       {windows ? null : (
         <p role="status" className="p-2 text-muted-foreground">
           Finding windows…
@@ -97,7 +129,11 @@ export function WindowList({ close }: { close: () => void }) {
         </p>
       ) : null}
       {windows?.length ? (
-        <div className="flex max-h-[min(13rem,38dvh)] flex-col overflow-y-auto overscroll-contain">
+        <div
+          data-scroll-gutter="none"
+          // In a short popup the chat box below keeps its place.
+          className="flex max-h-[min(13rem,38dvh)] popup-short:max-h-[max(5rem,calc(100dvh-16.25rem))] flex-col overflow-y-auto overscroll-contain"
+        >
           <Rows
             label="Meetings"
             windows={windows.filter((choice) => choice.meeting)}
@@ -110,19 +146,6 @@ export function WindowList({ close }: { close: () => void }) {
           />
         </div>
       ) : null}
-      <div className="flex shrink-0 gap-1 border-t border-(--surface-panel-border) p-1">
-        <Button type="button" variant="ghost" size="xs" onClick={close}>
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={() => void list()}
-        >
-          Refresh
-        </Button>
-      </div>
     </div>
   );
 }

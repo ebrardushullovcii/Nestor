@@ -97,7 +97,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   });
   core.subscribe((event) => {
     meeting.event(event);
-    if (event.type === "session") callChanged();
+    if (event.type === "session" || event.type === "sound") callChanged();
   });
   const popup = createPopupWindow({
     currentDir,
@@ -143,7 +143,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   return host;
 }
 
-/** Runs whenever a call starts, pauses, resumes or ends. */
+/** Runs whenever a call starts, pauses, resumes, ends, or stops being heard. */
 export function onLiveAssistantCall(listener: () => void): void {
   callChanged = listener;
 }

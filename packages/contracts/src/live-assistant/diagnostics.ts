@@ -35,6 +35,15 @@ export type LiveApplicationPacket = { token: string } & (
   | { error: string; denied?: boolean }
 );
 
+export interface LiveHotkeyConflict {
+  readonly action: LiveHotkeyAction;
+  readonly accelerator: string;
+  /** `system`: macOS keeps this shortcut for itself. */
+  readonly reason: "duplicate" | "invalid" | "in_use" | "system";
+  /** A shortcut nothing here is known to use. */
+  readonly alternative?: string;
+}
+
 export interface LiveDiagnosticBridge {
   /** Downloads and verifies the local English speech model once. */
   installSpeechModel(): Promise<void>;

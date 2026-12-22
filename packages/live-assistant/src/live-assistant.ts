@@ -12,6 +12,8 @@ import {
   type LiveSendSuggestionInput,
   type LiveSuggestionPictureInput,
   type LiveSession,
+  type LiveSoundReport,
+  type LiveSpeaker,
   type LivePrepare,
   type LiveStartSessionInput,
   type LiveTurn,
@@ -69,6 +71,8 @@ export interface LiveAssistant
   readonly endSession: (finishCapture?: () => Promise<void>) => Promise<void>;
   readonly togglePause: () => void;
   readonly receiveAudio: (chunk: LiveAudioChunkInput) => void;
+  readonly reportSound: (input: LiveSoundReport) => void;
+  readonly retrySound: (speaker: LiveSpeaker) => void;
   readonly ask: (input: LiveAskInput) => Promise<LiveTurn>;
   readonly answerNow: () => Promise<LiveTurn>;
   /** Sends one suggestion, or the newest when none is named. */
@@ -125,20 +129,18 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
     prepare: (input) => prep.prepare(input, session),
     getState: () => ({
       draft,
-      checklists: pipelines.parts.snapshot(),
+      ...pipelines.snapshot(),
       answerContext: session.context.current(),
       browsing: prep.browsing(),
-      questionPreview: pipelines.audio.preview(),
-      pendingQuestion: pipelines.flow.pendingQuestion(),
       brief: prep.current(),
       settings,
       status: status(),
       session: session.current(),
       ...readTail(deps.store, session.current()),
-      suggestions: pipelines.suggestions.list(),
     }),
     subscribe: subscribeTo(listeners),
     updateSettings(patch) {
+      const before = settings;
       const next = applySettingsPatch(settings, patch);
       deps.store.writeSettings(next);
       pipelines.configure(next, patch);
@@ -149,6 +151,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       if (affectsContext(patch))
         session.context.configure(session.current()?.turnCount ?? 0);
       services.emit({ type: "settings", settings });
+      pipelines.sound.sourcesChanged(before);
       if (!popupOnly) emitStatus();
       return settings;
     },

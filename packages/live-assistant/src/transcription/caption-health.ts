@@ -41,7 +41,7 @@ export function captionHealth(services: Pick<LiveServices, "emit">) {
           state: "error",
           pending: 0,
           detail:
-            "Sound detected without captions. Check the input and language, or pause and resume.",
+            "Nestor hears sound but can’t make out words. It understands English only.",
         },
       });
     },

@@ -90,7 +90,6 @@ function SuggestionItem({
         note={suggestionNote(suggestion)}
         at={suggestion.heardAt}
         text={editing ? "" : text}
-        waiting
       >
         <SuggestionPicture suggestion={suggestion} />
         {editing ? (

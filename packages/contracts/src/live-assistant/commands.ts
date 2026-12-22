@@ -2,6 +2,7 @@ import type { LiveCoachingBridge } from "./coaching";
 import type { LiveMeetingTabAction } from "./meeting";
 import type { LiveHistoryQuery, LiveOverview, LiveReviewPage } from "./history";
 import type { LiveDiagnosticBridge } from "./diagnostics";
+import type { LiveSoundBridge } from "./sound";
 import {
   LIVE_CONTEXT_LIMIT,
   LiveInterviewSchema,
@@ -11,14 +12,14 @@ import {
   type LivePrepare,
 } from "./interview";
 import { z } from "zod";
-import { IsoDateTimeSchema, NonEmptyStringSchema } from "../base";
+import { NonEmptyStringSchema } from "../base";
 import type {
   LiveMeetingWindow,
   LiveAssistantEvent,
   LiveAssistantState,
 } from "./events";
 import type { LiveJobLink, LiveSession, LiveSessionRecord } from "./session";
-import { LIVE_IMAGE_MAX_BYTES, LiveSpeakerSchema } from "./session";
+import { LIVE_IMAGE_MAX_BYTES } from "./session";
 import type {
   LiveAssistantSettings,
   LiveAssistantSettingsPatch,
@@ -158,19 +159,6 @@ export type LiveSendSuggestionInput = z.input<
   typeof LiveSendSuggestionInputSchema
 >;
 
-/** Empty `bytes` means the chunk was silent: nothing to transcribe, but they paused. */
-export const LiveAudioChunkInputSchema = z.object({
-  sessionId: NonEmptyStringSchema,
-  speaker: LiveSpeakerSchema,
-  mimeType: NonEmptyStringSchema,
-  bytes: BytesSchema.refine((bytes) => bytes.byteLength <= 8 * 1024 * 1024),
-  startedAt: IsoDateTimeSchema,
-  endedAt: IsoDateTimeSchema,
-  /** Set by continuous capture. Older senders rely on the inactivity timer. */
-  endOfUtterance: z.boolean().optional(),
-});
-export type LiveAudioChunkInput = z.infer<typeof LiveAudioChunkInputSchema>;
-
 export const LiveAddNoteInputSchema = z.object({
   sessionId: NonEmptyStringSchema,
   lineId: NonEmptyStringSchema.nullable().default(null),
@@ -192,7 +180,7 @@ export interface LiveExportResult {
 
 /** `window.nestor.liveAssistant`: the only way a window reaches Live Assistant. */
 export interface DesktopLiveAssistantBridge
-  extends LiveDiagnosticBridge, LiveCoachingBridge {
+  extends LiveDiagnosticBridge, LiveCoachingBridge, LiveSoundBridge {
   suggestionPicture(input: LiveSuggestionPictureInput): Promise<void>;
   /** Takes a screenshot and puts it in the chat box. Nothing is sent. */
   addScreenshot(): Promise<void>;
@@ -235,7 +223,6 @@ export interface DesktopLiveAssistantBridge
   runAction(action: LiveHotkeyAction): Promise<void>;
   updateDraft(input: LiveAnswerDraft): Promise<void>;
   ask(input: LiveAskInput): Promise<void>;
-  sendAudio(input: LiveAudioChunkInput): Promise<void>;
   sendSuggestion(input: LiveSendSuggestionInput): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;
   listSessions(query?: LiveHistoryQuery): Promise<readonly LiveSession[]>;

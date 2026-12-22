@@ -41,13 +41,13 @@ export function TurnImages({
     <div
       className={
         "flex min-w-0 items-center gap-2 text-xs text-foreground-soft" +
-        (align === "end" ? " flex-row-reverse" : "")
+        (align === "end" ? " flex-row-reverse text-right" : "")
       }
     >
       <AttachmentGroup
         role="list"
         aria-label="Pictures"
-        className="min-h-11 shrink-0 gap-1.5"
+        className="min-h-11 shrink-0 gap-1.5 popup-short:min-h-8 popup-short:py-0"
       >
         {images.map((image, index) => (
           <SentImage
@@ -81,7 +81,7 @@ function SentImage({ image, label }: { image: LiveImageInput; label: string }) {
       role="listitem"
       orientation="tile"
       state={url ? "done" : "processing"}
-      className="size-11"
+      className="size-11 popup-short:size-8"
     >
       <AttachmentMedia variant="image">
         {url ? (

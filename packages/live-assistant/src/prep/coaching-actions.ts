@@ -40,7 +40,9 @@ export function coaching({
   return {
     startSession(input) {
       coach.cancel();
-      return session.start(LiveStartSessionInputSchema.parse(input));
+      const open = session.start(LiveStartSessionInputSchema.parse(input));
+      pipelines.sound.restart();
+      return open;
     },
     practice(input) {
       if (session.current())

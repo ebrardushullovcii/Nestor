@@ -18,19 +18,35 @@ interface SourcePlan {
   report: (speaker: LiveSpeaker, detail: string, denied?: boolean) => void;
 }
 
+const DENIED: Record<LiveSpeaker, string> = {
+  me: "Allow the microphone for Nestor in your computer’s privacy settings.",
+  them: "Allow sound recording for Nestor in your computer’s privacy settings.",
+};
+
+function plainReason(error: unknown) {
+  if (!(error instanceof Error)) return String(error);
+  if (["NotFoundError", "OverconstrainedError"].includes(error.name))
+    return "The microphone isn’t connected.";
+  if (error.name === "NotReadableError")
+    return "The microphone is in use by another app, or not responding.";
+  return error.message || "The sound stopped.";
+}
+
 /** Stop works even while the OS is still asking for permission. */
 export function captureSource(plan: SourcePlan) {
   let recorder: ReturnType<typeof recordChunks> | undefined;
   const pending = new Set<Promise<void>>();
   let cancelled = false;
   const onProblem = (error: unknown) => {
-    if (!cancelled)
-      plan.report(
-        plan.speaker,
-        error instanceof Error ? error.message : String(error),
-        error instanceof Error &&
-          ["NotAllowedError", "SecurityError"].includes(error.name),
-      );
+    if (cancelled) return;
+    const denied =
+      error instanceof Error &&
+      ["NotAllowedError", "SecurityError"].includes(error.name);
+    plan.report(
+      plan.speaker,
+      denied ? DENIED[plan.speaker] : plainReason(error),
+      denied,
+    );
   };
   const send = (chunk: RecordedChunk) => {
     if (cancelled) return;

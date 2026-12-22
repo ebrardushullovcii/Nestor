@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LiveAudioChunkInputSchema } from "./commands";
+import { LiveAudioChunkInputSchema } from "./sound";
 
 const folder = z.string().min(1);
 export const LiveSpeechWorkerOptionsSchema = z.object({ folder });

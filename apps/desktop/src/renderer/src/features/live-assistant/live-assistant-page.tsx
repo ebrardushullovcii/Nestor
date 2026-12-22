@@ -10,7 +10,7 @@ import { useEnterMotion } from "@renderer/lib/motion";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { ReactNode } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
-import { callStatus } from "./session/call-status";
+import { callStatus } from "./session/hearing";
 import { OpenSettings } from "./settings/open-settings";
 import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
@@ -46,11 +46,11 @@ function Workspace(props: WorkspaceProps) {
   const { view, workspace, rail, shortcuts, close } = props;
   const { nav, tab, select: setTab } = workspace;
   const [section, setSection] = useState<SettingsSectionId>("audio");
-  const capture = useCallCapture(
-    view.session,
-    view.settings,
-    view.status.transcription.ready,
-  );
+  useCallCapture(view.session, {
+    settings: view.settings,
+    sound: view.sound,
+    ready: view.status.transcription.ready,
+  });
   const active = !!view.session;
 
   useReviewAfterCall(view, workspace);
@@ -71,7 +71,6 @@ function Workspace(props: WorkspaceProps) {
             view={view}
             workspace={workspace}
             settings={settings}
-            capture={capture}
           />
         </OpenSettings.Provider>
       </div>

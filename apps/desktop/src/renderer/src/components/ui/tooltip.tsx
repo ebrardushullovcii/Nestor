@@ -47,6 +47,23 @@ function Tooltip({
   );
 }
 
+/**
+ * True while the person moves focus with the keyboard. Escape, Enter or a
+ * click that closes a dialog hands focus back too, but nobody asked for a hint
+ * then, and it would cover what they came back to.
+ */
+let tabbing = false;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "keydown",
+    ({ key }) => {
+      tabbing = key === "Tab" || key.startsWith("Arrow");
+    },
+    true,
+  );
+  window.addEventListener("pointerdown", () => (tabbing = false), true);
+}
+
 function TooltipTrigger({
   onFocus,
   ...props
@@ -56,9 +73,7 @@ function TooltipTrigger({
       data-slot="tooltip-trigger"
       onFocus={(event) => {
         onFocus?.(event);
-        // A menu or panel that closes hands focus back from nowhere; a hint
-        // then would cover what the person just returned to. Tabbing still shows it.
-        if (!event.relatedTarget) event.preventDefault();
+        if (!tabbing || !event.relatedTarget) event.preventDefault();
       }}
       {...props}
     />

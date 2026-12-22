@@ -51,6 +51,9 @@ export function runningCall(
     void runAction(parts, action).catch(() => broadcast.reveal());
   return {
     paused: session.status === "paused",
+    unheard: Object.values(core.getState().sound ?? {}).some(
+      ({ problem }) => problem && problem.state !== "silent",
+    ),
     popupShown: popup.visible(),
     togglePopup: () => run(popup.hidden() ? "toggle_layer" : "toggle_popup"),
     togglePause: () => run("toggle_pause"),

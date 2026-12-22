@@ -10,16 +10,26 @@ import { resolveBrandIconPaths } from "./brand-icons";
 /** The running call, as far as the menu needs it. */
 export interface TrayCall {
   readonly paused: boolean;
+  /** One side of the call isn’t reaching Nestor. */
+  readonly unheard: boolean;
   readonly popupShown: boolean;
   togglePopup(): void;
   togglePause(): void;
   end(): void;
 }
 
+const callState = (call: TrayCall) =>
+  call.paused
+    ? "call paused"
+    : call.unheard
+      ? "in a call, can’t hear it"
+      : "in a call";
+const sentence = (text: string) => text[0]?.toUpperCase() + text.slice(1);
+
 function callItems(call: TrayCall | null): MenuItemConstructorOptions[] {
   if (!call) return [{ label: "No call right now", enabled: false }];
   return [
-    { label: call.paused ? "Call paused" : "In a call", enabled: false },
+    { label: sentence(callState(call)), enabled: false },
     {
       label: call.popupShown ? "Hide popup" : "Show popup",
       click: () => call.togglePopup(),
@@ -64,11 +74,7 @@ export function createAppTray(nestor: {
     ]);
   const update = () => {
     const call = nestor.call();
-    tray.setToolTip(
-      call
-        ? "Nestor: " + (call.paused ? "call paused" : "in a call")
-        : "Nestor",
-    );
+    tray.setToolTip(call ? "Nestor: " + callState(call) : "Nestor");
     // Linux shows only a menu it already has. The others get a fresh one.
     if (process.platform === "linux") tray.setContextMenu(menu());
   };

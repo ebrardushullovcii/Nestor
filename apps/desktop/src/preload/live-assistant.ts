@@ -3,16 +3,13 @@ import {
   type DesktopLiveAssistantBridge,
   type LiveCoachingBridge,
   type LiveAssistantEvent,
-  type LiveApplicationPacket,
 } from "@nestor/contracts";
-
-type Listener = (event: unknown, payload: unknown) => void;
-
-interface LiveIpc {
-  invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
-  on: (channel: string, listener: Listener) => void;
-  removeListener: (channel: string, listener: Listener) => void;
-}
+import {
+  plainError,
+  soundBridge,
+  type Listener,
+  type LiveIpc,
+} from "./live-sound";
 
 function listen<T>(
   ipc: LiveIpc,
@@ -22,31 +19,6 @@ function listen<T>(
   const receive: Listener = (_event, value) => listener(value as T);
   ipc.on(channel, receive);
   return () => ipc.removeListener(channel, receive);
-}
-
-/** Electron prefixes every refusal with the channel; people see the reason. */
-function plainError(reason: unknown) {
-  const message = reason instanceof Error ? reason.message : String(reason);
-  return new Error(
-    message.replace(
-      /^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u,
-      "",
-    ),
-  );
-}
-
-function listenForFinish(
-  ipc: LiveIpc,
-  listener: (id: string) => Promise<void>,
-) {
-  const finish: Listener = (_event, id) => {
-    if (typeof id !== "string") return;
-    void listener(id)
-      .finally(() => ipc.invoke(CHANNEL.finishCapture, id))
-      .catch(() => undefined);
-  };
-  ipc.on(CHANNEL.finishCapture, finish);
-  return () => ipc.removeListener(CHANNEL.finishCapture, finish);
 }
 
 /** `window.nestor.liveAssistant`: typed calls plus one shared event listener. */
@@ -72,27 +44,7 @@ export function createLiveAssistantBridge(
     ...scheduleBridge(ipc, call),
     ...modelBridge(call),
     ...meetingBridge(call),
-    cancelAudioTest: () => call(CHANNEL.cancelAudioTest),
-    testAudio: (input) => call(CHANNEL.testAudio, input),
-    listAudioApplications: () => call(CHANNEL.listAudioApplications),
-    captureApplication(input, listener) {
-      const { token } = input;
-      const receive: Listener = (_event, value) => {
-        const packet = value as LiveApplicationPacket;
-        if (packet.token === token) listener(packet);
-      };
-      ipc.on(CHANNEL.captureApplication, receive);
-      void call(CHANNEL.captureApplication, input).catch((reason: unknown) => {
-        listener({
-          token,
-          error: plainError(reason).message,
-        });
-      });
-      return () => {
-        ipc.removeListener(CHANNEL.captureApplication, receive);
-        void call(CHANNEL.stopApplication, token).catch(() => undefined);
-      };
-    },
+    ...soundBridge(ipc, call),
     setPopupView: (command) => call(CHANNEL.popupView, command),
     onPopupView: (listener) => listen(ipc, CHANNEL.popupView, listener),
     pauseForSwitch: (id) => call(CHANNEL.pauseForSwitch, id),
@@ -115,12 +67,10 @@ export function createLiveAssistantBridge(
     },
     updateSettings: (patch) => call(CHANNEL.updateSettings, patch),
     startSession: (input) => call(CHANNEL.startSession, input),
-    onFinishCapture: (listener) => listenForFinish(ipc, listener),
     endSession: (input) => call(CHANNEL.endSession, input),
     runAction: (action) => call(CHANNEL.runAction, action),
     updateDraft: (input) => call(CHANNEL.updateDraft, input),
     ask: (input) => call(CHANNEL.ask, input),
-    sendAudio: (input) => call(CHANNEL.sendAudio, input),
     sendSuggestion: (input) => call(CHANNEL.sendSuggestion, input),
     dismissSuggestion: (id) => call(CHANNEL.dismissSuggestion, id),
     listSessions: (query) => call(CHANNEL.listSessions, query),

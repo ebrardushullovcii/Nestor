@@ -6,6 +6,7 @@ export * from "./events";
 export * from "./meeting";
 export * from "./session";
 export * from "./settings";
+export * from "./sound";
 export * from "./interview";
 export * from "./history";
 export * from "./workers";

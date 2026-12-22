@@ -5,7 +5,6 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import type { LiveViewState } from "../state/apply-live-event";
 import type { CallWorkspace } from "../state/use-call-workspace";
-import type { CaptureProblems } from "../transcription/use-call-capture";
 import type { SettingsSectionId } from "../settings/settings-screen";
 import { SavedCalls } from "../review/history-screen";
 import { SessionReview } from "../review/session-review";
@@ -19,7 +18,6 @@ type Props = {
   rail: boolean;
   workspace: CallWorkspace;
   settings: (id: SettingsSectionId) => void;
-  capture: CaptureProblems;
 };
 export function CallScreens(props: Props) {
   const { view, workspace } = props;
@@ -44,7 +42,6 @@ export function CallScreens(props: Props) {
             visible={live}
             rail={props.rail}
             view={view}
-            capture={props.capture}
           />
         </div>
       ) : null}

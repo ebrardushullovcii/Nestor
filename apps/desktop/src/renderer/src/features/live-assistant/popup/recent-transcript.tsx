@@ -1,6 +1,7 @@
 import { Button } from "@renderer/components/ui/button";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
+import { useHearingProblem } from "../session/hearing-notice";
 import { popupCommand } from "./popup-view";
 
 const SHOWN = 3;
@@ -24,6 +25,7 @@ function useRecentLines() {
 /** What was just said, or why there is nothing and what to do about it. */
 export function RecentTranscript({ off }: { off: boolean }) {
   const lines = useRecentLines();
+  const problem = useHearingProblem();
   return (
     <div className="call-popup grid gap-2 text-(length:--text-small) leading-5 [overflow-wrap:anywhere]">
       {lines.length ? (
@@ -47,7 +49,7 @@ export function RecentTranscript({ off }: { off: boolean }) {
         <p className="text-(length:--text-small) text-foreground-soft">
           {off
             ? "Nestor isn’t listening: no audio source is on, or the speech model isn’t installed."
-            : "Nothing said yet."}
+            : (problem?.message ?? "Nothing said yet.")}
         </p>
       )}
       {off ? (

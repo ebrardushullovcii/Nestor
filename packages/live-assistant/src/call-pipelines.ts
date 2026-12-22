@@ -12,6 +12,7 @@ import type { LiveAssistantDeps, LiveServices } from "./live-services";
 import type { SessionController } from "./session/session-controller";
 import type { createLiveRoutes } from "./live-routes";
 import { createCallAudio } from "./transcription/call-audio";
+import { soundHealth } from "./transcription/sound-health";
 import { createAnswerPipeline } from "./answering/answer-pipeline";
 import { screenshotAction } from "./answering/screenshot-action";
 import { createQuestionFlow } from "./answering/question-flow";
@@ -43,6 +44,10 @@ export function callPipelines(
     onSettled: flow.settled,
     onUtterance: flow.finished,
   });
+  const sound = soundHealth(services, {
+    session: session.current,
+    ready: () => !!routes.engine(),
+  });
 
   function stop() {
     parts.clear();
@@ -69,11 +74,34 @@ export function callPipelines(
       flow.pause(!changed && mode === "manual");
     if (visualChange && !screenQuestions) flow.picturesOff();
   }
-  return { answers, suggestions, flow, audio, configure, stop, parts };
+  const snapshot = () => ({
+    checklists: parts.snapshot(),
+    sound: sound.current(),
+    questionPreview: audio.preview(),
+    pendingQuestion: flow.pendingQuestion(),
+    suggestions: suggestions.list(),
+  });
+  return {
+    answers,
+    suggestions,
+    flow,
+    audio,
+    sound,
+    configure,
+    stop,
+    parts,
+    snapshot,
+  };
 }
 
 export function callActions(
-  { answers, flow, audio, suggestions }: ReturnType<typeof callPipelines>,
+  {
+    answers,
+    flow,
+    audio,
+    sound,
+    suggestions,
+  }: ReturnType<typeof callPipelines>,
   { services, session }: { services: LiveServices; session: SessionController },
   deps: LiveAssistantDeps,
 ) {
@@ -84,12 +112,23 @@ export function callActions(
       flow.sourceChanged();
       if (!services.meeting?.selected()) answers.retry.clear();
     },
-    receiveAudio: audio.receive,
+    receiveAudio(chunk) {
+      sound.hear(chunk);
+      audio.receive(chunk);
+    },
+    reportSound: (input) => sound.report(input),
+    retrySound(speaker) {
+      // Also reconnects the speech model, when that is what stopped.
+      if (speaker === "me") audio.resetMicrophone();
+      else audio.stop();
+      sound.retry(speaker);
+    },
     togglePause() {
       flow.pause();
       answers.retry.clear();
       audio.stop();
       session.setPaused(session.current()?.status === "active");
+      sound.restart();
     },
     ask: (input) => {
       flow.interrupt();

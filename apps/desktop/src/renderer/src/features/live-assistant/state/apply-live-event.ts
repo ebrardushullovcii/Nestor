@@ -217,6 +217,7 @@ const HANDLERS: Handlers = {
     ...state,
     lanes: { ...state.lanes, [event.lane.speaker]: event.lane },
   }),
+  sound: (state, event) => ({ ...state, sound: event.sound }),
   suggestions: (state, event) => ({
     ...state,
     suggestions: event.suggestions,

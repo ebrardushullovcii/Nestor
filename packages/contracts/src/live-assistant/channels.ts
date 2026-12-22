@@ -31,6 +31,8 @@ export const LIVE_ASSISTANT_CHANNELS = {
   testAudio: "live-assistant:test-audio",
   cancelAudioTest: "live-assistant:cancel-audio-test",
   listAudioApplications: "live-assistant:list-audio-applications",
+  reportSound: "live-assistant:report-sound",
+  retrySound: "live-assistant:retry-sound",
   captureApplication: "live-assistant:capture-application",
   stopApplication: "live-assistant:stop-application",
   popupView: "live-assistant:popup-view",

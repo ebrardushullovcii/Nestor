@@ -62,8 +62,6 @@ export function HeardQuestion(props: {
   text: string;
   /** They are still talking, so the end matters more than the start. */
   latest?: boolean;
-  /** Not answered yet: one line in a short popup, so the last answer stays readable. */
-  waiting?: boolean;
   /** Buttons at the end of the label's row. */
   aside?: ReactNode;
   children?: ReactNode;
@@ -72,14 +70,13 @@ export function HeardQuestion(props: {
   const clipped = useClipped(probe);
   const [open, setOpen] = useState(false);
   const time = clockTime(props.at);
-  const clamp = props.waiting
-    ? "line-clamp-2 popup-short:line-clamp-1"
-    : "line-clamp-2";
+  // One line in a short popup, so the answer stays readable.
+  const clamp = "line-clamp-2 popup-short:line-clamp-1";
   const Icon = open ? ChevronUp : ChevronDown;
   return (
     <Message data-asked-by="heard">
       <Bubble variant="muted" className="w-full max-w-full">
-        <BubbleContent className="grid w-full gap-0.5 rounded-(--radius-small) border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft">
+        <BubbleContent className="grid w-full gap-0.5 rounded-(--radius-small) border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft popup-short:py-0.5">
           <div
             className={cn(
               "flex min-h-6 min-w-0 items-center gap-1",
