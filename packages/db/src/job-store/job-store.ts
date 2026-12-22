@@ -1152,6 +1152,7 @@ export { readProfileWithRevision } from "./profile-workspace";
 export { createJobFinderRepository } from "./repository";
 export {
   buildEmployerNeedsYouSummaryForJob,
+  readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
   summarizeEmployerNeedsYouRows,
 } from "./employer-needs-you";

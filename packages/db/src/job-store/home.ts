@@ -18,7 +18,7 @@ import {
 import type { JobStore } from "./job-store";
 import {
   buildEmployerNeedsYouSummaryForJob,
-  readOpenEmployerNeedsYouRows,
+  readEmployerRowsHoldingApply,
 } from "./employer-needs-you";
 import {
   SCHEDULE_NOT_PASSED_SQL,
@@ -254,7 +254,7 @@ export function createHomeStore(store: JobStore) {
 
       // Match Shortlisted > Approved's default bulk-apply count by excluding
       // approved jobs at employers with open non-archived Needs you tasks.
-      const openEmployerRows = readOpenEmployerNeedsYouRows(store);
+      const openEmployerRows = readEmployerRowsHoldingApply(store);
       const bulkReadyCandidates = sql(
         `SELECT j.id, j.company FROM jobs j JOIN resumes r ON r.job_id = j.id
          WHERE j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL

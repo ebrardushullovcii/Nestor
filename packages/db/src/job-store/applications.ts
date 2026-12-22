@@ -97,6 +97,7 @@ import {
   buildEmployerNeedsYouSummaryForJob,
   formatEmployerNeedsYouSkipDetail,
   normalizeEmployerKey as normalizeNeedsYouEmployerKey,
+  readEmployerRowsHoldingApply,
 } from "./employer-needs-you";
 import {
   ensureFactsSnapshot,
@@ -813,7 +814,7 @@ export function createApplicationStore(store: JobStore) {
           ).n;
         const total = reportAllIds ? selected.length : count(matchingWhere);
         const ready = count(`${matchingWhere} AND ${HAS_APPLY_READY_RESUME}`);
-        const openEmployerRows = activeEmployerTasks(store);
+        const openEmployerRows = readEmployerRowsHoldingApply(store);
         const employerBlockedByJob = new Map<number, EmployerNeedsYouSummary>();
         const siteQuotaBlockedByJob = new Map<number, SiteQuotaCooldown>();
         const pacingBlockedByJob = new Map<

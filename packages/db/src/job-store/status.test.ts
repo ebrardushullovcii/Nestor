@@ -19,10 +19,15 @@ import { expect, it, onTestFinished } from "vitest";
 
 import { createActivityStore } from "./activity";
 import { createApplicationStore } from "./applications";
+import {
+  readEmployerRowsHoldingApply,
+  readOpenEmployerNeedsYouRows,
+} from "./employer-needs-you";
 import { createHomeStore } from "./home";
 import { openJobStore, type JobStore } from "./job-store";
 import { createNeedsYouStore } from "./needs-you";
 import { createResumeStore } from "./resumes";
+import { approveOriginalResumesForTests } from "./test-seeds";
 import { createTrackerStore } from "./tracker";
 import {
   APPLICATION_MAY_BE_WORKING,
@@ -693,4 +698,48 @@ it("never compiles the rule again to read it", () => {
     // own (a handful of questions). The rule alone asks hundreds.
     expect([name, asked < 150]).toEqual([name, true]);
   }
+});
+
+it("leaves what bulk Apply queues to Apply's own employer test", () => {
+  // A failed application waits on a question, and its listing has since been
+  // hidden as closed. The application has ended, so no screen lists the
+  // question any more. Apply still holds that employer back, exactly as it
+  // did before the status rule: the rule says what screens show and never
+  // changes what Apply picks up.
+  const store = open([
+    {
+      name: "waiting on a question, listing closed since",
+      stage: "hidden",
+      hideOwner: "closed_listing",
+      state: "failed",
+      error: "The browser closed.",
+      items: [{}],
+      lane: "not_sent",
+      reason: "failed",
+    },
+  ]);
+  // Another role at the same employer, approved and ready for Apply.
+  store
+    .sql(
+      `INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url)
+       VALUES (2, 'shortlisted', 1, 'Role 2', 'Company 1', 'Remote', 0, 0, 'Board', 'https://board.test/2')`,
+    )
+    .run();
+  approveOriginalResumesForTests(store, [2]);
+
+  expect(readOpenEmployerNeedsYouRows(store)).toEqual([]);
+  expect(readEmployerRowsHoldingApply(store).map((row) => row.jobId)).toEqual([1]);
+  // Home's count of what Apply would take is Apply's own answer.
+  expect(createHomeStore(store).summary({ utcOffsetMinutes: 0 }).readyToApply).toBe(0);
+
+  const result = createApplicationStore(store).applyJobs({
+    selection: { filter: JobFilterSchema.parse({ stage: "resume" }), except: [] },
+    bulk: true,
+    skipEmployersWithOpenNeedsYou: true,
+  });
+  expect([
+    result.queued,
+    result.skipped.map((skip) => [skip.jobId, skip.reason]),
+  ]).toEqual([0, [[2, "employer_needs_you"]]]);
+  expect(store.sql("SELECT COUNT(*) AS n FROM applications WHERE job_id = 2").get()).toEqual({ n: 0 });
 });

@@ -2,7 +2,7 @@ import {
   buildEmployerNeedsYouSummaryForJob,
   createResumeStore,
   readApplicationStatuses,
-  readOpenEmployerNeedsYouRows,
+  readEmployerRowsHoldingApply,
   type JobStore,
 } from "@nestor/db/job-store";
 import {
@@ -338,7 +338,9 @@ export function createResumeCommandReads(
       const applications = resumes.shortlistApplications(ids);
       const applyReady = resumes.applyReadyIds(ids);
       const bulkApplyReady = resumes.bulkApplyReadyIds(ids);
-      const openEmployerRows = readOpenEmployerNeedsYouRows(store);
+      // What bulk Apply would skip: Apply's own employer test, so the
+      // counts here are the ones a press on Apply produces.
+      const openEmployerRows = readEmployerRowsHoldingApply(store);
       const bulkReadyCompanies = resumes.listBulkApplyReadyCompanies(query);
       const bulkBlockerMap = new Map<string, EmployerNeedsYouSummary>();
       let unblockedBulkCount = 0;
