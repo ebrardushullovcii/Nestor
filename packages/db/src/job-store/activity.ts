@@ -23,6 +23,7 @@ import { fixedPlan } from "./statements";
 import {
   APPLICATION_MAY_BE_WORKING,
   APPLICATION_STATUS_VIEW,
+  APPLY_WORK_REASONS,
   UNSENT_UNARCHIVED_STATUS,
   applicationStatusFrom,
   reasonsOfLanes,
@@ -42,12 +43,12 @@ const CHECK_RUNNING = `(c.reason = 'checking_send' AND c.id IN (SELECT value FRO
 const APPLY_CANDIDATES = `SELECT a.id, s.reason
   FROM applications a JOIN ${APPLICATION_STATUS_VIEW} s ON s.application_id = a.id
   WHERE ${APPLICATION_MAY_BE_WORKING} AND ${UNSENT_UNARCHIVED_STATUS}`;
-// Apply's work is the working lane and nothing else: what it fills in or
-// sends now, what waits for its turn, a send it is checking and an attempt
-// waiting for AI access, even beyond the last day of finished work. An
-// application held by Needs you, a resume approval or a failed resume is
-// not Apply's work, so it is never counted or listed as such.
-const APPLY_WORK = `c.reason IN (${reasonsOfLanes(["working"])})`;
+// Apply's work: what it fills in or sends now, what waits for its turn, a
+// send it is settling and an attempt waiting for AI access or a restart,
+// even beyond the last day of finished work. An application held by Needs
+// you, a resume approval, a failed resume or a resume still being written
+// is not Apply's work, so it is never counted or listed as such.
+const APPLY_WORK = `c.reason IN (${APPLY_WORK_REASONS})`;
 // A worker has it right now.
 const APPLY_ACTIVE = `c.reason IN ('filling', 'sending')`;
 // What finished or came to rest: sent, ready to send, a send to check, or

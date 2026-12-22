@@ -133,6 +133,7 @@ import {
   isOwnApplicationAttemptLineage,
 } from "./application-send-review";
 import {
+  ACCESS_RETRY_IS_READY,
   applicationIsLiveInLane,
   applicationStatusFrom,
   readApplicationStatuses,
@@ -274,7 +275,7 @@ export interface ClaimableApplication {
 // A waiting form reads its facts again only when an answer linked to it
 // arrived or the model named it after a change of facts (answer-recheck.ts).
 const CLAIMABLE_APPLICATION = `(a.state = 'queued' OR (a.state='needs_you' AND (
-  a.id IN (SELECT application_id FROM application_details WHERE access_recheck=2)
+  ${ACCESS_RETRY_IS_READY}
   OR (a.posting_closed=0 AND a.disposition IS NULL AND a.submitted_at IS NULL
     AND a.answer_recheck_at IS NOT NULL AND a.answer_recheck_at<=?
     AND NOT ${HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM}

@@ -1166,7 +1166,8 @@ export function ApplicationDetail(props: {
     reason !== "closed" &&
     reason !== "blocked" &&
     reason !== "resume_failed" &&
-    reason !== "left_shortlist";
+    reason !== "left_shortlist" &&
+    reason !== "nothing_open";
   const structuredOutcome =
     work && (couldNotApply || endedByStop)
       ? describeStructuredFailure(work)

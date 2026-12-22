@@ -125,6 +125,8 @@ function shortlistStatusOfApplication(reason: ApplicationReason): string | null 
       return "'ready'";
     case "not_sent":
       if (reason === "closed") return "'closed'";
+      // Apply cannot take this one up from Shortlisted: it leads on its own.
+      if (reason === "nothing_open") return "'stopped'";
       // Each of these waits on the resume, which names what to do.
       if (
         reason === "approval_required" ||
@@ -178,6 +180,7 @@ const APPLICATION_SHORTLIST_STATUSES = [
   "resume_ready",
   "not_sent",
   "apply_failed",
+  "stopped",
 ] as const satisfies readonly ShortlistStatus[];
 
 /**

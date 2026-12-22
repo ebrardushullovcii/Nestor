@@ -154,7 +154,7 @@ function applicationWords(
       );
     if (reason === "sending") return say("running", "Sending it");
     if (reason === "queued") return queuedWork(feed, offline, false);
-    // Waiting on AI access, its resume, a restart or an emailed code.
+    // Waiting on AI access or a restart, or entering an emailed code.
     return say("waiting");
   }
   if (lane === "sent") return say("done", named.label);

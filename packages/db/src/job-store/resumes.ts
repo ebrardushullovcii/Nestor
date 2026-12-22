@@ -944,11 +944,15 @@ export function createResumeStore(store: JobStore): ResumeStore {
         rows.flatMap((row) => {
           const { lane, reason } = applicationStatusFrom(row.reason, false);
           if (lane === "sent") return [];
+          // Ended, and Apply can take the job up again from Shortlisted. A
+          // closed posting, a failure and an application left waiting with
+          // nothing open keep leading the row: each has its own way on.
           const ended =
             lane === "not_sent" &&
             reason !== "closed" &&
             reason !== "failed" &&
-            reason !== "checked_not_sent";
+            reason !== "checked_not_sent" &&
+            reason !== "nothing_open";
           return [
             [
               row.job_id,

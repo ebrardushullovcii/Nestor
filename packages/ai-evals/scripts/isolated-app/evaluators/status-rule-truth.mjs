@@ -34,15 +34,20 @@ export const SENT_STAGES = [
 ];
 const CLOSED_STAGES = new Set(["rejected", "withdrawn", "no_reply"]);
 
-/** Apply's own work that Home words as "Apply is working on N". */
+/**
+ * What Home words as "Apply is working on N": only what is running or what
+ * Apply's worker can take. An application waiting for its resume, AI access
+ * or a restart says so and is never counted as work.
+ */
 const UNDER_WAY_REASONS = new Set([
   "filling",
   "sending",
   "queued",
   "checking_send",
   "email_code",
-  "writing_resume",
 ]);
+/** In the working lane, but waiting on the resume writer: never Apply's work. */
+const WAITS_FOR_ITS_RESUME = "writing_resume";
 
 const sortedIds = (ids) =>
   [...new Set((ids ?? []).map(Number))].sort((a, b) => a - b);
@@ -75,6 +80,7 @@ export function readStatusFacts(sqlitePath) {
     const hasLinks =
       hasApplications && hasTable("application_needs_you") && hasTable("needs_you");
     const hasResumes = hasTable("resumes");
+    const hasLedger = hasTable("send_outcomes");
     const items = (parked) =>
       hasLinks
         ? `(SELECT COUNT(*) FROM application_needs_you n JOIN needs_you nt ON nt.id = n.task_id
@@ -98,7 +104,14 @@ export function readStatusFacts(sqlitePath) {
                ? `(SELECT r.level || ':' || r.state || ':' || (r.approved_at IS NOT NULL)
               FROM resumes r WHERE r.job_id = t.job_id)`
                : "NULL"
-           } AS resume
+           } AS resume,
+           ${
+             hasLedger
+               ? `(SELECT COUNT(*) FROM send_outcomes o
+              WHERE o.job_id = CAST(t.job_id AS TEXT) AND json_valid(o.value)
+                AND json_extract(o.value, '$.outcome') = 'submitted')`
+               : "0"
+           } AS ledgerConfirmed
          FROM tracker t JOIN jobs j ON j.id = t.job_id
          ${hasApplications ? "LEFT JOIN applications a ON a.job_id = t.job_id" : ""}
          ORDER BY t.job_id`,
@@ -120,6 +133,8 @@ export function readStatusFacts(sqlitePath) {
       openItems: Number(row.openItems),
       parkedItems: Number(row.parkedItems),
       resume: row.resume,
+      // The send ledger holds a confirmation for this job, whatever the row says.
+      ledgerConfirmed: Number(row.ledgerConfirmed) > 0,
     }));
   } finally {
     db.close();
@@ -142,6 +157,7 @@ export function statusFingerprint(fact) {
     fact.openItems,
     fact.parkedItems,
     fact.resume,
+    Boolean(fact.ledgerConfirmed),
   ]);
 }
 
@@ -389,10 +405,11 @@ export function evaluateStatusRuleTruth(snapshot = {}) {
         problem("needs_you_card_holds_application_not_waiting", {
           jobIds: firstIds(notWaiting),
         });
-      // Every application paused on the person is behind some card.
+      // Every application paused on the person is behind some card: nobody
+      // is sent to Needs you to find nothing there.
       const behindCards = new Set(sortedIds(needsYou.waitingIds));
       const unreachable = idsInLane("needs_you").filter(
-        (id) => !behindCards.has(Number(id)) && byJob.get(Number(id))?.reason !== "waiting_on_you",
+        (id) => !behindCards.has(Number(id)),
       );
       if (unreachable.length)
         problem("waiting_application_behind_no_card", { jobIds: firstIds(unreachable) });
@@ -403,13 +420,17 @@ export function evaluateStatusRuleTruth(snapshot = {}) {
   if (snapshot.activity && home?.reasons) {
     checked.push("home_apply_working_matches_activity");
     const working = idsInLane("working");
-    const underWay = working.filter((id) => UNDER_WAY_REASONS.has(byJob.get(Number(id)).reason));
+    const reasonOf = (id) => byJob.get(Number(id))?.reason;
+    const underWay = working.filter((id) => UNDER_WAY_REASONS.has(reasonOf(id)));
+    // Apply's work in Activity: the working lane, without the applications
+    // that wait for a resume (the resume's own row shows that work).
+    const applyWork = working.filter((id) => reasonOf(id) !== WAITS_FOR_ITS_RESUME);
     const activityWorking = snapshot.activity.filter((row) => row.lane === "working");
     const activityTotal = activityWorking.length + (snapshot.activityMoreQueued ?? 0);
-    if (activityTotal !== working.length)
+    if (activityTotal !== applyWork.length)
       problem("activity_work_vs_working_lane", {
         activity: activityTotal,
-        lane: working.length,
+        lane: applyWork.length,
       });
     const strays = activityWorking.filter(
       (row) => byJob.get(Number(row.jobId))?.lane !== "working",
@@ -417,6 +438,13 @@ export function evaluateStatusRuleTruth(snapshot = {}) {
     if (strays.length)
       problem("activity_shows_work_that_is_not_working", {
         jobIds: firstIds(strays.map((row) => row.jobId)),
+      });
+    const resumeWaits = activityWorking.filter(
+      (row) => reasonOf(row.jobId) === WAITS_FOR_ITS_RESUME,
+    );
+    if (resumeWaits.length)
+      problem("activity_lists_a_resume_wait_as_apply_work", {
+        jobIds: firstIds(resumeWaits.map((row) => row.jobId)),
       });
     if (isNumber(home.applyUnderWayDisplayed)) {
       if (home.applyUnderWayDisplayed !== underWay.length)
@@ -441,8 +469,11 @@ export function evaluateStatusRuleTruth(snapshot = {}) {
       const wrong = (kind) => problem(kind, { jobId: row.jobId, lane: row.lane, reason: row.reason });
       const sentByFact = fact.submitted || fact.state === "submitted" || SENT_STAGES.includes(fact.trackerStatus);
       if (row.archived !== fact.archived) wrong("archived_flag_vs_stored_fact");
-      // The person's own stage wins: a stage set by hand is sent whatever Apply recorded.
-      if ((row.lane === "sent") !== (SENT_STAGES.includes(fact.trackerStatus) || fact.state === "submitted"))
+      // The person's own stage wins: a stage set by hand is sent whatever
+      // Apply recorded. So is a send the ledger holds as confirmed, whatever
+      // the row still says; without any of these, nothing is sent.
+      const sentByRow = SENT_STAGES.includes(fact.trackerStatus) || fact.state === "submitted";
+      if (row.lane === "sent" ? !sentByRow && !fact.ledgerConfirmed : sentByRow)
         wrong("sent_lane_vs_stored_fact");
       if (row.lane !== "sent" && sentByFact && fact.state === "submitted")
         wrong("confirmed_send_not_shown_as_sent");
@@ -454,12 +485,15 @@ export function evaluateStatusRuleTruth(snapshot = {}) {
       if (row.lane === "unconfirmed" && fact.state !== "uncertain")
         wrong("unconfirmed_lane_without_open_send");
       if (row.lane === "parked" && fact.parkedItems === 0) wrong("parked_lane_without_parked_item");
-      if (
-        row.lane === "needs_you" &&
-        fact.openItems === 0 &&
-        fact.state !== "needs_you"
-      )
+      if (row.lane === "needs_you" && fact.openItems === 0)
         wrong("needs_you_lane_with_nothing_open");
+      // Counted as Apply's work while its resume is still being written.
+      if (
+        UNDER_WAY_REASONS.has(row.reason) &&
+        fact.state === "queued" &&
+        /:writing:/u.test(String(fact.resume ?? ""))
+      )
+        wrong("work_counted_while_its_resume_is_written");
       // An unsettled send stays the person's to settle even after its
       // posting closed. Anything else on a closed posting has ended.
       const closed = fact.postingClosed || fact.hideOwner === "closed_listing";

@@ -906,12 +906,13 @@ export function HomeScreen() {
  * What Apply is doing, by real state: "Apply is working on 1 application ·
  * 1 waiting on you · 2 ready to send". Every number is a lane's own count,
  * the same one Applications lists and Activity shows; Home works none out.
+ * "Working on" counts only what is running or what Apply's worker can take:
+ * an application waiting for its resume, AI access or a restart says so.
  */
 export function describeApply(summary: HomeSummary, badgeCount = 0): string {
   const { lanes } = summary.applications;
-  const { underWay, waitingForAi, waitingForRestart } = applyWorkCounts(
-    summary.applications,
-  );
+  const { underWay, waitingForResume, waitingForAi, waitingForRestart } =
+    applyWorkCounts(summary.applications);
   const {
     needs_you: needsYou,
     ready,
@@ -928,8 +929,11 @@ export function describeApply(summary: HomeSummary, badgeCount = 0): string {
     underWay > 0
       ? `Apply is working on ${plural(underWay, "application")}`
       : null,
+    waitingForResume > 0
+      ? `${count(waitingForResume, underWay === 0)} waiting for ${waitingForResume === 1 ? "its resume" : "their resumes"}`
+      : null,
     waitingForAi > 0
-      ? `${count(waitingForAi, underWay === 0)} waiting for AI access`
+      ? `${count(waitingForAi, underWay + waitingForResume === 0)} waiting for AI access`
       : null,
     waitingForRestart > 0
       ? `${count(waitingForRestart, lanes.working === waitingForRestart)} waiting for a restart`

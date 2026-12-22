@@ -316,6 +316,86 @@ test('Home saying "Apply is working" with no work in Activity is caught', () => 
   assert.ok(strayKinds.has("activity_shows_work_that_is_not_working"));
 });
 
+/** The agreeing workspace plus one queued application whose resume is still being written. */
+function withResumeWait() {
+  const snapshot = agreeingSnapshot();
+  snapshot.applications.push(row(11, "working", "writing_resume"));
+  snapshot.chips.ids.applying = [3, 4, 11];
+  snapshot.chips.counts.applying = 3;
+  snapshot.chips.dom.applying.count = 3;
+  snapshot.details = snapshot.applications.map(({ jobId, lane, reason }) => ({ jobId, lane, reason }));
+  snapshot.home.lanes.working = 3;
+  snapshot.home.reasons.writing_resume = 1;
+  snapshot.facts.push(fact(11, { state: "queued", resume: "tailored:writing:0" }));
+  return snapshot;
+}
+
+test("an application waiting for its resume is in the Applying list and is not Apply's work", () => {
+  // Home still says "working on 1", and Activity lists the two it listed.
+  assert.deepEqual(evaluateStatusRuleTruth(withResumeWait()).issues, []);
+
+  const counted = withResumeWait();
+  counted.home.applyUnderWayDisplayed = 2;
+  assert.ok(kinds(evaluateStatusRuleTruth(counted)).has("home_apply_working_vs_rows"));
+
+  const listed = withResumeWait();
+  listed.activity.push({ jobId: 11, lane: "working", reason: "writing_resume" });
+  const listedKinds = kinds(evaluateStatusRuleTruth(listed));
+  assert.ok(listedKinds.has("activity_lists_a_resume_wait_as_apply_work"));
+  assert.ok(listedKinds.has("activity_work_vs_working_lane"));
+
+  // Called queued, so counted as work, while its resume is still being written.
+  const miscalled = withResumeWait();
+  miscalled.applications = miscalled.applications.map((entry) =>
+    entry.jobId === 11 ? { ...entry, reason: "queued" } : entry,
+  );
+  miscalled.details = miscalled.applications.map(({ jobId, lane, reason }) => ({ jobId, lane, reason }));
+  miscalled.activity.push({ jobId: 11, lane: "working", reason: "queued" });
+  miscalled.home.applyUnderWayDisplayed = 2;
+  assert.deepEqual(
+    evaluateStatusRuleTruth(miscalled).issues.map((issue) => [issue.kind, issue.jobId]),
+    [["work_counted_while_its_resume_is_written", 11]],
+  );
+});
+
+test("a send the ledger holds as confirmed may read as sent, and nothing else may", () => {
+  // The row still says the send is unsure; the ledger has the confirmation.
+  const confirmed = agreeingSnapshot();
+  confirmed.applications = confirmed.applications.map((entry) =>
+    entry.jobId === 5 ? row(5, "sent", "sent") : entry,
+  );
+  confirmed.details = confirmed.applications.map(({ jobId, lane, reason }) => ({ jobId, lane, reason }));
+  confirmed.chips.ids.unconfirmed = [];
+  confirmed.chips.counts.unconfirmed = 0;
+  confirmed.chips.ids.applied = [1, 5];
+  confirmed.chips.counts.applied = 2;
+  confirmed.chips.unconfirmedFilterIds = [];
+  confirmed.chips.dom.needs_you.count = 1;
+  confirmed.home.lanes.sent = 3;
+  confirmed.home.lanes.unconfirmed = 0;
+  confirmed.home.sentInAll = 3;
+  confirmed.home.unconfirmedStepCount = null;
+  confirmed.home.opened = null;
+  confirmed.sidebar.sent = 3;
+  confirmed.needsYou.unconfirmedIds = [];
+  confirmed.needsYou.applicationActions = 1;
+  confirmed.expected = confirmed.expected.filter((entry) => entry.jobId !== 5);
+  confirmed.facts = confirmed.facts.map((entry) =>
+    entry.jobId === 5 ? { ...entry, ledgerConfirmed: true } : entry,
+  );
+  assert.deepEqual(evaluateStatusRuleTruth(confirmed).issues, []);
+
+  // The same reading with nothing in the ledger is not a send.
+  const unfounded = JSON.parse(JSON.stringify(confirmed));
+  unfounded.facts = unfounded.facts.map((entry) =>
+    entry.jobId === 5 ? { ...entry, ledgerConfirmed: false } : entry,
+  );
+  assert.deepEqual(
+    evaluateStatusRuleTruth(unfounded).issues.map((issue) => [issue.kind, issue.jobId]),
+    [["sent_lane_vs_stored_fact", 5]],
+  );
+});
+
 test("a lane that the stored facts cannot mean is caught", () => {
   const snapshot = agreeingSnapshot();
   snapshot.facts = snapshot.facts.map((entry) => {
@@ -339,6 +419,17 @@ test("a lane that the stored facts cannot mean is caught", () => {
     "archived_flag_vs_stored_fact",
   ])
     assert.ok(found.has(kind), kind);
+
+  // An application that says it waits on the person with nothing open on
+  // this attempt is not in Needs you: nobody is sent there to find nothing.
+  const nothingOpen = agreeingSnapshot();
+  nothingOpen.facts = nothingOpen.facts.map((entry) =>
+    entry.jobId === 6 ? { ...entry, state: "needs_you", openItems: 0 } : entry,
+  );
+  assert.deepEqual(
+    evaluateStatusRuleTruth(nothingOpen).issues.map((issue) => [issue.kind, issue.jobId]),
+    [["needs_you_lane_with_nothing_open", 6]],
+  );
 
   // A send only the person can settle stays theirs after its posting closed.
   const closedSend = agreeingSnapshot();
@@ -455,6 +546,10 @@ test("readStatusFacts reads plain stored facts and nothing of the product's rule
       CREATE TABLE resumes (job_id INTEGER PRIMARY KEY, level TEXT, state TEXT, approved_at INTEGER);
       CREATE TABLE needs_you (id INTEGER PRIMARY KEY, resolved_at INTEGER, parked_at INTEGER);
       CREATE TABLE application_needs_you (application_id INTEGER, attempt INTEGER, task_id INTEGER);
+      CREATE TABLE send_outcomes (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, value TEXT NOT NULL);
+      -- The ledger confirms job 1's send; the other two records confirm nothing.
+      INSERT INTO send_outcomes VALUES ('a', '1', '{"outcome":"outcome_uncertain"}'),
+        ('b', '1', '{"outcome":"submitted"}'), ('c', '2', 'not json');
       INSERT INTO jobs VALUES (1, 'resume', NULL), (2, 'applied', NULL), (3, 'found', NULL);
       INSERT INTO tracker VALUES (1, 'applying', NULL), (2, 'interview', 9);
       INSERT INTO applications VALUES (10, 1, 'needs_you', NULL, 0, 2, 5, NULL), (20, 2, 'submitted', NULL, 0, 1, 6, 6);
@@ -475,10 +570,11 @@ test("readStatusFacts reads plain stored facts and nothing of the product's rule
         entry.openItems,
         entry.parkedItems,
         entry.resume,
+        entry.ledgerConfirmed,
       ]),
       [
-        [1, "needs_you", "applying", false, false, 1, 1, "aggressive:ready:0"],
-        [2, "submitted", "interview", true, true, 0, 0, null],
+        [1, "needs_you", "applying", false, false, 1, 1, "aggressive:ready:0", true],
+        [2, "submitted", "interview", true, true, 0, 0, null, false],
       ],
     );
     assert.equal(readStatusFacts(path.join(dir, "missing.sqlite")), null);

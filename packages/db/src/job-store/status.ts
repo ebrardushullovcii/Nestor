@@ -7,6 +7,7 @@ import {
   aiProviderAccessReasonFromMessage,
   applicationLaneValues,
   applicationReasonValues,
+  applyWaitOf,
   emptyApplicationStatusCounts,
   isAiProviderAccessMessage,
   laneOfReason,
@@ -104,6 +105,14 @@ export const HAS_APPLY_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND 
       AND r.level <> 'aggressive'
   )
 )`;
+
+/**
+ * The worker's own test for a waiting application (alias `a`) it may take up
+ * again without an answer: the watcher saw its page is no longer held by the
+ * person, so the next run re-enters it (`CLAIMABLE_APPLICATION` in
+ * applications.ts reads this very text).
+ */
+export const ACCESS_RETRY_IS_READY = `a.id IN (SELECT application_id FROM application_details WHERE access_recheck=2)`;
 
 // The worker stores a failed attempt even though the application is still
 // waiting for its automatic retry. Project that same state on every read.
@@ -243,7 +252,7 @@ const waitsOnItem = (parked: boolean) => `(a.state IN ('needs_you', 'failed', 'q
     AND nt.parked_at IS ${parked ? "NOT NULL" : "NULL"}))`;
 
 /** What the first open, unparked item asks for: a page to finish first, then a sign-in, a check, a step, a question. */
-const OPEN_ITEM_REASON = `COALESCE((
+const OPEN_ITEM_REASON = `(
   SELECT CASE
     WHEN nt.blocked_url IS NOT NULL THEN 'own_browser'
     WHEN nt.kind IN ('captcha', 'mfa') THEN 'site_check'
@@ -254,7 +263,7 @@ const OPEN_ITEM_REASON = `COALESCE((
   ORDER BY nt.blocked_url IS NULL,
     CASE nt.kind WHEN 'sign_in' THEN 0 WHEN 'captcha' THEN 1 WHEN 'mfa' THEN 2 WHEN 'other' THEN 3 ELSE 4 END,
     nt.id
-  LIMIT 1), 'waiting_on_you')`;
+  LIMIT 1)`;
 
 /**
  * What ends an application before the rule asks who it waits on, in order,
@@ -291,7 +300,9 @@ const ENDED_FIRST = [
  *    uncertain press on an attempt that has since stopped is history.
  * 4. Waiting on the person: an open, unparked question or step on this
  *    attempt; then the same, parked; then a resume to approve; then a filled
- *    form to send.
+ *    form to send. An application that says it waits on the person with no
+ *    item open on this attempt is not waiting on anyone: the worker takes it
+ *    up again if its own test says so, and otherwise it did not send.
  * 5. Working: running, sending, or queued and claimable by the worker's own
  *    test. A queued row the worker cannot claim says what it waits for.
  * 6. Otherwise it did not send, with the reason.
@@ -309,7 +320,10 @@ export const APPLICATION_REASON_SQL = `CASE
   ${ENDED_FIRST.map((clause) => `WHEN ${clause.when} THEN ${clause.reason}`).join("\n  ")}
   WHEN ${waitsOnItem(false)} THEN CASE WHEN a.disposition = 'blocked' THEN 'own_browser' ELSE ${OPEN_ITEM_REASON} END
   WHEN ${waitsOnItem(true)} THEN 'parked'
-  WHEN a.state = 'needs_you' THEN CASE WHEN a.disposition = 'blocked' THEN 'own_browser' ELSE 'waiting_on_you' END
+  WHEN a.state = 'needs_you' THEN CASE
+    WHEN ${ACCESS_RETRY_IS_READY} AND ${HAS_APPLY_READY_RESUME} THEN 'queued'
+    WHEN a.disposition = 'blocked' THEN 'blocked'
+    ELSE 'nothing_open' END
   WHEN a.state = 'queued' AND (${APPLICATION_AWAITS_APPROVAL}) THEN 'resume_approval'
   WHEN a.state = 'ready' THEN CASE
     WHEN a.disposition = 'blocked' THEN 'blocked'
@@ -423,6 +437,12 @@ const STATES_OF_LANE = {
   working: ["queued", "running", "submitting", "uncertain", "failed"],
 } as const satisfies Partial<Record<ApplicationLane, readonly string[]>>;
 
+/**
+ * The one working row outside those states: a waiting application the
+ * worker is about to take up again (the rule's "queued" for it).
+ */
+const WAITING_BUT_CLAIMABLE = `(a.state = 'needs_you' AND ${ACCESS_RETRY_IS_READY})`;
+
 const statesOfLane = (lane: keyof typeof STATES_OF_LANE) =>
   STATES_OF_LANE[lane].map(quote).join(", ");
 
@@ -442,7 +462,20 @@ export function applicationIsLiveInLane(lane: "ready" | "unconfirmed"): string {
  * the states it can come from: a read of Apply's work tests this first and
  * asks the rule for the few rows left.
  */
-export const APPLICATION_MAY_BE_WORKING = `a.state IN (${statesOfLane("working")})`;
+export const APPLICATION_MAY_BE_WORKING = `(a.state IN (${statesOfLane("working")}) OR ${WAITING_BUT_CLAIMABLE})`;
+
+/**
+ * The reasons Activity lists and counts as Apply's work: everything in the
+ * working lane except an application whose resume is still to be written.
+ * That one waits on the resume writer, whose own row shows the work.
+ */
+export const APPLY_WORK_REASONS = applicationReasonValues
+  .filter(
+    (reason) =>
+      laneOfReason(reason) === "working" && applyWaitOf(reason) !== "resume",
+  )
+  .map(quote)
+  .join(", ");
 
 /** An application (alias `a`) the person has not archived. */
 export const APPLICATION_NOT_ARCHIVED = `NOT EXISTS (

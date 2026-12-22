@@ -11,6 +11,7 @@ import {
   applicationLaneValues,
   applicationOffersSend,
   applicationSendNeedsSettling,
+  applyWorkCounts,
   applicationReasonValues,
   laneOfReason,
   nestorIsSettlingSend,
@@ -30,6 +31,7 @@ import {
 import { createHomeStore } from "./home";
 import { openJobStore, type JobStore } from "./job-store";
 import { createNeedsYouStore } from "./needs-you";
+import { readNeedsYouWorkload } from "./needs-you-bulk";
 import { createResumeStore } from "./resumes";
 import { approveOriginalResumesForTests } from "./test-seeds";
 import { createTrackerStore } from "./tracker";
@@ -86,6 +88,8 @@ interface Case {
   error?: string;
   resume?: Resume | null;
   items?: Item[];
+  /** The watcher saw the page is no longer held by the person: the worker may re-enter it. */
+  accessRetryReady?: boolean;
   /** `pending`: Nestor checks the send. Otherwise how the check ended. */
   receiptCheck?: "pending" | "stopped" | "failed";
   /** The send record kept on the row. `checked_not_sent`: a receipt check found it was not sent. */
@@ -143,7 +147,6 @@ const CASES: Case[] = [
   { name: "a sign-in outranks a question", state: "needs_you", items: [{}, { kind: "sign_in" }], lane: "needs_you", reason: "sign_in" },
   { name: "a handoff to the person's own browser", state: "needs_you", disposition: "blocked", items: [{ kind: "other", ownBrowser: true }], lane: "needs_you", reason: "own_browser" },
   { name: "a question does not hold a queued application", state: "queued", resume: READY, items: [{}], lane: "working", reason: "queued" },
-  { name: "waiting with no item on this attempt", state: "needs_you", items: [{ earlierAttempt: true }], lane: "needs_you", reason: "waiting_on_you" },
   { name: "one parked question and one open", state: "needs_you", items: [{ parked: true }, {}], lane: "needs_you", reason: "question" },
   { name: "every question parked", state: "needs_you", items: [{ parked: true }], lane: "parked", reason: "parked" },
   { name: "a question before its resume approval", state: "needs_you", resume: { level: "aggressive", state: "ready" }, items: [{}], lane: "needs_you", reason: "question" },
@@ -151,6 +154,14 @@ const CASES: Case[] = [
   { name: "queued with an approved Aggressive resume", state: "queued", resume: { level: "aggressive", state: "ready", approved: true }, lane: "working", reason: "queued" },
   { name: "a filled form", state: "ready", resume: READY, lane: "ready", reason: "ready_to_send" },
   { name: "a legacy ready row that declined", state: "ready", resume: READY, error: "Did not apply: the role is on site.", lane: "not_sent", reason: "declined" },
+
+  // Says it waits on the person, with nothing open on this attempt: nobody
+  // is sent to Needs you to find nothing there.
+  { name: "waiting with no item on this attempt", state: "needs_you", items: [{ earlierAttempt: true }], lane: "not_sent", reason: "nothing_open" },
+  { name: "waiting with no item at all", state: "needs_you", lane: "not_sent", reason: "nothing_open" },
+  { name: "handed to the person's browser with no item left", state: "needs_you", disposition: "blocked", lane: "not_sent", reason: "blocked" },
+  { name: "waiting with nothing open, and the worker is about to take it up again", state: "needs_you", resume: READY, accessRetryReady: true, lane: "working", reason: "queued" },
+  { name: "the same, but its resume is not ready for Apply", state: "needs_you", resume: { level: "tailored", state: "writing" }, accessRetryReady: true, lane: "not_sent", reason: "nothing_open" },
 
   // Working.
   { name: "filling in", state: "running", resume: READY, lane: "working", reason: "filling" },
@@ -377,6 +388,11 @@ function seed(store: JobStore, cases: readonly Case[]) {
       if (entry.ledger === "confirmed" && receipt)
         confirmInLedger(store, receipt, receiptFor(jobId, jobId, "confirmed"));
     }
+    if (entry.accessRetryReady)
+      sql(
+        `INSERT INTO application_details (application_id, attempt, resume_artifact_json, profile_digest, access_recheck)
+         VALUES (?, 1, '{}', '', 2)`,
+      ).run(jobId);
     if (entry.receiptCheck)
       sql(
         "INSERT INTO application_receipt_checks (application_id, attempt, interruption) VALUES (?, 1, ?)",
@@ -783,6 +799,72 @@ it("never compiles the rule again to read it", () => {
     // own (a handful of questions). The rule alone asks hundreds.
     expect([name, asked < 150]).toEqual([name, true]);
   }
+});
+
+it("counts as Apply's work only what runs or what its worker can take", () => {
+  const cases: Case[] = [
+    { name: "filling in", state: "running", resume: READY, lane: "working", reason: "filling" },
+    { name: "queued and claimable", state: "queued", resume: READY, lane: "working", reason: "queued" },
+    { name: "waiting, about to be taken up again", state: "needs_you", resume: READY, accessRetryReady: true, lane: "working", reason: "queued" },
+    { name: "queued while its resume is written", state: "queued", resume: { level: "tailored", state: "writing" }, lane: "working", reason: "writing_resume" },
+    { name: "queued with no resume yet", state: "queued", resume: null, lane: "working", reason: "writing_resume" },
+    { name: "waiting for AI credit", state: "failed", resume: READY, error: AI_ACCESS_MESSAGES.funding, lane: "working", reason: "ai_funding" },
+    { name: "queued until Nestor restarts", state: "queued", resume: READY, error: NESTOR_REQUEST_REJECTED_MESSAGE, lane: "working", reason: "waiting_for_restart" },
+    { name: "waiting with nothing open", state: "needs_you", lane: "not_sent", reason: "nothing_open" },
+  ];
+  const store = open(cases);
+  const counts = readApplicationStatusCounts(store.sql);
+  expect(counts.lanes.working).toBe(7);
+  // "Apply is working on 3", and each of the rest says what it waits for.
+  expect(applyWorkCounts(counts)).toEqual({
+    underWay: 3,
+    waitingForResume: 2,
+    waitingForAi: 1,
+    waitingForRestart: 1,
+  });
+  // What the rule calls queued is what the worker's own test would take.
+  // (A restart wait is held back by the worker's memory of the refusal, not
+  // by its test, so it is asked about with that application named.)
+  const restartWait = cases.findIndex((entry) => entry.reason === "waiting_for_restart") + 1;
+  const claimable = [
+    ...createApplicationStore(store).claimableWork(new Set([restartWait]), {
+      settledBy: Date.now(),
+      activeIds: [],
+    }),
+  ]
+    .map((row) => row.id)
+    .sort((a, b) => a - b);
+  expect(claimable).toEqual(
+    cases.flatMap((entry, index) => (entry.reason === "queued" ? [index + 1] : [])),
+  );
+  // Activity lists Apply's work without the two that wait for a resume.
+  const listed = createActivityStore(store)
+    .feed()
+    .applications.map((row) => row.jobId)
+    .sort((a, b) => a - b);
+  expect(listed).toEqual(
+    cases.flatMap((entry, index) =>
+      entry.lane === "working" && entry.reason !== "writing_resume" ? [index + 1] : [],
+    ),
+  );
+});
+
+it("sends nobody to Needs you for an application with nothing to answer", () => {
+  // Its only question belongs to an earlier attempt.
+  const store = open([
+    { name: "waiting with no item on this attempt", state: "needs_you", items: [{ earlierAttempt: true }], lane: "not_sent", reason: "nothing_open" },
+    { name: "waiting on an open question", state: "needs_you", items: [{}], lane: "needs_you", reason: "question" },
+  ]);
+  const counts = readApplicationStatusCounts(store.sql);
+  expect([counts.lanes.needs_you, counts.lanes.not_sent]).toEqual([1, 1]);
+  // One waiting application, one card, and one application behind that card.
+  const workload = readNeedsYouWorkload(store);
+  expect([workload.cards, workload.blocked]).toEqual([1, 1]);
+  expect(jobIdsInLanes(store.sql, ["needs_you"])).toEqual([2]);
+  // It did not send, so the person can archive it or apply again.
+  const tracker = createTrackerStore(store);
+  expect([...tracker.each({ statuses: ["not_sent"] })].map((row) => row.id)).toEqual([1]);
+  expect([...tracker.each({ statuses: ["needs_you"] })].map((row) => row.id)).toEqual([2]);
 });
 
 it("offers Send only for a filled form waiting to be sent", () => {

@@ -12,6 +12,7 @@ import type { JobChange } from "./jobs";
  *   checking a send, or continuing an emailed code step.
  * - `unconfirmed`: a send only the person can settle.
  * - `needs_you`: an open question or step for the person on this attempt.
+ *   Never without one: the person is not sent to Needs you to find nothing.
  * - `parked`: the same, set aside by the person.
  * - `awaiting_approval`: waits for the person to approve its resume.
  * - `ready`: filled in, waiting for the person's Send.
@@ -223,15 +224,6 @@ export const APPLICATION_STATUS_WORDS = {
     next: { text: "Finish in your browser from Needs you", act: true },
     since: "Blocked",
   },
-  waiting_on_you: {
-    lane: "needs_you",
-    label: "Needs you",
-    tone: "warning",
-    hint: "Apply is waiting on you in Needs you.",
-    next: { text: "Open Needs you", act: true },
-    since: "Waiting since",
-  },
-
   parked: {
     lane: "parked",
     label: "Parked",
@@ -361,6 +353,14 @@ export const APPLICATION_STATUS_WORDS = {
     tone: "muted",
     hint: "Apply stopped.",
     next: { text: "Review details", act: true },
+    since: "Stopped",
+  },
+  nothing_open: {
+    lane: "not_sent",
+    label: "Stopped",
+    tone: "muted",
+    hint: "Apply was waiting on you here, but nothing is open to answer any more. Apply again to continue.",
+    next: { text: "Apply again", act: true },
     since: "Stopped",
   },
   failed: {
@@ -509,23 +509,39 @@ export interface ApplicationStatusCounts {
 }
 
 /**
- * What "Apply is working" covers, split by whether it is moving: `underWay`
- * (being filled in or sent, waiting for its turn or its resume, or having a
- * send checked) and the applications that wait for AI access or a restart
- * before Apply can go on. The three add up to `lanes.working`.
+ * What a working application waits for when nothing is running it and
+ * Apply's worker cannot take it yet: its resume still to be written, AI
+ * access, or a restart of Nestor. Null for Apply's own work: being filled in
+ * or sent, waiting only for its turn, or a send Nestor is settling.
+ */
+export function applyWaitOf(
+  reason: ApplicationReason,
+): "resume" | "ai" | "restart" | null {
+  if (reason === "writing_resume") return "resume";
+  if (reason === "waiting_for_restart") return "restart";
+  return laneOfReason(reason) === "working" && reason.startsWith("ai_")
+    ? "ai"
+    : null;
+}
+
+/**
+ * The working lane by what is true of it. `underWay` is what "Apply is
+ * working on" counts: only what is running or what the worker can take. An
+ * application that waits for something else is counted by what it waits for
+ * and never as work. The four add up to `lanes.working`.
  */
 export function applyWorkCounts(counts: Pick<ApplicationStatusCounts, "reasons">) {
-  let underWay = 0;
-  let waitingForAi = 0;
-  let waitingForRestart = 0;
+  const work = { underWay: 0, waitingForResume: 0, waitingForAi: 0, waitingForRestart: 0 };
   for (const reason of applicationReasonValues) {
     if (laneOfReason(reason) !== "working") continue;
     const n = counts.reasons[reason] ?? 0;
-    if (reason === "waiting_for_restart") waitingForRestart += n;
-    else if (reason.startsWith("ai_")) waitingForAi += n;
-    else underWay += n;
+    const wait = applyWaitOf(reason);
+    if (wait === "resume") work.waitingForResume += n;
+    else if (wait === "ai") work.waitingForAi += n;
+    else if (wait === "restart") work.waitingForRestart += n;
+    else work.underWay += n;
   }
-  return { underWay, waitingForAi, waitingForRestart };
+  return work;
 }
 
 export function emptyApplicationStatusCounts(): ApplicationStatusCounts {
