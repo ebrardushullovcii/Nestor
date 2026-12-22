@@ -390,13 +390,108 @@ async function parkCursorNeutral(page) {
   }
 }
 
+// One cached CDP session per Playwright page for fast lossless DOM screenshots.
+// A failed or detached session is dropped so the next capture reattaches, and a
+// page whose CDP capture keeps failing goes straight to `capturePage()`.
+const cdpSessionByPage = new WeakMap();
+const cdpCaptureFailuresByPage = new WeakMap();
+const CDP_CAPTURE_MAX_CONSECUTIVE_FAILURES = 2;
+const CDP_CAPTURE_PARAMS = Object.freeze({ format: "png", optimizeForSpeed: true });
+
+function dropCachedCdpSession(page, expected = null) {
+  if (!expected || cdpSessionByPage.get(page) === expected) {
+    cdpSessionByPage.delete(page);
+  }
+}
+
+function getCachedCdpSession(page) {
+  let pending = cdpSessionByPage.get(page);
+  if (pending) return pending;
+  pending = (async () => {
+    const session = await page.context().newCDPSession(page);
+    const drop = () => dropCachedCdpSession(page, pending);
+    try {
+      session.on?.("Inspector.detached", drop);
+      session.on?.("close", drop);
+      page.once?.("close", drop);
+      page.once?.("crash", drop);
+    } catch {
+      /* listeners are best-effort; send errors also drop the session */
+    }
+    return session;
+  })();
+  pending.catch(() => dropCachedCdpSession(page, pending));
+  cdpSessionByPage.set(page, pending);
+  return pending;
+}
+
+/**
+ * Lossless PNG of the page's DOM surface through the cached CDP session
+ * (`Page.captureScreenshot`, synchronized with the renderer's latest frame).
+ * Returns `null` on any error or timeout so callers fall back to Electron's
+ * `capturePage()`. Native `WebContentsView` overlays are not part of this
+ * surface; `captureCompositorWindowPngBuffer` covers those.
+ */
+export async function captureCdpPngBuffer(page, { timeoutMs = 4_000 } = {}) {
+  if (!page || typeof page.context !== "function") return null;
+  if (
+    (cdpCaptureFailuresByPage.get(page) ?? 0) >=
+    CDP_CAPTURE_MAX_CONSECUTIVE_FAILURES
+  ) {
+    return null;
+  }
+  let timer = null;
+  try {
+    const result = await Promise.race([
+      (async () => {
+        const cdp = await getCachedCdpSession(page);
+        return cdp.send("Page.captureScreenshot", CDP_CAPTURE_PARAMS);
+      })(),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("CDP captureScreenshot timed out")),
+          timeoutMs,
+        );
+      }),
+    ]);
+    const buf =
+      typeof result?.data === "string" ? Buffer.from(result.data, "base64") : null;
+    if (!buf || buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+      throw new Error("CDP captureScreenshot returned no PNG data");
+    }
+    cdpCaptureFailuresByPage.delete(page);
+    return buf;
+  } catch {
+    dropCachedCdpSession(page);
+    cdpCaptureFailuresByPage.set(
+      page,
+      (cdpCaptureFailuresByPage.get(page) ?? 0) + 1,
+    );
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function captureWindowPngBuffer(
   app,
   page,
-  { keepHover = false, timeoutMs = 12_000, skipPlaywrightFallback = false } = {},
+  {
+    keepHover = false,
+    timeoutMs = 12_000,
+    skipPlaywrightFallback = false,
+    cursorAlreadyParked = false,
+    preferCdp = true,
+  } = {},
 ) {
-  if (!keepHover) {
+  if (!keepHover && !cursorAlreadyParked) {
     await parkCursorNeutral(page);
+  }
+  if (preferCdp) {
+    const cdpBuf = await captureCdpPngBuffer(page, {
+      timeoutMs: Math.min(timeoutMs, 4_000),
+    });
+    if (cdpBuf) return cdpBuf;
   }
   try {
     const win = await app.browserWindow(page);
@@ -425,9 +520,9 @@ export async function captureWindowPngBuffer(
 export async function captureCompositorWindowPngBuffer(
   app,
   page,
-  { keepHover = false } = {},
+  { keepHover = false, cursorAlreadyParked = false } = {},
 ) {
-  if (!keepHover) {
+  if (!keepHover && !cursorAlreadyParked) {
     await parkCursorNeutral(page);
   }
   try {
@@ -869,24 +964,591 @@ export async function waitForUiSettled(
   }
 }
 
+export const ANIMATION_SETTLE_DEFAULT_MAX_MS = 450;
+// Finite animations longer than this are treated like loops (slow pulses,
+// progress sweeps): waiting for them would only burn the whole budget.
+export const ANIMATION_SETTLE_MAX_FINITE_DURATION_MS = 1200;
+
+/**
+ * Runs inside the renderer (serialized by `page.evaluate`, so it must stay
+ * self-contained). In one hop it optionally clears stray tooltip/focus state,
+ * re-asserts the evidence theme, waits until every finite CSS transition and
+ * animation on a visible element has finished (or `maxMs` elapses) plus one
+ * animation frame so the final frame paints, and then optionally reads the
+ * viewport, visual telemetry and list paint targets for the capture.
+ *
+ * Ignored while waiting: paused/idle/finished animations, infinite or very long
+ * ones (spinners, pulses, multi-second ripples), animations still in a start
+ * delay that outlasts the wait (nothing moves on screen until they begin),
+ * scroll- and view-driven timelines (they only advance with scrolling), and
+ * anything that is not rendered (hidden kept routes,
+ * `display: none`, `visibility: hidden`). `[inert]` alone does not exclude an
+ * element: an exiting dialog, a collapsing notice, the assistant sliding out
+ * and the route under the Settings popup are all inert while still on screen.
+ * With nothing animating it resolves after a single frame.
+ */
+export function settleAndProbeEvidenceInPage(opts = {}) {
+  const maxMs = Math.max(0, Math.min(5_000, Number(opts.maxMs ?? 450) || 0));
+  const maxFiniteDurationMs = Number(opts.maxFiniteDurationMs ?? 1200) || 1200;
+  const HIDDEN_SCOPE = '[data-kept-route="hidden"], [inert]';
+  const HIDDEN_ROUTE = '[data-kept-route="hidden"]';
+  const result = {
+    detailSheetCovering: false,
+    settle: null,
+    viewport: null,
+    telemetry: null,
+    paintTargets: null,
+  };
+  const isShown = (el) => el.checkVisibility?.() ?? el.offsetParent !== null;
+
+  if (opts.detectDetailSheet) {
+    const panels = [...document.querySelectorAll("[data-detail-sheet-panel]")].filter(
+      (el) => !el.closest(HIDDEN_SCOPE) && isShown(el),
+    );
+    const covering = panels.some((el) => {
+      const position = getComputedStyle(el).position;
+      return position === "absolute" || position === "fixed";
+    });
+    if (covering) {
+      // The caller dismisses the sheet with a real click, then runs this again.
+      result.detailSheetCovering = true;
+      return result;
+    }
+  }
+  if (opts.dismissTooltip && document.querySelector('[role="tooltip"]')) {
+    document.body.dispatchEvent(
+      new MouseEvent("mousemove", { clientX: 0, clientY: 0, bubbles: true }),
+    );
+  }
+  if (opts.blur && document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+  if (opts.theme === "light" || opts.theme === "dark") {
+    const root = document.documentElement;
+    if (root.dataset.theme !== opts.theme) root.dataset.theme = opts.theme;
+    if (root.style.colorScheme !== opts.theme) root.style.colorScheme = opts.theme;
+  }
+
+  const settleStarted = performance.now();
+  const hasDocumentTimeline = typeof DocumentTimeline === "function";
+  const isSettleRelevant = (anim) => {
+    if (!anim || anim.playState !== "running") return false;
+    if (hasDocumentTimeline && !(anim.timeline instanceof DocumentTimeline)) {
+      return false;
+    }
+    const effect = anim.effect;
+    if (!effect || typeof effect.getComputedTiming !== "function") return false;
+    const timing = effect.getComputedTiming();
+    if (timing.iterations === Infinity) return false;
+    if (typeof timing.duration !== "number" || !Number.isFinite(timing.duration)) {
+      return false;
+    }
+    if (timing.duration > maxFiniteDurationMs) return false;
+    // Total run across all iterations (three 1.6s ripples are a 4.8s loop).
+    const activeDuration = Number(timing.activeDuration);
+    if (Number.isFinite(activeDuration) && activeDuration > maxFiniteDurationMs) {
+      return false;
+    }
+    // Still in its start delay: it holds its first frame and nothing moves. If
+    // the delay outlasts the remaining wait it cannot finish in time anyway.
+    const delay = Number(timing.delay);
+    const localTime = Number(timing.localTime ?? anim.currentTime);
+    if (Number.isFinite(delay) && Number.isFinite(localTime) && localTime < delay) {
+      const budgetLeft = maxMs - (performance.now() - settleStarted);
+      if (delay - localTime > budgetLeft) return false;
+    }
+    const target = effect.target;
+    if (!target || target.isConnected === false) return false;
+    if (typeof target.closest === "function" && target.closest(HIDDEN_ROUTE)) {
+      return false;
+    }
+    // Opacity is deliberately not checked: a fade-in starts at opacity 0.
+    if (
+      typeof target.checkVisibility === "function" &&
+      !target.checkVisibility({ checkVisibilityCSS: true })
+    ) {
+      return false;
+    }
+    return true;
+  };
+  const readPending = () => {
+    try {
+      return document.getAnimations().filter(isSettleRelevant);
+    } catch {
+      return [];
+    }
+  };
+  const describe = (anim) => {
+    const target = anim.effect?.target;
+    const name =
+      anim.animationName || anim.transitionProperty || anim.id || "animation";
+    return `${name}@${target?.tagName ? target.tagName.toLowerCase() : "unknown"}`;
+  };
+
+  const collectProbe = () => {
+    result.viewport = {
+      w: Math.round(window.innerWidth || 0),
+      h: Math.round(window.innerHeight || 0),
+    };
+    if (opts.probe) {
+      const vh = window.innerHeight || 720;
+      const isVis = (el) =>
+        Boolean(
+          el &&
+            !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+            isShown(el),
+        );
+      const warningEls = [
+        ...document.querySelectorAll(
+          '[role="alert"], [data-shortlist-eligibility], [data-apply-failed], [data-aggressive-approval-banner], [data-employer-needs-you-callout], [data-resume-stale-banner], [data-companion-update-banner]',
+        ),
+      ].filter(isVis);
+      const topHeader = document.querySelector("header:not(main header)");
+      const headerBottom =
+        topHeader && isVis(topHeader) ? topHeader.getBoundingClientRect().bottom : 0;
+      let topBannerHeight = 0;
+      for (const el of warningEls) {
+        const r = el.getBoundingClientRect();
+        if (r.top < vh * 0.55 && r.height > 0 && r.height < vh * 0.5) {
+          topBannerHeight += r.height;
+        }
+      }
+      result.telemetry = {
+        warningSurfaceCount: warningEls.length,
+        chromeHeightPct: Math.min(
+          100,
+          Math.round(((headerBottom + topBannerHeight) / Math.max(1, vh)) * 1000) / 10,
+        ),
+      };
+    }
+    if (opts.collectPaintTargets) {
+      const main = document.querySelector("main");
+      const panes = main
+        ? [...main.querySelectorAll("section")].filter(
+            (el) =>
+              el.classList.contains("group/list") &&
+              !el.closest(HIDDEN_SCOPE) &&
+              isShown(el),
+          )
+        : [];
+      if (panes.length > 0) {
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 720;
+        const targets = [];
+        for (const pane of panes) {
+          for (const bar of pane.querySelectorAll("[data-list-status]")) {
+            if (!isShown(bar)) continue;
+            const txt = (bar.textContent || "").trim();
+            if (!txt) continue;
+            const r = bar.getBoundingClientRect();
+            const w = Math.round(Math.min(vw, r.right) - Math.max(0, r.left));
+            const h = Math.round(Math.min(vh, r.bottom) - Math.max(0, r.top));
+            if (w >= 20 && h >= 12) {
+              targets.push({
+                kind: "list_status_header",
+                textPreview: txt.replace(/\s+/g, " ").slice(0, 60),
+                rect: {
+                  x: Math.round(Math.max(0, r.left)),
+                  y: Math.round(Math.max(0, r.top)),
+                  width: Math.min(w, Math.max(160, txt.length * 18)),
+                  height: h,
+                },
+              });
+            }
+          }
+          const allDomRows = [
+            ...pane.querySelectorAll("[data-list-row-id]:not([data-exiting])"),
+          ];
+          const scrollRegion = pane.querySelector("[data-list-scroll-region]");
+          if (allDomRows.length > 0 && scrollRegion) {
+            const sr = scrollRegion.getBoundingClientRect();
+            if (sr.height < 48) {
+              targets.push({
+                kind: "collapsed_scroll_region",
+                textPreview: `${allDomRows.length} DOM rows in ${Math.round(sr.height)}px scroll region`,
+                rect: {
+                  x: Math.round(Math.max(0, sr.left)),
+                  y: Math.round(Math.max(0, sr.top)),
+                  width: Math.max(0, Math.round(sr.width)),
+                  height: Math.max(0, Math.round(sr.height)),
+                },
+              });
+            }
+          }
+          let rowsAdded = 0;
+          for (const row of allDomRows) {
+            if (rowsAdded >= 2) break;
+            if (!isShown(row)) continue;
+            const txt = (row.textContent || "").trim();
+            if (!txt) continue;
+            const r = row.getBoundingClientRect();
+            let top = Math.max(0, r.top);
+            let bottom = Math.min(vh, r.bottom);
+            let left = Math.max(0, r.left);
+            let right = Math.min(vw, r.right);
+            for (
+              let cur = row.parentElement;
+              cur && cur !== document.body;
+              cur = cur.parentElement
+            ) {
+              const st = getComputedStyle(cur);
+              if (/(hidden|clip|auto|scroll)/.test(st.overflowY)) {
+                const pr = cur.getBoundingClientRect();
+                top = Math.max(top, pr.top);
+                bottom = Math.min(bottom, pr.bottom);
+              }
+              if (/(hidden|clip|auto|scroll)/.test(st.overflowX)) {
+                const pr = cur.getBoundingClientRect();
+                left = Math.max(left, pr.left);
+                right = Math.min(right, pr.right);
+              }
+            }
+            const w = Math.round(right - left);
+            const h = Math.round(bottom - top);
+            if (w >= 40 && h >= 24) {
+              rowsAdded += 1;
+              targets.push({
+                kind: "list_row",
+                rowId: row.getAttribute("data-list-row-id"),
+                textPreview: txt.replace(/\s+/g, " ").slice(0, 60),
+                rect: { x: Math.round(left), y: Math.round(top), width: w, height: h },
+              });
+            }
+          }
+        }
+        result.paintTargets = { vw, vh, targets };
+      }
+    }
+  };
+
+  return new Promise((resolve) => {
+    const started = settleStarted;
+    let initialCount = -1;
+    let lastPendingAt = null;
+    let cleanChecks = 0;
+    let finished = false;
+    // Next animation frame; the timer covers a throttled rAF on a hidden window.
+    const nextFrame = (fn) => {
+      let ran = false;
+      const run = () => {
+        if (ran) return;
+        ran = true;
+        fn();
+      };
+      requestAnimationFrame(run);
+      setTimeout(run, 120);
+    };
+    const done = (pending) => {
+      if (finished) return;
+      finished = true;
+      result.settle = {
+        waitedMs: lastPendingAt === null ? 0 : Math.round(lastPendingAt - started),
+        timedOut: pending.length > 0,
+        initialCount: Math.max(0, initialCount),
+        pendingCount: pending.length,
+        pending: pending.slice(0, 5).map(describe),
+      };
+      try {
+        collectProbe();
+      } catch {
+        /* keep whatever was collected */
+      }
+      resolve(result);
+    };
+    const tick = () => {
+      if (finished) return;
+      const pending = readPending();
+      if (initialCount < 0) initialCount = pending.length;
+      const now = performance.now();
+      if (pending.length > 0) {
+        lastPendingAt = now;
+        cleanChecks = 0;
+        if (now - started >= maxMs) {
+          // Budget spent: capture anyway after one frame, and say so.
+          finished = true;
+          nextFrame(() => {
+            finished = false;
+            done(readPending());
+          });
+          return;
+        }
+        nextFrame(tick);
+        return;
+      }
+      // Nothing is animating. One more frame lets the final state paint and
+      // catches a transition that only started on that frame (a React commit
+      // after our own blur, tooltip dismissal or theme re-assert).
+      if (cleanChecks >= 1) {
+        done([]);
+        return;
+      }
+      cleanChecks += 1;
+      nextFrame(tick);
+    };
+    setTimeout(() => done(readPending()), maxMs + 400);
+    tick();
+  });
+}
+
+/**
+ * Deterministic animation settle: waits until every finite CSS transition and
+ * animation on a rendered element (outside hidden kept routes) has finished,
+ * capped at `maxMs`, then one animation frame. Spinners, pulses
+ * and scroll-driven effects never stall it; with nothing animating it costs a
+ * single frame. Returns `{ waitedMs, timedOut, initialCount, pendingCount, pending }`.
+ */
+export async function waitForAnimationsSettled(
+  page,
+  { maxMs = ANIMATION_SETTLE_DEFAULT_MAX_MS } = {},
+) {
+  const state = await page
+    .evaluate(settleAndProbeEvidenceInPage, {
+      maxMs,
+      maxFiniteDurationMs: ANIMATION_SETTLE_MAX_FINITE_DURATION_MS,
+    })
+    .catch(() => null);
+  return (
+    state?.settle ?? {
+      waitedMs: 0,
+      timedOut: false,
+      initialCount: 0,
+      pendingCount: 0,
+      pending: [],
+      unavailable: true,
+    }
+  );
+}
+
+/**
+ * Polls an in-page predicate every animation frame until it holds or `maxMs`
+ * elapses, in a single IPC hop. Resolves `true` when the condition was met.
+ */
+async function waitForPageCondition(page, predicate, arg = null, { maxMs = 1_500 } = {}) {
+  return page
+    .waitForFunction(predicate, arg, { timeout: maxMs, polling: "raf" })
+    .then(() => true)
+    .catch(() => false);
+}
+
+/**
+ * `Profile › Files` is ready once the initial asset list has loaded: the
+ * `Add a file` button is enabled, at full effective opacity, with no running
+ * transition on it or its ancestors. Shared by Gate C and the evidence shots.
+ */
+async function waitForProfileFilesReady(page, { maxMs = 2_500 } = {}) {
+  return waitForPageCondition(
+    page,
+    () => {
+      const btn = [...document.querySelectorAll("main button")].find(
+        (el) =>
+          !el.closest('[data-kept-route="hidden"], [inert]') &&
+          /^\s*Add a file\s*$/i.test(el.textContent || ""),
+      );
+      if (!btn || btn.disabled) return false;
+      let effOpacity = 1;
+      for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
+        effOpacity *= Number.parseFloat(getComputedStyle(cur).opacity || "1");
+        const anims = typeof cur.getAnimations === "function" ? cur.getAnimations() : [];
+        if (anims.some((a) => a.playState === "running")) return false;
+      }
+      const btc = getComputedStyle(btn).borderTopColor || "";
+      const alphaMatch = btc.match(/rgba\([^)]+,\s*([0-9.]+)\s*\)/i);
+      if (alphaMatch && Number.parseFloat(alphaMatch[1]) < 0.99) return false;
+      return effOpacity >= 0.995;
+    },
+    null,
+    { maxMs },
+  );
+}
+
+/** Activity drawer is ready once its `Loading activity…` placeholder is gone. */
+async function waitForActivityDrawerLoaded(page, { maxMs = 1_500 } = {}) {
+  return waitForPageCondition(
+    page,
+    () => {
+      const panel = [
+        ...document.querySelectorAll(
+          'section[aria-label="Activity"], [data-overlay-panel][aria-label="Activity"]',
+        ),
+      ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+      if (!panel) return false;
+      return !/Loading activity/i.test(panel.textContent || "");
+    },
+    null,
+    { maxMs },
+  );
+}
+
+/** Assistant panel is docked once its slide-in has brought its right edge on screen. */
+async function waitForAssistantPanelDocked(page, { maxMs = 1_500 } = {}) {
+  return waitForPageCondition(
+    page,
+    () => {
+      const aside = document.querySelector("aside[data-assistant-sidebar]");
+      if (!aside || !(aside.checkVisibility?.() ?? aside.offsetParent !== null)) {
+        return false;
+      }
+      const rect = aside.getBoundingClientRect();
+      return rect.width > 2 && rect.right <= window.innerWidth + 1;
+    },
+    null,
+    { maxMs },
+  );
+}
+
+// The header's Activity tool renders its running count right after the label
+// ("Activity2"). `/^Activity\b/` rejects that text, so the drawer checks and
+// shots were silently skipped whenever any background work was running.
+const ACTIVITY_TOOL_TEXT_PATTERN = /^Activity(?![a-z])/i;
+
+const BROWSER_PEEK_OPEN_SELECTOR =
+  '.browser-peek-backdrop, [role="dialog"][aria-modal="true"].browser-peek';
+
+async function isBrowserPeekOpen(page) {
+  return page
+    .evaluate(
+      (selector) =>
+        [...document.querySelectorAll(selector)].some(
+          (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+        ),
+      BROWSER_PEEK_OPEN_SELECTOR,
+    )
+    .catch(() => false);
+}
+
+/**
+ * Closes Browser peek the way a person does: Escape. While the peek is open
+ * its backdrop covers the header and the header itself is `inert`, so clicking
+ * the header's `Browser` toggle can only time out. Escape closes one layer at a
+ * time (password panel, import panel, menu, then the peek), hence the retries.
+ * The toggle is clicked only if the peek somehow survives Escape.
+ */
+async function closeBrowserPeek(page, toggle = null) {
+  let escapesPressed = 0;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (attempt > 0 && !(await isBrowserPeekOpen(page))) break;
+    await page.keyboard.press("Escape").catch(() => {});
+    escapesPressed += 1;
+    await waitForPageCondition(
+      page,
+      (selector) =>
+        ![...document.querySelectorAll(selector)].some(
+          (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+        ),
+      BROWSER_PEEK_OPEN_SELECTOR,
+      { maxMs: 600 },
+    );
+  }
+  let usedToggle = false;
+  if (toggle && (await isBrowserPeekOpen(page))) {
+    usedToggle = true;
+    await toggle.click({ timeout: 1_500 }).catch(() => {});
+  }
+  await waitForAnimationsSettled(page);
+  return {
+    closed: !(await isBrowserPeekOpen(page)),
+    escapesPressed,
+    usedToggle,
+  };
+}
+
+/** URLs currently shown by the window's native `WebContentsView` children. */
+async function readEmbeddedBrowserViewUrls(app, page) {
+  try {
+    const win = await app.browserWindow(page);
+    return await win.evaluate((browserWindow) =>
+      (browserWindow.contentView?.children ?? [])
+        .filter(
+          (child) =>
+            child?.webContents &&
+            child.webContents !== browserWindow.webContents &&
+            !child.webContents.isDestroyed?.(),
+        )
+        .map((child) => child.webContents.getURL()),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Waits for Browser peek's embedded page to finish loading after a navigation
+ * was triggered. The page lives in a native `WebContentsView`, invisible to the
+ * renderer DOM, so its load state is read in the main process. Returns once a
+ * visible view started loading (or changed URL) and finished; gives up after
+ * `graceMs` when nothing started, and after `maxMs` regardless. `null` means
+ * the main process could not be asked.
+ */
+async function waitForEmbeddedBrowserViewLoaded(
+  app,
+  page,
+  { previousUrls = [], graceMs = 650, maxMs = 3_000 } = {},
+) {
+  try {
+    const win = await app.browserWindow(page);
+    return await win.evaluate(
+      async (browserWindow, { knownUrls, grace, max }) => {
+        const started = Date.now();
+        let sawActivity = false;
+        for (;;) {
+          const views = (browserWindow.contentView?.children ?? []).filter(
+            (child) =>
+              child?.webContents &&
+              child.webContents !== browserWindow.webContents &&
+              !child.webContents.isDestroyed?.() &&
+              (typeof child.getVisible !== "function" || child.getVisible()),
+          );
+          const loading = views.some((view) => view.webContents.isLoading());
+          const urls = views.map((view) => view.webContents.getURL());
+          if (loading || urls.some((url) => url && !knownUrls.includes(url))) {
+            sawActivity = true;
+          }
+          const elapsed = Date.now() - started;
+          if (sawActivity && views.length > 0 && !loading) {
+            return { loaded: true, timedOut: false, waitedMs: elapsed, urls };
+          }
+          if (!sawActivity && elapsed >= grace) {
+            return { loaded: false, timedOut: false, waitedMs: elapsed, urls };
+          }
+          if (elapsed >= max) {
+            return { loaded: false, timedOut: true, waitedMs: elapsed, urls };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+      },
+      { knownUrls: previousUrls ?? [], grace: graceMs, max: maxMs },
+    );
+  } catch {
+    return null;
+  }
+}
+
 const SETTINGS_MODAL_SELECTOR =
   '[data-settings-modal], [role="dialog"][aria-label="Settings"]';
 const SETTINGS_SUBNAV_SELECTOR =
   '[data-settings-modal] nav[aria-label="Settings sections"], [role="dialog"][aria-label="Settings"] nav[aria-label="Settings sections"], nav[aria-label="Settings sections"][data-settings-subnav], nav[aria-label="Settings sections"]';
 
+// Called before every navigation step, so it is one renderer hop instead of two
+// locator queries. Same answer as the `:visible` locator it replaces: a Settings
+// popup element is rendered (not `display: none` / `visibility: hidden`) with a
+// non-empty box.
 async function isSettingsModalOpen(page) {
-  return (
-    (await page
-      .locator(`${SETTINGS_MODAL_SELECTOR}`)
-      .filter({ has: page.locator("nav, section, h1, h2, button") })
-      .first()
-      .isVisible()
-      .catch(() => false)) ||
-    (await page
-      .locator('[data-settings-modal]:visible, [role="dialog"][aria-label="Settings"]:visible')
-      .count()
-      .catch(() => 0)) > 0
-  );
+  return page
+    .evaluate(
+      (selector) =>
+        [...document.querySelectorAll(selector)].some((el) => {
+          if (
+            typeof el.checkVisibility === "function" &&
+            !el.checkVisibility({ checkVisibilityCSS: true })
+          ) {
+            return false;
+          }
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        }),
+      SETTINGS_MODAL_SELECTOR,
+    )
+    .catch(() => false);
 }
 
 async function closeSettingsModal(page) {
@@ -1031,6 +1693,56 @@ async function selectSettingsSection(page, label) {
 }
 
 /**
+ * Dispatches a real trusted Chromium pointer click via the cached CDP session
+ * (~15ms) instead of Playwright's ~340ms multi-poll `.click()` actionability
+ * loop, falling back to `locator.click()` whenever the element is obscured or
+ * off-screen.
+ */
+async function fastCdpClick(page, locator, { timeout = 5_000 } = {}) {
+  try {
+    const box = await locator.boundingBox({ timeout: Math.min(timeout, 2_000) });
+    if (box && box.width > 0 && box.height > 0) {
+      const cx = Math.round(box.x + box.width / 2);
+      const cy = Math.round(box.y + box.height / 2);
+      const hittable = await page
+        .evaluate(
+          ({ x, y }) => {
+            if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
+              return false;
+            }
+            const topEl = document.elementFromPoint(x, y);
+            return Boolean(topEl && topEl.closest("button, a, [role='tab'], [role='button'], [role='radio']"));
+          },
+          { x: cx, y: cy },
+        )
+        .catch(() => false);
+      if (hittable) {
+        const cdp = await getCachedCdpSession(page);
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: cx,
+          y: cy,
+          button: "left",
+          clickCount: 1,
+        });
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: cx,
+          y: cy,
+          button: "left",
+          clickCount: 1,
+        });
+        return;
+      }
+    }
+  } catch {
+    /* fall through to Playwright click */
+  }
+  await locator.click({ timeout });
+}
+
+/**
  * Clicks a sidebar/topbar destination button even when it includes live count badges
  * (e.g. "Needs you 5", "Find jobs 204", "Shortlisted 2 to review", "Applications 4 total").
  */
@@ -1051,8 +1763,12 @@ async function navTo(page, name) {
   );
   const button = shellChrome.getByRole("button", { name: pattern }).first();
   await button.waitFor({ state: "visible", timeout: 15_000 });
-  await button.click();
-  await waitForUiSettled(page, { frames: 2 });
+  const alreadyActive =
+    (await button.getAttribute("aria-current").catch(() => null)) === "page";
+  if (!alreadyActive) {
+    await fastCdpClick(page, button, { timeout: 10_000 });
+    await waitForUiSettled(page, { frames: 2 });
+  }
 }
 
 async function setWindowContentSize(app, page, width, height) {
@@ -2248,8 +2964,11 @@ async function resetPrimaryScrollTop(page, { skipResumeDesk = false } = {}) {
 }
 
 /**
- * Resets transient filters, blurs stray focus rings, and closes unintended
- * overlays before capturing clean `evidence-*.png` screenshots.
+ * Resets transient filters, blurs stray focus rings, closes unintended
+ * overlays, and waits for running transitions/animations to finish before
+ * capturing clean `evidence-*.png` screenshots. Returns the in-page state from
+ * `settleAndProbeEvidenceInPage` (`settle`, `viewport`, and, when requested,
+ * `telemetry` and `paintTargets`), or `null` if the page could not be read.
  */
 async function prepareForEvidenceScreenshot(
   page,
@@ -2259,6 +2978,10 @@ async function prepareForEvidenceScreenshot(
     keepHover = false,
     resetApplicationsFilter = false,
     resetSearchInput = false,
+    theme = null,
+    probe = false,
+    collectPaintTargets = false,
+    maxSettleMs = ANIMATION_SETTLE_DEFAULT_MAX_MS,
   } = {},
 ) {
   if (resetApplicationsFilter) {
@@ -2276,34 +2999,33 @@ async function prepareForEvidenceScreenshot(
       }
     }
   }
-  if (!keepOverlay) {
-    await dismissDetailSheetIfCovering(page);
-    await page
-      .evaluate(() => {
-        const tooltip = document.querySelector('[role="tooltip"]');
-        if (tooltip) {
-          document.body.dispatchEvent(
-            new MouseEvent("mousemove", { clientX: 0, clientY: 0, bubbles: true }),
-          );
-        }
-      })
-      .catch(() => {});
-  }
   if (!keepHover) {
     await parkCursorNeutral(page);
   }
-  if (!keepFocus) {
-    await page
-      .evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
+  // One hop: clear tooltip/focus, re-assert the theme, wait for running
+  // transitions/animations to finish, then read the probes for the capture.
+  const settleAndProbe = (detectDetailSheet) =>
+    page
+      .evaluate(settleAndProbeEvidenceInPage, {
+        maxMs: maxSettleMs,
+        maxFiniteDurationMs: ANIMATION_SETTLE_MAX_FINITE_DURATION_MS,
+        detectDetailSheet,
+        dismissTooltip: !keepOverlay,
+        blur: !keepFocus,
+        theme,
+        probe,
+        collectPaintTargets,
       })
-      .catch(() => {});
+      .catch(() => null);
+  let state = await settleAndProbe(!keepOverlay);
+  if (state?.detailSheetCovering) {
+    await dismissDetailSheetIfCovering(page);
+    if (!keepHover) {
+      await parkCursorNeutral(page);
+    }
+    state = await settleAndProbe(false);
   }
-  if (!keepHover || !keepFocus) {
-    await waitForUiSettled(page, { frames: 1 });
-  }
+  return state;
 }
 
 /**
@@ -6399,9 +7121,11 @@ async function readSearchSnapshot(page) {
 
 /**
  * Pure helper computing Gate A's active-load loop ceiling (ms).
- * Keeps `--load-seconds` explicit overrides intact, caps default `--full`
- * to 25s (instead of 75s idle spinning after 48/113 sites finish in ~15-22s),
- * and allows 4s for `fresh-start` onboarding (0 sites).
+ * Keeps `--load-seconds` explicit overrides intact, defaults `fresh-start`
+ * (0 sites, nothing to search) to 4s, and caps default `--full` at 15s of
+ * navigation under a running Search. The focus-theft watch and both dropdown
+ * holds that follow re-start Search whenever it has finished, so they still
+ * run under active load.
  */
 export function computeGateAActiveWindowMs({
   mode = "quick",
@@ -6417,8 +7141,11 @@ export function computeGateAActiveWindowMs({
     const minSeconds = isFreshStart ? 3 : 5;
     return Math.min(Math.max(loadSeconds, minSeconds) * 1000, 90_000);
   }
+  if (isFreshStart) {
+    return 4_000;
+  }
   if (mode === "full") {
-    return Math.min(Math.max(minutes, 1) * 15_000, 25_000);
+    return Math.min(Math.max(minutes, 1) * 15_000, 15_000);
   }
   if (mode === "targeted") {
     return 15_000;
@@ -6428,8 +7155,8 @@ export function computeGateAActiveWindowMs({
 
 /**
  * Pure early-completion predicate for Gate A's `--full` active loop (when
- * `--load-seconds` was not explicitly requested): once at least 16s have
- * elapsed, every screen in `navCycle` has been visited & scrolled twice,
+ * `--load-seconds` was not explicitly requested): once at least 9s have
+ * elapsed, every screen in `navCycle` has been visited & scrolled under load,
  * workload was observed running (or fresh-start), AND Search has finished,
  * avoid idle-spinning the remaining budget.
  */
@@ -6445,8 +7172,8 @@ export function shouldStopGateALoopEarly({
 } = {}) {
   if (mode !== "full" || loadSecondsExplicit) return false;
   return Boolean(
-    elapsedMs >= 16_000 &&
-      cycleIdx >= Math.max(1, navCycleLength) * 2 &&
+    elapsedMs >= 9_000 &&
+      cycleIdx >= Math.max(1, navCycleLength) &&
       (workloadObservedRunning || isFreshStart) &&
       !searchRunning,
   );
@@ -7352,7 +8079,11 @@ export async function runGateA_ActiveLoad({
 
   const interactionP95Ms = p95(rendererMetrics.durations);
 
-  const ioAfter = await sampleProcessIoAndResponding(pid);
+  // Two independent read-only OS samples; on Windows each spawns PowerShell.
+  const [ioAfter, settledMem] = await Promise.all([
+    sampleProcessIoAndResponding(pid),
+    sampleProcessTreeMetrics(app, pid),
+  ]);
   const diskReadDeltaBytes =
     ioBefore.diskReadStatus === "measured" &&
     ioAfter.diskReadStatus === "measured" &&
@@ -7364,7 +8095,6 @@ export async function runGateA_ActiveLoad({
     diskReadDeltaBytes !== null
       ? Math.round((diskReadDeltaBytes / (1024 * 1024)) * 10) / 10
       : "unavailable";
-  const settledMem = await sampleProcessTreeMetrics(app, pid);
   if (settledMem.workingSetMB) {
     peakWorkingSetMB = Math.max(peakWorkingSetMB, settledMem.workingSetMB);
   }
@@ -7712,6 +8442,7 @@ export async function runGateB_ControlCrawler({
 
     // On synthetic seed, start the approved slowgrove replica job right now so Applying has a live
     // queued/running row when we inspect it (never already drained during Gate A).
+    let applyRequested = false;
     if (isSyntheticSeed && seedInfo?.applyingJobId) {
       await page
         .evaluate(async (jobId) => {
@@ -7720,16 +8451,54 @@ export async function runGateB_ControlCrawler({
           });
         }, seedInfo.applyingJobId)
         .catch(() => {});
-      await page.waitForTimeout(600);
+      applyRequested = true;
+      // Wait for the Applying filter to exist rather than sleeping a fixed 600ms.
+      await page
+        .locator("main button:visible")
+        .filter({ hasText: /^Applying(?:\s*\d+)?$/i })
+        .first()
+        .waitFor({ state: "visible", timeout: 2_000 })
+        .catch(() => {});
     }
 
     const hasApplyingChip = await ensureApplyingChip();
 
     const rowLocator = page.locator("main [data-list-row-id]:visible");
+    if (applyRequested && hasApplyingChip) {
+      // ...and for the queued/running row itself to reach the list.
+      await rowLocator
+        .first()
+        .waitFor({ state: "visible", timeout: 2_000 })
+        .catch(() => {});
+    }
     const hasApplyingRow = hasApplyingChip && (await rowLocator.count()) > 0;
 
     if (hasApplyingRow) {
       await rowLocator.first().click();
+      if (applyRequested) {
+        // The row was started moments ago: give its detail the time the old
+        // fixed sleep gave it to expose both controls, ending early once it has.
+        await waitForPageCondition(
+          page,
+          () => {
+            const main = document.querySelector("main");
+            if (!main) return false;
+            const shown = (el) =>
+              !el.closest('[data-kept-route="hidden"]') &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null);
+            const buttons = [...main.querySelectorAll("button")].filter(shown);
+            const hasResume =
+              [...main.querySelectorAll("[data-open-resume]")].some(shown) ||
+              buttons.some((b) => /^Resume$/i.test((b.innerText || "").trim()));
+            const hasOpenBrowser =
+              [...main.querySelectorAll("[data-open-browser]")].some(shown) ||
+              buttons.some((b) => /Open browser/i.test(b.innerText || ""));
+            return hasResume && hasOpenBrowser;
+          },
+          null,
+          { maxMs: 1_200 },
+        );
+      }
       await waitForUiSettled(page, { frames: 2 });
       const hasResume =
         (await page.locator("main [data-open-resume]:visible").count()) > 0 ||
@@ -7814,9 +8583,33 @@ export async function runGateB_ControlCrawler({
         (await singularSkipBtn.count().catch(() => 0)) > 0 &&
         (await singularSkipBtn.isVisible().catch(() => false))
       ) {
+        const readOpenNeedsYouCount = () =>
+          page
+            .evaluate(async () => {
+              const res = await window.nestor?.jobFinder?.listNeedsYou?.({});
+              const items = res?.items ?? res?.tasks ?? null;
+              return Array.isArray(items) ? items.length : null;
+            })
+            .catch(() => null);
+        const openCountBeforeSkip = await readOpenNeedsYouCount();
         await singularSkipBtn.click({ timeout: 5_000 });
         skipExercised = true;
-        await page.waitForTimeout(550);
+        // Wait for the skip status copy (clean or ungrammatical) to render.
+        await waitForPageCondition(
+          page,
+          () => {
+            const text = document.body?.innerText || "";
+            return (
+              /Skipped\s+(?:1\s+application|1\s+job|this\s+job)/i.test(text) ||
+              /1 application is left as they are|\b1 applications\b|\b1 jobs\b|\b1 application were\b/i.test(
+                text,
+              )
+            );
+          },
+          null,
+          { maxMs: 1_500 },
+        );
+        const openCountAfterSkip = await readOpenNeedsYouCount();
         const afterSkipText = await page.locator("body").innerText().catch(() => "");
         if (badGrammarRe.test(afterSkipText)) {
           hasBadGrammar = true;
@@ -7849,7 +8642,37 @@ export async function runGateB_ControlCrawler({
           undoClicked = true;
         }
         if (undoClicked) {
-          await page.waitForTimeout(650);
+          if (
+            typeof openCountBeforeSkip === "number" &&
+            typeof openCountAfterSkip === "number" &&
+            openCountAfterSkip < openCountBeforeSkip
+          ) {
+            // Undo is done once the skipped job's open tasks are back.
+            await page
+              .evaluate(
+                async ({ expected, maxMs }) => {
+                  const started = performance.now();
+                  for (;;) {
+                    const res = await window.nestor?.jobFinder?.listNeedsYou?.({});
+                    const items = res?.items ?? res?.tasks ?? [];
+                    if (
+                      items.length >= expected ||
+                      performance.now() - started >= maxMs
+                    ) {
+                      return items.length;
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 40));
+                  }
+                },
+                { expected: openCountBeforeSkip, maxMs: 2_000 },
+              )
+              .catch(() => null);
+            await waitForAnimationsSettled(page);
+          } else {
+            // Skip left the open-task count unchanged, so there is nothing to
+            // observe for the restore: keep the fixed settle.
+            await page.waitForTimeout(650);
+          }
         }
       }
     }
@@ -7957,7 +8780,30 @@ export async function runGateB_ControlCrawler({
         if ((await saveBtn.count()) > 0 && (await saveBtn.isVisible())) {
           await saveBtn.click();
           saveClicked = true;
-          await page.waitForTimeout(550);
+          if (openBefore.some((t) => /valid work authorization in the EU/i.test(t.prompt))) {
+            // Saved once the EU task has closed, or the UI has rejected the answer.
+            await page
+              .evaluate(async (maxMs) => {
+                const started = performance.now();
+                for (;;) {
+                  if (/not a valid answer/i.test(document.body?.innerText || "")) {
+                    return "rejected";
+                  }
+                  const res = await window.nestor?.jobFinder?.listNeedsYou?.({});
+                  const items = res?.items ?? res?.tasks ?? [];
+                  const stillOpen = items.some((t) =>
+                    /valid work authorization in the EU/i.test(t.prompt ?? ""),
+                  );
+                  if (!stillOpen) return "closed";
+                  if (performance.now() - started >= maxMs) return "timeout";
+                  await new Promise((resolve) => setTimeout(resolve, 40));
+                }
+              }, 2_000)
+              .catch(() => null);
+            await waitForAnimationsSettled(page);
+          } else {
+            await page.waitForTimeout(550);
+          }
         }
 
         const afterText = await page.locator("body").innerText().catch(() => "");
@@ -15311,7 +16157,7 @@ export async function runGateC_GeometryVisual({
       ) {
         const activityBtn = page
           .locator('header:not(main header) button:visible, aside button:visible')
-          .filter({ hasText: /^Activity\b/i })
+          .filter({ hasText: ACTIVITY_TOOL_TEXT_PATTERN })
           .first();
         if ((await activityBtn.count().catch(() => 0)) > 0) {
           await activityBtn.click({ timeout: 5_000 }).catch(() => {});
@@ -15693,30 +16539,7 @@ export async function runGateC_GeometryVisual({
         for (const sub of profileSubTabs) {
           if (await clickProfileTab(page, sub.pattern)) {
             if (sub.label === "Files") {
-              await page
-                .waitForFunction(
-                  () => {
-                    const btn = [...document.querySelectorAll("main button")].find(
-                      (el) =>
-                        !el.closest('[data-kept-route="hidden"], [inert]') &&
-                        /^\s*Add a file\s*$/i.test(el.textContent || ""),
-                    );
-                    if (!btn || btn.disabled) return false;
-                    let effOpacity = 1;
-                    for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
-                      effOpacity *= Number.parseFloat(getComputedStyle(cur).opacity || "1");
-                      const anims = typeof cur.getAnimations === "function" ? cur.getAnimations() : [];
-                      if (anims.some((a) => a.playState === "running")) return false;
-                    }
-                    const btc = getComputedStyle(btn).borderTopColor || "";
-                    const alphaMatch = btc.match(/rgba\([^)]+,\s*([0-9.]+)\s*\)/i);
-                    if (alphaMatch && Number.parseFloat(alphaMatch[1]) < 0.99) return false;
-                    return effOpacity >= 0.995;
-                  },
-                  null,
-                  { timeout: 2_500 },
-                )
-                .catch(() => {});
+              await waitForProfileFilesReady(page);
             }
             await waitForUiSettled(page, { frames: 2 });
             const subLabel = `Profile:${sub.label}`;
@@ -16245,7 +17068,7 @@ export async function runGateC_GeometryVisual({
       if (hasArea("shell")) {
         const activityBtn = page
           .locator('header:not(main header) button:visible, aside button:visible')
-          .filter({ hasText: /^Activity\b/i })
+          .filter({ hasText: ACTIVITY_TOOL_TEXT_PATTERN })
           .first();
         if ((await activityBtn.count().catch(() => 0)) > 0) {
           await activityBtn.click({ timeout: 5_000 }).catch(() => {});
@@ -16729,7 +17552,7 @@ export async function runGateC_GeometryVisual({
       if (crossScreenSnapshot.shortlistedTotal === 0) {
         const actBtn = page
           .locator('header:not(main header) button:visible, aside button:visible')
-          .filter({ hasText: /^Activity\b/i })
+          .filter({ hasText: ACTIVITY_TOOL_TEXT_PATTERN })
           .first();
         if ((await actBtn.count().catch(() => 0)) > 0) {
           await actBtn.click({ timeout: 3_000 }).catch(() => {});
@@ -17221,7 +18044,7 @@ async function setEvidenceTheme(app, page, mode) {
         }
       })
       .catch(() => {});
-    await waitForUiSettled(page, { frames: 2 });
+    await waitForAnimationsSettled(page);
     return;
   }
 
@@ -17247,7 +18070,9 @@ async function setEvidenceTheme(app, page, mode) {
       document.documentElement.style.colorScheme = nextTheme;
     }, mode)
     .catch(() => {});
-  await waitForUiSettled(page, { frames: 2 });
+  // Theme tokens fade over ~150ms: let every colour transition finish so no
+  // dark/light shot is captured mid-fade.
+  await waitForAnimationsSettled(page);
 }
 
 /**
@@ -17287,7 +18112,7 @@ async function clickProfileTab(page, pattern) {
     .or(page.locator("main").getByRole("button", { name: pattern }))
     .first();
   if ((await tab.count().catch(() => 0)) > 0 && (await tab.isVisible().catch(() => false))) {
-    await tab.click({ timeout: 5_000 }).catch(() => {});
+    await fastCdpClick(page, tab, { timeout: 5_000 }).catch(() => {});
     await waitForUiSettled(page, { frames: 2 });
     return true;
   }
@@ -17346,14 +18171,14 @@ export async function captureOnboardingInitialEvidence({
       await waitForUiSettled(page, { frames: 2 });
     }
   }
-  await parkCursorNeutral(page);
-  await waitForUiSettled(page, { frames: 2 });
-  const measuredViewport = await page
-    .evaluate(() => ({
-      w: Math.round(window.innerWidth || 0),
-      h: Math.round(window.innerHeight || 0),
-    }))
-    .catch(() => null);
+  // Park the cursor, then wait for the setup screen's entrance transitions to
+  // finish (and read the real viewport) in one hop before capturing Day 1.
+  const prep = await prepareForEvidenceScreenshot(page, {
+    keepFocus: true,
+    keepOverlay: true,
+    theme: "light",
+  });
+  const measuredViewport = prep?.viewport ?? null;
   const actualViewport =
     measuredViewport && measuredViewport.w > 0 && measuredViewport.h > 0
       ? `${measuredViewport.w}x${measuredViewport.h}`
@@ -17362,7 +18187,9 @@ export async function captureOnboardingInitialEvidence({
     screenshotsDir,
     `evidence-onboarding-initial-${actualViewport}.png`,
   );
-  const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+  const pngBuf = await captureWindowPngBuffer(app, page, {
+    cursorAlreadyParked: true,
+  }).catch(() => null);
   if (pngBuf) {
     writeFileSync(absPath, pngBuf);
   } else {
@@ -17422,19 +18249,9 @@ export async function captureRealProfileRestingEvidence({
     theme = "light",
     keepOverlay = false,
   }) => {
-    await prepareForEvidenceScreenshot(page, { keepOverlay });
-    await page
-      .evaluate((t) => {
-        document.documentElement.dataset.theme = t;
-        document.documentElement.style.colorScheme = t;
-      }, theme)
-      .catch(() => {});
-    const measuredViewport = await page
-      .evaluate(() => ({
-        w: Math.round(window.innerWidth || 0),
-        h: Math.round(window.innerHeight || 0),
-      }))
-      .catch(() => null);
+    // Theme re-assert, animation settle and viewport read share one hop.
+    const prep = await prepareForEvidenceScreenshot(page, { keepOverlay, theme });
+    const measuredViewport = prep?.viewport ?? null;
     const actualViewport =
       measuredViewport && measuredViewport.w > 0 && measuredViewport.h > 0
         ? `${measuredViewport.w}x${measuredViewport.h}`
@@ -17444,7 +18261,9 @@ export async function captureRealProfileRestingEvidence({
         ? fileName.replace("1280x720", actualViewport)
         : fileName;
     const absPath = path.join(screenshotsDir, effectiveFileName);
-    const pngBuf = await captureWindowPngBuffer(app, page).catch(() => null);
+    const pngBuf = await captureWindowPngBuffer(app, page, {
+      cursorAlreadyParked: true,
+    }).catch(() => null);
     let fileBytes = pngBuf;
     if (pngBuf) {
       pendingPngWrites.push(writeFileAsync(absPath, pngBuf));
@@ -17669,40 +18488,20 @@ export async function captureFullVisualEvidence({
   const records = [];
   const pendingPngWrites = [];
 
-  const collectVisualTelemetry = async () =>
-    page
-      .evaluate(() => {
-        const vh = window.innerHeight || 720;
-        const isVis = (el) =>
-          Boolean(
-            el &&
-              !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
-              (el.checkVisibility?.() ?? el.offsetParent !== null),
-          );
-        const warningEls = [
-          ...document.querySelectorAll(
-            '[role="alert"], [data-shortlist-eligibility], [data-apply-failed], [data-aggressive-approval-banner], [data-employer-needs-you-callout], [data-resume-stale-banner], [data-companion-update-banner]',
-          ),
-        ].filter(isVis);
-        const topHeader = document.querySelector("header:not(main header)");
-        const headerBottom = topHeader && isVis(topHeader) ? topHeader.getBoundingClientRect().bottom : 0;
-        let topBannerHeight = 0;
-        for (const el of warningEls) {
-          const r = el.getBoundingClientRect();
-          if (r.top < vh * 0.55 && r.height > 0 && r.height < vh * 0.5) {
-            topBannerHeight += r.height;
-          }
+  const DEFAULT_VISUAL_TELEMETRY = { warningSurfaceCount: 0, chromeHeightPct: 0 };
+  // Only attached to a record when a shot had to be taken with a transition
+  // still running, so the council can tell which captures were not at rest.
+  const describeUnsettledAnimations = (settle) =>
+    settle?.timedOut
+      ? {
+          animationSettle: {
+            timedOut: true,
+            waitedMs: settle.waitedMs,
+            pendingCount: settle.pendingCount,
+            pending: settle.pending,
+          },
         }
-        const chromeHeightPct = Math.min(
-          100,
-          Math.round(((headerBottom + topBannerHeight) / Math.max(1, vh)) * 1000) / 10,
-        );
-        return {
-          warningSurfaceCount: warningEls.length,
-          chromeHeightPct,
-        };
-      })
-      .catch(() => ({ warningSurfaceCount: 0, chromeHeightPct: 0 }));
+      : {};
 
   const recordShot = async ({
     id,
@@ -17721,29 +18520,23 @@ export async function captureFullVisualEvidence({
     useCompositorCapture = false,
     extra = null,
   }) => {
-    await prepareForEvidenceScreenshot(page, {
+    // One renderer hop after any filter/overlay cleanup: re-assert the theme (a
+    // kept route may have reset it), wait for running transitions/animations to
+    // finish, then read visual telemetry, the real viewport and paint targets.
+    const prep = await prepareForEvidenceScreenshot(page, {
       keepFocus,
       keepOverlay,
       keepHover,
       resetApplicationsFilter,
       resetSearchInput,
+      theme,
+      probe: true,
+      collectPaintTargets: module === "job-finder",
     });
-    // Re-assert theme attribute right before capture in case a kept route reset it
-    await page
-      .evaluate((t) => {
-        document.documentElement.dataset.theme = t;
-        document.documentElement.style.colorScheme = t;
-      }, theme)
-      .catch(() => {});
-    const visualTelemetry = await collectVisualTelemetry();
-    // Measure actual rendered logical viewport (e.g., macOS menu bar can cap
-    // a requested 1440x900 window to 1440x843) so manifests AND filenames never mislabel sizes.
-    const measuredViewport = await page
-      .evaluate(() => ({
-        w: Math.round(window.innerWidth || 0),
-        h: Math.round(window.innerHeight || 0),
-      }))
-      .catch(() => null);
+    const visualTelemetry = prep?.telemetry ?? DEFAULT_VISUAL_TELEMETRY;
+    // Actual rendered logical viewport (e.g., macOS menu bar can cap a requested
+    // 1440x900 window to 1440x843) so manifests AND filenames never mislabel sizes.
+    const measuredViewport = prep?.viewport ?? null;
     const actualViewport =
       measuredViewport && measuredViewport.w > 0 && measuredViewport.h > 0
         ? `${measuredViewport.w}x${measuredViewport.h}`
@@ -17756,8 +18549,11 @@ export async function captureFullVisualEvidence({
     const absPath = path.join(screenshotsDir, effectiveFileName);
     const pngBuf = await (
       useCompositorCapture
-        ? captureCompositorWindowPngBuffer(app, page, { keepHover })
-        : captureWindowPngBuffer(app, page, { keepHover })
+        ? captureCompositorWindowPngBuffer(app, page, {
+            keepHover,
+            cursorAlreadyParked: true,
+          })
+        : captureWindowPngBuffer(app, page, { keepHover, cursorAlreadyParked: true })
     ).catch(() => null);
     let fileBytes = pngBuf;
     if (pngBuf) {
@@ -17771,122 +18567,35 @@ export async function captureFullVisualEvidence({
     if (fileBytes) {
       const sha256 = createHash("sha256").update(fileBytes).digest("hex");
       let paintAudit = null;
-      if (pngBuf && module === "job-finder") {
-        const paintTargets = await page
-          .evaluate(() => {
-            const main = document.querySelector("main");
-            if (!main) return null;
-            const panes = [...main.querySelectorAll("section")].filter(
-              (el) =>
-                el.classList.contains("group/list") &&
-                !el.closest('[data-kept-route="hidden"], [inert]') &&
-                (el.checkVisibility?.() ?? el.offsetParent !== null),
-            );
-            if (panes.length === 0) return null;
-            const vw = window.innerWidth || 1280;
-            const vh = window.innerHeight || 720;
-            const targets = [];
-            for (const pane of panes) {
-              for (const bar of pane.querySelectorAll("[data-list-status]")) {
-                if (!(bar.checkVisibility?.() ?? bar.offsetParent !== null)) continue;
-                const txt = (bar.textContent || "").trim();
-                if (!txt) continue;
-                const r = bar.getBoundingClientRect();
-                const w = Math.round(Math.min(vw, r.right) - Math.max(0, r.left));
-                const h = Math.round(Math.min(vh, r.bottom) - Math.max(0, r.top));
-                if (w >= 20 && h >= 12) {
-                  const textSampleWidth = Math.min(
-                    w,
-                    Math.max(160, txt.length * 18),
-                  );
-                  targets.push({
-                    kind: "list_status_header",
-                    textPreview: txt.replace(/\s+/g, " ").slice(0, 60),
-                    rect: { x: Math.round(Math.max(0, r.left)), y: Math.round(Math.max(0, r.top)), width: textSampleWidth, height: h },
-                  });
-                }
-              }
-              const allDomRows = [...pane.querySelectorAll("[data-list-row-id]:not([data-exiting])")];
-              const scrollRegion = pane.querySelector("[data-list-scroll-region]");
-              if (allDomRows.length > 0 && scrollRegion) {
-                const sr = scrollRegion.getBoundingClientRect();
-                if (sr.height < 48) {
-                  targets.push({
-                    kind: "collapsed_scroll_region",
-                    textPreview: `${allDomRows.length} DOM rows in ${Math.round(sr.height)}px scroll region`,
-                    rect: { x: Math.round(Math.max(0, sr.left)), y: Math.round(Math.max(0, sr.top)), width: Math.max(0, Math.round(sr.width)), height: Math.max(0, Math.round(sr.height)) },
-                  });
-                }
-              }
-              let rowsAdded = 0;
-              for (const row of allDomRows) {
-                if (rowsAdded >= 2) break;
-                if (!(row.checkVisibility?.() ?? row.offsetParent !== null)) continue;
-                const txt = (row.textContent || "").trim();
-                if (!txt) continue;
-                const r = row.getBoundingClientRect();
-                let top = Math.max(0, r.top);
-                let bottom = Math.min(vh, r.bottom);
-                let left = Math.max(0, r.left);
-                let right = Math.min(vw, r.right);
-                for (let cur = row.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
-                  const st = getComputedStyle(cur);
-                  if (/(hidden|clip|auto|scroll)/.test(st.overflowY)) {
-                    const pr = cur.getBoundingClientRect();
-                    top = Math.max(top, pr.top);
-                    bottom = Math.min(bottom, pr.bottom);
-                  }
-                  if (/(hidden|clip|auto|scroll)/.test(st.overflowX)) {
-                    const pr = cur.getBoundingClientRect();
-                    left = Math.max(left, pr.left);
-                    right = Math.min(right, pr.right);
-                  }
-                }
-                const w = Math.round(right - left);
-                const h = Math.round(bottom - top);
-                if (w >= 40 && h >= 24) {
-                  rowsAdded += 1;
-                  targets.push({
-                    kind: "list_row",
-                    rowId: row.getAttribute("data-list-row-id"),
-                    textPreview: txt.replace(/\s+/g, " ").slice(0, 60),
-                    rect: { x: Math.round(left), y: Math.round(top), width: w, height: h },
-                  });
-                }
-              }
-            }
-            return { vw, vh, targets };
-          })
-          .catch(() => null);
-        if (paintTargets && paintTargets.targets.length > 0) {
-          const decodedPng = decodePngForTargets(
-            pngBuf,
-            paintTargets.targets,
-            paintTargets.vh,
-          );
-          const blankRegions = [];
-          for (const t of paintTargets.targets) {
-            const p = checkRegionPainted(pngBuf, t.rect, {
-              viewportWidth: paintTargets.vw,
-              viewportHeight: paintTargets.vh,
-              decodedPng,
+      const paintTargets = pngBuf && module === "job-finder" ? prep?.paintTargets : null;
+      if (paintTargets && paintTargets.targets.length > 0) {
+        const decodedPng = decodePngForTargets(
+          pngBuf,
+          paintTargets.targets,
+          paintTargets.vh,
+        );
+        const blankRegions = [];
+        for (const t of paintTargets.targets) {
+          const p = checkRegionPainted(pngBuf, t.rect, {
+            viewportWidth: paintTargets.vw,
+            viewportHeight: paintTargets.vh,
+            decodedPng,
+          });
+          if (!p.painted) {
+            blankRegions.push({
+              kind: t.kind,
+              rowId: t.rowId ?? null,
+              textPreview: t.textPreview,
+              nonFlatRatio: p.nonFlatRatio,
+              reason: p.reason,
             });
-            if (!p.painted) {
-              blankRegions.push({
-                kind: t.kind,
-                rowId: t.rowId ?? null,
-                textPreview: t.textPreview,
-                nonFlatRatio: p.nonFlatRatio,
-                reason: p.reason,
-              });
-            }
           }
-          paintAudit = {
-            regionsChecked: paintTargets.targets.length,
-            blankCount: blankRegions.length,
-            ...(blankRegions.length > 0 ? { blankRegions } : {}),
-          };
         }
+        paintAudit = {
+          regionsChecked: paintTargets.targets.length,
+          blankCount: blankRegions.length,
+          ...(blankRegions.length > 0 ? { blankRegions } : {}),
+        };
       }
       records.push({
         id,
@@ -17905,6 +18614,7 @@ export async function captureFullVisualEvidence({
         bytes: fileBytes.length,
         sha256,
         visualTelemetry,
+        ...describeUnsettledAnimations(prep?.settle),
         ...(paintAudit ? { paintAudit } : {}),
         ...(extra ? extra : {}),
       });
@@ -18290,11 +19000,12 @@ export async function captureFullVisualEvidence({
 
       const activityBtn = page
         .locator('header:not(main header) button:visible, aside button:visible')
-        .filter({ hasText: /^Activity\b/i })
+        .filter({ hasText: ACTIVITY_TOOL_TEXT_PATTERN })
         .first();
       if ((await activityBtn.count().catch(() => 0)) > 0) {
         await activityBtn.click({ timeout: 5_000 }).catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
+        // The feed is lazy-loaded: wait for "Loading activity…" to clear.
+        await waitForActivityDrawerLoaded(page);
         await recordShot({
           id: "shell-activity-drawer-1280x720",
           area: "shell",
@@ -18320,8 +19031,15 @@ export async function captureFullVisualEvidence({
           .filter({ hasText: /^Open listing$/i })
           .first();
         if ((await openListingBtn.count().catch(() => 0)) > 0) {
+          const urlsBeforeOpen = await readEmbeddedBrowserViewUrls(app, page);
           await openListingBtn.click({ timeout: 3_000 }).catch(() => {});
-          await page.waitForTimeout(650);
+          // Wait for the listing to finish loading in the embedded browser.
+          const listingLoad = await waitForEmbeddedBrowserViewLoaded(app, page, {
+            previousUrls: urlsBeforeOpen ?? [],
+          });
+          if (!listingLoad) {
+            await page.waitForTimeout(650);
+          }
           openedListing = true;
         }
       }
@@ -18345,10 +19063,7 @@ export async function captureFullVisualEvidence({
           keepOverlay: true,
           useCompositorCapture: true,
         });
-        await browserBtn.click({ timeout: 5_000 }).catch(async () => {
-          await page.keyboard.press("Escape").catch(() => {});
-        });
-        await waitForUiSettled(page, { frames: 2 });
+        await closeBrowserPeek(page, browserBtn);
         await navTo(page, "Home").catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
       }
@@ -18441,8 +19156,8 @@ export async function captureFullVisualEvidence({
         screenshotsDir,
         "evidence-find-jobs-scrolled-1280x720.png",
       );
-      await prepareForEvidenceScreenshot(page);
-      const scrolledTelemetry = await collectVisualTelemetry();
+      const scrolledPrep = await prepareForEvidenceScreenshot(page, { probe: true });
+      const scrolledTelemetry = scrolledPrep?.telemetry ?? DEFAULT_VISUAL_TELEMETRY;
       await captureWindowPng(app, page, scrolledFindPath).catch(() => {});
       const scrolledFindBytes = existsSync(scrolledFindPath)
         ? readFileSync(scrolledFindPath)
@@ -19065,6 +19780,8 @@ export async function captureFullVisualEvidence({
         });
       }
       if (await clickProfileTab(page, /^Files$/i)) {
+        // The asset list loads after the tab mounts; capture the loaded state.
+        await waitForProfileFilesReady(page);
         await recordShot({
           id: "profile-files-1280x720",
           area: "profile",
@@ -19234,7 +19951,8 @@ export async function captureFullVisualEvidence({
         for (const [w, h] of viewports) {
           await setWindowContentSize(app, page, w, h);
           await resetPrimaryScrollTop(page);
-          await waitForUiSettled(page, { frames: 2 });
+          // The docked panel slides in from the right: wait until it is fully on screen.
+          await waitForAssistantPanelDocked(page);
           await recordShot({
             id: `assistant-open-${w}x${h}`,
             area: "assistant",
@@ -19404,13 +20122,16 @@ export async function captureFullVisualEvidence({
               document.documentElement.dataset.theme = t;
               document.documentElement.style.colorScheme = t;
             }, theme);
-            await waitForUiSettled(popup, { frames: 2 });
+            await waitForAnimationsSettled(popup);
             const fileName = `evidence-live-assistant-popup${theme === "dark" ? "-dark" : ""}.png`;
             const absPath = path.join(screenshotsDir, fileName);
             const popupBuf = await captureWindowPngBuffer(app, popup, {
               keepHover: true,
               timeoutMs: 3_000,
               skipPlaywrightFallback: true,
+              // Two shots of a small separate native window: keep Electron's
+              // own capture, which is what this window was always graded on.
+              preferCdp: false,
             });
             pendingPngWrites.push(writeFileAsync(absPath, popupBuf));
             const size = await popup.evaluate(() => `${innerWidth}x${innerHeight}`);
@@ -19963,7 +20684,9 @@ export async function captureFullVisualEvidence({
           { re: /^Answers$/i, id: "profile-answers-dark-1280x720", state: "answers-dark-mode" },
         ]) {
           if (await clickProfileTab(page, tab.re)) {
-            await waitForUiSettled(page, { frames: 2 });
+            if (tab.id === "profile-files-dark-1280x720") {
+              await waitForProfileFilesReady(page);
+            }
             await recordShot({
               id: tab.id,
               area: "profile",
@@ -20061,11 +20784,11 @@ export async function captureFullVisualEvidence({
 
       const actDarkBtn = page
         .locator('header:not(main header) button:visible, aside button:visible')
-        .filter({ hasText: /^Activity\b/i })
+        .filter({ hasText: ACTIVITY_TOOL_TEXT_PATTERN })
         .first();
       if ((await actDarkBtn.count().catch(() => 0)) > 0) {
         await actDarkBtn.click({ timeout: 3_000 }).catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
+        await waitForActivityDrawerLoaded(page);
         await recordShot({
           id: "shell-activity-drawer-dark-1280x720",
           area: "shell",
@@ -20120,10 +20843,7 @@ export async function captureFullVisualEvidence({
           keepOverlay: true,
           useCompositorCapture: true,
         });
-        await browserDarkBtn.click({ timeout: 3_000 }).catch(async () => {
-          await page.keyboard.press("Escape").catch(() => {});
-        });
-        await waitForUiSettled(page, { frames: 2 });
+        await closeBrowserPeek(page, browserDarkBtn);
       }
     }
 
@@ -20155,7 +20875,7 @@ export async function captureFullVisualEvidence({
             }
           })
           .catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
+        await waitForAssistantPanelDocked(page);
         await recordShot({
           id: "assistant-dark-1280x720",
           area: "assistant",
@@ -21952,8 +22672,32 @@ export async function runGateF_ShellAndCompanion({
           });
           pairedBrowserId = staleClient.browserId;
 
-          // Wait briefly for relay status propagation + React banner render
-          await page.waitForTimeout(500);
+          // Wait for the relay to report the stale browser as connected instead
+          // of sleeping a fixed 500ms (the banner render is awaited below).
+          await page
+            .evaluate(
+              async ({ browserId, buildId, maxMs }) => {
+                const started = performance.now();
+                for (;;) {
+                  const st = await window.nestor.browser.companion.getStatus();
+                  const ready = st?.pairedBrowsers?.some(
+                    (b) =>
+                      b.id === browserId &&
+                      b.connected &&
+                      b.extensionBuildId === buildId &&
+                      b.updateRequired === true,
+                  );
+                  if (ready || performance.now() - started >= maxMs) return Boolean(ready);
+                  await new Promise((resolve) => setTimeout(resolve, 40));
+                }
+              },
+              {
+                browserId: pairedBrowserId,
+                buildId: staleCfg?.extensionBuildId ?? "stale-000",
+                maxMs: 2_000,
+              },
+            )
+            .catch(() => false);
           const afterStatus = await page.evaluate(async () => {
             return await window.nestor.browser.companion.getStatus();
           });
@@ -21968,6 +22712,21 @@ export async function runGateF_ShellAndCompanion({
           );
 
           await navTo(page, "Home").catch(() => {});
+          if (staleConnected) {
+            // The banner follows the relay status event; wait for it to render.
+            await waitForPageCondition(
+              page,
+              () =>
+                [...document.querySelectorAll("[data-companion-update-banner]")].some(
+                  (el) =>
+                    !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+                    (el.checkVisibility?.() ?? el.offsetParent !== null) &&
+                    /Nestor Companion/i.test(el.innerText || el.textContent || ""),
+                ),
+              null,
+              { maxMs: 1_500 },
+            );
+          }
           await waitForUiSettled(page, { frames: 2 });
           staleBannerVisible = await page
             .evaluate(() => {
@@ -22542,7 +23301,28 @@ export async function runGateF_RestartPersistence({
         await firstDismiss.innerText().catch(() => "Dismiss")
       ).trim();
       await firstDismiss.click({ timeout: 5_000 }).catch(() => {});
-      await p.waitForTimeout(600);
+      // Dismissed once the notice has left the screen. The saves that follow
+      // (Profile autosave wait, pre-close settle) still give the write its time.
+      const leftScreen = await waitForPageCondition(
+        p,
+        (before) => {
+          const shown = (el) =>
+            !el.closest('[data-kept-route="hidden"]') &&
+            (el.checkVisibility?.() ?? el.offsetParent !== null);
+          const count = [...document.querySelectorAll("main button")].filter(
+            (el) =>
+              shown(el) &&
+              (/^Dismiss/.test(el.getAttribute("aria-label") || "") ||
+                /^Dismiss(?:\s+for\s+now)?$/i.test((el.innerText || "").trim())),
+          ).length;
+          return count < before;
+        },
+        countBefore,
+        { maxMs: 1_500 },
+      );
+      if (leftScreen) {
+        await waitForAnimationsSettled(p);
+      }
       return {
         screen: screenName,
         label: ariaLabel || textLabel || "Dismiss",

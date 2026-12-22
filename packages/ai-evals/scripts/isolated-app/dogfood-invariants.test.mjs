@@ -33,11 +33,15 @@ import {
 import {
   DOGFOOD_INVARIANT_IDS,
   DOGFOOD_INVARIANTS,
+  ANIMATION_SETTLE_DEFAULT_MAX_MS,
+  ANIMATION_SETTLE_MAX_FINITE_DURATION_MS,
   DOGFOOD_STATUSES,
   auditBannerButtons,
   auditControlGeometryAndDividers,
   auditResumeText,
   buildFfmpegSmoothnessArgs,
+  captureCdpPngBuffer,
+  captureWindowPngBuffer,
   checkRegionPainted,
   classifySmoothnessGaps,
   clusterVerticalRows,
@@ -95,8 +99,10 @@ import {
   parseCssColor,
   scanForRawDevText,
   shouldSkipEmptySmoothnessPane,
+  settleAndProbeEvidenceInPage,
   shouldStopGateALoopEarly,
   toFileImportHref,
+  waitForAnimationsSettled,
   waitForUiSettled,
 } from "./dogfood-invariants.mjs";
 
@@ -4296,81 +4302,397 @@ test("cloneProfileDataDir uses fast copyFileSync when -wal is absent or 0 bytes 
 });
 
 test("computeGateAActiveWindowMs and shouldStopGateALoopEarly eliminate idle spinning without breaking explicit overrides", () => {
-  // Default --full caps at 25s instead of 75s idle spinning
-  assert.equal(computeGateAActiveWindowMs({ mode: "full", minutes: 5, loadSeconds: null }), 25_000);
+  // Default --full is 15s of navigation under a running Search, whatever --minutes says
+  assert.equal(computeGateAActiveWindowMs({ mode: "full", minutes: 5, loadSeconds: null }), 15_000);
   assert.equal(computeGateAActiveWindowMs({ mode: "full", minutes: 1, loadSeconds: null }), 15_000);
   // Targeted and quick defaults unchanged
   assert.equal(computeGateAActiveWindowMs({ mode: "targeted", loadSeconds: null }), 15_000);
   assert.equal(computeGateAActiveWindowMs({ mode: "quick", loadSeconds: null }), 8_000);
-  // Explicit --load-seconds honors up to 90s; fresh-start allows 4s
+  // fresh-start has 0 sites to search: 4s by default in every mode
+  assert.equal(computeGateAActiveWindowMs({ mode: "full", loadSeconds: null, isFreshStart: true }), 4_000);
+  assert.equal(computeGateAActiveWindowMs({ mode: "targeted", loadSeconds: null, isFreshStart: true }), 4_000);
+  assert.equal(computeGateAActiveWindowMs({ mode: "quick", loadSeconds: null, isFreshStart: true }), 4_000);
+  // Explicit --load-seconds honors up to 90s, on fresh-start too
   assert.equal(computeGateAActiveWindowMs({ mode: "full", loadSeconds: 60 }), 60_000);
+  assert.equal(computeGateAActiveWindowMs({ mode: "full", loadSeconds: 120 }), 90_000);
+  assert.equal(computeGateAActiveWindowMs({ mode: "full", loadSeconds: 30, isFreshStart: true }), 30_000);
   assert.equal(computeGateAActiveWindowMs({ mode: "targeted", loadSeconds: 4, isFreshStart: true }), 4_000);
   assert.equal(computeGateAActiveWindowMs({ mode: "targeted", loadSeconds: 4, isFreshStart: false }), 5_000);
 
-  // Early exit only when --full, no explicit --load-seconds, >=16s, 2x navCycle, workload observed, and search finished
-  assert.equal(
+  const stop = (overrides) =>
     shouldStopGateALoopEarly({
       mode: "full",
       loadSecondsExplicit: false,
-      elapsedMs: 16_500,
-      cycleIdx: 10,
+      elapsedMs: 9_500,
+      cycleIdx: 5,
       navCycleLength: 5,
       workloadObservedRunning: true,
       searchRunning: false,
-    }),
-    true,
-  );
+      ...overrides,
+    });
+  // Early exit only when --full, no explicit --load-seconds, >=9s, every route in
+  // the nav cycle visited, workload observed, and search finished
+  assert.equal(stop({}), true);
+  assert.equal(stop({ elapsedMs: 9_000 }), true);
   // Must NOT stop early while Search is still running
-  assert.equal(
-    shouldStopGateALoopEarly({
-      mode: "full",
-      loadSecondsExplicit: false,
-      elapsedMs: 18_000,
-      cycleIdx: 12,
-      navCycleLength: 5,
-      workloadObservedRunning: true,
-      searchRunning: true,
-    }),
-    false,
+  assert.equal(stop({ elapsedMs: 14_000, cycleIdx: 12, searchRunning: true }), false);
+  // Must NOT stop early before 9s or before every route was exercised
+  assert.equal(stop({ elapsedMs: 8_999, cycleIdx: 12 }), false);
+  assert.equal(stop({ elapsedMs: 14_000, cycleIdx: 4 }), false);
+  assert.equal(stop({ elapsedMs: 14_000, cycleIdx: 2, navCycleLength: 3 }), false);
+  // Must NOT stop early when no Search workload was ever observed (unless fresh-start)
+  assert.equal(stop({ workloadObservedRunning: false }), false);
+  assert.equal(stop({ workloadObservedRunning: false, isFreshStart: true }), true);
+  // Must NOT stop early when --load-seconds was explicitly passed, or outside --full
+  assert.equal(stop({ loadSecondsExplicit: true, elapsedMs: 20_000, cycleIdx: 12 }), false);
+  assert.equal(stop({ mode: "targeted", elapsedMs: 20_000, cycleIdx: 12 }), false);
+  assert.equal(stop({ mode: "quick", elapsedMs: 20_000, cycleIdx: 12 }), false);
+});
+
+// Runs `settleAndProbeEvidenceInPage` against a small fake renderer whose clock
+// only advances on animation frames (16ms each) and timers.
+async function runSettleInFakeRenderer(animations, opts = {}, { datasetTheme = "light" } = {}) {
+  const saved = {};
+  const names = [
+    "document",
+    "window",
+    "performance",
+    "requestAnimationFrame",
+    "setTimeout",
+    "getComputedStyle",
+    "DocumentTimeline",
+    "MouseEvent",
+    "HTMLElement",
+  ];
+  for (const name of names) saved[name] = Object.getOwnPropertyDescriptor(globalThis, name);
+  let now = 0;
+  const queue = [];
+  const schedule = (fn, delay) => queue.push({ at: now + delay, fn });
+  class FakeDocumentTimeline {}
+  class FakeHTMLElement {}
+  const dispatched = [];
+  const active = new FakeHTMLElement();
+  active.blurred = false;
+  active.blur = () => {
+    active.blurred = true;
+  };
+  const root = { dataset: { theme: datasetTheme }, style: { colorScheme: datasetTheme } };
+  const fakeDocument = {
+    documentElement: root,
+    activeElement: active,
+    body: { dispatchEvent: (event) => dispatched.push(event) },
+    querySelector: (selector) => (selector === '[role="tooltip"]' ? {} : null),
+    querySelectorAll: () => [],
+    getAnimations: () =>
+      animations.filter(
+        (anim) =>
+          (anim.startsAt === undefined || now >= anim.startsAt) &&
+          (anim.endsAt === undefined || now < anim.endsAt),
+      ),
+  };
+  const define = (name, value) =>
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  define("document", fakeDocument);
+  define("window", { innerWidth: 1280, innerHeight: 720 });
+  define("performance", { now: () => now });
+  define("requestAnimationFrame", (fn) => schedule(fn, 16));
+  define("setTimeout", (fn, delay = 0) => schedule(fn, delay));
+  define("getComputedStyle", () => ({ position: "static" }));
+  define("DocumentTimeline", FakeDocumentTimeline);
+  define("MouseEvent", class FakeMouseEvent {});
+  define("HTMLElement", FakeHTMLElement);
+  try {
+    const pending = settleAndProbeEvidenceInPage(opts);
+    let resolved;
+    Promise.resolve(pending).then((value) => {
+      resolved = value;
+    });
+    for (let guard = 0; guard < 10_000 && resolved === undefined; guard += 1) {
+      await Promise.resolve();
+      if (resolved !== undefined) break;
+      if (queue.length === 0) break;
+      queue.sort((x, y) => x.at - y.at);
+      const next = queue.shift();
+      now = Math.max(now, next.at);
+      next.fn(now);
+      await Promise.resolve();
+    }
+    return { state: resolved, now, dispatched, active, root };
+  } finally {
+    for (const name of names) {
+      if (saved[name]) Object.defineProperty(globalThis, name, saved[name]);
+      else delete globalThis[name];
+    }
+  }
+}
+
+function fakeAnimation({
+  duration = 150,
+  iterations = 1,
+  delay = 0,
+  localTime = delay,
+  startsAt,
+  endsAt,
+  playState = "running",
+  hiddenRoute = false,
+  inert = false,
+  rendered = true,
+  scrollDriven = false,
+  name = "fade",
+} = {}) {
+  return {
+    playState,
+    animationName: name,
+    startsAt,
+    endsAt,
+    get timeline() {
+      // Resolved lazily so it is an instance of the fake class installed for the run.
+      return scrollDriven ? {} : new globalThis.DocumentTimeline();
+    },
+    effect: {
+      getComputedTiming: () => ({
+        duration,
+        iterations,
+        delay,
+        localTime,
+        activeDuration: duration * iterations,
+      }),
+      target: {
+        tagName: "DIV",
+        isConnected: true,
+        closest: (selector) => {
+          if (hiddenRoute && selector.includes('[data-kept-route="hidden"]')) return {};
+          if (inert && selector === "[inert]") return {};
+          return null;
+        },
+        checkVisibility: () => rendered,
+      },
+    },
+  };
+}
+
+test("settleAndProbeEvidenceInPage waits for finite visible animations and never stalls on loops", async () => {
+  assert.equal(ANIMATION_SETTLE_DEFAULT_MAX_MS, 450);
+  assert.equal(ANIMATION_SETTLE_MAX_FINITE_DURATION_MS, 1200);
+
+  // Nothing animating: resolves after one painted frame with zero animation wait.
+  const idle = await runSettleInFakeRenderer([], { maxMs: 450 });
+  assert.equal(idle.state.settle.waitedMs, 0);
+  assert.equal(idle.state.settle.timedOut, false);
+  assert.equal(idle.state.settle.initialCount, 0);
+  assert.equal(idle.now, 16);
+  assert.deepEqual(idle.state.viewport, { w: 1280, h: 720 });
+
+  // A 150ms dialog fade is waited out, then one more frame paints its final state.
+  const fade = await runSettleInFakeRenderer([fakeAnimation({ endsAt: 150 })], { maxMs: 450 });
+  assert.equal(fade.state.settle.timedOut, false);
+  assert.equal(fade.state.settle.initialCount, 1);
+  assert.equal(fade.state.settle.pendingCount, 0);
+  assert.ok(fade.state.settle.waitedMs >= 128 && fade.state.settle.waitedMs <= 160);
+  assert.ok(fade.now >= 160 && fade.now <= 192);
+
+  // A transition that only starts on the paint frame (a React commit after the
+  // hop's own blur or theme re-assert) is caught by the re-check, not missed.
+  const lateStart = await runSettleInFakeRenderer(
+    [fakeAnimation({ startsAt: 10, endsAt: 130, name: "late-fade" })],
+    { maxMs: 450 },
   );
-  // Must NOT stop early before 16s or before 2 full nav cycles
-  assert.equal(
-    shouldStopGateALoopEarly({
-      mode: "full",
-      loadSecondsExplicit: false,
-      elapsedMs: 15_500,
-      cycleIdx: 12,
-      navCycleLength: 5,
-      workloadObservedRunning: true,
-      searchRunning: false,
-    }),
-    false,
+  assert.equal(lateStart.state.settle.initialCount, 0);
+  assert.equal(lateStart.state.settle.timedOut, false);
+  assert.ok(lateStart.state.settle.waitedMs >= 112);
+  assert.ok(lateStart.now >= 144);
+
+  // Spinners, slow pulses, scroll-driven effects, paused and unrendered animations never stall it.
+  const ignored = await runSettleInFakeRenderer(
+    [
+      fakeAnimation({ iterations: Infinity, name: "spin" }),
+      fakeAnimation({ duration: Infinity, name: "forever" }),
+      fakeAnimation({ duration: 1201, name: "slow-pulse" }),
+      // Three 500ms ripples run 1.5s in total.
+      fakeAnimation({ duration: 500, iterations: 3, name: "ripple" }),
+      // 320ms ring that only starts after a 4.8s delay: nothing moves until then.
+      fakeAnimation({ duration: 320, delay: 4800, localTime: 900, name: "ring-in" }),
+      fakeAnimation({ scrollDriven: true, name: "scroll-fade" }),
+      fakeAnimation({ playState: "paused" }),
+      fakeAnimation({ playState: "finished" }),
+      fakeAnimation({ hiddenRoute: true }),
+      fakeAnimation({ rendered: false }),
+    ],
+    { maxMs: 450 },
   );
-  assert.equal(
-    shouldStopGateALoopEarly({
-      mode: "full",
-      loadSecondsExplicit: false,
-      elapsedMs: 18_000,
-      cycleIdx: 9,
-      navCycleLength: 5,
-      workloadObservedRunning: true,
-      searchRunning: false,
-    }),
-    false,
+  assert.equal(ignored.state.settle.initialCount, 0);
+  assert.equal(ignored.state.settle.waitedMs, 0);
+  assert.equal(ignored.now, 16);
+
+  // Inert but still on screen (exiting dialog, collapsing notice) is waited for.
+  const inertExit = await runSettleInFakeRenderer(
+    [fakeAnimation({ inert: true, endsAt: 120, name: "dialog-exit" })],
+    { maxMs: 450 },
   );
-  // Must NOT stop early when --load-seconds was explicitly passed
-  assert.equal(
-    shouldStopGateALoopEarly({
-      mode: "full",
-      loadSecondsExplicit: true,
-      elapsedMs: 20_000,
-      cycleIdx: 12,
-      navCycleLength: 5,
-      workloadObservedRunning: true,
-      searchRunning: false,
-    }),
-    false,
+  assert.equal(inertExit.state.settle.initialCount, 1);
+  assert.ok(inertExit.state.settle.waitedMs >= 112);
+  assert.equal(inertExit.state.settle.timedOut, false);
+
+  // A short start delay that ends inside the wait is waited out with its animation.
+  const shortDelay = await runSettleInFakeRenderer(
+    [fakeAnimation({ duration: 100, delay: 80, localTime: 0, endsAt: 180, name: "staggered" })],
+    { maxMs: 450 },
   );
+  assert.equal(shortDelay.state.settle.initialCount, 1);
+  assert.ok(shortDelay.state.settle.waitedMs >= 160);
+  assert.equal(shortDelay.state.settle.timedOut, false);
+
+  // A finite animation at the 1200ms limit still counts; past the budget the
+  // capture proceeds and the unfinished animation is reported, never hidden.
+  const slow = await runSettleInFakeRenderer(
+    [fakeAnimation({ duration: 1200, endsAt: 1200, name: "long-slide" })],
+    { maxMs: 450 },
+  );
+  assert.equal(slow.state.settle.timedOut, true);
+  assert.equal(slow.state.settle.pendingCount, 1);
+  assert.deepEqual(slow.state.settle.pending, ["long-slide@div"]);
+  assert.ok(slow.state.settle.waitedMs >= 450 && slow.state.settle.waitedMs < 480);
+
+  // The same hop clears a stray tooltip and focus ring and re-asserts the theme.
+  const prepared = await runSettleInFakeRenderer(
+    [],
+    { maxMs: 450, dismissTooltip: true, blur: true, theme: "dark" },
+    { datasetTheme: "light" },
+  );
+  assert.equal(prepared.dispatched.length, 1);
+  assert.equal(prepared.active.blurred, true);
+  assert.equal(prepared.root.dataset.theme, "dark");
+  assert.equal(prepared.root.style.colorScheme, "dark");
+  const kept = await runSettleInFakeRenderer([], { maxMs: 450, dismissTooltip: false, blur: false });
+  assert.equal(kept.dispatched.length, 0);
+  assert.equal(kept.active.blurred, false);
+  assert.equal(kept.root.dataset.theme, "light");
+});
+
+test("waitForAnimationsSettled is one page.evaluate hop and degrades without throwing", async () => {
+  const calls = [];
+  const settle = await waitForAnimationsSettled({
+    evaluate: async (fn, arg) => {
+      calls.push({ fn, arg });
+      return { settle: { waitedMs: 96, timedOut: false, initialCount: 2, pendingCount: 0, pending: [] } };
+    },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].fn, settleAndProbeEvidenceInPage);
+  assert.deepEqual(calls[0].arg, { maxMs: 450, maxFiniteDurationMs: 1200 });
+  assert.equal(settle.waitedMs, 96);
+
+  const custom = [];
+  await waitForAnimationsSettled(
+    { evaluate: async (_fn, arg) => (custom.push(arg), { settle: {} }) },
+    { maxMs: 200 },
+  );
+  assert.equal(custom[0].maxMs, 200);
+
+  const failed = await waitForAnimationsSettled({
+    evaluate: async () => {
+      throw new Error("Target closed");
+    },
+  });
+  assert.equal(failed.unavailable, true);
+  assert.equal(failed.timedOut, false);
+});
+
+test("captureWindowPngBuffer reuses one CDP session per page and falls back to capturePage", async () => {
+  const PNG = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    Buffer.alloc(40, 7),
+  ]);
+  const makePage = ({ failSends = 0, data = PNG.toString("base64") } = {}) => {
+    const stats = { sessions: 0, sends: [], mouseMoves: 0, playwrightShots: 0 };
+    let remainingFailures = failSends;
+    const page = {
+      stats,
+      mouse: { move: async () => void (stats.mouseMoves += 1) },
+      once: () => {},
+      context: () => ({
+        newCDPSession: async () => {
+          stats.sessions += 1;
+          const session = new EventEmitter();
+          session.send = async (method, params) => {
+            stats.sends.push({ method, params });
+            if (remainingFailures > 0) {
+              remainingFailures -= 1;
+              throw new Error("Target closed");
+            }
+            return { data };
+          };
+          page.lastSession = session;
+          return session;
+        },
+      }),
+      screenshot: async () => {
+        stats.playwrightShots += 1;
+        return Buffer.from("playwright");
+      },
+    };
+    return page;
+  };
+  const ELECTRON_PNG = Buffer.from("electron-capturePage-png");
+  const makeApp = () => {
+    const app = { capturePageCalls: 0 };
+    app.browserWindow = async () => ({
+      evaluate: async () => {
+        app.capturePageCalls += 1;
+        return ELECTRON_PNG.toString("base64");
+      },
+    });
+    return app;
+  };
+
+  // Fast path: lossless PNG straight from CDP, one session for many captures.
+  const page = makePage();
+  const app = makeApp();
+  const first = await captureWindowPngBuffer(app, page);
+  const second = await captureWindowPngBuffer(app, page, { cursorAlreadyParked: true });
+  assert.ok(first.equals(PNG));
+  assert.ok(second.equals(PNG));
+  assert.equal(page.stats.sessions, 1);
+  assert.equal(app.capturePageCalls, 0);
+  assert.deepEqual(page.stats.sends[0], {
+    method: "Page.captureScreenshot",
+    params: { format: "png", optimizeForSpeed: true },
+  });
+  // The cursor is parked once per capture unless the caller already parked it.
+  assert.equal(page.stats.mouseMoves, 1);
+
+  // A detached session is dropped and re-attached on the next capture.
+  page.lastSession.emit("Inspector.detached");
+  await captureWindowPngBuffer(app, page, { keepHover: true });
+  assert.equal(page.stats.sessions, 2);
+  assert.equal(page.stats.mouseMoves, 1);
+
+  // One CDP error: that capture falls back to Electron capturePage(), the next retries CDP.
+  const flaky = makePage({ failSends: 1 });
+  const flakyApp = makeApp();
+  const fallback = await captureWindowPngBuffer(flakyApp, flaky);
+  assert.ok(fallback.equals(ELECTRON_PNG));
+  assert.equal(flakyApp.capturePageCalls, 1);
+  const recovered = await captureWindowPngBuffer(flakyApp, flaky);
+  assert.ok(recovered.equals(PNG));
+  assert.equal(flaky.stats.sessions, 2);
+  assert.equal(flakyApp.capturePageCalls, 1);
+
+  // A page whose CDP capture keeps failing stops paying for retries.
+  const broken = makePage({ failSends: 99 });
+  const brokenApp = makeApp();
+  for (let i = 0; i < 4; i += 1) {
+    assert.ok((await captureWindowPngBuffer(brokenApp, broken)).equals(ELECTRON_PNG));
+  }
+  assert.equal(broken.stats.sends.length, 2);
+  assert.equal(brokenApp.capturePageCalls, 4);
+  assert.equal(await captureCdpPngBuffer(broken), null);
+
+  // Non-PNG CDP payloads are rejected instead of being written as evidence.
+  const garbage = makePage({ data: Buffer.from("not a png at all, definitely not").toString("base64") });
+  const garbageApp = makeApp();
+  assert.ok((await captureWindowPngBuffer(garbageApp, garbage)).equals(ELECTRON_PNG));
+  assert.equal(await captureCdpPngBuffer(null), null);
 });
 
 test("decodePngRgb partial row decode + pre-decoded checkRegionPainted matches full decode and report renders phaseTimingsMs", async () => {
