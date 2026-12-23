@@ -81,8 +81,8 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
       ending: end.begun,
       fail,
       rested,
-      passed(packet) {
-        failures.passed(packet);
+      passed(item) {
+        failures.passed(item);
         delay.working();
       },
     });
@@ -158,11 +158,12 @@ function soundIn(
     close: () => void;
   },
 ) {
-  function rest() {
+  function mark(which: Parameters<typeof sound.mark>[0]) {
     if (reader.idle()) return;
-    sound.rest();
+    sound.mark(which);
     reader.pump();
   }
+  const rest = () => mark("rest");
   return {
     write(chunk: LiveAudioChunkInput) {
       if (end.begun()) return;
@@ -172,10 +173,8 @@ function soundIn(
     },
     /** What was heard until now is still written down, and ends here. */
     rest,
-    resetMicrophone() {
-      sound.resetMicrophone();
-      reader.pump();
-    },
+    /** The same for the person's own words only. The other side goes on. */
+    endMicrophone: () => mark("end-microphone"),
     finish() {
       rest();
       const finished = end.begin();

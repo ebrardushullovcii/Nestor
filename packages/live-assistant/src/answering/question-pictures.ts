@@ -68,15 +68,18 @@ interface Shot {
 export const inTime = ({ since, taken }: Shot, now: number) =>
   atLatest(taken, since + WAIT_MS - now, () => TOO_LATE);
 
-/** One picture for each question, taken once more only when it fails. */
-function questionShots({ clock }: LiveServices) {
+/** One picture for each question, taken once more only when it fails, and none once they are switched off. */
+function questionShots({ clock }: LiveServices, enabled: () => boolean) {
   const shots = new Map<string, Shot>();
   function start(
     meeting: Meeting,
     { utteranceId }: Pick<Asked, "utteranceId">,
     { at = clock(), since = clock() }: { at?: number; since?: number } = {},
   ) {
-    const shot = { since, taken: single(meeting, at) };
+    const taken = enabled()
+      ? single(meeting, at)
+      : Promise.resolve({ images: [], problem: OFF });
+    const shot = { since, taken };
     shots.delete(utteranceId);
     shots.set(utteranceId, shot);
     for (const id of shots.keys()) if (shots.size > KEPT) shots.delete(id);
@@ -121,8 +124,8 @@ type For = "itself" | "press" | "card";
  * answer sees what they were pointing at. It stays in memory until used.
  */
 export function questionPictures(services: LiveServices) {
-  const shots = questionShots(services);
   const enabled = () => services.settings().questions.screenQuestions;
+  const shots = questionShots(services, enabled);
   async function find(
     asked: Asked,
     signal: AbortSignal,

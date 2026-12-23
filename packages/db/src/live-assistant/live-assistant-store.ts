@@ -124,6 +124,7 @@ function writing(
     finishTurn: (t) =>
       write(() =>
         q.finishTurn.run(
+          t.question,
           t.answer,
           t.status,
           t.error,

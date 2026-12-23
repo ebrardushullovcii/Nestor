@@ -79,7 +79,8 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   });
   return {
     speaking: thread.speaking,
-    ...listening(thread, phrase),
+    ...listening(thread, phrase, answers),
+    inFull: phrase.inFull,
     ...automation(services, { image, thread }, deps),
     ...sender,
     currentQuestion: current.snapshot,
@@ -148,12 +149,16 @@ function dismissing({
 function listening(
   thread: ReturnType<typeof questionThread>,
   phrase: OpenPhrase,
+  answers: AnswerPipeline,
 ) {
   function finished(speech: Utterance) {
     const rest = phrase.unasked(speech);
     if (!rest) {
       const asked = phrase.completed(speech);
-      if (asked) thread.completed(speech, asked);
+      if (asked) {
+        answers.completed();
+        thread.completed(speech, asked);
+      }
       return phrase.hearing(null);
     }
     phrase.finished(rest);

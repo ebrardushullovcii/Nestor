@@ -13,13 +13,7 @@ import {
 import { codes, type OpenMeetings } from "./open-meetings";
 import { allowedWindows, askedWindows, seenWindows } from "./open-windows";
 import { windowImage } from "./screen-capture";
-import {
-  fingerprint,
-  maybeSame,
-  meetingCount,
-  provider,
-  sameTab,
-} from "./window-details";
+import { fingerprint, meetingCount, provider, sameTab } from "./window-details";
 
 /** False once something newer started: a press, a choice, a click, a pause or the end. */
 export type Current = () => boolean;
@@ -39,14 +33,9 @@ export class MeetingWays {
   private get heard() {
     return this.source.audible && this.line.audio;
   }
-  /** The window they chose. Its tab shows more, unless they had that and want the window. */
+  /** The window they chose. Its tab shows more, so that takes over if it can be seen. */
   chosen(target: MeetingTarget) {
-    const { source } = this;
-    const { known } = source;
-    const tab = sameTab(target);
-    const had = source.kind === "tab" && !source.lost;
-    const instead = had && known && tab && maybeSame(known, tab);
-    source.useWindow(target, { awaits: instead ? undefined : tab });
+    this.source.useWindow(target, { awaits: sameTab(target) });
   }
   /** The tab they chose from the list. Never the one before when it fails. */
   async listed({ id, app }: LiveListedTab, current: Current) {

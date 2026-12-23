@@ -111,11 +111,12 @@ export function runAnswerAction(
   const current = session.current();
   if (!current || current.id !== request.sessionId)
     throw new Error("This call ended.");
-  const turn = deps.services.store.interviews.turn(current.id, request.turnId);
-  if (!turn || turn.seq < (session.context.compaction?.scope.fromTurn ?? 0))
+  const saved = deps.services.store.interviews.turn(current.id, request.turnId);
+  if (!saved || saved.seq < (session.context.compaction?.scope.fromTurn ?? 0))
     throw new Error(
       "This answer is outside the current speech settings. Ask a new question.",
     );
+  const turn = deps.answers.read(saved);
   if (request.action !== "retry")
     return deps.answers.ask(revision(request, turn));
   const original = deps.answers.retry.revision(turn.id);

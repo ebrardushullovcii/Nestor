@@ -18,7 +18,7 @@ The extension loads its new files by itself after a Nestor update, from version 
 2. Without another click, pictures work while the meeting is the tab showing and some of its window can be seen. Behind another tab, minimized, fully covered or on another desktop, Chrome stops drawing the page. Nestor notices within about a second and says so before a question comes. A shared screen that is still playing can be read even then, from its own video. The status says when only the shared screen can be seen. No other tab is ever sent in its place.
 3. To see the meeting from anywhere, and to hear only this tab, click the Nestor icon on the meeting tab once. It works at any time during the call and needs no step in Nestor first. More clicks change nothing while it works; if the tab gives no picture any more, a click connects it anew. **Stop using it** in Nestor ends it. The badge shows LIVE while pictures work.
 4. For tab-only sound, enable **Call audio** and choose **Connected meeting tab** under **Call source**. The microphone stays separate.
-5. The answer mode decides when a picture is sent. In **Automatic** it goes with a question about something on screen, in **Suggest** it waits for you, in **Manual** nothing is sent by itself. **Screen questions** turns it off altogether. When someone shares their screen, **Answer what’s on screen** appears beside the status. Nothing is sent until you press it. The whole visible tab can appear, including chat and names.
+5. The answer mode decides when a picture is sent. In **Automatic** it goes with a question about something on screen, in **Suggest** it waits for you, in **Manual** nothing is sent by itself. **Screen questions** turns it off altogether. When someone shares their screen, **Answer this screen** appears beside the status. Nothing is sent until you press it. The whole visible tab can appear, including chat and names.
 6. Pausing suspends pictures, speaker checks and sound. Ending the call releases the tab. If the page reloads, the tab is reopened, or the browser or Nestor restarts, Nestor connects again by itself, but only to the same meeting. If the tab stays away for about ten seconds, a window with the same Google Meet code stands in until the tab is back, and Nestor says so. Teams and Zoom windows don’t name their meeting, so they never stand in. Any other open meeting is only offered.
 
 ## Options
@@ -26,7 +26,7 @@ The extension loads its new files by itself after a Nestor update, from version 
 These are off by default and sit under **Settings → Questions**.
 
 - **Speaker names** uses the names the meeting itself marks as speaking, captions that changed during the sentence, or in Zoom the only other person in a call of two. Meet’s captions must be on and in English, and a line under about three seconds is too short to be sure from captions. When it is unsure, the line stays "Interviewer" or "Them".
-- **Meeting chat** (Advanced) shows the last three visible messages of up to 1,200 characters. Select one to add it to your draft. The reader does not open panels, follow links or submit messages.
+- **Meeting chat** (Advanced) adds a line above the chat box that opens the last three visible messages of up to 1,200 characters. Click one to add it to the chat box. The reader does not open panels, follow links or submit messages.
 - **Send only the shared screen** (Advanced) needs one identifiable remote screen-share video or canvas. Nestor checks its location before and after capture, looks again for about a second while the layout settles and retakes a frame once if the page moved. If the region is unavailable or ambiguous, it gives the reason and offers to send the whole tab this time. Controls inside that rectangle can still appear. It does not limit window or screen pictures.
 
 A connected Companion also reports how many meeting tabs are open per service, never their addresses or titles. Only when you open **Choose another** in Nestor does it tell the titles of those tabs, so you can pick one by name. The connected tab adds a fingerprint of its meeting code, so Nestor can tell the same meeting from another. A matching address can be a lobby or an ended call.
@@ -45,11 +45,12 @@ The extension keeps up to five pairings and tells each Nestor by its own identit
 
 ### Checks
 
-Run from the repository root with a recent Playwright Chrome for Testing installation. Set CHROMIUM_BIN if needed. The browser check uses disposable profiles, intercepted Meet, Teams and Zoom layouts, local WebRTC video, generated sound in separate tabs and the desktop relay. It exercises the actual extension against synthetic pages. Real service layouts need separate checks.
+Run from the repository root with a recent Playwright Chrome for Testing installation. Set CHROMIUM_BIN if needed. The browser check uses disposable profiles, intercepted Meet, Teams and Zoom layouts, local WebRTC video, generated sound in separate tabs and the desktop relay. It exercises the actual extension against synthetic pages. The finder check covers finding, connecting and getting back to the meeting, without a browser. Real service layouts need separate checks.
 
 ```sh
 node apps/desktop/browser-extension/build.mjs
 pnpm exec vitest run apps/desktop/browser-extension
 node apps/desktop/browser-extension/tests/browser.mjs
 node apps/desktop/browser-extension/tests/pairing.mjs
+node apps/desktop/browser-extension/tests/meeting-finder.mjs
 ```

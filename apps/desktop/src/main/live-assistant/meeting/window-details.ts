@@ -26,7 +26,7 @@ export function provider({
 }
 
 /** The same fingerprint the browser makes. Only Google Meet puts it in a title. */
-export function fingerprint({ title }: MeetingTarget) {
+export function fingerprint({ title }: Pick<MeetingTarget, "title">) {
   const code = /\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b/.exec(title)?.[0];
   return code && createHash("sha256").update(`Meet:${code}`).digest("hex");
 }
@@ -82,16 +82,29 @@ export const tabRow = (
   tab: true,
 });
 
-/** A row for the window chooser. The window around a listed tab is not one more meeting. */
+/** The browser window with one of these tabs in front: the same meeting once more. */
+export function around(
+  target: MeetingTarget,
+  tabs: readonly LiveListedTab[],
+): boolean {
+  if (!provider(target) || inApp(target)) return false;
+  const meeting = fingerprint(target);
+  const behind = (title: string) =>
+    target.title.startsWith(title) &&
+    /^(?:$|\s*[-–—])/u.test(target.title.slice(title.length));
+  return tabs.some((tab) =>
+    meeting || fingerprint(tab)
+      ? meeting === fingerprint(tab)
+      : !!tab.title && behind(tab.title),
+  );
+}
+
+/** A row for the window chooser. */
 export function windowRow(
   token: string,
   target: MeetingTarget,
-  tabs: readonly LiveListedTab[],
 ): LiveMeetingWindow {
-  const around = tabs.some(
-    ({ title }) => title && target.title.includes(title),
-  );
-  const meeting = around ? undefined : provider(target);
+  const meeting = provider(target);
   return {
     token,
     title: target.title,

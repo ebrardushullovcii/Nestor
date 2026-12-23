@@ -90,7 +90,7 @@ export function createLiveCaptions(
     },
   });
   return {
-    resetMicrophone: connection.resetMicrophone,
+    endMicrophone: connection.endMicrophone,
     retry: connection.retry,
     unread: connection.unread,
     push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
@@ -120,25 +120,21 @@ function captionConnection(
   let stream: SpeechStream | undefined;
   /** The one of the present settings, also for sound that waited for it. */
   let engine: StreamingEngine;
-  const noDraft = () =>
-    services.emit({ type: "caption", speaker: "me", text: "" });
   const connect = () =>
     speechEngine((on) => engine.launch(on), {
       ...events,
       rested: clear,
       clock: services.clock,
       read: health.observe,
-      microphoneReset: noDraft,
       caption: ({ chunk, ...heard }) => {
         if (heard.text.trim()) health.reset(chunk.speaker);
         accept(chunk, heard, engine);
       },
     });
   return {
-    resetMicrophone: () => {
+    endMicrophone: () => {
       health.reset("me");
-      stream?.resetMicrophone();
-      noDraft();
+      stream?.endMicrophone();
     },
     push(next: StreamingEngine, chunk: LiveAudioChunkInput) {
       engine = next;

@@ -177,10 +177,13 @@ function afterwards(
       };
     },
     completed: topics.completed,
-    dismiss: (card: LiveSuggestion) =>
-      topics.dismiss(card, early.take(card.id)?.topic, (left) =>
-        combine(left, words.read(left), null),
-      ),
+    dismiss: (card: LiveSuggestion) => {
+      const shown = early.take(card.id);
+      // It was their newest question, so what follows isn't about an older one.
+      if (shown)
+        topics.remember(shown.question, { card: card.id }, shown.topic);
+      topics.dismiss(card, (left) => combine(left, words.read(left), null));
+    },
   };
 }
 

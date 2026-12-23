@@ -548,7 +548,6 @@ const cases = {
         [
           [A, true, "Meet"],
           [B, true, "Meet"],
-          [window(A).title, undefined, undefined],
         ],
       );
       await n.choose(name, "tab");
@@ -863,14 +862,50 @@ const cases = {
     await n.clock.pass(20_000);
     await shows(n, "zoom");
   },
-  async "a window chosen instead of a working tab stays"() {
-    const w = world({ extension: "new", tabs: [tab(A)], windows: [window(A)] });
+  async "the window around a tab is listed only while that tab gives no picture"() {
+    const one = tab(A);
+    const w = world({ extension: "new", tabs: [one], windows: [window(A)] });
     const n = await call(w);
+    const listed = async () => {
+      const listing = n.meeting.list();
+      await n.clock.pass(30);
+      return (await listing).map((row) => (row.tab ? "tab" : "window"));
+    };
+    assert.deepEqual(await listed(), ["tab"]);
     await press(n);
     assert.equal(n.now().kind, "tab");
+    assert.deepEqual(await listed(), ["tab"]);
+    await fail(n, one, { fails: "no-frame" });
+    assert.deepEqual(await listed(), ["tab", "window"]);
     await n.choose(A);
     await n.clock.pass(20_000);
     assert.equal(n.now().kind, "window");
+    w.quitBrowser();
+    await n.clock.pass(9000);
+    assert.deepEqual(await listed(), ["window"]);
+  },
+  async "another meeting's window is never taken for a listed tab"() {
+    const teams = "Meeting | Microsoft Teams";
+    const w = world({
+      extension: "new",
+      tabs: [tab(A), tab(teams), tab("Meet")],
+      windows: [
+        window(B),
+        window(teams, { appName: "Microsoft Teams" }),
+        window(teams, {
+          title: teams + " - Google Chrome",
+          appName: "Google Chrome",
+        }),
+        window("Meeting notes", { appName: "Notes" }),
+      ],
+    });
+    const n = await call(w);
+    const listing = n.meeting.list();
+    await n.clock.pass(30);
+    assert.deepEqual(
+      (await listing).filter((row) => !row.tab).map((row) => row.title),
+      [window(B).title, teams, "Meeting notes"],
+    );
   },
   async "a window chosen before the browser connected becomes its tab"() {
     const w = world({ windows: [window(A)] });
@@ -1008,8 +1043,9 @@ const cases = {
     w.click(other);
     await n.clock.pass(1000);
     assert.equal(n.picturesOn(), asked + 1, "the icon of another meeting");
-    await n.choose(A);
-    assert.equal(n.picturesOn(), asked + 2, "a window");
+    await n.choose(A, "tab");
+    await n.clock.pass(1000);
+    assert.equal(n.picturesOn(), asked + 2, "from the list");
   },
   async "a press that connects nothing doesn't switch pictures on"() {
     const n = await call(world({ windows: [window(A), window(B)] }));
@@ -1286,6 +1322,7 @@ const cases = {
         windows: [window(A)],
       });
       const n = await call(w);
+      await press(n);
       await n.choose(A);
       n.events.length = 0;
       await n.clock.pass(MIN);
@@ -1355,6 +1392,7 @@ const cases = {
     const its = window(A);
     const w = world({ extension: "new", tabs: [one], windows: [its] });
     const n = await call(w);
+    await press(n);
     await n.choose(A);
     await n.clock.pass(20_000);
     w.sight(one, "showing");

@@ -10,16 +10,26 @@ interface Writing {
   readonly version: number;
 }
 
+/** Failed answers whose question can still get the end of its sentence. */
+const FAILED = 4;
+
 /** The answers on screen that are still being written. */
 export function answersBeingWritten() {
   const all = new Map<string, Writing>();
+  let failed: readonly AnswerRun[] = [];
   const stop = (which: (one: Writing) => boolean) =>
     [...all.values()].filter(which).forEach(({ run }) => run.stop());
   return {
     add: (one: Writing) => void all.set(one.turn.id, one),
     over(turn: LiveTurn, run: AnswerRun) {
       if (all.get(turn.id)?.run === run) all.delete(turn.id);
+      if (turn.status === "failed") failed = [run, ...failed].slice(0, FAILED);
     },
+    /** What changes on screen now that a sentence is over. */
+    completed: () =>
+      [...[...all.values()].map(({ run }) => run), ...failed].flatMap(
+        (run) => run.completed() ?? [],
+      ),
     /** With the words it has by now. The store gets them at the end. */
     read: (turn: LiveTurn) => all.get(turn.id)?.run.read() ?? turn,
     newest: () => [...all.values()].at(-1)?.run.read(),
@@ -27,9 +37,10 @@ export function answersBeingWritten() {
     askOf(turnId: string) {
       const one = all.get(turnId);
       if (!one) return null;
-      const { ask, turn, version } = one;
+      const { ask, run, turn, version } = one;
       const about = ask.about ?? turn.seq;
-      return { ask: { ...ask, id: undefined, about }, version };
+      const { question } = run.read();
+      return { ask: { ...ask, question, id: undefined, about }, version };
     },
     /** A new answer to the same thing takes its place. Others go on. */
     replace: ({ about, question }: AnswerAsk) =>
@@ -39,6 +50,9 @@ export function answersBeingWritten() {
             (turn.seq === about || ask.about === about)) ||
           (!!ask.question && question.includes(ask.question)),
       ),
-    stop: () => stop(() => true),
+    stop() {
+      stop(() => true);
+      failed = [];
+    },
   };
 }

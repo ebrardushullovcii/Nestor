@@ -31,6 +31,8 @@ export interface AnswerPipeline {
   readonly writing: () => LiveTurn | undefined;
   /** Asks the same once more, in place of one still being written. */
   readonly again: (turnId: string) => Promise<LiveTurn> | null;
+  /** They finished a sentence that was asked before its end. */
+  readonly completed: () => void;
   /** Asks at once but shows nothing until `show`. Throws when no model is set up. */
   readonly draft: (ask: AnswerAsk) => AnswerRun;
   /** The call ended. */
@@ -43,6 +45,8 @@ interface PipelineDeps {
   readonly session: SessionController;
   readonly model: (task: LiveModelTask) => LiveAnswerModel | null;
   readonly unavailable: (task: LiveModelTask) => string;
+  /** The question with the rest of its sentence, once that is over. */
+  readonly inFull: (question: string) => string;
 }
 
 function newTurn(
@@ -104,6 +108,7 @@ export function createAnswerPipeline(
       {
         session,
         history,
+        inFull: deps.inFull,
         shown(shown) {
           version = retry.generation();
           services.store.insertTurn(shown);
@@ -145,6 +150,12 @@ export function createAnswerPipeline(
     again(turnId) {
       const same = written.askOf(turnId);
       return same && ask(retry.allowed(same.ask, same.version));
+    },
+    completed() {
+      for (const turn of written.completed()) {
+        services.store.finishTurn(turn);
+        services.emit({ type: "turn", turn });
+      }
     },
     ask,
     history,

@@ -56,6 +56,7 @@ export function openPhrase(
     last: () => younger(last, OLD_MS),
     justAsked: () => younger(asked, JUST_ASKED_MS)?.text ?? "",
     completed: before.completed,
+    inFull: before.inFull,
     /** Their words so far, or null when nothing came of them. */
     hearing: (speech: Utterance | null) => {
       phrase = speech ?? undefined;

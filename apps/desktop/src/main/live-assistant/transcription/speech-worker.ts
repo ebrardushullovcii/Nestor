@@ -63,9 +63,6 @@ function speakerStream() {
         publish(await decoder.push(frame, chunk.late));
       }
     },
-    discard() {
-      if ("discard" in decoder) decoder.discard();
-    },
     finish: async () => publish(await decoder.finish()),
   };
 }
@@ -91,11 +88,6 @@ function receive(input: unknown) {
     return;
   }
   const chunk = parsed.data;
-  if (chunk === "reset-microphone") {
-    speakers.me?.discard();
-    delete speakers.me;
-    return;
-  }
   if (chunk === "cancel") {
     cancelled = true;
     if (!busy) close();
@@ -104,11 +96,15 @@ function receive(input: unknown) {
   void processAudio(chunk);
 }
 
-async function processAudio(chunk: Packet | null) {
+async function processAudio(chunk: Packet | "end-microphone" | null) {
   busy = true;
   await warm;
   try {
-    if (chunk) {
+    if (chunk === "end-microphone") {
+      await speakers.me?.finish();
+      delete speakers.me;
+      publishToHost("ready");
+    } else if (chunk) {
       await (speakers[chunk.speaker] ??= speakerStream()).write(chunk);
       publishToHost("ready");
     } else {

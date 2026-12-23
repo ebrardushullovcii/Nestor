@@ -1,6 +1,6 @@
 import type { Utterance } from "../transcription/their-phrases";
 import { soundsLikeRequest } from "../transcription/phrase-end";
-import { askedPart } from "./asked-words";
+import { askedPart, withShown } from "./asked-words";
 
 /** More follows the words already asked. The recognizer may still change the last one. */
 const NEW_WORDS = 2;
@@ -23,6 +23,8 @@ interface Cut {
   readonly asked: string;
   /** Empty when it was dismissed. */
   readonly text: string;
+  /** Its words to the end of the sentence, once the phrase is over. */
+  readonly full?: string;
 }
 /** The latest words replace the ones that were on screen when it was asked. */
 const inFull = ({ asked, text }: Cut, words: string) =>
@@ -54,11 +56,22 @@ export function askedPhrases() {
         rest: { after, ...(asked ? { asked } : {}) },
       };
     },
-    /** The question that went out, in all the words of its phrase. */
+    /** It is over. Returns the question that went out, with the end of its sentence. */
     completed: (speech: Utterance) => {
       const before = cutIn(speech);
-      return before && inFull(before, whole(speech));
+      if (!before) return undefined;
+      const full = withShown(before.asked, whole(speech));
+      cuts = cuts.map((cut) => (cut === before ? { ...cut, full } : cut));
+      return inFull(before, full);
     },
+    /** A question that went out, with the end of every sentence in it that is over. */
+    inFull: (question: string) =>
+      cuts
+        .filter(({ text }) => text === question)
+        .reduce(
+          (text, { asked, full = asked }) => text.replace(asked, () => full),
+          question,
+        ),
     add({ text }: Utterance, within: readonly Utterance[]) {
       const others = cuts.filter(
         (cut) => !within.some((phrase) => samePhrase(phrase, cut.within)),

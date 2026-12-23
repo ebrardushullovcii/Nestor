@@ -18,7 +18,8 @@ export const LiveSpeechWorkerInputSchema = z.union([
       bytes.byteLength % 2 === 0 &&
       bytes.byteOffset % 2 === 0,
   ),
-  z.literal("reset-microphone"),
+  /** The person's phrase ends here, for another microphone. */
+  z.literal("end-microphone"),
   z.literal("cancel"),
   z.null(),
 ]);

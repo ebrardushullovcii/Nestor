@@ -31,7 +31,7 @@ export function prepareStatements(database: DatabaseSync) {
       "INSERT OR REPLACE INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ),
     finishTurn: sql(
-      "UPDATE turns SET answer = ?, status = ?, error = ?, first_token_ms = ?, total_ms = ? WHERE id = ?",
+      "UPDATE turns SET question = ?, answer = ?, status = ?, error = ?, first_token_ms = ?, total_ms = ? WHERE id = ?",
     ),
     summary: sql("SELECT body,error FROM summaries WHERE session_id=?"),
     saveSummary: sql(

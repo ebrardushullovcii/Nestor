@@ -30,6 +30,7 @@ export function callPipelines(
     model: routes.model,
     unavailable: (task) =>
       routes.status(task).answer.detail ?? "Answers are not set up.",
+    inFull: (question) => flow.inFull(question),
   });
   const own = ownSpeech();
   const suggestions = createSuggestions(services, own, () => flow.refresh());
@@ -105,7 +106,7 @@ function settingsChange(
       prior.screenQuestions !== next.questions.screenQuestions;
     expireRetry(answers, { changed: change !== "none", visualChange }, patch);
     if (change === "all") audio.rest();
-    if (change === "microphone") audio.resetMicrophone();
+    if (change === "microphone") audio.endMicrophone();
     if (prior.mode !== next.questions.mode)
       flow.changeMode(next.questions.mode);
     if (visualChange && prior.screenQuestions) flow.picturesOff();
@@ -142,7 +143,7 @@ export function callActions(
     retrySound(speaker) {
       // Also starts the speech model, when that is what stopped.
       audio.retry();
-      if (speaker === "me") audio.resetMicrophone();
+      if (speaker === "me") audio.endMicrophone();
       sound.retry(speaker);
     },
     togglePause() {

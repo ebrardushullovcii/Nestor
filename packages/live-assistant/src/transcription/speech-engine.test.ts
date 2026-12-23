@@ -10,7 +10,7 @@ type Speech = (letter: string) => void;
 const PACKET = 100;
 
 /** A letter is a loud packet, "." the pause that ends a phrase. */
-function call(options: { packetMs: number }) {
+function call(options: { packetMs: number; speaker?: "me" }) {
   const lines: string[] = [];
   const delays: (string | null)[] = [];
   const missing: string[] = [];
@@ -26,14 +26,15 @@ function call(options: { packetMs: number }) {
       };
       let last: Exclude<LiveSpeechWorkerInput, string | null> | undefined;
       /** The end of the sound is also the end of the phrase. */
-      const finish = () => {
+      const finish = (answered: null | "ready") => {
         const chunk = {
           ...last!,
           bytes: new Uint8Array(),
           endOfUtterance: true,
         };
         if (phrase) answer({ chunk, text: phrase });
-        answer(null);
+        phrase = "";
+        answer(answered);
       };
       engines.push({
         crash: () => {
@@ -51,7 +52,8 @@ function call(options: { packetMs: number }) {
         send(input: LiveSpeechWorkerInput) {
           if (input && typeof input !== "string") last = input;
           setTimeout(() => {
-            if (input === null) return finish();
+            if (input === null) return finish(null);
+            if (input === "end-microphone") return finish("ready");
             if (typeof input === "string") return;
             const letter = String.fromCharCode(input.bytes[1]!);
             // Sound that every engine gets stuck on.
@@ -76,7 +78,6 @@ function call(options: { packetMs: number }) {
         if (chunk.endOfUtterance) lines.push(text);
       },
       read: () => undefined,
-      microphoneReset: () => undefined,
       delay: (delay) => delays.push(delay?.message ?? null),
       missing: ({ startedAt }) => missing.push(startedAt),
       rested: () => undefined,
@@ -87,7 +88,8 @@ function call(options: { packetMs: number }) {
     const startedAt = new Date(said++ * PACKET).toISOString();
     const endedAt = new Date(said * PACKET).toISOString();
     const packet: LiveAudioChunkInput = {
-      ...{ sessionId: "call", speaker: "them", mimeType: "audio/pcm" },
+      ...{ sessionId: "call", speaker: options.speaker ?? "them" },
+      mimeType: "audio/pcm",
       ...{ bytes, startedAt, endedAt },
     };
     stream.write(packet);
@@ -195,4 +197,19 @@ it("ends at once when everything was written down in a pause", async () => {
   await stream.finish();
   expect(lines).toEqual(["one"]);
   expect(engines).toHaveLength(1);
+});
+
+it("writes down what was said before the microphone changed, also after a crash", () => {
+  const { talk, lines, stream, missing, engines } = call({
+    packetMs: 3 * PACKET,
+    speaker: "me",
+  });
+  talk("one.two");
+  stream.endMicrophone();
+  engines[0]!.crash();
+  talk("three.");
+  vi.advanceTimersByTime(60_000);
+  expect(lines).toEqual(["one", "two", "three"]);
+  expect(engines).toHaveLength(2);
+  expect(missing).toEqual([]);
 });

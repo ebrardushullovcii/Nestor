@@ -3,7 +3,7 @@ import type {
   LiveSpeechWorkerInput,
   LiveSpeechWorkerOutput,
 } from "@nestor/contracts";
-import type { soundBacklog } from "./sound-backlog";
+import { isPacket, type soundBacklog, type Waiting } from "./sound-backlog";
 
 type SpokenWords = Extract<LiveSpeechWorkerOutput, { chunk: unknown }>;
 
@@ -22,7 +22,6 @@ export interface SpeechEvents {
   readonly caption: (heard: SpokenWords) => void;
   /** This sound has been read. */
   readonly read: (chunk: LiveAudioChunkInput) => void;
-  readonly microphoneReset: () => void;
   readonly clock: () => number;
 }
 
@@ -30,7 +29,7 @@ interface Run extends SpeechEvents {
   readonly launch: LaunchSpeech;
   readonly sound: ReturnType<typeof soundBacklog>;
   readonly ending: () => boolean;
-  readonly passed: (chunk: LiveAudioChunkInput | undefined) => void;
+  readonly passed: (item: Waiting | undefined) => void;
   /** Every phrase before a rest is written down. The engine closes by itself. */
   readonly rested: () => void;
   readonly fail: (reason: string, now?: boolean) => void;
@@ -89,12 +88,7 @@ export function engineRun(run: Run) {
     if (busy || !live) return;
     const next = sound.next();
     if (next === "rest") return send(null);
-    if (next === "reset-microphone") {
-      engine.send(next);
-      run.microphoneReset();
-      return pump();
-    }
-    if (!next) return;
+    if (!isPacket(next)) return next && send(next);
     const late = sound.behindMs(run.clock()) > LATE_MS;
     send({ ...next, mimeType: "audio/pcm", late });
   }
@@ -107,12 +101,12 @@ export function engineRun(run: Run) {
     run.caption(output);
   }
   function ready() {
-    const packet = sound.read();
+    const item = sound.read();
     log.answered();
     busy = false;
     read++;
-    run.passed(packet);
-    if (packet) run.read(packet);
+    run.passed(item);
+    if (isPacket(item)) run.read(item);
     pump();
   }
   pump();

@@ -8,7 +8,13 @@ import { systemPreferences } from "electron";
 import { randomUUID } from "node:crypto";
 import { meetingHelper } from "./meeting-helper";
 import { NoPicture } from "./meeting-words";
-import { provider, tabRow, windowOrder, windowRow } from "./window-details";
+import {
+  around,
+  provider,
+  tabRow,
+  windowOrder,
+  windowRow,
+} from "./window-details";
 
 /** Windows that look like a meeting, without asking for any permission. */
 export async function seenWindows() {
@@ -57,7 +63,8 @@ export type Choice = { window: MeetingTarget } | { tab: LiveListedTab };
 /** The tabs and windows behind "Choose another". */
 export class WindowList {
   private listed = new Map<string, Choice>();
-  async read(openTabs: Promise<readonly LiveListedTab[]>) {
+  /** `every`: also the window around a listed tab, for when that tab gives no picture. */
+  async read(openTabs: Promise<readonly LiveListedTab[]>, every: boolean) {
     const { listed } = this;
     const [tabs, windows] = await Promise.all([
       openTabs,
@@ -72,7 +79,9 @@ export class WindowList {
     };
     return [
       ...tabs.map((tab) => tabRow(add({ tab }), tab)),
-      ...windows.map((window) => windowRow(add({ window }), window, tabs)),
+      ...windows
+        .filter((window) => every || !around(window, tabs))
+        .map((window) => windowRow(add({ window }), window)),
     ].sort(windowOrder);
   }
   find(token: string) {

@@ -289,7 +289,6 @@ function speaker(
       if (phase === "paused") return void (await readPause(handle));
       return phase === "started" ? { text: "", final: false, phase } : result;
     },
-    discard: clear,
     finish,
   };
 }

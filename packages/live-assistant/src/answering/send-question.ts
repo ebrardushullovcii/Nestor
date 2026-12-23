@@ -172,9 +172,10 @@ export function questionSender(deps: SendDeps) {
   return {
     answerNow: () =>
       coming.press((press) => onceRead(deps, press, () => answer.send(press))),
-    /** Try again: with what was added to that question by now, or null when it is another, or in the person's own words. */
-    again: ({ utteranceId, question, sentAs }: LiveTurn) => {
-      const now = sentAs === "edited" ? undefined : read()?.speech;
+    /** Try again: with what was added to that question by now. Null when it goes as it was: another one is asked now, the person wrote it, or it had a picture, which was of that question. */
+    again: ({ utteranceId, question, sentAs, attachments }: LiveTurn) => {
+      const asItWas = sentAs === "edited" || attachments.length > 0;
+      const now = asItWas ? undefined : read()?.speech;
       const same =
         now &&
         (now.text.includes(question) ||

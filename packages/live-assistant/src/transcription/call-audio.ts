@@ -14,7 +14,8 @@ import { theirPhrases, type Utterance } from "./their-phrases";
 
 /** Audio in; transcript lines and finished utterances from them out. */
 export interface CallAudio {
-  readonly resetMicrophone: () => void;
+  /** The person's own words until now are still written down; the next are new. */
+  readonly endMicrophone: () => void;
   readonly receive: (chunk: LiveAudioChunkInput) => void;
   /** The last words are being written down. */
   readonly ending: () => boolean;
@@ -115,7 +116,7 @@ export function createCallAudio(
       if (!engine || chunk.mimeType !== "audio/pcm") return;
       captions.push(engine, chunk);
     },
-    resetMicrophone: () => captions.resetMicrophone(),
+    endMicrophone: captions.endMicrophone,
     retry: captions.retry,
     unread: captions.unread,
     ending: () => ending,

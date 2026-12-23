@@ -18,7 +18,6 @@ async function captions(
   const stream = speechEngine(engine.launch, {
     clock: Date.now,
     read: nothing,
-    microphoneReset: nothing,
     missing: nothing,
     rested: nothing,
     caption: ({ chunk, text }) => {

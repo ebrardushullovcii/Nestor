@@ -199,13 +199,12 @@ function answered(topics: Topics) {
         .find(({ phrases }) => phrases.includes(utteranceId));
       if (topic) Object.assign(topic, { card, sent: false });
     },
-    /** Also the one it was joined to. What was never on the card stays, read on its own. */
+    /** What was never on the card stays, read on its own. */
     dismiss: (
       { id, text }: Pick<LiveSuggestion, "id" | "text">,
-      joined: Topic | null | undefined,
       alone: (speech: Question) => Question,
     ) => {
-      const over = topics.all().filter((t) => t.card === id || t === joined);
+      const over = topics.all().filter((topic) => topic.card === id);
       const more = over.find(({ speech }) => speech.text.startsWith(text));
       const left = more?.speech.text.slice(text.length).trim();
       for (const topic of over) topic.dismissed = true;

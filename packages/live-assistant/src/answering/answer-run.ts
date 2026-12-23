@@ -11,6 +11,8 @@ interface RunDeps {
   readonly history: CallHistory;
   readonly shown: (turn: LiveTurn) => void;
   readonly finished: (turn: LiveTurn) => void;
+  /** The question with the rest of its sentence, as it would be asked now. */
+  readonly inFull: (question: string) => string;
 }
 
 /** One answer being written. Nobody sees or stores it before `show`. */
@@ -22,6 +24,14 @@ export interface AnswerRun {
   readonly show: () => LiveTurn;
   /** Stops it. A shown answer keeps the words it has. */
   readonly stop: () => void;
+  /** Its sentence is over. Returns the turn when that changes what is shown. */
+  readonly completed: () => LiveTurn | null;
+}
+
+/** What has to be asked again shows what would be asked. An answer shows what it is to. */
+function asShown(turn: LiveTurn, { ask }: TurnRun, { inFull }: RunDeps) {
+  const again = turn.status === "failed" || turn.quiet;
+  return { ...turn, question: again ? inFull(ask.question) : ask.question };
 }
 
 export function answerRun(
@@ -37,8 +47,9 @@ export function answerRun(
   let over = false;
   let decide: (verdict: Verdict) => void;
   const verdict = new Promise<Verdict>((resolve) => (decide = resolve));
+  const update = (turn: LiveTurn) => (current = asShown(turn, run, deps));
   const quiet = quietModel(() => {
-    current = { ...current, quiet: true };
+    update({ ...current, quiet: true });
     if (visible) services.emit({ type: "turn", turn: current });
   });
 
@@ -47,7 +58,7 @@ export function answerRun(
     visible: () => visible,
     read: () => current,
     write(next) {
-      current = { ...next, quiet: false };
+      update({ ...next, quiet: false });
       quiet.listen(current.answer);
       const known = readVerdict(current.answer);
       if (known) decide(known);
@@ -57,7 +68,7 @@ export function answerRun(
     if (over) return;
     over = true;
     quiet.over();
-    current = { ...turn, quiet: false, totalMs: services.clock() - started };
+    update({ ...turn, quiet: false, totalMs: services.clock() - started });
     decide(current.status === "failed" ? "failed" : verdictOf(current));
     if (visible) deps.finished(current);
   }
@@ -98,6 +109,10 @@ export function answerRun(
       if (over) return;
       controller.abort();
       finish(settled(current, null, true));
+    },
+    completed() {
+      const before = current.question;
+      return update(current).question !== before && visible ? current : null;
     },
   };
 }

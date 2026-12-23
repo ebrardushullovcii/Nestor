@@ -1,4 +1,4 @@
-import type { LiveAudioChunkInput } from "@nestor/contracts";
+import type { Waiting } from "./sound-backlog";
 
 /** Engines that may stop at the same sound before it is skipped. */
 const ATTEMPTS = 3;
@@ -8,7 +8,7 @@ const RETRY_MS = [0, 1000, 3000, 10_000, 30_000] as const;
 export function engineFailures() {
   let count = 0;
   let same = 0;
-  let at: LiveAudioChunkInput | undefined;
+  let at: Waiting | undefined;
   return {
     count: () => count,
     /** Until the next attempt. */
@@ -17,19 +17,19 @@ export function engineFailures() {
     hopeless: () => count >= ATTEMPTS,
     /** Each engine that hangs at the same sound gives the next one longer. */
     patience: () => 2 ** same,
-    /** `worked`: this engine had read other sound. True when no engine gets past `packet`. */
-    add(packet: LiveAudioChunkInput | undefined, worked: boolean) {
+    /** `worked`: this engine had read other sound. True when no engine gets past `item`. */
+    add(item: Waiting | undefined, worked: boolean) {
       count++;
-      same = !worked ? 0 : packet && packet === at ? same + 1 : 1;
-      at = packet;
+      same = !worked ? 0 : item && item === at ? same + 1 : 1;
+      at = item;
       if (same < ATTEMPTS) return false;
       at = undefined;
       same = 0;
       return true;
     },
     /** Past the sound where the last one stopped, so all is well again. */
-    passed(packet: LiveAudioChunkInput | undefined) {
-      if (at && packet !== at) return;
+    passed(item: Waiting | undefined) {
+      if (at && item !== at) return;
       at = undefined;
       count = same = 0;
     },

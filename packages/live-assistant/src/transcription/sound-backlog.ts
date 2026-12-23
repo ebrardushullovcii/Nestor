@@ -1,8 +1,12 @@
 import type { LiveAudioChunkInput, LiveSpeaker } from "@nestor/contracts";
 
 type Packet = LiveAudioChunkInput;
-/** "rest": they paused the call, or its sound changed. Every phrase before it ends there. */
-type Waiting = Packet | "reset-microphone" | "rest";
+/**
+ * Where phrases end, whatever comes after. "rest": the call was paused, or its
+ * sound changed. "end-microphone": only the person's own, for another microphone.
+ */
+type Mark = "rest" | "end-microphone";
+export type Waiting = Packet | Mark;
 export type SoundSpan = Pick<Packet, "startedAt" | "endedAt">;
 
 /** Sound before a voice is noticed, which its first word may need. */
@@ -30,7 +34,8 @@ function spoken(packets: readonly Packet[]): SoundSpan | null {
     : null;
 }
 
-const isPacket = (item: Waiting): item is Packet => typeof item !== "string";
+export const isPacket = (item: Waiting | undefined): item is Packet =>
+  typeof item === "object";
 
 /** How long ago the sound was made that is read next. */
 const behind = ([oldest]: readonly Packet[], now: number) =>
@@ -112,21 +117,16 @@ function overflow(waiting: readonly Waiting[], newest: Packet) {
  */
 export function soundBacklog() {
   const phrases = openPhrases();
-  let current: Packet | undefined;
+  /** What the engine has now. */
+  let current: Waiting | undefined;
   let currentFinal = false;
-  /** The engine finishes the phrases before a rest. */
-  let resting = false;
   let waiting: Waiting[] = [];
-  const unread = () => [
-    ...(current ? [current] : []),
-    ...waiting.filter(isPacket),
-  ];
+  const unread = () => [current, ...waiting].filter(isPacket);
   const words = theirWords(phrases, unread);
   function clear() {
     phrases.clear();
     waiting = [];
     current = undefined;
-    resting = false;
   }
   return {
     /** Returns what no longer fits. */
@@ -138,57 +138,51 @@ export function soundBacklog() {
       waiting = waiting.filter((item) => !gone.has(item));
       return spoken(dropped);
     },
-    /** The microphone starts again after what is already waiting. */
-    resetMicrophone: () => void waiting.push("reset-microphone"),
-    /** Every phrase so far ends after what is already waiting. */
-    rest() {
-      const again = waiting.length ? waiting.at(-1) === "rest" : resting;
-      if (!again) waiting.push("rest");
+    /** The phrases it is about end after what is already waiting. */
+    mark(mark: Mark) {
+      if ((waiting.at(-1) ?? current) !== mark) waiting.push(mark);
     },
     /** Every word before the rest is final. True when more sound waits. */
     rested() {
       phrases.clear();
-      resting = false;
+      current = undefined;
       return waiting.some(isPacket);
     },
     next(): Waiting | undefined {
-      const item = waiting.shift();
-      if (item === "rest") resting = true;
-      else if (item === "reset-microphone") phrases.over("me");
-      else {
-        current = item;
-        currentFinal = false;
-      }
-      return item;
+      current = waiting.shift();
+      currentFinal = false;
+      return current;
     },
     heard(packet: Packet, text: string) {
       const { speaker, endOfUtterance: final } = packet;
       if (text && speaker === "them") words.heard(packet);
       if (!final) return phrases.begun(speaker);
       phrases.over(speaker);
-      if (current?.speaker === speaker) currentFinal = true;
+      if (isPacket(current) && current.speaker === speaker) currentFinal = true;
     },
-    /** The engine is done with the packet it had. */
+    /** The engine is done with what it had. */
     read() {
-      const packet = current;
+      const item = current;
       current = undefined;
-      if (packet && !currentFinal) phrases.add(packet);
-      return packet;
+      if (item === "end-microphone") phrases.over("me");
+      if (isPacket(item) && !currentFinal) phrases.add(item);
+      return item;
     },
     /** Another engine starts at the beginning of every open phrase. */
     rewind() {
-      const packet = current && !currentFinal ? [current] : [];
-      const rest = resting ? (["rest"] as const) : [];
-      const again = [...phrases.all(), ...packet, ...rest, ...waiting];
+      const item = current && !currentFinal ? [current] : [];
+      const again = [...phrases.all(), ...item, ...waiting];
       clear();
       waiting = again;
     },
-    current: () => current,
+    /** What can be skipped. A rest can't: it closes the engine. */
+    current: () => (current === "rest" ? undefined : current),
     /** The phrase no engine gets through. */
     skipPhrase() {
-      const packet = current;
+      const item = current;
       current = undefined;
-      return packet ? spoken([...phrases.over(packet.speaker), packet]) : null;
+      if (isPacket(item)) return spoken([...phrases.over(item.speaker), item]);
+      return item ? spoken(phrases.over("me")) : null;
     },
     /** Everything not final yet. */
     left: () => spoken([...phrases.all(), ...unread()]),

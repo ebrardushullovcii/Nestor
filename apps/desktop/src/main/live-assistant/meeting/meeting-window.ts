@@ -100,7 +100,9 @@ export class MeetingWindow {
   }
   list() {
     if (!this.session) throw new Error("Start a call first.");
-    return this.windows.read(this.finder.tabs());
+    const { finder, source } = this;
+    const unread = !!finder.why || source.standIn || source.declined;
+    return this.windows.read(finder.tabs(), unread);
   }
   async tabAction(action: LiveMeetingTabAction) {
     if (action === "dismiss") this.finder.dismiss(false);

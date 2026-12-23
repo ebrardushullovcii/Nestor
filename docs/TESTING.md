@@ -82,7 +82,7 @@ One-off scripts and manual copies follow the same rules, because nothing else cl
 ## Safety rules
 
 - CI and synthetic regression tests send applications only to the local replica job sites (below). Never send a synthetic applicant to a real employer. Without an owner grant, real-site runs stay prepare-only; authorized live runs follow Real-site runs.
-- The Live Assistant e2e (`test:live-assistant-e2e`, macOS) uses the configured AI key and a local transcription command, and feeds generated speech through the bridge; it uses throwaway user data (see `docs/modules/LIVE_ASSISTANT.md`).
+- The Live Assistant e2e (`test:live-assistant-e2e`, macOS) plays generated speech into stand-ins for the microphone and the call sound, reads it with the real local speech model, and answers with the configured AI key or, with `--stub-model`, a local stand-in; it uses throwaway user data (see `docs/modules/LIVE_ASSISTANT.md`).
 - Every test launcher blocks the real microphone, call sound and screen in the main process (`apps/desktop/scripts/agent-qa/block-capture.cjs`): a missing stand-in is silent or fails. A run that needs a real one names it in `NESTOR_TEST_REAL_CAPTURE` (`microphone`, `call-sound`, `screen`).
 - Never add personal resumes, live workspaces, credentials, or authenticated browser state to benchmark corpora.
 - Apply takes ready resumes approved or not (ADR 0079). When Apply is the behavior under test, cover both an unapproved ready resume and one approved through `approve_resume` (or the store test seed for a precondition).
