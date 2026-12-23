@@ -1,6 +1,6 @@
 import type { Utterance } from "../transcription/their-phrases";
 import { samePhrase } from "./asked-phrases";
-import { holds } from "./asked-words";
+import { holds, says } from "./asked-words";
 import type { Intent } from "./question-intent";
 import { MAX_WAITING_QUESTIONS } from "./suggestions";
 
@@ -11,6 +11,8 @@ export interface Question extends Utterance {
   /** Clearly a request by its own words. */
   plain: boolean;
   update: boolean;
+  /** What they had said of the same phrase before it, which is no part of it. */
+  behind?: string;
   changed?: boolean;
 }
 
@@ -95,11 +97,13 @@ export function topicList() {
     /** In the place of the questions it was joined to. A person has one. */
     add(next: Topic, within: readonly (Topic | null | undefined)[]) {
       const { speakers, phrases, speech } = next;
+      const { behind } = speech;
       const has = (topic: Topic) =>
         within.includes(topic) ||
         (phrases.includes(topic.speech.utteranceId) &&
+          !(behind && says(behind, topic.speech.text)) &&
           holds(speech.text, topic.speech.text)) ||
-        speech.text.includes(topic.speech.text);
+        says(speech.text, topic.speech.text);
       for (const topic of topics) if (has(topic)) topic.follower ??= next;
       const others = topics.filter((topic) => !within.includes(topic));
       for (const topic of others) withoutSetUp(topic, within);

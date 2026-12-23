@@ -39,7 +39,7 @@ export interface AnswerPipeline {
   readonly replace: (ask: Pick<AnswerAsk, "question" | "about">) => void;
   /** Asks at once but shows nothing until `show`. Throws when no model is set up. */
   readonly draft: (ask: AnswerAsk) => AnswerRun;
-  /** What an answer on screen was asked with, while it has no word yet. */
+  /** To ask one on screen with other words, while it has no word yet. */
   readonly waiting: (turnId: string) => AnswerAsk | null;
   /** Words of an answer to one of these questions came since they asked it, or one is being written. */
   readonly answered: (
@@ -161,7 +161,7 @@ export function createAnswerPipeline(
     preview: (ask) => preview(services, deps, ask),
     read: written.read,
     writing: written.newest,
-    waiting: (turnId) => written.waiting(turnId)?.ask ?? null,
+    waiting: written.waiting,
     again(turnId) {
       const same = written.askOf(turnId);
       return same && ask(retry.allowed(same.ask, same.version));

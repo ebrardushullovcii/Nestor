@@ -69,6 +69,8 @@ export function onceOnline(services: LiveServices, deps: OnlineDeps) {
         return;
       watch({ turn, askedAt: newest.askedAt, reachable });
     },
-    answered: () => (tried = undefined),
+    answered({ question }: LiveTurn) {
+      if (question === tried) tried = undefined;
+    },
   };
 }

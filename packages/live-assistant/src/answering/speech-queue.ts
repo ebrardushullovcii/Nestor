@@ -6,14 +6,16 @@ export interface Said {
   speech: Utterance;
   /** Aborted when they went on talking and these words changed. */
   readonly signal: AbortSignal;
-  /** What it means, next to everything decided before it. */
-  verdict?: () => Intent;
+  /** What it means, next to everything decided before it. Null when that takes a check after all. */
+  verdict?: (() => Intent | null) | undefined;
   finished: boolean;
 }
 
 interface Events {
   /** They paused. Often the end, so everything that takes time starts here. */
   readonly start: (said: Said) => void;
+  /** Its time has come, and only now it turns out to need a check. */
+  readonly unsure: (said: Said) => void;
   /** Decided at a pause, with nothing before it still open. They may go on. */
   readonly early: (speech: Utterance, verdict: Intent) => void;
   readonly changed: () => void;
@@ -51,8 +53,11 @@ export function speechQueue(on: Events) {
   function advance() {
     for (let next = items[0]?.said; next?.finished; next = items[0]?.said) {
       if (!next.verdict) break;
+      const verdict = next.verdict();
+      if (!verdict)
+        return on.unsure(Object.assign(next, { verdict: undefined }));
       items.shift();
-      on.decided(next.speech, next.verdict());
+      on.decided(next.speech, verdict);
     }
     tell();
   }
@@ -65,23 +70,21 @@ export function speechQueue(on: Events) {
       if (!open(speech)) begin(speech);
     },
     finished: (speech: Utterance) => {
-      const said = open(speech) ?? begin(speech);
-      said.finished = true;
+      (open(speech) ?? begin(speech)).finished = true;
       advance();
     },
-    decide: (said: Said, verdict: () => Intent) => {
+    decide: (said: Said, verdict: () => Intent | null) => {
       if (said.signal.aborted) return;
       said.verdict = verdict;
-      if (!said.finished && items[0]?.said === said)
-        on.early(said.speech, verdict());
+      const now = !said.finished && items[0]?.said === said && verdict();
+      if (now) on.early(said.speech, now);
       advance();
     },
     /** Without waiting for a check, which may not have begun. */
     hurry: (read: (speech: Utterance) => Intent) => {
       for (const { said, controller } of items) {
-        if (said.verdict) continue;
-        controller.abort();
-        said.verdict = () => read(said.speech);
+        if (!said.verdict) controller.abort();
+        said.verdict ??= () => read(said.speech);
       }
       advance();
     },

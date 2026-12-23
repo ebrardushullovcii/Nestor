@@ -14,6 +14,12 @@ export interface Writing {
 /** Failed answers whose question can still get the end of its sentence. */
 const FAILED = 4;
 
+/** What it was asked with, as a new question about the same. */
+const same = ({ ask, turn }: Writing): AnswerAsk => ({
+  ...ask,
+  about: ask.about ?? turn.seq,
+});
+
 /** The answers on screen that are still being written. */
 export function answersBeingWritten() {
   const all = new Map<string, Writing>();
@@ -34,19 +40,18 @@ export function answersBeingWritten() {
     /** With the words it has by now. The store gets them at the end. */
     read: (turn: LiveTurn) => all.get(turn.id)?.run.read() ?? turn,
     newest: () => [...all.values()].at(-1)?.run.read(),
-    /** What it was asked with, as a new question about the same. */
+    /** To ask it once more, with the words it has by now. */
     askOf(turnId: string) {
       const one = all.get(turnId);
       if (!one) return null;
-      const { ask, run, turn, version } = one;
-      const about = ask.about ?? turn.seq;
-      const { question } = run.read();
-      return { ask: { ...ask, question, id: undefined, about }, version };
+      const { question } = one.run.read();
+      const ask = { ...same(one), question, id: undefined };
+      return { ask, version: one.version };
     },
-    /** What it was asked with, while it has no word yet. */
-    waiting(turnId: string) {
+    /** To ask it with other words, while it has no word yet. */
+    waiting: (turnId: string) => {
       const one = all.get(turnId);
-      return one && !one.run.read().answer ? one : null;
+      return one && !one.run.read().answer ? same(one) : null;
     },
     /** A new answer to the same thing takes its place. Others go on. */
     replace: ({ about, question }: Pick<AnswerAsk, "question" | "about">) =>
@@ -54,7 +59,7 @@ export function answersBeingWritten() {
         ({ turn, ask }) =>
           (about !== undefined &&
             (turn.seq === about || ask.about === about)) ||
-          (!!ask.question && question.includes(ask.question)),
+          (!!ask.question && says(question, ask.question)),
       ),
     asks: (questions: readonly string[]) =>
       [...all.values()].some(({ run }) =>

@@ -83,10 +83,11 @@ export function askedPart(asked: readonly string[], words: readonly string[]) {
 
 /**
  * What goes with the words that were shown: the rest of their sentence too, but
- * not what began behind a finished one.
+ * not what began behind that.
  */
 export function withShown(shown: string, text: string) {
   const words = text.trim().split(/\s+/);
-  const on = words.slice(0, askedPart(shown.trim().split(/\s+/), words));
-  return /[.?!]$/.test(on.at(-1) ?? "") ? on.join(" ") : text;
+  const part = askedPart(shown.trim().split(/\s+/), words);
+  const end = words.findIndex((w, n) => n >= part - 1 && /[.?!]$/.test(w));
+  return end < 0 ? text : words.slice(0, end + 1).join(" ");
 }

@@ -67,7 +67,7 @@ interface Shown extends Pick<CurrentQuestion, "card" | "held"> {
 function coming({ said, ...from }: Sources) {
   const open = from.open();
   const words = said()
-    .filter(({ verdict }) => verdict?.().kind !== "ignore")
+    .filter(({ verdict }) => verdict?.()?.kind !== "ignore")
     .map(({ speech }) => speech)
     .filter(({ text }) => !isSmallTalk(text));
   const known = said().some(

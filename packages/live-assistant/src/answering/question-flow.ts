@@ -2,6 +2,7 @@ import type { LiveAssistantSettings, LiveSession } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
 import type { OwnPhrase, OwnSpeech } from "../transcription/own-speech";
+import { leftOpen } from "../transcription/phrase-end";
 import type { Utterance } from "../transcription/their-phrases";
 import type { AnswerPipeline } from "./answer-pipeline";
 import { withShown } from "./asked-words";
@@ -80,7 +81,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   });
   return {
     speaking: thread.speaking,
-    ...listening(thread, phrase, answers),
+    ...listening(parts, sender.grow),
     inFull: phrase.inFull,
     ...automation(services, { image, thread, current }, deps),
     ...sender,
@@ -141,17 +142,24 @@ function dismissing({
 
 /** What they say, without the words that were asked already. */
 function listening(
-  thread: ReturnType<typeof questionThread>,
-  phrase: OpenPhrase,
-  answers: AnswerPipeline,
+  { thread, phrase, answers }: Pick<SendDeps, "thread" | "phrase" | "answers">,
+  grow: ReturnType<typeof questionSender>["grow"],
 ) {
+  /** The sentence that went out has other words by now: before its answer has one, it is asked anew. */
+  function again(speech: Utterance) {
+    const end = phrase.byNow(speech);
+    const topic = end?.other ? thread.sentAs(end.asked) : undefined;
+    if (!end || !topic) return;
+    grow({ ...topic.speech, text: end.text }, topic, [end.within]);
+  }
   function finished(speech: Utterance) {
+    again(speech);
     const rest = phrase.unasked(speech);
     if (!rest) {
-      const asked = phrase.completed(speech);
-      if (asked) {
+      const end = phrase.completed(speech);
+      if (end) {
+        thread.completed(end.asked, end.text);
         answers.completed();
-        thread.completed(speech, asked);
       }
       return phrase.hearing(null);
     }
@@ -161,6 +169,7 @@ function listening(
   return {
     hearing: phrase.hearing,
     settled: (speech: Utterance) => {
+      if (!leftOpen(speech.text)) again(speech);
       const rest = phrase.unasked(speech);
       if (rest) thread.settled(rest);
     },

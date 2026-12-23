@@ -119,6 +119,8 @@ function settingsChange(
     if (prior.mode !== next.questions.mode)
       flow.changeMode(next.questions.mode);
     if (visualChange && prior.screenQuestions) flow.picturesOff();
+    // What needs a check can depend on them.
+    flow.refresh();
   };
 }
 

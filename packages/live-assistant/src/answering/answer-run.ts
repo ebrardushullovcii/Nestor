@@ -2,7 +2,7 @@ import type { LiveTurn } from "@nestor/contracts";
 import { isoAt, type LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import { readVerdict, type Verdict } from "./answer-verdict";
-import { isOffline } from "../plain-failure";
+import { isOffline, offline as unreached } from "../plain-failure";
 import { quietModel } from "./quiet-model";
 import { answered, settled, streamText } from "./stream-text";
 import { requestAnswer, type CallHistory, type TurnRun } from "./turn-prompt";
@@ -35,6 +35,12 @@ export interface AnswerRun {
 function asShown(turn: LiveTurn, { ask }: TurnRun, { inFull }: RunDeps) {
   const again = turn.quiet || /failed|cancelled/.test(turn.status);
   return { ...turn, question: again ? inFull(ask.question) : ask.question };
+}
+
+/** Without internet it says so at once, not after every try of the AI library. */
+async function reach({ online }: LiveServices, { model }: TurnRun) {
+  if (online() || !model.reachable) return;
+  if (!(await model.reachable())) throw unreached();
 }
 
 /** Known by its first words, or when it is over. */
@@ -87,6 +93,7 @@ export function answerRun(
   async function write() {
     quiet.listen("");
     try {
+      await reach(services, run);
       const how = { ...deps, signal, onText };
       const answer = await requestAnswer(services, run, how);
       if (!signal.aborted) finish(answered(current, answer));

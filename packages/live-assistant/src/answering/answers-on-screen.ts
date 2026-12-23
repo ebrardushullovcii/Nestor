@@ -52,7 +52,7 @@ export function answersOnScreen(services: LiveServices, deps: ScreenDeps) {
         written.over(done, run());
         if (done.status === "failed") retry.remember(done, ask, version);
         if (offline) online.failed(done, model.reachable);
-        if (done.status === "done") online.answered();
+        if (done.status === "done") online.answered(done);
         save(done);
         deps.changed();
       },

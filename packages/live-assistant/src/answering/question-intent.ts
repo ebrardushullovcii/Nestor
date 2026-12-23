@@ -15,13 +15,18 @@ export type Intent = {
 
 const reference =
   /\b(?:look at (?:this|(?:the|my) (?:screen|chart|code|diagram|slide|example))|on (?:the|my|your) screen|(?:this|that|(?:these|those)(?: (?:two|three|four|five|six|[2-6]))?|the following) (?:function|diagram|chart|slide|graph|snippet|query|screenshot|error|code|table|image|puzzle|task|exercise|files?|folders?|problem|challenge|test case)|(?:shown|visible) (?:here|above|below)|what (?:can|do) you see here|what[’']?s wrong (?:here|with this))\b/i;
-const addition =
-  /^(?:(?:and|also|but|so)\s+)?(?:assuming|assume|let[’']?s (?:say|assume)|given that|with |without |where |which |that |it (?:must|should|needs)|we (?:need|have|want)|one (?:more|other) (?:requirement|constraint)|specifically|for example|i mean|in other words)\b/i;
+const demand =
+  /^(?:(?:and|also|but|so)\s+)?(?:assuming|assume|let[’']?s (?:say|assume)|given that|without |it (?:must|should|needs)|we (?:need|want)|one (?:more|other) (?:requirement|constraint)|specifically|for example|i mean|in other words)\b/i;
+/** Behind an answer, "That makes sense." and "We have ten minutes left." ask for nothing. */
+const relative =
+  /^(?:(?:and|also|but|so)\s+)?(?:with|where|which|that|we have) \b/i;
 /** A piece of a sentence, which only makes sense behind the one before it. */
 const fragment =
   /^(?:from|for|in|on|at|by|to|using|like|especially|including|when|if|(?!some|any|every|noth)\w+ing (?:with|on|in|at|for|to|a|an|the|your|it))\b(?:[ ][\w\u2019'-]+){1,5}[.\s]*$/i;
-const filler =
-  /^(?:(?:thanks|thank you|nice|okay|ok|right|yes|yeah|no|great|cool|perfect|interesting|got it|sounds good|sure|hello|hi|mm[ -]?hmm|take your time|no rush|no worries)\b[.!, ]*)+$/i;
+const reaction =
+  "(?:thanks|thank you|nice|okay|ok|alright|all right|right|yes|yeah|no|good|great|excellent|cool|perfect|exactly|interesting|i see|got it|sounds good|sure|hello|hi|mm[ -]?hmm|take your time|no rush|no worries)\\b";
+const filler = new RegExp(`^(?:${reaction}[.!, ]*)+$`, "i");
+const opening = new RegExp(`^(?:${reaction}[, ]*)+[.!]+ `, "i");
 
 // While their screen is up, "these five questions" or "what I highlighted"
 // points at it. The same words mean nothing visual on an ordinary call, and
@@ -32,6 +37,16 @@ const announcement =
   /\b(?:shar(?:e|ing)|present(?:ing)?)(?: you)?(?: my| the| this| a)? (?:entire |whole )?(?:screen|window|tab|slides?|desktop|code|editor|ide|browser)\b/i;
 
 export const isSmallTalk = (text: string) => filler.test(text.trim());
+/** What comes behind "Okay, great." */
+const behindFiller = (text: string) => text.trim().replace(opening, "");
+/** It says what the answer has to follow. */
+export const demands = (text: string) => demand.test(behindFiller(text));
+/** It begins as an answer to what was said, and asks nothing after that. */
+export function reacts(text: string) {
+  const more = behindFiller(text);
+  const asks = demands(text) || soundsLikeRequest(more);
+  return isSmallTalk(text) || (more !== text.trim() && !asks);
+}
 export const announcesShare = (text: string) => announcement.test(text);
 
 function needsVisual(text: string, sharing: boolean): boolean {
@@ -45,7 +60,10 @@ function needsVisual(text: string, sharing: boolean): boolean {
 
 const linked = (previous: string, text: string) =>
   !beginsRequest(text) &&
-  (addition.test(text) || fragment.test(text) || leftOpen(previous));
+  (demand.test(text) ||
+    relative.test(text) ||
+    fragment.test(text) ||
+    leftOpen(previous));
 
 export function localIntent(
   previous: Utterance | null,
