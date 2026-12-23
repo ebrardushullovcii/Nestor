@@ -58,7 +58,6 @@ type RequiredKey<T> = {
 type OptionalKey<T> = Exclude<keyof T, RequiredKey<T>>;
 
 const optional = [
-  "participantAudio",
   "meetingChat",
   "cropPresentation",
 ] as const satisfies readonly OptionalKey<LiveTabSettings>[];

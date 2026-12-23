@@ -237,10 +237,6 @@ const mainConfig = {
     rollupOptions: {
       input: {
         index: path.resolve(currentDir, "src/main/bootstrap.ts"),
-        "overlap-worker": path.resolve(
-          currentDir,
-          "src/main/live-assistant/transcription/overlap-worker.ts",
-        ),
         "speech-worker": path.resolve(
           currentDir,
           "src/main/live-assistant/transcription/speech-worker.ts",
@@ -255,7 +251,6 @@ const mainConfig = {
         ),
       },
       external: [
-        "onnxruntime-node",
         "transcribe-cpp",
         "playwright",
         "playwright-core",

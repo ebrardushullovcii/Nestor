@@ -89,17 +89,17 @@ export function speechQueue(on: Events) {
     said: () => items.map(({ said }) => said),
     /** Some of it went out, and only what they added still waits. */
     cut: (unasked: (speech: Utterance) => Utterance | null) => {
-      const before = items;
-      items = [];
-      for (const item of before) {
+      for (const item of items.splice(0)) {
         const { speech, finished } = item.said;
         const rest = unasked(speech);
         if (rest?.text === speech.text) {
+          // What its beginning was asked in can have been dismissed.
+          item.said.speech = rest;
           items.push(item);
-          continue;
+        } else {
+          item.controller.abort();
+          if (rest) begin(rest).finished = finished;
         }
-        item.controller.abort();
-        if (rest) begin(rest).finished = finished;
       }
       advance();
     },

@@ -24,6 +24,17 @@ function call(options: { packetMs: number }) {
       const answer = (output: LiveSpeechWorkerOutput) => {
         if (!hung && !gone) message(output);
       };
+      let last: Exclude<LiveSpeechWorkerInput, string | null> | undefined;
+      /** The end of the sound is also the end of the phrase. */
+      const finish = () => {
+        const chunk = {
+          ...last!,
+          bytes: new Uint8Array(),
+          endOfUtterance: true,
+        };
+        if (phrase) answer({ chunk, text: phrase });
+        answer(null);
+      };
       engines.push({
         crash: () => {
           gone = true;
@@ -38,8 +49,9 @@ function call(options: { packetMs: number }) {
           gone = true;
         },
         send(input: LiveSpeechWorkerInput) {
+          if (input && typeof input !== "string") last = input;
           setTimeout(() => {
-            if (input === null) return answer(null);
+            if (input === null) return finish();
             if (typeof input === "string") return;
             const letter = String.fromCharCode(input.bytes[1]!);
             // Sound that every engine gets stuck on.
@@ -67,6 +79,7 @@ function call(options: { packetMs: number }) {
       microphoneReset: () => undefined,
       delay: (delay) => delays.push(delay?.message ?? null),
       missing: ({ startedAt }) => missing.push(startedAt),
+      rested: () => undefined,
     },
   );
   const say: Speech = (letter) => {
@@ -147,11 +160,39 @@ it("says where words are missing when no engine gets past them", () => {
   expect(missing).toEqual([new Date(4 * PACKET).toISOString()]);
 });
 
-it("drops everything at once on pause", () => {
-  const { talk, lines, stream, missing } = call({ packetMs: 3 * PACKET });
-  talk("one.two.");
-  stream.close(false);
+it("finishes what was heard before a pause, also after a crash", () => {
+  const { talk, lines, stream, missing, engines } = call({
+    packetMs: 3 * PACKET,
+  });
+  talk("one.two");
+  stream.rest();
+  engines[0]!.crash();
   vi.advanceTimersByTime(60_000);
-  expect(lines).toEqual([]);
+  expect(lines).toEqual(["one", "two"]);
   expect(missing).toEqual([]);
+});
+
+it("keeps the order when the call goes on, rests and ends early", async () => {
+  const { talk, lines, stream, missing } = call({ packetMs: 3 * PACKET });
+  talk("one");
+  stream.rest();
+  stream.rest();
+  talk("two.three");
+  stream.rest();
+  talk("four");
+  const finished = stream.finish();
+  vi.advanceTimersByTime(30_000);
+  await finished;
+  expect(lines).toEqual(["one", "two", "three", "four"]);
+  expect(missing).toEqual([]);
+});
+
+it("ends at once when everything was written down in a pause", async () => {
+  const { talk, stream, lines, engines } = call({ packetMs: 10 });
+  talk("one");
+  stream.rest();
+  vi.advanceTimersByTime(1000);
+  await stream.finish();
+  expect(lines).toEqual(["one"]);
+  expect(engines).toHaveLength(1);
 });

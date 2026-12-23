@@ -9,7 +9,7 @@ import { cn } from "@renderer/lib/cn";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
 import { formatDateTime } from "@renderer/lib/format-date";
 
-import { aiAccessWait } from "../applications/ai-access-wait";
+import { aiAccessFailureCause } from "../applications/ai-access-wait";
 import { buildCoverLetterPdfBytes } from "../applications/sent-review";
 
 type LetterJob = Pick<JobRow, "id" | "title" | "company">;
@@ -173,7 +173,7 @@ function JobLetter(props: {
         setLoaded({ letter: result.letter });
         setEditing(null);
       } else {
-        setError(aiAccessWait(result.reason)?.cause ?? result.reason);
+        setError(aiAccessFailureCause(result.reason) ?? result.reason);
         // Read the saved letter again: the person may have saved their own
         // here or elsewhere while this draft was written, and it was kept.
         setLoadAttempt((attempt) => attempt + 1);

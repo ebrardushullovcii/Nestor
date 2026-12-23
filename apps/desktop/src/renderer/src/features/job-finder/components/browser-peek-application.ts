@@ -62,7 +62,7 @@ export function useBrowserApplicationCheck(state: DesktopBrowserState) {
           (item) => item.id === applicationId && item.jobId === jobId,
         );
         if (row) notice = applicationOutcome(row);
-        if (row?.state === "needs_you" && read === latest) {
+        if (row?.status.lane === "needs_you" && read === latest) {
           const need = await window.nestor.needsYou.run("get_need", {
             id: taskId,
           });

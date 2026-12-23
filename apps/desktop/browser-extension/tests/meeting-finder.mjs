@@ -343,7 +343,7 @@ const reconnects = {
     extension: null,
     windows: [window(A)],
     reach: (_, w) => void (w.permission = false),
-    said: /isn’t allowed to see other windows/,
+    said: /isn’t allowed to see your screen/,
     async then(n, w) {
       w.permission = true;
       await press(n);
@@ -482,6 +482,30 @@ const cases = {
     assert.equal(n.meeting.choices().problem.fix, "choose-source");
     only(w);
   },
+  async "two open meetings ask which one before anything is pressed"() {
+    for (const facts of [
+      { extension: "new", tabs: [tab(A), tab(B)] },
+      { windows: [window(A), window(B)] },
+    ]) {
+      const w = world(facts);
+      const n = await call(w);
+      assert.match(n.said(), /More than one meeting is open/);
+      assert.equal(n.meeting.choices().problem.fix, "choose-source");
+      assert.equal(n.now(), null);
+      only(w);
+      n.clock.restore();
+    }
+  },
+  async "a Teams page that isn't offered can still be chosen"() {
+    const teams = "Chat | Microsoft Teams";
+    const w = world({ windows: [window(teams)] });
+    const n = await call(w);
+    assert.equal(n.offer(), null);
+    await n.choose(teams);
+    await n.clock.pass(2000);
+    await shows(n, teams);
+    n.clock.restore();
+  },
   async "fault 4: a reason goes when it is no longer true"() {
     for (const mode of ["suggest", "manual"]) {
       const w = world({ extension: "new", tabs: [tab(A), tab(B)] });
@@ -599,11 +623,11 @@ const cases = {
     const w = world({ permission: false, windows: [window(A)] });
     const n = await call(w);
     await press(n);
-    assert.match(n.said(), /Allow Screen Recording/);
+    assert.match(n.said(), /Allow it in the privacy settings/);
     w.asked.length = 0;
     await n.clock.pass(MIN);
     assert.ok(!w.asked.includes("windows+permission"));
-    assert.match(n.said(), /Allow Screen Recording/);
+    assert.match(n.said(), /Allow it in the privacy settings/);
     w.permission = true;
     await press(n);
     await shows(n, A);

@@ -3,7 +3,13 @@ import { Link } from "react-router-dom";
 import { formatDateTime } from "@renderer/lib/format-date";
 import type { RoundEntry } from "./schedule";
 
-function When({ dueAt, job }: RoundEntry) {
+const applicationOf = ({ id, company, title }: RoundEntry["job"]) => ({
+  jobId: id,
+  company,
+  title,
+});
+
+function When({ dueAt, job, eventId, round }: RoundEntry) {
   if (dueAt) return formatDateTime(dueAt);
   // Interview dates live with the application, where reminders read them too.
   return (
@@ -11,7 +17,12 @@ function When({ dueAt, job }: RoundEntry) {
       No date yet ·{" "}
       <Link
         className="font-medium text-primary underline-offset-4 hover:underline focus-ring rounded-sm"
-        to={"/job-finder/applications?jobId=" + job.id}
+        {...(eventId === null
+          ? {
+              to: "/job-finder/schedule",
+              state: { setDate: { ...applicationOf(job), round } },
+            }
+          : { to: "/job-finder/applications?jobId=" + job.id })}
       >
         Set a date
       </Link>

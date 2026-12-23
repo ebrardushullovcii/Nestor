@@ -56,7 +56,6 @@ export function meetingSignals(labels: readonly string[]) {
     presenter: sharing ? [...presenters][0] : undefined,
     speaker: speakers.size === 1 ? ([...speakers][0] ?? null) : null,
     mixed: speakers.size > 1,
-    pair: speakers.size === 2 ? [...speakers] : undefined,
   };
 }
 
@@ -69,7 +68,6 @@ type Sample = {
   caption?: boolean;
   speaker: string | null;
   mixed: boolean;
-  pair?: readonly string[] | undefined;
 };
 export function speakerSamples() {
   let history: Sample[] = [];
@@ -84,28 +82,6 @@ export function speakerSamples() {
         (history[0] && value.time - history[0].time > 90_000)
       )
         history.shift();
-    },
-    overlapping(this: void, start: string, end: string) {
-      const from = Date.parse(start),
-        to = Date.parse(end);
-      let first: number | undefined;
-      let pair: readonly string[] | undefined;
-      let sustained = false;
-      const names = new Set<string>();
-      for (const sample of history) {
-        if (sample.time < from || sample.time > to) continue;
-        if (sample.speaker) names.add(sample.speaker);
-        if (!sample.mixed) {
-          first = undefined;
-          continue;
-        }
-        if (!sample.pair) return;
-        pair = sample.pair;
-        for (const name of pair) names.add(name);
-        first ??= sample.time;
-        if (sample.time - first >= 180) sustained = true;
-      }
-      return sustained && names.size === 2 ? pair : undefined;
     },
     during(this: void, start: string, end: string) {
       const from = Date.parse(start),

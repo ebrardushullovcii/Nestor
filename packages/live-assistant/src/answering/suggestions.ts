@@ -69,23 +69,26 @@ export function createSuggestions(
     );
     if (next.some((entry, index) => entry !== entries[index])) publish(next);
   }
-  const old = ({ heardAt }: LiveSuggestion) =>
-    services.clock() - Date.parse(heardAt) >= OLD_MS;
+  const old = (entry: LiveSuggestion) => isLate(services, entry, OLD_MS);
+  const answered = (since: string) => own.words(since) >= ANSWERED_WORDS;
   return {
     list: () => entries,
     waiting,
     find,
-    /** The person answered some of them aloud. */
-    answering: () =>
-      pass(({ heardAt }) => own.words(heardAt) >= ANSWERED_WORDS),
+    /** The whole question that has these words, also one the call left behind. */
+    holding: (text: string) =>
+      entries.find((entry) => entry.text.includes(text))?.text,
+    /** The person answered some of them aloud, but not the one still being asked. */
+    answering: (asking?: string) =>
+      pass(({ id, heardAt }) => id !== asking && answered(heardAt)),
     add(
       utterance: Utterance,
-      flags: Pick<LiveSuggestion, "update" | "continued" | "closing"> = {},
+      flags: Pick<LiveSuggestion, "closing" | "typing" | "passed"> = {},
       replace?: string,
     ) {
       const id = replace && !find(replace)?.passed ? replace : services.newId();
       const late = lateness(services, utterance);
-      const next = { ...utterance, ...flags, ...late, id };
+      const next = { ...utterance, ...late, ...flags, id };
       publish(newestFirst(next, without(entries, next, replace)));
       pass(
         (entry, place) =>

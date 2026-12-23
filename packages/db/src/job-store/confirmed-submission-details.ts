@@ -31,6 +31,7 @@ import {
 } from "./found-jobs";
 import type { JobStore } from "./job-store";
 import { ACTIVE_OR_OPEN_APPLICATION, ALWAYS_TERMINAL_FIT_OUTCOME } from "./fit";
+import { recordSendAtConfirmation } from "./send-records";
 
 function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw || isVerificationMailboxUrl(raw)) return null;
@@ -964,6 +965,8 @@ export function finalizeConfirmedSubmissionProjection(input: {
     receipt.resultId,
     submittedAtMs,
   );
+  // Last, so the record reads the sent attempt's own details and file.
+  recordSendAtConfirmation(store, applicationId);
 }
 
 /**

@@ -226,6 +226,8 @@ export const DOGFOOD_AREAS = Object.freeze([
       "gate_a_dropdown_stability",
       "gate_b_01_applying_controls",
       "gate_b_19_schedule_and_seams",
+      "gate_b_applications_unconfirmed_filter",
+      "gate_b_application_send_numbering",
       "gate_b_transition_stability",
       "gate_c_11_applications_stage_pills",
       "gate_c_no_raw_dev_text",
@@ -598,7 +600,13 @@ export function renderCouncilBriefMarkdown({
     }
     if (screenTruthSummary.screens?.home) {
       lines.push(
-        `- **Home & Approved:** applyWorking=${screenTruthSummary.screens.home.applyWorking ?? "n/a"} (displayed=${screenTruthSummary.screens.home.applyWorkingDisplayed ?? "n/a"}, sqlInFlight=${screenTruthSummary.sqlite?.activeInFlight ?? "n/a"}), readyToApply=${screenTruthSummary.screens.home.readyToApply ?? "n/a"} (shortlistedApprovedBulk=${screenTruthSummary.screens.shortlistedApproved?.bulkReadyCount ?? "n/a"}, sqlBulkReady=${screenTruthSummary.sqlite?.bulkApplyReadyApprovedCount ?? "n/a"})`,
+        `- **Home & Approved:** applyWorkingDisplayed=${screenTruthSummary.screens.home.applyWorkingDisplayed ?? "n/a"}, readyToApply=${screenTruthSummary.screens.home.readyToApply ?? "n/a"} (shortlistedApprovedBulk=${screenTruthSummary.screens.shortlistedApproved?.bulkReadyCount ?? "n/a"}, sqlBulkReady=${screenTruthSummary.sqlite?.bulkApplyReadyApprovedCount ?? "n/a"})`,
+      );
+    }
+    if (screenTruthSummary.statusRule) {
+      const rule = screenTruthSummary.statusRule;
+      lines.push(
+        `- **One status on every screen:** \`${rule.ok ? "PASS" : "FAIL"}\` over ${rule.applications ?? "n/a"} application(s) (${rule.archived ?? 0} archived); lanes ${JSON.stringify(rule.lanes ?? {})}; compared by id: ${Object.entries(rule.compared ?? {}).map(([screen, n]) => `${screen}=${n}`).join(", ") || "none"}; seed expectations: ${rule.seedExpectations ?? "none (real profile)"}; issues: ${(rule.issues ?? []).length}`,
       );
     }
     if (screenTruthSummary.screens?.settingsExternalBrowser) {

@@ -1,6 +1,5 @@
 // Injected in the extension's isolated world only on a toolbar-selected document.
 import { meetingDocument, aligned } from "./meeting-document";
-import { participantAudio } from "./participant-audio";
 import { sharedFrame } from "./shared-frame";
 import { provider } from "./protocol";
 import { captionRow, inspectMeeting } from "./signals";
@@ -38,10 +37,6 @@ if (root && root !== document) {
 }
 function watch(root: Document, settings: TabSettings, revision: number) {
   const changed = new WeakSet<Element>();
-  const audio =
-    settings.participantAudio && settings.speakerNames
-      ? participantAudio((data) => post({ revision, data }))
-      : undefined;
   const inspect = inspectMeeting(changed, root);
   let queued = false,
     last = 0,
@@ -70,8 +65,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
       return;
     }
     if (!enabled) return;
-    const { data, audioTiles } = inspect(settings);
-    audio?.sync(audioTiles ?? []);
+    const { data } = inspect(settings);
     const key = JSON.stringify(data);
     if (force || previous !== key) {
       post({ revision, data });
@@ -145,7 +139,6 @@ function watch(root: Document, settings: TabSettings, revision: number) {
   return {
     tick: () => read(true),
     close: () => {
-      audio?.close();
       observer.disconnect();
       clearTimeout(timer);
       globalThis.nestorMeetingView = globalThis.nestorSharedFrame = undefined;

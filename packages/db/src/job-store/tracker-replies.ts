@@ -20,8 +20,11 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 
 import type { JobStore } from "./job-store";
+import { employerMailAfterSend } from "./application-schema";
 import { toIso } from "./job-list";
 import type { createRowUndo } from "./row-undo";
+import { STANDING_SEND_OF_ROW } from "./send-identity";
+import { ensureSendRecords } from "./send-records";
 
 export interface ReplyCheckEligibleApplication {
   jobId: number;
@@ -44,7 +47,7 @@ export interface ReplyCheckEligibleApplication {
    */
   mailboxReceipt: MailboxReceiptState | null;
   /** Identifies the exact send that was in scope when this read started. */
-  sentAttempt: { applicationId: number; attempt: number } | null;
+  sendInScope: { applicationId: number; sendNo: number } | null;
 }
 
 export interface ApplyReplyFindingsResult {
@@ -71,7 +74,8 @@ const DEFAULT_REPLY_CHECK_STATE: ReplyCheckState = {
   error: null,
 };
 
-const OUTCOME_TARGET_STATUS: Record<ReplyCheckOutcome, TrackerStatus> = {
+/** The status each kind of reply stands for. */
+export const OUTCOME_TARGET_STATUS: Record<ReplyCheckOutcome, TrackerStatus> = {
   replied: "replied",
   assessment: "assessment",
   assessment_completed: "assessment",
@@ -378,7 +382,7 @@ type StoredTrackerRow = {
 // time. Match the original receipt by fingerprint, since the reply and its
 // status event share it but only one of them is named by dedupe.event_id.
 // Derive this only on reads so the stored rows still match old Undo snapshots.
-const EVENT_PRECISION = `CASE
+export const EVENT_PRECISION = `CASE
   WHEN e.at_precision IS NULL AND e.reply_source IS NULL AND e.source = 'mailbox'
     AND EXISTS (
       SELECT 1 FROM tracker_reply_dedupe d
@@ -660,12 +664,13 @@ export function saveReplyCheckMemory(
 
 /**
  * A confirmed send's receipt-email state. A receipt the apply run itself
- * already saw in the mailbox (its receipt check investigations) counts as
- * observed, so the scheduled check never looks for it twice.
+ * already saw in the mailbox (its receipt check investigations) or a later
+ * reply from the employer counts as observed, so the scheduled check never
+ * looks for it again.
  */
 const MAILBOX_RECEIPT_STATE = `CASE
   WHEN a.state <> 'submitted' OR a.submitted_at IS NULL THEN NULL
-  WHEN r.result = 'receipt_observed' THEN 'receipt_observed'
+  WHEN r.result = 'receipt_observed' OR ${employerMailAfterSend("e.id")} IS NOT NULL THEN 'receipt_observed'
   WHEN json_valid(a.submission_outcome_json) AND EXISTS (
     SELECT 1 FROM json_each(a.submission_outcome_json, '$.evidence') e,
       json_each(e.value, '$.receiptCheck.investigations') i
@@ -683,17 +688,25 @@ export function eligibleApplicationsForReplyCheck(
   jobIds?: readonly number[],
 ): ReplyCheckEligibleApplication[] {
   const { sql } = store;
+  // A receipt is looked up for one send, so each sent application's send is
+  // named first. One that cannot be named now is checked again next time.
+  try {
+    ensureSendRecords(store);
+  } catch (error) {
+    console.error("[send records] sent applications were not recorded", error);
+  }
   const rows = sql(
     `SELECT t.job_id, j.company, j.title, j.location, j.url, j.apply_url,
             t.status, t.status_source, t.status_reply_source, t.applied_at, t.status_at,
             ${TRACKER_STATUS_PRECISION}, t.manual_status_at, t.archived_at,
             ${MAILBOX_RECEIPT_STATE} AS mailbox_receipt,
-            a.id AS application_id, a.attempt AS send_attempt
+            a.id AS application_id, p.send_no
      FROM tracker t
      JOIN jobs j ON j.id = t.job_id
      LEFT JOIN applications a ON a.job_id = t.job_id
+     LEFT JOIN application_standing_sends p ON ${STANDING_SEND_OF_ROW}
      LEFT JOIN application_mailbox_receipts r
-       ON r.application_id = a.id AND r.attempt = a.attempt
+       ON r.application_id = a.id AND r.send_no = p.send_no
      WHERE t.status NOT IN ('applying', 'not_sent')
        ${jobIds?.length ? "AND t.job_id IN (SELECT value FROM json_each(?))" : ""}
      ORDER BY (t.archived_at IS NOT NULL) ASC, COALESCE(t.applied_at, t.status_at) DESC, t.job_id DESC`,
@@ -706,7 +719,7 @@ export function eligibleApplicationsForReplyCheck(
     status_at_precision: TrackerEventAtPrecision | null;
     mailbox_receipt: MailboxReceiptState | null;
     application_id: number | null;
-    send_attempt: number | null;
+    send_no: number | null;
   })[];
 
   if (rows.length === 0) return [];
@@ -740,9 +753,9 @@ export function eligibleApplicationsForReplyCheck(
     archivedAt: row.archived_at === null ? null : toIso(row.archived_at),
     events: eventsByJob.get(row.job_id) ?? [],
     mailboxReceipt: row.mailbox_receipt,
-    sentAttempt:
-      row.mailbox_receipt && row.application_id !== null && row.send_attempt !== null
-        ? { applicationId: row.application_id, attempt: row.send_attempt }
+    sendInScope:
+      row.mailbox_receipt && row.application_id !== null && row.send_no !== null
+        ? { applicationId: row.application_id, sendNo: row.send_no }
         : null,
   }));
 }
@@ -750,19 +763,21 @@ export function eligibleApplicationsForReplyCheck(
 
 /**
  * Records what a mailbox check found for sent applications' receipt emails,
- * on the attempt that sent each one. A seen receipt is never downgraded by a
- * later check that did not see it. Returns how many receipts were newly seen.
+ * each for the send it was looked up for. One whose application has another
+ * send by now (sent again, or a report taken back and made again while the
+ * check ran) is dropped. A seen receipt is never downgraded by a later check
+ * that did not see it. Returns how many receipts were newly seen.
  */
 export function recordMailboxReceipts(
   store: JobStore,
   input: {
     receipts: readonly ReplyCheckReceipt[];
-    applications: readonly Pick<ReplyCheckEligibleApplication, "jobId" | "sentAttempt">[];
+    applications: readonly Pick<ReplyCheckEligibleApplication, "jobId" | "sendInScope">[];
     now: number;
   },
 ): number {
   if (input.receipts.length === 0) return 0;
-  const sends = new Map(input.applications.map((item) => [item.jobId, item.sentAttempt]));
+  const sends = new Map(input.applications.map((item) => [item.jobId, item.sendInScope]));
   let observed = 0;
   store.transaction(() => {
     for (const receipt of input.receipts) {
@@ -772,16 +787,17 @@ export function recordMailboxReceipts(
       const changed = store
         .sql(
           `INSERT INTO application_mailbox_receipts
-             (application_id, attempt, result, received_at, checked_at)
-           SELECT id, attempt, ?, ?, ? FROM applications
-           WHERE id=? AND job_id=? AND attempt=? AND state='submitted' AND submitted_at IS NOT NULL
+             (application_id, attempt, send_no, result, received_at, checked_at)
+           SELECT a.id, a.attempt, p.send_no, ?, ?, ? FROM applications a
+           JOIN application_standing_sends p ON ${STANDING_SEND_OF_ROW}
+           WHERE a.id=? AND a.job_id=? AND a.submitted_at IS NOT NULL AND p.send_no=?
            ON CONFLICT (application_id) DO UPDATE SET
-             attempt = excluded.attempt, result = excluded.result,
+             attempt = excluded.attempt, send_no = excluded.send_no, result = excluded.result,
              received_at = excluded.received_at, checked_at = excluded.checked_at
-           WHERE application_mailbox_receipts.attempt <> excluded.attempt
+           WHERE application_mailbox_receipts.send_no IS NOT excluded.send_no
              OR application_mailbox_receipts.result <> 'receipt_observed'`,
         )
-        .run(receipt.result, receivedAt, input.now, app.applicationId, receipt.jobId, app.attempt);
+        .run(receipt.result, receivedAt, input.now, app.applicationId, receipt.jobId, app.sendNo);
       if (changed.changes && receipt.result === "receipt_observed") observed += 1;
     }
   });

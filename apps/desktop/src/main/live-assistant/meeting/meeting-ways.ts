@@ -10,11 +10,11 @@ import {
   type Standing,
   type Why,
 } from "./meeting-words";
+import { codes, type OpenMeetings } from "./open-meetings";
 import { allowedWindows, askedWindows, seenWindows } from "./open-windows";
 import { windowImage } from "./screen-capture";
 import {
   fingerprint,
-  inApp,
   maybeSame,
   meetingCount,
   provider,
@@ -32,34 +32,12 @@ export class MeetingWays {
   constructor(
     private readonly line: BrowserLine,
     private readonly source: MeetingSource,
+    private readonly meetings: OpenMeetings,
   ) {}
 
   /** The call is heard through its tab. */
   private get heard() {
     return this.source.audible && this.line.audio;
-  }
-  /** What is open now, to notice when that changes. */
-  async open() {
-    const windows = await seenWindows();
-    const ids = windows.map((target) => fingerprint(target) ?? target.id);
-    return [...this.line.apps.map((app) => app + this.line.open(app)), ...ids]
-      .sort()
-      .join();
-  }
-  /** A meeting to offer, and whether it is another than the one they had. */
-  async find(): Promise<Standing["offered"]> {
-    const [tab] = this.line.apps;
-    const window = tab ? undefined : (await seenWindows())[0];
-    const app = tab ?? (window && provider(window));
-    const { known } = this.source;
-    // The lost one comes back by itself, so a tab that is open now is another.
-    // Only the windows of Google Meet say which meeting they show.
-    const code = window && fingerprint(window);
-    const another =
-      app === known?.app &&
-      !!known?.meeting &&
-      (!window || (!!code && code !== known.meeting));
-    return app && { app, another };
   }
   /** The window they chose. Its tab shows more, unless they had that and want the window. */
   chosen(target: MeetingTarget) {
@@ -69,17 +47,6 @@ export class MeetingWays {
     const had = source.kind === "tab" && !source.lost;
     const instead = had && known && tab && maybeSame(known, tab);
     source.useWindow(target, { awaits: instead ? undefined : tab });
-  }
-  /**
-   * A tab and a call in the app itself. Nothing says whether they are the same,
-   * and a tab stays open after they left its call.
-   */
-  private beside(app: LiveMeetingApp | undefined, windows: MeetingTarget[]) {
-    return windows.some((target) => {
-      const its = provider(target);
-      const asked = (!app || its === app) && !!this.line.open(its);
-      return asked && inApp(target);
-    });
   }
   /** The tab of this meeting and no other. */
   async tab(wanted: ConnectedTab, current: Current) {
@@ -176,7 +143,7 @@ export class MeetingWays {
     return why === "none-open" && this.line.open() ? "not-open" : why;
   }
   private async only(app: LiveMeetingApp | undefined, current: Current) {
-    const several = await this.several(app);
+    const several = await this.meetings.several(app);
     if (several || !current()) return several;
     const tab = await this.line.connect(app ? { app } : {});
     if (tab) return this.onlyTab(tab, current);
@@ -186,13 +153,6 @@ export class MeetingWays {
     );
     // Its tab is open but didn't answer.
     return why === "none-open" && this.line.open(app) ? "tab-silent" : why;
-  }
-  private async several(app: LiveMeetingApp | undefined) {
-    if (this.line.open(app) > 1) return "several-tabs";
-    const windows = await seenWindows();
-    const apps = new Set([...this.line.apps, ...windows.map(provider)]);
-    const mixed = (!app && apps.size > 1) || this.beside(app, windows);
-    return mixed || codes(app, windows).size > 1 ? "several" : undefined;
   }
   /** Only now it is known which meeting is in the tab. A window may show another. */
   private async onlyTab(tab: OpenTab, current: Current) {
@@ -251,14 +211,3 @@ const reason = (error: unknown): Why => {
   console.error("[Meeting] Couldn’t connect the meeting.", error);
   return "unavailable";
 };
-/** The meetings that windows of this app are certain to show. */
-const codes = (
-  app: LiveMeetingApp | undefined,
-  windows: readonly MeetingTarget[],
-) =>
-  new Set(
-    windows
-      .filter((target) => !app || provider(target) === app)
-      .map(fingerprint)
-      .filter((code) => code !== undefined),
-  );

@@ -65,7 +65,7 @@ function matches(input: LiveApplicationCapture, state: LiveAssistantState) {
   );
 }
 
-// Only End drains a partial packet. Pause, navigation and source replacement discard it.
+// Before End and Pause, so the last word is whole. Navigation and another source discard a partial packet.
 export function finishApplication(sessionId: string) {
   for (const capture of running.values()) capture.finish(sessionId);
 }

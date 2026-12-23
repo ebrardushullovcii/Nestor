@@ -80,7 +80,10 @@ export function createAnswerPipeline(
   const history = createCallHistory();
   const images = turnImages();
   /** Answers on screen that are still being written. */
-  const streaming = new Map<string, AnswerRun>();
+  const streaming = new Map<
+    string,
+    { run: AnswerRun; seq: number; about: number | undefined }
+  >();
 
   function draft(ask: AnswerAsk): AnswerRun {
     const open = session.current();
@@ -100,11 +103,11 @@ export function createAnswerPipeline(
           version = retry.generation();
           services.store.insertTurn(shown);
           images.keep(shown.id, ask.images);
-          streaming.set(shown.id, run);
+          streaming.set(shown.id, { run, seq: shown.seq, about: ask.about });
           services.emit({ type: "turn", turn: shown });
         },
         finished(done) {
-          if (streaming.get(done.id) === run) streaming.delete(done.id);
+          if (streaming.get(done.id)?.run === run) streaming.delete(done.id);
           retry.remember(done, ask, version);
           services.store.finishTurn(done);
           services.emit({ type: "turn", turn: done });
@@ -113,8 +116,10 @@ export function createAnswerPipeline(
     );
     return run;
   }
-  function stopAll() {
-    for (const run of [...streaming.values()]) run.stop();
+  /** All of them, or what is no newer than this answer and what else was asked about it. */
+  function stop(about = Infinity) {
+    for (const { run, ...one } of [...streaming.values()])
+      if (one.seq < about || one.about === about) run.stop();
   }
 
   return {
@@ -124,7 +129,7 @@ export function createAnswerPipeline(
     draft,
     async ask(ask, accepted) {
       const run = draft(ask);
-      stopAll();
+      stop(ask.about);
       retry.clear();
       run.show();
       accepted?.();
@@ -134,7 +139,7 @@ export function createAnswerPipeline(
     cancel() {
       retry.reset();
       images.clear();
-      stopAll();
+      stop();
     },
   };
 }

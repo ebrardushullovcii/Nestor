@@ -31,10 +31,6 @@ interface SettingTag {
 }
 /** Sends extra requests to your AI provider, which may charge for them. */
 export const AI_REQUESTS: SettingTag = { kind: "ai", label: "AI requests" };
-export const download = (size: string): SettingTag => ({
-  kind: "download",
-  label: size + " download",
-});
 export const needs = (what: string): SettingTag => ({
   kind: "needs",
   label: "Needs " + what,

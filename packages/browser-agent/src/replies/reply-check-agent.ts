@@ -6,6 +6,7 @@ import {
 } from "@nestor/agent-runtime";
 import {
   ReplyCheckAgentResultSchema,
+  ReplyCheckReportSchema,
   describeBrowserError,
   type MailboxReceiptState,
   replyCheckOutcomeValues,
@@ -130,10 +131,11 @@ How to inspect and match mail:
 - Rejections: emit outcome "rejected". Name open interviews this message cancels in cancelEventIds (ids from existingEvents) and in cancelFindingKeys (keys of interview findings earlier in this same check).
 
 Receipts:
-- pendingReceipts gives the outstanding count and earliest application date. Prior reply checks may predate receipt tracking. Include older pending sends even if lastCompletedCheckAt is recent. You can cover many roles in one search. If results span pages, account for which dates you actually saw. A role outside the inspected results stays pending.
-- mailboxReceipt says where Nestor stands on each sent application's own receipt email (the employer's or its applicant tracking system's acknowledgement that this application was received): "awaiting" (not yet seen), "receipt_observed", "no_receipt_observed", or null (Nestor recorded no send for that role; report nothing for it).
-- For each "awaiting" application, look for that acknowledgement from its appliedDate on. One search for acknowledgement wording across the awaiting dates usually covers them all; match each message to a role as for findings. Report it in receipts with result "receipt_observed" and receivedAt when the mailbox shows the time. A later reply about the role (rejection, interview, assessment) also shows it was received; report both.
-- Acknowledgements can arrive minutes to hours after the send (some sites send theirs only after an optional follow-up page closes). When you looked and found none, report "no_receipt_observed" only if enough time has passed since the send that it would normally have arrived; otherwise leave that application out so the next check looks again. Many employers never send one, so a missing acknowledgement says nothing else about the application. A "no_receipt_observed" application may still be reported "receipt_observed" if you come across its acknowledgement.
+- mailboxReceipt says where Nestor stands on each sent application's own receipt email (the employer's or its applicant tracking system's acknowledgement that this application was received): "awaiting" (not found yet), "receipt_observed", "no_receipt_observed" (an earlier check read that day's mail and it had none), or null (Nestor recorded no send for that role; report nothing for it).
+- pendingReceipts counts the "awaiting" applications in total, by the date they were sent and by the site they were sent through. They can be much older than lastCompletedCheckAt, because earlier checks did not get to them.
+- Look for the acknowledgement of each "awaiting" application from its appliedDate on. One search over a stretch of dates covers many roles at once. Employers word these messages differently, so search by who sends them as well as by wording: most come from the mail address of the applicant tracking system the application went through, not from the employer. pendingReceipts.sentThrough counts those sites. Search their mail senders together over the dates (for example in Gmail: after:2026/03/01 before:2026/03/08 from:(one-system.com OR another-system.com)), then the same dates with "application" for the rest. Webmail lists only one page of results at a time and says how many there are (for example "1–50 of 213"), so open the following pages, or search a shorter stretch, until you have read the whole stretch. One page of results often covers several days. Start with the oldest pending dates and keep going until every pending date is read. Match each message to a role as for findings. Acknowledgements usually arrive within minutes or hours of the send; some sites send theirs only after an optional follow-up page closes.
+- Report every acknowledgement you found in receipts, with receivedAt when the mailbox shows the time. A later reply about the role (rejection, interview, assessment) also shows it was received; report both. A "no_receipt_observed" application may still be reported here if you come across its acknowledgement.
+- Report in receiptDatesRead the stretches of sent dates whose mail you read to the last page. Nestor records every "awaiting" application sent on those dates and missing from receipts as having no acknowledgement, and stops looking for it. Leave out dates you did not search, dates whose later pages you did not open, and sends so recent that theirs may still arrive: those stay "awaiting" and the next check picks them up. Many employers never send one, so a missing acknowledgement says nothing else about the application.
 
 Privacy and output hygiene:
 - Keep raw messages ephemeral. Write short, clean, paraphrased title and summary strings in your own words. Never paste or quote raw email bodies, raw email headers (From:/Subject:/Reply-To:), personal email addresses, verification codes, passwords, auth tokens, or mailbox URLs into title, summary, place, statusNote, or ambiguous reasons.
@@ -708,6 +710,23 @@ function latestMailboxEventAt(app: ReplyCheckTrackedApplication): string | null 
   return latest?.iso ?? null;
 }
 
+/** The calendar day of a moment where the person is, as their mailbox dates it. */
+function localDay(iso: string | null, timeZone: string): string | null {
+  const ms = iso === null ? NaN : Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  try {
+    // en-CA writes the date as YYYY-MM-DD.
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(ms);
+  } catch {
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+}
+
 // Keep the complete role index on each turn. Only expand the histories
 // the model requests, so a large tracker does not crowd out the inbox.
 function createReplyApplicationTool(
@@ -837,6 +856,7 @@ function createMessageProcessedTool(
 function createFinishReplyCheckTool(
   applications: readonly ReplyCheckTrackedApplication[],
   mailboxOrigins: ReadonlySet<string>,
+  timeZone: string,
 ): AgentLoopTool {
   const byJobId = new Map(applications.map((app) => [app.jobId, app]));
   const validJobIds: ReadonlySet<number> = new Set(byJobId.keys());
@@ -988,22 +1008,32 @@ function createFinishReplyCheckTool(
             receipts: {
               type: "array",
               description:
-                "Receipt emails (acknowledgements that an application was received) for applications whose mailboxReceipt is not null. Leave out an application whose receipt may still be on its way.",
+                "The receipt emails you found (acknowledgements that an application was received), for applications whose mailboxReceipt is not null.",
               items: {
                 type: "object",
                 properties: {
                   jobId: { type: "integer", minimum: 1 },
-                  result: {
-                    type: "string",
-                    enum: ["receipt_observed", "no_receipt_observed"],
-                  },
                   receivedAt: {
                     type: ["string", "null"],
                     description:
                       "ISO-8601 timestamp with timezone offset when the receipt arrived, or null.",
                   },
                 },
-                required: ["jobId", "result"],
+                required: ["jobId"],
+                additionalProperties: false,
+              },
+            },
+            receiptDatesRead: {
+              type: "array",
+              description:
+                "Stretches of sent dates whose receipt mail you read to the last page of results. An awaiting application sent on one of these dates and missing from receipts is recorded as having none. Leave out any other date.",
+              items: {
+                type: "object",
+                properties: {
+                  from: { type: "string", description: "First sent date, YYYY-MM-DD." },
+                  to: { type: "string", description: "Last sent date, YYYY-MM-DD." },
+                },
+                required: ["from", "to"],
                 additionalProperties: false,
               },
             },
@@ -1014,7 +1044,7 @@ function createFinishReplyCheckTool(
       },
     },
     execute: async (raw) => {
-      const parsed = await ReplyCheckAgentResultSchema.safeParseAsync(
+      const parsed = await ReplyCheckReportSchema.safeParseAsync(
         parseToolArguments(raw),
       );
       if (!parsed.success) {
@@ -1084,13 +1114,17 @@ function createFinishReplyCheckTool(
         })
         .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
-      // One result per sent application; a seen receipt outranks a miss.
       const receiptsByJob = new Map<number, ReplyCheckReceipt>();
-      for (const receipt of data.receipts ?? []) {
-        if (byJobId.get(receipt.jobId)?.mailboxReceipt == null) continue;
-        const earlier = receiptsByJob.get(receipt.jobId);
-        if (earlier?.result === "receipt_observed") continue;
-        receiptsByJob.set(receipt.jobId, receipt);
+      for (const { jobId, receivedAt } of data.receipts) {
+        if (byJobId.get(jobId)?.mailboxReceipt == null) continue;
+        receiptsByJob.set(jobId, { jobId, result: "receipt_observed", receivedAt });
+      }
+      // A miss is recorded only for mail the model says it read to the end.
+      for (const { jobId, appliedAt, mailboxReceipt } of applications) {
+        const sentOn = localDay(appliedAt, timeZone);
+        if (mailboxReceipt !== "awaiting" || !sentOn || receiptsByJob.has(jobId)) continue;
+        if (data.receiptDatesRead.some(({ from, to }) => from <= sentOn && sentOn <= to))
+          receiptsByJob.set(jobId, { jobId, result: "no_receipt_observed", receivedAt: null });
       }
 
       const sanitizedResult: ReplyCheckAgentResult = {
@@ -1155,6 +1189,18 @@ export async function runReplyCheckAgent(
     }
 
     const pending = input.applications.filter((app) => app.mailboxReceipt === "awaiting");
+    const pendingBySentDate = new Map<string, number>();
+    const pendingBySite = new Map<string, number>();
+    const count = (
+      counts: Map<string, number>,
+      key: string | null | undefined,
+    ) => {
+      if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+    };
+    for (const { appliedAt, applyUrl, url } of pending) {
+      count(pendingBySentDate, localDay(appliedAt, input.timeZone));
+      count(pendingBySite, URL.parse(applyUrl ?? url)?.host);
+    }
     const facts = {
       nowIso: input.nowIso,
       timeZone: input.timeZone,
@@ -1174,9 +1220,12 @@ export async function runReplyCheckAgent(
       lastCompletedCheckAt: input.lastCompletedCheckAt ?? null,
       pendingReceipts: {
         count: pending.length,
-        earliestAppliedDate: pending.flatMap((app) =>
-          app.appliedAt ? [app.appliedAt.slice(0, 10)] : [],
-        ).sort()[0] ?? null,
+        sentDates: Object.fromEntries(
+          [...pendingBySentDate].sort(([a], [b]) => a.localeCompare(b)),
+        ),
+        sentThrough: Object.fromEntries(
+          [...pendingBySite].sort(([, a], [, b]) => b - a),
+        ),
       },
       applicationColumns: [
         "jobId", "company", "role", "status", "appliedDate", "lastMailboxEventDate",
@@ -1187,8 +1236,8 @@ export async function runReplyCheckAgent(
         app.company,
         app.title,
         app.status,
-        app.appliedAt?.slice(0, 10) ?? null,
-        latestMailboxEventAt(app)?.slice(0, 10) ?? null,
+        localDay(app.appliedAt, input.timeZone),
+        localDay(latestMailboxEventAt(app), input.timeZone),
         app.mailboxReceipt ?? null,
       ]),
     };
@@ -1222,7 +1271,11 @@ export async function runReplyCheckAgent(
           ...(input.isMessageProcessed
             ? [createMessageProcessedTool(validJobIds, input.isMessageProcessed)]
             : []),
-          createFinishReplyCheckTool(input.applications, mailboxOrigins),
+          createFinishReplyCheckTool(
+            input.applications,
+            mailboxOrigins,
+            input.timeZone,
+          ),
         ],
         signal,
         staleToolResultChars: null,

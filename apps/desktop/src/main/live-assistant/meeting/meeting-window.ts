@@ -7,7 +7,6 @@ import {
   type LiveMeetingState,
   type LiveMeetingTabAction,
 } from "@nestor/contracts";
-import { OverlapRecovery } from "../transcription/overlap-recovery";
 import { MeetingFinder } from "./meeting-finder";
 import {
   MeetingObserver,
@@ -23,10 +22,6 @@ const same = (a: unknown, b: unknown) =>
 
 /** The meeting of the current call, for the rest of Nestor. */
 export class MeetingWindow {
-  readonly overlap: OverlapRecovery;
-  constructor(paths?: { dir: string; home: string }) {
-    this.overlap = new OverlapRecovery(paths);
-  }
   private listeners: MeetingListeners | undefined;
   private readonly windows = new WindowList();
   private readonly observer = new MeetingObserver(() => this.publish());
@@ -34,7 +29,6 @@ export class MeetingWindow {
     changed: () => this.changed(),
     chosen: () => this.listeners?.allowPictures(),
     read: (data) => this.observer.read(data, this.options()),
-    track: (name, samples) => this.overlap.track(name, samples),
     sampling: () => this.tracker.running,
   });
   private readonly source = this.finder.source;
@@ -57,7 +51,6 @@ export class MeetingWindow {
     this.configure(settings);
   }
   listenAudio = this.source.listenAudio;
-  overlapping = this.observer.samples.overlapping;
   speaker = this.observer.samples.during;
   state = () => this.current;
   choices = () => this.asked;
@@ -158,7 +151,6 @@ export class MeetingWindow {
   }
   private options = () => ({ ...this.signals, paused: !this.active });
   private restart() {
-    this.overlap.clear();
     this.observer.clear();
     this.source.configure(this.options());
   }

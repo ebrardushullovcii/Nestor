@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
@@ -20,6 +21,7 @@ import {
   ScheduleEventDialog,
   type ScheduleDialogRequest,
 } from "./schedule-event-dialog";
+import type { ScheduleApplicationRef } from "./schedule-event-fields";
 import {
   MiniMonth,
   UndatedDisclosure,
@@ -49,6 +51,22 @@ import { ScheduleToolbar } from "./schedule-toolbar";
 import { useSchedule } from "./use-schedule";
 import { useScheduleRowActions } from "./use-schedule-actions";
 
+/** Another page's "Set a date" for an interview round that has none yet. */
+function askedDate(state: unknown): ScheduleDialogRequest | null {
+  const { setDate } = (state ?? {}) as {
+    setDate?: ScheduleApplicationRef & { round: string | null };
+  };
+  if (!setDate) return null;
+  const { round, ...application } = setDate;
+  return {
+    mode: "add",
+    application,
+    kind: "interview",
+    day: null,
+    eventTitle: round ?? UNDATED_TITLE.interview,
+  };
+}
+
 /**
  * Schedule: every dated interview, assessment and reminder across active
  * applications, as a calm day-by-day agenda with a mini-month beside it.
@@ -58,6 +76,8 @@ export function ScheduleScreen() {
   const schedule = useSchedule();
   const { data, now } = schedule;
 
+  const navigate = useNavigate();
+  const asked = askedDate(useLocation().state);
   const [scope, setScope] = useState<ScheduleScope>("upcoming");
   const [kind, setKind] = useState<ScheduleTypeFilter>("all");
   const [text, setText] = useState("");
@@ -71,7 +91,7 @@ export function ScheduleScreen() {
     request: ScheduleDialogRequest;
     open: boolean;
     key: number;
-  } | null>(null);
+  } | null>(() => (asked ? { request: asked, open: true, key: 0 } : null));
   const [scrollRequest, setScrollRequest] = useState<{
     key: string;
     seq: number;
@@ -122,6 +142,11 @@ export function ScheduleScreen() {
       key: (current?.key ?? 0) + 1,
     }));
   }, []);
+  const closeDialog = () => {
+    setDialog((current) => current && { ...current, open: false });
+    // Asked once: coming back to this page doesn't open it again.
+    if (asked) void navigate(".", { replace: true, state: null });
+  };
   const openApplication = useCallback(
     (item: ScheduleEventItem) =>
       setSheet({ jobId: item.jobId, eventId: item.event.id }),
@@ -374,9 +399,7 @@ export function ScheduleScreen() {
           <ScheduleEventDialog
             key={dialog.key}
             now={now}
-            onClose={() =>
-              setDialog((current) => current && { ...current, open: false })
-            }
+            onClose={closeDialog}
             open={dialog.open}
             request={dialog.request}
           />

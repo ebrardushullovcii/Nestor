@@ -34,6 +34,7 @@ import {
   type LiveAssistantHost,
 } from "./live-assistant-host";
 
+import { togglePause } from "./hotkeys/call-actions";
 import { soundRoutes } from "./transcription/sound-routes";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
 import { explainInChat } from "./popup/popup-problem";
@@ -92,7 +93,7 @@ const HANDLERS: Record<Routed, Handler> = {
     const { session } = host.core.getState();
     if (!session) return;
     if (session.id !== id) throw new Error("The call changed.");
-    if (session.status === "active") host.core.togglePause();
+    if (session.status === "active") togglePause(host.core);
   },
   pin: (host, input) => host.popup.pin(LivePinSchema.parse(input)),
   readPins: (host, _input, event) => host.popup.readPins(event.sender.id),
@@ -138,11 +139,10 @@ const HANDLERS: Record<Routed, Handler> = {
     ending: host.ending(),
   }),
   subscribe: (host, _input, event) => host.broadcast.add(event.sender),
-  updateSettings: async (host, input) => {
-    const patch = LiveAssistantSettingsPatchSchema.parse(input ?? {});
-    if (patch.questions?.recoverOverlap) await host.installOverlap();
-    return host.core.updateSettings(patch);
-  },
+  updateSettings: (host, input) =>
+    host.core.updateSettings(
+      LiveAssistantSettingsPatchSchema.parse(input ?? {}),
+    ),
   startSession: async (host, input) => {
     const start = LiveStartSessionInputSchema.parse(input ?? {});
     return host.core.startSession(

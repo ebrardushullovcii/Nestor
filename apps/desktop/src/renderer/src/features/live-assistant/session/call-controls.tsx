@@ -40,6 +40,11 @@ function ControlButton({
   );
 }
 
+/** A name that gives way to its icon in a narrow window, so the row stays one. */
+const Roomy = (props: { children: string }) => (
+  <span className="@max-4xl:sr-only">{props.children}</span>
+);
+
 /** Beside its button, so the answer stays in view while a setting changes. */
 function CallSettings({ view }: { view: LiveViewState }) {
   const [open, show] = useState(false);
@@ -49,7 +54,7 @@ function CallSettings({ view }: { view: LiveViewState }) {
       <Popover.Trigger asChild>
         <Button type="button" size="sm" variant="ghost">
           <SlidersHorizontal />
-          Quick settings
+          <Roomy>Quick settings</Roomy>
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -145,7 +150,7 @@ export function CallControls(props: {
     shortcutHint(label, activeShortcut(view, action));
   const paused = session?.status === "paused";
   return (
-    <div className="grid min-w-0 flex-1 gap-1">
+    <div className="@container grid min-w-0 flex-1 gap-1">
       <div
         className="flex min-w-0 flex-wrap items-center gap-1.5"
         role="toolbar"
@@ -170,10 +175,12 @@ export function CallControls(props: {
             void attempt(() => window.nestor.liveAssistant.addScreenshot())
           }
         >
-          Screenshot
+          <Roomy>Screenshot</Roomy>
         </ControlButton>
         <ControlButton
           icon={paused ? CirclePlay : CirclePause}
+          // One width for both names, so nothing beside it moves.
+          className="min-w-26 justify-start"
           hint={hint(
             paused ? "Resume listening" : "Pause listening",
             "toggle_pause",

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { addMissingColumns, openJobStore } from "./job-store";
-import { invalidateEmployerFits } from "./applications";
+import { createApplicationStore, invalidateEmployerFits } from "./applications";
 import { createHomeStore } from "./home";
 import { createPreferencesStore } from "./preferences-store";
 import { createReplyScheduleStore } from "./reply-schedule";
@@ -41,10 +41,15 @@ const RELEASED_COLUMNS: Record<string, string> = {
   application_needs_you: "application_id attempt field_key task_id",
   answer_approvals: "id profile_id revision value",
   application_origins: "application_id origin",
+  application_own_send_reports:
+    "id application_id outcome_id reported_at report_json before_json undone_at correction_json",
   application_receipt_checks: "application_id attempt",
   application_mailbox_receipts:
     "application_id attempt result received_at checked_at",
   application_resume_archive: "application_id attempt resume_artifact_json",
+  application_sends:
+    "application_id send_no call_key attempt job_id sent_at recorded_at capture sent_by company title listing_url fit_score fit_short fit_summary fit_scored_at fit_scorer_version posted_at found_on sent_to resume_level resume_file_name resume_sha256 resume_basis",
+  application_standing_sends: "application_id send_no attempt sent_at outcome_id",
   applications:
     "id job_id mode state attempt queued_at updated_at submitted_at error submission_outcome_id submission_outcome_json",
   employer_answer_edits: "task_id answer scope updated_at",
@@ -407,6 +412,8 @@ describe("job store schema", () => {
   it("keeps existing Needs you IDs, drafts, search and counts when adding site steps", () => {
     withFile((file) => {
       const old = new DatabaseSync(file);
+      // One transaction, so a slow disk syncs once and not per statement.
+      old.exec("BEGIN");
       for (const ddl of JOB_STORE_SCHEMA)
         old.exec(
           ddl
@@ -414,6 +421,7 @@ describe("job store schema", () => {
             .replace("'mfa', 'other'", "'mfa'")
             .replace("('other',0),", ""),
         );
+      old.exec("COMMIT");
       old.exec(`
         PRAGMA user_version = 6;
         INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,input,options_json,opened_at)
@@ -911,6 +919,90 @@ describe("legacy state startup reconciliation", () => {
       } finally {
         reopened.close();
       }
+    });
+  });
+
+  it("looks once more for receipt emails recorded as missing before checks said which dates they read", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const { added } = store.saveFoundJobs({
+        searchId: null,
+        jobs: [foundJob(1), foundJob(2), foundJob(3)],
+      });
+      store.setStage(added, "applied");
+      const sentAt = Date.parse("2026-03-02T09:00:00Z");
+      const [missed, seen, replied] = added.map(
+        (jobId) =>
+          (
+            store
+              .sql(
+                `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+                 VALUES (?, 'autonomous_submit', 'submitted', 1, 100, 200, ?) RETURNING id`,
+              )
+              .get(jobId, sentAt) as { id: number }
+          ).id,
+      );
+      store
+        .sql(
+          `INSERT INTO tracker (job_id, status, status_at, applied_at)
+           SELECT job_id, 'applied', submitted_at, submitted_at FROM applications WHERE true
+           ON CONFLICT (job_id) DO UPDATE SET status = 'applied', applied_at = excluded.applied_at`,
+        )
+        .run();
+      const record = store.sql(
+        "INSERT INTO application_mailbox_receipts (application_id, attempt, result, checked_at) VALUES (?, 1, ?, 300)",
+      );
+      record.run(missed!, "no_receipt_observed");
+      record.run(seen!, "receipt_observed");
+      // An employer's reply shows the application arrived.
+      store
+        .sql(
+          "INSERT INTO tracker_events (job_id, kind, at, title, source) VALUES (?, 'reply', ?, 'Application rejected', 'mailbox')",
+        )
+        .run(added[2]!, sentAt + 3_600_000);
+      store
+        .sql(
+          "DELETE FROM job_store_maintenance_meta WHERE key = 'mailbox_receipt_dates_read'",
+        )
+        .run();
+      store.close();
+
+      const state = (opened: ReturnType<typeof openJobStore>) =>
+        added.map(
+          (jobId) =>
+            createTrackerStore(opened)
+              .eligibleApplicationsForReplyCheck([jobId])
+              .map((app) => app.mailboxReceipt)[0],
+        );
+      const upgraded = openJobStore(file);
+      expect(state(upgraded)).toEqual(["awaiting", "receipt_observed", "receipt_observed"]);
+      expect(createApplicationStore(upgraded).getMailboxReceipt(replied!)).toMatchObject({
+        result: "receipt_observed",
+        receivedAt: new Date(sentAt + 3_600_000).toISOString(),
+      });
+      // Mail from before the send is about something else. One dated by day
+      // only is stored at midday, and shows no time it does not have.
+      const mail = (at: string, precision: string | null) => {
+        upgraded.sql("DELETE FROM tracker_events WHERE job_id = ? AND kind = 'reply'").run(added[2]!);
+        upgraded
+          .sql(
+            "INSERT INTO tracker_events (job_id, kind, at, at_precision, title, source, reply_source) VALUES (?, 'reply', ?, ?, 'Application rejected', 'mailbox', 'mailbox')",
+          )
+          .run(added[2]!, Date.parse(at), precision);
+        return [state(upgraded)[2], createApplicationStore(upgraded).getMailboxReceipt(replied!)?.receivedAt];
+      };
+      expect(mail("2026-03-01T10:00:00Z", null)).toEqual(["awaiting", undefined]);
+      expect(mail("2026-03-01T12:00:00Z", "day")).toEqual(["awaiting", undefined]);
+      expect(mail("2026-03-02T12:00:00Z", "day")).toEqual(["receipt_observed", null]);
+      expect(mail("2026-03-05T08:00:00Z", "unknown")).toEqual(["receipt_observed", null]);
+      // A miss recorded since then stands on later opens.
+      upgraded
+        .sql("INSERT INTO application_mailbox_receipts (application_id, attempt, result, checked_at) VALUES (?, 1, 'no_receipt_observed', 400)")
+        .run(missed!);
+      upgraded.close();
+      const later = openJobStore(file);
+      expect(state(later)[0]).toBe("no_receipt_observed");
+      later.close();
     });
   });
 

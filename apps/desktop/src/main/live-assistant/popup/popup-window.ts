@@ -39,6 +39,8 @@ interface PopupDeps {
   readonly settings: PopupSettings;
   readonly onBounds: (bounds: Rectangle) => void;
   readonly onChanged: (now: Windows) => void;
+  /** The popup or a pinned note kept crashing and is closed now. */
+  readonly gaveUp: () => void;
   /** Live Assistant's settings in the main window. */
   readonly openSettings: (section: LiveSettingsSection) => void;
 }

@@ -55,7 +55,6 @@
     "jszip": "^3.10.1",
     "lucide-react": "^0.577.0",
     "mammoth": "^1.8.0",
-    "onnxruntime-node": "1.24.3",
     "pdfjs-dist": "^5.4.54",
     "playwright": "^1.63.0",
     "radix-ui": "^1.4.3",

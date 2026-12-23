@@ -45,7 +45,6 @@ export interface LiveAssistantHost {
   readonly endSession: (sessionId: string, closePins: boolean) => Promise<void>;
   /** End was pressed and the last words are being written down. */
   readonly ending: () => boolean;
-  readonly installOverlap: () => Promise<void>;
   readonly installSpeechModel: () => Promise<void>;
   readonly broadcast: EventBroadcast;
   readonly runAction: (action: LiveHotkeyAction) => Promise<void>;
@@ -84,12 +83,14 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   const home = resolveDesktopUserDataDirectory(app);
   const transcription: LiveRouteFactories["transcription"] = () =>
     streamingRoute(currentDir, { folder: speechModelFolder(home) });
-  const meeting = new MeetingWindow({ dir: currentDir, home });
+  const meeting = new MeetingWindow();
   const core = openCore(meeting, transcription, () =>
     captureScreen(popup.bounds()),
   );
   const popupSettings = core.getState().settings.popup;
   const broadcast = createEventBroadcast(popupSettings.hideFromScreenShare);
+  const tell = (message: string) =>
+    broadcast.send({ type: "problem", message });
   meeting.watch(core.getState().settings, {
     emit: (event) => broadcast.send(event),
     changed: () => core.meetingChanged(),
@@ -107,6 +108,10 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     settings: popupSettings,
     onBounds: (bounds) => core.updateSettings({ popup: { bounds } }),
     onChanged: (now) => broadcast.send({ type: "popup", ...now }),
+    gaveUp: () =>
+      tell(
+        "The popup stopped working and was closed. Show popup opens it again.",
+      ),
     openSettings: (settings) => openWorkspace({ settings }),
   });
   const hotkeys = createSessionHotkeys((action) => void run(action));
@@ -127,10 +132,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   const run = (action: LiveHotkeyAction) =>
     runAction(calls, action).catch((error: unknown) =>
       // A shortcut that did nothing says why, like the button would.
-      broadcast.send({
-        type: "problem",
-        message: plainFailure(error),
-      }),
+      tell(plainFailure(error)),
     );
   // Routes read model sizes and addresses when built; an empty update rebuilds them.
   const rebuild = () => {
@@ -143,8 +145,6 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     meeting,
     audioTest: createAudioTest(core, transcription),
     ...calls,
-    installOverlap: () =>
-      installSpeechModel(speechModelFolder(home, "overlap"), "overlap"),
     async installSpeechModel() {
       await installSpeechModel(speechModelFolder(home));
       // The route reads the folder when built; an empty update rebuilds it.

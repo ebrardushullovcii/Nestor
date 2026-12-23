@@ -3,98 +3,37 @@ import {
   APPLICATION_NOT_SENT_BY_PERSON,
   APPLICATION_STOP_REASONS,
   APPLY_ENDED_WITHOUT_REASON,
-  isAiProviderAccessMessage,
+  applicationReasonValues,
+  laneOfReason,
   legacyResumePostingResult,
+  type ApplicationReason,
   type ShortlistStatus,
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
-import { RECEIPT_CHECK_PENDING, STOPPED_WITHOUT_RECORDED_REASON } from "./application-schema";
+import { STOPPED_WITHOUT_RECORDED_REASON } from "./application-schema";
+import {
+  APPLICATION_AWAITS_AI,
+  APPLICATION_AWAITS_APPROVAL,
+  APPLICATION_REASON_SQL,
+  DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE,
+  HAS_APPLY_READY_RESUME,
+} from "./status";
+
+export {
+  APPLICATION_AWAITS_AI,
+  APPLICATION_AWAITS_APPROVAL,
+  DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE,
+  HAS_APPLY_READY_RESUME,
+};
 
 /** A shortlisted/approved job with a written resume in `ready` state (can be approved). */
 export const HAS_WRITTEN_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND EXISTS (
   SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready'
 )`;
 
-/** Whether the profile's default resume level resolves to Aggressive. */
-export const DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE = `(
-  COALESCE((SELECT resume_application_mode FROM profile_settings WHERE id = 1), 'tailored_per_job') <> 'original_resume'
-  AND COALESCE((SELECT tailoring_mode FROM profile_goals WHERE id = 1), 'balanced') = 'aggressive'
-)`;
-
-/** Keep the same next step across Applications, Needs you and the application reader. */
-export const APPLICATION_AWAITS_APPROVAL = `CASE WHEN a.state IN ('queued', 'needs_you') AND j.stage IN ('shortlisted', 'resume')
-    THEN COALESCE((SELECT r.level='aggressive' AND (r.state<>'ready' OR r.approved_at IS NULL)
-      FROM resumes r WHERE r.job_id=a.job_id), ${DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE})
-    ELSE 0 END`;
-
-/**
- * Apply takes a ready resume from either Shortlisted tab, including Original.
- * Aggressive resumes are the explicit owner-directed exception: they require
- * personal approval of the exact outgoing draft before Apply can queue or send
- * them, and cannot bypass review through on-demand generation.
- * When `writeResumesOnShortlist` is off (0), a shortlisted job whose effective
- * level is Original, Light, or Tailored with no written resume yet (or a queued
- * one) is also claimable so Apply can verify the live posting first and
- * generate the resume on demand.
- */
-export const HAS_APPLY_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND (
-  EXISTS (
-    SELECT 1 FROM resumes r
-    WHERE r.job_id = j.id
-      AND r.state = 'ready'
-      AND (r.level <> 'aggressive' OR r.approved_at IS NOT NULL)
-  )
-  OR (
-    COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0
-    AND NOT EXISTS (
-      SELECT 1 FROM resumes r
-      WHERE r.job_id = j.id
-        AND (
-          r.level = 'aggressive'
-          OR r.state = 'writing'
-          OR (r.state = 'failed' AND r.recoverable_read = 0)
-        )
-    )
-    AND (
-      EXISTS (SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.level <> 'aggressive')
-      OR NOT ${DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE}
-    )
-  )
-  OR EXISTS (
-    SELECT 1 FROM resumes r
-    WHERE r.job_id = j.id
-      AND r.state = 'failed'
-      AND r.recoverable_read = 1
-      AND r.level <> 'aggressive'
-  )
-)`;
-
 /** Written ready resume predicate (kept as an alias for callers expecting written readiness). */
 export const HAS_READY_RESUME = HAS_WRITTEN_READY_RESUME;
-
-// The worker stores a failed attempt even though the application is still
-// waiting for its automatic retry. Project that same state on every read.
-// Keep the stored attempt and older rows intact, including the original error.
-export const APPLICATION_AWAITS_AI = `(a.state = 'failed' AND a.disposition IS NULL
-  AND a.posting_closed = 0 AND a.submitted_at IS NULL
-  AND COALESCE(json_extract(a.submission_outcome_json,'$.outcome'),'not_submitted') = 'not_submitted'
-  AND _ai_access_wait(a.error))`;
-
-// While Apply is handling a posting, Shortlisted shows that work instead
-// of offering to start another read of the same posting.
-export const APPLICATION_IN_PROGRESS_OR_CLOSED = `(a.posting_closed=1 OR a.state IN ('queued','running','submitting','uncertain','ready','needs_you')
-  OR ${APPLICATION_AWAITS_AI})`;
-
-/**
- * Shortlisted (`stage = 'shortlisted'`) jobs already handed off to Apply
- * (queued, running, submitting, held in Needs you, ready to send, waiting on
- * AI access, awaiting a receipt check / uncertain send, or closed), excluding
- * unapproved Aggressive resumes that still require the person's review.
- */
-export const APPLICATION_HANDLING_SHORTLISTED_JOB = `(${APPLICATION_IN_PROGRESS_OR_CLOSED}
-  OR (a.state = 'failed' AND a.disposition = 'blocked'))
-  AND NOT (a.posting_closed = 0 AND (${APPLICATION_AWAITS_APPROVAL}))`;
 
 /** A stop the person or their assistant made is an ordinary cancellation. */
 const PERSON_STOP_REASONS_SQL = Object.values(APPLICATION_STOP_REASONS)
@@ -148,59 +87,162 @@ export const CAN_QUEUE_BULK_APPLICATION = `NOT EXISTS (
   ))`;
 
 export function registerShortlistReads(db: DatabaseSync) {
-  db.function("_ai_access_wait", { deterministic: true }, (error) =>
-    typeof error === "string" && isAiProviderAccessMessage(error) ? 1 : 0,
-  );
   // Use the same stored message decoder as the detail pane for old rows.
   db.function("_legacy_resume_category", { deterministic: true }, (error) =>
     typeof error === "string" ? legacyResumePostingResult(error)?.category ?? null : null,
   );
 }
 
-// Each application and resume is unique by job id. Show an active application
-// before the last posting read, just as Shortlisted does. The action to apply
-// is separate: some failed applications and interrupted reads can be retried.
-export const SHORTLIST_STATUS = `CASE
-  WHEN a.posting_closed = 1 THEN 'closed'
-  WHEN a.state IN ('queued', 'needs_you') AND r.state = 'ready' AND r.level = 'aggressive'
-    AND r.approved_at IS NULL THEN 'needs_approval'
-  WHEN a.state IN ('queued', 'running', 'submitting') THEN 'applying'
-  WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_receipt'
-  WHEN a.state IN ('needs_you', 'ready', 'uncertain') THEN a.state
-  WHEN ${APPLICATION_AWAITS_AI} THEN 'apply_paused'
-  WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready'
-  WHEN a.state IN ('failed', 'stopped') AND a.error = '${APPLICATION_NOT_SENT_BY_PERSON}'
-    AND NOT (r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL
-      AND (r.updated_at > a.updated_at OR j.stage_at > a.updated_at))
-    THEN 'not_sent'
-  WHEN a.state = 'failed' AND a.disposition IS NULL AND a.submitted_at IS NULL THEN 'apply_failed'
+/** The person wrote or shortlisted a newer Aggressive draft than the application's last word. */
+const AGGRESSIVE_DRAFT_IS_NEWER = `(r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL
+  AND (r.updated_at > a.updated_at OR j.stage_at > a.updated_at))`;
+
+/**
+ * What a job's application says about its place in Shortlisted, read from
+ * its status (status.ts): the work under way shows before the resume's own
+ * state. `~ended` marks an application that ended without sending, which
+ * shows as stopped only after the resume has had its say; null leaves the
+ * row to its resume.
+ */
+function shortlistStatusOfApplication(reason: ApplicationReason): string | null {
+  switch (laneOfReason(reason)) {
+    case "sent":
+      return null;
+    case "working":
+      if (reason === "checking_send" || reason === "email_code")
+        return "'checking_receipt'";
+      if (reason.startsWith("ai_")) return "'apply_paused'";
+      // Its resume is still being written: the row says so.
+      return reason === "writing_resume" ? null : "'applying'";
+    case "unconfirmed":
+      return "'uncertain'";
+    case "needs_you":
+    case "parked":
+      return "'needs_you'";
+    case "awaiting_approval":
+      return "CASE WHEN r.state = 'ready' THEN 'needs_approval' END";
+    case "ready":
+      return "'ready'";
+    case "not_sent":
+      if (reason === "closed") return "'closed'";
+      // Apply cannot take this one up from Shortlisted: it leads on its own.
+      if (reason === "nothing_open") return "'stopped'";
+      // Each of these waits on the resume, which names what to do.
+      if (
+        reason === "approval_required" ||
+        reason === "resume_failed" ||
+        reason === "left_shortlist"
+      )
+        return null;
+      if (reason === "reported_not_sent")
+        return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready'
+          WHEN NOT ${AGGRESSIVE_DRAFT_IS_NEWER} THEN 'not_sent' END`;
+      if (reason === "failed" || reason === "checked_not_sent")
+        return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready' ELSE 'apply_failed' END`;
+      return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready' ELSE '~ended' END`;
+  }
+}
+
+/**
+ * No application of this job is in play: it has none, or the person
+ * archived it. An archived application shows in the Archived view and
+ * nowhere else, so Shortlisted reads the job by its resume. The job stays
+ * where it is. A posting Apply found closed is the exception: archiving the
+ * application does not reopen it, so the job still says so.
+ */
+const NO_APPLICATION_IN_PLAY =
+  "(t.job_id IS NULL OR (t.archived_at IS NOT NULL AND a.posting_closed IS NOT 1))";
+
+/** What the application says, from its `reason` (an SQL expression; null when none is in play). */
+const applicationHalf = (reason: string) => `CASE ${reason}
+  ${applicationReasonValues
+    .flatMap((value) => {
+      const status = shortlistStatusOfApplication(value);
+      return status ? [`WHEN '${value}' THEN ${status}`] : [];
+    })
+    .join("\n  ")}
+END`;
+
+const resumeHalf = (applicationEnded: boolean) => `CASE
   WHEN r.state = 'failed' AND r.recoverable_read = 1 THEN 'unverified'
   WHEN r.state = 'failed' AND json_extract(r.posting_result_json, '$.failure.kind') = 'ai_access' THEN 'ai_access'
   WHEN r.state = 'failed' THEN COALESCE(
     CASE WHEN r.posting_result_json IS NULL THEN _legacy_resume_category(r.error)
       ELSE json_extract(r.posting_result_json, '$.category') END, 'write_failed')
   WHEN r.state = 'writing' THEN 'writing'
-  WHEN (a.disposition IS NOT NULL
-    OR (a.state = 'stopped' AND COALESCE(trim(a.error), '') <> '${AGGRESSIVE_APPROVAL_REQUIRED_ERROR}'))
-    AND NOT (r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL
-      AND (r.updated_at > a.updated_at OR j.stage_at > a.updated_at))
-    THEN 'stopped'
+  ${applicationEnded ? `WHEN NOT ${AGGRESSIVE_DRAFT_IS_NEWER} THEN 'stopped'` : ""}
   WHEN r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL THEN 'needs_approval'
-  WHEN j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL AND a.id IS NULL THEN 'approved_ready'
+  WHEN j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL AND ${NO_APPLICATION_IN_PLAY} THEN 'approved_ready'
   WHEN r.state = 'ready' THEN 'resume_ready'
   WHEN r.error IS NOT NULL THEN 'paused'
   WHEN COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0 THEN 'on_demand'
   ELSE 'waiting'
 END`;
 
+const APPLICATION_SHORTLIST_STATUSES = [
+  "applying",
+  "checking_receipt",
+  "apply_paused",
+  "uncertain",
+  "needs_you",
+  "needs_approval",
+  "ready",
+  "closed",
+  "resume_ready",
+  "not_sent",
+  "apply_failed",
+  "stopped",
+] as const satisfies readonly ShortlistStatus[];
+
+/**
+ * A Shortlisted job's status from its application's `reason` (an SQL
+ * expression, null when no application is in play), for a job `j`, its
+ * resume `r`, its application `a` and its tracker row `t`. A reader that
+ * already holds the reason hands it over, so the rule is not asked twice.
+ */
+export const shortlistStatusOf = (reason: string) => `CASE ${applicationHalf(reason)}
+  ${APPLICATION_SHORTLIST_STATUSES.map((status) => `WHEN '${status}' THEN '${status}'`).join(" ")}
+  WHEN '~ended' THEN ${resumeHalf(true)}
+  ELSE ${resumeHalf(false)}
+END`;
+
+/**
+ * A Shortlisted job's status, for a job `j`, its resume `r`, its application
+ * `a` and its tracker row `t` (each LEFT JOINed; a query that selects this
+ * joins all four). Each application and resume is unique by job id. The
+ * application's status is worked out once per row, by the one rule. The
+ * action to apply is separate: some failed applications and interrupted
+ * reads can be retried.
+ */
+export const SHORTLIST_STATUS = shortlistStatusOf(
+  `CASE WHEN ${NO_APPLICATION_IN_PLAY} THEN NULL ELSE ${APPLICATION_REASON_SQL} END`,
+);
+
+/** The joins `SHORTLIST_STATUS` reads, for a job row aliased `job`. */
+export const shortlistStatusJoins = (job: string) => `LEFT JOIN resumes r ON r.job_id = ${job}.id
+  LEFT JOIN applications a ON a.job_id = ${job}.id
+  LEFT JOIN tracker t ON t.job_id = ${job}.id`;
+
 export const CAN_APPLY_TO_SELECTION = `(${HAS_APPLY_READY_RESUME}) AND ${CAN_QUEUE_BULK_APPLICATION}`;
+
+/**
+ * What a press on "Apply to all" takes now, for a job `j`: one Apply can
+ * take, at an employer no open Needs you item holds back. The employer test
+ * is Apply's own, asked through `_employer_holds_apply`
+ * (employer-needs-you.ts), and reads its rows again only after a write. A
+ * count of these and the list it opens are the same jobs, and a bulk Apply
+ * that skips employers that need you queues exactly them.
+ */
+export const APPLY_TAKES_NOW = `(${CAN_APPLY_TO_SELECTION})
+  AND NOT _employer_holds_apply(j.id, j.company,
+    (SELECT total_changes() || ':' || data_version FROM pragma_data_version))`;
 
 export function shortlistCondition(status: ShortlistStatus) {
   if (status === "can_apply") return { clause: CAN_APPLY_TO_SELECTION, params: [] };
+  if (status === "apply_now") return { clause: APPLY_TAKES_NOW, params: [] };
   return {
     clause: `EXISTS (SELECT 1 FROM jobs s
-      LEFT JOIN resumes r ON r.job_id = s.id
-      LEFT JOIN applications a ON a.job_id = s.id
+      ${shortlistStatusJoins("s")}
       WHERE s.id = j.id AND s.stage IN ('shortlisted','resume') AND (${SHORTLIST_STATUS}) = ?)`,
     params: [status],
   };

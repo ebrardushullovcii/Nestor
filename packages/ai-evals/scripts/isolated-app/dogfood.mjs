@@ -71,6 +71,7 @@ import {
   runGateW_HumanWorkflows,
   waitForUiSettled,
 } from "./dogfood-invariants.mjs";
+import { readStatusFacts } from "./evaluators/status-rule-truth.mjs";
 import { pickSites, startReplicaSites } from "./perf-load.mjs";
 import { startPerfModel } from "./perf-model.mjs";
 
@@ -521,8 +522,19 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
             const updateJob = cloneDb.prepare(
               "UPDATE jobs SET stage = 'shortlisted', stage_at = ? WHERE id = ?",
             );
+            // A resume in To review has not been approved yet. An approval kept
+            // from an earlier shortlisting would open it on Resume instead of
+            // Changes, and hide faults of a page that loads behind Changes.
+            const awaitApproval = cloneDb
+              .prepare("SELECT 1 FROM pragma_table_info('resumes') WHERE name = 'approved_at'")
+              .get()
+              ? cloneDb.prepare(
+                  "UPDATE resumes SET approved_at = NULL WHERE job_id = ? AND level = 'aggressive'",
+                )
+              : null;
             for (const pick of picks) {
               updateJob.run(nowMs, pick.id);
+              awaitApproval?.run(pick.id);
               clonePromotedShortlisted.push({
                 id: pick.id,
                 company: pick.company,
@@ -629,12 +641,16 @@ async function seedPresetWorkspace(
     const { seedDogfoodWorkspace } = await server.ssrLoadModule(
       path.join(import.meta.dirname, "dogfood-seed.ts"),
     );
-    return await seedDogfoodWorkspace({
-      file: path.join(dataDir, "job-finder.sqlite"),
+    const file = path.join(dataDir, "job-finder.sqlite");
+    const seedInfo = await seedDogfoodWorkspace({
+      file,
       preset,
       siteUrls,
       resumeFile,
     });
+    // The stored facts as the seed left them. Gate W compares them later to
+    // tell which seeded applications the run has not touched since.
+    return { ...seedInfo, statusFacts: readStatusFacts(file) ?? [] };
   } finally {
     await server.close();
   }

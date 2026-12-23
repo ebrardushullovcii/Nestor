@@ -23,26 +23,6 @@ async function load(folder: string) {
   }
 }
 
-/** Reuse one native model for the two short, already isolated clips. */
-export async function transcribePair(
-  folder: string,
-  voices: readonly Float32Array[],
-) {
-  const { model, session } = await load(folder);
-  try {
-    const lines: string[] = [];
-    for (const voice of voices) {
-      const result = await session.run(voice, { timestamps: "none" });
-      if (result.aborted || result.truncated || !result.text.trim()) return [];
-      lines.push(result.text.trim());
-    }
-    return lines;
-  } finally {
-    session.dispose();
-    model.dispose();
-  }
-}
-
 export interface Heard {
   text: string;
   final: boolean;
@@ -133,14 +113,12 @@ const LEAD = 320 * RATE;
 
 /** Heard frames, pre-roll included, after which the first words are read. */
 const EARLY_READS = [24, 36];
-/** Without it, some lengths come back empty. */
+/** Silence after the sound. Without it a read can come back empty, or without its "?". */
 const TAIL = 320 * RATE;
 
 /** The first words, before the stream has any. The last one is still being said, so it waits. */
 async function readStart(session: Session, start: Float32Array) {
-  const audio = new Float32Array(start.length + TAIL);
-  audio.set(start);
-  const { text } = await session.run(audio, { timestamps: "none" });
+  const { text } = await session.run(start, { timestamps: "none" });
   return text.trim().replace(/\s*\S+$/u, "");
 }
 
@@ -149,18 +127,18 @@ const joined = (before: string, text: string) =>
 
 /** Audio of the current phrase, in memory until it has been read. */
 function phraseAudio() {
-  const audio = new Float32Array(LONGEST_READ);
+  const audio = new Float32Array(LONGEST_READ + TAIL);
   let length = 0;
   let total = 0;
   return {
     add(frame: Float32Array) {
       total += frame.length;
       length += frame.length;
-      if (length <= audio.length) audio.set(frame, length - frame.length);
+      if (length <= LONGEST_READ) audio.set(frame, length - frame.length);
     },
     /** Undefined when it is too long to read at once. */
-    whole: () =>
-      length <= audio.length ? audio.subarray(0, length) : undefined,
+    whole: (tail = TAIL) =>
+      length <= LONGEST_READ ? audio.subarray(0, length + tail) : undefined,
     fits: () => length <= UNDRAFTED,
     tail: () => audio.slice(Math.max(0, length - LEAD), length),
     long: () => length > LONG_ENOUGH,
@@ -211,16 +189,14 @@ function speaker(
       ? { ...result, text: joined(kept, result.text) }
       : { text: joined(before, drafted), confidence: undefined };
   }
-  async function settle(current: Handle) {
+  async function readPause(current: Handle) {
     settled = await read(current);
     before = previous = settled.text;
     activity.endAfter(endAfterMs(settled.text));
-    const durationMs = audio.durationMs();
     if (audio.long()) {
       kept = settled.text;
       audio.forget();
     }
-    return { ...settled, final: false, phase: "settled" as const, durationMs };
   }
   function clear() {
     stream?.reset();
@@ -257,7 +233,7 @@ function speaker(
     if (!undrafted || audio.fits()) return undrafted;
     // Too long for one pass, so the stream takes the phrase from its start.
     stream = await openStream(current);
-    await stream.feed(audio.whole()!);
+    await stream.feed(audio.whole(0)!);
     before = kept;
     undrafted = false;
     return false;
@@ -298,12 +274,19 @@ function speaker(
       handle ??= await acquire();
       if (settled && still) {
         for (const frame of frames) audio.add(frame);
-        return phase === "ended" ? finish() : undefined;
+        if (phase === "ended") return finish();
+        if (phase !== "settled") return;
+        return {
+          ...settled,
+          final: false,
+          phase,
+          durationMs: audio.durationMs(),
+        };
       }
       settled = undefined;
       const result = await draft(handle, frames, late);
       if (phase === "ended") return finish();
-      if (phase === "settled") return settle(handle);
+      if (phase === "paused") return void (await readPause(handle));
       return phase === "started" ? { text: "", final: false, phase } : result;
     },
     discard: clear,

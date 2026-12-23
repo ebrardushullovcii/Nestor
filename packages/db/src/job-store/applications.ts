@@ -50,7 +50,9 @@ import {
   type JobStage,
   type FitCompanyApplicationHistory,
   type FitCompanyRecordedOutcome,
+  type OwnSendReport,
   type SubmissionOutcomeRecord,
+  type UndoOwnSendReportResult,
 } from "@nestor/contracts";
 import {
   sanitizeDurableMailboxEvidence,
@@ -59,7 +61,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
-import type { Statements } from "./statements";
+import { fixedPlan, type Statements } from "./statements";
 import {
   applicationHistoryUrls,
   applyHistorySnapshot,
@@ -95,6 +97,7 @@ import {
   buildEmployerNeedsYouSummaryForJob,
   formatEmployerNeedsYouSkipDetail,
   normalizeEmployerKey as normalizeNeedsYouEmployerKey,
+  readEmployerRowsHoldingApply,
 } from "./employer-needs-you";
 import {
   ensureFactsSnapshot,
@@ -105,7 +108,12 @@ import {
   NOT_ELIGIBILITY_CONFLICT_CONFIRM,
   recordFactsRecheck,
 } from "./answer-recheck";
-import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
+import {
+  RECEIPT_CHECK_AT,
+  RECEIPT_CHECK_PENDING,
+  employerMailAfterSend,
+} from "./application-schema";
+import { EVENT_PRECISION } from "./tracker-replies";
 import { applicationModelWaits, modelWaitFor } from "./application-model-waits";
 import { APPLICATION_AWAITS_APPROVAL } from "./shortlist-status";
 import {
@@ -120,15 +128,23 @@ import {
   rebaseResumePdfPath,
 } from "./document-paths";
 import {
-  ACTIONABLE_READY_APPLICATION,
   applicationSendReviews,
-  IN_SEND_REVIEW,
   REVIEWABLE_APPLICATION,
-  UNFILLED_DECLINED_READY_SQL,
   isOwnApplicationAttemptLineage,
-  reviewQueue,
 } from "./application-send-review";
+import {
+  ACCESS_RETRY_IS_READY,
+  applicationIsLiveInLane,
+  applicationStatusFrom,
+  readApplicationStatuses,
+} from "./status";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
+import { STANDING_SEND_OF_ROW } from "./send-identity";
+import {
+  beginOwnSendReport,
+  readOwnSendReport,
+  undoOwnSendReport,
+} from "./own-send-report";
 import { readCachedFitCompanyApplicationHistory } from "./fit-company-history-cache";
 import {
   createPacingAndQuotaMethods,
@@ -180,12 +196,13 @@ const COLUMNS = `a.id, a.job_id, a.mode, j.title, j.company, j.location, CASE WH
     WHERE application_id=a.id AND attempt=a.attempt) END AS receipt_check_interruption,
   ${APPLICATION_AWAITS_APPROVAL} AS resume_approval_required`;
 
-// Match the detail view's declined-blank detection without loading full resume
-// payloads. Legitimate ready preparations with no form answers on the listing
-// page (such as prepared email drafts) have no error and no decline narrative.
-const UNFILLED_READY_FLAG = `CASE WHEN ${UNFILLED_DECLINED_READY_SQL} THEN 1 ELSE 0 END AS unfilled_ready`;
+/**
+ * Queueing a job always makes its tracker row. An application without one is
+ * in no list, and nothing continues it.
+ */
+const NO_TRACKER_ROW_STATUS = applicationStatusFrom("stopped", false);
 
-function toStoredRow(row: Row): ApplicationRow {
+function toStoredRow(row: Row, status: ApplicationRow["status"]): ApplicationRow {
   return {
     id: row.id,
     jobId: row.job_id,
@@ -194,6 +211,7 @@ function toStoredRow(row: Row): ApplicationRow {
     company: row.company,
     location: row.location,
     state: row.state,
+    status,
     ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
     ...(row.receipt_check_pending && row.receipt_check_at !== null
       ? { receiptCheckAt: toIso(row.receipt_check_at) }
@@ -258,7 +276,7 @@ export interface ClaimableApplication {
 // A waiting form reads its facts again only when an answer linked to it
 // arrived or the model named it after a change of facts (answer-recheck.ts).
 const CLAIMABLE_APPLICATION = `(a.state = 'queued' OR (a.state='needs_you' AND (
-  a.id IN (SELECT application_id FROM application_details WHERE access_recheck=2)
+  ${ACCESS_RETRY_IS_READY}
   OR (a.posting_closed=0 AND a.disposition IS NULL AND a.submitted_at IS NULL
     AND a.answer_recheck_at IS NOT NULL AND a.answer_recheck_at<=?
     AND NOT ${HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM}
@@ -564,22 +582,41 @@ export function createApplicationStore(store: JobStore) {
     });
   const deliveryChanged = (jobId: number) => changed([jobId], true);
   const modelWaits = applicationModelWaits(store);
-  const toRow = (row: Row): ApplicationRow => ({
-    ...toStoredRow(row),
-    ...modelWaitFor(store, {
-      id: row.id,
-      state: row.state,
-      attempt: row.attempt,
-      receiptCheckPending: row.receipt_check_pending,
-    }),
-  });
+  /**
+   * Each row with where it stands. The status comes from the one rule in a
+   * read of its own, for all the rows at once: the statements above stay
+   * short, and the rule is compiled once however they are filtered.
+   */
+  const toRows = <T extends Row>(rows: readonly T[]): ApplicationRow[] => {
+    // Read by job: a job has one application, and its tracker row is
+    // looked up by the job's id.
+    const statuses = readApplicationStatuses(
+      sql,
+      rows.map((row) => row.job_id),
+    );
+    return rows.map((row) => ({
+      ...toStoredRow(row, statuses.get(row.job_id) ?? NO_TRACKER_ROW_STATUS),
+      ...modelWaitFor(store, {
+        id: row.id,
+        state: row.state,
+        attempt: row.attempt,
+        receiptCheckPending: row.receipt_check_pending,
+      }),
+    }));
+  };
 
   const getApplication = (id: number): ApplicationRow | null => {
     const row = sql(
       `SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.id = ?`,
     ).get(id) as Row | undefined;
-    return row ? toRow(row) : null;
+    return row ? (toRows([row])[0] ?? null) : null;
   };
+  const needsYou = createNeedsYouStore(store, changed);
+  /** A sent application waits for a reply, so it stands with the active ones. */
+  const leaveArchive = (jobId: number) =>
+    sql(
+      "UPDATE tracker SET archived_at = NULL WHERE job_id = ? AND archived_at IS NOT NULL",
+    ).run(jobId);
 
   return {
     applyHistory() {
@@ -624,7 +661,8 @@ export function createApplicationStore(store: JobStore) {
         journal_revision: number;
       })[];
       historyUrls.prefetch(appRecords);
-      const applications = appRecords.map((record) => {
+      const appRows = toRows(appRecords);
+      const applications = appRecords.map((record, index) => {
         const safeUrl = sanitizeRecordedUrl(record.url) ?? "";
         const safeApplyUrl = record.apply_url
           ? (sanitizeRecordedUrl(record.apply_url) ?? null)
@@ -638,7 +676,7 @@ export function createApplicationStore(store: JobStore) {
           (url) => !known.has(normalizeUrl(url)),
         );
         return {
-          ...toRow(record),
+          ...appRows[index]!,
           source: "applications" as const,
           ...(steps.has(record.id) ? { openSteps: steps.get(record.id)! } : {}),
           url: safeUrl,
@@ -783,7 +821,7 @@ export function createApplicationStore(store: JobStore) {
           ).n;
         const total = reportAllIds ? selected.length : count(matchingWhere);
         const ready = count(`${matchingWhere} AND ${HAS_APPLY_READY_RESUME}`);
-        const openEmployerRows = activeEmployerTasks(store);
+        const openEmployerRows = readEmployerRowsHoldingApply(store);
         const employerBlockedByJob = new Map<number, EmployerNeedsYouSummary>();
         const siteQuotaBlockedByJob = new Map<number, SiteQuotaCooldown>();
         const pacingBlockedByJob = new Map<
@@ -1178,12 +1216,12 @@ export function createApplicationStore(store: JobStore) {
 
     forJobs(jobIds: readonly number[]): ApplicationRow[] {
       // A Daily run can span many UI pages. json_each uses one bound parameter.
-      return (
+      return toRows(
         sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
         WHERE a.job_id IN (SELECT value FROM json_each(?))`).all(
           JSON.stringify(jobIds),
-        ) as Row[]
-      ).map(toRow);
+        ) as Row[],
+      );
     },
 
     /** Remember an interrupted or scheduled-release send, including across a quit before it settles. */
@@ -1281,7 +1319,7 @@ export function createApplicationStore(store: JobStore) {
               JOIN applications a ON a.id=c.application_id AND a.attempt=c.attempt
               JOIN jobs j ON j.id=a.job_id WHERE c.interruption IS NULL AND a.state='uncertain'
               ORDER BY COALESCE(c.check_at, 0), a.updated_at, a.id`).all() as Row[]);
-      return rows.map(toRow);
+      return toRows(rows);
     },
 
     finishReceiptCheck(
@@ -1351,17 +1389,40 @@ export function createApplicationStore(store: JobStore) {
     },
 
     getMailboxReceipt(id: number) {
-      const row = sql(`SELECT r.result, r.received_at, r.checked_at
-          FROM applications a JOIN application_mailbox_receipts r
-            ON r.application_id = a.id AND r.attempt = a.attempt
+      const row = sql(`SELECT r.result, r.received_at, r.checked_at,
+            ${employerMailAfterSend("e.at")} AS employer_mail_at,
+            ${employerMailAfterSend(EVENT_PRECISION)} AS employer_mail_precision
+          FROM applications a
+          LEFT JOIN application_standing_sends p ON ${STANDING_SEND_OF_ROW}
+          LEFT JOIN application_mailbox_receipts r
+            ON r.application_id = a.id AND r.send_no = p.send_no
           WHERE a.id = ? AND a.state = 'submitted' AND a.submitted_at IS NOT NULL`).get(id) as
-        | { result: "receipt_observed" | "no_receipt_observed"; received_at: number | null; checked_at: number }
+        | {
+            result: "receipt_observed" | "no_receipt_observed" | null;
+            received_at: number | null;
+            checked_at: number | null;
+            employer_mail_at: number | null;
+            employer_mail_precision: "day" | "unknown" | null;
+          }
         | undefined;
-      return row && {
-        result: row.result,
-        receivedAt: row.received_at === null ? null : toIso(row.received_at),
-        checkedAt: toIso(row.checked_at),
-      };
+      if (!row) return undefined;
+      if (row.result !== "receipt_observed" && row.employer_mail_at !== null)
+        return {
+          result: "receipt_observed" as const,
+          // Only a full time is shown as one.
+          receivedAt:
+            row.employer_mail_precision === null
+              ? toIso(row.employer_mail_at)
+              : null,
+          checkedAt: toIso(row.checked_at ?? row.employer_mail_at),
+        };
+      return row.result && row.checked_at !== null
+        ? {
+            result: row.result,
+            receivedAt: row.received_at === null ? null : toIso(row.received_at),
+            checkedAt: toIso(row.checked_at),
+          }
+        : undefined;
     },
 
     getSubmissionReceipt(id: number): SubmissionOutcomeRecord | null {
@@ -2555,6 +2616,7 @@ export function createApplicationStore(store: JobStore) {
               outcome,
               submittedAtMs ?? Date.now(),
             );
+            leaveArchive(current.jobId);
             invalidateEmployerFits(store, current.company, id);
             deliveryChanged(current.jobId);
             return true;
@@ -2568,6 +2630,11 @@ export function createApplicationStore(store: JobStore) {
           throw new Error(
             "The outcome belongs to another application attempt.",
           );
+        // Their own send on a row Apply had left unsent: keep what this
+        // report replaces, so they can take it back.
+        const keepForUndo = sent
+          ? beginOwnSendReport(store, id, outcome)
+          : null;
         // Preserve posting_closed when settling to not_submitted so closed jobs
         // never reopen to stopped/Apply.
         sql(`UPDATE applications SET state = ?, disposition = NULL,
@@ -2591,11 +2658,26 @@ export function createApplicationStore(store: JobStore) {
             outcome,
             submittedAtMs ?? Date.now(),
           );
+          leaveArchive(current.jobId);
         }
+        keepForUndo?.();
         invalidateEmployerFits(store, current.company, id);
         deliveryChanged(current.jobId);
         return true;
       });
+    },
+
+    /** Whether the person can still take back their own "sent" report. */
+    ownSendReport(id: number): OwnSendReport {
+      return readOwnSendReport(store, id);
+    },
+
+    /**
+     * The person takes back their own "sent" report: the row goes back as it
+     * was before it. Never a send, a retry or a change to the send ledger.
+     */
+    undoOwnSendReport(id: number): UndoOwnSendReportResult {
+      return undoOwnSendReport(store, id, needsYou);
     },
 
     /** A crash in preparation is retryable; an interrupted send requires proof. */
@@ -2651,18 +2733,18 @@ export function createApplicationStore(store: JobStore) {
           : "a.state = ? AND a.posting_closed <> 1";
       const params: SQLInputValue[] = state === "closed" ? [] : [state];
       if (limit === null || limit < 0) {
-        return (
+        return toRows(
           sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
-          WHERE ${where} ORDER BY a.updated_at, a.id`).all(...params) as Row[]
-        ).map(toRow);
+          WHERE ${where} ORDER BY a.updated_at, a.id`).all(...params) as Row[],
+        );
       }
-      return (
+      return toRows(
         sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
         WHERE ${where} ORDER BY a.updated_at, a.id LIMIT ?`).all(
           ...params,
           limit,
-        ) as Row[]
-      ).map(toRow);
+        ) as Row[],
+      );
     },
 
     hasActiveExecution(): boolean {
@@ -2694,14 +2776,16 @@ export function createApplicationStore(store: JobStore) {
       const query = ApplicationListQuerySchema.parse(input);
       const clauses: string[] = [];
       const params: SQLInputValue[] = [];
-      const ready = query.state === "ready";
-      const reviews =
-        query.state === "uncertain" ? applicationSendReviews(sql) : null;
-      if (reviews) {
-        clauses.push(IN_SEND_REVIEW);
-        params.push(reviewQueue(sql));
-      } else if (ready) {
-        clauses.push(ACTIONABLE_READY_APPLICATION);
+      // The two lists Needs you shows beside its cards are lanes: the filled
+      // forms to send, and the sends only the person can settle.
+      const lane =
+        query.state === "ready"
+          ? "ready"
+          : query.state === "uncertain"
+            ? "unconfirmed"
+            : null;
+      if (lane) {
+        clauses.push(applicationIsLiveInLane(lane));
       } else if (query.state !== null) {
         clauses.push(
           "CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END = ?",
@@ -2730,31 +2814,28 @@ export function createApplicationStore(store: JobStore) {
         params.push(cursor[0] as number, cursor[1] as number);
       }
       const records = sql(
-        `SELECT ${COLUMNS}${ready ? `, ${UNFILLED_READY_FLAG}` : ""}
+        fixedPlan(`SELECT ${COLUMNS}
          FROM applications a JOIN jobs j ON j.id = a.job_id
          ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
-         ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`,
-      ).all(...params, query.limit + 1) as (Row & {
-        unfilled_ready?: number;
-      })[];
+         ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`),
+      ).all(...params, query.limit + 1) as Row[];
       const page = records.slice(0, query.limit);
       const last = page.at(-1);
+      const reviews = lane === "unconfirmed" ? applicationSendReviews(sql) : null;
       return {
-        rows: page.map((row) => {
+        rows: toRows(page).map((row) => {
           const review = reviews?.get(row.id);
           if (review?.uncertainCount) {
             const finding = review.receipt?.evidence.find((entry) => entry.receiptCheck);
             return {
-              ...toRow(row), uncertainSendCount: review.uncertainCount,
+              ...row, uncertainSendCount: review.uncertainCount,
               ...(finding?.receiptCheck ? {
                 receiptCheck: finding.receiptCheck,
                 receiptCheckNote: finding.summary,
               } : {}),
             };
           }
-          return row.unfilled_ready === 1
-            ? { ...toRow(row), unfilledReady: true }
-            : toRow(row);
+          return row;
         }),
         nextCursor:
           records.length > query.limit && last
@@ -3161,7 +3242,7 @@ export function createApplicationStore(store: JobStore) {
 
     ...createPacingAndQuotaMethods(store, sql, changed),
 
-    needsYou: createNeedsYouStore(store, changed),
+    needsYou,
     /** The model's review of waiting forms after the person's facts change. */
     factsRecheck: {
       ensureSnapshot: () => store.transaction(() => ensureFactsSnapshot(store)),

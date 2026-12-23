@@ -2,7 +2,6 @@ import { provider } from "./protocol";
 import type { TabSettings } from "./types";
 
 /** A remote tile with its own audio, and the name shown on it. */
-export type AudioTile = [Element, string];
 
 // Only return a visible name from a dedicated participant field. Provider IDs
 // and tile identities live in this document and never travel to the desktop.
@@ -142,7 +141,6 @@ export function participants(root: Document) {
       names = new Set<string>(),
       speakers = new Set<string>();
     const localNames = new Set<string>();
-    const audioTiles = new Map<Element, string>();
     const tiles = root.querySelectorAll<HTMLElement>(tileSelector);
     // On one tile alone it may name the person using Nestor.
     const unsure = root.querySelectorAll(selfName).length < 2;
@@ -187,7 +185,6 @@ export function participants(root: Document) {
             known.delete(known.keys().next().value!);
           known.set(id, { name, time: now });
         }
-        if (settings.participantAudio && raw) audioTiles.set(tile, name);
         const key = id || tile;
         if (read.has(key)) continue;
         read.add(key);
@@ -210,9 +207,6 @@ export function participants(root: Document) {
     const [other] =
       zoom && ownName && names.size === 1 && zoomCount(root, 2) ? names : [];
     return {
-      audioTiles: [...audioTiles].filter(
-        ([, name]) => !duplicate.has(name) && !localNames.has(name),
-      ) as AudioTile[],
       other,
       speakers,
       duplicate,

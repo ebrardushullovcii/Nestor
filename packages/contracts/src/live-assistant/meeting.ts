@@ -104,13 +104,6 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("closed") }).strict(),
   z
     .object({
-      type: z.literal("participantAudio"),
-      name: z.string().trim().min(1).max(70),
-      pcm,
-    })
-    .strict(),
-  z
-    .object({
       type: z.literal("audio"),
       pcm,
     })
@@ -123,16 +116,16 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
       /** The only other person, in a call that itself counts two people. */
       other: speaker,
       mixed: z.boolean().optional(),
-      activePair: z.tuple([speaker.unwrap(), speaker.unwrap()]).optional(),
       chat: z.array(message).max(3).optional(),
       presenter: speaker,
       shareId: z.number().int().nonnegative().optional(),
-      // Unused. Companion 0.3.0 sends it during a share, and an unknown field
-      // would lose the whole message. Goes when 0.3.0 is no longer supported.
+      // Unused. Companion 0.3.0 sends them, and an unknown field would lose
+      // the whole message. They go when 0.3.0 is no longer supported.
       resolution: z
         .string()
         .regex(/^\d{1,5}×\d{1,5}$/)
         .optional(),
+      activePair: z.tuple([speaker.unwrap(), speaker.unwrap()]).optional(),
       loading: z.boolean().optional(),
     })
     .strict(),
@@ -157,7 +150,6 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
 export interface LiveTabSettings {
   readonly paused: boolean;
   readonly speakerNames: boolean;
-  readonly participantAudio?: boolean;
   readonly meetingChat?: boolean;
   readonly cropPresentation?: boolean;
   readonly detectSharing: boolean;

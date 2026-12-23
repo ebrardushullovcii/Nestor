@@ -25,10 +25,6 @@ export type Why =
   | "several"
   | "several-tabs";
 
-/** Pictures of the meeting and of the screen need the same permission. */
-export const SCREEN_ACCESS =
-  "Nestor isn’t allowed to see other windows. Allow Screen Recording for it in System Settings, under Privacy & Security.";
-
 /** Without a way out, it is only out of sight and comes back by itself. */
 const problems: Record<Why, LiveSightProblem> = {
   hidden: {
@@ -48,7 +44,12 @@ const problems: Record<Why, LiveSightProblem> = {
     message: "Several windows look like this meeting.",
     fix: "choose-source",
   },
-  permission: { message: SCREEN_ACCESS, fix: "reconnect" },
+  /** Pictures of the meeting and of the screen need the same permission. */
+  permission: {
+    message:
+      "Nestor isn’t allowed to see your screen. Allow it in the privacy settings.",
+    fix: "allow-access",
+  },
   access: { message: "Couldn’t read the meeting window.", fix: "reconnect" },
   unavailable: {
     message: "Couldn’t take a picture of the meeting window.",
@@ -180,7 +181,9 @@ export interface Standing extends Record<keyof typeof notes, boolean> {
   /** A picture has worked. */
   seen: boolean;
   why: Why | undefined;
-  offered: { app: LiveMeetingApp; another: boolean } | undefined;
+  offered:
+    | { app: LiveMeetingApp; another: boolean; several: Why | undefined }
+    | undefined;
   connecting: boolean;
   /** Why the last press didn't work. */
   problem: Why | undefined;
@@ -197,7 +200,8 @@ export function say(
   now: Standing,
   onScreen: OnScreen,
 ): { meeting: LiveMeetingState | null; options: LiveMeetingOptions } {
-  const { offered, problem } = now;
+  const { offered, why } = now;
+  const problem = now.problem ?? offered?.several;
   const options = {
     offer: offered
       ? {
@@ -206,7 +210,7 @@ export function say(
         }
       : null,
     connecting: now.connecting,
-    ...(problem && problem !== now.why ? { problem: problems[problem] } : {}),
+    ...(problem && problem !== why ? { problem: problems[problem] } : {}),
     ...(now.deaf ? { soundHint: deaf[now.deaf] } : {}),
   };
   return { meeting: status(now, onScreen), options };
@@ -228,6 +232,6 @@ function status(now: Standing, onScreen: OnScreen): LiveMeetingState | null {
 }
 /** "Reconnect" must not lead to the meeting that is offered. */
 const blocked = (why: Why, offered: boolean): LiveSightProblem =>
-  offered && problems[why].fix
+  offered && problems[why].fix === "reconnect"
     ? { ...problems[why], fix: "choose-source" }
     : problems[why];

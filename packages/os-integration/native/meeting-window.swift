@@ -182,9 +182,18 @@ private func observe(_ target: Target, captions: Bool, watch: inout Presentation
     try output(candidates.sample)
 }
 
+/// What can be pictured now. Taking a picture also needs a connection to the
+/// window server, which opens here while macOS lists the windows.
+@available(macOS 14.0, *)
+private func shareable(desktop: Bool) async throws -> SCShareableContent {
+    async let content = SCShareableContent.excludingDesktopWindows(!desktop, onScreenWindowsOnly: true)
+    _ = CGMainDisplayID()
+    return try await content
+}
+
 @available(macOS 14.0, *)
 private func capture(_ target: Target) async throws {
-    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    let content = try await shareable(desktop: false)
     guard let window = content.windows.first(where: {
         $0.windowID == target.id && $0.owningApplication?.processID == target.pid
     }) else { throw Unavailable.hidden }
@@ -233,7 +242,9 @@ private func lookedAt(_ display: CGRect?) -> (id: UInt32, app: String?)? {
 
 @available(macOS 14.0, *)
 private func captureLookedAt(_ display: CGRect?) async throws {
-    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    async let listed = shareable(desktop: true)
+    let front = lookedAt(display)
+    let content = try await listed
     let config = SCStreamConfiguration()
     config.showsCursor = false
     func image(_ filter: SCContentFilter, _ size: CGSize) async throws -> CGImage {
@@ -242,7 +253,7 @@ private func captureLookedAt(_ display: CGRect?) async throws {
         config.height = max(1, Int(size.height * scale))
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
-    if let found = lookedAt(display), let window = content.windows.first(where: { $0.windowID == found.id }) {
+    if let found = front, let window = content.windows.first(where: { $0.windowID == found.id }) {
         let picture = try await image(SCContentFilter(desktopIndependentWindow: window), window.frame.size)
         try output(Shown(app: found.app))
         return write(picture)
@@ -280,7 +291,6 @@ struct MeetingWindow {
                 guard #available(macOS 14.0, *) else { exit(2) }
                 guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
                 else { throw Unavailable.permission }
-                _ = NSApplication.shared
                 try await captureLookedAt(args.count > 3 ? area(args[3]) : nil)
                 return
             }
@@ -291,7 +301,6 @@ struct MeetingWindow {
                 guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
                 else { throw Unavailable.permission }
                 let current = try selectedWindow(target)
-                _ = NSApplication.shared
                 try await capture(current)
                 return
             }

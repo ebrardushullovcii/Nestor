@@ -68,23 +68,16 @@ const MIGRATIONS: readonly string[] = [
   `ALTER TABLE turns ADD COLUMN is_update INTEGER;`,
 ];
 
+/** All steps or none: a stopped update leaves the file as it was. */
 function migrate(database: DatabaseSync, filePath: string): void {
   const row = database.prepare("PRAGMA user_version").get();
   const version = Number(row?.user_version ?? 0);
-  if (version > 0 && version < MIGRATIONS.length)
-    keepBackup(database, filePath);
-  else dropOldBackup(filePath);
-  for (let step = version; step < MIGRATIONS.length; step += 1) {
-    database.exec("BEGIN IMMEDIATE");
-    try {
-      database.exec(MIGRATIONS[step] as string);
-      database.exec(`PRAGMA user_version = ${step + 1}`);
-      database.exec("COMMIT");
-    } catch (error) {
-      database.exec("ROLLBACK");
-      throw error;
-    }
-  }
+  if (version >= MIGRATIONS.length) return dropOldBackup(filePath);
+  if (version > 0) keepBackup(database, filePath);
+  inTransaction(database, () => {
+    for (const step of MIGRATIONS.slice(version)) database.exec(step);
+    database.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
+  });
 }
 
 /** Opens (and creates or migrates) the private Live Assistant database. */

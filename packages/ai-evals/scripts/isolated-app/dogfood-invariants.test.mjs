@@ -59,6 +59,10 @@ import {
   evaluateCrossScreenCounts,
   evaluateActivityDrawerBottomClipping,
   evaluateApplicationsStageDivider,
+  evaluateApplicationsUnconfirmedFilter,
+  evaluateSendNumbering,
+  evaluateSendNumberingOutcome,
+  evaluateUnconfirmedFilterOutcome,
   evaluateAuditOutcome,
   evaluateDenseActionRowBudget,
   evaluateDetailAtomicFrames,
@@ -492,12 +496,14 @@ test("buildFfmpegSmoothnessArgs adds even-dimension scale filter right before li
 test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
   assert.equal(DOGFOOD_INVARIANTS.length, DOGFOOD_INVARIANT_IDS.length);
   assert.equal(new Set(DOGFOOD_INVARIANT_IDS).size, DOGFOOD_INVARIANT_IDS.length);
-  assert.equal(DOGFOOD_INVARIANTS.length, 39);
+  assert.equal(DOGFOOD_INVARIANTS.length, 41);
   for (const requiredId of [
     "gate_a_memory_and_process_ceiling",
     "gate_a_no_focus_theft",
     "gate_a_cls_and_header_stability",
     "gate_b_19_schedule_and_seams",
+    "gate_b_applications_unconfirmed_filter",
+    "gate_b_application_send_numbering",
     "gate_b_transition_stability",
     "gate_c_no_raw_dev_text",
     "gate_c_count_agreement_and_banners",
@@ -1337,9 +1343,9 @@ test("reconcileVerdictGates reconciles 100% of registered invariants and compute
     liveAi: false,
     videoIncluded: true,
   });
-  assert.equal(fullRec.registeredInvariantCount, 39);
-  assert.equal(fullRec.inScopeInvariantCount, 39);
-  assert.equal(fullRec.gates.length, 39);
+  assert.equal(fullRec.registeredInvariantCount, 41);
+  assert.equal(fullRec.inScopeInvariantCount, 41);
+  assert.equal(fullRec.gates.length, 41);
   assert.equal(fullRec.outOfScopeInvariants.length, 0);
   const gateE = fullRec.gates.find((g) => g.id === "gate_e_resume_copy_audit");
   assert.equal(gateE?.status, "UNEXERCISED");
@@ -3647,6 +3653,34 @@ test("cross-screen needs_approval count parity and cold Shortlisted first-paint 
   assert.equal(falseOnePage.ok, false);
   assert.ok(falseOnePage.issues.some((i) => i.kind === "cold_shortlisted_page_count_mismatch"));
 
+  const opened = {
+    applicable: true,
+    firstRowHasReadyDraft: true,
+    hasIframe: true,
+    canvasText: "",
+  };
+  // A page loaded behind Changes, shown with only its first sheet.
+  const cutOff = evaluateColdShortlistedFirstPaint({
+    ...opened,
+    pageCountText: "1 page",
+    iframeMeasuredPages: 3,
+    iframePageHeight: 2146,
+    cutOffPx: 1090,
+  });
+  assert.deepEqual(
+    cutOff.issues.map((i) => i.kind),
+    ["cold_shortlisted_page_cut_off", "cold_shortlisted_page_count_mismatch"],
+  );
+  // One printed page that runs a few lines longer on screen, all of it shown.
+  const looserOnScreen = evaluateColdShortlistedFirstPaint({
+    ...opened,
+    pageCountText: "1 page",
+    iframeMeasuredPages: 2,
+    iframePageHeight: 1100,
+    cutOffPx: 0,
+  });
+  assert.equal(looserOnScreen.ok, true);
+
   // Regression: catch raw colon evidence IDs in assumption text without flagging prose
   const leakHits = scanForRawDevText(
     "supported by 7+ years overall (profile:yearsExperience, 2019-01 to present timeline)",
@@ -3866,22 +3900,15 @@ test("Dec 21 escape guards catch contradictory Needs you caught-up copy, Shortli
 });
 
 test("evaluateTruthEquations enforces algebraic coherence and NEVER silently passes on missing UI observations", () => {
-  // 1) Clean green snapshot passes all 6 equations
+  // 1) Clean green snapshot passes all 4 equations. Where each application
+  //    stands is checked by id in status-rule-truth.test.mjs.
   const clean = evaluateTruthEquations({
     headerNeedsYouBadge: 4,
     needsYouWorkbenchCount: 4,
     sqlActionableNeedsYouCount: 4,
-    homeApplyWorking: 5,
-    homeApplyWorkingDisplayed: 1,
-    sqlActiveInFlight: 1,
-    homeWaitingNeedsYou: 2,
-    homeWaitingReady: 1,
-    homeWaitingResumeApproval: 1,
     homeReadyToApply: 7,
     sqlBulkApplyReadyApprovedCount: 7,
     shortlistedApprovedBulkReadyCount: 7,
-    applicationsReadyCount: 1,
-    sqlActionableReadyApplicationsCount: 1,
     archivedLeakedNeedsYouCount: 0,
     externalBrowser: {
       status: {
@@ -3897,23 +3924,16 @@ test("evaluateTruthEquations enforces algebraic coherence and NEVER silently pas
   assert.equal(clean.ok, true);
   assert.deepEqual(clean.issues, []);
   assert.deepEqual(clean.missingObservations, []);
-  assert.equal(clean.checkedEquations.length, 6);
+  assert.equal(clean.checkedEquations.length, 4);
 
   // 2) Missing UI observations when SQLite > 0 MUST fail deterministically
   const missing = evaluateTruthEquations({
     headerNeedsYouBadge: null,
     needsYouWorkbenchCount: null,
     sqlActionableNeedsYouCount: 3,
-    homeApplyWorking: null,
-    sqlActiveInFlight: 1,
-    homeWaitingNeedsYou: 1,
-    homeWaitingReady: 1,
-    homeWaitingResumeApproval: 0,
     homeReadyToApply: null,
     sqlBulkApplyReadyApprovedCount: 5,
     shortlistedApprovedBulkReadyCount: null,
-    applicationsReadyCount: null,
-    sqlActionableReadyApplicationsCount: 1,
     archivedLeakedNeedsYouCount: null,
   });
   assert.equal(missing.ok, false);
@@ -3921,36 +3941,18 @@ test("evaluateTruthEquations enforces algebraic coherence and NEVER silently pas
   for (const expectedKind of [
     "missing_ui_observation:headerNeedsYouBadge",
     "missing_ui_observation:needsYouWorkbenchCount",
-    "missing_ui_observation:homeApplyWorking",
     "missing_ui_observation:homeReadyToApply",
     "missing_ui_observation:shortlistedApprovedBulkReadyCount",
-    "missing_ui_observation:applicationsReadyCount",
     "missing_ui_observation:archivedLeakedNeedsYouCount",
   ]) {
     assert.ok(missingKinds.has(expectedKind), `Expected ${expectedKind}`);
   }
 
-  // 3) Ghost "Apply is working" caught when sqlActiveInFlight === 0
-  const ghostWorking = evaluateTruthEquations({
-    homeApplyWorking: 3,
-    homeApplyWorkingDisplayed: 2,
-    sqlActiveInFlight: 0,
-    homeWaitingNeedsYou: 1,
-    homeWaitingReady: 0,
-    homeWaitingResumeApproval: 0,
-  });
-  assert.equal(ghostWorking.ok, false);
-  const ghostKinds = new Set(ghostWorking.issues.map((i) => i.kind));
-  assert.ok(ghostKinds.has("ghost_home_apply_working"));
-  assert.ok(ghostKinds.has("ghost_home_apply_working_copy"));
-
-  // 4) homeReadyToApply vs Shortlisted Approved bulk eligibility & Applications Ready mismatch
+  // 3) homeReadyToApply vs Shortlisted Approved bulk eligibility
   const mismatches = evaluateTruthEquations({
     homeReadyToApply: 2,
     sqlBulkApplyReadyApprovedCount: 4,
     shortlistedApprovedBulkReadyCount: 4,
-    applicationsReadyCount: 3,
-    homeWaitingReady: 1,
     archivedLeakedNeedsYouCount: 2,
     externalBrowser: {
       status: {
@@ -3967,7 +3969,6 @@ test("evaluateTruthEquations enforces algebraic coherence and NEVER silently pas
   const mismatchKinds = new Set(mismatches.issues.map((i) => i.kind));
   assert.ok(mismatchKinds.has("home_ready_to_apply_vs_sqlite_mismatch"));
   assert.ok(mismatchKinds.has("home_ready_to_apply_vs_shortlisted_approved_mismatch"));
-  assert.ok(mismatchKinds.has("applications_ready_vs_home_waiting_ready_mismatch"));
   assert.ok(mismatchKinds.has("archived_leaked_into_needs_you"));
   assert.ok(
     mismatchKinds.has(
@@ -4006,7 +4007,7 @@ test("evaluateCrossScreenCounts catches missing UI observations when SQLite > 0"
   assert.deepEqual(zeroSql, []);
 });
 
-test("readSqlTruthSnapshot matches real product schema (dismissed=0, HELD_UP_BY_NEEDS_YOU, DECLINED_TEXT_SQL, REAPPROVED_AFTER_STOP, CAN_QUEUE_BULK_APPLICATION)", async () => {
+test("readSqlTruthSnapshot matches real product schema (dismissed=0, REAPPROVED_AFTER_STOP, CAN_QUEUE_BULK_APPLICATION)", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-truth-sql-"));
   try {
@@ -4114,13 +4115,10 @@ test("readSqlTruthSnapshot matches real product schema (dismissed=0, HELD_UP_BY_
 
     const snap = readSqlTruthSnapshot(dbPath);
     assert.equal(snap.available, true);
-    assert.equal(snap.sqlActiveInFlight, 1);
     assert.equal(snap.sqlBulkApplyReadyApprovedCount, 4);
     assert.deepEqual(snap.sqlBulkApplyReadyApprovedIds, [1, 2, 10, 15]);
     assert.equal(snap.sqlBulkApplyReadyUnblockedCount, 3);
     assert.deepEqual(snap.sqlBulkApplyReadyUnblockedIds, [1, 2, 10]);
-    assert.equal(snap.sqlActionableReadyApplicationsCount, 2);
-    assert.equal(snap.sqlUnfilledOrStaleReadyCount, 2);
     assert.deepEqual(snap.sqlArchivedTrackerJobIds, [7, 8, 12]);
     assert.deepEqual(snap.sqlArchivedAnswerRunJobIds, [7]);
   } finally {
@@ -4792,4 +4790,349 @@ test("decodePngRgb partial row decode + pre-decoded checkRegionPainted matches f
     gates: [],
   });
   assert.match(md, /\*\*Phase Timings:\*\* setup=3\.2s, gateA=24\.5s, evidence=31\.0s/);
+});
+
+test("gate_b_applications_unconfirmed_filter places Unconfirmed in exactly one spot and never passes on a row or menu it could not read", () => {
+  const kinds = (snapshot) =>
+    evaluateApplicationsUnconfirmedFilter(snapshot).map((v) => v.kind);
+  // In the list's row with room, or in the menu when the row is full: both fine.
+  assert.deepEqual(
+    kinds({ layout: "list", inRow: true, inMenu: false, roomPx: 357, chipPx: 100 }),
+    [],
+  );
+  assert.deepEqual(
+    kinds({ layout: "list", inRow: false, inMenu: true, roomPx: 51, chipPx: 100 }),
+    [],
+  );
+  // The owner's report: in the menu at 1050 with ~350px free in the row.
+  assert.deepEqual(
+    kinds({ layout: "list", inRow: false, inMenu: true, roomPx: 357, chipPx: 100 }),
+    ["applications_unconfirmed_filter_hidden_with_room"],
+  );
+  // Room for the chip alone is not room for it in the row: there it also
+  // takes its divider, gaps and focus ring.
+  assert.deepEqual(
+    kinds({ layout: "list", inRow: false, inMenu: true, roomPx: 124, chipPx: 100 }),
+    [],
+  );
+  assert.deepEqual(
+    kinds({ layout: "list", inRow: false, inMenu: false, roomPx: 40, chipPx: null }),
+    ["applications_unconfirmed_filter_unreachable"],
+  );
+  assert.deepEqual(
+    kinds({ layout: "list", inRow: true, inMenu: true, roomPx: 357, chipPx: 100 }),
+    ["applications_unconfirmed_filter_duplicated"],
+  );
+  // The board keeps the chip in its one filter row; room is not its concern.
+  assert.deepEqual(kinds({ layout: "board", inRow: true, inMenu: false }), []);
+  assert.deepEqual(
+    kinds({ layout: "board", inRow: false, inMenu: false, roomPx: 400, chipPx: 100 }),
+    ["applications_unconfirmed_filter_unreachable"],
+  );
+
+  // A menu that did not open, or has no button, is a finding with the chip
+  // in the row too: the check did not see the menu, so it cannot clear it.
+  assert.deepEqual(
+    kinds({
+      layout: "list",
+      inRow: true,
+      inMenu: null,
+      menu: "The Filters menu did not open when its button was pressed",
+      roomPx: 357,
+      chipPx: 100,
+    }),
+    ["applications_filters_menu_unreadable"],
+  );
+  assert.equal(
+    evaluateApplicationsUnconfirmedFilter({
+      layout: "list",
+      inRow: false,
+      inMenu: null,
+      menu: "The Filters button was not found",
+    })[0].detail,
+    "The Filters button was not found",
+  );
+  // No filter row, or one that is neither the list's nor the board's.
+  assert.deepEqual(kinds({ layout: null }), ["applications_filter_row_unreadable"]);
+  assert.deepEqual(kinds({}), ["applications_filter_row_unreadable"]);
+
+  const inRow = {
+    layout: "list",
+    inRow: true,
+    inMenu: false,
+    roomPx: 357,
+    chipPx: 100,
+    rowsShown: 12,
+  };
+  const passed = evaluateUnconfirmedFilterOutcome({
+    snapshots: [
+      { width: 1280, ...inRow },
+      { width: 1050, ...inRow, inRow: false, inMenu: true, roomPx: 51 },
+    ],
+  });
+  assert.equal(passed.status, "PASS");
+  assert.equal(passed.required, true);
+  assert.match(passed.detail, /1280px \(list\): Unconfirmed is in the filter row/);
+  assert.match(passed.detail, /1050px \(list\): Unconfirmed is in the Filters menu/);
+
+  // One width unreadable fails the gate, whatever the other width showed.
+  const menuShut = evaluateUnconfirmedFilterOutcome({
+    snapshots: [
+      { width: 1280, ...inRow },
+      {
+        width: 1050,
+        ...inRow,
+        inMenu: null,
+        menu: "The Filters menu did not open when its button was pressed",
+      },
+    ],
+  });
+  assert.equal(menuShut.status, "FAIL");
+  assert.equal(menuShut.required, true);
+  assert.deepEqual(menuShut.failures, [
+    "applications@1050:applications_filters_menu_unreadable",
+  ]);
+
+  // Where the board was showing, its row is read and then the list's. The
+  // board's row alone never checks the rule about room, so it cannot pass.
+  const onBoard = { layout: "board", inRow: true, inMenu: false, rowsShown: 0 };
+  const boardThenList = evaluateUnconfirmedFilterOutcome({
+    snapshots: [
+      { width: 1280, ...onBoard },
+      { width: 1280, ...inRow },
+      { width: 1050, ...inRow },
+    ],
+  });
+  assert.equal(boardThenList.status, "PASS");
+  assert.match(boardThenList.detail, /1280px \(board\): Unconfirmed is in the filter row/);
+  const boardOnly = evaluateUnconfirmedFilterOutcome({
+    snapshots: [
+      { width: 1280, ...onBoard },
+      { width: 1280, ...onBoard },
+      { width: 1050, ...onBoard },
+    ],
+  });
+  assert.equal(boardOnly.status, "FAIL");
+  assert.equal(boardOnly.required, true);
+  assert.deepEqual(boardOnly.failures, [
+    "applications:applications_stage_row_not_shown",
+  ]);
+  assert.deepEqual(
+    evaluateUnconfirmedFilterOutcome({
+      snapshots: [
+        { width: 1280, ...onBoard, inRow: false },
+        { width: 1280, ...inRow },
+      ],
+    }).failures,
+    ["applications@1280(board):applications_unconfirmed_filter_unreachable"],
+  );
+
+  // No filter row on the synthetic seed, or beside listed applications, fails.
+  for (const options of [
+    { isSyntheticSeed: true, rowsShown: 0 },
+    { isSyntheticSeed: false, rowsShown: 9 },
+    { isSyntheticSeed: false, rowsShown: null },
+  ]) {
+    const unread = evaluateUnconfirmedFilterOutcome({
+      isSyntheticSeed: options.isSyntheticSeed,
+      snapshots: [
+        { width: 1280, layout: null, rowsShown: options.rowsShown },
+        { width: 1050, layout: null, rowsShown: options.rowsShown },
+      ],
+    });
+    assert.equal(unread.status, "FAIL");
+    assert.equal(unread.required, true);
+    assert.deepEqual(unread.failures, [
+      "applications@1280:applications_filter_row_unreadable",
+      "applications@1050:applications_filter_row_unreadable",
+    ]);
+  }
+  // A real profile with no applications at all has no filter to place.
+  const nothing = evaluateUnconfirmedFilterOutcome({
+    isSyntheticSeed: false,
+    snapshots: [
+      { width: 1280, layout: null, rowsShown: 0 },
+      { width: 1050, layout: null, rowsShown: 0 },
+    ],
+  });
+  assert.equal(nothing.status, "UNEXERCISED");
+  assert.equal(nothing.required, false);
+  // No snapshot at all is the harness's failure, never a pass.
+  assert.equal(
+    evaluateUnconfirmedFilterOutcome({ snapshots: [] }).status,
+    "HARNESS_ERROR",
+  );
+});
+
+test("gate_b_application_send_numbering passes only on several sends read from the page and says when there were none to read", () => {
+  const kinds = (entries) => evaluateSendNumbering(entries).map((v) => v.kind);
+  const newest = "2026-12-09T12:20:00.000Z";
+  const oldest = "2026-12-09T12:18:00.000Z";
+  // The receipts list the one in effect first, then newest first.
+  assert.deepEqual(
+    kinds([
+      { number: 2, text: "Send 2 of 2", attemptedAt: newest },
+      { number: 1, text: "Send 1 of 2", attemptedAt: oldest },
+    ]),
+    [],
+  );
+  // An older confirmed send leads the list and is still send 1.
+  assert.deepEqual(
+    kinds([
+      { number: 1, text: "Send 1 of 3", attemptedAt: oldest },
+      { number: 3, text: "Send 3 of 3", attemptedAt: "2026-12-09T12:25:00.000Z" },
+      { number: 2, text: "Send 2 of 3", attemptedAt: newest },
+    ]),
+    [],
+  );
+  // The owner's report: numbered in the order listed, newest as "Send 1 of 2".
+  assert.deepEqual(
+    kinds([
+      { number: 1, text: "Send 1 of 2", attemptedAt: newest },
+      { number: 2, text: "Send 2 of 2", attemptedAt: oldest },
+    ]),
+    ["application_send_numbered_against_time"],
+  );
+  assert.deepEqual(
+    kinds([
+      { number: 2, text: "Send 2 of 2", attemptedAt: newest },
+      { number: 2, text: "Send 2 of 2", attemptedAt: oldest },
+    ]),
+    ["application_send_numbers_not_one_each"],
+  );
+  assert.deepEqual(
+    kinds([
+      { number: 2, text: "Send 1 of 2", attemptedAt: newest },
+      { number: 1, text: "Send 1 of 2", attemptedAt: oldest },
+    ]),
+    ["application_send_label_mismatch"],
+  );
+  // One label, or none, is nothing to compare. The outcome below decides
+  // what a run with nothing to compare is called; it is never a pass.
+  assert.deepEqual(kinds([]), []);
+  assert.deepEqual(
+    kinds([{ number: 1, text: "Send 1 of 1", attemptedAt: oldest }]),
+    [],
+  );
+
+  const found = { jobId: 41, applicationId: 7, sends: 2 };
+  const search = { readable: true, total: 312, looked: 3, found };
+  const right = [
+    { number: 2, text: "Send 2 of 2", attemptedAt: newest },
+    { number: 1, text: "Send 1 of 2", attemptedAt: oldest },
+  ];
+  const passed = evaluateSendNumberingOutcome({ search, labels: right });
+  assert.equal(passed.status, "PASS");
+  assert.equal(passed.required, true);
+
+  // No application with several sends: not exercised, and not required.
+  for (const none of [
+    { readable: true, total: 0, looked: 0, found: null },
+    { readable: true, total: 312, looked: 40, found: null },
+  ]) {
+    const outcome = evaluateSendNumberingOutcome({ search: none, labels: [] });
+    assert.equal(outcome.status, "UNEXERCISED");
+    assert.equal(outcome.required, false);
+    assert.ok(
+      outcome.detail.startsWith(
+        `None of the ${none.looked} applications looked at (of ${none.total})`,
+      ),
+    );
+  }
+  // Labels on the page without an application found to own them prove nothing.
+  assert.equal(
+    evaluateSendNumberingOutcome({
+      search: { readable: true, total: 5, looked: 5, found: null },
+      labels: right,
+    }).status,
+    "UNEXERCISED",
+  );
+
+  // The applications could not be listed: a failure, not a skipped check.
+  for (const unread of [
+    null,
+    undefined,
+    { readable: false, reason: "the app offers no read of its applications" },
+  ]) {
+    const outcome = evaluateSendNumberingOutcome({ search: unread, labels: [] });
+    assert.equal(outcome.status, "FAIL");
+    assert.equal(outcome.required, true);
+    assert.deepEqual(outcome.failures, [
+      "applications:application_sends_unreadable",
+    ]);
+  }
+
+  // The application has two sends on record but its details show fewer labels.
+  for (const shown of [[], right.slice(0, 1)]) {
+    const outcome = evaluateSendNumberingOutcome({ search, labels: shown });
+    assert.equal(outcome.status, "FAIL");
+    assert.equal(outcome.required, true);
+    assert.deepEqual(outcome.failures, [
+      "applications:application_send_labels_missing",
+    ]);
+  }
+
+  // The owner's report, read from an opened application.
+  const backwards = evaluateSendNumberingOutcome({
+    search,
+    labels: [
+      { number: 1, text: "Send 1 of 2", attemptedAt: newest },
+      { number: 2, text: "Send 2 of 2", attemptedAt: oldest },
+    ],
+  });
+  assert.equal(backwards.status, "FAIL");
+  assert.deepEqual(backwards.failures, [
+    "applications:application_send_numbered_against_time",
+  ]);
+});
+
+test("the two Applications checks are their own gates, run with the Applications area only", () => {
+  for (const id of [
+    "gate_b_applications_unconfirmed_filter",
+    "gate_b_application_send_numbering",
+  ]) {
+    assert.ok(DOGFOOD_INVARIANT_IDS.includes(id), `Missing invariant ${id}`);
+    assert.deepEqual(
+      DOGFOOD_AREAS.filter((area) => area.invariants.includes(id)).map(
+        (area) => area.id,
+      ),
+      ["applications"],
+    );
+  }
+  // A send-numbering result that found nothing to test does not block a run,
+  // and does not count as a pass either.
+  const executed = DOGFOOD_INVARIANTS.map((m) => ({
+    id: m.id,
+    bugRef: m.bugRef,
+    gate: m.gate,
+    status: m.id === "gate_b_application_send_numbering" ? "UNEXERCISED" : "PASS",
+    pass: m.id !== "gate_b_application_send_numbering",
+    required: m.id !== "gate_b_application_send_numbering",
+    detail: "ok",
+  }));
+  const reconciled = reconcileVerdictGates({
+    executedGates: executed,
+    mode: "full",
+    areas: DOGFOOD_AREA_IDS,
+    liveAi: true,
+    videoIncluded: true,
+  });
+  const numbering = reconciled.gates.find(
+    (g) => g.id === "gate_b_application_send_numbering",
+  );
+  assert.equal(numbering?.status, "UNEXERCISED");
+  assert.equal(numbering?.required, false);
+  assert.equal(numbering?.pass, false);
+  // The same gate missing from a run it belongs to is the harness's error.
+  const missing = reconcileVerdictGates({
+    executedGates: executed.filter(
+      (g) => g.id !== "gate_b_application_send_numbering",
+    ),
+    mode: "full",
+    areas: DOGFOOD_AREA_IDS,
+    liveAi: true,
+    videoIncluded: true,
+  }).gates.find((g) => g.id === "gate_b_application_send_numbering");
+  assert.equal(missing?.status, "HARNESS_ERROR");
+  assert.equal(missing?.required, true);
 });

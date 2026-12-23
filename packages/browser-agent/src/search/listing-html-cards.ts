@@ -349,6 +349,19 @@ function isCleanTitleText(value: string): boolean {
   return /[\p{L}]/u.test(trimmed);
 }
 
+export interface CardReading {
+  /**
+   * A link laid over this card: the card's address, however many other
+   * links the card holds.
+   */
+  overlay?: Element;
+  /**
+   * Another card of this card's list was read as a vacancy on this page, so
+   * this one is a vacancy of the same list whatever its own wording shows.
+   */
+  sameListAsVacancy?: boolean;
+}
+
 /**
  * Extracts a modern direct career page vacancy card whose title lives in
  * spans/divs/paragraphs rather than an `<h1>..<h6>` heading.
@@ -358,10 +371,14 @@ export function extractHeadinglessVacancyCard(
   children: readonly Element[],
   pageUrl: string,
   helpers: HeadinglessCardHelpers,
+  reading: CardReading = {},
 ): HeadinglessVacancyCard | null {
+  const { overlay, sameListAsVacancy = false } = reading;
   let anchor: Element | undefined;
   let repeatedTitle: string | undefined;
-  if (node.tagName === "a") {
+  if (overlay) {
+    anchor = overlay;
+  } else if (node.tagName === "a") {
     anchor = node;
   } else {
     const anchors = children.filter(
@@ -416,7 +433,8 @@ export function extractHeadinglessVacancyCard(
   const href = helpers.link(anchor, pageUrl);
   if (!href) return null;
   const hrefKind = classifyVacancyHref(href, pageUrl);
-  if (!hrefKind) return null;
+  // Only a link laid over a card is its address whatever that address looks like.
+  if (!hrefKind && !(overlay && sameListAsVacancy)) return null;
 
   const body = helpers.text(node);
   if (!body) return null;
@@ -443,6 +461,7 @@ export function extractHeadinglessVacancyCard(
     !parentSegments.some((part) => VACANCY_PATH_CONTAINERS.has(part)) &&
     !hasShortAtsRoute;
   const hasCardSemantics =
+    sameListAsVacancy ||
     (repeatedTitle && children.some((child) => child.tagName === "time")) ||
     (hrefKind === "strong_id" && !standaloneNumber) ||
     CARD_SEMANTIC_ATTR.test(nodeMarkers) ||
@@ -525,11 +544,26 @@ export function extractHeadinglessVacancyCard(
     }
   }
 
+  // 4. A link laid over the card carries the card's name itself.
+  if (!title && overlay) {
+    const name = (
+      helpers.attr(overlay, "aria-label") || helpers.attr(overlay, "title")
+    )
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (isCleanTitleText(name)) title = name;
+  }
+
   if (!title) return null;
 
   // Require surrounding card context unless the URL carries a strong posting ID.
   const normalizedBody = body.replace(/\s+/gu, " ").trim();
-  if (normalizedBody === title && hrefKind !== "strong_id") return null;
+  if (
+    normalizedBody === title &&
+    hrefKind !== "strong_id" &&
+    !sameListAsVacancy
+  )
+    return null;
 
   let locationHint: string | undefined;
   for (const child of children) {

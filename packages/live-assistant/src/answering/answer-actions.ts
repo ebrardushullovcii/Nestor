@@ -74,6 +74,7 @@ function revision(input: LiveAnswerAction, source: LiveTurn): AnswerAsk {
   return {
     trigger: "typed",
     question,
+    about: source.seq,
     images: [],
     revision: input,
     reference: JSON.stringify({
@@ -89,7 +90,6 @@ export function runAnswerAction(
   deps: {
     services: LiveServices;
     answers: AnswerPipeline;
-    interrupt: () => void;
   },
 ): Promise<LiveTurn> {
   const request = LiveAnswerActionSchema.parse(input);
@@ -102,21 +102,19 @@ export function runAnswerAction(
       "This answer is outside the current speech settings. Ask a new question.",
     );
   if (request.action !== "retry")
-    return deps.answers.ask(revision(request, turn), deps.interrupt);
+    return deps.answers.ask(revision(request, turn));
   if (turn.status !== "failed")
     throw new Error("Only failed answers can be retried.");
   const original = deps.answers.retry.revision(turn.id);
   if (original) return runAnswerAction(original, session, deps);
-  return deps.answers.ask(
-    {
-      question: turn.question,
-      trigger: turn.trigger,
-      heard: turn.heard,
-      utteranceId: turn.utteranceId,
-      sentAs: turn.sentAs,
-      images: deps.answers.retry.read(turn),
-      windowImage: turn.attachments.some((a) => a.kind === "screenshot"),
-    },
-    deps.interrupt,
-  );
+  return deps.answers.ask({
+    question: turn.question,
+    about: turn.seq,
+    trigger: turn.trigger,
+    heard: turn.heard,
+    utteranceId: turn.utteranceId,
+    sentAs: turn.sentAs,
+    images: deps.answers.retry.read(turn),
+    windowImage: turn.attachments.some((a) => a.kind === "screenshot"),
+  });
 }

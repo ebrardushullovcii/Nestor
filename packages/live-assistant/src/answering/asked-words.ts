@@ -63,3 +63,13 @@ export function askedPart(asked: readonly string[], words: readonly string[]) {
   const last = ends.find((place) => place >= best);
   return same + ends.findLastIndex((place) => place === last);
 }
+
+/**
+ * What goes with the words that were shown: the rest of their sentence too, but
+ * not what began behind a finished one.
+ */
+export function withShown(shown: string, text: string) {
+  const words = text.trim().split(/\s+/);
+  const on = words.slice(0, askedPart(shown.trim().split(/\s+/), words));
+  return /[.?!]$/.test(on.at(-1) ?? "") ? on.join(" ") : text;
+}

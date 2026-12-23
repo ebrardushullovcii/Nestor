@@ -16,8 +16,6 @@ export interface SendDeps {
   /** What they are asking now. */
   readonly read: () => CurrentQuestion | null;
   readonly sessionId: () => string;
-  /** It has no cards. */
-  readonly manual: () => boolean;
 }
 
 export interface Asked {
@@ -71,7 +69,8 @@ export function pressing(deps: SendDeps) {
         if (call !== sessionId() || asked.followed()) return;
         // Dismissed, or sent another way, in the meantime.
         if (card && !suggestions.find(card.id)) return;
-        asked.back(deps.manual() ? undefined : image.card(question, card?.id));
+        // Just asked for, so it waits in front however long ago they said it.
+        asked.back(image.card(question, card?.id, { passed: false }));
       },
     };
   }

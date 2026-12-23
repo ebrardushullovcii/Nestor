@@ -17,7 +17,6 @@ interface SourceEvents {
   /** Another meeting, lost, or seen or not. */
   changed: () => void;
   read: (data: TabLabels & LiveMeetingDetails) => void;
-  track: (name: string, samples: Float32Array) => void;
   /** The history of a share needs small samples of each picture. */
   sampling: () => boolean;
 }
@@ -104,7 +103,6 @@ export class MeetingSource {
     this.replace();
     this.known = known;
     this.tab = meetingTab(link, {
-      track: this.events.track,
       audio: (samples) => this.listener?.(samples),
       read: this.events.read,
       showing: ({ showing, covered, sharedOnly }) => {

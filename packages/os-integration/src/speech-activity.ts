@@ -16,6 +16,8 @@ const quiet = threshold - 0.15;
 const minSpeechMs = 120;
 const maxSpeechMs = 90_000;
 const leadFrames = 16;
+/** The phrase is read from here, so its words are ready when the pause counts. */
+const readMs = 128;
 /** Long enough to be a pause between words, short enough to start work early. */
 const settleMs = 224;
 /** Until the words are known. */
@@ -43,7 +45,7 @@ export function speechDetector(folder: string): {
   };
 }
 
-type Phase = "started" | "settled" | "ended" | undefined;
+type Phase = "started" | "paused" | "settled" | "ended" | undefined;
 
 /** One Silero state per source. Keep 512 ms of pre-roll for initial consonants. */
 export function createSpeechActivity(load: Load) {
@@ -74,7 +76,8 @@ export function createSpeechActivity(load: Load) {
     if (pause === 0) endMs = unknownEndMs;
     if (pause >= Math.max(endMs, settleMs) || speech >= maxSpeechMs)
       return "ended";
-    return before < settleMs && pause >= settleMs ? "settled" : undefined;
+    if (before < settleMs && pause >= settleMs) return "settled";
+    return before < readMs && pause >= readMs ? "paused" : undefined;
   }
   return {
     endAfter(ms: number) {
@@ -96,8 +99,8 @@ export function createSpeechActivity(load: Load) {
         active = false;
         voiced = 0;
       }
-      // A pause that has not been broken since the phrase settled.
-      return { frames, phase, still: pause >= settleMs };
+      // A pause that has not been broken since the phrase was read.
+      return { frames, phase, still: pause >= readMs };
     },
   };
 }

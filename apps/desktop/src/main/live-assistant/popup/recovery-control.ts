@@ -17,9 +17,6 @@ export function createRecoveryControl(
   return {
     watch(window: BrowserWindow) {
       window.once("ready-to-show", () => activate(window));
-      window.webContents.once("render-process-gone", () => {
-        if (!window.isDestroyed()) window.destroy();
-      });
       window.once("closed", () => {
         if (window === pending) pending = undefined;
       });

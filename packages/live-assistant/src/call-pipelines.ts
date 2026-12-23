@@ -18,7 +18,7 @@ import { createAnswerPipeline } from "./answering/answer-pipeline";
 import { screenshotAction } from "./answering/screenshot-action";
 import { createQuestionFlow } from "./answering/question-flow";
 import { createSuggestions } from "./answering/suggestions";
-type Questions = LiveAssistantSettings["questions"];
+
 export function callPipelines(
   services: LiveServices,
   session: SessionController,
@@ -50,7 +50,6 @@ export function callPipelines(
     routes,
     onSpeaking: flow.speaking,
     onHearing: flow.hearing,
-    answered: flow.answered,
     onSettled: flow.settled,
     onUtterance: flow.finished,
     onOwn: flow.answering,
@@ -59,7 +58,7 @@ export function callPipelines(
 
   function stop() {
     parts.clear();
-    audio.stop(true);
+    audio.stop();
     answers.cancel();
     flow.reset();
     own.clear();
@@ -102,19 +101,11 @@ function settingsChange(
     const prior = before.questions;
     const visualChange =
       prior.screenQuestions !== next.questions.screenQuestions;
-    clearDisabledOverlap(services, prior, next.questions);
     expireRetry(answers, { changed: change !== "none", visualChange }, patch);
-    if (change === "all") {
-      audio.settle();
-      flow.unheard();
-      audio.stop(true);
-    }
+    if (change === "all") audio.rest();
     if (change === "microphone") audio.resetMicrophone();
-    if (prior.mode !== next.questions.mode) {
-      // What they said before it still gets its card.
-      audio.settle();
+    if (prior.mode !== next.questions.mode)
       flow.changeMode(next.questions.mode);
-    }
     if (visualChange && prior.screenQuestions) flow.picturesOff();
   };
 }
@@ -150,10 +141,8 @@ export function callActions(
     },
     togglePause() {
       session.setPaused(session.current()?.status === "active");
-      audio.settle();
-      flow.unheard();
+      audio.rest();
       answers.retry.clear();
-      audio.stop(false);
       sound.restart();
     },
     ask: (input) => {
@@ -163,19 +152,9 @@ export function callActions(
         ...LiveAskInputSchema.parse(input),
       });
     },
-    answerNow() {
-      // It asks what is on screen, also from two voices still being told apart.
-      const turn = flow.answerNow();
-      audio.settle();
-      return turn;
-    },
-    sendSuggestion(input) {
-      const turn = flow.send(
-        input && LiveSendSuggestionInputSchema.parse(input),
-      );
-      audio.settle();
-      return turn;
-    },
+    answerNow: () => flow.answerNow(),
+    sendSuggestion: (input) =>
+      flow.send(input && LiveSendSuggestionInputSchema.parse(input)),
     dismissSuggestion: (id) => flow.dismiss(id),
     turnImages: (id) => [...answers.images(id), ...flow.cardImages(id)],
     screenshotAndAnswer: screenshotAction(services, session, {
@@ -193,25 +172,9 @@ export function callActions(
         const card = suggestions.list().find((s) => s.text === question);
         if (card) flow.dismiss(card.id);
       },
-      reserve(given) {
-        const request = flow.reserve(given);
-        audio.settle();
-        return request;
-      },
+      reserve: (given) => flow.reserve(given),
     }),
   } satisfies Partial<LiveAssistant>;
-}
-
-function clearDisabledOverlap(
-  services: LiveServices,
-  prior: Questions,
-  next: Questions,
-) {
-  if (
-    prior.recoverOverlap !== next.recoverOverlap ||
-    prior.speakerNames !== next.speakerNames
-  )
-    services.meeting?.overlap?.clear();
 }
 
 function expireRetry(

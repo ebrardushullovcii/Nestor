@@ -31,77 +31,47 @@ const parakeet = [
     "f9def6f9b4e83ab7d006df3e1b676dfa1f973a3b6da232a9c99fcaa66bcd2836",
   ],
 ] as const;
-// Joris Cosentino et al., Conv-TasNet Libri2Mix sepclean, 16 kHz.
-// Unmodified ONNX export by welcomyou, CC BY-SA 4.0.
-type Model = "parakeet" | "overlap";
-const files = {
-  overlap: [
-    [
-      "split.onnx",
-      "https://huggingface.co/welcomyou/convtasnet-libri2mix-16k-onnx/resolve/da50e0fa7789356790994bc898290134fef5d42d/convtasnet_16k.onnx",
-      "22185d8e13bf5251c0eeab09e52099ac76c063cd9a5e5df1f5c242f535f6f151",
-    ],
-  ] as const,
-  parakeet: [silero, ...parakeet],
-};
+const files = [silero, ...parakeet];
 
 const parakeetFolder = "parakeet-unified-en-q5km-v1";
-// Replaced installs, removed once the new one is in place.
-const retired = ["parakeet-unified-en-q8-v1"];
+// Installs nothing reads any more, removed once this one is in place.
+const retired = ["parakeet-unified-en-q8-v1", "overlap-v1"];
 
-export const speechModelFolder = (home: string, model: Model = "parakeet") =>
-  path.join(
-    home,
-    "speech",
-    model === "overlap" ? "overlap-v1" : parakeetFolder,
-  );
-export const speechModelReady = (folder: string, model: Model = "parakeet") =>
-  files[model].every(([name]) => existsSync(path.join(folder, name)));
+export const speechModelFolder = (home: string) =>
+  path.join(home, "speech", parakeetFolder);
+export const speechModelReady = (folder: string) =>
+  files.every(([name]) => existsSync(path.join(folder, name)));
 
 const installing = new Map<string, Promise<void>>();
-export function installSpeechModel(
-  folder: string,
-  model: Model = "parakeet",
-): Promise<void> {
+export function installSpeechModel(folder: string): Promise<void> {
   const pending = installing.get(folder);
   if (pending) return pending;
-  const task = download(folder, model).finally(() => {
+  const task = download(folder).finally(() => {
     installing.delete(folder);
   });
   installing.set(folder, task);
   return task;
 }
 
-async function download(folder: string, model: Model) {
-  if (speechModelReady(folder, model)) return;
+async function download(folder: string) {
+  if (speechModelReady(folder)) return;
   await mkdir(folder, { recursive: true });
   const temp = await mkdtemp(path.join(folder, ".download-"));
   // An earlier install keeps its verified files and fetches only what is new.
-  const missing = files[model].filter(
+  const missing = files.filter(
     ([name]) => !existsSync(path.join(folder, name)),
   );
   try {
     for (const [name, url, digest] of missing) {
       await writeFile(path.join(temp, name), verifiedBytes(url, digest));
     }
-    if (model === "overlap")
-      await writeFile(
-        path.join(folder, "NOTICE"),
-        [
-          "Joris Cosentino et al. Conv-TasNet Libri2Mix sepclean 16 kHz",
-          "Unmodified ONNX export by welcomyou",
-          "https://huggingface.co/welcomyou/convtasnet-libri2mix-16k-onnx",
-          "CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/",
-        ].join("\n"),
-      );
     for (const [name] of missing)
       await rename(path.join(temp, name), path.join(folder, name));
-    if (model === "parakeet")
-      for (const name of retired)
-        await rm(path.join(path.dirname(folder), name), {
-          recursive: true,
-          force: true,
-        });
+    for (const name of retired)
+      await rm(path.join(path.dirname(folder), name), {
+        recursive: true,
+        force: true,
+      });
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

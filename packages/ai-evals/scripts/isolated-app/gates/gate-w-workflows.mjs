@@ -8,6 +8,46 @@ import {
   evaluateTruthEquations,
   readSqlTruthSnapshot,
 } from "../evaluators/truth-equations.mjs";
+import {
+  runW7OneStatusOnEveryScreen,
+  runW8ArchiveEverythingAndRestore,
+} from "./gate-w-status-rule.mjs";
+
+/** The Needs you tab whose number the header badge must agree with. */
+export const WORKBENCH_TAB = {
+  selector: 'main [role="radio"], main [role="tab"], main button',
+  label: "workbench",
+};
+
+/**
+ * Waits until a count is on screen as a number. A tab or chip shows "–" until
+ * its first read returns, and a check that looks in that instant finds no
+ * number to compare. One that never comes is still reported as missing.
+ */
+export async function waitForShownCount(
+  page,
+  { selector, label = "" },
+  { maxMs = 3_000 } = {},
+) {
+  return page
+    .waitForFunction(
+      (wanted) => {
+        const shown = [...document.querySelectorAll(wanted.selector)].filter(
+          (el) =>
+            !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+            (el.checkVisibility?.() ?? el.offsetParent !== null) &&
+            (el.textContent || "").trim().toLowerCase().startsWith(wanted.label),
+        );
+        return (
+          shown.length > 0 && shown.every((el) => /\d/.test(el.textContent || ""))
+        );
+      },
+      { selector, label },
+      { timeout: maxMs, polling: "raf" },
+    )
+    .then(() => true)
+    .catch(() => false);
+}
 
 /**
  * Reads an integer count from a DOM element preferring explicit `data-count` /
@@ -1571,6 +1611,7 @@ async function runW6TruthEquationSweep({
   if (inScope("needs-you") || !areas) {
     await navTo(page, "Needs you").catch(() => {});
     await waitForUiSettled(page, { frames: 2 });
+    await waitForShownCount(page, WORKBENCH_TAB);
     needsYouVisited = true;
     needsYouWorkbenchCount = await page
       .evaluate(() => {
@@ -1609,6 +1650,8 @@ async function runW6TruthEquationSweep({
     await navTo(page, "Applications").catch(() => {});
     await waitForUiSettled(page, { frames: 2 });
     await ensureApplicationsAllFilter(page).catch(() => {});
+    // The chips read their numbers together; a stage with none has no chip.
+    await waitForShownCount(page, { selector: "main [data-stage-count]" });
     applicationsVisited = true;
     applicationsReadyDomCount = await page
       .evaluate(() => {
@@ -1644,22 +1687,8 @@ async function runW6TruthEquationSweep({
   }
 
   const homeSummary = preloadState.homeSummary;
-  const homeApplyWorking =
-    typeof homeSummary?.applyWorking === "number"
-      ? homeSummary.applyWorking
-      : null;
-  const homeWaitingNeedsYou =
-    typeof homeSummary?.applyWaiting?.needsYou === "number"
-      ? homeSummary.applyWaiting.needsYou
-      : 0;
-  const homeWaitingReady =
-    typeof homeSummary?.applyWaiting?.ready === "number"
-      ? homeSummary.applyWaiting.ready
-      : 0;
-  const homeWaitingResumeApproval =
-    typeof homeSummary?.applyWaiting?.resumeApproval === "number"
-      ? homeSummary.applyWaiting.resumeApproval
-      : 0;
+  // Where each application stands is W7's to check, by id and against the
+  // seed. This sweep keeps the counts that are not a status.
   const homeReadyToApply =
     typeof homeSummary?.readyToApply === "number"
       ? homeSummary.readyToApply
@@ -1714,15 +1743,6 @@ async function runW6TruthEquationSweep({
     needsYouWorkbenchCount: needsYouVisited ? needsYouWorkbenchCount : undefined,
     sqlActionableNeedsYouCount: preloadState.sqlActionableNeedsYouCount,
 
-    homeApplyWorking,
-    homeApplyWorkingDisplayed: homeDom.visited
-      ? homeDom.applyWorkingDisplayed
-      : undefined,
-    sqlActiveInFlight: sqlTruth.sqlActiveInFlight,
-    homeWaitingNeedsYou,
-    homeWaitingReady,
-    homeWaitingResumeApproval,
-
     homeReadyToApply,
     sqlBulkApplyReadyApprovedCount:
       typeof sqlTruth.sqlBulkApplyReadyUnblockedCount === "number"
@@ -1730,11 +1750,6 @@ async function runW6TruthEquationSweep({
         : sqlTruth.sqlBulkApplyReadyApprovedCount,
     shortlistedApprovedBulkReadyCount:
       preloadState.shortlistedApprovedBulkReadyCount,
-
-    applicationsReadyCount:
-      preloadState.applicationsReadyTotal ?? applicationsReadyDomCount,
-    sqlActionableReadyApplicationsCount:
-      sqlTruth.sqlActionableReadyApplicationsCount,
 
     archivedLeakedNeedsYouCount: preloadState.leakedAnswerProgressIds.length,
     externalBrowserTruthIssues: externalBrowserIssues,
@@ -1752,16 +1767,12 @@ async function runW6TruthEquationSweep({
     issues: evaluation.issues,
     sqlite: {
       available: sqlTruth.available,
-      activeInFlight: sqlTruth.sqlActiveInFlight,
       bulkApplyReadyApprovedCount:
         typeof sqlTruth.sqlBulkApplyReadyUnblockedCount === "number"
           ? sqlTruth.sqlBulkApplyReadyUnblockedCount
           : sqlTruth.sqlBulkApplyReadyApprovedCount,
       bulkApplyReadyApprovedTotalIncludingBlocked:
         sqlTruth.sqlBulkApplyReadyApprovedCount,
-      actionableReadyApplicationsCount:
-        sqlTruth.sqlActionableReadyApplicationsCount,
-      unfilledOrStaleReadyCount: sqlTruth.sqlUnfilledOrStaleReadyCount,
       openNeedsYouTaskCount: sqlTruth.sqlOpenNeedsYouTaskCount,
       needsApprovalCount: sqlTruth.sqlNeedsApprovalCount,
       archivedTrackerJobCount: sqlTruth.sqlArchivedTrackerJobIds.length,
@@ -1774,11 +1785,8 @@ async function runW6TruthEquationSweep({
       },
       home: {
         visited: homeDom.visited,
-        applyWorking: homeApplyWorking,
         applyWorkingDisplayed: homeDom.applyWorkingDisplayed,
-        waitingNeedsYou: homeWaitingNeedsYou,
-        waitingReady: homeWaitingReady,
-        waitingResumeApproval: homeWaitingResumeApproval,
+        lanes: homeSummary?.applications?.lanes ?? null,
         readyToApply: homeReadyToApply,
         readyToApplyDisplayed: homeDom.readyToApplyDisplayed,
         primaryButtonText: homeDom.primaryButtonText,
@@ -1827,7 +1835,7 @@ async function runW6TruthEquationSweep({
         skippedOnRealProfile: false,
         durationMs: Date.now() - started,
         detail: evaluation.ok
-          ? `0 truth-equation issues across ${evaluation.checkedEquations.length} equations (needsYou=${headerCounts.headerNeedsYouBadge ?? "n/a"}, applyWorking=${homeApplyWorking ?? "n/a"}, readyToApply=${homeReadyToApply ?? "n/a"}, appsReady=${truthSnapshot.applicationsReadyCount ?? "n/a"})`
+          ? `0 truth-equation issues across ${evaluation.checkedEquations.length} equations (needsYou=${headerCounts.headerNeedsYouBadge ?? "n/a"}, readyToApply=${homeReadyToApply ?? "n/a"}, appsReady=${preloadState.applicationsReadyTotal ?? applicationsReadyDomCount ?? "n/a"})`
           : `${evaluation.issues.length} truth issue(s): ${evaluation.issues.map((i) => i.kind).join(", ")}`,
         assertions: evaluation.checkedEquations,
         extra: {
@@ -1982,6 +1990,24 @@ export async function runGateW_HumanWorkflows({
       screenTruthSummary = w6.screenTruthSummary;
     }
 
+    if (inScope(["home", "shortlisted", "needs-you", "applications", "find-jobs"])) {
+      const status = {
+        page,
+        dataDir,
+        seedInfo,
+        navTo,
+        waitForUiSettled,
+        ensureApplicationsAllFilter,
+      };
+      const w7 = await runW7OneStatusOnEveryScreen(status);
+      workflows.push(w7.workflow);
+      if (screenTruthSummary) {
+        screenTruthSummary.statusRule = w7.statusTruth;
+        if (w7.workflow.status === "FAIL") screenTruthSummary.ok = false;
+      }
+      workflows.push(await runW8ArchiveEverythingAndRestore(status));
+    }
+
     const executed = workflows.filter((w) => w.status !== "SKIPPED");
     const failed = workflows.filter((w) => w.status === "FAIL");
     const passed = executed.length > 0 && failed.length === 0;
@@ -2006,7 +2032,7 @@ export async function runGateW_HumanWorkflows({
         })),
       },
       threshold:
-        "Real click-through human journeys (W1 Approved bulk parity, W2 Archive deep-link/no resurrection, W3 Dirty kept-alive filter deep-link, W4 Schedule status+notes save, W5 Orphaned companion pin reconciliation & Settings truth, W6 SQLite cross-screen truth equations) pass on synthetic and disposable real-profile clones with zero missing UI observations",
+        "Real click-through human journeys (W1 Approved bulk parity, W2 Archive deep-link/no resurrection, W3 Dirty kept-alive filter deep-link, W4 Schedule status+notes save, W5 Orphaned companion pin reconciliation & Settings truth, W6 SQLite cross-screen truth equations, W7 one status on every screen by id, W8 archive everything and restore) pass on synthetic and disposable real-profile clones with zero missing UI observations",
       detail:
         failed.length === 0
           ? `${executed.length} workflow(s) passed${workflows.some((w) => w.status === "SKIPPED") ? ` (${workflows.filter((w) => w.status === "SKIPPED").length} synthetic-only skipped)` : ""}: ${workflows.map((w) => `${w.id}=${w.status}`).join(", ")}`

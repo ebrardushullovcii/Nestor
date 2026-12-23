@@ -12,8 +12,7 @@ import { useLiveValue } from "../state/live-store";
 function toldBelow({ meeting, meetingOptions }: LiveViewState) {
   return !!(meeting?.blocked ?? meetingOptions?.problem);
 }
-const ofMeeting = ({ fix }: LiveSightProblem) =>
-  fix === "reconnect" || fix === "choose-source";
+const ofMeeting = ({ fix }: LiveSightProblem) => fix && fix !== "whole-tab";
 const NO_PICTURE = { message: "No picture was sent." };
 
 /** A failed button, shortcut or screenshot, with the way out when there is one. */

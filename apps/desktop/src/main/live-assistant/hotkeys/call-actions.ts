@@ -3,15 +3,23 @@ import type {
   LiveSound,
   LiveSoundState,
 } from "@nestor/contracts";
-import type { LiveAssistant } from "@nestor/live-assistant";
+import { NothingHeard, type LiveAssistant } from "@nestor/live-assistant";
 import type { EventBroadcast } from "../event-broadcast";
 import type { PopupWindow } from "../popup/popup-window";
+import { finishApplication } from "../transcription/application-audio";
 
 interface CallActions {
   readonly ending: () => boolean;
   readonly core: LiveAssistant;
   readonly broadcast: EventBroadcast;
   readonly popup: PopupWindow;
+}
+
+/** What was heard until the press is still written down. */
+export function togglePause(core: LiveAssistant) {
+  const { session } = core.getState();
+  if (session?.status === "active") finishApplication(session.id);
+  core.togglePause();
 }
 
 const ACTIONS: Record<
@@ -36,9 +44,14 @@ const ACTIONS: Record<
       !broadcast.hasWorkspace()
     )
       throw new Error("Return to Live Assistant to resume transcription.");
-    core.togglePause();
+    togglePause(core);
   },
-  answer_now: (parts) => parts.core.answerNow(),
+  answer_now: ({ core, broadcast }) =>
+    core.answerNow().catch((error: unknown) => {
+      if (!(error instanceof NothingHeard)) throw error;
+      const { message } = error;
+      broadcast.send({ type: "problem", message, untilHeard: true });
+    }),
   send_suggestion: (parts) => parts.core.sendSuggestion(),
   dismiss_suggestion: (parts) => parts.core.dismissSuggestion(),
   screenshot_and_answer: (parts) => parts.core.screenshotAndAnswer(""),

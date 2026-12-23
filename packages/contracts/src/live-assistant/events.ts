@@ -94,7 +94,11 @@ export interface LiveAnswerContext {
 }
 
 /** A one-click way out when there is no picture. */
-export type LiveScreenshotFix = "choose-source" | "reconnect" | "whole-tab";
+export type LiveScreenshotFix =
+  | "allow-access"
+  | "choose-source"
+  | "reconnect"
+  | "whole-tab";
 /** Why Nestor can't take a picture of the meeting, and the button that helps. */
 export interface LiveSightProblem {
   readonly message: string;
@@ -212,6 +216,8 @@ export type LiveAssistantEvent =
       readonly fix?: LiveScreenshotFix;
       /** For a picture that failed: its question, so a fix can send it again. */
       readonly question?: string;
+      /** There was nothing to answer. Over once they said something. */
+      readonly untilHeard?: boolean;
     }
   /** A screenshot for the chat box of the window that receives it. Not sent yet. */
   | { readonly type: "draft-image"; readonly image: LiveImageInput }

@@ -2,18 +2,23 @@ import type { LiveAssistantEvent, LiveSightProblem } from "@nestor/contracts";
 import type { LiveViewState } from "./apply-live-event";
 
 /** What didn’t work in the call. A failed picture has its question, to send again. */
-export type CallProblem = LiveSightProblem & { question?: string };
+export type CallProblem = LiveSightProblem & {
+  question?: string;
+  untilHeard?: boolean;
+};
 
 export function toProblem({
   message,
   question,
   fix,
+  untilHeard,
 }: Extract<LiveAssistantEvent, { type: "problem" }>): CallProblem | null {
   if (!message) return null;
   return {
     message,
     ...(question === undefined ? {} : { question }),
     ...(fix ? { fix } : {}),
+    ...(untilHeard ? { untilHeard } : {}),
   };
 }
 

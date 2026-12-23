@@ -7,6 +7,11 @@ import type { AnswerAsk } from "./answer-pipeline";
 import type { CurrentQuestion } from "./current-question";
 import { pressing, type Asked, type SendDeps } from "./pressed-question";
 
+export class NothingHeard extends Error {
+  constructor() {
+    super("Nothing to answer yet. Waiting for them to speak.");
+  }
+}
 const OVERTAKEN = "Another question went out first.";
 
 interface Send {
@@ -98,8 +103,7 @@ function answering(deps: SendDeps, pressed: ReturnType<typeof pressing>) {
     // Pressed twice is asked once, unless they said more.
     if (last && !last.out && (!now || now.speech.heardAt <= last.heardAt))
       return last.turn;
-    if (!now)
-      throw new Error("Nothing to answer yet. Waiting for them to speak.");
+    if (!now) throw new NothingHeard();
     const { speech, held, grown } = now;
     if (held && !grown) {
       const ready = await onItsWay(deps);

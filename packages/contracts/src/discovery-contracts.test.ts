@@ -1,7 +1,6 @@
-import { describe, expect, it, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import {
-  ACTIVITY_PAUSED_MESSAGE,
   appendDiscoveryLiveActivityEvent,
   applyCompensationPreferenceChange,
   assessJobPostingDetailQuality,
@@ -764,16 +763,6 @@ describe("applyCompensationPreferenceChange", () => {
         { maximum: 90_000 },
       ).currencyStatus,
     ).toBe("inherited");
-  });
-});
-
-describe("paused background work names a control that exists", () => {
-  it("points at the Continue button on Home", () => {
-    // The app has no "command center". A person who read that sentence had
-    // nowhere to go.
-    expect(ACTIVITY_PAUSED_MESSAGE).toContain("Press Continue");
-    expect(ACTIVITY_PAUSED_MESSAGE).toContain("Home");
-    expect(ACTIVITY_PAUSED_MESSAGE).not.toContain("command center");
   });
 });
 

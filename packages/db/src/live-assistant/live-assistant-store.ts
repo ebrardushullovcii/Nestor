@@ -201,9 +201,10 @@ export function createLiveAssistantStore(
       });
     },
     deleteSession: (id) => {
+      // First: a call that can't go everywhere stays, and the person is told.
+      forgetBackup(options.filePath);
       prep.clear(callPrep(id));
       q.deleteSession.run(id);
-      forgetBackup(options.filePath);
     },
     close: () => database.close(),
   };

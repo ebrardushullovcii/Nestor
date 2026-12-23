@@ -25,6 +25,7 @@ export function capturePriority() {
       if (manual?.id === id) interrupt();
     },
     busy: () => !!manual || composing,
+    typing: () => composing,
     composing(value: boolean) {
       composing = value;
     },

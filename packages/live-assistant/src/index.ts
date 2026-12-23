@@ -15,4 +15,5 @@ export { questionParts, closingInvitation } from "./answering/question-parts";
 export { speechEngine } from "./transcription/speech-engine";
 export { phraseEndMs } from "./transcription/phrase-end";
 export { interviewTimeline } from "./review/call-timeline";
+export { NothingHeard } from "./answering/send-question";
 export { CaptureProblem, sightProblem } from "./answering/capture-problem";

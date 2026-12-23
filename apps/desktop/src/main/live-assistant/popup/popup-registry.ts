@@ -2,7 +2,13 @@ import type { LiveAssistantSettings } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle } from "electron";
 import { setRendererHidden } from "../event-broadcast";
 import { createPopupLayer } from "./popup-layer";
-import { applyTo, createWindow, load, type PopupKind } from "./popup-native";
+import {
+  applyTo,
+  comeBack,
+  createWindow,
+  load,
+  type PopupKind,
+} from "./popup-native";
 type PopupSettings = LiveAssistantSettings["popup"];
 interface Entry {
   window: BrowserWindow;
@@ -16,6 +22,8 @@ interface RegistryOptions {
   settings: PopupSettings;
   /** A window was opened, shown, hidden or closed. */
   changed: () => void;
+  /** A window kept crashing, so it was closed. */
+  gaveUp: () => void;
 }
 
 /** Actual visibility also depends on loading and on the layer being hidden. */
@@ -55,6 +63,7 @@ export function createRegistry(deps: RegistryOptions) {
       entry.ready = true;
       sync(entry);
     });
+    comeBack(window, deps.currentDir, { kind, gaveUp: deps.gaveUp });
     load(window, deps.currentDir, kind);
     deps.changed();
     return window;

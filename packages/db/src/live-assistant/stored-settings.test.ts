@@ -1,8 +1,14 @@
-import { existsSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createLiveAssistantStore } from "./live-assistant-store";
 
 let folder: string;
@@ -51,25 +57,33 @@ test("one unreadable setting never lets pictures or speech out by itself", () =>
   expect(reopened().questions.screenQuestions).toBe(false);
 });
 
+/** The file as the version before the newest one left it. */
+function beforeNewest() {
+  reopened();
+  const old = new DatabaseSync(filePath);
+  old.exec("ALTER TABLE turns DROP COLUMN is_update");
+  const newest = versionOf(old);
+  old.exec(`PRAGMA user_version = ${newest - 1}`);
+  old.close();
+  return newest;
+}
+const versionOf = (database: DatabaseSync) =>
+  Number(database.prepare("PRAGMA user_version").get()?.user_version);
+function storedVersion(file = filePath) {
+  const database = new DatabaseSync(file, { readOnly: true });
+  const version = versionOf(database);
+  database.close();
+  return version;
+}
+
 test("the file as it was before an update is kept for a month", () => {
   const backup = `${filePath}.before-update`;
   reopened();
   expect(existsSync(backup)).toBe(false);
 
-  // As the version before the newest one left it.
-  const old = new DatabaseSync(filePath);
-  old.exec("ALTER TABLE turns DROP COLUMN is_update");
-  const { user_version: version } = old
-    .prepare("PRAGMA user_version")
-    .get() as { user_version: number };
-  old.exec(`PRAGMA user_version = ${version - 1}`);
-  old.close();
+  const newest = beforeNewest();
   reopened();
-  const kept = new DatabaseSync(backup, { readOnly: true });
-  expect(kept.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: version - 1,
-  });
-  kept.close();
+  expect(storedVersion(backup)).toBe(newest - 1);
 
   reopened();
   expect(existsSync(backup)).toBe(true);
@@ -77,4 +91,31 @@ test("the file as it was before an update is kept for a month", () => {
   utimesSync(backup, longAgo, longAgo);
   reopened();
   expect(existsSync(backup)).toBe(false);
+});
+
+test("it opens and updates when no copy can be made", () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const backup = `${filePath}.before-update`;
+  const newest = beforeNewest();
+  mkdirSync(path.join(backup, "in the way"), { recursive: true });
+  reopened();
+  expect(storedVersion()).toBe(newest);
+  expect(existsSync(`${backup}.part`)).toBe(false);
+  // Too old to keep, and still not removable.
+  const longAgo = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+  utimesSync(backup, longAgo, longAgo);
+  reopened();
+});
+
+test("an update that stops half-way leaves the file as it was", () => {
+  const newest = beforeNewest();
+  // Two steps behind, and the second of them can't be done.
+  edit("ALTER TABLE turns DROP COLUMN missing_picture");
+  edit("ALTER TABLE turns ADD COLUMN is_update INTEGER");
+  edit(`PRAGMA user_version = ${newest - 2}`);
+  expect(reopened).toThrow("is_update");
+  expect(storedVersion()).toBe(newest - 2);
+  edit("ALTER TABLE turns DROP COLUMN is_update");
+  reopened();
+  expect(storedVersion()).toBe(newest);
 });

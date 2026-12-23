@@ -273,6 +273,7 @@ declare namespace chrome {
       target: InjectionTarget
       args?: Args
       func: (...args: Args) => Result
+      injectImmediately?: boolean
     }): Promise<InjectionResult<Awaited<Result>>[]>
   }
 

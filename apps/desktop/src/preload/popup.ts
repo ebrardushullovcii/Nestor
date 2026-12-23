@@ -17,6 +17,7 @@ const channel = {
   selectMeetingWindow: "live-assistant:select-meeting-window",
   screenshotWholeTab: "live-assistant:screenshot-whole-tab",
   answerMeetingScreen: "live-assistant:answer-meeting-screen",
+  openPrivacy: "live-assistant:open-privacy",
   readTurnImages: "live-assistant:read-turn-images",
   popupView: "live-assistant:popup-view",
   subscribe: "live-assistant:subscribe",
@@ -80,6 +81,7 @@ const liveAssistant: PopupBridge = {
   screenshotWholeTab: (question) =>
     invoke(channel.screenshotWholeTab, question),
   answerMeetingScreen: () => invoke(channel.answerMeetingScreen),
+  openPrivacy: (page) => invoke(channel.openPrivacy, page),
   readTurnImages: (turnId) => invoke(channel.readTurnImages, turnId),
   getState: () => invoke(channel.getState),
   updateDraft: (input) => invoke(channel.updateDraft, input),

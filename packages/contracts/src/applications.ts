@@ -36,6 +36,7 @@ import {
   SubmissionOutcomeRecordSchema,
 } from "./application-authority";
 import { ApplicationAfterPressObservationSchema } from "./application-history";
+import { ApplicationLaneStatusSchema } from "./application-lanes";
 
 export const ApplyJobsInputSchema = z
   .object({
@@ -138,7 +139,13 @@ export const ApplicationRowSchema = z.object({
   title: z.string(),
   company: z.string(),
   location: z.string(),
+  /**
+   * Apply's stored step. It says what an action may do next; `status` says
+   * where the application stands.
+   */
   state: ApplicationWorkStateSchema,
+  /** Where the application stands: its lane and reason, as every screen names them. */
+  status: ApplicationLaneStatusSchema,
   /** The application keeps its questions or place in line until the person approves the draft. */
   resumeApprovalRequired: z.boolean().optional(),
   /** Number of unresolved presses for this application in the review queue. */
@@ -228,6 +235,28 @@ export const ReportApplicationSendInputSchema = z
   .strict();
 export type ReportApplicationSendInput = z.infer<
   typeof ReportApplicationSendInputSchema
+>;
+/**
+ * Whether the person can still take back their own report that they sent
+ * this application themselves: the report still stands as they made it, and
+ * the employer has not answered since.
+ */
+export const OwnSendReportSchema = z.object({ undoable: z.boolean() }).strict();
+export type OwnSendReport = z.infer<typeof OwnSendReportSchema>;
+/**
+ * The person takes that report back. The application returns to where it was
+ * before it and the report keeps a correction. Nothing is sent or queued, and
+ * the send ledger is not touched.
+ */
+export const UndoOwnSendReportResultSchema = z
+  .object({
+    undone: z.boolean(),
+    /** Why nothing changed: no such report, a later change, or a reply. */
+    reason: z.enum(["not_reported", "moved_on", "employer_replied"]).optional(),
+  })
+  .strict();
+export type UndoOwnSendReportResult = z.infer<
+  typeof UndoOwnSendReportResultSchema
 >;
 /** The person checked the site after a send the app could not confirm. */
 export const ResolveUncertainSendInputSchema = z
@@ -435,6 +464,12 @@ export type ApplicationPreparationUpdate = z.infer<
 
 export const ApplicationListQuerySchema = z
   .object({
+    /**
+     * `ready` lists the filled forms waiting for the person's Send and
+     * `uncertain` the sends only they can settle: the live applications in
+     * those two lanes, exactly as Needs you and Home count them. Any other
+     * value lists applications by Apply's stored step.
+     */
     state: ApplicationWorkStateSchema.nullable().default(null),
     cursor: z.string().max(200).nullable().default(null),
     limit: z.number().int().min(1).max(200).default(50),
@@ -442,12 +477,7 @@ export const ApplicationListQuerySchema = z
   .strict();
 export type ApplicationListQuery = z.input<typeof ApplicationListQuerySchema>;
 export const ApplicationListPageSchema = z.object({
-  rows: z.array(
-    ApplicationRowSchema.extend({
-      /** Ready list only. The recorded attempt has no filled form to review. */
-      unfilledReady: z.literal(true).optional(),
-    }),
-  ),
+  rows: z.array(ApplicationRowSchema),
   nextCursor: z.string().nullable(),
 });
 export type ApplicationListPage = z.infer<typeof ApplicationListPageSchema>;

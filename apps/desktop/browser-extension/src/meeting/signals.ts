@@ -1,10 +1,4 @@
-import {
-  participants,
-  nameOf,
-  visible,
-  local,
-  type AudioTile,
-} from "./participants";
+import { participants, nameOf, visible, local } from "./participants";
 import { provider } from "./protocol";
 import { presenter, presentation, stagePresenters } from "./presentation";
 import { recentChat } from "./meeting-chat";
@@ -21,7 +15,6 @@ export interface MeetingSample {
   media?: Surface | undefined;
   /** The element that plays the shared screen. Never leaves the page. */
   video?: HTMLVideoElement | undefined;
-  audioTiles?: AudioTile[];
 }
 
 const controls = [
@@ -111,8 +104,7 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
       if (settings.meetingChat) result.chat = recentChat(root);
       return { data: result, media };
     }
-    const { other, speakers, duplicate, localNames, audioTiles } =
-      readTiles(settings);
+    const { other, speakers, duplicate, localNames } = readTiles(settings);
     const presenters =
       settings.detectSharing || settings.cropPresentation
         ? stagePresenters(root)
@@ -178,9 +170,6 @@ export function inspectMeeting(changed: WeakSet<Element>, root: Document) {
       if (speakers.size) result.labels.push("Active speaker: " + speaker);
       else result.captionName = speaker;
     }
-    // Two marked as speaking are told apart by their own audio.
-    if (speakers.size === 2 && known)
-      result.activePair = [...speakers] as [string, string];
-    return { data: result, media, video, audioTiles };
+    return { data: result, media, video };
   };
 }

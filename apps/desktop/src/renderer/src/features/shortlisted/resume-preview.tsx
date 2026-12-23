@@ -15,6 +15,7 @@ import {
 
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
+import { measurePrintedPages } from "./measure-printed-pages";
 import {
   SegmentedControl,
   type SegmentedControlOption,
@@ -269,21 +270,26 @@ export function ResumePaper(
     ) : null);
   // The page at the middle of the desk, for "Page 2 of 3".
   const [page, setPage] = useState(1);
-  // Measured directly from each rendered iframe's `.page` height in <1ms
-  // without spawning a hidden Chromium print window. Keyed per HTML string in
-  // a small bounded Map so measuring an off-screen `stagedHtml` never clobbers
-  // the outgoing frame's height during the atomic switch handoff.
-  const [measuredPagesByHtml, setMeasuredPagesByHtml] = useState<
-    ReadonlyMap<string, number>
+  // Measured from each rendered iframe in a few ms without spawning a hidden
+  // Chromium print window. Keyed per HTML string in a small bounded Map so
+  // measuring an off-screen `stagedHtml` never clobbers the outgoing frame's
+  // height during the atomic switch handoff.
+  const [measuredByHtml, setMeasuredByHtml] = useState<
+    ReadonlyMap<string, MeasuredPaper>
   >(() => new Map());
   const html = "html" in props ? props.html : null;
-  const onMeasuredPages = useCallback(
-    (measuredHtml: string, count: number) => {
-      setMeasuredPagesByHtml((current) => {
-        if (current.get(measuredHtml) === count) return current;
+  const onMeasured = useCallback(
+    (measuredHtml: string, measured: MeasuredPaper) => {
+      setMeasuredByHtml((current) => {
+        const known = current.get(measuredHtml);
+        if (
+          known?.pages === measured.pages &&
+          known.height === measured.height
+        )
+          return current;
         const next = new Map(current);
         next.delete(measuredHtml);
-        next.set(measuredHtml, count);
+        next.set(measuredHtml, measured);
         while (next.size > 24) {
           const oldest = next.keys().next().value;
           if (oldest === undefined) break;
@@ -295,10 +301,11 @@ export function ResumePaper(
     [],
   );
 
-  const measuredPages =
-    html !== null ? (measuredPagesByHtml.get(html) ?? null) : null;
-  const pages = Math.max(1, props.pageCount ?? measuredPages ?? 1);
-  const height = PAGE_HEIGHT * pages;
+  const measured = html !== null ? measuredByHtml.get(html) : undefined;
+  const pages = Math.max(1, props.pageCount ?? measured?.pages ?? 1);
+  // One sheet as tall as its pages, and never shorter than what is on it: the
+  // screen spaces lines a little wider than print does.
+  const height = Math.max(PAGE_HEIGHT * pages, measured?.height ?? 0);
   const percent = `${Math.round(scale * 100)}%`;
   const readPage = () => {
     const node = deskRef.current;
@@ -456,7 +463,7 @@ export function ResumePaper(
             <PreviewFrames
               html={props.html}
               height={height}
-              onMeasuredPages={onMeasuredPages}
+              onMeasured={onMeasured}
               onPointerDownInside={() =>
                 deskRef.current?.focus({ preventScroll: true })
               }
@@ -476,6 +483,29 @@ export function ResumePaper(
   );
 }
 
+/** What a loaded frame says about its paper. */
+interface MeasuredPaper {
+  /** Pages in the exported PDF. */
+  pages: number;
+  /** Height of the page on screen, in its own unscaled pixels. */
+  height: number;
+}
+
+/** The page's height as laid out now; 0 while its frame is not shown. */
+function laidOutHeight(page: HTMLElement): number {
+  return Math.max(
+    page.scrollHeight,
+    Math.ceil(page.getBoundingClientRect().height),
+  );
+}
+
+function printedPages(page: HTMLElement, height: number): number {
+  if (page.classList.contains("page")) return measurePrintedPages(page);
+  // 8px tolerance prevents tiny subpixel rounding on a full page from
+  // spuriously reporting another one.
+  return Math.max(1, Math.ceil((height - 8) / PAGE_HEIGHT));
+}
+
 // Replacing srcDoc navigates the frame and can briefly show a blank page.
 // Keep the visible frame until its replacement loads, then promote that
 // same DOM node without a second navigation or touching the scroll region.
@@ -483,26 +513,11 @@ export function ResumePaper(
 // iframe loads off-screen and calls `onStagedReady(html)` in the same batch
 // as flipping `visible`, so the pane header, tier pill, CTAs and paper swap
 // in one atomic frame with zero identity desync.
-function measureFramePages(frame: HTMLIFrameElement): number | null {
-  const doc = frame.contentDocument;
-  if (!doc) return null;
-  const pageEl = doc.querySelector<HTMLElement>(".page") ?? doc.body;
-  if (!pageEl) return null;
-  const measuredHeight = Math.max(
-    pageEl.scrollHeight,
-    Math.ceil(pageEl.getBoundingClientRect().height),
-  );
-  if (!Number.isFinite(measuredHeight) || measuredHeight <= 0) return null;
-  // 8px tolerance prevents tiny subpixel rounding on a full 1-page resume
-  // from spuriously reporting 2 pages.
-  return Math.max(1, Math.ceil((measuredHeight - 8) / PAGE_HEIGHT));
-}
-
 function PreviewFrames(props: {
   html: string;
   stagedHtml?: string | null | undefined;
   onStagedReady?: ((html: string) => void) | undefined;
-  onMeasuredPages?: ((html: string, pages: number) => void) | undefined;
+  onMeasured?: ((html: string, measured: MeasuredPaper) => void) | undefined;
   height: number;
   scale: number;
   title: string;
@@ -622,20 +637,29 @@ function PreviewFrames(props: {
             onLoad={(event) => {
               const frame = event.currentTarget;
               bind(frame);
-              const reportMeasuredPages = () => {
-                const measured = measureFramePages(frame);
-                if (measured !== null) {
-                  latest.current.onMeasuredPages?.(html, measured);
-                }
-              };
-              reportMeasuredPages();
-              const fonts = frame.contentDocument?.fonts;
-              if (fonts?.ready) {
-                void fonts.ready.then(() => {
-                  if (frames.current.get(html) === frame) {
-                    reportMeasuredPages();
-                  }
-                });
+              const doc = frame.contentDocument;
+              const page =
+                doc?.querySelector<HTMLElement>(".page") ?? doc?.body ?? null;
+              if (page) {
+                let laidOut = 0;
+                const measure = () => {
+                  const height = laidOutHeight(page);
+                  if (height === 0 || height === laidOut) return;
+                  laidOut = height;
+                  latest.current.onMeasured?.(html, {
+                    height,
+                    pages: printedPages(page, height),
+                  });
+                };
+                measure();
+                // A frame that loads behind the Changes tab has no height
+                // until it is shown, and fonts can move the last lines after
+                // load: measure again whenever the page is laid out
+                // differently. The observer is the frame's own, so it goes
+                // when the frame does.
+                const FrameResizeObserver = doc?.defaultView?.ResizeObserver;
+                if (FrameResizeObserver)
+                  new FrameResizeObserver(measure).observe(page);
               }
               const framesToWait: 1 | 2 = initialLoadedRef.current ? 1 : 2;
               afterFrames(framesToWait, () => {

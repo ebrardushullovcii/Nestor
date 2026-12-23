@@ -53,6 +53,30 @@ export function load(
   });
 }
 
+/** Crashing again this soon, it would only crash once more. */
+const CRASHED_AGAIN_MS = 10_000;
+
+/**
+ * A page that crashes is loaded again in its own window, so it is back in the
+ * same place. The controls and the settings only close: the popup has them too.
+ */
+export function comeBack(
+  window: BrowserWindow,
+  currentDir: string,
+  { kind, gaveUp }: { kind: PopupKind; gaveUp: () => void },
+) {
+  let crashedAt = 0;
+  window.webContents.on("render-process-gone", (_event, { reason }) => {
+    if (window.isDestroyed() || reason === "clean-exit") return;
+    const before = crashedAt;
+    crashedAt = Date.now();
+    const again = crashedAt - before < CRASHED_AGAIN_MS;
+    if (sizedByHand(kind) && !again) return load(window, currentDir, kind);
+    window.destroy();
+    if (again) gaveUp();
+  });
+}
+
 /**
  * `onTop` popups on macOS are panels: a normal window stays on its own desktop
  * and never appears over a full-screen meeting. Panels can't be turned back

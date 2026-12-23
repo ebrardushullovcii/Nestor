@@ -2183,7 +2183,9 @@ export function renderResumeTemplateHtml(
       margin: 0;
     }
     [data-resume-section-id], [data-resume-entry-id], [data-resume-target-id] { cursor: pointer; transition: box-shadow 120ms ease, background-color 120ms ease; border-radius: 0.02in; }
-    [data-resume-entry-id] { padding: 0.035in 0.05in; margin-inline: -0.05in; }
+    /* Room for the hover outline, taken back by the margin so a role stands
+       exactly as tall here as in the export. */
+    [data-resume-entry-id] { padding: 0.035in 0.05in; margin: -0.035in -0.05in; }
     [data-resume-section-id][data-resume-selected="true"], [data-resume-entry-id][data-resume-selected="true"], [data-resume-target-id][data-resume-selected="true"] { box-shadow: 0 0 0 1px var(--resume-selected-shadow); background: var(--resume-selected-surface); }
     /* An accepted assistant proposal used to change the document silently.
        The lines it landed on stay marked until the edit is undone or the

@@ -137,7 +137,6 @@ const QuestionSettingsSchema = z.object({
   meetingChat: z.boolean().default(false),
   cropPresentation: z.boolean().default(false),
   speakerNames: z.boolean().default(false),
-  recoverOverlap: z.boolean().default(false),
 });
 
 /**

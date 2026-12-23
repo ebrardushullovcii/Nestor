@@ -55,7 +55,6 @@ export function createLiveCaptions(
   { append, settled, hearing, speaking, stopped, ...events }: CaptionEvents,
 ) {
   const spell = vocabulary();
-  let finishing = false;
   function clear() {
     stopped();
     speaking(false);
@@ -94,17 +93,11 @@ export function createLiveCaptions(
     resetMicrophone: connection.resetMicrophone,
     retry: connection.retry,
     push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
-      if (!finishing && chunk.bytes.byteLength === 3072)
-        connection.push(engine, chunk);
+      if (chunk.bytes.byteLength === 3072) connection.push(engine, chunk);
     },
-    finish() {
-      finishing = true;
-      return connection.finish();
-    },
-    stop(told: boolean) {
-      connection.stop(told);
-      finishing = false;
-    },
+    finish: connection.finish,
+    rest: connection.rest,
+    stop: () => connection.stop(),
   };
 }
 
@@ -124,11 +117,14 @@ function captionConnection(
 ) {
   const health = captionHealth(events.unread);
   let stream: SpeechStream | undefined;
+  /** The one of the present settings, also for sound that waited for it. */
+  let engine: StreamingEngine;
   const noDraft = () =>
     services.emit({ type: "caption", speaker: "me", text: "" });
-  const connect = (engine: StreamingEngine) =>
-    speechEngine(engine.launch, {
+  const connect = () =>
+    speechEngine((on) => engine.launch(on), {
       ...events,
+      rested: clear,
       clock: services.clock,
       read: health.observe,
       microphoneReset: noDraft,
@@ -143,17 +139,19 @@ function captionConnection(
       stream?.resetMicrophone();
       noDraft();
     },
-    push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
-      stream ??= connect(engine);
+    push(next: StreamingEngine, chunk: LiveAudioChunkInput) {
+      engine = next;
+      stream ??= connect();
       stream.write(chunk);
     },
+    rest: () => stream?.rest(),
     retry: () => stream?.retry(),
     finish: () => stream?.finish(),
-    /** `told`: words still on their way are marked as missing. */
-    stop(told: boolean) {
+    /** Words still on their way are marked as missing. */
+    stop() {
       health.reset("me");
       health.reset("them");
-      stream?.close(told);
+      stream?.close();
       if (stream) clear();
       stream = undefined;
     },

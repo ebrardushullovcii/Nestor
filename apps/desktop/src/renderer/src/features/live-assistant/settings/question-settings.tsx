@@ -1,7 +1,6 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import {
   AI_REQUESTS,
-  download,
   needs,
   SettingRow,
   SettingsSection,
@@ -79,7 +78,6 @@ function AdvancedQuestions({
         interviewTools.closingQuestions,
         questions.meetingChat,
         questions.cropPresentation,
-        questions.speakerNames && questions.recoverOverlap,
       ])}
     >
       <ToggleSetting
@@ -112,15 +110,6 @@ function AdvancedQuestions({
         checked={questions.meetingChat}
         onChange={(meetingChat) => save({ meetingChat })}
       />
-      {questions.speakerNames ? (
-        <ToggleSetting
-          label="Separate overlapping voices"
-          hint="Splits moments when two people talk at once. Experimental, so check those lines."
-          tags={[download("20 MB")]}
-          checked={questions.recoverOverlap}
-          onChange={(recoverOverlap) => save({ recoverOverlap })}
-        />
-      ) : null}
     </AdvancedSettings>
   );
 }

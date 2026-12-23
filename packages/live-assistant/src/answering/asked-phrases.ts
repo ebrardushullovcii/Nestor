@@ -3,7 +3,7 @@ import { askedPart } from "./asked-words";
 
 /** More follows the words already asked. The recognizer may still change the last one. */
 const NEW_WORDS = 2;
-/** The open phrase, and voices still being told apart. */
+/** The open phrase, and those before it still to be decided. */
 const MAX_PHRASES = 4;
 
 const wordsOf = (text: string) => text.trim().split(/\s+/);
@@ -57,8 +57,6 @@ export function askedPhrases() {
       const before = cutIn(speech);
       return before && restAfter(before, whole(speech)).asked;
     },
-    has: (utteranceId: string) =>
-      cuts.some(({ within }) => within.utteranceId === utteranceId),
     add({ text }: Utterance, within: readonly Utterance[]) {
       const others = cuts.filter(
         (cut) => !within.some((phrase) => samePhrase(phrase, cut.within)),

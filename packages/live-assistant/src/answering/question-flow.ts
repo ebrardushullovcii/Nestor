@@ -1,9 +1,10 @@
 import type { LiveAssistantSettings, LiveSession } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
-import type { OwnSpeech } from "../transcription/own-speech";
+import type { OwnPhrase, OwnSpeech } from "../transcription/own-speech";
 import type { Utterance } from "../transcription/their-phrases";
 import type { AnswerPipeline } from "./answer-pipeline";
+import { withShown } from "./asked-words";
 import { currentQuestion } from "./current-question";
 import { openPhrase, type OpenPhrase } from "./open-phrase";
 import type { SendDeps } from "./pressed-question";
@@ -35,7 +36,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     services,
     { answers, suggestions, awake },
     {
-      toCard: (card) => thread.toCard(card),
+      toCard: (question, card) => thread.toCard(question, card),
       shown: (question) => {
         suggestions.answered(question);
         phrase.used(question);
@@ -57,7 +58,12 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     held,
     waiting,
     said,
-    phrase,
+    open: phrase.open,
+    last() {
+      const last = phrase.last();
+      if (!last) return undefined;
+      return { ...last, text: suggestions.holding(last.text) ?? last.text };
+    },
   });
   const sender = questionSender({
     answers,
@@ -67,12 +73,11 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     phrase,
     read: current.read,
     sessionId,
-    manual: manual(services),
   });
   return {
     speaking: thread.speaking,
     ...listening(thread, phrase),
-    ...automation(services, image, deps),
+    ...automation(services, { image, thread }, deps),
     ...sender,
     currentQuestion: current.snapshot,
     refresh: current.refresh,
@@ -96,7 +101,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   };
 }
 
-/** Its own sentence goes with it, also what they added by now. */
+/** Its own sentence goes with it, also what they added by now. A new one stays. */
 function dismissing({
   suggestions,
   image,
@@ -108,27 +113,25 @@ function dismissing({
     if (!removed) return;
     image.cancelCard(removed.id);
     const { utteranceId = removed.id } = removed;
-    const open = phrase.phrase();
+    const open = phrase.open();
+    const early = thread.early();
+    const growing = early?.card === removed.id ? early.speech : undefined;
     const heard = [
       ...(open ? [open] : []),
       ...thread.said().map(({ speech }) => speech),
     ];
-    // Two voices told apart: its words can be in the other one now.
-    const on = heard.filter(
-      ({ mixed, text }) =>
-        mixed && (removed.text.includes(text) || text.includes(removed.text)),
-    );
-    const own = heard.filter((speech) => speech.utteranceId === utteranceId);
+    const own = heard
+      .filter((speech) => speech.utteranceId === utteranceId)
+      // Behind words that went out already, only a card that still grows has them.
+      .filter(({ rest }) => growing ?? !rest)
+      .map((speech) => ({
+        ...speech,
+        text: withShown((growing ?? removed).text, speech.text),
+      }));
     thread.dismiss(removed);
-    phrase.dismissed(
-      { ...removed, utteranceId },
-      on.length ? on : own.slice(0, 1),
-    );
+    phrase.dismissed({ ...removed, utteranceId }, own.slice(0, 1));
   };
 }
-
-const manual = (services: LiveServices) => () =>
-  services.settings().questions.mode === "manual";
 
 /** What they say, without the words that were asked already. */
 function listening(
@@ -146,30 +149,24 @@ function listening(
     thread.finished(rest);
   }
   return {
-    answered: phrase.answered,
     hearing: phrase.hearing,
     settled: (speech: Utterance) => {
       const rest = phrase.unasked(speech);
       if (rest) thread.settled(rest);
     },
     finished,
-    /** They are no longer heard: what they were saying ends here. */
-    unheard: () => {
-      const open = phrase.phrase();
-      if (open) finished(open);
-    },
   };
 }
 function automation(
   services: LiveServices,
-  image: ReturnType<typeof visualQuestion>,
+  { image, thread }: Pick<SendDeps, "image" | "thread">,
   { own, suggestions }: FlowDeps,
 ) {
   return {
     /** The person talks themselves, maybe answering what still waits. */
-    answering: (line: { text: string; startedAt: string }) => {
+    answering: (line: OwnPhrase) => {
       own.hear(line);
-      suggestions.answering();
+      suggestions.answering(thread.early()?.card);
     },
     /** The meeting came back, was replaced or is gone. */
     sourceChanged() {

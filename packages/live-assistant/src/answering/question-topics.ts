@@ -19,6 +19,8 @@ export type Topic = {
   speech: Question;
   /** Everyone with words in it, by name where it is known. All can add to it. */
   speakers: readonly (string | undefined)[];
+  /** The phrases its words are from. */
+  phrases: readonly string[];
   card: string | undefined;
   sent: boolean;
   incomplete: boolean;
@@ -57,12 +59,9 @@ function topicList() {
       // The rest of a phrase is for the question its beginning was asked in.
       if (speech.rest?.asked)
         return topics.find((t) => samePhrase(t.speech, speech)) ?? null;
-      const { speakerName, mixed, heardAt } = speech;
-      // Two voices can be told apart after the next words were asked.
-      if (mixed)
-        return (
-          topics.slice(0, 1).find((t) => t.speech.heardAt <= heardAt) ?? null
-        );
+      const { speakerName, mixed } = speech;
+      // Two at once: nobody's in particular.
+      if (mixed) return topics[0] ?? null;
       const known = speakerName ? topics : topics.slice(0, 1);
       return known.find((t) => t.speakers.includes(speakerName)) ?? null;
     },
@@ -70,12 +69,19 @@ function topicList() {
 }
 type Topics = ReturnType<typeof topicList>;
 
-const speakersIn = (speech: Utterance, within: readonly (Topic | null)[]) => [
-  ...new Set([
-    speech.speakerName,
-    ...within.flatMap((topic) => topic?.speakers ?? []),
-  ]),
-];
+/** Whose words it has, and from which phrases. */
+const sourcesOf = (speech: Utterance, within: readonly (Topic | null)[]) => ({
+  speakers: [
+    ...new Set([
+      speech.speakerName,
+      ...within.flatMap((topic) => topic?.speakers ?? []),
+    ]),
+  ],
+  phrases: [
+    speech.utteranceId,
+    ...within.flatMap((topic) => topic?.phrases ?? []),
+  ],
+});
 
 /** How long what they said can still be added to. */
 export function questionTopics(own: OwnSpeech) {
@@ -116,8 +122,8 @@ export function questionTopics(own: OwnSpeech) {
       { card, sent = false, incomplete = false }: Partial<Topic> = {},
       joined: Topic | null = null,
     ) {
-      const speakers = speakersIn(speech, [joined]);
-      topics.add({ speech, speakers, card, sent, incomplete }, [joined]);
+      const sources = sourcesOf(speech, [joined]);
+      topics.add({ speech, ...sources, card, sent, incomplete }, [joined]);
     },
     ...answered(topics),
   };
@@ -135,19 +141,23 @@ function answered(topics: Topics) {
       const within = topics
         .all()
         .filter((topic) => speech.text.includes(topic.speech.text));
-      const speakers = speakersIn(speech, within);
+      const sources = sourcesOf(speech, within);
       const topic = topics.add(
-        { speech, speakers, card, sent: true, incomplete: false },
+        { speech, ...sources, card, sent: true, incomplete: false },
         within,
       );
       return {
+        topic,
         /** They added to it, or it was asked with more: the newer one has all of it. */
-        followed: () => {
-          const next = topics.newest();
-          if (!next || next === topic) return false;
-          const { update, text } = next.speech;
-          return update || text.includes(topic.speech.text);
-        },
+        followed: () =>
+          topics
+            .all()
+            .some(
+              (next) =>
+                next !== topic &&
+                (next.phrases.includes(topic.speech.utteranceId) ||
+                  next.speech.text.includes(topic.speech.text)),
+            ),
         accepted: () => {
           topic.card = undefined;
         },
@@ -161,8 +171,11 @@ function answered(topics: Topics) {
       const topic = topics.all().find((t) => samePhrase(t.speech, speech));
       if (topic) topic.speech = { ...topic.speech, text };
     },
-    restore: (card: string) => {
-      const topic = topics.newest();
+    /** Its answer became this card. */
+    restore: ({ utteranceId }: Question, card: string) => {
+      const topic = topics
+        .all()
+        .find(({ phrases }) => phrases.includes(utteranceId));
       if (topic) Object.assign(topic, { card, sent: false });
     },
     /** Also the one it was joined to. Returns what was never on the card. */

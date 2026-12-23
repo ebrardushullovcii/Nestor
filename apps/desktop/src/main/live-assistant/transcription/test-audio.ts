@@ -20,6 +20,7 @@ async function captions(
     read: nothing,
     microphoneReset: nothing,
     missing: nothing,
+    rested: nothing,
     caption: ({ chunk, text }) => {
       if (chunk.endOfUtterance) lines.push(text);
     },
@@ -29,7 +30,7 @@ async function captions(
       close();
     },
   });
-  const close = () => stream.close(false);
+  const close = () => stream.close();
   signal.addEventListener("abort", close, { once: true });
   try {
     const now = new Date().toISOString();

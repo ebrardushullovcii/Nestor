@@ -26,7 +26,7 @@ function normalize(
     labels,
     ...(captionName ? { captionName } : {}),
     ...(other ? { other } : {}),
-    ...(mixed ? { mixed, activePair: data.activePair ?? [] } : {}),
+    ...(mixed ? { mixed } : {}),
     ...(chat ? { chat } : {}),
     ...(presenter ? { presenter } : {}),
     ...(shareId !== undefined ? { shareId } : {}),
@@ -81,14 +81,6 @@ function readFrame(
   return { bytes, kept: bytes && data.sample ? { id: data.id, bytes } : kept };
 }
 
-function readTrack(
-  data: Extract<LiveTabResponse, { type: "participantAudio" }>,
-  settings: LiveTabSettings,
-  receive?: (name: string, samples: Float32Array) => void,
-) {
-  if (settings.participantAudio && settings.speakerNames)
-    receive?.(data.name, decodeAudio(data.pcm));
-}
 function readSignal(
   data: Extract<LiveTabResponse, { type: "signals" }>,
   settings: LiveTabSettings,
@@ -128,7 +120,6 @@ type TabView = Extract<LiveTabResponse, { type: "showing" }>;
 interface TabEvents {
   read: (signal: TabLabels & LiveMeetingDetails) => void;
   audio: (samples: Float32Array) => void;
-  track?: (name: string, samples: Float32Array) => void;
   showing: (state: TabView) => void;
   disconnected: () => void;
 }
@@ -146,8 +137,6 @@ export function meetingTab(client: MeetingLink, events: TabEvents) {
   // again and answers "unchanged" for it.
   let kept: Kept | undefined;
   function receive(data: LiveTabResponse, current: LiveTabSettings) {
-    if (data.type === "participantAudio")
-      return readTrack(data, current, events.track);
     if (data.type === "audio") return events.audio(decodeAudio(data.pcm));
     if (data.type === "signals") return readSignal(data, current, events.read);
     if (!isFrame(data) || request?.id !== data.id) return;

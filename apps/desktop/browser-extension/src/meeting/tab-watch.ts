@@ -9,6 +9,37 @@ import type {
   WantedTab,
 } from "./types";
 
+/** The pages of a call, as far as an address says so. */
+const addresses: Record<MeetingApp, RegExp> = {
+  Meet: /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/i,
+  Teams:
+    /\/(?:meet|meetup-join|calling|meeting|light-meetings|pre-join)(?:\/|$)/i,
+  // Not /j/, which only starts the Zoom app, nor the page after a call.
+  Zoom: /^\/(?:wc|meeting)\/(?!(?:leave|home)\b)/i,
+};
+
+/** The button that leaves a call, in the clients Teams serves. */
+const TEAMS_LEAVE =
+  '#hangup-button, [data-inp="hangup-button"], [data-tid="hangup-main-btn"]';
+/** A page in a call answers at once. One the browser has put to sleep never does. */
+const ANSWER_MS = 1000;
+
+/** Teams often stays at /v2/ all the time: for the chat, the calendar and the call. */
+async function inTeamsCall(tabId: number | undefined) {
+  if (tabId === undefined) return false;
+  const asked = chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    injectImmediately: true,
+    args: [TEAMS_LEAVE],
+    func: (leave: string) => !!document.querySelector(leave),
+  });
+  const silent = new Promise<[]>((done) =>
+    setTimeout(() => done([]), ANSWER_MS),
+  );
+  const frames = await Promise.race([asked, silent]).catch(() => []);
+  return frames.some(({ result }) => result);
+}
+
 async function meetingTabs() {
   const tabs = await chrome.tabs.query({
     url: [
@@ -20,24 +51,20 @@ async function meetingTabs() {
       "https://*.zoom.com/*",
     ],
   });
-  return tabs.flatMap((tab) => {
+  const pages = tabs.flatMap((tab) => {
     if (tab.incognito || tab.discarded || !tab.url) return [];
     const app = provider(tab.url);
     const path = new URL(tab.url).pathname;
-    if (
-      !app ||
-      !(app === "Meet"
-        ? /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/i.test(path)
-        : app === "Teams"
-          ? /\/(?:meet|meetup-join|calling|meeting|light-meetings|pre-join)(?:\/|$)/i.test(
-              path,
-            ) || /\bmeeting\b/i.test(tab.title ?? "")
-          : // Not /j/, which only starts the Zoom app, nor the page after a call.
-            /^\/(?:wc|meeting)\/(?!(?:leave|home)\b)/i.test(path))
-    )
-      return [];
-    return [{ tab, app }];
+    if (!app) return [];
+    return [{ tab, app, named: addresses[app].test(path) }];
   });
+  const calls = await Promise.all(
+    pages.map(
+      async ({ tab, app, named }) =>
+        named || (app === "Teams" && (await inTeamsCall(tab.id))),
+    ),
+  );
+  return pages.filter((_, index) => calls[index]);
 }
 
 // Discovery discloses provider counts only. Never forward URLs, meeting codes,
@@ -117,13 +144,6 @@ export function listen(
       return;
     if (ended) return stop();
     if (data?.type === "signals") send(data);
-    if (
-      data?.type === "participantAudio" &&
-      current.audio &&
-      current.settings.participantAudio &&
-      current.settings.speakerNames
-    )
-      send(data);
   });
   if (current.settings) update(current);
 }
@@ -138,12 +158,7 @@ export function update(current: MeetingSession): void {
   const signals = current.signals;
   if (!signals) return;
   const settings = current.settings!;
-  post(signals, {
-    settings: current.audio
-      ? settings
-      : { ...settings, participantAudio: false },
-    revision: current.revision,
-  });
+  post(signals, { settings, revision: current.revision });
   // Worker heartbeats also work for inactive tabs with throttled timers.
   if (!settings.paused)
     current.monitor = setInterval(() => post(signals, {}), 1000);

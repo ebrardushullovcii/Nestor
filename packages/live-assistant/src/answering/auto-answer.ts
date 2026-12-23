@@ -100,7 +100,7 @@ function heldAnswer(
   }
   function hold(next: Prepared) {
     const item: Held = { ...next, since: services.clock() };
-    const left = held?.question === next.question ? undefined : release();
+    const left = release();
     // Nobody saw an answer to it, and the new one does not ask it again.
     if (left && !next.question.text.includes(left.question.text))
       on.toCard(left.question);
@@ -211,8 +211,10 @@ export function autoAnswer(services: LiveServices, options: Options) {
     instead: (question: Question) => {
       const next = whole(question);
       dropEarly();
-      if (next !== question) release();
-      return next;
+      return {
+        next,
+        over: next === question ? undefined : release()?.question,
+      };
     },
     dropEarly,
     talking,

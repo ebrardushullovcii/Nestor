@@ -148,7 +148,12 @@ export function createScaleRouter(options) {
   const cards = (items, id, port) =>
     id % 3 === 0
       ? `<script type="application/ld+json">${JSON.stringify({ "@context": "https://schema.org", "@type": "ItemList", itemListElement: items.map((job) => structured(job, port)) })}</script>`
-      : `<${id % 3 === 1 ? "ul" : "section"}>${items.map((job) => `<${id % 3 === 1 ? "li" : "article"} class="posting"><p class="company">${escape(job.company)}</p><h2><a href="${jobUrl(job, port)}">${escape(job.title)}</a></h2><p class="location">${escape(job.location)}</p><p>${job.employment === "PART_TIME" ? "Part-time" : "Full-time"}</p></${id % 3 === 1 ? "li" : "article"}>`).join("")}</${id % 3 === 1 ? "ul" : "section"}>`;
+      : id % 9 === 8
+        ? // The whole card is one link: an empty link laid over it carries the
+          // posting's address and name, the title holds no link of its own,
+          // and the only link with text goes back to the board.
+          `<section>${items.map((job) => `<article class="posting"><a class="cover" href="${jobUrl(job, port)}" aria-label="${escape(job.title)} at ${escape(job.company)}"></a><p class="company">${escape(job.company)}</p><h2>${escape(job.title)}</h2><p class="location">${escape(job.location)}</p><p>${job.employment === "PART_TIME" ? "Part-time" : "Full-time"}</p><a href="./">More from this board</a></article>`).join("")}</section>`
+        : `<${id % 3 === 1 ? "ul" : "section"}>${items.map((job) => `<${id % 3 === 1 ? "li" : "article"} class="posting"><p class="company">${escape(job.company)}</p><h2><a href="${jobUrl(job, port)}">${escape(job.title)}</a></h2><p class="location">${escape(job.location)}</p><p>${job.employment === "PART_TIME" ? "Part-time" : "Full-time"}</p></${id % 3 === 1 ? "li" : "article"}>`).join("")}</${id % 3 === 1 ? "ul" : "section"}>`;
   const ensureAliases = () =>
     (initializing ??= Promise.all(
       Array.from({ length: 11 }, async (_, i) => {
@@ -306,11 +311,19 @@ export function createScaleRouter(options) {
       }
       metrics.lists++;
       if (type === "javascript")
+        // The served page is the app shell with every state already in its
+        // markup, the way real script-built boards ship it: the empty-state
+        // line (hidden by a class) beside the loading line, or a counter that
+        // reads zero until the list arrives. Neither says the board is empty.
         return send(
           200,
           page(
             `Interactive board ${id}`,
-            `<h1>Interactive board ${id}</h1><section id="jobs" aria-live="polite">Loading vacancies…</section><script>fetch('./data').then(r=>r.text()).then(html=>document.getElementById('jobs').innerHTML=html)</script>`,
+            `<h1>Interactive board ${id}</h1><style>.is-hidden{display:none}</style>${
+              id % 2
+                ? `<p data-jobs-count>Showing 0 of 0 jobs.</p>`
+                : `<p data-jobs-count>Loading vacancies…</p><p class="is-hidden">There are no open positions right now.</p>`
+            }<section id="jobs" aria-live="polite"></section><script>fetch('./data').then(r=>r.text()).then(html=>{document.getElementById('jobs').innerHTML=html;document.querySelector('[data-jobs-count]').textContent='Showing ${visible.length} of ${items.length} jobs.'})</script>`,
           ),
         );
       const next =

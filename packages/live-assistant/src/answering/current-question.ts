@@ -33,7 +33,9 @@ interface Sources {
   readonly early: () => { speech: Utterance; card: string } | undefined;
   /** What they said that is not decided yet, oldest first. */
   readonly said: () => readonly Said[];
-  readonly phrase: Pick<OpenPhrase, "open" | "last">;
+  readonly open: OpenPhrase["open"];
+  /** What they said last, with the question it is part of. */
+  readonly last: OpenPhrase["last"];
 }
 
 interface Shown extends Pick<CurrentQuestion, "card" | "held"> {
@@ -45,8 +47,8 @@ interface Shown extends Pick<CurrentQuestion, "card" | "held"> {
 }
 
 /** Heard, and not known yet to be small talk. */
-function coming({ said, phrase }: Sources) {
-  const open = phrase.open();
+function coming({ said, ...from }: Sources) {
+  const open = from.open();
   const words = said()
     .filter(({ verdict }) => verdict?.().kind !== "ignore")
     .map(({ speech }) => speech)
@@ -115,7 +117,7 @@ function newest(from: Sources): Shown {
   const own = !card || waiting?.card !== card.id;
   if (waiting && own && isNewer(waiting.speech, card))
     return alone(waiting.speech, later);
-  return card ? carded(card, from) : heard(from.phrase.last(), later);
+  return card ? carded(card, from) : heard(from.last(), later);
 }
 
 /** The question they see, and every word heard since. */

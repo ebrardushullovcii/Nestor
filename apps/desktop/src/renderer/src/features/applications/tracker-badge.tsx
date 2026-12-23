@@ -1,7 +1,12 @@
+import { APPLICATION_STATUS_WORDS } from "@nestor/contracts";
+
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import { COULD_NOT_APPLY_LABEL, RowStatusMark } from "@renderer/features/shortlisted/calm-status";
-import { WORK_HINT, WORK_LABEL, type describeStatus } from "./tracker-format";
+import type { describeStatus } from "./tracker-format";
+
+/** An unconfirmed send says what to do about it on hover. */
+const UNCONFIRMED = APPLICATION_STATUS_WORDS.check_send;
 
 export function TrackerBadge(props: {
   status: ReturnType<typeof describeStatus>;
@@ -17,9 +22,9 @@ export function TrackerBadge(props: {
       {label}
     </StatusBadge>
   );
-  if (label !== WORK_LABEL.uncertain) return badge;
+  if (label !== UNCONFIRMED.label) return badge;
   return (
-    <HintTip content={WORK_HINT.uncertain}>
+    <HintTip content={UNCONFIRMED.hint}>
       <span className="inline-flex min-w-0 rounded-(--radius-badge) focus-ring" tabIndex={props.detail ? 0 : undefined}>
         {badge}
       </span>

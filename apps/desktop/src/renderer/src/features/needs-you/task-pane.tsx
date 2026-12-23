@@ -22,6 +22,7 @@ import {
   PROFILE_ANSWER_TARGETS,
   STEP_PRESSED_ANSWER,
   UPLOAD_ATTACHED_ANSWER,
+  changesApplicationStatus,
   isEligibilityConflictConfirmKey,
   isStepHandoverPrompt,
   isUploadRepairPrompt,
@@ -411,7 +412,7 @@ export function TaskPane(props: {
     if (!loaded) return;
     let live = true;
     const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (change.cause !== "application" || answering.current) return;
+      if (!changesApplicationStatus(change) || answering.current) return;
       void window.nestor.needsYou
         .run("get_need", { id })
         .then((value) => {

@@ -158,7 +158,7 @@ export const loadToolsTool = defineTool({
   name: "load_tools",
   group: "workspace",
   description:
-    "Load more tools by name or group for this turn. Large groups show a menu. Misspelled names return suggestions. Groups cover profile (preferences, setup), files (imports, exports), resume (write, edit, approve, history, PDF), jobs (search, shortlist, hide, sources), applications (forms, letters, send), tracking (statuses, notes, replies, reminders, interviews, tags, views, CSV, Undo), settings (Apply, AI, appearance, reset, alerts), browser (lent tab) and workspace (Home, response rate, Activity, questions, navigation, clipboard).",
+    "Load more tools by name or group for this turn. Large groups show a menu. Misspelled names return suggestions. Groups cover profile (preferences, setup), files (imports, exports), resume (write, edit, approve, history, PDF), jobs (search, shortlist, hide, sources), applications (forms, letters, send), tracking (statuses, notes, replies, reminders, interviews, outcomes by what was sent, tags, views, CSV, Undo), settings (Apply, AI, appearance, reset, alerts), browser (lent tab) and workspace (Home, response rate, Activity, questions, navigation, clipboard).",
   parameters: json.object({
     groups: json.array(json.enumOf(assistantToolGroupValues)),
     names: json.ids(
@@ -243,6 +243,9 @@ export function buildAssistantToolCatalog(options: {
         const smallGroups = input.groups.filter(include).flatMap((group) => {
           const catalog = groupTools(group);
           // Bound schema expansion, including the large complete-draft schema.
+          // The tracking group loads whole (about 12,050 bytes since its
+          // filters name every lane and outcomes joined it); resume, at
+          // about 16,700, stays a menu.
           const bytes = JSON.stringify(
             catalog.map(({ name, description, parameters }) => ({
               name,
@@ -251,7 +254,7 @@ export function buildAssistantToolCatalog(options: {
             })),
           ).length;
           if (!catalog.length) return [];
-          if (bytes <= 12_000) {
+          if (bytes <= 13_000) {
             wholeGroups.push(group);
             return catalog.map((tool) => tool.name);
           }

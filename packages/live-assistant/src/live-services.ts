@@ -1,6 +1,5 @@
 import type {
   LiveAssistantEvent,
-  LiveAudioChunkInput,
   LiveImageInput,
   LiveAssistantSettings,
   LiveSightProblem,
@@ -11,18 +10,6 @@ import type { LiveRouteFactories } from "./live-routes";
 import type { ResolveJob } from "./session/session-controller";
 
 interface MeetingSource {
-  overlapping?(start: string, end: string): readonly string[] | undefined;
-  readonly overlap?: {
-    write(chunk: LiveAudioChunkInput): void;
-    clear(): void;
-    recover(
-      chunk: LiveAudioChunkInput,
-      signal: AbortSignal,
-      names: readonly string[],
-    ): Promise<
-      readonly { text: string; speakerName?: string | undefined }[] | undefined
-    >;
-  };
   /** The shared views in order, for a task that scrolls or is still unfolding. */
   collect(options: {
     signal: AbortSignal;

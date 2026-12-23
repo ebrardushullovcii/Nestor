@@ -113,5 +113,4 @@ export function callLink(
   };
 }
 
-const isSound = ({ type }: LiveTabResponse) =>
-  type === "audio" || type === "participantAudio";
+const isSound = ({ type }: LiveTabResponse) => type === "audio";

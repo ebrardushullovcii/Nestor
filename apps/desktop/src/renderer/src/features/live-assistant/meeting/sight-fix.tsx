@@ -7,6 +7,7 @@ import { Problem, useAttempt } from "../shell/attempt";
 import { WindowList } from "./window-list";
 
 const LABEL: Record<LiveScreenshotFix, string> = {
+  "allow-access": "Open privacy settings",
   reconnect: "Reconnect",
   "choose-source": "Choose meeting",
   "whole-tab": "Use the whole tab",
@@ -38,6 +39,8 @@ export function SightFix({
   };
   const act = () => {
     if (fix === "choose-source") choose(true);
+    else if (fix === "allow-access")
+      void run(() => window.nestor.liveAssistant.openPrivacy("screen"));
     else if (fix === "reconnect")
       void run(() => window.nestor.liveAssistant.meetingTab("connect"), fixed);
     else if (wholeTab) void run(wholeTab);

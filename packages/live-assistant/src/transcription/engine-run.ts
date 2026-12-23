@@ -31,7 +31,8 @@ interface Run extends SpeechEvents {
   readonly sound: ReturnType<typeof soundBacklog>;
   readonly ending: () => boolean;
   readonly passed: (chunk: LiveAudioChunkInput | undefined) => void;
-  readonly finished: () => void;
+  /** Every phrase before a rest is written down. The engine closes by itself. */
+  readonly rested: () => void;
   readonly fail: (reason: string, now?: boolean) => void;
 }
 
@@ -87,19 +88,19 @@ export function engineRun(run: Run) {
   function pump(): void {
     if (busy || !live) return;
     const next = sound.next();
+    if (next === "rest") return send(null);
     if (next === "reset-microphone") {
       engine.send(next);
       run.microphoneReset();
       return pump();
     }
-    if (next) {
-      const late = sound.behindMs(run.clock()) > LATE_MS;
-      send({ ...next, mimeType: "audio/pcm", late });
-    } else if (run.ending()) send(null);
+    if (!next) return;
+    const late = sound.behindMs(run.clock()) > LATE_MS;
+    send({ ...next, mimeType: "audio/pcm", late });
   }
   function receive(output: LiveSpeechWorkerOutput) {
     silent = 0;
-    if (output === null) return run.finished();
+    if (output === null) return run.rested();
     if (output === "ready") return ready();
     if ("error" in output) return run.fail(output.error);
     sound.heard(output.chunk, !!output.chunk.endOfUtterance);

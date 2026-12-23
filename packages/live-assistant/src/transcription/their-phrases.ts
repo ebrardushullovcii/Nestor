@@ -40,8 +40,6 @@ function attribution(speaker: Speaker) {
 interface Source {
   readonly speaker?: Speaker;
   readonly unclear?: boolean | undefined;
-  /** Of a phrase that is over. */
-  readonly utteranceId?: string | undefined;
 }
 
 /** Gives each of their phrases one id, from its first settled words to the end. */
@@ -54,11 +52,11 @@ export function theirPhrases(
   const soFar = (
     chunk: LiveAudioChunkInput,
     text: string,
-    { speaker, unclear, utteranceId = identify() }: Source = {},
+    { speaker, unclear }: Source = {},
   ): Utterance => ({
     ...attribution(speaker),
     ...(unclear ? { unclear } : {}),
-    utteranceId,
+    utteranceId: identify(),
     text,
     startedAt: chunk.startedAt,
     heardAt: chunk.endedAt,

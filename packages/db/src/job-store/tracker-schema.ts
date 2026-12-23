@@ -444,7 +444,8 @@ WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
   );
   UPDATE resumes
   SET state = 'ready',
-      error = NULL
+      error = NULL,
+      rewrite_if_unsent = 1
   WHERE job_id = NEW.job_id
     AND state IN ('queued', 'writing')
     AND draft_json IS NOT NULL;
@@ -469,6 +470,27 @@ WHEN OLD.state = 'submitted' AND NEW.state <> 'submitted' AND NOT EXISTS (
   WHERE job_id = NEW.job_id AND status = 'applied';
   UPDATE jobs SET stage = 'shortlisted', stage_at = NEW.updated_at
   WHERE id = NEW.job_id AND stage = 'applied';
+END;
+
+-- A sent job's resume is left as it went out: one that waited to be written
+-- again is called ready, and edits to the Profile pass it by, each leaving a
+-- mark. Once it is certain that nothing was sent, whichever way that came
+-- out, the marked one waits to be written again, or Apply could take it.
+DROP TRIGGER IF EXISTS resumes_once_unsent;
+CREATE TRIGGER resumes_once_unsent AFTER UPDATE OF state ON applications
+WHEN OLD.state IN ('submitted', 'uncertain') AND NEW.state NOT IN ('submitted', 'uncertain') BEGIN
+  UPDATE resumes
+  SET state = 'queued', error = NULL, approved_at = NULL, pdf_path = NULL,
+      rewrite_if_unsent = 0
+  WHERE job_id = NEW.job_id AND rewrite_if_unsent = 1;
+END;
+DROP TRIGGER IF EXISTS resumes_written_anew;
+CREATE TRIGGER resumes_written_anew AFTER UPDATE OF draft_json, approved_at ON resumes
+WHEN NEW.rewrite_if_unsent = 1 AND (
+  NEW.draft_json IS NOT OLD.draft_json
+  OR (NEW.approved_at IS NOT NULL AND NEW.approved_at IS NOT OLD.approved_at)
+) BEGIN
+  UPDATE resumes SET rewrite_if_unsent = 0 WHERE job_id = NEW.job_id;
 END;
 
 -- The soonest open interview, assessment or reminder, so lists sort and Home counts by it.

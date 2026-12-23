@@ -1,5 +1,4 @@
 import type { LiveImageInput } from "@nestor/contracts";
-import { CaptureProblem } from "@nestor/live-assistant";
 import {
   lookedAtImage,
   meetingImage,
@@ -14,7 +13,7 @@ import {
   type Rectangle,
 } from "electron";
 import { meetingHelper } from "./meeting-helper";
-import { NoPicture, SCREEN_ACCESS } from "./meeting-words";
+import { NoPicture } from "./meeting-words";
 
 const MAX_EDGE = 1920;
 
@@ -55,8 +54,7 @@ async function readDisplay({ id, size, scaleFactor }: Display) {
     },
   });
   const source = sources.find((entry) => entry.display_id === String(id));
-  if (!source || source.thumbnail.isEmpty())
-    throw new CaptureProblem(SCREEN_ACCESS);
+  if (!source || source.thumbnail.isEmpty()) throw new NoPicture("permission");
   return picture("Screen", new Uint8Array(source.thumbnail.toJPEG(85)));
 }
 
@@ -99,7 +97,7 @@ export async function captureScreen(
     return picture(app?.replace(/[\\/:]/g, " ").trim() || "Screen", bytes);
   } catch (error) {
     if (error instanceof MeetingUnavailable && error.problem === "permission")
-      throw new CaptureProblem(SCREEN_ACCESS);
+      throw new NoPicture("permission");
     return wholeDisplay(
       display ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()),
     );

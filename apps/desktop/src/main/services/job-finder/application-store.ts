@@ -1,4 +1,4 @@
-import { JobChangeSchema } from "@nestor/contracts";
+import { JobChangeSchema, changesApplicationStatus } from "@nestor/contracts";
 import {
   createApplicationStore,
   type ApplicationStore,
@@ -41,8 +41,12 @@ export function getApplicationStore(): ApplicationStore {
     applications = createApplicationStore(jobs);
     stores.set(jobs, applications);
     jobs.onChange((change) => {
+      // An open application pane reads again on everything that can change
+      // where an application stands (the one policy every such screen
+      // uses): a resume that failed to write, an archive, a job moved out
+      // of Shortlisted. Without it the pane kept the status it opened with.
       if (
-        change.cause !== "application" &&
+        !changesApplicationStatus(change) &&
         !change.stages.some(
           (stage) => stage === "resume" || stage === "applied",
         )

@@ -1,5 +1,4 @@
 /* global chrome, document, Image, AudioContext, innerWidth, innerHeight */
-import { checkParticipantAudio } from "./participant-audio.mjs";
 import { checkSources } from "./meeting-sources.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -270,14 +269,47 @@ try {
     );
     await capture();
   }
+  const discovered = async () =>
+    (
+      await relay.rpc(browserId, "meeting.control", {
+        command: { type: "discover" },
+      })
+    ).counts;
+  // Teams keeps one address for its chat, its calendar and the call. Only the
+  // call has a button to leave it, and a click works on any of them.
+  async function checkTeamsApp() {
+    const address = "https://teams.microsoft.com/v2/";
+    const call = (add) =>
+      page.evaluate((add) => {
+        document.title = "Weekly meeting | Chat | Microsoft Teams";
+        const id = "hangup-button";
+        document.getElementById(id)?.remove();
+        const leave = Object.assign(document.createElement("button"), { id });
+        if (add) document.body.append(leave);
+      }, add);
+    await page.goto(address);
+    await call(false);
+    assert.equal((await discovered()).Teams, undefined);
+    const clicked = await openCall(false, "Teams", [true]);
+    await clickToolbar();
+    await waitFor(() => connectedTab, "A click on Teams did not connect it");
+    assert.equal(
+      (await bridge.capture(NOW)).subarray(0, 2).toString("hex"),
+      "ffd8",
+    );
+    clicked.close();
+    await call(true);
+    assert.equal((await discovered()).Teams, 1);
+    const pressed = await openCall(false, "Teams", [false]);
+    await pressed.connect({ app: "Teams" });
+    await waitFor(() => connectedTab, "The Teams call did not connect");
+    pressed.close();
+    await page.goto("https://meet.google.com/abc-defg-hij");
+    packets.length = observations.length = showing.length = 0;
+  }
   // Zoom's pages before and after a call stay open, and are not the call.
   async function checkStartPage() {
-    const discover = async () =>
-      (
-        await relay.rpc(browserId, "meeting.control", {
-          command: { type: "discover" },
-        })
-      ).counts.Zoom;
+    const discover = async () => (await discovered()).Zoom;
     const zoom = await context.newPage();
     await zoom.goto("https://app.zoom.us/j/81234567890");
     assert.equal(await discover(), undefined);
@@ -362,6 +394,7 @@ try {
   await checkWithoutClick();
   await checkLostMeeting();
   await checkStartPage();
+  await checkTeamsApp();
   await connect();
   const first = await waitFor(
     () => packets.find((i) => i.type === "signals"),
@@ -507,15 +540,6 @@ try {
     async () => !(await worker.evaluate(() => chrome.offscreen.hasDocument())),
     "Offscreen document still running",
   );
-  await checkParticipantAudio({
-    page,
-    connect,
-    settings,
-    waitFor,
-    packets,
-    request,
-    disconnected: () => disconnected,
-  });
   await checkSources({
     page,
     connect,
@@ -535,7 +559,7 @@ try {
   await page.goto("https://meet.google.com/abc-defg-hij");
   await page.bringToFront();
   packets.length = 0;
-  // Isolate these measurements from the preceding participant audio call.
+  // Isolate these measurements from the calls before it.
   peak = chunks = 0;
   await connect(true);
   await waitFor(

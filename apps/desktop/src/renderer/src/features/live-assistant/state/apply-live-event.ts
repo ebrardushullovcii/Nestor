@@ -116,6 +116,7 @@ const HANDLERS: Handlers = {
   "current-question": (state, event) => ({
     ...state,
     currentQuestion: event.question,
+    problem: event.question && state.problem?.untilHeard ? null : state.problem,
   }),
   draft: (state, event) =>
     inCall(state, event.draft.sessionId)

@@ -8,7 +8,6 @@
   },
   "files": ["out/**/*", "assets/**/*", "node_modules/**/*", "package.json"],
   "asarUnpack": [
-    "**/node_modules/onnxruntime-node/bin/**/*",
     "**/node_modules/@transcribe-cpp/**/*",
     "**/node_modules/@koromix/koffi-*/**/*"
   ],
@@ -27,9 +26,6 @@
     }
   ],
   "win": {
-    "files": [
-      "!**/node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**/*"
-    ],
     "executableName": "Nestor",
     "extraResources": [
       { "from": "dist/call-audio.exe", "to": "call-audio.exe" },
@@ -49,9 +45,6 @@
   },
   "mac": {
     "category": "public.app-category.productivity",
-    "files": [
-      "!**/node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**/*"
-    ],
     "icon": "build/icon.icns",
     "target": [
       {
@@ -76,9 +69,6 @@
     ]
   },
   "linux": {
-    "files": [
-      "!**/node_modules/onnxruntime-node/bin/napi-v6/{win32,darwin}/**/*"
-    ],
     "icon": "build/icons"
   },
   "nsis": {

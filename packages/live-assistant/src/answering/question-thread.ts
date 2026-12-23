@@ -157,8 +157,8 @@ function afterwards(
       const shown = early.take(card);
       const question = whole ?? shown?.question ?? topics.on(card);
       const way = question && topics.asked(question, card);
-      /** Its card shows more by now. */
-      const grown = () => !!card && early.current()?.card === card;
+      /** They went on, which shows before it is decided. */
+      const grown = () => !!way && early.current()?.topic === way.topic;
       return {
         accepted: () => way?.accepted(),
         back: (id: string | undefined) => way?.back(id),
@@ -200,11 +200,11 @@ function questionCards(
 
   /** Onto a card, which also takes the place of an answer nobody has seen. */
   function put(question: Question, card: string | undefined) {
-    const next = image.auto.instead(question);
+    const { next, over } = image.auto.instead(question);
     if (isLate(services, next))
       return image.card({ ...next, visual: false }, card);
     const id = image.card(next, card);
-    if (next !== question) topics.restore(id);
+    if (over) topics.restore(over, id);
     void words.look(id, next, options);
     return id;
   }

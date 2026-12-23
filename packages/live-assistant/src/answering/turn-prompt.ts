@@ -17,6 +17,8 @@ import type { createCallHistory } from "./call-history";
 export type CallHistory = ReturnType<typeof createCallHistory>;
 
 export interface AnswerAsk {
+  /** About the answer with this place in the call. Newer ones are left alone. */
+  readonly about?: number;
   readonly revision?: LiveAnswerAction;
   readonly reference?: string;
   readonly windowImage?: boolean;

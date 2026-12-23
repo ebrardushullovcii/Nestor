@@ -32,7 +32,6 @@ import {
   CopyIconButton,
 } from "@renderer/features/job-finder/components/copy-button";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
-import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 import {
   LEVEL_HINT,
   LEVEL_LABEL,
@@ -1118,7 +1117,7 @@ export function describeRecord(details: ApplicationDetails): {
     (application.state === "skipped" ||
       application.state === "blocked" ||
       application.state === "stopped" ||
-      isUnfilledDeclinedApplication(details)) &&
+      application.status.reason === "declined") &&
     !receipt &&
     !hasFormContent &&
     !profileDetails.length
@@ -1567,6 +1566,26 @@ export function groupSendHistory(
   return [...groups.values()];
 }
 
+/**
+ * Each send's number: its place in the order the sends were made, 1 for the
+ * first, whatever order they are listed in. The receipts are listed with the
+ * one in effect first and the rest newest first, the send history oldest
+ * first; one send has the same number in both.
+ */
+function sendNumbers(
+  receipts: readonly Pick<SendHistoryRecord, "attemptedAt">[],
+): number[] {
+  const numbers = new Array<number>(receipts.length);
+  receipts
+    .map((entry, listed) => ({ at: Date.parse(entry.attemptedAt), listed }))
+    // Sends recorded at the same moment keep their listed order, later first.
+    .sort((a, b) => a.at - b.at || b.listed - a.listed)
+    .forEach(({ listed }, made) => {
+      numbers[listed] = made + 1;
+    });
+  return numbers;
+}
+
 function countLabel(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -1919,6 +1938,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
   const otherFiles = files.filter((file) => file !== resumeAttachment);
   const others = props.details.otherSendReceipts ?? [];
   const receipts = receipt ? [receipt, ...others] : [];
+  const numbers = sendNumbers(receipts);
   const unresolved = receipts.filter(
     (entry) =>
       entry.outcome === "outcome_uncertain" &&
@@ -1950,8 +1970,12 @@ export function SentReview(props: { details: ApplicationDetails }) {
       {receipts.map((entry, index) => (
         <div key={entry.id ?? index} className="grid gap-1">
           {others.length > 0 ? (
-            <span className="text-xs text-foreground-soft">
-              Send {index + 1} of {receipts.length}
+            <span
+              className="text-xs text-foreground-soft"
+              data-send-attempted-at={entry.attemptedAt}
+              data-send-number={numbers[index]}
+            >
+              Send {numbers[index]} of {receipts.length}
             </span>
           ) : null}
           <SendReceipt

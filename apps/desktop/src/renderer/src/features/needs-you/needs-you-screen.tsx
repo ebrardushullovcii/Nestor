@@ -17,6 +17,7 @@ import {
 } from "react";
 import { ArrowUpRight, ChevronRight, Sparkles } from "lucide-react";
 import {
+  changesApplicationStatus,
   needsYouWorkload,
   normalizeEmployerKey,
   type ApplicationListPage,
@@ -107,7 +108,6 @@ import {
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
 import { unclearReceiptCheck } from "@renderer/features/applications/receipt-basis";
 import { ApplicationDetail } from "@renderer/features/applications/application-detail";
-import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
 import {
   jobFinderListRowClassName,
@@ -277,6 +277,7 @@ function useApplicationNeeds(state: "ready" | "uncertain") {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
+  const lane = state === "ready" ? "ready" : "unconfirmed";
   const refresh = useCallback(async () => {
     const read = ++latest.current;
     const list = window.nestor.jobFinder?.listApplications;
@@ -294,13 +295,10 @@ function useApplicationNeeds(state: "ready" | "uncertain") {
           ...(cursor ? { cursor } : {}),
         });
         if (read !== latest.current) return;
+        // The store lists these two lanes; a late page never brings back a
+        // row that has since left its lane.
         for (const row of page.rows)
-          if (
-            (row.state === state ||
-              (state === "uncertain" && row.uncertainSendCount)) &&
-            !row.unfilledReady &&
-            !isUnfilledDeclinedApplication(row)
-          )
+          if (row.status.live && row.status.lane === lane)
             next.set(row.id, row);
         cursor = page.nextCursor;
       } while (cursor);
@@ -312,11 +310,9 @@ function useApplicationNeeds(state: "ready" | "uncertain") {
     } finally {
       if (read === latest.current) setLoading(false);
     }
-  }, [state]);
+  }, [state, lane]);
   useEffect(() => {
-    const unsubscribe = onApplicationChanges(refresh, () => latest.current++, [
-      "tracker",
-    ]);
+    const unsubscribe = onApplicationChanges(refresh, () => latest.current++);
     void refresh();
     return () => {
       latest.current++;
@@ -1082,9 +1078,6 @@ function UncertainSendsCard(props: {
                   <span className="text-xs text-foreground-soft tabular-nums">
                     {row.uncertainSendCount ? (
                       <>
-                        {row.state === "closed"
-                          ? "Posting closed · "
-                          : row.state === "stopped" ? "Stopped · " : ""}
                         {plural(
                           row.uncertainSendCount,
                           "unconfirmed send",
@@ -1432,7 +1425,7 @@ function NeedsYouList(
     key: JSON.stringify([tab, text, kind, employer]),
     emptyCounts: EMPTY_COUNTS,
     pauseUpdates: editing,
-    refreshOn: (change) => change.cause === "application",
+    refreshOn: changesApplicationStatus,
     load: async ({ cursor, limit }) => {
       const after = cursor ? Number(cursor) : 0;
       if (tab === "tasks") {
@@ -1527,7 +1520,7 @@ function NeedsYouList(
     key: JSON.stringify([tab, text, kind, employer, "sites"]),
     emptyCounts: EMPTY_COUNTS,
     pauseUpdates: editing,
-    refreshOn: (change) => change.cause === "application",
+    refreshOn: changesApplicationStatus,
     load: async ({ cursor, limit }) => {
       if (tab !== "tasks" || employer)
         return {

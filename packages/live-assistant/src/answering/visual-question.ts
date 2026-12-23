@@ -1,3 +1,4 @@
+import type { LiveSuggestion } from "@nestor/contracts";
 import { closingInvitation } from "./question-parts";
 import type { LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/their-phrases";
@@ -10,6 +11,9 @@ import { questionPictures, withPictures } from "./question-pictures";
 import type { CurrentQuestion } from "./current-question";
 import type { Question } from "./question-topics";
 import type { Suggestions } from "./suggestions";
+
+/** Waiting in front, or among those the call left behind. */
+type Place = Pick<LiveSuggestion, "passed">;
 
 /** Spoken and on-screen questions follow one answer mode; only the picture differs. */
 export function visualQuestion(
@@ -25,32 +29,35 @@ export function visualQuestion(
   },
   on: {
     /** The automatic answer became a card. */
-    readonly toCard: (card: string) => void;
+    readonly toCard: (question: Question, card: string) => void;
     /** Its answer is on screen. */
     readonly shown: (question: Question) => void;
   },
 ) {
   const priority = capturePriority();
   const pictures = questionPictures(services);
+  const mode = () => services.settings().questions.mode;
   const cards = cardPictures(services, suggestions, pictures);
   /** A waiting question, updated in place when they add to it. */
-  function card(q: Question, replace?: string) {
-    const id = suggestions.add(q, cardFlags(services, q.text), replace);
+  function card(q: Question, replace?: string, place: Place = {}) {
+    const flags = {
+      ...place,
+      ...cardFlags(services, q.text),
+      ...(mode() === "automatic" && priority.typing() ? { typing: true } : {}),
+    };
+    const id = suggestions.add(q, flags, replace);
     if (q.visual && pictures.enabled()) cards.add(id, q);
     return id;
   }
   /** Not while the person types or sends, so nothing else answers by itself. */
-  const automatic = () =>
-    services.settings().questions.mode === "automatic" &&
-    awake() &&
-    !priority.busy();
+  const automatic = () => mode() === "automatic" && awake() && !priority.busy();
   const auto = autoAnswer(services, {
     answers,
     pictures,
     awake,
     automatic,
     shown: on.shown,
-    toCard: (question) => on.toCard(card(question)),
+    toCard: (question) => on.toCard(question, card(question)),
   });
   return {
     ...priority,

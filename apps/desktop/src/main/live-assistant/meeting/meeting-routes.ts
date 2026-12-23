@@ -6,9 +6,9 @@ import {
   NonEmptyStringSchema,
   type LiveAssistantEvent,
 } from "@nestor/contracts";
+import { sightProblem } from "@nestor/live-assistant";
 import type { IpcMainInvokeEvent } from "electron";
 import type { LiveAssistantHost } from "../live-assistant-host";
-import { explainInChat } from "../popup/popup-problem";
 import { captureScreen } from "./screen-capture";
 
 type Host = Pick<LiveAssistantHost, "core" | "meeting" | "popup">;
@@ -18,17 +18,24 @@ export const meetingRoutes = {
   suggestionPicture: ({ core }: Host, input: unknown) =>
     core.suggestionPicture(LiveSuggestionPictureInputSchema.parse(input)),
   /** The detached strip has no chat box, so its picture goes to the popup's. */
-  addScreenshot: (
+  addScreenshot: async (
     { popup }: Host,
     _input: unknown,
     { sender }: IpcMainInvokeEvent,
-  ) =>
-    explainInChat(popup, sender, async () => {
-      const image = await captureScreen(popup.bounds());
+  ) => {
+    const tell = (event: LiveAssistantEvent) => {
       const chat = popup.chatFor(sender);
-      const event: LiveAssistantEvent = { type: "draft-image", image };
       if (!chat.isDestroyed()) chat.send(LIVE_ASSISTANT_CHANNELS.event, event);
-    }),
+    };
+    tell({ type: "problem", message: null });
+    try {
+      const image = await captureScreen(popup.bounds());
+      tell({ type: "draft-image", image });
+    } catch (error) {
+      // As for any picture that failed: with its way out, and gone with its cause.
+      tell({ type: "problem", ...sightProblem(error), question: "" });
+    }
+  },
   meetingTab: ({ meeting }: Host, input: unknown) =>
     meeting.tabAction(LiveMeetingTabActionSchema.parse(input)),
   listMeetingWindows: ({ meeting }: Host) => meeting.list(),

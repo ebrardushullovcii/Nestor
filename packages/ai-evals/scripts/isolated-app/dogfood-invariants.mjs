@@ -42,7 +42,11 @@ import {
   evaluateTruthEquations,
   readSqlTruthSnapshot,
 } from "./evaluators/truth-equations.mjs";
-import { runGateW_HumanWorkflows as runGateW_HumanWorkflowsImpl } from "./gates/gate-w-workflows.mjs";
+import {
+  runGateW_HumanWorkflows as runGateW_HumanWorkflowsImpl,
+  waitForShownCount,
+  WORKBENCH_TAB,
+} from "./gates/gate-w-workflows.mjs";
 import {
   p95,
   processTreeMemory,
@@ -196,6 +200,20 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     gate: "B",
     title:
       "Schedule screen (Look A agenda, mini-month, Needs a date, BoardDetailSheet, menu .ics/Reschedule, narrow collapse, quiet empty state) + sidebar badge, Home View schedule, Find jobs Daily search/Manage sites, and Applications Sending|Sent divider",
+  },
+  {
+    id: "gate_b_applications_unconfirmed_filter",
+    bugRef: "esc-20261222-03",
+    gate: "B",
+    title:
+      "Applications keeps the Unconfirmed filter in the stage row while the row has room and otherwise in the Filters menu, in exactly one of the two, at 1280 and 1050",
+  },
+  {
+    id: "gate_b_application_send_numbering",
+    bugRef: "esc-20261222-04",
+    gate: "B",
+    title:
+      "An application with several sends numbers them (Send N of M) in the order they were made",
   },
   {
     id: "gate_b_transition_stability",
@@ -1869,6 +1887,197 @@ async function ensureApplicationsAllFilter(page) {
     }
   }
   return false;
+}
+
+/**
+ * Reads where Applications shows its Unconfirmed filter: the filter row, then
+ * the Filters menu, which is opened once to look and closed again. What could
+ * not be read is reported as such (`layout: null`, or `inMenu: null` with the
+ * reason in `menu`) and is never guessed or tried a second time.
+ */
+async function snapApplicationsUnconfirmedFilter(page) {
+  const row = await page
+    .evaluate(() => {
+      const isVis = (el) =>
+        Boolean(el) &&
+        !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+        (el.checkVisibility?.() ?? el.offsetParent !== null);
+      const width = (el) => Math.round(el.getBoundingClientRect().width * 10) / 10;
+      const rowsShown = [...document.querySelectorAll("main [data-list-row-id]")].filter(
+        isVis,
+      ).length;
+      const filters = [
+        ...document.querySelectorAll("main [data-application-filters]"),
+      ].find(isVis);
+      if (!filters) return { layout: null, rowsShown };
+      // The list ends its stage row with a slot for the chip. The board has no
+      // slot: its one filter row holds a stage menu and always the chip.
+      const slot = filters.querySelector("[data-unconfirmed-slot]");
+      const layout = slot
+        ? "list"
+        : filters.querySelector('select[aria-label="Stage"]')
+          ? "board"
+          : null;
+      const chip = [...filters.querySelectorAll("button")].find(
+        (b) => isVis(b) && /^Unconfirmed\b/i.test((b.innerText || "").trim()),
+      );
+      return {
+        layout,
+        rowsShown,
+        inRow: Boolean(chip),
+        roomPx: slot ? width(slot) : null,
+        chipPx: chip ? width(chip) : null,
+      };
+    })
+    .catch(() => ({ layout: null, rowsShown: null }));
+  if (!row.layout) return row;
+  let inMenu = null;
+  let menu = null;
+  let menuChipPx = null;
+  const trigger = page.locator("main [data-application-filters-menu]:visible").first();
+  if ((await trigger.count().catch(() => 0)) === 0) {
+    menu = "The Filters button was not found";
+  } else {
+    await trigger.click({ timeout: 5_000 }).catch(() => {});
+    await waitForUiSettled(page, { frames: 2 });
+    const opened = await page
+      .evaluate(() => {
+        const surface = [
+          ...document.querySelectorAll('[data-slot="popover"][aria-label="More filters"]'),
+        ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
+        if (!surface) return null;
+        const chip = [...surface.querySelectorAll("button")].find((b) =>
+          /^Unconfirmed\b/i.test((b.innerText || "").trim()),
+        );
+        return {
+          inMenu: Boolean(chip),
+          chipPx: chip ? Math.round(chip.getBoundingClientRect().width * 10) / 10 : null,
+        };
+      })
+      .catch(() => null);
+    if (opened) {
+      inMenu = opened.inMenu;
+      menuChipPx = opened.chipPx;
+    } else {
+      menu = "The Filters menu did not open when its button was pressed";
+    }
+    await page.keyboard.press("Escape").catch(() => {});
+    await waitForUiSettled(page, { frames: 2 });
+  }
+  return { ...row, inMenu, menu, chipPx: row.chipPx ?? menuChipPx };
+}
+
+/**
+ * Finds an application with more than one send through the app's own read of
+ * its applications, the same calls the Applications screen makes. Read first
+ * are the ones with a send still unconfirmed, then the ones tried more than
+ * once: a second send nearly always follows an unconfirmed one, in a later
+ * attempt. Reads at most `maxDetails` applications' details.
+ */
+async function findApplicationWithSeveralSends(page, { maxDetails = 40 } = {}) {
+  return page
+    .evaluate(async (limit) => {
+      const api = window.nestor?.jobFinder;
+      if (
+        typeof api?.listApplications !== "function" ||
+        typeof api?.getApplicationDetails !== "function"
+      ) {
+        return { readable: false, reason: "the app offers no read of its applications" };
+      }
+      const rows = [];
+      let cursor = null;
+      for (let pageNo = 0; pageNo < 100; pageNo += 1) {
+        const res = await api.listApplications({ cursor, limit: 200 });
+        if (!res || !Array.isArray(res.rows)) {
+          return { readable: false, reason: "the list of applications came back unreadable" };
+        }
+        rows.push(...res.rows);
+        cursor = res.nextCursor ?? null;
+        if (!cursor) break;
+      }
+      // Only an order to look in: when this list cannot be read, the full
+      // list above is still looked through.
+      const unconfirmed = new Set(
+        await api
+          .listApplications({ state: "uncertain", limit: 200 })
+          .then((res) => (res?.rows ?? []).map((row) => row.id))
+          .catch(() => []),
+      );
+      const candidates = rows
+        .map((row, listed) => ({ row, listed }))
+        .sort(
+          (a, b) =>
+            Number(unconfirmed.has(b.row.id)) - Number(unconfirmed.has(a.row.id)) ||
+            (b.row.attempt ?? 0) - (a.row.attempt ?? 0) ||
+            a.listed - b.listed,
+        )
+        .slice(0, limit);
+      let looked = 0;
+      for (const { row } of candidates) {
+        looked += 1;
+        const details = await api.getApplicationDetails({ id: row.id });
+        const sends = details?.receipt ? 1 + (details.otherSendReceipts?.length ?? 0) : 0;
+        if (sends >= 2) {
+          return {
+            readable: true,
+            total: rows.length,
+            looked,
+            found: { jobId: row.jobId, applicationId: row.id, sends },
+          };
+        }
+      }
+      return { readable: true, total: rows.length, looked, found: null };
+    }, maxDetails)
+    .catch((error) => ({
+      readable: false,
+      // The first line says what failed; the rest is the page's stack.
+      reason: String(error instanceof Error ? error.message : error)
+        .split("\n")[0]
+        .slice(0, 200),
+    }));
+}
+
+/**
+ * Opens the application for `jobId` by its own link and reads the "Send N of
+ * M" labels its details show, in page order. Waits for `sends` labels to
+ * appear, since the details load after the application is selected, and
+ * returns whatever is there when they do not.
+ */
+async function readApplicationSendLabels(page, { jobId, sends }) {
+  await page
+    .evaluate((id) => {
+      window.location.hash = `#/job-finder/applications?jobId=${id}`;
+    }, jobId)
+    .catch(() => {});
+  await waitForUiSettled(page, { frames: 2 });
+  const labelsIn = `main [data-job-detail-id="${Number(jobId)}"] [data-send-number]`;
+  await page
+    .waitForFunction(
+      ({ selector, want }) =>
+        [...document.querySelectorAll(selector)].filter(
+          (el) => el.checkVisibility?.() ?? el.offsetParent !== null,
+        ).length >= want,
+      { selector: labelsIn, want: sends },
+      { timeout: 10_000 },
+    )
+    .catch(() => {});
+  return page
+    .evaluate(
+      (selector) =>
+        [...document.querySelectorAll(selector)]
+          .filter(
+            (el) =>
+              !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+              (el.checkVisibility?.() ?? el.offsetParent !== null),
+          )
+          .map((el) => ({
+            number: Number(el.getAttribute("data-send-number")),
+            attemptedAt: el.getAttribute("data-send-attempted-at"),
+            text: (el.innerText || "").replace(/\s+/g, " ").trim(),
+          })),
+      labelsIn,
+    )
+    .catch(() => []);
 }
 
 /**
@@ -5461,6 +5670,266 @@ export function evaluateApplicationsStageDivider({
     });
   }
   return violations;
+}
+
+/**
+ * Pure evaluator for where Applications keeps its Unconfirmed filter at one
+ * window width (`gate_b_applications_unconfirmed_filter`, `C4`). In the list
+ * it ends the stage row while the row has room for it and otherwise sits in
+ * the Filters menu; the board always has it in its filter row. It is always
+ * in exactly one of the two. Owner escape (Dec 22, 2026): at 1050px it left a
+ * row with about 350px to spare.
+ *
+ * `layout` is the filter row that was read ("list" or "board") and `inMenu`
+ * whether the opened Filters menu lists the chip. A row or a menu that could
+ * not be read (`layout` or `inMenu` null, with the reason in `menu`) is a
+ * finding: the check never passes on a control it did not see.
+ *
+ * `roomPx` is the space after the last stage chip and `chipPx` the chip's own
+ * width. In the row the chip also takes a divider, gaps and room for its
+ * focus ring (about 25px), so "room" is only called with clear room to spare.
+ */
+export function evaluateApplicationsUnconfirmedFilter({
+  layout = null,
+  inRow = false,
+  inMenu = null,
+  menu = null,
+  roomPx = null,
+  chipPx = null,
+} = {}) {
+  const violations = [];
+  if (layout !== "list" && layout !== "board") {
+    violations.push({
+      kind: "applications_filter_row_unreadable",
+      rule: "C4",
+      detail: "The Applications filter row was not found, or is neither the list's nor the board's",
+    });
+    return violations;
+  }
+  if (inMenu !== true && inMenu !== false) {
+    violations.push({
+      kind: "applications_filters_menu_unreadable",
+      rule: "C4",
+      detail: menu || "The Filters menu could not be read",
+    });
+  }
+  if (inRow && inMenu === true) {
+    violations.push({
+      kind: "applications_unconfirmed_filter_duplicated",
+      rule: "C4",
+      detail: "Unconfirmed is both in the stage row and in the Filters menu",
+    });
+  }
+  if (!inRow && inMenu === false) {
+    violations.push({
+      kind: "applications_unconfirmed_filter_unreachable",
+      rule: "C4",
+      detail: "Unconfirmed is in neither the stage row nor the Filters menu",
+    });
+  }
+  if (
+    layout === "list" &&
+    !inRow &&
+    Number.isFinite(roomPx) &&
+    Number.isFinite(chipPx) &&
+    roomPx >= chipPx + 48
+  ) {
+    violations.push({
+      kind: "applications_unconfirmed_filter_hidden_with_room",
+      rule: "C4",
+      roomPx,
+      chipPx,
+    });
+  }
+  return violations;
+}
+
+/**
+ * Outcome of `gate_b_applications_unconfirmed_filter` from the snapshot taken
+ * at each window width. Any finding fails it, an unreadable row or menu
+ * included, and so does a run that never got the list's stage row on screen:
+ * the board's row alone does not check the rule about room. Only a real
+ * profile whose Applications screen shows no filter row and no applications
+ * has nothing to test, and that is reported as not exercised, never as a
+ * pass. The synthetic seed always has applications.
+ */
+export function evaluateUnconfirmedFilterOutcome({
+  snapshots = [],
+  isSyntheticSeed = true,
+} = {}) {
+  if (!Array.isArray(snapshots) || snapshots.length === 0) {
+    return {
+      status: "HARNESS_ERROR",
+      required: true,
+      failures: [],
+      detail: "No snapshot of the Applications filter row was taken",
+    };
+  }
+  if (
+    !isSyntheticSeed &&
+    snapshots.every((snap) => !snap?.layout && snap?.rowsShown === 0)
+  ) {
+    return {
+      status: "UNEXERCISED",
+      required: false,
+      failures: [],
+      detail:
+        "Applications shows no filter row and no applications on this profile, so there is no Unconfirmed filter to place (UNEXERCISED)",
+    };
+  }
+  const failures = snapshots.flatMap((snap) =>
+    evaluateApplicationsUnconfirmedFilter(snap ?? {}).map(
+      (v) =>
+        `applications@${snap?.width ?? "?"}${snap?.layout === "board" ? "(board)" : ""}:${v.kind}`,
+    ),
+  );
+  // The rule about room is the list's. A run that only ever saw the board
+  // did not check it, whatever the board's own row showed.
+  if (
+    snapshots.some((snap) => snap?.layout) &&
+    !snapshots.some((snap) => snap?.layout === "list")
+  ) {
+    failures.push("applications:applications_stage_row_not_shown");
+  }
+  if (failures.length > 0) {
+    return {
+      status: "FAIL",
+      required: true,
+      failures,
+      detail: `Failures (${failures.length}): ${failures.join("; ")}`,
+    };
+  }
+  return {
+    status: "PASS",
+    required: true,
+    failures,
+    detail: snapshots
+      .map(
+        (snap) =>
+          `${snap.width}px (${snap.layout}): Unconfirmed is in the ${snap.inRow ? "filter row" : "Filters menu"}${Number.isFinite(snap.roomPx) ? `, ${snap.roomPx}px left at the end of the row` : ""}`,
+      )
+      .join("; "),
+  };
+}
+
+/**
+ * Pure evaluator for "Send N of M" on an application's receipts
+ * (`gate_b_application_send_numbering`, `D3`). A send's number is its place in
+ * the order the sends were made, whatever order the receipts are listed in
+ * (the one in effect first, then newest first). Owner escape (Dec 22, 2026):
+ * the newest send read "Send 1 of 2" above a note about the second Apply press.
+ *
+ * `entries` are the labels in page order: the number shown, the label's text
+ * and when that send was tried. Fewer than two labels are nothing to compare,
+ * which is not a pass: `evaluateSendNumberingOutcome` decides what a run with
+ * nothing to compare is called.
+ */
+export function evaluateSendNumbering(entries = []) {
+  const violations = [];
+  if (entries.length < 2) return violations;
+  const count = entries.length;
+  const numbers = entries.map((entry) => entry.number);
+  if (
+    new Set(numbers).size !== count ||
+    numbers.some((n) => !Number.isInteger(n) || n < 1 || n > count)
+  ) {
+    violations.push({
+      kind: "application_send_numbers_not_one_each",
+      rule: "D3",
+      numbers,
+      count,
+    });
+  }
+  for (const entry of entries) {
+    const shown = /^Send\s+(\d+)\s+of\s+(\d+)$/i.exec(
+      String(entry.text ?? "").replace(/\s+/g, " ").trim(),
+    );
+    if (!shown || Number(shown[1]) !== entry.number || Number(shown[2]) !== count) {
+      violations.push({
+        kind: "application_send_label_mismatch",
+        rule: "D3",
+        text: String(entry.text ?? "").slice(0, 60),
+        number: entry.number,
+        count,
+      });
+    }
+  }
+  const byTime = entries
+    .map((entry) => ({ ...entry, at: Date.parse(entry.attemptedAt) }))
+    .filter((entry) => Number.isFinite(entry.at))
+    .sort((a, b) => a.at - b.at);
+  for (let i = 1; i < byTime.length; i += 1) {
+    const earlier = byTime[i - 1];
+    const later = byTime[i];
+    if (later.at > earlier.at && later.number < earlier.number) {
+      violations.push({
+        kind: "application_send_numbered_against_time",
+        rule: "D3",
+        earlier: { number: earlier.number, attemptedAt: earlier.attemptedAt },
+        later: { number: later.number, attemptedAt: later.attemptedAt },
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Outcome of `gate_b_application_send_numbering`. `search` is what the app's
+ * own read of its applications found: how many it holds (`total`), how many
+ * were looked at (`looked`), and the first with more than one send (`found`,
+ * with its `sends`). `labels` are the "Send N of M" labels read from that
+ * application's details once it was opened.
+ *
+ * It passes only on an application whose several sends were read from the
+ * page. With no such application to open there is nothing to test, and the
+ * run says so (`UNEXERCISED`) instead of passing. Applications that could not
+ * be listed, or an opened application that does not show its sends, fail.
+ */
+export function evaluateSendNumberingOutcome({ search = null, labels = [] } = {}) {
+  if (!search?.readable) {
+    return {
+      status: "FAIL",
+      required: true,
+      failures: ["applications:application_sends_unreadable"],
+      detail: `The app's applications could not be read to find one with several sends${search?.reason ? `: ${search.reason}` : ""}`,
+    };
+  }
+  if (!search.found) {
+    return {
+      status: "UNEXERCISED",
+      required: false,
+      failures: [],
+      detail: `None of the ${search.looked ?? 0} applications looked at (of ${search.total ?? 0}) has more than one send, so there is no numbering to check (UNEXERCISED)`,
+    };
+  }
+  const violations = [
+    ...(labels.length === search.found.sends
+      ? []
+      : [
+          {
+            kind: "application_send_labels_missing",
+            rule: "D3",
+            shown: labels.length,
+            sends: search.found.sends,
+          },
+        ]),
+    ...evaluateSendNumbering(labels),
+  ];
+  const failures = violations.map((v) => `applications:${v.kind}`);
+  if (failures.length > 0) {
+    return {
+      status: "FAIL",
+      required: true,
+      failures,
+      detail: `Failures (${failures.length}) on the application for job ${search.found.jobId} with ${search.found.sends} sends (${labels.length} numbered on the page): ${failures.join("; ")}`,
+    };
+  }
+  return {
+    status: "PASS",
+    required: true,
+    failures,
+    detail: `The application for job ${search.found.jobId} shows its ${search.found.sends} sends numbered in the order they were made (${labels.map((label) => label.text).join(", ")})`,
+  };
 }
 
 /**
@@ -11103,6 +11572,141 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: null,
         threshold: "Schedule screen & seams verification",
+        detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+    );
+  }
+
+  // --- Applications: the Unconfirmed filter is in the stage row or in the Filters menu ---
+  const unconfirmedFilterThreshold =
+    "At 1280 and 1050 the Unconfirmed filter is in exactly one place: the list's stage row while the row has room for it (C4), otherwise the Filters menu; the board keeps it in its filter row. Where the board is showing, the list is shown for the check and the board put back. The filter row and the opened Filters menu must both be readable.";
+  if (runInv("gate_b_applications_unconfirmed_filter"))
+  try {
+    await ensureAssistantClosed(page);
+    await setWindowContentSize(app, page, 1280, 720);
+    await navTo(page, "Applications");
+    await waitForUiSettled(page, { frames: 2 });
+    await ensureApplicationsAllFilter(page);
+    const snapshots = [];
+    const showAs = (label) =>
+      page
+        .locator('main button:visible, main [role="tab"]:visible')
+        .filter({ hasText: label })
+        .first();
+    let boardWasShown = false;
+    try {
+      // The stage row is the list's. Where the board is showing, its own row
+      // is read first, then the list is shown for the rest of the check.
+      const shown = await snapApplicationsUnconfirmedFilter(page);
+      if (shown.layout === "board") {
+        boardWasShown = true;
+        snapshots.push({ width: 1280, ...shown });
+        await showAs(/^List$/i).click({ timeout: 5_000 }).catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
+      }
+      for (const [width, height] of [
+        [1280, 720],
+        [1050, 760],
+      ]) {
+        await setWindowContentSize(app, page, width, height);
+        await waitForUiSettled(page, { frames: 2 });
+        snapshots.push({
+          width,
+          ...(width === 1280 && !boardWasShown
+            ? shown
+            : await snapApplicationsUnconfirmedFilter(page)),
+        });
+      }
+    } finally {
+      await setWindowContentSize(app, page, 1280, 720).catch(() => {});
+      await waitForUiSettled(page, { frames: 2 });
+      if (boardWasShown) {
+        await showAs(/^Board$/i).click({ timeout: 5_000 }).catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
+      }
+    }
+    const outcome = evaluateUnconfirmedFilterOutcome({ snapshots, isSyntheticSeed });
+    results.push(
+      makeGateResult("gate_b_applications_unconfirmed_filter", {
+        status: outcome.status,
+        required: outcome.required,
+        metric: { snapshots, failures: outcome.failures },
+        threshold: unconfirmedFilterThreshold,
+        detail: outcome.detail,
+      }),
+    );
+  } catch (error) {
+    await setWindowContentSize(app, page, 1280, 720).catch(() => {});
+    results.push(
+      makeGateResult("gate_b_applications_unconfirmed_filter", {
+        status: "HARNESS_ERROR",
+        required: true,
+        metric: null,
+        threshold: unconfirmedFilterThreshold,
+        detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+    );
+  }
+
+  // --- Applications: an application's sends are numbered in the order they were made ---
+  const sendNumberingThreshold =
+    "On an application with more than one send, every send has one number from 1 to M, its label reads Send N of M, and the numbers follow the order the sends were made (D3). Without such an application there is nothing to test, and the run says so.";
+  if (runInv("gate_b_application_send_numbering"))
+  try {
+    await ensureAssistantClosed(page);
+    await setWindowContentSize(app, page, 1280, 720);
+    await navTo(page, "Applications");
+    await waitForUiSettled(page, { frames: 2 });
+    const search = await findApplicationWithSeveralSends(page);
+    let labels = [];
+    if (search.readable && search.found) {
+      try {
+        labels = await readApplicationSendLabels(page, search.found);
+      } finally {
+        // Back to the plain list, so what follows starts from the usual view.
+        await page
+          .evaluate(() => {
+            window.location.hash = "#/job-finder/applications";
+          })
+          .catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
+        // The link opens the details as a sheet where they do not fit beside
+        // the list, and always on the board: close it again.
+        await dismissDetailSheetIfCovering(page).catch(() => {});
+        const boardSheetOpen = await page
+          .evaluate(() =>
+            [...document.querySelectorAll('main [role="dialog"]')].some(
+              (el) =>
+                !el.closest('[data-kept-route="hidden"], [inert]') &&
+                (el.checkVisibility?.() ?? el.offsetParent !== null) &&
+                Boolean(el.querySelector("[data-job-detail-id]")),
+            ),
+          )
+          .catch(() => false);
+        if (boardSheetOpen) {
+          await page.keyboard.press("Escape").catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+        }
+        await ensureApplicationsAllFilter(page).catch(() => {});
+      }
+    }
+    const outcome = evaluateSendNumberingOutcome({ search, labels });
+    results.push(
+      makeGateResult("gate_b_application_send_numbering", {
+        status: outcome.status,
+        required: outcome.required,
+        metric: { search, labels, failures: outcome.failures },
+        threshold: sendNumberingThreshold,
+        detail: outcome.detail,
+      }),
+    );
+  } catch (error) {
+    results.push(
+      makeGateResult("gate_b_application_send_numbering", {
+        status: "HARNESS_ERROR",
+        required: true,
+        metric: null,
+        threshold: sendNumberingThreshold,
         detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
       }),
     );
@@ -17372,8 +17976,13 @@ export async function runGateC_GeometryVisual({
             const optMatch = activeMain.querySelector('select[data-shortlist-status] option[value="needs_approval"]')?.textContent?.match(/\((\d[\d,]*)\)/);
             const bannerMatch = (activeMain.innerText || "").match(/(\d[\d,]*)\s+needs?\s+approval\s+first/i);
             const list = await window.nestor?.resumes?.run?.("list_shortlisted", { stage: "shortlisted", limit: 1 }).catch(() => null);
-            if (list?.bulkApplyReadyCount === 0) return bannerMatch ? Number(bannerMatch[1].replaceAll(",", "")) : null;
-            return optMatch ? Number(optMatch[1].replaceAll(",", "")) : bannerMatch ? Number(bannerMatch[1].replaceAll(",", "")) : null;
+            // The banner shows only beside resumes that are ready to send; the
+            // status menu lists the count either way.
+            const counted = (list?.bulkApplyReadyCount === 0
+              ? [bannerMatch, optMatch]
+              : [optMatch, bannerMatch]
+            ).find(Boolean);
+            return counted ? Number(counted[1].replaceAll(",", "")) : null;
           })
           .catch(() => null);
 
@@ -17448,6 +18057,7 @@ export async function runGateC_GeometryVisual({
       if (screensToCrawl.includes("Needs you")) {
         await navTo(page, "Needs you").catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
+        await waitForShownCount(page, WORKBENCH_TAB);
         const nyProbe = await page
           .evaluate(() => {
             const tab = [
@@ -23503,6 +24113,13 @@ export async function runGateF_RestartPersistence({
       await setWindowContentSize(activeApp, activePage, 1280, 720).catch(() => {});
       await ensureAssistantClosed(activePage).catch(() => {});
       await navTo(activePage, "Shortlisted").catch(() => {});
+      // Shortlisted reopens on the tab last used, which can be an empty
+      // Approved. The ready resumes counted above are in To review.
+      await activePage
+        .locator('main [data-tab-count="to_review"]')
+        .first()
+        .click({ timeout: 5_000 })
+        .catch(() => {});
       // Wait for Shortlisted's resume pane to hydrate on cold relaunch (on Windows
       // with a 450MB+ real SQLite DB, hydration can exceed 350ms, and unapproved
       // Aggressive drafts intentionally default to the Changes tab until Resume is
@@ -23544,6 +24161,8 @@ export async function runGateF_RestartPersistence({
                 .querySelector("main [data-resume-page-count]")
                 ?.textContent?.trim() ?? "";
             let iframeMeasuredPages = null;
+            let iframePageHeight = null;
+            let cutOffPx = 0;
             try {
               const doc = visibleIframe?.contentDocument;
               const pageEl = doc?.querySelector(".page") ?? doc?.body ?? null;
@@ -23556,6 +24175,13 @@ export async function runGateF_RestartPersistence({
                   iframeMeasuredPages = Math.max(
                     1,
                     Math.ceil((measuredHeight - 8) / 1056),
+                  );
+                  iframePageHeight = measuredHeight;
+                  // The frame never scrolls, so anything past its own height
+                  // cannot be reached.
+                  cutOffPx = Math.max(
+                    0,
+                    Math.round(measuredHeight - visibleIframe.offsetHeight),
                   );
                 }
               }
@@ -23583,6 +24209,8 @@ export async function runGateF_RestartPersistence({
               canvasText,
               pageCountText,
               iframeMeasuredPages,
+              iframePageHeight,
+              cutOffPx,
             };
           })
           .catch(() => ({
@@ -23612,6 +24240,8 @@ export async function runGateF_RestartPersistence({
           canvasText: coldSnap.canvasText,
           pageCountText: coldSnap.pageCountText,
           iframeMeasuredPages: coldSnap.iframeMeasuredPages,
+          iframePageHeight: coldSnap.iframePageHeight,
+          cutOffPx: coldSnap.cutOffPx,
         }),
       };
     }

@@ -9,12 +9,24 @@ export type SpeechStream = ReturnType<typeof speechEngine>;
 /** After "End call" the last words get this long. */
 const FINISH_MS = 60_000;
 
-function deferred() {
+/** The last words get their time, but not forever. */
+function callEnd(close: () => void) {
+  let limit: ReturnType<typeof setTimeout> | undefined;
   let resolve: () => void = () => undefined;
-  const promise = new Promise<void>((done) => {
+  const finished = new Promise<void>((done) => {
     resolve = done;
   });
-  return { promise, resolve: () => resolve() };
+  return {
+    begun: () => limit !== undefined,
+    begin() {
+      limit ??= setTimeout(close, FINISH_MS);
+      return finished;
+    },
+    done() {
+      clearTimeout(limit);
+      resolve();
+    },
+  };
 }
 
 /** It starts from a timer, where nobody else would notice a failure. */
@@ -31,29 +43,32 @@ type Events = SpeechEvents & {
   readonly delay: (delay: LiveCaptionDelay | null) => void;
   /** Words that will never come. */
   readonly missing: (span: SoundSpan) => void;
+  /** Everything heard is written down. */
+  readonly rested: () => void;
 };
 
 /**
  * Reads the call's sound with one engine at a time. A slow engine only makes
  * the words late. One that stops or hangs is replaced, and the next one gets
- * every phrase without final words again from its start.
+ * every phrase without final words again from its start. After a rest, which
+ * takes an engine to its end, the next sound gets a new one.
  */
 export function speechEngine(launch: LaunchSpeech, events: Events) {
   const sound = soundBacklog();
   const failures = engineFailures();
   const delay = captionDelay(events.delay);
-  const finished = deferred();
+  const end = callEnd(close);
   let engine: ReturnType<typeof engineRun> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
-  let limit: ReturnType<typeof setTimeout> | undefined;
-  let ending = false;
   let closed = false;
-  const timer = setInterval(tick, 1000);
-
-  function tick() {
+  const timer = setInterval(() => {
     delay.update(sound.behindMs(events.clock()));
     engine?.tick(failures.patience());
-  }
+  }, 1000);
+  const missing = (span: SoundSpan | null) => {
+    if (span) events.missing(span);
+  };
+
   function start() {
     clearTimeout(retry);
     retry = undefined;
@@ -61,9 +76,9 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
       ...events,
       launch,
       sound,
-      ending: () => ending,
+      ending: end.begun,
       fail,
-      finished: () => close(false),
+      rested,
       passed(packet) {
         failures.passed(packet);
         delay.working();
@@ -71,51 +86,97 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
     });
     if (!engine) fail("Captions couldn’t start.");
   }
+  function stop(why: string, now = false) {
+    engine?.stop(why, now);
+    engine = undefined;
+  }
+  function rested() {
+    stop("Everything heard is written down.");
+    if (sound.rested()) return start();
+    delay.clear();
+    events.rested();
+    if (end.begun()) close();
+  }
   function fail(reason: string, now = false) {
     const worked = !!engine?.worked();
-    engine?.stop("Engine replaced. " + reason, now);
-    engine = undefined;
-    const lost = failures.add(sound.current(), worked) && sound.skipPhrase();
-    if (lost) events.missing(lost);
+    stop("Engine replaced. " + reason, now);
+    if (failures.add(sound.current(), worked)) missing(sound.skipPhrase());
     sound.rewind();
-    if (ending && failures.hopeless()) return close(true);
+    if (end.begun() && failures.hopeless()) return close();
     delay.failed(failures.count(), reason);
     retry = setTimeout(start, failures.wait());
   }
-  /** `told`: what is still unread is marked in the transcript. */
-  function close(told: boolean) {
+  /** What is still unread is marked in the transcript. */
+  function close() {
     if (closed) return;
     closed = true;
-    const left = told ? sound.left() : null;
+    const left = sound.left();
     clearInterval(timer);
     clearTimeout(retry);
-    clearTimeout(limit);
-    engine?.stop(ending ? "Call ended." : "Captions paused or restarted.");
+    stop("Call ended.");
     sound.clear();
     delay.clear();
-    if (left) events.missing(left);
-    finished.resolve();
+    missing(left);
+    end.done();
   }
-  start();
   return {
-    write(chunk: LiveAudioChunkInput) {
-      if (closed || ending) return;
-      const lost = sound.add(chunk);
-      if (lost) events.missing(lost);
-      engine?.pump();
-    },
-    resetMicrophone() {
-      sound.resetMicrophone();
-      engine?.pump();
-    },
+    ...soundIn(
+      { sound, end, missing },
+      {
+        idle: () => !engine && !retry,
+        start,
+        pump: () => engine?.pump(),
+        close,
+      },
+    ),
     /** The person asked; no more waiting for the next attempt. */
     retry: () => retry && start(),
-    finish() {
-      if (!ending) limit = setTimeout(() => close(true), FINISH_MS);
-      ending = true;
-      engine?.pump();
-      return finished.promise;
-    },
     close,
+  };
+}
+
+/** What the call hands to the engine that reads it. */
+function soundIn(
+  {
+    sound,
+    end,
+    missing,
+  }: {
+    sound: ReturnType<typeof soundBacklog>;
+    end: ReturnType<typeof callEnd>;
+    missing: (span: SoundSpan | null) => void;
+  },
+  reader: {
+    /** Nothing is being read, and nothing waits for another attempt. */
+    idle: () => boolean;
+    start: () => void;
+    pump: () => void;
+    close: () => void;
+  },
+) {
+  function rest() {
+    if (reader.idle()) return;
+    sound.rest();
+    reader.pump();
+  }
+  return {
+    write(chunk: LiveAudioChunkInput) {
+      if (end.begun()) return;
+      missing(sound.add(chunk));
+      if (reader.idle()) reader.start();
+      else reader.pump();
+    },
+    /** What was heard until now is still written down, and ends here. */
+    rest,
+    resetMicrophone() {
+      sound.resetMicrophone();
+      reader.pump();
+    },
+    finish() {
+      rest();
+      const finished = end.begin();
+      if (reader.idle()) reader.close();
+      return finished;
+    },
   };
 }

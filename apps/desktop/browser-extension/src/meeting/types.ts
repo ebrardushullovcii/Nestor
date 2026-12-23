@@ -31,10 +31,6 @@ export type TabCapture = {
 export type CaptureFailure = LiveTabFailure;
 export type ToDesktop = LiveTabResponse;
 export type SignalsData = Extract<LiveTabResponse, { type: "signals" }>;
-export type ParticipantAudioData = Extract<
-  LiveTabResponse,
-  { type: "participantAudio" }
->;
 export type ChatMessage = NonNullable<SignalsData["chat"]>[number];
 
 /** A presentation's place in the tab, as fractions of the viewport. */
@@ -77,7 +73,7 @@ export type ToWatcher =
 export interface FromWatcher {
   revision: number;
   ended?: true;
-  data?: SignalsData | ParticipantAudioData;
+  data?: SignalsData;
 }
 
 /** One connected meeting tab. The call can outlive it and connect another. */

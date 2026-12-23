@@ -4,6 +4,7 @@ import type { ConnectedTab } from "./call-link";
 import { MeetingSource } from "./meeting-source";
 import { MeetingWays, type Current } from "./meeting-ways";
 import { afterPress, lostTab, type Standing, type Why } from "./meeting-words";
+import { OpenMeetings } from "./open-meetings";
 import { maybeSame } from "./window-details";
 
 /** People often join after pressing Start, so keep looking during the call. */
@@ -36,6 +37,7 @@ export class MeetingFinder {
     letGo: () => this.source.loseTab(),
     dropped: () => this.active && !this.working && this.look(),
   });
+  private readonly meetings = new OpenMeetings(this.line);
   private readonly ways: MeetingWays;
   private active = false;
   private offers = false;
@@ -63,7 +65,7 @@ export class MeetingFinder {
         events.changed();
       },
     });
-    this.ways = new MeetingWays(this.line, this.source);
+    this.ways = new MeetingWays(this.line, this.source, this.meetings);
   }
 
   /** Every fact behind what the person reads. */
@@ -100,9 +102,13 @@ export class MeetingFinder {
     const { lost, kind, known } = this.source;
     return lost && (kind === "tab" || !!known?.meeting);
   }
-  private get offered() {
+  /** Nothing is connected, and they may be asked about what is open. */
+  private get asks() {
     const free = !this.source.title || this.gaveUp;
-    return free && this.offers && !this.dismissed ? this.found : undefined;
+    return free && this.offers && !this.dismissed;
+  }
+  private get offered() {
+    return this.asks ? this.found : undefined;
   }
 
   /** The call started, went on, paused or ended. */
@@ -174,14 +180,15 @@ export class MeetingFinder {
       // Open for the whole call, so a click in the browser always works.
       await line.look();
       const { failed } = this;
-      if (failed && (await ways.open()) !== failed.open && current())
+      if (failed && (await this.meetings.all()) !== failed.open && current())
         this.failed = undefined;
       if (!current()) return;
       if (this.returns) await this.comeBack(current);
       else if (await ways.tabInstead(current)) return;
       else if (source.failing) await source.check();
-      if (current() && (!source.title || this.gaveUp))
-        await this.offer(current);
+      if (!current() || !this.asks) return;
+      const found = await this.meetings.offer(source.known);
+      if (current()) this.found = found;
     });
   }
   /**
@@ -195,11 +202,6 @@ export class MeetingFinder {
     if ((await this.ways.tab(known, current)) || !current()) return;
     if (last && (await this.ways.sameWindow(known, current))) return;
     if (current()) this.tries++;
-  }
-  private async offer(current: Current) {
-    if (!this.offers || this.dismissed) return;
-    const found = await this.ways.find();
-    if (current()) this.found = found;
   }
 
   async connect() {
@@ -217,7 +219,7 @@ export class MeetingFinder {
     });
   }
   private async fail(why: Why, current: Current) {
-    const open = await this.ways.open();
+    const open = await this.meetings.all();
     if (current()) this.failed = { why, open, state: this.source.state };
   }
   /** Pictures stay as they set them for a meeting they had already connected. */

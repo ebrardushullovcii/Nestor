@@ -16,9 +16,11 @@ const bridge = () => window.nestor.liveAssistant;
 type Attempt = ReturnType<typeof useAttempt>["attempt"];
 
 function suggestionNote(suggestion: LiveSuggestion) {
-  if (suggestion.mixed) return "two voices, check it";
-  if (suggestion.unclear) return "hard to hear, check it";
+  // What to do comes first: a narrow popup cuts the end of the line.
+  if (suggestion.mixed) return "check it, two voices";
+  if (suggestion.unclear) return "check it, hard to hear";
   if (suggestion.late) return "from a moment ago, captions were behind";
+  if (suggestion.typing) return "not sent, you were typing";
   if (suggestion.changed) return "they changed the question";
   if (suggestion.update) return ADDED;
   return suggestion.continued ? "updated" : undefined;

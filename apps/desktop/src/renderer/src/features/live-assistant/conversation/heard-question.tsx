@@ -86,15 +86,21 @@ export function HeardQuestion(props: {
               !props.text && "popup-short:hidden",
             )}
           >
-            <p className="min-w-0 flex-1 truncate text-xs">
-              <span className="font-semibold">{props.label}</span>
-              {props.note ? " · " + props.note : null}
-              {time ? (
-                <time dateTime={props.at} className="tabular-nums">
-                  {" · " + time}
-                </time>
-              ) : null}
-            </p>
+            <HintTip
+              content={[props.label, props.note, time]
+                .filter(Boolean)
+                .join(" · ")}
+            >
+              <p className="min-w-0 flex-1 truncate text-xs">
+                <span className="font-semibold">{props.label}</span>
+                {props.note ? " · " + props.note : null}
+                {time ? (
+                  <time dateTime={props.at} className="tabular-nums">
+                    {" · " + time}
+                  </time>
+                ) : null}
+              </p>
+            </HintTip>
             {props.aside}
             {clipped || open ? (
               <HintTip content={open ? "Show less" : "Show the whole question"}>

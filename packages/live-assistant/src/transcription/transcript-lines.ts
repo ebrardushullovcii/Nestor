@@ -5,28 +5,19 @@ import type { SoundSpan } from "./sound-backlog";
 import type { TranscribedChunk } from "./transcribed-chunk";
 
 export function speechLink(
-  result: Pick<
-    TranscribedChunk,
-    "chunk" | "mixed" | "utteranceId" | "recovered"
-  >,
+  { chunk }: Pick<TranscribedChunk, "chunk">,
   identify: () => string,
   services: LiveServices,
 ) {
-  const { chunk } = result;
   if (chunk.speaker !== "them") return { speaker: undefined, link: {} };
-  const speaker = result.mixed
-    ? { mixed: true as const }
-    : services.settings().questions.speakerNames
-      ? services.meeting?.speaker(chunk.startedAt, chunk.endedAt)
-      : undefined;
+  const speaker = services.settings().questions.speakerNames
+    ? services.meeting?.speaker(chunk.startedAt, chunk.endedAt)
+    : undefined;
   return {
     speaker,
     link: {
-      utteranceId: result.utteranceId ?? identify(),
+      utteranceId: identify(),
       ...(typeof speaker === "string" ? { speakerName: speaker } : {}),
-      ...(result.recovered?.speakerName
-        ? { speakerName: result.recovered.speakerName }
-        : {}),
     },
   };
 }
@@ -86,5 +77,4 @@ export function storeLine(
   services.store.appendLine(line);
   services.emit({ type: "line", line });
   if (chunk.speaker === "me") onOwn(line);
-  return line;
 }

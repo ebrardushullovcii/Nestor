@@ -7,7 +7,7 @@ import {
 } from "@nestor/ai-providers";
 import { listingFitPrefixFingerprint } from "@nestor/browser-agent";
 import { normalizeEmployerKey, speedLevelOf } from "@nestor/contracts";
-import { reportSelfLimitHit } from "@nestor/core";
+import { reportSelfLimitHit, yieldToEventLoop } from "@nestor/core";
 import {
   runTraceEnabled,
   traceEvent,
@@ -16,6 +16,7 @@ import {
 import { readFitCompanyApplicationHistory } from "@nestor/db/applications";
 import { createPreferencesStore, type JobStore } from "@nestor/db/job-store";
 import {
+  LISTING_FIT_SCORER_VERSION,
   fitContextFingerprint,
   fitContextInput,
   fitInputFingerprint,
@@ -344,9 +345,7 @@ export function createFitQueue(
 
   const judge = async (batch: FitBatch, prefixWasWarm: boolean) => {
     const jobs = batch.entries.map(({ job }) => job);
-    const forcedAtDispatch = new Set(
-      jobs.filter((job) => job.fitForceRescore).map((job) => job.id),
-    );
+    let forcedAtDispatch = new Set<number>();
     let release!: () => void;
     const flight = new Promise<void>((resolve) => {
       release = resolve;
@@ -361,9 +360,13 @@ export function createFitQueue(
     onProgress();
     let activePrefix: FitPrefix | undefined;
     try {
-      const { current, revision } = await liveContext().finally(() => {
-        readingContext--;
-      });
+      // Answers that land together start as many batches together. Each one's
+      // reads take a turn of their own, so the window can respond in between.
+      const { current, revision } = await yieldToEventLoop()
+        .then(liveContext)
+        .finally(() => {
+          readingContext--;
+        });
       if (signal.aborted) return;
       // An edit or active Apply wave can arrive while this batch is reading its
       // inputs, before the request is sent. Return its IDs to the queue without
@@ -383,10 +386,16 @@ export function createFitQueue(
       }
       // Drop any job that was shortlisted, moved, or queued for Apply while
       // liveContext() was awaiting so we never dispatch wasted fit_batch calls.
-      const stillEligibleJobs = jobs.filter((job) =>
-        eligible(deps.store.getJobForFit(job.id)),
-      );
+      const stillEligibleJobs = jobs.flatMap(({ id }) => {
+        const job = deps.store.getJobForFit(id);
+        return eligible(job) ? [job] : [];
+      });
       if (!stillEligibleJobs.length) return;
+      forcedAtDispatch = new Set(
+        stillEligibleJobs
+          .filter((job) => job.fitForceRescore)
+          .map((job) => job.id),
+      );
       const contextKey = fitContextFingerprint(current, settings?.note);
       const prefixKey = `${revision}:${listingFitPrefixFingerprint(fitWireContext(current))}`;
       lastPrefix = { revision, key: prefixKey };
@@ -413,12 +422,21 @@ export function createFitQueue(
       // from a change that left them as they were is not a reason to pay again.
       // Explicit user-requested re-scores (`fitForceRescore`) intentionally
       // bypass fingerprint reuse once so the model issues a fresh judgment.
+      // The fingerprint covers the rubric version, so a match also says which
+      // rubric made a judgment saved before the version was kept with it.
       const kept = stillEligibleJobs.flatMap((job) =>
         !job.fitForceRescore &&
         job.fit &&
         job.fitScore !== null &&
         job.fit.inputFingerprint === fingerprints.get(job.id)
-          ? [{ ...job.fit, contextFingerprint: contextKey, id: job.id }]
+          ? [
+              {
+                ...job.fit,
+                contextFingerprint: contextKey,
+                scorerVersion: LISTING_FIT_SCORER_VERSION,
+                id: job.id,
+              },
+            ]
           : [],
       );
       if (kept.length) {
@@ -484,6 +502,9 @@ export function createFitQueue(
         requests.signal.throwIfAborted();
         const newUpdates = updates.filter(({ id }) => !answered.has(id));
         if (!newUpdates.length) return;
+        // Saving is a turn of its own too, before the context is read, so
+        // nothing changes between that read and the write.
+        await yieldToEventLoop();
         // Keep a paid answer until the edits settle. If the final inputs
         // match, including after a reverted edit, it can still be reused.
         let latest: JobSearchContext;
@@ -539,6 +560,7 @@ export function createFitQueue(
               ...update,
               inputFingerprint: fingerprint,
               contextFingerprint: latestKey,
+              scorerVersion: LISTING_FIT_SCORER_VERSION,
             },
           ];
         });

@@ -9,8 +9,7 @@ export {
   listAudioApplications,
   captureApplicationAudio,
 } from "./call-audio";
-export { recoverOverlap } from "./overlap";
-export { createParakeetDecoder, transcribePair } from "./parakeet";
+export { createParakeetDecoder } from "./parakeet";
 export {
   meetingWindows,
   MeetingUnavailable,

@@ -1,4 +1,3 @@
-import { LIVE_TAB_AUDIO } from "@nestor/contracts";
 import type {
   LiveAssistantEvent,
   LiveAssistantSettings,
@@ -13,8 +12,6 @@ import { meetingSignals, speakerSamples } from "./meeting-signals";
 export type TabLabels = MeetingLabels & {
   /** The only other person in the call. */
   other?: string;
-  /** Marked as speaking at the same time. */
-  activePair?: readonly string[];
 };
 
 export interface MeetingListeners {
@@ -29,11 +26,6 @@ export function signalSettings({ questions, capture }: LiveAssistantSettings) {
   const speakerNames = questions.speakerNames && capture.systemAudio;
   return {
     speakerNames,
-    ...(speakerNames &&
-    questions.recoverOverlap &&
-    capture.application?.id === LIVE_TAB_AUDIO.id
-      ? { participantAudio: true }
-      : {}),
     detectSharing: questions.screenQuestions,
     meetingChat: questions.meetingChat,
     cropPresentation: questions.cropPresentation,
@@ -41,13 +33,6 @@ export function signalSettings({ questions, capture }: LiveAssistantSettings) {
     captionNames: speakerNames,
     visualSpeaker: false as const,
   };
-}
-
-function activePair(data: TabLabels, direct?: string[]) {
-  if (!data.mixed) return direct;
-  return meetingSignals(
-    (data.activePair ?? []).map((name) => "Speaking: " + name),
-  ).pair;
 }
 
 const named = (name: string | false | undefined) =>
@@ -76,7 +61,6 @@ function speakerLabel(data: TabLabels, options: LiveTabSettings) {
     /** Who said it, when they say something now. */
     voice: mixed ? { speaker: null } : voiceOf(data, explicit.speaker, caption),
     mixed,
-    pair: activePair(data, explicit.pair),
   };
 }
 
@@ -157,7 +141,6 @@ export class MeetingObserver {
       this.samples.push({
         ...signal.voice,
         mixed,
-        pair: signal.pair,
         time: this.lastSeen,
       });
     this.publish();

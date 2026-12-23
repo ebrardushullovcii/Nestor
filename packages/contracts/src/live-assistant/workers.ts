@@ -40,18 +40,3 @@ export const LiveSpeechWorkerOutputSchema = z.union([
 export type LiveSpeechWorkerOutput = z.infer<
   typeof LiveSpeechWorkerOutputSchema
 >;
-
-// A 12-second window at 16 kHz, plus packet alignment at either end.
-const voice = z
-  .custom<Float32Array>((value) => value instanceof Float32Array)
-  .refine((samples) => samples.length > 0 && samples.length <= 200000);
-export const LiveOverlapJobSchema = z.object({
-  folder,
-  model: z.string().min(1),
-  voices: z.array(voice).min(1).max(2),
-});
-export type LiveOverlapJob = z.infer<typeof LiveOverlapJobSchema>;
-export const LiveOverlapResultSchema = z.union([
-  z.tuple([]),
-  z.tuple([z.string(), z.string()]),
-]);
