@@ -9,10 +9,14 @@ import type {
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
 import { answerRoute } from "../settings/answer-route";
-import { activeShortcut, shortcutKeys } from "../settings/shortcut-labels";
+import {
+  ANSWER_NOW,
+  activeShortcut,
+  shortcutKeys,
+} from "../settings/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
 import { MoreMenu } from "./more-menu";
-import { ANSWER_NOW, AnswerIcon } from "../conversation/answer-icon";
+import { AnswerIcon } from "../conversation/answer-icon";
 import { questionWaits } from "../conversation/shown-turns";
 import { useLiveValue } from "../state/live-store";
 import { RestoreToolbar, StripColumn } from "./strip-window";

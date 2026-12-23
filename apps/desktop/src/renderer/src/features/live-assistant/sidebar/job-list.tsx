@@ -1,6 +1,6 @@
 import { CalendarDays, ChevronDown, ChevronRight } from "lucide-react";
 import { ActiveRound, JobRounds } from "./round-list";
-import { PastGroups, GroupLabel } from "../review/history-screen";
+import { PastGroups, GroupLabel } from "./past-calls";
 import { Button } from "@renderer/components/ui/button";
 import type { CallWorkspace } from "../state/use-call-workspace";
 import { dayKey } from "../schedule/schedule";
@@ -48,8 +48,9 @@ export function JobsTop({ nav }: { nav: JobNavigation }) {
 
 export function InterviewJobs(nav: JobNavigation) {
   const { schedule, selected } = nav;
-  const [closed, collapse] = useState<number>();
-  const expanded = closed === selected ? undefined : selected;
+  const shown = `${nav.opening} ${selected}`;
+  const [folded, fold] = useState<string>();
+  const expanded = folded === shown ? undefined : selected;
   const grouped = sections(schedule);
   return (
     <div className="grid min-w-0 gap-0.5">
@@ -63,7 +64,7 @@ export function InterviewJobs(nav: JobNavigation) {
                 nav={nav}
                 entry={entry}
                 expanded={entry.job.id === expanded}
-                collapse={collapse}
+                fold={() => fold(shown)}
               />
             ))}
           </section>
@@ -104,25 +105,23 @@ function JobGroup({
   nav,
   entry,
   expanded,
-  collapse,
+  fold,
 }: {
   nav: JobNavigation;
   entry: LiveInterviewEntry;
   expanded: boolean;
-  collapse: (job?: number) => void;
+  /** Closes the company until something is opened again. */
+  fold: () => void;
 }) {
   const { job } = entry;
   const Icon = expanded ? ChevronDown : ChevronRight;
   return (
-    <div className="grid min-w-0">
+    <div data-company className="grid min-w-0">
       <button
         type="button"
         aria-expanded={expanded}
         title={job.company + " · " + job.title}
-        onClick={() => {
-          collapse(expanded ? job.id : undefined);
-          if (!expanded) nav.open(entry);
-        }}
+        onClick={() => (expanded ? fold() : nav.open(entry))}
         className={cn(
           navRowVariants({ size: "job" }),
           expanded && "text-primary",

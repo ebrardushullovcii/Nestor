@@ -5,7 +5,7 @@ import { cva } from "class-variance-authority";
 import { cn } from "@renderer/lib/cn";
 import { formatDateTime } from "@renderer/lib/format-date";
 import type { JobNavigation } from "./job-list";
-import { SavedCall, MoreCalls } from "../review/history-screen";
+import { SavedCall, MoreCalls } from "./past-calls";
 import { useHistory } from "../review/use-history";
 import { entryKey, rowTime } from "../schedule/schedule";
 import { navRowVariants } from "../shell/nav-row";
@@ -92,7 +92,10 @@ export function JobRounds({
     nav.schedule.query,
   );
   const rows = timeline(nav, entry.job.id, history.sessions ?? []);
-  const list = useOpenRowInView(nav, !!history.sessions);
+  const list = useOpenRowInView(
+    nav.opening,
+    !!history.sessions || history.failed,
+  );
   return (
     <div
       ref={list}

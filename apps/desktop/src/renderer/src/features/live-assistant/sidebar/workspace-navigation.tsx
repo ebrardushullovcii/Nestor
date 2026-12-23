@@ -116,7 +116,7 @@ function RoundList({ rail, nav }: { rail: boolean; nav: JobNavigation }) {
         onSelect={() => nav.showDrawer(true)}
       />
       <Dialog
-        className="fixed left-0 top-0 h-dvh max-w-xs rounded-none overflow-y-auto bg-(--sidebar-bg)"
+        className="fixed left-0 top-0 h-dvh max-w-xs rounded-none overflow-y-auto scroll-pt-32 bg-(--sidebar-bg)"
         open={nav.drawer}
         title="Jobs and rounds"
         onClose={() => nav.showDrawer(false)}

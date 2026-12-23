@@ -24,17 +24,17 @@ function visibleAnswer(turn: LiveTurn): string {
   return turn.status === "streaming" && marker ? "" : turn.answer;
 }
 
-function StatusNote(props: TurnProps & { answer: string }) {
+const wentQuiet = ({ status, quiet }: LiveTurn) =>
+  status === "streaming" && !!quiet;
+
+/** Why there is no whole answer; below what there is, so the text stays put. */
+function StoppedNote(props: TurnProps) {
   const { turn } = props;
-  // Holds the first lines of the answer and its actions, so nothing moves when they arrive.
-  if (turn.status === "streaming" && !props.answer)
+  if (wentQuiet(turn))
     return (
-      <div className="min-h-19">
-        <p role="status" className={ANSWER_TEXT + " text-muted-foreground"}>
-          {turn.quiet ? "The model is taking long…" : "Answering…"}
-        </p>
-        {turn.quiet && !props.review ? <AnswerActions turn={turn} /> : null}
-      </div>
+      <p role="status" className="text-sm text-muted-foreground">
+        The model stopped here.
+      </p>
     );
   if (turn.status === "failed")
     return (
@@ -120,19 +120,35 @@ function TurnPin({
   );
 }
 
-/** An answer that stopped halfway must not look like a finished one. */
-function whatNow({ turn, review }: TurnProps) {
-  const stopped = turn.status === "streaming" && !!turn.quiet;
-  const over = turn.status === "done" || turn.status === "failed";
-  return { stopped, actions: !review && (over || stopped) };
+/** The model can be asked again: the answer is over, or went quiet. */
+const askable = ({ turn, review }: TurnProps) =>
+  !review &&
+  (turn.status === "done" || turn.status === "failed" || wentQuiet(turn));
+
+function NoAnswer(props: TurnProps) {
+  const { turn } = props;
+  const actions = askable(props) ? <AnswerActions turn={turn} /> : null;
+  if (turn.status !== "streaming")
+    return (
+      <>
+        <StoppedNote {...props} />
+        {actions}
+      </>
+    );
+  // Holds the first lines of the answer and its actions, so nothing moves when they arrive.
+  return (
+    <div className="min-h-19">
+      <p role="status" className={ANSWER_TEXT + " text-muted-foreground"}>
+        {turn.quiet ? "The model is taking long…" : "Answering…"}
+      </p>
+      {actions}
+    </div>
+  );
 }
 
 function Reply(props: TurnProps & { answer: string }) {
   const { turn, answer, review, older } = props;
   const pin = <TurnPin {...props} />;
-  const { stopped, actions } = whatNow(props);
-  if (!answer)
-    return actions && !stopped ? <AnswerActions turn={turn} /> : null;
   return (
     <div
       className={
@@ -142,12 +158,8 @@ function Reply(props: TurnProps & { answer: string }) {
       }
     >
       <ChatReply answer={answer}>
-        {stopped ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            The model stopped here.
-          </p>
-        ) : null}
-        {actions ? (
+        <StoppedNote {...props} />
+        {askable(props) ? (
           <AnswerActions turn={turn} answer={answer}>
             {pin}
           </AnswerActions>
@@ -173,8 +185,7 @@ function ChatTurn(props: TurnProps & { answer: string }) {
       className="group/turn grid min-w-0 scroll-mt-2 gap-2"
     >
       {props.asked ? null : <TurnQuestion {...props} />}
-      <StatusNote {...props} />
-      <Reply {...props} />
+      {props.answer ? <Reply {...props} /> : <NoAnswer {...props} />}
     </article>
   );
 }

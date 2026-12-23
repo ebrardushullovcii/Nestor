@@ -4,14 +4,14 @@ import { LIVE_INTERVIEWS } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { formatDate, formatDateTime } from "@renderer/lib/format-date";
-import type { JobNavigation } from "../sidebar/job-list";
+import type { JobNavigation } from "./job-list";
 import {
   NAV_ROW_DETAIL,
   NAV_ROW_TITLE,
   navRowVariants,
 } from "../shell/nav-row";
-import { useOpenRowInView } from "../sidebar/open-row";
-import { useHistory } from "./use-history";
+import { useOpenRowInView } from "./open-row";
+import { useHistory } from "../review/use-history";
 import { LoadingNote } from "../shell/loading-note";
 
 export function SavedCall({
@@ -145,7 +145,7 @@ export function PastGroups({
     nav.schedule.query,
   );
   const { groups, unlinked } = archived(nav, history.sessions ?? []);
-  const list = useOpenRowInView(nav, !!history.sessions);
+  const list = useOpenRowInView(nav.opening, !!history.sessions);
   if (nav.schedule.query && !nav.schedule.jobs.length && nothing(history))
     return (
       <p
@@ -162,6 +162,7 @@ export function PastGroups({
       {Array.from(groups, ([key, { job, calls }]) => (
         <details
           key={key}
+          data-company
           open={calls.some((call) => nav.reviewId === call.id) || undefined}
           className="group min-w-0"
         >

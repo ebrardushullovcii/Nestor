@@ -57,6 +57,7 @@ import {
   DOGFOOD_INVARIANTS,
   DOGFOOD_STATUSES,
   captureFullVisualEvidence,
+  recordLiveAssistantClip,
   captureOnboardingInitialEvidence,
   captureRealProfileRestingEvidence,
   closeElectronAppSafely,
@@ -1211,8 +1212,9 @@ function buildEvidenceManifest({
   pdfs,
   seedInfo,
   councilBriefPath = null,
+  liveAssistantClip = null,
 }) {
-  const clips = [];
+  const clips = liveAssistantClip ? [liveAssistantClip] : [];
   const metricsPath = path.join(clipsDir, "smoothness-metrics.json");
   if (existsSync(metricsPath)) {
     let metrics = null;
@@ -1667,6 +1669,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
   let dbBytes = 0;
   let seedInfo = null;
   let evidenceScreenshots = [];
+  let liveAssistantClip = null;
   let pdfEvidence = [];
   let gateWWorkflows = [];
   let screenTruthSummary = null;
@@ -1982,6 +1985,13 @@ export async function runDogfood(argv = process.argv.slice(2)) {
             }),
           )),
         );
+        if (!activeRunAreas || activeRunAreas.includes("live-assistant"))
+          liveAssistantClip = await timePhase("gateD_live", () =>
+            recordLiveAssistantClip({ app, page, clipsDir, dataDir }),
+          ).catch((error) => {
+            console.warn(`[dogfood] Live Assistant "clip": ${String(error).split("\n")[0]}`);
+            return null;
+          });
       } finally {
         activeClipDelayMs = 0;
       }
@@ -2378,6 +2388,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       pdfs: pdfEvidence,
       seedInfo,
       councilBriefPath,
+      liveAssistantClip,
     });
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
     const councilBriefMd = annotateCouncilBriefWithTruthStatus(

@@ -87,8 +87,8 @@ export function AnswerActions({
       retry={() => void run("retry")}
     >
       {failed ? (
-        <Button variant="ghost" size="xs" onClick={() => openSettings("model")}>
-          AI settings
+        <Button variant="link" size="xs" onClick={() => openSettings("model")}>
+          AI model settings
         </Button>
       ) : (
         <ModelSwitch />

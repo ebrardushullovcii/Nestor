@@ -5,7 +5,7 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import type { LiveViewState } from "../state/apply-live-event";
 import type { CallWorkspace } from "../state/use-call-workspace";
-import { SavedCalls } from "../review/history-screen";
+import { SavedCalls } from "../sidebar/past-calls";
 import { SessionReview } from "../review/session-review";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
 import { LinkCall } from "../prep/link-call";
@@ -41,7 +41,7 @@ export function CallScreens(props: Props) {
         <div
           hidden={!live}
           data-scroll-gutter="none"
-          className="min-h-0 flex-1 overflow-y-auto"
+          className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
         >
           <LiveCallView
             key={view.session.id}
@@ -53,7 +53,10 @@ export function CallScreens(props: Props) {
       ) : null}
       <SetupScreen {...props} />
       {tab === "review" && reviewed ? (
-        <div hidden={preparing} className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          hidden={preparing}
+          className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
+        >
           <SessionReview
             key={reviewed.id}
             sessionId={reviewed.id}
@@ -170,7 +173,7 @@ function SetupScreen({ view, workspace }: Props) {
     <div
       hidden={!visible}
       data-scroll-gutter="none"
-      className="min-h-0 flex-1 overflow-y-auto"
+      className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
     >
       <StartCallForm
         key={workspace.key}

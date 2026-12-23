@@ -75,13 +75,19 @@ export function PrepQuestions({
         {tools}
         {brief.chat?.length ? <ClearChat brief={brief} run={run} /> : null}
       </div>
+      {ready ? null : (
+        <p className="text-(length:--text-small) text-foreground-soft">
+          Practice and questions about the role need an AI model.
+        </p>
+      )}
       {asked.size ? <PrepResults brief={brief} /> : null}
       <PrepAsk brief={brief} ready={ready} ask={ask} />
-      <p className="text-(length:--text-small) text-foreground-soft">
-        {ready
-          ? `Saved here. Your AI receives ${brief.facts.job.id ? "the posting and " : ""}your call details.`
-          : "The prep chat needs an AI model."}
-      </p>
+      {ready ? (
+        <p className="text-(length:--text-small) text-foreground-soft">
+          Saved here. Your AI receives{" "}
+          {brief.facts.job.id ? "the posting and " : ""}your call details.
+        </p>
+      ) : null}
       {brief.error ? (
         <p role="alert" className="text-destructive">
           {brief.error}

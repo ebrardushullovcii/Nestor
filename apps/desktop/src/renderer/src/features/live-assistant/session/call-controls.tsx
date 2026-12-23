@@ -19,11 +19,15 @@ import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
-import { ANSWER_NOW, AnswerIcon } from "../conversation/answer-icon";
+import { AnswerIcon } from "../conversation/answer-icon";
 import { questionWaits } from "../conversation/shown-turns";
 import { answerRoute } from "../settings/answer-route";
 import { useOpenSettings } from "../settings/open-settings";
-import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
+import {
+  ANSWER_NOW,
+  activeShortcut,
+  shortcutHint,
+} from "../settings/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useAttempt } from "../shell/attempt";
 import { EndSession } from "./end-session";

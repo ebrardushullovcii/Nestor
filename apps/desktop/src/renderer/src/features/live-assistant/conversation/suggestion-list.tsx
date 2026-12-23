@@ -44,20 +44,11 @@ function CardButtons({
   dismissShortcut,
 }: { id: string; attempt: Attempt; edit: () => void } & SuggestionKeys) {
   return (
-    <div className="ml-auto flex shrink-0 items-center justify-end gap-1 pt-0.5 popup-tight:pt-0">
-      <HintTip content="Edit before answering">
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Edit question"
-          onClick={edit}
-        >
-          <Pencil />
-        </Button>
-      </HintTip>
+    // A hurried miss beside Answer must not throw the question away.
+    <div className="-ml-2 flex min-w-0 grow items-center gap-1 pt-0.5 popup-tight:pt-0">
       <HintTip content={shortcutHint("Dismiss", dismissShortcut)}>
         <Button
-          size="icon-xs"
+          size="icon-sm"
           variant="ghost"
           aria-label="Dismiss question"
           onClick={() => void attempt(() => bridge().dismissSuggestion(id))}
@@ -65,9 +56,20 @@ function CardButtons({
           <X />
         </Button>
       </HintTip>
+      <HintTip content="Edit before answering">
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label="Edit question"
+          onClick={edit}
+        >
+          <Pencil />
+        </Button>
+      </HintTip>
       <HintTip content={shortcutHint("Answer this question", sendShortcut)}>
         <Button
-          size="xs"
+          size="sm"
+          className="ml-auto"
           aria-label="Answer this question"
           onClick={() => void attempt(() => bridge().sendSuggestion({ id }))}
         >

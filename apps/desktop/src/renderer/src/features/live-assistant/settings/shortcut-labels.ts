@@ -125,6 +125,9 @@ export function shortcutHint(label: string, combo: string | null | undefined) {
     : label;
 }
 
+/** What the bar, the strip and the shortcut send: also words no card shows yet. */
+export const ANSWER_NOW = "Answer what they said so far";
+
 export function activeShortcut(
   view: Pick<LiveViewState, "settings" | "status">,
   action: LiveHotkeyAction,

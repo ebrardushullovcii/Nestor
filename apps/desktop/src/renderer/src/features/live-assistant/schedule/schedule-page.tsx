@@ -13,7 +13,7 @@ export function SchedulePage(props: OverviewProps) {
   const { day, setDay: select } = props.schedule;
   const { schedule } = props;
   return (
-    <div className="screen-scroll-area min-h-0 flex-1 overflow-y-auto p-4 pr-2">
+    <div className="screen-scroll-area min-h-0 flex-1 overflow-y-auto p-4 pr-2 scroll-edge-shadow [--scroll-edge-inset:1rem]">
       <div className="mx-auto grid min-w-0 max-w-472 gap-5">
         <PageHeader
           title="Schedule"

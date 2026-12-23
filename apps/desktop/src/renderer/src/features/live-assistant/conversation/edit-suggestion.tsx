@@ -67,11 +67,11 @@ export function EditSuggestion(props: {
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={onKeyDown}
       />
-      <div className="flex justify-end gap-1.5">
-        <Button type="button" size="xs" variant="ghost" onClick={props.onDone}>
+      <div className="flex justify-between gap-1.5">
+        <Button type="button" size="sm" variant="ghost" onClick={props.onDone}>
           Cancel
         </Button>
-        <Button type="button" size="xs" disabled={!draft.trim()} onClick={send}>
+        <Button type="button" size="sm" disabled={!draft.trim()} onClick={send}>
           <Sparkles />
           Answer
         </Button>
