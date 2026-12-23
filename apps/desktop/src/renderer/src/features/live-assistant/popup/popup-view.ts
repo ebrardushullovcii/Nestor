@@ -3,15 +3,14 @@ import type { CSSProperties } from "react";
 import type { LivePopupCommand, LivePopupView } from "@nestor/contracts";
 import { failureText } from "../shell/attempt";
 
-/** Docked beside the answers, wider where its buttons can be named, or a floating strip of its own. */
+/** A slim column of icons: beside the answers, or a window of its own. */
 export const toolbarVariants = cva(
-  "flex shrink-0 flex-col items-stretch gap-1 bg-secondary/50 px-1.5 py-2 [scrollbar-width:none]",
+  "flex w-11 shrink-0 flex-col items-center gap-1 py-2 [scrollbar-width:none]",
   {
     variants: {
       layout: {
-        floating: "w-22 overflow-y-auto",
-        docked:
-          "w-11 border-l border-(--surface-panel-border) [@media(min-width:400px)_and_(min-height:420px)]:w-22",
+        floating: "overflow-y-auto",
+        docked: "border-l border-(--surface-panel-border)",
       },
     },
     defaultVariants: { layout: "docked" },

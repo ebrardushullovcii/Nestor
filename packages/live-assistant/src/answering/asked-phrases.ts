@@ -1,4 +1,5 @@
 import type { Utterance } from "../transcription/their-phrases";
+import { soundsLikeRequest } from "../transcription/phrase-end";
 import { askedPart } from "./asked-words";
 
 /** More follows the words already asked. The recognizer may still change the last one. */
@@ -24,13 +25,11 @@ interface Cut {
   readonly text: string;
 }
 /** The latest words replace the ones that were on screen when it was asked. */
-const restAfter = (
-  { asked, text }: Cut,
-  after: string,
-): NonNullable<Utterance["rest"]> => ({
-  after,
-  ...(text ? { asked: text.replace(asked, () => after) } : {}),
-});
+const inFull = ({ asked, text }: Cut, words: string) =>
+  text ? text.replace(asked, () => words) : undefined;
+/** After a finished sentence, a whole question is a new one, not the rest. */
+const isNew = (after: string, text: string) =>
+  /[.?!]$/.test(after) && soundsLikeRequest(text);
 
 /** Phrases of which words went out, or were dismissed, before they were over. */
 export function askedPhrases() {
@@ -45,17 +44,20 @@ export function askedPhrases() {
       const words = wordsOf(whole(speech));
       const part = askedPart(wordsOf(before.asked), words);
       if (words.length - part < NEW_WORDS) return null;
+      const after = words.slice(0, part).join(" ");
+      const text = words.slice(part).join(" ");
+      const asked = isNew(after, text) ? undefined : inFull(before, after);
       return {
         ...speech,
-        text: words.slice(part).join(" "),
+        text,
         startedAt: before.within.heardAt,
-        rest: restAfter(before, words.slice(0, part).join(" ")),
+        rest: { after, ...(asked ? { asked } : {}) },
       };
     },
     /** The question that went out, in all the words of its phrase. */
     completed: (speech: Utterance) => {
       const before = cutIn(speech);
-      return before && restAfter(before, whole(speech)).asked;
+      return before && inFull(before, whole(speech));
     },
     add({ text }: Utterance, within: readonly Utterance[]) {
       const others = cuts.filter(

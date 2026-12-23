@@ -92,6 +92,7 @@ export function createLiveCaptions(
   return {
     resetMicrophone: connection.resetMicrophone,
     retry: connection.retry,
+    unread: connection.unread,
     push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
       if (chunk.bytes.byteLength === 3072) connection.push(engine, chunk);
     },
@@ -146,6 +147,7 @@ function captionConnection(
     },
     rest: () => stream?.rest(),
     retry: () => stream?.retry(),
+    unread: () => stream?.unread(),
     finish: () => stream?.finish(),
     /** Words still on their way are marked as missing. */
     stop() {

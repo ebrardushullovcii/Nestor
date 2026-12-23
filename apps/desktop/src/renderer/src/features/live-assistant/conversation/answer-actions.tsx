@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import type { LiveAnswerAction, LiveTurn } from "@nestor/contracts";
 import { questionParts } from "@nestor/live-assistant";
 import { Button } from "@renderer/components/ui/button";
+import { ModelSwitch } from "../models/model-switch";
 import { useOpenSettings } from "../settings/open-settings";
 import { AdjustAnswer } from "./adjust-answer";
 import { ReplyFooter } from "./chat-parts";
@@ -41,13 +42,13 @@ function useActions(turn: LiveTurn) {
 
 export type Actions = ReturnType<typeof useActions>;
 
-/** Try again, or go where a wrong key or model is put right. */
-function FailedActions(props: {
+/** Try again, or put right what kept the answer from coming. */
+function AskAgain(props: {
   busy: boolean;
   picture: boolean;
   retry: () => void;
+  children: ReactNode;
 }) {
-  const openSettings = useOpenSettings();
   return (
     <div className="flex flex-wrap items-center gap-1">
       <Button
@@ -59,14 +60,12 @@ function FailedActions(props: {
         <RefreshCw />
         Try again{props.picture ? " with the same picture" : ""}
       </Button>
-      <Button variant="ghost" size="xs" onClick={() => openSettings("model")}>
-        AI settings
-      </Button>
+      {props.children}
     </div>
   );
 }
 
-/** Copy, pin and adjust on one row under the answer. */
+/** Copy, pin and adjust on one row under the answer; before it began, another try. */
 export function AnswerActions({
   turn,
   answer,
@@ -78,26 +77,36 @@ export function AnswerActions({
 }) {
   const actions = useActions(turn);
   const { run, busy, error } = actions;
-  const action =
-    turn.status === "failed" ? (
-      <FailedActions
-        busy={busy}
-        picture={turn.attachments.length > 0}
-        retry={() => void run("retry")}
-      />
-    ) : (
-      <AdjustAnswer turn={turn} actions={actions} />
-    );
+  const openSettings = useOpenSettings();
+  const failed = turn.status === "failed";
+  const askAgain = failed || turn.status === "streaming";
+  const action = askAgain ? (
+    <AskAgain
+      busy={busy}
+      picture={turn.attachments.length > 0}
+      retry={() => void run("retry")}
+    >
+      {failed ? (
+        <Button variant="ghost" size="xs" onClick={() => openSettings("model")}>
+          AI settings
+        </Button>
+      ) : (
+        <ModelSwitch />
+      )}
+    </AskAgain>
+  ) : (
+    <AdjustAnswer turn={turn} actions={actions} />
+  );
   return (
     <div className="min-w-0 text-xs text-muted-foreground">
+      {/* A way out never waits for the mouse, as the footer does. */}
+      {askAgain || !answer ? action : null}
       {answer ? (
         <ReplyFooter answer={answer}>
           {children}
-          {action}
+          {askAgain ? null : action}
         </ReplyFooter>
-      ) : (
-        action
-      )}
+      ) : null}
       {error ? (
         <p role="alert" className="text-destructive">
           {error}

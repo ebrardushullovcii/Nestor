@@ -100,18 +100,19 @@ export class MeetingWindow {
   }
   list() {
     if (!this.session) throw new Error("Start a call first.");
-    return this.windows.read();
+    return this.windows.read(this.finder.tabs());
   }
   async tabAction(action: LiveMeetingTabAction) {
     if (action === "dismiss") this.finder.dismiss(false);
     else await this.finder.connect();
   }
   select(token: string | null) {
-    const target = token ? this.windows.find(token) : undefined;
-    if (!this.session || (token !== null && !target))
+    const choice = token ? this.windows.find(token) : undefined;
+    if (!this.session || (token !== null && !choice))
       throw new Error("Refresh meeting windows.");
-    if (target) this.finder.choose(target);
-    else this.finder.dismiss(true);
+    if (!choice) this.finder.dismiss(true);
+    else if ("tab" in choice) return this.finder.chooseTab(choice.tab);
+    else this.finder.choose(choice.window);
   }
   /** Another meeting, or whether this one can be seen. */
   private changed() {
@@ -136,7 +137,8 @@ export class MeetingWindow {
       this.tracker.stop();
       source.reset();
     }
-    this.tracker.sync(this.follow && sharing && !details.loading);
+    const shows = sharing && !details.loading && !source.failing;
+    this.tracker.sync(this.follow && shows);
     const { meeting, options } = say(
       { ...this.finder.standing(), namesRefused },
       { ...details, sharing, speaker },

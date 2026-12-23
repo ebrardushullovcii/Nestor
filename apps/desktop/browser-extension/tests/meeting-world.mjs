@@ -18,7 +18,7 @@ const FAKES = {
     export const meetingWindows = async (_, passive) => { await world.lag(); return world.list(passive, MeetingUnavailable); };
     export const meetingImage = async (_, target) => { const image = world.photo(target, MeetingUnavailable); await world.lag(); return image; };
     export const watchMeeting = (_, target, receive) => world.watch(target, receive);
-    export const lookedAtImage = undefined, recoverOverlap = undefined, unprotectWindowsCurrentUserData = undefined;`,
+    export const lookedAtImage = undefined, displayImage = undefined, unprotectWindowsCurrentUserData = undefined;`,
   "load-companion-relay": `export const loadCompanionRelay = async () => world.relay();`,
 };
 const fakes = {
@@ -208,10 +208,18 @@ export class World {
           { id: this.browser, updateRequired: this.extension !== "new" },
         ],
       }),
-      rpc: async () => {
-        this.asked.push("discover");
+      rpc: async (id, method, { command }) => {
+        this.asked.push(command.type);
         await this.wait(20);
         if (!this.extension) throw new Error("gone");
+        if (command.type === "list") {
+          if (this.extension !== "new")
+            throw new Error("Invalid meeting command.");
+          const open = this.tabs.filter((tab) => !tab.left);
+          return {
+            tabs: open.map(({ id, app, name: title }) => ({ id, app, title })),
+          };
+        }
         const counts = {};
         const seen = new Set();
         for (const tab of this.tabs) {
@@ -271,7 +279,7 @@ export class World {
     line?.receive({ type: "closed" });
     if (this.line === line) line.ended = true;
   }
-  connect(line, { app, lost }) {
+  connect(line, { app, lost, tab: chosen }) {
     const old = this.extension === "old";
     const same = (tab) => {
       const found = fingerprint(tab);
@@ -284,7 +292,10 @@ export class World {
     const [tab] = this.tabs
       .filter(
         (tab) =>
-          !tab.left && (!app || tab.app === app) && (old || !lost || same(tab)),
+          !tab.left &&
+          (!app || tab.app === app) &&
+          (chosen === undefined || tab.id === chosen) &&
+          (old || !lost || same(tab)),
       )
       .sort((a, b) => rank(b) - rank(a));
     if (!tab) throw new Error("No meeting tab.");
@@ -393,8 +404,9 @@ export class World {
   }
 }
 
+let tabIds = 1;
 export const tab = (name, extra) => ({
-  id: name + Math.random(),
+  id: tabIds++,
   app: /^zoom/i.test(name) ? "Zoom" : /^teams/i.test(name) ? "Teams" : "Meet",
   code: codeOf(name),
   name,

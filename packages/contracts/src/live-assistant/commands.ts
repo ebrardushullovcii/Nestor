@@ -1,5 +1,5 @@
 import type { LiveCoachingBridge } from "./coaching";
-import type { LiveMeetingTabAction } from "./meeting";
+import type { LiveMeetingTabAction, LiveMeetingWindow } from "./meeting";
 import type { LiveHistoryQuery, LiveOverview } from "./history";
 import type { LiveDiagnosticBridge } from "./diagnostics";
 import type { LiveSoundBridge } from "./sound";
@@ -14,11 +14,7 @@ import {
 } from "./interview";
 import { z } from "zod";
 import { NonEmptyStringSchema } from "../base";
-import type {
-  LiveMeetingWindow,
-  LiveAssistantEvent,
-  LiveAssistantState,
-} from "./events";
+import type { LiveAssistantEvent, LiveAssistantState } from "./events";
 import type { LiveJobLink, LiveSession, LiveSessionRecord } from "./session";
 import { LIVE_IMAGE_MAX_BYTES } from "./session";
 import type {
@@ -64,12 +60,15 @@ export const LivePopupCommandSchema = z.union([
         "expand",
         "settings",
         "menu",
+        "names",
         "end",
         "notes",
       ]),
     })
     .strict(),
   z.strictObject({ settings: LiveSettingsSectionSchema }),
+  /** Something is open in it that has to be readable, such as the opacity slider. */
+  z.strictObject({ solid: z.boolean() }),
   z.enum(["dim", "restore", "read"]),
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);

@@ -10,6 +10,8 @@ const PRE_ROLL = 12;
 /** About 20 MB for each side of the call. Past this the oldest part goes. */
 const KEEP_MS = 600_000;
 const DROP_MS = 30_000;
+/** Less is only the packet being read. */
+const BEHIND_MS = 400;
 
 const loud = ({ bytes }: Packet) => {
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -30,6 +32,10 @@ function spoken(packets: readonly Packet[]): SoundSpan | null {
 
 const isPacket = (item: Waiting): item is Packet => typeof item !== "string";
 
+/** How long ago the sound was made that is read next. */
+const behind = ([oldest]: readonly Packet[], now: number) =>
+  oldest ? Math.max(0, now - Date.parse(oldest.endedAt)) : 0;
+
 /** Quiet sound is kept only as the start of what may come. */
 function trimmed(packets: readonly Packet[], speaker: LiveSpeaker) {
   const own = packets.filter((packet) => packet.speaker === speaker);
@@ -43,6 +49,7 @@ function openPhrases() {
   const speaking = new Set<LiveSpeaker>();
   return {
     all: () => packets,
+    open: (speaker: LiveSpeaker) => speaking.has(speaker),
     begun: (speaker: LiveSpeaker) => void speaking.add(speaker),
     add(packet: Packet) {
       packets = [...packets, packet];
@@ -60,6 +67,33 @@ function openPhrases() {
       packets = [];
       speaking.clear();
     },
+  };
+}
+
+/** How far their sound has words. */
+function theirWords(
+  phrases: ReturnType<typeof openPhrases>,
+  unread: () => readonly Packet[],
+) {
+  let until = "";
+  const theirs = ({ speaker }: Packet) => speaker === "them";
+  return {
+    heard({ endedAt }: Packet) {
+      until = endedAt;
+    },
+    /** The end of their voice without words, once the words are behind. */
+    missing(this: void, now: number) {
+      if (behind(unread(), now) < BEHIND_MS) return undefined;
+      const left = [...phrases.all(), ...unread()]
+        .filter(theirs)
+        .filter(({ endedAt }) => endedAt > until);
+      return spoken(left)?.endedAt;
+    },
+    /** The words up to there are out, or nothing came of it. */
+    reach: (at: string) =>
+      until >= at ||
+      (!phrases.open("them") &&
+        !unread().some((packet) => theirs(packet) && packet.endedAt <= at)),
   };
 }
 
@@ -83,6 +117,11 @@ export function soundBacklog() {
   /** The engine finishes the phrases before a rest. */
   let resting = false;
   let waiting: Waiting[] = [];
+  const unread = () => [
+    ...(current ? [current] : []),
+    ...waiting.filter(isPacket),
+  ];
+  const words = theirWords(phrases, unread);
   function clear() {
     phrases.clear();
     waiting = [];
@@ -122,7 +161,9 @@ export function soundBacklog() {
       }
       return item;
     },
-    heard({ speaker }: Packet, final: boolean) {
+    heard(packet: Packet, text: string) {
+      const { speaker, endOfUtterance: final } = packet;
+      if (text && speaker === "them") words.heard(packet);
       if (!final) return phrases.begun(speaker);
       phrases.over(speaker);
       if (current?.speaker === speaker) currentFinal = true;
@@ -150,17 +191,9 @@ export function soundBacklog() {
       return packet ? spoken([...phrases.over(packet.speaker), packet]) : null;
     },
     /** Everything not final yet. */
-    left: () =>
-      spoken([
-        ...phrases.all(),
-        ...(current ? [current] : []),
-        ...waiting.filter(isPacket),
-      ]),
-    /** How long ago the sound was made that is read next. */
-    behindMs(now: number) {
-      const oldest = current ?? waiting.find(isPacket);
-      return oldest ? Math.max(0, now - Date.parse(oldest.endedAt)) : 0;
-    },
+    left: () => spoken([...phrases.all(), ...unread()]),
+    words,
+    behindMs: (now: number) => behind(unread(), now),
     clear,
   };
 }

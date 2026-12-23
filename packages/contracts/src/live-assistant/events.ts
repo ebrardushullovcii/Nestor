@@ -1,6 +1,6 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
 import type { LiveHotkeyConflict } from "./diagnostics";
-import type { LiveMeetingApp, LiveTabResponse } from "./meeting";
+import type { LiveTabResponse } from "./meeting";
 import type { LiveAnswerDraft, LiveImageInput } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveSound } from "./sound";
@@ -121,15 +121,6 @@ interface LiveMeetingOffer {
   /** Not the meeting this call was connected to. */
   readonly another?: boolean;
 }
-export interface LiveMeetingWindow {
-  readonly token: string;
-  readonly title: string;
-  readonly app?: string;
-  /** Set when the title names a meeting. */
-  readonly meeting?: LiveMeetingApp;
-  /** Stays above other windows, like a meeting's picture-in-picture. */
-  readonly floating?: boolean;
-}
 export type LiveMeetingDetails = Pick<
   Extract<LiveTabResponse, { type: "signals" }>,
   "presenter" | "chat" | "loading" | "shareId"
@@ -152,6 +143,18 @@ export interface LiveMeetingState extends LiveMeetingDetails {
 export interface LiveCurrentQuestion {
   readonly text: string;
   readonly card?: string;
+  /** Answer was pressed, and its answer is not on screen yet. */
+  readonly pressed?: boolean;
+}
+
+/** A question that is going out, until its answer is on screen. */
+export interface LiveComingAnswer {
+  /** The answer as it will begin, under the id it will have. */
+  readonly turn: LiveTurn;
+  /** The card it was on, whose place it takes. */
+  readonly card?: string;
+  /** It may turn out to need no answer. */
+  readonly unsure?: boolean;
 }
 
 /** What a window reads once before it applies events. */
@@ -173,11 +176,15 @@ export interface LiveAssistantState {
     settings?: boolean;
     /** The detached strip's menu is open, on this side of the strip. */
     menu?: "left" | "right";
+    /** The detached strip is pointed at and shows its buttons’ names, on this side. */
+    names?: "left" | "right";
     /** Shown inside the popup: settings without room beside it, ending the call, or the job notes. */
     panel?: "settings" | "end" | "notes";
   };
   readonly sound?: LiveSound;
   readonly currentQuestion?: LiveCurrentQuestion | null;
+  /** Oldest first. */
+  readonly coming?: readonly LiveComingAnswer[];
   readonly checklists?: LiveChecklists;
   readonly draft?: LiveAnswerDraft | null;
   readonly browsing?: LiveInterviewBrief | null;
@@ -235,6 +242,10 @@ export type LiveAssistantEvent =
   | {
       readonly type: "current-question";
       readonly question: LiveCurrentQuestion | null;
+    }
+  | {
+      readonly type: "coming";
+      readonly coming: readonly LiveComingAnswer[];
     }
   | { readonly type: "draft"; readonly draft: LiveAnswerDraft }
   | {

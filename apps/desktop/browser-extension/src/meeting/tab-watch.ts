@@ -67,8 +67,20 @@ async function meetingTabs() {
   return pages.filter((_, index) => calls[index]);
 }
 
-// Discovery discloses provider counts only. Never forward URLs, meeting codes,
-// window titles or browser tab identifiers to the renderer.
+/** For the person to choose from, only when they open that list: what each tab says on it. */
+export async function listed() {
+  const tabs = await meetingTabs();
+  return {
+    tabs: tabs.map(({ tab: { id, title = "" }, app }) => ({
+      id: id ?? -1,
+      app,
+      title: title.slice(0, 300),
+    })),
+  };
+}
+
+// Discovery by itself discloses provider counts only, never URLs, meeting codes
+// or titles.
 export async function candidates(): Promise<{
   counts: Partial<Record<MeetingApp, number>>;
 }> {
@@ -95,11 +107,12 @@ async function sameMeeting(
 }
 
 async function wantedTabs(
-  { app: only, lost }: WantedTab,
+  { app: only, lost, tab: chosen }: WantedTab,
   previous: number | undefined,
 ) {
   const tabs = (await meetingTabs())
     .filter(({ app }) => !only || app === only)
+    .filter(({ tab }) => chosen === undefined || tab.id === chosen)
     .map(({ tab }) => tab);
   if (!lost) return tabs;
   const same = await Promise.all(

@@ -1,4 +1,8 @@
-import { leftOpen, soundsLikeRequest } from "../transcription/phrase-end";
+import {
+  asksBefore,
+  leftOpen,
+  soundsLikeRequest,
+} from "../transcription/phrase-end";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 import type { Intent } from "./question-intent";
 import type { Question, Topic } from "./question-topics";
@@ -55,24 +59,48 @@ const joined = (before: string, text: string) => ({
   text: (before + " " + text).slice(-16000),
 });
 
-/** "Imagine a slow service." is for the next question, not the last one. */
-const cutOffSoon = (kind: Intent["kind"], text: string, gap: number) =>
-  kind === "wait" && gap <= CUT_OFF_MS && leftOpen(text);
+interface Between {
+  /** The person is answering it aloud. */
+  readonly answering: boolean;
+  /** Its answer is on screen. */
+  readonly seen: boolean;
+  /** The person has said something to it. */
+  readonly replied: boolean;
+}
 
-export function belongs(
-  topic: Topic,
-  speech: Utterance,
-  { kind, answering }: Intent & { answering: boolean },
-) {
-  if (speech.rest?.asked) return true;
-  if (topic.incomplete) return kind === "continue" || kind === "wait";
-  // A whole question stands on its own. Joined to an older one it would be
-  // answered about the wrong thing, with the wrong picture.
-  const whole = soundsLikeRequest(speech.text);
-  const adds = !whole && kind === "continue";
-  // Only words that change the task reach a person who is already answering.
-  if (adds || answering) return adds;
+/**
+ * A whole question stands on its own. Joined to an older one it would be
+ * answered about the wrong thing, with the wrong picture. In the same breath
+ * "Technical mistake you made." only sounds like one.
+ */
+const isWhole = ({ kind, replied }: Intent & Between, text: string) =>
+  soundsLikeRequest(text) || (kind === "new" && replied);
+
+/** Nobody has dealt with it yet. */
+const untouched = ({ seen, replied }: Between) => !seen && !replied;
+
+/** It is no addition, but said so soon after the question that it goes with it. */
+function saidWithIt(topic: Topic, speech: Utterance, on: Intent & Between) {
+  const { text } = speech;
+  const whole = isWhole(on, text);
+  const waits = on.kind === "wait";
   const gap = speechGapMs(topic.speech, speech);
-  if (gap <= SAME_BREATH_MS) return !topic.sent || !whole;
-  return !topic.sent && !whole && cutOffSoon(kind, speech.text, gap);
+  // Two questions in one breath go out as one. Once the first is dealt with,
+  // "Imagine a slow service." is for the next one.
+  if (gap <= SAME_BREATH_MS)
+    return untouched(on) || !(whole || (waits && !leftOpen(text)));
+  const cutOff = waits && !whole && leftOpen(text);
+  return cutOff && !topic.sent && gap <= CUT_OFF_MS;
+}
+
+export function belongs(topic: Topic, speech: Utterance, on: Intent & Between) {
+  const { kind, answering } = on;
+  if (speech.rest?.asked) return true;
+  // What they broke off behind a question that is dealt with, a new one leaves.
+  const over = !untouched(on) && asksBefore(topic.speech.text);
+  if (topic.incomplete && !(over && isWhole(on, speech.text)))
+    return kind === "continue" || kind === "wait";
+  const adds = kind === "continue" && !isWhole(on, speech.text);
+  // Only words that change the task reach a person who is already answering.
+  return adds || (!answering && saidWithIt(topic, speech, on));
 }

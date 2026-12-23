@@ -11,7 +11,7 @@ import {
 import { Switch } from "@renderer/components/ui/switch";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { Badge } from "@renderer/components/ui/badge";
-import { Download, Link2, Sparkles } from "lucide-react";
+import { Link2, Sparkles } from "lucide-react";
 
 import {
   SettingsRow,
@@ -26,7 +26,7 @@ import {
 
 /** What a setting costs or needs, shown beside its name. */
 interface SettingTag {
-  kind: "ai" | "download" | "needs";
+  kind: "ai" | "needs";
   label: string;
 }
 /** Sends extra requests to your AI provider, which may charge for them. */
@@ -37,7 +37,6 @@ export const needs = (what: string): SettingTag => ({
 });
 const tagLook = {
   ai: { Icon: Sparkles, variant: "default" },
-  download: { Icon: Download, variant: "outline" },
   needs: { Icon: Link2, variant: "secondary" },
 } as const;
 

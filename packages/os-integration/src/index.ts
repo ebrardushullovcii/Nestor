@@ -14,6 +14,7 @@ export {
   meetingWindows,
   MeetingUnavailable,
   meetingImage,
+  displayImage,
   lookedAtImage,
   takenShortcuts,
   watchMeeting,

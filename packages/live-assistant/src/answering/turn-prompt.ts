@@ -17,6 +17,8 @@ import type { createCallHistory } from "./call-history";
 export type CallHistory = ReturnType<typeof createCallHistory>;
 
 export interface AnswerAsk {
+  /** They see it already, and its answer keeps that id. */
+  readonly id?: string | undefined;
   /** About the answer with this place in the call. Newer ones are left alone. */
   readonly about?: number;
   readonly revision?: LiveAnswerAction;

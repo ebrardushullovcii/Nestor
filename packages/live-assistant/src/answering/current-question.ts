@@ -31,6 +31,12 @@ interface Sources {
   readonly waiting: () => Topic | undefined;
   /** The card of the phrase they are still in, and the words it holds. */
   readonly early: () => { speech: Utterance; card: string } | undefined;
+  /** Answer was pressed, and its answer is not on screen yet. */
+  readonly pressed: () => boolean;
+  /** Pressing Answer now would only be that press once more. */
+  readonly repeats: (now: CurrentQuestion) => boolean;
+  /** It is a question of its own, not more of the one before it. */
+  readonly alone: (speech: Utterance) => boolean;
   /** What they said that is not decided yet, oldest first. */
   readonly said: () => readonly Said[];
   readonly open: OpenPhrase["open"];
@@ -107,12 +113,17 @@ const heard = (last: Utterance | undefined, later: Shown["later"]): Shown =>
 const isNewer = (question: Question, card?: LiveSuggestion) =>
   !card || card.heardAt <= question.heardAt;
 
+/** They are asking something else by now. Its own card has it already. */
+const apart = (first: Utterance | undefined, from: Sources) =>
+  !!first && !samePhrase(first, from.early()?.speech) && from.alone(first);
+
 /** The newest question, before the words that are still coming. */
 function newest(from: Sources): Shown {
   const card = from.card();
   const held = from.held();
   const waiting = from.waiting();
   const later = coming(from);
+  if (apart(later[0], from)) return heard(undefined, later);
   if (held && isNewer(held, card)) return { ...alone(held, later), held };
   const own = !card || waiting?.card !== card.id;
   if (waiting && own && isNewer(waiting.speech, card))
@@ -149,10 +160,15 @@ export function currentQuestion(services: LiveServices, from: Sources) {
   let told = "null";
   let waits = false;
   function snapshot(): LiveCurrentQuestion | null {
-    const now = read(from);
-    if (!now) return null;
-    const { speech, card } = now;
-    return { text: speech.text, ...(card ? { card: card.id } : {}) };
+    const pressed = from.pressed();
+    const next = read(from);
+    const now = next && pressed && from.repeats(next) ? null : next;
+    if (!now && !pressed) return null;
+    return {
+      text: now?.speech.text ?? "",
+      ...(now?.card ? { card: now.card.id } : {}),
+      ...(pressed ? { pressed } : {}),
+    };
   }
   function tell() {
     waits = false;
@@ -162,13 +178,14 @@ export function currentQuestion(services: LiveServices, from: Sources) {
     told = next;
     services.emit({ type: "current-question", question });
   }
+  /** Told once everything that changes together has changed. */
+  function refresh() {
+    if (!waits) queueMicrotask(tell);
+    waits = true;
+  }
   return {
     read: () => read(from),
     snapshot,
-    /** Told once everything that changes together has changed. */
-    refresh: () => {
-      if (!waits) queueMicrotask(tell);
-      waits = true;
-    },
+    refresh,
   };
 }

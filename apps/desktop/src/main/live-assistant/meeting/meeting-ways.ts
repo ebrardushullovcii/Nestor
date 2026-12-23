@@ -1,4 +1,4 @@
-import type { LiveMeetingApp } from "@nestor/contracts";
+import type { LiveListedTab, LiveMeetingApp } from "@nestor/contracts";
 import type { MeetingTarget } from "@nestor/os-integration";
 import type { BrowserLine, OpenTab } from "./browser-line";
 import type { ConnectedTab } from "./call-link";
@@ -47,6 +47,16 @@ export class MeetingWays {
     const had = source.kind === "tab" && !source.lost;
     const instead = had && known && tab && maybeSame(known, tab);
     source.useWindow(target, { awaits: instead ? undefined : tab });
+  }
+  /** The tab they chose from the list. Never the one before when it fails. */
+  async listed({ id, app }: LiveListedTab, current: Current) {
+    this.line.release();
+    this.source.clear();
+    const tab = await this.line.connect({ app, tab: id });
+    if (!tab) return "tab-silent";
+    if (!current()) return void this.line.refuse(tab);
+    this.source.useTab(tab);
+    return this.prove(current);
   }
   /** The tab of this meeting and no other. */
   async tab(wanted: ConnectedTab, current: Current) {

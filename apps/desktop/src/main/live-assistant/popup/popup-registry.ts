@@ -4,9 +4,8 @@ import { setRendererHidden } from "../event-broadcast";
 import { createPopupLayer } from "./popup-layer";
 import {
   applyTo,
-  comeBack,
   createWindow,
-  load,
+  keepPage,
   type PopupKind,
 } from "./popup-native";
 type PopupSettings = LiveAssistantSettings["popup"];
@@ -63,8 +62,7 @@ export function createRegistry(deps: RegistryOptions) {
       entry.ready = true;
       sync(entry);
     });
-    comeBack(window, deps.currentDir, { kind, gaveUp: deps.gaveUp });
-    load(window, deps.currentDir, kind);
+    keepPage(window, deps.currentDir, { kind, gaveUp: deps.gaveUp });
     deps.changed();
     return window;
   }

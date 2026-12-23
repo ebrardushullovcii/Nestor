@@ -3,6 +3,7 @@ import { captionDelay } from "./caption-delay";
 import { engineFailures } from "./engine-failures";
 import { engineRun, type LaunchSpeech, type SpeechEvents } from "./engine-run";
 import { soundBacklog, type SoundSpan } from "./sound-backlog";
+import { unreadWords } from "./unread-words";
 
 export type SpeechStream = ReturnType<typeof speechEngine>;
 
@@ -55,6 +56,7 @@ type Events = SpeechEvents & {
  */
 export function speechEngine(launch: LaunchSpeech, events: Events) {
   const sound = soundBacklog();
+  const unread = unreadWords(sound, events);
   const failures = engineFailures();
   const delay = captionDelay(events.delay);
   const end = callEnd(close);
@@ -73,7 +75,7 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
     clearTimeout(retry);
     retry = undefined;
     engine = launched({
-      ...events,
+      ...unread.events,
       launch,
       sound,
       ending: end.begun,
@@ -129,6 +131,8 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
         close,
       },
     ),
+    /** For what they have said by now. Undefined when all its words are there. */
+    unread: unread.wait,
     /** The person asked; no more waiting for the next attempt. */
     retry: () => retry && start(),
     close,

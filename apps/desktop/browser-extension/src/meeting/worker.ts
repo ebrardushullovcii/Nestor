@@ -4,6 +4,7 @@ import {
   candidates,
   documentView,
   likelyMeeting,
+  listed,
   listen,
   update,
 } from "./tab-watch";
@@ -72,12 +73,13 @@ function badge({ tabId }: MeetingSession, text: string, title: string) {
   void chrome.action.setTitle({ tabId, title }).catch(() => {});
 }
 
-// The desktop can ask for "the meeting tab", never for a tab by URL or id, and
-// no meeting tab is added to Job Finder's debugger or groups.
+// The desktop can ask for "the meeting tab", or one of the listed meeting tabs,
+// never for any other page, and no meeting tab is added to Job Finder's debugger or groups.
 export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
   const { id } = request;
   const command = isJsonObject(request.command) ? request.command : undefined;
   if (command?.type === "discover") return candidates();
+  if (command?.type === "list") return listed();
   if (typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id))
     throw new Error("Invalid meeting.");
   if (command?.type === "arm") {

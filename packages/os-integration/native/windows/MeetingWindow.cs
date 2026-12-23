@@ -229,15 +229,11 @@ class MeetingWindow {
             display = new Rectangle(n[0], n[1], n[2], n[3]);
         }
         var window = LookedAt(host, display);
-        string app = null;
-        if (window != IntPtr.Zero) {
-            uint pid;
-            GetWindowThreadProcessId(window, out pid);
-            var known = Nestor.CallAudio.AppSource.List((int)host).FirstOrDefault(item => item.Pid == (int)pid);
-            if (known != null) app = known.Label;
-        }
-        // With no window there is only the desktop behind Nestor.
-        else window = GetShellWindow();
+        if (window == IntPtr.Zero) throw new Unavailable(3);
+        uint pid;
+        GetWindowThreadProcessId(window, out pid);
+        var known = Nestor.CallAudio.AppSource.List((int)host).FirstOrDefault(item => item.Pid == (int)pid);
+        var app = known == null ? null : known.Label;
         var head = new UTF8Encoding(false).GetBytes(Json.Serialize(new { app = app }) + "\n");
         Console.OpenStandardOutput().Write(head, 0, head.Length);
         Render(window, null);
@@ -253,6 +249,8 @@ class MeetingWindow {
                 CaptureLookedAt(UInt32.Parse(args[1]), args.Length > 2 ? args[2] : null);
                 return 0;
             }
+            // Asked for when there is no window: only the desktop is behind Nestor.
+            if (args[0]=="display") { Render(GetShellWindow(), null); return 0; }
             if (args[0]=="list" || args[0]=="passive") {
                 int host = args.Length > 1 ? Int32.Parse(args[1]) : 0;
                 var apps = Nestor.CallAudio.AppSource.List(host).ToDictionary(app => app.Pid);

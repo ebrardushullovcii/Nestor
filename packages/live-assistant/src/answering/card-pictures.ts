@@ -1,6 +1,13 @@
-import type { LiveSuggestionPictureInput } from "@nestor/contracts";
+import type {
+  LiveSuggestionPicture,
+  LiveSuggestionPictureInput,
+} from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
-import type { Pictures, QuestionPictures } from "./question-pictures";
+import {
+  inTime,
+  type Pictures,
+  type QuestionPictures,
+} from "./question-pictures";
 import type { Question } from "./question-topics";
 import type { Suggestions } from "./suggestions";
 
@@ -9,23 +16,17 @@ type Card = {
   readonly controller: AbortController;
   /** Reads the pictures from a window. */
   readonly id: string;
-  taken: Promise<Pictures>;
+  readonly since: number;
+  readonly taken: Promise<Pictures>;
   found?: Pictures;
 };
-/** A send never waits longer than this for a picture still being taken. */
-const SEND_WAIT_MS = 4000;
-
-const tooLate = () =>
-  new Promise<Pictures>((resolve) =>
-    setTimeout(
-      () =>
-        resolve({
-          images: [],
-          problem: { message: "The picture took too long." },
-        }),
-      SEND_WAIT_MS,
-    ),
-  );
+const onCard = (found: Pictures, id: string): LiveSuggestionPicture =>
+  found.images.length
+    ? { state: "ready", id }
+    : {
+        state: "missing",
+        ...(found.problem ?? { message: "No picture was taken." }),
+      };
 
 /** The picture each waiting question would send. */
 export function cardPictures(
@@ -52,23 +53,17 @@ export function cardPictures(
     const controller = new AbortController();
     const taken = wholeTab
       ? pictures.wholeTab()
-      : pictures.take(question, controller.signal);
-    const entry: Card = { question, controller, taken, id: services.newId() };
+      : pictures.take(question, controller.signal, "card");
+    const since = services.clock();
+    const id = services.newId();
+    const entry: Card = { question, controller, since, taken, id };
     cards.set(card, entry);
     suggestions.picture(card, { state: "taking" });
     void taken.then(
       (found) => {
         if (cards.get(card) !== entry) return;
         entry.found = found;
-        suggestions.picture(
-          card,
-          found.images.length
-            ? { state: "ready", id: entry.id }
-            : {
-                state: "missing",
-                ...(found.problem ?? { message: "No picture was taken." }),
-              },
-        );
+        suggestions.picture(card, onCard(found, id));
       },
       () => undefined,
     );
@@ -89,10 +84,11 @@ export function cardPictures(
       else add(id, entry.question, action === "whole-tab");
     },
     /** What to send with a card, or null when it needs no picture. */
-    async forSend(card: string): Promise<Pictures | null> {
+    forSend: async (card: string): Promise<Pictures | null> => {
       const entry = cards.get(card);
-      if (!entry) return null;
-      return entry.found ?? Promise.race([entry.taken, tooLate()]);
+      return entry
+        ? (entry.found ?? (await inTime(entry, services.clock())))
+        : null;
     },
     /** The meeting came back, changed or was disconnected. */
     refresh() {

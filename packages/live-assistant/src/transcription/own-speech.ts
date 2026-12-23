@@ -1,3 +1,5 @@
+import { isSmallTalk } from "../answering/question-intent";
+
 export interface OwnPhrase {
   readonly text: string;
   readonly startedAt: string;
@@ -15,7 +17,11 @@ export function ownSpeech() {
     hear({ text, startedAt, endedAt }: OwnPhrase) {
       const start = Date.parse(startedAt);
       const middle = (start + Date.parse(endedAt)) / 2;
-      const phrase = { start, middle, words: wordsIn(text) };
+      const phrase = {
+        start,
+        middle,
+        words: isSmallTalk(text) ? 0 : wordsIn(text),
+      };
       phrases = [...phrases, phrase].slice(-KEPT);
     },
     /**

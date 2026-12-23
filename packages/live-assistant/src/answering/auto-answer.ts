@@ -1,7 +1,6 @@
-import type { LiveTurn } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
-import type { AnswerRun } from "./answer-run";
 import type { Verdict } from "./answer-verdict";
+import { answersOnTheirWay } from "./answers-on-their-way";
 import {
   preparing,
   type Prepare,
@@ -12,15 +11,17 @@ import type { Question } from "./question-topics";
 
 /** They went on talking: an answer waits this long to see if it still fits. */
 const HOLD_MS = 4000;
+/** From their pause on, however fast the AI is: many go on after a second. */
+const SURE_MS = 1100;
 /** Unfinished words that nothing followed are answered as they are. */
 const UNFINISHED_MS = 2500;
 
 interface Held extends Prepared {
   readonly since: number;
-  verdict?: Verdict;
+  known?: Verdict;
 }
 
-interface Options extends PrepareDeps {
+interface Options extends Omit<PrepareDeps, "services"> {
   /** Something may be asked without the person now. */
   readonly automatic: () => boolean;
   /** It can't be answered on its own right now; let the person send it. */
@@ -29,60 +30,23 @@ interface Options extends PrepareDeps {
 }
 
 /** Milliseconds until this verdict may be acted on. */
-function remaining({ since, verdict }: Held, now: number, talking: number) {
-  const waited = now - since;
+function remaining(item: Held, now: number, talking: number) {
+  const { since, known, askedAt } = item;
   const heard = now - Math.max(since, talking);
   if (talking && heard < HOLD_MS) return HOLD_MS - heard;
-  return verdict === "wait" ? Math.max(0, UNFINISHED_MS - waited) : 0;
-}
-
-/** The person pressed Answer: the reply appears with its first words. */
-function pressedAnswer(shown: Options["shown"]) {
-  type Turn = Promise<LiveTurn | null | undefined>;
-  let taken: { item: Prepared; turn: Turn }[] = [];
-  async function show(item: Prepared) {
-    const run = await item.run;
-    const answers = (await run?.verdict) === "answer";
-    const left = taken.filter((one) => one.item !== item);
-    if (left.length === taken.length) return undefined;
-    taken = left;
-    if (run && answers) {
-      run.show();
-      shown(item.question);
-      return run.done;
-    }
-    item.drop();
-    return null;
-  }
-  return {
-    question: () => taken.at(-1)?.item.question,
-    drop() {
-      for (const { item } of taken) item.drop();
-      taken = [];
-    },
-    /**
-     * A second press gets the same answer. Null when the AI has none for it,
-     * undefined when it was asked some other way meanwhile.
-     */
-    turn: (item: Prepared | undefined): Turn => {
-      if (item) taken.push({ item, turn: show(item) });
-      return taken.at(-1)?.turn ?? Promise.resolve(null);
-    },
-  };
+  return known === "wait"
+    ? since + UNFINISHED_MS - now
+    : askedAt + SURE_MS - now;
 }
 
 /** The one reply that is written but not on screen yet. */
 function heldAnswer(
   services: LiveServices,
   prepare: Prepare,
-  on: {
-    readonly shown: Options["shown"];
-    readonly toCard: Options["toCard"];
-    readonly automatic: Options["automatic"];
-  },
+  on: Pick<Options, "shown" | "toCard" | "automatic">,
 ) {
   let held: Held | undefined;
-  const pressed = pressedAnswer(on.shown);
+  const others = answersOnTheirWay(on);
   /** When they started, or 0 while they are quiet. */
   let talking = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,64 +57,66 @@ function heldAnswer(
     item?.drop();
     return item;
   }
-  function show(item: Held, run: AnswerRun) {
-    held = undefined;
-    run.show();
-    on.shown(item.question);
-  }
   function hold(next: Prepared) {
     const item: Held = { ...next, since: services.clock() };
-    const left = release();
-    // Nobody saw an answer to it, and the new one does not ask it again.
-    if (left && !next.question.text.includes(left.question.text))
-      on.toCard(left.question);
+    const before = held;
     held = item;
-    void next.run.then(async (run) => {
-      const verdict = await run?.verdict;
+    item.appear();
+    // A question of its own leaves the one before to its own answer.
+    if (before && !next.question.text.includes(before.question.text))
+      others.leave(before);
+    else before?.drop();
+    void next.verdict.then((verdict) => {
       if (held !== item) return;
-      if (!run || !verdict) return giveUp();
-      item.verdict = verdict;
+      if (!verdict) return toCard();
+      item.known = verdict === "late" ? "answer" : verdict;
       advance();
     });
   }
-  function giveUp() {
+  function toCard() {
     const item = release();
     if (item) on.toCard(item.question);
   }
   function advance() {
     clearTimeout(timer);
     const item = held;
-    if (!item?.verdict) return;
-    const { question, verdict } = item;
+    if (!item?.known) return;
+    const { id, question, known: verdict } = item;
     const again =
       verdict === "wait" || (verdict === "look" && !question.visual);
-    if (again && !on.automatic()) return giveUp();
+    if (again && !on.automatic()) return toCard();
     if (verdict === "look" && !question.visual)
-      return hold(prepare({ ...question, visual: true }));
+      return hold(prepare({ ...question, visual: true }, { id }));
     const ms = remaining(item, services.clock(), talking);
     if (ms > 0) timer = setTimeout(advance, ms + 20);
     else if (verdict === "ignore") release();
-    else if (verdict === "wait") hold(prepare(question, "suggestion"));
+    else if (verdict === "wait")
+      hold(prepare(question, { id, trigger: "suggestion" }));
     else
       void item.run.then((run) => {
-        if (held === item && run) show(item, run);
+        if (held !== item || !run) return;
+        held = undefined;
+        others.onScreen(item, run);
       });
   }
   return {
     current: () => held,
     hold,
-    giveUp,
+    giveUp: () => {
+      others.giveUp();
+      toCard();
+    },
     release,
     talking: (active: boolean) => {
       talking = active ? talking || services.clock() : 0;
       if (!active) advance();
     },
-    pressed,
+    others,
     /** No more waiting to see if they go on. */
     now: () => {
       const item = held;
       held = undefined;
-      return pressed.turn(item);
+      return others.press(item);
     },
   };
 }
@@ -162,20 +128,28 @@ function heldAnswer(
  * answer on screen stays: more words get one of their own, below it.
  */
 export function autoAnswer(services: LiveServices, options: Options) {
-  const prepare = preparing(options);
-  let early: Prepared | undefined;
-  const { current, pressed, hold, giveUp, release, talking, now } = heldAnswer(
+  const prepare = preparing({ ...options, services });
+  /** `joins`: the place of the question it was added to. */
+  let early: (Prepared & { joins: string | undefined }) | undefined;
+  const { current, others, hold, giveUp, release, talking, now } = heldAnswer(
     services,
     prepare,
     options,
   );
-  /** Joined to a question nobody has seen an answer to, it adds to nothing. */
-  function whole(question: Question): Question {
-    const held = current()?.question;
-    return held && question.text.startsWith(held.text)
-      ? { ...question, update: held.update }
-      : question;
+  /** The question it goes on with, while nobody has seen an answer to that. */
+  function grows({ text }: Question) {
+    const held = current();
+    return held && text.startsWith(held.question.text) ? held : undefined;
   }
+  /** Joined to such a question, it adds to nothing. */
+  function whole(question: Question): Question {
+    const before = grows(question)?.question;
+    return before ? { ...question, update: before.update } : question;
+  }
+  /** What they see as one question stays one while it grows. */
+  const ask = (question: Question) =>
+    prepare(whole(question), { id: grows(question)?.id });
+  const newest = () => current() ?? others.newest();
   function dropEarly() {
     early?.drop();
     early = undefined;
@@ -187,25 +161,32 @@ export function autoAnswer(services: LiveServices, options: Options) {
   return {
     /** Not shown yet, so whatever follows can still join it. */
     waiting: () => current()?.question,
-    /** The same, or on its way because the person pressed Answer. */
-    unseen: () => current()?.question ?? pressed.question(),
+    /** The same, or one that waits only for its first words. */
+    unseen: () => newest()?.question,
+    /** The AI has it, so its answer is on its way. */
+    asked: () => newest()?.asked() ?? false,
     /** The model says the sentence is not finished. */
-    unfinished: () => current()?.verdict === "wait",
+    unfinished: () => current()?.known === "wait",
     /** They may still go on; work already starts on what they said. */
     prepare: (question: Question) => {
       dropEarly();
-      if (!options.answers.textProblem()) early = prepare(whole(question));
+      if (options.answers.textProblem()) return;
+      early = { ...ask(question), joins: grows(question)?.id };
     },
-    /** They finished, and it needs an answer. */
+    /** They finished it, so they see that it is on its way. */
+    expect: () => early?.appear(),
+    /** It needs an answer. */
     accept: (question: Question) => {
       const ready = early;
       early = undefined;
       const same =
         ready?.question.text === question.text &&
-        ready.question.visual === question.visual;
+        ready.question.visual === question.visual &&
+        // An answer that came on screen meanwhile keeps its place.
+        ready.joins === grows(question)?.id;
       if (ready && same) return hold(ready);
       ready?.drop();
-      hold(prepare(whole(question)));
+      hold(ask(question));
     },
     /** They went on, and the person sees to it: no answer comes for its beginning. */
     instead: (question: Question) => {
@@ -225,12 +206,12 @@ export function autoAnswer(services: LiveServices, options: Options) {
     taken: (question: Question) => {
       dropEarly();
       if (current()?.question === question) release();
-      pressed.drop();
+      others.taken(question);
     },
     /** Also the one the person asked for. */
     stop: () => {
       clear();
-      pressed.drop();
+      others.drop();
     },
   };
 }

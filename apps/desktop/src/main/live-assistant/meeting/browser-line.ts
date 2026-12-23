@@ -1,5 +1,7 @@
 import {
   LiveTabCountsSchema,
+  LiveTabListSchema,
+  type LiveListedTab,
   type LiveMeetingApp,
   type LiveTabCounts,
 } from "@nestor/contracts";
@@ -93,13 +95,26 @@ export class BrowserLine {
         if (!this.link) await this.connectLine(relay);
         if (!here()) return;
         const command = { type: "discover" };
-        const found = await relay.rpc(id, "meeting.control", { command }, 2000);
+        const found = await relay.rpc(id, "meeting.control", { command }, 1000);
         counts = LiveTabCountsSchema.parse(found.counts);
       }
     } catch {
       // Offline, or an older Companion. The meeting window still works.
     }
     if (here()) Object.assign(this, { counts, missing });
+  }
+  /** Every meeting tab by its title. None without the extension, or with an older one. */
+  async tabs(): Promise<readonly LiveListedTab[]> {
+    const { browser: id } = this;
+    if (!id || !this.link || !this.open()) return [];
+    try {
+      const relay = await loadCompanionRelay();
+      const command = { type: "list" };
+      const found = await relay.rpc(id, "meeting.control", { command }, 1000);
+      return LiveTabListSchema.parse(found.tabs);
+    } catch {
+      return [];
+    }
   }
   /** Another browser was paired, so the tab of this one is gone. */
   private leave() {

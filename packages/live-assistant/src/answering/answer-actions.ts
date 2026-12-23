@@ -9,6 +9,11 @@ import type { SessionController } from "../session/session-controller";
 import type { AnswerPipeline, AnswerAsk } from "./answer-pipeline";
 import { questionParts } from "./question-parts";
 
+const gone = () =>
+  new Error(
+    "The picture for this answer is no longer kept. Take a new screenshot to ask again.",
+  );
+
 // Only the latest failed vision request is repeatable. No screenshot is
 // taken on retry and the image payload never enters history.
 export function failedRequests() {
@@ -18,19 +23,29 @@ export function failedRequests() {
   let generation = 0;
   let saved: { id: string; images: readonly LiveImageInput[] } | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  function clear() {
-    generation++;
+  function forget() {
     clearTimeout(timeout);
     saved = undefined;
   }
+  /** Also those of answers still being written. */
+  function clear() {
+    generation++;
+    forget();
+  }
   return {
     clear,
+    forget,
     reset() {
       clear();
       revisions.clear();
     },
     revision: (id: string) => revisions.get(id),
     generation: () => generation,
+    /** Not with a picture from before they were cleared. */
+    allowed(ask: AnswerAsk, version: number) {
+      if (ask.images.length && generation !== version) throw gone();
+      return ask;
+    },
     remember(turn: LiveTurn, ask: AnswerAsk, version: number) {
       if (turn.status !== "failed") return;
       if (ask.revision) revisions.set(turn.id, ask.revision);
@@ -41,15 +56,13 @@ export function failedRequests() {
         images.reduce((n, i) => n + i.bytes.byteLength, 0) > 12 * 1024 * 1024
       )
         return;
+      forget();
       saved = { id: turn.id, images };
-      timeout = setTimeout(clear, 90000);
+      timeout = setTimeout(forget, 90000);
     },
     read(turn: LiveTurn) {
       if (!turn.attachments.length) return [];
-      if (saved?.id !== turn.id)
-        throw new Error(
-          "The original image expired. Attach it again or take a new screenshot.",
-        );
+      if (saved?.id !== turn.id) throw gone();
       return saved.images;
     },
   };
@@ -90,6 +103,8 @@ export function runAnswerAction(
   deps: {
     services: LiveServices;
     answers: AnswerPipeline;
+    /** The same question with what was added since, when it is on screen. */
+    again: (turn: LiveTurn) => Promise<LiveTurn> | null;
   },
 ): Promise<LiveTurn> {
   const request = LiveAnswerActionSchema.parse(input);
@@ -103,10 +118,15 @@ export function runAnswerAction(
     );
   if (request.action !== "retry")
     return deps.answers.ask(revision(request, turn));
-  if (turn.status !== "failed")
-    throw new Error("Only failed answers can be retried.");
   const original = deps.answers.retry.revision(turn.id);
   if (original) return runAnswerAction(original, session, deps);
+  const grown = deps.again(turn);
+  if (grown) return grown;
+  // The AI may never begin, or stop halfway.
+  const instead = deps.answers.again(turn.id);
+  if (instead) return instead;
+  if (turn.status !== "failed")
+    throw new Error("Only failed answers can be retried.");
   return deps.answers.ask({
     question: turn.question,
     about: turn.seq,

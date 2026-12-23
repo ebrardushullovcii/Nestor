@@ -242,7 +242,11 @@ export function ResumeAddSectionControl(props: {
         </div>
       ) : null}
 
-      <form className="grid min-w-0 gap-2.5" onSubmit={submitCustom}>
+      <form
+        className="grid min-w-0 gap-2.5"
+        data-unsaved-text={customTitle.trim() ? "edited" : undefined}
+        onSubmit={submitCustom}
+      >
         <div className="grid min-w-0 gap-2 sm:grid-cols-2">
           <Field className="min-w-0">
             <FieldLabel htmlFor={titleId}>Custom section title</FieldLabel>

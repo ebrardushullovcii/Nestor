@@ -51,6 +51,10 @@ const problems: Record<Why, LiveSightProblem> = {
     fix: "allow-access",
   },
   access: { message: "Couldn’t read the meeting window.", fix: "reconnect" },
+  slow: {
+    message:
+      "Pictures of the meeting take too long right now. Nestor keeps trying.",
+  },
   unavailable: {
     message: "Couldn’t take a picture of the meeting window.",
     fix: "reconnect",

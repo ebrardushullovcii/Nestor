@@ -1,19 +1,13 @@
+import type { LiveListedTab } from "@nestor/contracts";
 import type { MeetingTarget } from "@nestor/os-integration";
 import { BrowserLine, type OpenTab } from "./browser-line";
 import type { ConnectedTab } from "./call-link";
 import { MeetingSource } from "./meeting-source";
 import { MeetingWays, type Current } from "./meeting-ways";
 import { afterPress, lostTab, type Standing, type Why } from "./meeting-words";
+import { NextLook } from "./next-look";
 import { OpenMeetings } from "./open-meetings";
 import { maybeSame } from "./window-details";
-
-/** People often join after pressing Start, so keep looking during the call. */
-const LOOK_MS = 8000;
-/** A meeting that couldn't be seen is tried again this often. */
-const RETRY_MS = 5000;
-/** A reload takes a moment, a browser update or restart up to half a minute. */
-const BACK_MS = [600, 1000, 1500, 2000, 3000];
-const LATER_MS = 6000;
 
 type SourceEvents = ConstructorParameters<typeof MeetingSource>[0];
 interface FinderEvents extends SourceEvents {
@@ -43,11 +37,7 @@ export class MeetingFinder {
   private offers = false;
   private round = 0;
   private working = false;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  /** When that timer was set to go off, to bring it forward but never back. */
-  private due = 0;
-  /** Looked for the lost meeting this often. */
-  private tries = 0;
+  private readonly next = new NextLook(() => this.look());
   private connecting = false;
   private found: Standing["offered"];
   /** "Not now" and "Stop using it" count for the whole call. */
@@ -95,7 +85,7 @@ export class MeetingFinder {
   }
   /** Looked for in vain, or it can't be told from others, so another may be offered. */
   private get gaveUp() {
-    return this.source.lost && (!this.returns || this.tries >= BACK_MS.length);
+    return this.source.lost && (!this.returns || this.next.gaveUp);
   }
   /** A lost tab can be found again, and a window only by its meeting code. */
   private get returns() {
@@ -115,11 +105,11 @@ export class MeetingFinder {
   run(active: boolean) {
     this.stop();
     this.active = active;
-    this.tries = 0;
+    this.next.tries = 0;
     if (active) this.look();
   }
   private settle() {
-    this.tries = 0;
+    this.next.tries = 0;
     this.found = undefined;
   }
   forget() {
@@ -140,8 +130,7 @@ export class MeetingFinder {
     else if (this.active) this.look();
   }
   private stop() {
-    clearTimeout(this.timer);
-    this.due = 0;
+    this.next.stop();
     this.working = this.connecting = false;
     this.line.cancel();
     return ++this.round;
@@ -162,26 +151,16 @@ export class MeetingFinder {
   }
   private plan() {
     if (!this.active || this.working) return;
-    const { source, tries } = this;
-    const wait = this.returns
-      ? (BACK_MS[tries] ?? LATER_MS)
-      : source.failing
-        ? RETRY_MS
-        : LOOK_MS;
-    const due = Date.now() + wait;
-    if (this.due && this.due <= due) return;
-    clearTimeout(this.timer);
-    this.due = due;
-    this.timer = setTimeout(() => this.look(), wait);
+    const { returns, source, next } = this;
+    next.plan(returns ? "lost" : source.failing ? "failing" : "nothing");
   }
   private look() {
     void this.work(async (current) => {
       const { line, source, ways } = this;
       // Open for the whole call, so a click in the browser always works.
       await line.look();
-      const { failed } = this;
-      if (failed && (await this.meetings.all()) !== failed.open && current())
-        this.failed = undefined;
+      const open = this.failed && (await this.meetings.all());
+      if (current() && this.failed?.open !== open) this.failed = undefined;
       if (!current()) return;
       if (this.returns) await this.comeBack(current);
       else if (await ways.tabInstead(current)) return;
@@ -198,24 +177,40 @@ export class MeetingFinder {
   private async comeBack(current: Current) {
     const { known } = this.source;
     if (!known) return;
-    const last = this.tries >= BACK_MS.length - 1;
     if ((await this.ways.tab(known, current)) || !current()) return;
-    if (last && (await this.ways.sameWindow(known, current))) return;
-    if (current()) this.tries++;
+    if (this.next.lastTry && (await this.ways.sameWindow(known, current)))
+      return;
+    if (current()) this.next.tries++;
   }
 
   async connect() {
     if (!this.active) throw new Error("Resume your call first.");
     if (this.connecting) return;
-    await this.work(async (current) => {
+    const { offered, ways } = this;
+    const { known } = this.source;
+    await this.pressed(
+      (current) => ways.press(offered, current),
+      () => this.allow(known, !!offered),
+    );
+  }
+  tabs = () => this.line.tabs();
+  /** One of those, for certain. */
+  chooseTab = (tab: LiveListedTab) =>
+    this.pressed(
+      (current) => this.ways.listed(tab, current),
+      () => this.events.chosen(),
+    );
+  private pressed(
+    way: (current: Current) => Promise<Why | undefined>,
+    connected: () => void,
+  ) {
+    return this.work(async (current) => {
       this.connecting = true;
       this.failed = undefined;
       this.events.changed();
-      const { offered, ways, source } = this;
-      const { known } = source;
-      const why = await ways.press(offered, current);
+      const why = await way(current);
       if (why) await this.fail(why, current);
-      else if (current()) this.allow(known, !!offered);
+      else if (current()) connected();
     });
   }
   private async fail(why: Why, current: Current) {

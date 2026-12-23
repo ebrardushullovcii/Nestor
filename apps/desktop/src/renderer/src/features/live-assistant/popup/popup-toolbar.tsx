@@ -1,31 +1,26 @@
-import {
-  Camera,
-  CircleStop,
-  Ellipsis,
-  Minus,
-  Pause,
-  Play,
-  Sparkles,
-} from "lucide-react";
+import { Camera, CircleStop, Ellipsis, Minus, Pause, Play } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useRef, useState } from "react";
-import type { LiveHotkeyAction, LivePopupView } from "@nestor/contracts";
+import { useRef, useState, type ComponentProps } from "react";
+import type {
+  LiveAssistantState,
+  LiveHotkeyAction,
+  LivePopupView,
+} from "@nestor/contracts";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
 import { answerRoute } from "../settings/answer-route";
-import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
+import { activeShortcut, shortcutKeys } from "../settings/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
 import { MoreMenu } from "./more-menu";
-import { RestoreToolbar, StripStatus, ToolbarGrip } from "./strip-window";
+import { AnswerIcon } from "../conversation/answer-icon";
+import { RestoreToolbar, StripColumn } from "./strip-window";
 import { StripButton } from "./strip-button";
-import { popupAttempt, popupCommand, toolbarVariants } from "./popup-view";
+import { popupAttempt, popupCommand } from "./popup-view";
 
 type Props = {
   /** The strip is a window of its own. */
   floating: boolean;
-  collapsed: boolean;
-  /** The floating strip's menu is open, on this side of it. */
-  menu: "left" | "right" | undefined;
+  layout: LiveAssistantState["toolbar"];
   view: Pick<LiveViewState, "settings" | "session" | "status" | "ending">;
   appearance: LivePopupView;
 };
@@ -38,68 +33,76 @@ function useStrip({ view }: Props) {
     addScreenshot: () =>
       popupAttempt(() => window.nestor.liveAssistant.addScreenshot()),
     shortcut,
-    hint: (label: string, action: LiveHotkeyAction) =>
-      shortcutHint(label, shortcut(action)),
+    keys(action: LiveHotkeyAction) {
+      const combo = shortcut(action);
+      return combo ? shortcutKeys(combo).join(" ") : undefined;
+    },
   };
 }
 type Strip = ReturnType<typeof useStrip>;
+type Shown = {
+  strip: Strip;
+  names: ComponentProps<typeof StripButton>["names"];
+};
 
 /** The call: take a picture, get an answer, pause. */
-function CallButtons({ strip, ...props }: Props & { strip: Strip }) {
-  const { floating, view } = props;
+function CallButtons({ strip, names, view }: Pick<Props, "view"> & Shown) {
   const paused = view.session?.status === "paused";
+  const both = strip.keys("screenshot_and_answer");
   return (
     <>
       <StripButton
         icon={Camera}
-        name="Screenshot"
         label="Add a screenshot to the chat box"
-        hint={
-          "Adds a picture of your screen to the chat box. " +
-          strip.hint("Answer it right away", "screenshot_and_answer")
-        }
-        floating={floating}
+        tip={both ? <ScreenshotTip keys={both} /> : undefined}
+        names={names}
         onClick={strip.addScreenshot}
       />
       <StripButton
         look="main"
-        icon={Sparkles}
-        name="Answer"
+        icon={AnswerIcon}
         label="Answer now"
-        hint={strip.hint("Answer what they said so far", "answer_now")}
-        floating={floating}
+        shortcut={strip.keys("answer_now")}
+        names={names}
         disabled={!answerRoute(view.status, view.session?.interview).ready}
         onClick={() => strip.run("answer_now")}
       />
       <StripButton
         icon={paused ? Play : Pause}
-        name={paused ? "Resume" : "Pause"}
         label={paused ? "Resume listening" : "Pause listening"}
         aria-pressed={paused}
-        hint={strip.hint(
-          paused ? "Resume listening" : "Pause listening",
-          "toggle_pause",
-        )}
-        floating={floating}
+        shortcut={strip.keys("toggle_pause")}
+        names={names}
         onClick={() => strip.run("toggle_pause")}
       />
     </>
   );
 }
 
-function More({ strip, ...props }: Props & { strip: Strip }) {
-  const { floating, collapsed, appearance } = props;
+/** Its shortcut does more than the button, so it says what. */
+function ScreenshotTip({ keys }: { keys: string }) {
+  return (
+    <>
+      Add a screenshot to the chat box
+      <span className="block text-xs text-muted-foreground">
+        {keys} also answers it
+      </span>
+    </>
+  );
+}
+
+function More({ strip, names, ...props }: Props & Shown) {
+  const { floating, layout, appearance } = props;
   const [open, setOpen] = useState(false);
   const chosen = useRef(false);
   const button = (
     <StripButton
       icon={Ellipsis}
-      name="More"
       label="More popup actions"
       aria-haspopup="menu"
-      aria-expanded={floating ? !!props.menu : open}
-      hint="Job notes, dim, move and settings"
-      floating={floating}
+      aria-expanded={floating ? !!layout?.menu : open}
+      tip="Notes, dimming, layout and settings"
+      names={names}
       {...(floating ? { onClick: () => popupCommand("menu") } : {})}
     />
   );
@@ -125,7 +128,7 @@ function More({ strip, ...props }: Props & { strip: Strip }) {
         >
           <MoreMenu
             {...strip}
-            collapsed={collapsed}
+            collapsed={!!layout?.collapsed}
             detached={false}
             appearance={appearance}
             close={(picked) => {
@@ -140,47 +143,39 @@ function More({ strip, ...props }: Props & { strip: Strip }) {
 }
 
 export function PopupToolbar(props: Props) {
-  const { floating, menu, collapsed, appearance } = props;
+  const { floating, appearance, view } = props;
+  const menu = floating ? props.layout?.menu : undefined;
   const strip = useStrip(props);
   if (floating && appearance === "click-through") return <RestoreToolbar />;
+  const names = floating ? (props.layout?.names ?? "none") : undefined;
+  const shown: Shown = { strip, names };
   return (
     <>
-      <aside
-        aria-label="Popup controls"
-        role="toolbar"
-        aria-orientation="vertical"
-        className={cn(
-          toolbarVariants({ layout: floating ? "floating" : "docked" }),
-          menu === "left" && "order-last",
-        )}
-      >
-        {floating ? <ToolbarGrip /> : null}
-        {collapsed ? <StripStatus /> : null}
-        <fieldset disabled={!!props.view.ending} className="contents">
-          <CallButtons {...props} strip={strip} />
+      <StripColumn floating={floating} layout={props.layout}>
+        <fieldset disabled={!!view.ending} className="contents">
+          <CallButtons {...shown} view={view} />
         </fieldset>
-        <div className="min-h-1 flex-1" />
+        <div className="flex-1" />
         <StripButton
           icon={Minus}
-          name="Hide"
           label="Hide popup"
-          hint={strip.hint("Hide the popup", "toggle_popup")}
-          floating={floating}
+          shortcut={strip.keys("toggle_popup")}
+          names={names}
           onClick={() => strip.run("toggle_popup")}
         />
-        <More {...props} strip={strip} />
+        <More {...props} {...shown} />
+        <hr className="my-1 w-6 shrink-0 border-(--surface-panel-border)" />
         <StripButton
           look="end"
           icon={CircleStop}
-          name="End"
           label="End call"
-          hint="End the call and save it"
-          floating={floating}
-          disabled={!!props.view.ending}
+          tip="End the call and save it"
+          names={names}
+          disabled={!!view.ending}
           onClick={() => popupCommand("end")}
         />
-      </aside>
-      {floating && menu ? (
+      </StripColumn>
+      {menu ? (
         <div
           className={cn(
             "min-w-0 flex-1 overflow-y-auto border-(--surface-panel-border)",
@@ -189,7 +184,7 @@ export function PopupToolbar(props: Props) {
         >
           <MoreMenu
             {...strip}
-            collapsed={collapsed}
+            collapsed={!!props.layout?.collapsed}
             detached
             appearance={appearance}
             close={() => popupCommand("menu")}

@@ -24,6 +24,8 @@ export interface CallAudio {
   /** Words still on their way are marked as missing. */
   readonly stop: () => void;
   readonly retry: () => void;
+  /** Until what they have said by now is read. Undefined when it is. */
+  readonly unread: () => Promise<void> | undefined;
 }
 
 interface CallAudioDeps {
@@ -115,6 +117,7 @@ export function createCallAudio(
     },
     resetMicrophone: () => captions.resetMicrophone(),
     retry: captions.retry,
+    unread: captions.unread,
     ending: () => ending,
     async finish(finishCapture) {
       ending = true;

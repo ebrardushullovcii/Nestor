@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { AnswerActions } from "./answer-actions";
 import { LIVE_NO_ANSWER_MARKER, type LiveTurn } from "@nestor/contracts";
@@ -25,29 +24,18 @@ function visibleAnswer(turn: LiveTurn): string {
   return turn.status === "streaming" && marker ? "" : turn.answer;
 }
 
-const SLOW_MS = 10_000;
-
-/** Holds the first lines of the answer and its actions, so nothing moves when they arrive. */
-function Waiting() {
-  const [slow, setSlow] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setSlow(true), SLOW_MS);
-    return () => clearTimeout(timer);
-  }, []);
-  return (
-    <p
-      role="status"
-      className={ANSWER_TEXT + " min-h-19 text-muted-foreground"}
-    >
-      {slow ? "Still waiting for your AI provider…" : "Answering…"}
-    </p>
-  );
-}
-
-function StatusNote(props: { turn: LiveTurn; answer: string }) {
+function StatusNote(props: TurnProps & { answer: string }) {
   const { turn } = props;
+  // Holds the first lines of the answer and its actions, so nothing moves when they arrive.
   if (turn.status === "streaming" && !props.answer)
-    return <Waiting key={turn.id} />;
+    return (
+      <div className="min-h-19">
+        <p role="status" className={ANSWER_TEXT + " text-muted-foreground"}>
+          {turn.quiet ? "The model is taking long…" : "Answering…"}
+        </p>
+        {turn.quiet && !props.review ? <AnswerActions turn={turn} /> : null}
+      </div>
+    );
   if (turn.status === "failed")
     return (
       <p role="alert" className="text-sm text-destructive">
@@ -57,7 +45,7 @@ function StatusNote(props: { turn: LiveTurn; answer: string }) {
   if (turn.status === "cancelled")
     return (
       <p className="text-xs text-muted-foreground">
-        Stopped for a newer question.
+        Stopped for a newer answer.
       </p>
     );
   return null;
@@ -122,12 +110,19 @@ function TurnPin({
   );
 }
 
+/** An answer that stopped halfway must not look like a finished one. */
+function whatNow({ turn, review }: TurnProps) {
+  const stopped = turn.status === "streaming" && !!turn.quiet;
+  const over = turn.status === "done" || turn.status === "failed";
+  return { stopped, actions: !review && (over || stopped) };
+}
+
 function Reply(props: TurnProps & { answer: string }) {
   const { turn, answer, review, older } = props;
   const pin = <TurnPin {...props} />;
-  const actions =
-    !review && (turn.status === "done" || turn.status === "failed");
-  if (!answer) return actions ? <AnswerActions turn={turn} /> : null;
+  const { stopped, actions } = whatNow(props);
+  if (!answer)
+    return actions && !stopped ? <AnswerActions turn={turn} /> : null;
   return (
     <div
       className={
@@ -137,6 +132,11 @@ function Reply(props: TurnProps & { answer: string }) {
       }
     >
       <ChatReply answer={answer}>
+        {stopped ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            The model stopped here.
+          </p>
+        ) : null}
         {actions ? (
           <AnswerActions turn={turn} answer={answer}>
             {pin}
@@ -155,7 +155,7 @@ function Reply(props: TurnProps & { answer: string }) {
 }
 
 function ChatTurn(props: TurnProps & { answer: string }) {
-  const { turn, answer } = props;
+  const { turn } = props;
   return (
     <article
       data-turn-id={turn.id}
@@ -163,7 +163,7 @@ function ChatTurn(props: TurnProps & { answer: string }) {
       className="group/turn grid min-w-0 scroll-mt-2 gap-2"
     >
       {props.asked ? null : <TurnQuestion {...props} />}
-      <StatusNote turn={turn} answer={answer} />
+      <StatusNote {...props} />
       <Reply {...props} />
     </article>
   );

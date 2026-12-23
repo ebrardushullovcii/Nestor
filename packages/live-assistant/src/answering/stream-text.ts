@@ -32,7 +32,7 @@ export function streamText(
     if (signal.aborted) return;
     const current = state.read();
     if (restart) {
-      const turn = { ...current, answer: "" };
+      const turn = { ...current, answer: "", quiet: false };
       state.write(turn);
       if (state.visible()) services.emit({ type: "turn", turn });
       return;

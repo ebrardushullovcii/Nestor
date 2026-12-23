@@ -13,7 +13,7 @@ export function MeetingMessages({
   return (
     <details className="min-w-0 text-xs">
       <summary className="cursor-pointer text-muted-foreground">
-        Meeting chat · Add to draft
+        Last messages in the meeting chat
       </summary>
       <div className="mt-1 grid max-h-32 overflow-auto">
         {messages.map(({ text, author }, index) => {
@@ -23,7 +23,9 @@ export function MeetingMessages({
           return (
             <HintTip
               key={index}
-              content={full ? "Shorten your draft first" : "Add to draft"}
+              content={
+                full ? "Shorten your question first" : "Add to the chat box"
+              }
             >
               <button
                 type="button"

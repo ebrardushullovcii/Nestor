@@ -16,6 +16,7 @@ import type { LiveHotkeyAction, LivePopupView } from "@nestor/contracts";
 import { Kbd, KbdGroup } from "@renderer/components/ui/kbd";
 import { shortcutKeys } from "../settings/shortcut-labels";
 import { popupCommand, popupSend } from "./popup-view";
+import { useSolidPopup } from "./use-popup-view";
 
 interface Item {
   label: string;
@@ -96,6 +97,7 @@ interface MenuProps {
 export function MoreMenu(props: MenuProps) {
   const { close } = props;
   const menu = useRef<HTMLDivElement>(null);
+  useSolidPopup();
   useEffect(() => {
     menu.current?.querySelector("button")?.focus();
   }, []);

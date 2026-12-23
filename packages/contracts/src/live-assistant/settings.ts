@@ -169,11 +169,11 @@ const HotkeySettingsSchema = z.object({
   dismiss_suggestion: AcceleratorSchema.default("Alt+Shift+D"),
 });
 
-/** Below this, answers stop being readable over a bright meeting. */
-export const LIVE_MIN_OPACITY = 60;
+/** The person decides how much they see. This only keeps the popup findable. */
+export const LIVE_MIN_OPACITY = 10;
 const PopupSettingsSchema = z.object({
   /** Always applies, also to the window in use. */
-  opacity: z.number().int().min(LIVE_MIN_OPACITY).max(100).default(100),
+  opacity: z.number().int().min(LIVE_MIN_OPACITY).max(100).default(85),
   dimOpacity: z.number().int().min(20).max(100).default(42),
   autoDim: z.boolean().default(false),
   showOnStart: z.boolean().default(true),

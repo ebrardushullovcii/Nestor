@@ -24,8 +24,8 @@ export function PopupSettings({
       detail="The small window with your answers during a call, and the notes you pin from it."
     >
       <SettingRow
-        label="Opacity"
-        hint="Always applies, so you can see the meeting behind it."
+        label="Popup opacity"
+        hint="Lower lets you see the meeting through all of it."
       >
         <OpacitySlider
           label="Popup opacity"
@@ -62,7 +62,7 @@ export function PopupSettings({
         />
         <SettingRow
           label="Dimmed opacity"
-          hint="How faint it gets when dimmed, by itself or from the popup’s menu."
+          hint="How faint it gets when dimmed, by itself or from the popup’s menu. Never stronger than the popup opacity."
         >
           <OpacitySlider
             label="Dimmed opacity"

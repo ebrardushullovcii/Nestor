@@ -83,7 +83,7 @@ function migrate(database: DatabaseSync, filePath: string): void {
 /** Opens (and creates or migrates) the private Live Assistant database. */
 export function openLiveAssistantDatabase(filePath: string): DatabaseSync {
   mkdirSync(path.dirname(filePath), { recursive: true });
-  const database = new DatabaseSync(filePath);
+  const database = new DatabaseSync(filePath, { timeout: 5_000 });
   try {
     if (process.platform !== "win32") chmodSync(filePath, 0o600);
     database.exec(
@@ -110,5 +110,15 @@ export function inTransaction<T>(
   } catch (error) {
     database.exec("ROLLBACK");
     throw error;
+  }
+}
+
+/** One state of the file for several reads, also while another program writes. */
+export function readTogether<T>(database: DatabaseSync, read: () => T): T {
+  database.exec("BEGIN");
+  try {
+    return read();
+  } finally {
+    database.exec("COMMIT");
   }
 }

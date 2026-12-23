@@ -6,6 +6,7 @@ import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
 import { autoAnswer } from "./auto-answer";
 import { capturePriority } from "./capture-priority";
 import { cardPictures } from "./card-pictures";
+import type { ComingAnswers } from "./coming-answers";
 import { localIntent } from "./question-intent";
 import { questionPictures, withPictures } from "./question-pictures";
 import type { CurrentQuestion } from "./current-question";
@@ -22,10 +23,12 @@ export function visualQuestion(
     answers,
     suggestions,
     awake,
+    coming,
   }: {
     answers: AnswerPipeline;
     suggestions: Suggestions;
     awake: () => boolean;
+    coming: ComingAnswers;
   },
   on: {
     /** The automatic answer became a card. */
@@ -53,6 +56,7 @@ export function visualQuestion(
   const automatic = () => mode() === "automatic" && awake() && !priority.busy();
   const auto = autoAnswer(services, {
     answers,
+    coming,
     pictures,
     awake,
     automatic,
@@ -97,7 +101,7 @@ export function visualQuestion(
       const scope = now.scope ?? cue.scope;
       return withPictures(
         ask,
-        await pictures.take({ ...speech, scope }, signal),
+        await pictures.take({ ...speech, scope }, signal, "press"),
       );
     },
   };

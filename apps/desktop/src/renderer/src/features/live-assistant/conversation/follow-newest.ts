@@ -54,13 +54,18 @@ function paintEdges(pane: HTMLElement, place: ReturnType<typeof restingPlace>) {
  * Shows the start of the newest answer under its question and holds it there
  * while text streams in, so the reader never chases moving words. Someone who
  * scrolled away to read is left alone, and `behind` says there is a new answer.
- * So is an answer they may be reading out when more words came by themselves.
+ * So is an answer they may be reading out when more words came by themselves,
+ * or something came that may need no answer.
  */
-export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
+export function useFollowNewest(
+  list: Pane,
+  newest: LiveTurn | undefined,
+  unsure: boolean,
+) {
   const [behind, setBehind] = useState(false);
   const view = useRef({
     following: true,
-    /** Not moving for this one: it only adds to the answer they may be saying. */
+    /** Not moving for this one: they may be saying the answer before it. */
     held: false,
     atEnd: true,
     placed: 0,
@@ -68,7 +73,8 @@ export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
   });
   const id = newest?.id;
   const mine = newest?.trigger === "typed" || newest?.trigger === "screenshot";
-  const added = !!newest?.update && newest.trigger === "detected_question";
+  const waits =
+    unsure || (!!newest?.update && newest.trigger === "detected_question");
 
   const settle = useCallback(() => {
     const pane = list.current;
@@ -92,10 +98,10 @@ export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
 
   useLayoutEffect(() => {
     const state = view.current;
-    state.held = added;
+    state.held = waits;
     if (mine || state.atEnd) state.following = true;
     settle();
-  }, [mine, added, settle]);
+  }, [mine, waits, settle]);
 
   useEffect(() => {
     const pane = list.current;

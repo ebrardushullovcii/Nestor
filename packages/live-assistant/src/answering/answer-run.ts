@@ -2,6 +2,7 @@ import type { LiveTurn } from "@nestor/contracts";
 import { isoAt, type LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import { readVerdict, type Verdict } from "./answer-verdict";
+import { quietModel } from "./quiet-model";
 import { answered, settled, streamText } from "./stream-text";
 import { requestAnswer, type CallHistory, type TurnRun } from "./turn-prompt";
 
@@ -16,6 +17,8 @@ interface RunDeps {
 export interface AnswerRun {
   readonly verdict: Promise<Verdict>;
   readonly done: Promise<LiveTurn>;
+  /** As far as it is written. */
+  readonly read: () => LiveTurn;
   readonly show: () => LiveTurn;
   /** Stops it. A shown answer keeps the words it has. */
   readonly stop: () => void;
@@ -34,13 +37,18 @@ export function answerRun(
   let over = false;
   let decide: (verdict: Verdict) => void;
   const verdict = new Promise<Verdict>((resolve) => (decide = resolve));
+  const quiet = quietModel(() => {
+    current = { ...current, quiet: true };
+    if (visible) services.emit({ type: "turn", turn: current });
+  });
 
   const onText = streamText(services, signal, {
     started,
     visible: () => visible,
     read: () => current,
     write(next) {
-      current = next;
+      current = { ...next, quiet: false };
+      quiet.listen(current.answer);
       const known = readVerdict(current.answer);
       if (known) decide(known);
     },
@@ -48,11 +56,13 @@ export function answerRun(
   function finish(turn: LiveTurn) {
     if (over) return;
     over = true;
-    current = { ...turn, totalMs: services.clock() - started };
+    quiet.over();
+    current = { ...turn, quiet: false, totalMs: services.clock() - started };
     decide(current.status === "failed" ? "failed" : verdictOf(current));
     if (visible) deps.finished(current);
   }
   async function write() {
+    quiet.listen("");
     try {
       const { session, history } = deps;
       const answer = await requestAnswer(services, run, {
@@ -70,6 +80,7 @@ export function answerRun(
   return {
     verdict,
     done: write(),
+    read: () => current,
     show() {
       if (visible) return current;
       visible = true;

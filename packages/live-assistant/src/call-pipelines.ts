@@ -40,6 +40,7 @@ export function callPipelines(
     own,
     session: session.current,
     ending: () => audio.ending(),
+    unread: () => audio.unread(),
   });
   const sound = soundHealth(services, {
     session: session.current,
@@ -67,6 +68,7 @@ export function callPipelines(
     checklists: parts.snapshot(),
     sound: sound.current(),
     currentQuestion: flow.currentQuestion(),
+    coming: flow.coming.list(),
     suggestions: suggestions.list(),
   });
   return {
@@ -121,12 +123,16 @@ export function callActions(
   { services, session }: { services: LiveServices; session: SessionController },
   deps: LiveAssistantDeps,
 ) {
+  let connected = false;
   return {
     suggestionPicture: (input) =>
       flow.changePicture(LiveSuggestionPictureInputSchema.parse(input)),
     meetingChanged: () => {
       flow.sourceChanged();
-      if (!services.meeting?.selected()) answers.retry.clear();
+      const before = connected;
+      connected = !!services.meeting?.selected();
+      // Pictures of a meeting that was closed aren't sent any more.
+      if (before && !connected) answers.retry.clear();
     },
     receiveAudio(chunk) {
       sound.hear(chunk);
@@ -172,6 +178,8 @@ export function callActions(
         const card = suggestions.list().find((s) => s.text === question);
         if (card) flow.dismiss(card.id);
       },
+      caughtUp: () => audio.unread(),
+      coming: flow.coming,
       reserve: (given) => flow.reserve(given),
     }),
   } satisfies Partial<LiveAssistant>;
@@ -182,6 +190,6 @@ function expireRetry(
   { changed, visualChange }: { changed: boolean; visualChange: boolean },
   patch: LiveAssistantSettingsPatch,
 ) {
-  if (changed || visualChange || patch.speechContext || patch.answer)
-    answers.retry.clear();
+  // Another model is a way to try again, with the same picture.
+  if (changed || visualChange || patch.speechContext) answers.retry.clear();
 }

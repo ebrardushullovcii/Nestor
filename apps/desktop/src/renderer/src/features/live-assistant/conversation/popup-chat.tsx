@@ -9,6 +9,7 @@ import {
   MessageScrollerViewport,
 } from "@renderer/components/ui/message-scroller";
 import type {
+  LiveComingAnswer,
   LiveSuggestion,
   LiveTranscriptLine,
   LiveTurn,
@@ -27,6 +28,7 @@ import { PassedQuestion, withPassed } from "./passed-question";
 import { SuggestionList, useQuestionInUse } from "./suggestion-list";
 import { TurnCard } from "./turn-card";
 import { useFollowNewest } from "./follow-newest";
+import { useShownTurns } from "./shown-turns";
 import { QuestionRail } from "./question-rail";
 import { ShortcutNotice } from "../popup/shortcut-notice";
 
@@ -44,17 +46,19 @@ const speakerOf = (turn: LiveTurn, lines: readonly LiveTranscriptLine[]) =>
 /** Questions and answers, resting on the newest one. */
 function AnswerList(props: {
   turns: readonly LiveTurn[];
+  onTheirWay: readonly LiveComingAnswer[];
   passed: readonly LiveSuggestion[];
   /** In place of the first question. */
   empty: ReactNode;
 }) {
-  const { turns, passed } = props;
+  const { turns, passed, onTheirWay } = props;
   const entries = useMemo(() => withPassed(turns, passed), [turns, passed]);
   const list = useRef<HTMLDivElement>(null);
   const lines = useLiveValue((view) => view.lines) ?? [];
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
   const newest = turns.findLast((turn) => turn.status !== "skipped");
-  const { behind, catchUp } = useFollowNewest(list, newest);
+  const unsure = onTheirWay.some((entry) => entry.turn === newest && entry.unsure);
+  const { behind, catchUp } = useFollowNewest(list, newest, unsure);
   return (
     <MessageScrollerProvider>
       <MessageScroller>
@@ -102,7 +106,7 @@ function AnswerList(props: {
             onClick={catchUp}
           >
             <ArrowDown />
-            New answer
+            {newest?.answer ? "New answer" : "New question"}
           </Button>
         ) : null}
       </MessageScroller>
@@ -118,10 +122,6 @@ const EMPTY = {
   suggest: "Their questions appear here. Press Answer to get one.",
   manual: "Press Answer now, or type a question below.",
 } as const;
-
-/** Small talk Nestor chose not to answer stays in the transcript and in Review. */
-const worthShowing = (turn: LiveTurn) =>
-  turn.status !== "skipped" || turn.trigger !== "detected_question";
 
 /** What the call can't do yet, with the buttons that fix it. */
 function Missing() {
@@ -173,9 +173,8 @@ function CallNotices({ waiting }: { waiting: boolean }) {
 
 export function AnswerChat() {
   const mode = useLiveValue((view) => view.settings.questions.mode);
-  const all = useLiveValue((view) => view.turns);
-  const turns = useMemo(() => all?.filter(worthShowing), [all]);
-  const suggestions = useLiveValue((view) => view.suggestions);
+  const shown = useShownTurns();
+  const suggestions = shown?.suggestions;
   const inUse = useQuestionInUse();
   const { editing, held } = inUse;
   const [current, passed] = useMemo(() => {
@@ -191,8 +190,9 @@ export function AnswerChat() {
     activeShortcut(view, "dismiss_suggestion"),
   );
   const ending = !!useLiveValue((view) => view.ending);
-  if (!turns || !suggestions || !mode) return null;
-  const empty = !turns.length && !suggestions.length;
+  if (!shown || !mode) return null;
+  const { turns, onTheirWay } = shown;
+  const empty = !turns.length && !shown.suggestions.length;
   return (
     <>
       {ending ? null : <CallNotices waiting={current.length > 0} />}
@@ -203,6 +203,7 @@ export function AnswerChat() {
       <section aria-label="Answer chat" className="relative -mr-2 min-h-12 flex-1 popup-short:popup-picking:min-h-6">
         <AnswerList
           turns={turns}
+          onTheirWay={onTheirWay}
           passed={passed}
           empty={empty ? <EmptyChat /> : null}
         />
@@ -210,6 +211,8 @@ export function AnswerChat() {
       <div
         className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-tight:shrink-0 popup-short:max-h-32 popup-short:gap-0 popup-short:[overflow-anchor:none] popup-picking:hidden"
       >
+        {/* What "Answer" would answer, while no card shows it: in Manual, or above an older question. */}
+        {mode === "manual" || current.length ? <CurrentQuestion /> : null}
         {ending ? null : (
           <Suggestions
             suggestions={current}
@@ -218,8 +221,6 @@ export function AnswerChat() {
             dismissShortcut={dismissShortcut}
           />
         )}
-        {/* Nothing else shows what "Answer" would answer in this mode. */}
-        {mode === "manual" ? <CurrentQuestion /> : null}
       </div>
       <Composer />
       </fieldset>

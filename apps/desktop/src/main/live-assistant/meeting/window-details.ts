@@ -1,4 +1,8 @@
-import type { LiveMeetingApp, LiveMeetingWindow } from "@nestor/contracts";
+import type {
+  LiveListedTab,
+  LiveMeetingApp,
+  LiveMeetingWindow,
+} from "@nestor/contracts";
 import type { MeetingTarget } from "@nestor/os-integration";
 import { createHash } from "node:crypto";
 import type { ConnectedTab } from "./call-link";
@@ -67,12 +71,27 @@ const names = {
 /** Page and window titles can name people and meetings, so say only the service. */
 export const friendlyName = (app: LiveMeetingApp) => names[app];
 
-/** A row for the window chooser. */
+/** A row for a tab in the same chooser. */
+export const tabRow = (
+  token: string,
+  { app, title }: LiveListedTab,
+): LiveMeetingWindow => ({
+  token,
+  title: title || friendlyName(app),
+  meeting: app,
+  tab: true,
+});
+
+/** A row for the window chooser. The window around a listed tab is not one more meeting. */
 export function windowRow(
   token: string,
   target: MeetingTarget,
+  tabs: readonly LiveListedTab[],
 ): LiveMeetingWindow {
-  const meeting = provider(target);
+  const around = tabs.some(
+    ({ title }) => title && target.title.includes(title),
+  );
+  const meeting = around ? undefined : provider(target);
   return {
     token,
     title: target.title,

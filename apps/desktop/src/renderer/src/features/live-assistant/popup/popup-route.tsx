@@ -104,8 +104,7 @@ function LivePopup({ session }: { session: LiveSession }) {
       {floating || (!alone && !layout?.detached) ? (
         <PopupToolbar
           floating={floating}
-          collapsed={!!layout?.collapsed}
-          menu={layout?.menu}
+          layout={layout}
           view={{ session, status, settings, ending }}
           appearance={appearance}
         />

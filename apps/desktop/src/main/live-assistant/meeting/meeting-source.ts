@@ -12,6 +12,8 @@ import { friendlyName, provider, sameTab } from "./window-details";
 
 /** One bad picture soon after a test needs no other test. */
 const RECENT_MS = 5000;
+/** Not being able to read names or sharing isn't a reason to see nothing. */
+const outOfSight = ["hidden", "covered", "changed", "closed"];
 
 interface SourceEvents {
   /** Another meeting, lost, or seen or not. */
@@ -175,7 +177,8 @@ export class MeetingSource {
         meetingHelper(),
         target,
         (data) => {
-          this.tell(outOfSight(data.error));
+          const { error = "" } = data;
+          this.tell(outOfSight.includes(error) ? data.error : undefined);
           this.events.read(data);
         },
         options,
@@ -214,6 +217,9 @@ export class MeetingSource {
       return connection === this.connection && !this.options?.paused
         ? this.check()
         : false;
+    return this.found(failed);
+  }
+  private found(failed: Why | undefined) {
     this.failed = failed;
     this.worked = !failed;
     this.events.changed();
@@ -224,11 +230,15 @@ export class MeetingSource {
     return this.target ? "unavailable" : "tab-no-frame";
   }
   async capture(whole = false) {
+    const { round } = this;
     try {
       return await (whole ? this.shot.captureWhole() : this.shot.capture());
     } catch (error) {
+      const slow = this.whyOf(error) === "slow" && round === this.round;
+      // Nobody has to wait for a second one that hangs.
+      if (slow) this.found("slow");
       // One bad picture is not a lost meeting. Look again before saying so.
-      if (Date.now() - this.lastCheck > RECENT_MS && !this.options?.paused)
+      else if (Date.now() - this.lastCheck > RECENT_MS && !this.options?.paused)
         void this.check();
       throw error;
     }
@@ -241,12 +251,3 @@ export class MeetingSource {
     return this.tab.capture({ sample, whole });
   }
 }
-
-/** Not being able to read names or sharing isn't a reason to see nothing. */
-const outOfSight = (error: Why | undefined) =>
-  error === "hidden" ||
-  error === "covered" ||
-  error === "changed" ||
-  error === "closed"
-    ? error
-    : undefined;

@@ -1,5 +1,6 @@
 import type { LiveAudioChunkInput } from "@nestor/contracts";
-import type { LiveServices } from "../live-services";
+import { isoAt, type LiveServices } from "../live-services";
+import { phraseEndMs } from "./phrase-end";
 
 /** Something they said, from start to pause. */
 export interface Utterance {
@@ -7,6 +8,8 @@ export interface Utterance {
   readonly text: string;
   readonly startedAt?: string;
   readonly heardAt: string;
+  /** Its last word. It counts as heard only after a silence, in which a reply can already fall. */
+  readonly saidAt?: string;
   readonly speakerName?: string;
   readonly mixed?: boolean;
   /** Probably not English, so wait for a person before answering. */
@@ -60,6 +63,7 @@ export function theirPhrases(
     text,
     startedAt: chunk.startedAt,
     heardAt: chunk.endedAt,
+    saidAt: isoAt(Date.parse(chunk.endedAt) - phraseEndMs(text)),
   });
   return {
     identify,

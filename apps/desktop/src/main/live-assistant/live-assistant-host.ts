@@ -20,7 +20,7 @@ import { createEventBroadcast, type EventBroadcast } from "./event-broadcast";
 import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
 import { openWorkspace } from "./round-reminders";
 import { MeetingWindow } from "./meeting/meeting-window";
-import { captureScreen } from "./meeting/screen-capture";
+import { captureWindow } from "./meeting/screen-capture";
 import { hotkeyArming } from "./hotkeys/arm-hotkeys";
 import {
   createSessionHotkeys,
@@ -59,7 +59,7 @@ let callChanged: () => void = () => undefined;
 function openCore(
   meeting: MeetingWindow,
   transcription: LiveRouteFactories["transcription"],
-  capture: () => ReturnType<typeof captureScreen>,
+  capture: () => ReturnType<typeof captureWindow>,
 ): LiveAssistant {
   const folder = resolveDesktopUserDataDirectory(app);
   const store = createLiveAssistantStore({
@@ -85,7 +85,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     streamingRoute(currentDir, { folder: speechModelFolder(home) });
   const meeting = new MeetingWindow();
   const core = openCore(meeting, transcription, () =>
-    captureScreen(popup.bounds()),
+    captureWindow(popup.bounds()),
   );
   const popupSettings = core.getState().settings.popup;
   const broadcast = createEventBroadcast(popupSettings.hideFromScreenShare);

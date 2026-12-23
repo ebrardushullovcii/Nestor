@@ -103,7 +103,7 @@ export function engineRun(run: Run) {
     if (output === null) return run.rested();
     if (output === "ready") return ready();
     if ("error" in output) return run.fail(output.error);
-    sound.heard(output.chunk, !!output.chunk.endOfUtterance);
+    sound.heard(output.chunk, output.text);
     run.caption(output);
   }
   function ready() {

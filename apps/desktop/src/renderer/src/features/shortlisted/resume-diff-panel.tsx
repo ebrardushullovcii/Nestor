@@ -75,7 +75,11 @@ function InlineTextEditor(props: InlineTextEditorProps) {
     }
   };
   return (
-    <div className="mt-1.5 grid gap-1.5" data-inline-diff-editor>
+    <div
+      className="mt-1.5 grid gap-1.5"
+      data-inline-diff-editor
+      data-unsaved-text={text.trim() !== props.value.trim() ? "edited" : undefined}
+    >
       {props.multiline ? (
         <textarea
           aria-label={props.label}
@@ -2014,6 +2018,7 @@ export function ResumeDiffPanel(props: {
       <form
         className="grid gap-2 border-t border-(--surface-panel-border) bg-background/60 px-3 pt-2 pb-3"
         data-rewrite-note-form
+        data-unsaved-text={note.trim() ? "edited" : undefined}
         onSubmit={submitNote}
       >
         <label className="sr-only" htmlFor={`rewrite-note-${draft.id}`}>

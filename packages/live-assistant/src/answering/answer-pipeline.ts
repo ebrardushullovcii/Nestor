@@ -9,6 +9,7 @@ import { isoAt, type LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import { failedRequests } from "./answer-actions";
 import { answerRun, type AnswerRun } from "./answer-run";
+import { answersBeingWritten } from "./answers-being-written";
 import { createCallHistory } from "./call-history";
 import { answerTask } from "./stream-text";
 import { turnImages } from "./turn-images";
@@ -20,8 +21,16 @@ export interface AnswerPipeline {
   readonly retry: ReturnType<typeof failedRequests>;
   readonly images: (turnId: string) => readonly LiveImageInput[];
   readonly textProblem: () => string | undefined;
-  /** Starts a turn, cancelling the one still streaming; resolves when it finishes. */
+  /** The answer as it will begin, or null when it can't be asked. */
+  readonly preview: (ask: AnswerAsk) => LiveTurn | null;
+  /** Starts a turn; resolves when it finishes. */
   readonly ask: (ask: AnswerAsk, accepted?: () => void) => Promise<LiveTurn>;
+  /** A stored turn with the words it has by now. */
+  readonly read: (turn: LiveTurn) => LiveTurn;
+  /** The newest answer that is still being written. */
+  readonly writing: () => LiveTurn | undefined;
+  /** Asks the same once more, in place of one still being written. */
+  readonly again: (turnId: string) => Promise<LiveTurn> | null;
   /** Asks at once but shows nothing until `show`. Throws when no model is set up. */
   readonly draft: (ask: AnswerAsk) => AnswerRun;
   /** The call ended. */
@@ -44,7 +53,7 @@ function newTurn(
   const kind =
     ask.windowImage || ask.trigger === "screenshot" ? "screenshot" : "image";
   return {
-    id: services.newId(),
+    id: ask.id ?? services.newId(),
     sessionId: session.id,
     seq: 0,
     trigger: ask.trigger,
@@ -79,11 +88,7 @@ export function createAnswerPipeline(
   const retry = failedRequests();
   const history = createCallHistory();
   const images = turnImages();
-  /** Answers on screen that are still being written. */
-  const streaming = new Map<
-    string,
-    { run: AnswerRun; seq: number; about: number | undefined }
-  >();
+  const written = answersBeingWritten();
 
   function draft(ask: AnswerAsk): AnswerRun {
     const open = session.current();
@@ -103,11 +108,11 @@ export function createAnswerPipeline(
           version = retry.generation();
           services.store.insertTurn(shown);
           images.keep(shown.id, ask.images);
-          streaming.set(shown.id, { run, seq: shown.seq, about: ask.about });
+          written.add({ run, turn: shown, ask, version });
           services.emit({ type: "turn", turn: shown });
         },
         finished(done) {
-          if (streaming.get(done.id)?.run === run) streaming.delete(done.id);
+          written.over(done, run);
           retry.remember(done, ask, version);
           services.store.finishTurn(done);
           services.emit({ type: "turn", turn: done });
@@ -116,10 +121,13 @@ export function createAnswerPipeline(
     );
     return run;
   }
-  /** All of them, or what is no newer than this answer and what else was asked about it. */
-  function stop(about = Infinity) {
-    for (const { run, ...one } of [...streaming.values()])
-      if (one.seq < about || one.about === about) run.stop();
+  async function ask(next: AnswerAsk, accepted?: () => void) {
+    const run = draft(next);
+    written.replace(next);
+    retry.forget();
+    run.show();
+    accepted?.();
+    return run.done;
   }
 
   return {
@@ -127,19 +135,23 @@ export function createAnswerPipeline(
     images: images.read,
     textProblem: () => textProblem(deps),
     draft,
-    async ask(ask, accepted) {
-      const run = draft(ask);
-      stop(ask.about);
-      retry.clear();
-      run.show();
-      accepted?.();
-      return run.done;
+    preview(ask) {
+      const open = session.current();
+      const model = open && deps.model(answerTask(ask, open));
+      return open && model ? newTurn(services, open, { ask, model }) : null;
     },
+    read: written.read,
+    writing: written.newest,
+    again(turnId) {
+      const same = written.askOf(turnId);
+      return same && ask(retry.allowed(same.ask, same.version));
+    },
+    ask,
     history,
     cancel() {
       retry.reset();
       images.clear();
-      stop();
+      written.stop();
     },
   };
 }

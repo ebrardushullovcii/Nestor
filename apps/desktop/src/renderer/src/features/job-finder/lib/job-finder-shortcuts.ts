@@ -75,8 +75,8 @@ export const JOB_FINDER_SHORTCUTS: readonly JobFinderShortcutDefinition[] = [
 
 /**
  * Resume Studio's own combo while resumes wait for review: approve the open
- * one and open the next. It is named on the button that does it rather than
- * in the app-wide list, which holds no approve, delete or submit shortcut.
+ * one, start Apply for it and open the next. The button that does it names it,
+ * and the shortcut list says that it starts Apply.
  */
 export const RESUME_REVIEW_APPROVE_AND_NEXT_COMBO = "mod+enter" as const;
 
@@ -246,9 +246,17 @@ export function buildJobFinderShortcutHelp(
       group: "Resume",
       id: "resume-approve",
       rowId: "resume-approve",
-      label: "Approve and open the next resume",
+      label: "Approve, start Apply, and open the next resume",
       scope: "Shortlisted, while a resume waits for review",
       combos: [[modifier, "Enter"]],
+    },
+    {
+      group: "Resume",
+      id: "resume-approve-only",
+      rowId: "resume-approve-only",
+      label: "Approve without applying",
+      scope: "With focus in the resume’s pane, outside its text fields",
+      combos: [["A"]],
     },
     {
       group: "Resume",

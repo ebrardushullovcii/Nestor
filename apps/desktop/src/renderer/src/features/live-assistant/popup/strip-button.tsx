@@ -1,70 +1,73 @@
-import type { LucideIcon } from "lucide-react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 
-/** Every tile is the same box; only the button to press for an answer is tinted. */
-const stripButton = cva("w-full min-w-0 px-0 text-xs", {
+const stripButton = cva("[&_svg]:size-4.5", {
   variants: {
     look: {
-      main: "border-primary/30 bg-(--nav-active-surface) text-(--nav-active-foreground) hover:border-primary hover:bg-(--nav-active-surface) hover:text-(--nav-active-foreground)",
+      main: "",
       quiet: "",
       end: "text-destructive hover:text-destructive",
     },
-    named: {
-      always: "h-12",
-      roomy: "h-8 [@media(min-width:400px)_and_(min-height:420px)]:h-12",
-    },
   },
-  defaultVariants: { look: "quiet", named: "roomy" },
+  defaultVariants: { look: "quiet" },
 });
 
-/** One tile on the strip: its icon over one short word, or the icon alone in a small popup. */
+/** One button on the strip: its icon, with its name and shortcut in a tip. */
 export function StripButton({
   icon: Icon,
   label,
-  name,
-  hint,
-  floating,
+  tip,
+  shortcut,
+  names,
   look,
   ...props
 }: {
-  icon: LucideIcon;
-  /** The full action, read aloud. */
+  icon: ComponentType<{ className?: string }>;
+  /** Its name, read aloud. */
   label: string;
-  /** The one word under the icon. */
-  name: string;
-  hint: string;
-  /** The floating strip is all buttons, so no tooltip fits beside them. */
-  floating: boolean;
+  /** Said instead of the name, when that needs more words. */
+  tip?: ReactNode;
+  shortcut?: string | undefined;
+  /** The floating strip has no room for a tip: pointed at, it shows its names on one side. */
+  names: "none" | "left" | "right" | undefined;
 } & Pick<VariantProps<typeof stripButton>, "look"> &
   Omit<ComponentProps<typeof Button>, "variant" | "size">) {
   return (
-    <HintTip content={hint} side="left" disabled={floating}>
+    <HintTip
+      content={tip ?? label}
+      shortcut={shortcut}
+      side="left"
+      delayDuration={100}
+      disabled={!!names || !!props["aria-expanded"]}
+    >
       <Button
         type="button"
-        size="sm"
-        variant="ghost"
+        size="icon"
+        variant={look === "main" ? "primary" : "ghost"}
         aria-label={label}
-        className={stripButton({ look, named: floating ? "always" : "roomy" })}
+        className={stripButton({ look })}
         {...props}
       >
-        {/* One element, because the button lays its own children out in a row. */}
-        <span className="grid justify-items-center gap-1">
-          <Icon className="size-4" />
+        <Icon />
+        {names === "left" || names === "right" ? (
           <span
-            data-strip-label
+            aria-hidden
             className={cn(
-              "leading-4",
-              !floating &&
-                "hidden [@media(min-width:400px)_and_(min-height:420px)]:block",
+              "absolute text-(length:--text-small) whitespace-nowrap text-foreground",
+              names === "left" ? "right-full mr-5" : "left-full ml-5",
             )}
           >
-            {name}
+            {label}
+            {shortcut ? (
+              <span className="ml-2 text-xs text-muted-foreground">
+                {shortcut}
+              </span>
+            ) : null}
           </span>
-        </span>
+        ) : null}
       </Button>
     </HintTip>
   );

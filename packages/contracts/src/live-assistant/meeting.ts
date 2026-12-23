@@ -33,8 +33,14 @@ export type LiveTabCommand =
   /**
    * Pictures of the meeting tab while it shows, without a toolbar click. After
    * `lost`, only that same meeting: its own tab, or one with its fingerprint.
+   * `tab` is one they chose from the list.
    */
-  | { type: "connect"; app?: LiveMeetingApp; lost?: { meeting?: string } }
+  | {
+      type: "connect";
+      app?: LiveMeetingApp;
+      lost?: { meeting?: string };
+      tab?: number;
+    }
   /** Lets go of the tab. The call stays ready for another. */
   | { type: "release" }
   | ({ type: "settings" } & LiveTabSettings)
@@ -74,6 +80,27 @@ export const LiveTabCountsSchema = z
   })
   .strict();
 export type LiveTabCounts = z.infer<typeof LiveTabCountsSchema>;
+/** A row to choose from: a window, or a tab. */
+export interface LiveMeetingWindow {
+  readonly token: string;
+  readonly title: string;
+  readonly app?: string;
+  /** Set when the title names a meeting. */
+  readonly meeting?: LiveMeetingApp;
+  /** Stays above other windows, like a meeting's picture-in-picture. */
+  readonly floating?: boolean;
+  /** A tab of the paired browser, whether or not it is the one in front. */
+  readonly tab?: boolean;
+}
+/** The open meeting tabs, asked for only when the person wants to choose. */
+export const LiveTabListSchema = z.array(
+  z.object({
+    id: z.number().int(),
+    app: LiveMeetingAppSchema,
+    title: z.string().max(300),
+  }),
+);
+export type LiveListedTab = z.infer<typeof LiveTabListSchema>[number];
 export const LiveTabResponseSchema = z.discriminatedUnion("type", [
   z
     .object({

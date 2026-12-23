@@ -20,11 +20,30 @@ function viewFor(id: number, state: Appearance, idle: boolean): LivePopupView {
   return idle || state.dim || state.controls !== null ? "dimmed" : "normal";
 }
 
+/** How strong all of a window is, in percent. Dimmed is never stronger than what the person chose. */
+function opacity(settings: Settings, view: LivePopupView) {
+  return view === "dimmed"
+    ? Math.min(settings.dimOpacity, settings.opacity)
+    : settings.opacity;
+}
+
+/** Windows that stay readable whatever the opacity: always, or while something is open in them. */
+function solidWindows() {
+  const always = new WeakSet<BrowserWindow>();
+  const held = new WeakSet<BrowserWindow>();
+  return {
+    keep: (window: BrowserWindow) => always.add(window),
+    hold: (window: BrowserWindow, on: boolean) =>
+      on ? held.add(window) : held.delete(window),
+    has: (window: BrowserWindow) => always.has(window) || held.has(window),
+  };
+}
+
 /** Appearance is transient. Pinned windows receive only their own display state. */
 export function createPopupLayer(settings: Settings) {
   const windows = new Map<number, BrowserWindow>();
   const ignored = new WeakSet<BrowserWindow>();
-  const solid = new WeakSet<BrowserWindow>();
+  const solid = solidWindows();
   const state: Appearance = { dim: false, controls: null };
   const idle = createPopupIdle(settings.autoDim, () => windows.forEach(paint));
 
@@ -39,14 +58,8 @@ export function createPopupLayer(settings: Settings) {
       if (through) ignored.add(window);
       else ignored.delete(window);
     }
-    window.setOpacity(opacity(view, solid.has(window)) / 100);
+    window.setOpacity(solid.has(window) ? 1 : opacity(settings, view) / 100);
     window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, view);
-  }
-  function opacity(view: LivePopupView, always: boolean) {
-    if (always) return 100;
-    return view === "dimmed"
-      ? Math.min(settings.dimOpacity, settings.opacity)
-      : settings.opacity;
   }
   function select(dim: boolean, controls: number | null = null) {
     idle.wake();
@@ -58,7 +71,7 @@ export function createPopupLayer(settings: Settings) {
   return {
     /** `opaque`: readable whatever the opacity being chosen in it. */
     track(window: BrowserWindow, opaque: boolean) {
-      if (opaque) solid.add(window);
+      if (opaque) solid.keep(window);
       const id = window.webContents.id;
       windows.set(id, window);
       window.once("closed", () => {
@@ -91,7 +104,12 @@ export function createPopupLayer(settings: Settings) {
     ) {
       const window = windows.get(sender);
       if (!window) return;
-      if (command === "read") return paint(window);
+      const opened = typeof command === "object" && "solid" in command;
+      if (opened || command === "read") {
+        // A page that is loaded again has nothing open.
+        solid.hold(window, opened && command.solid);
+        return paint(window);
+      }
       if (command === "restore") return select(false);
       if (state.controls !== null || !window.isVisible()) return;
       if (typeof command === "object")

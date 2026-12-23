@@ -25,7 +25,12 @@ import { coaching } from "./prep/coaching-actions";
 import type { LiveAssistantStore } from "@nestor/db";
 import { callPipelines, callActions } from "./call-pipelines";
 import { createLiveRoutes } from "./live-routes";
-import { isoAt, servicesFor, type LiveAssistantDeps } from "./live-services";
+import {
+  isoAt,
+  servicesFor,
+  type LiveAssistantDeps,
+  type LiveServices,
+} from "./live-services";
 import {
   createSessionReview,
   type SessionReview,
@@ -75,7 +80,8 @@ export interface LiveAssistant
   readonly reportSound: (input: LiveSoundReport) => void;
   readonly retrySound: (speaker: LiveSpeaker) => void;
   readonly ask: (input: LiveAskInput) => Promise<LiveTurn>;
-  readonly answerNow: () => Promise<LiveTurn>;
+  /** Null when nothing was left to ask by the time their words were read. */
+  readonly answerNow: () => Promise<LiveTurn | null>;
   /** Sends one suggestion, or the newest when none is named. */
   readonly sendSuggestion: (
     input?: LiveSendSuggestionInput,
@@ -91,15 +97,34 @@ export interface LiveAssistant
   readonly shutdown: () => void;
 }
 
-const readTail = (store: LiveAssistantStore, open: LiveSession | null) =>
-  open ? store.readTail(open.id, LIVE_STATE_LIMITS) : { lines: [], turns: [] };
+function openStore({ store, emit, clock }: LiveServices) {
+  store.interruptOpenSessions(isoAt(clock()));
+  store.watchSaving((lasts) => {
+    const message = lasts
+      ? "Nestor can’t save this call right now, because its file is in use or the disk is full. It keeps everything and tries again."
+      : null;
+    emit({ type: "problem", message });
+    // Review shows what was missing.
+    if (!lasts) emit({ type: "history" });
+  });
+}
+
+function readTail(
+  store: LiveAssistantStore,
+  open: LiveSession | null,
+  written: (turn: LiveTurn) => LiveTurn,
+) {
+  if (!open) return { lines: [], turns: [] };
+  const { lines, turns } = store.readTail(open.id, LIVE_STATE_LIMITS);
+  return { lines, turns: turns.map(written) };
+}
 
 export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   const listeners = new Set<(event: LiveAssistantEvent) => void>();
   let settings = deps.store.readSettings();
   let hotkeyConflicts: readonly LiveHotkeyConflict[] = [];
   const services = servicesFor(deps, listeners, () => settings);
-  deps.store.interruptOpenSessions(isoAt(services.clock()));
+  openStore(services);
   const routes = createLiveRoutes(deps.routes, settings);
   let draft: LiveAnswerDraft | null = null;
   const { resolveJob } = deps;
@@ -138,7 +163,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       settings,
       status: status(),
       session: session.current(),
-      ...readTail(deps.store, session.current()),
+      ...readTail(deps.store, session.current(), pipelines.answers.read),
     }),
     subscribe: subscribeTo(listeners),
     updateSettings(patch) {

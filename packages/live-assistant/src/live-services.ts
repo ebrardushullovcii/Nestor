@@ -14,6 +14,8 @@ interface MeetingSource {
   collect(options: {
     signal: AbortSignal;
     unfolding: boolean;
+    /** No longer than this, with what there is by then. */
+    within?: number | undefined;
   }): Promise<readonly LiveImageInput[]>;
   /** The clear shared view on screen at that moment, when one was kept. */
   view?(at: number): LiveImageInput | undefined;
@@ -35,6 +37,7 @@ export interface LiveAssistantDeps {
   readonly store: LiveAssistantStore;
   readonly resolveJob?: ResolveJob;
   readonly routes: LiveRouteFactories;
+  /** The window in front of them. It goes out at once, so never more than that. */
   readonly captureScreen: () => Promise<LiveImageInput>;
   readonly clock?: (() => number) | undefined;
   readonly newId?: (() => string) | undefined;

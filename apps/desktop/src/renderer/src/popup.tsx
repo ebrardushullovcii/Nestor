@@ -16,7 +16,8 @@ applyAppearancePreference(
   getSystemPrefersDark(),
 );
 createRoot(document.getElementById("root")!).render(
-  <TooltipProvider>
+  // A tip that waits for the pointer to come to it would stay when that left the window.
+  <TooltipProvider disableHoverableContent>
     <PopupRoute />
   </TooltipProvider>,
 );

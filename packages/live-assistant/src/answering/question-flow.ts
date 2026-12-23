@@ -5,6 +5,7 @@ import type { OwnPhrase, OwnSpeech } from "../transcription/own-speech";
 import type { Utterance } from "../transcription/their-phrases";
 import type { AnswerPipeline } from "./answer-pipeline";
 import { withShown } from "./asked-words";
+import { comingAnswers } from "./coming-answers";
 import { currentQuestion } from "./current-question";
 import { openPhrase, type OpenPhrase } from "./open-phrase";
 import type { SendDeps } from "./pressed-question";
@@ -21,6 +22,8 @@ interface FlowDeps {
   readonly session: () => LiveSession | null;
   /** The last words are being written down. */
   readonly ending: () => boolean;
+  /** Until what they have said by now is read. Undefined when it is. */
+  readonly unread: () => Promise<void> | undefined;
 }
 
 export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
@@ -28,13 +31,17 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   const sessionId = () => session()?.id ?? "";
   /** Paused or ending, only what the person asks for goes to the AI. */
   const awake = () => session()?.status === "active" && !deps.ending();
+  const coming = comingAnswers(services, {
+    preview: answers.preview,
+    pressed: () => current.refresh(),
+  });
   const phrase = openPhrase(services, {
     changed: () => current.refresh(),
     cut: () => thread.cut(phrase.unasked),
   });
   const image = visualQuestion(
     services,
-    { answers, suggestions, awake },
+    { answers, suggestions, awake, coming },
     {
       toCard: (question, card) => thread.toCard(question, card),
       shown: (question) => {
@@ -51,19 +58,13 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     awake,
     changed: () => current.refresh(),
   });
-  const { early, held, waiting, said } = thread;
   const current = currentQuestion(services, {
+    ...thread,
     card: () => suggestions.find(),
-    early,
-    held,
-    waiting,
-    said,
+    pressed: coming.pressed,
+    repeats: (now) => sender.repeats(now),
     open: phrase.open,
-    last() {
-      const last = phrase.last();
-      if (!last) return undefined;
-      return { ...last, text: suggestions.holding(last.text) ?? last.text };
-    },
+    last: () => lastHeard(phrase, suggestions),
   });
   const sender = questionSender({
     answers,
@@ -72,6 +73,8 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     thread,
     phrase,
     read: current.read,
+    caughtUp: deps.unread,
+    coming,
     sessionId,
   });
   return {
@@ -81,6 +84,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     ...sender,
     currentQuestion: current.snapshot,
     refresh: current.refresh,
+    coming,
     interrupt: () => image.interrupt(),
     dismiss: dismissing({ suggestions, image, thread, phrase }),
     /** What they asked stays: an answer nobody has seen becomes a card. */
@@ -97,8 +101,15 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
       suggestions.clear();
       image.cards.clear();
       phrase.clear();
+      coming.clear();
     },
   };
+}
+
+/** What they said last, with the question it is part of. */
+function lastHeard(phrase: OpenPhrase, { holding }: Suggestions) {
+  const last = phrase.last();
+  return last && { ...last, text: holding(last.text) ?? last.text };
 }
 
 /** Its own sentence goes with it, also what they added by now. A new one stays. */

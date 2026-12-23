@@ -59,14 +59,14 @@ export class PopupToolbar {
     const live = this.chat();
     if (!live) return;
     this.registry.suppress(live.webContents.id, this.collapsed);
-    const side = this.menu.side();
+    this.menu.fit(this.collapsed);
     const event: LiveAssistantEvent = {
       type: "toolbar",
       layout: {
         detached: !!this.controls,
         collapsed: this.collapsed,
         ...(this.settings.open() ? { settings: true } : {}),
-        ...(side ? { menu: side } : {}),
+        ...this.menu.layout(),
         ...(panel ? { panel } : {}),
       },
     };
@@ -134,6 +134,10 @@ export class PopupToolbar {
     if (!live || !this.owns(id)) return;
     if (action === "menu") {
       this.menu.toggle();
+      return this.publish();
+    }
+    if (action === "names") {
+      this.menu.names(() => this.publish());
       return this.publish();
     }
     this.menu.close();

@@ -9,18 +9,26 @@ type Run = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
+/** A picture that takes longer than this is not waited for. */
+const STUCK_MS = 1500;
+
 function wake(run: Run) {
   for (const resolve of run.waiting) resolve();
   run.waiting.clear();
 }
+/** False when none came in that time. */
 function next(run: Run, signal: AbortSignal, ms: number) {
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(done, ms);
+  return new Promise<boolean>((resolve) => {
+    let came = true;
+    const timer = setTimeout(() => {
+      came = false;
+      done();
+    }, ms);
     function done() {
       clearTimeout(timer);
       run.waiting.delete(done);
       signal.removeEventListener("abort", done);
-      resolve();
+      resolve(came);
     }
     signal.addEventListener("abort", done, { once: true });
     run.waiting.add(done);
@@ -98,13 +106,22 @@ export class ShareTracker {
     const { run } = this;
     return run && this.live(run) ? run.frames.at(at, Date.now()) : undefined;
   }
+  /** Waits for the next picture. False when none comes in time. */
+  private async more(run: Run, signal: AbortSignal, deadline: number) {
+    const left = deadline - Date.now();
+    if (left <= 0) return false;
+    const came = await next(run, signal, Math.min(left, STUCK_MS));
+    return came && !signal.aborted && this.live(run);
+  }
   /** The clear views in order, for a task that scrolls or keeps growing. */
   async collect({
     signal,
     unfolding,
+    within = Infinity,
   }: {
     signal: AbortSignal;
     unfolding: boolean;
+    within?: number | undefined;
   }): Promise<readonly LiveImageInput[]> {
     const { run } = this;
     if (!run) throw new Error("Nothing is shared.");
@@ -112,13 +129,11 @@ export class ShareTracker {
     const start = Date.now();
     // A moving share never settles, so a question waits only this long for it.
     const [settle, limit] = unfolding ? [1750, 6500] : [0, 4000];
-    const deadline = start + limit;
+    const deadline = start + Math.min(limit, within);
     const { frames } = run;
     // Require a fresh sample after the request even when a prior slide was stable.
     if (!this.busy) this.schedule(run, 0);
-    while (Date.now() < deadline) {
-      await next(run, signal, Math.max(1, deadline - Date.now()));
-      if (signal.aborted || !this.live(run)) break;
+    while (await this.more(run, signal, deadline)) {
       const now = Date.now();
       if (now < start + settle || now >= deadline) continue;
       if (frames.settled(now, unfolding)) return frames.images();

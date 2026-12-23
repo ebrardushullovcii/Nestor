@@ -78,7 +78,7 @@ export function HeardQuestion(props: {
   return (
     <Message data-asked-by="heard">
       <Bubble variant="muted" className="w-full max-w-full">
-        <BubbleContent className="grid w-full gap-0.5 rounded-(--radius-small) border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft popup-short:py-0.5">
+        <BubbleContent className="grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft popup-short:py-0.5">
           <div
             className={cn(
               "flex min-h-6 min-w-0 items-center gap-1",

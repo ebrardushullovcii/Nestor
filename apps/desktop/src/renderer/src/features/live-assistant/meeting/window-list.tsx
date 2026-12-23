@@ -10,8 +10,15 @@ import { failureText } from "../shell/attempt";
 const bridge = () => window.nestor.liveAssistant;
 
 /** The app and whether it is the small floating copy of a meeting. */
-const windowNote = ({ app, title, meeting, floating }: LiveMeetingWindow) =>
+const windowNote = ({
+  app,
+  title,
+  meeting,
+  floating,
+  tab,
+}: LiveMeetingWindow) =>
   [
+    tab ? "Browser tab" : null,
     app === title ? null : app,
     meeting && floating ? "small floating window" : null,
   ]
@@ -91,14 +98,14 @@ function DropTab(props: { tab: string; yes: () => void; no: () => void }) {
       className="grid gap-2 p-2"
     >
       <p className="text-xs text-foreground">
-        Stop using the {props.tab} tab and use this window instead?
+        Stop using the {props.tab} tab and use this one instead?
       </p>
       <div className="flex flex-wrap gap-1.5">
         <Button size="xs" autoFocus variant="secondary" onClick={props.no}>
           Keep the tab
         </Button>
         <Button size="xs" variant="ghost" onClick={props.yes}>
-          Use this window
+          Use this one
         </Button>
       </div>
     </div>
@@ -180,6 +187,12 @@ export function WindowList({ close }: { close: () => void }) {
             windows={windows.filter((choice) => choice.meeting)}
             select={pick}
           />
+          {windows.some((choice) => choice.tab) ? null : (
+            <p className="px-2 py-1 text-muted-foreground">
+              A browser window shows up with the tab in front. For another tab,
+              bring it to the front first.
+            </p>
+          )}
           <Rows
             label="Other windows"
             windows={windows.filter((choice) => !choice.meeting)}

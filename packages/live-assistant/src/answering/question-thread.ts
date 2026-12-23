@@ -61,7 +61,12 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
   return {
     speaking: queue.speaking,
     settled: queue.settled,
-    finished: queue.finished,
+    finished: (speech: Utterance) => {
+      queue.finished(speech);
+      // What they said before it can still be at the check.
+      auto.expect();
+    },
+    alone: words.alone,
     early: early.current,
     held: auto.unseen,
     waiting: () => topics.waiting(services.clock()),
@@ -161,19 +166,21 @@ function afterwards(
       const grown = () => !!way && early.current()?.topic === way.topic;
       return {
         accepted: () => way?.accepted(),
-        back: (id: string | undefined) => way?.back(id),
+        /** It couldn't go out, so it is on a card again. */
+        back: (put: (question: Question) => string) => {
+          const waits = way?.back();
+          // Its card has it already, with what they added.
+          if (!way || !waits || grown()) return;
+          waits.card = put(waits.incomplete ? way.topic.speech : waits.speech);
+        },
         followed: () => grown() || !!way?.followed(),
       };
     },
     completed: topics.completed,
-    dismiss: (card: LiveSuggestion) => {
-      const left = topics.dismiss(card, early.take(card.id)?.topic);
-      if (!left) return;
-      const { speech, incomplete } = left;
-      // On its own now, so it is read again.
-      const own = combine(speech, words.read(speech), null);
-      topics.remember(own, { incomplete });
-    },
+    dismiss: (card: LiveSuggestion) =>
+      topics.dismiss(card, early.take(card.id)?.topic, (left) =>
+        combine(left, words.read(left), null),
+      ),
   };
 }
 

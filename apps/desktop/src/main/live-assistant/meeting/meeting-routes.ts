@@ -39,8 +39,8 @@ export const meetingRoutes = {
   meetingTab: ({ meeting }: Host, input: unknown) =>
     meeting.tabAction(LiveMeetingTabActionSchema.parse(input)),
   listMeetingWindows: ({ meeting }: Host) => meeting.list(),
-  selectMeetingWindow: ({ meeting }: Host, input: unknown) => {
-    meeting.select(NonEmptyStringSchema.nullable().parse(input));
+  selectMeetingWindow: async ({ meeting }: Host, input: unknown) => {
+    await meeting.select(NonEmptyStringSchema.nullable().parse(input));
   },
   screenshotWholeTab: async ({ core }: Host, input: unknown) => {
     await core.screenshotAndAnswer(

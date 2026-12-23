@@ -33,8 +33,10 @@ export function openPhrase(
     within: readonly Utterance[],
     text: string,
   ) {
-    asked = { ...question, text };
-    before.add(asked, within);
+    const now = { ...question, text };
+    // The answer to an older one can come later.
+    if (!asked || asked.heardAt <= now.heardAt) asked = now;
+    before.add(now, within);
     open = (phrase && unasked(phrase)) ?? undefined;
     // A phrase can end a moment after the pause at which it was asked.
     if (

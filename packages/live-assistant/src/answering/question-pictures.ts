@@ -1,6 +1,7 @@
 import type { LiveImageInput, LiveSightProblem } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/their-phrases";
+import { atLatest } from "./at-latest";
 import { sightProblem } from "./capture-problem";
 import { announcesShare } from "./question-intent";
 import type { Question } from "./question-topics";
@@ -52,13 +53,67 @@ async function single(
   }
 }
 
+/** No question waits longer than this for its picture, counted from the first time it was asked for. */
+const WAIT_MS = 1500;
+const TOO_LATE: Pictures = {
+  images: [],
+  problem: { message: "The picture took too long." },
+};
+
+interface Shot {
+  readonly since: number;
+  readonly taken: Promise<Pictures>;
+}
+/** What there is by then. */
+export const inTime = ({ since, taken }: Shot, now: number) =>
+  atLatest(taken, since + WAIT_MS - now, () => TOO_LATE);
+
+/** One picture for each question, taken once more only when it fails. */
+function questionShots({ clock }: LiveServices) {
+  const shots = new Map<string, Shot>();
+  function start(
+    meeting: Meeting,
+    { utteranceId }: Pick<Asked, "utteranceId">,
+    { at = clock(), since = clock() }: { at?: number; since?: number } = {},
+  ) {
+    const shot = { since, taken: single(meeting, at) };
+    shots.delete(utteranceId);
+    shots.set(utteranceId, shot);
+    for (const id of shots.keys()) if (shots.size > KEPT) shots.delete(id);
+    return shot;
+  }
+  return {
+    start,
+    clear: () => shots.clear(),
+    /** A card can wait: nothing is held back for its picture. */
+    async read(
+      meeting: Meeting,
+      asked: Asked,
+      { began, patient }: { began: number; patient: boolean },
+    ) {
+      const wait = (shot: Shot) =>
+        patient ? shot.taken : inTime(shot, clock());
+      const first =
+        shots.get(asked.utteranceId) ?? start(meeting, asked, { since: began });
+      const found = await wait(first);
+      if (found.images.length || found === TOO_LATE) return found;
+      const since = Math.max(began, first.since);
+      return wait(start(meeting, asked, { since }));
+    },
+  };
+}
+
 // "I'll share my screen. What does this do?" ends before the screen shows.
-async function shareStarts(meeting: Meeting, signal: AbortSignal) {
-  for (let i = 0; i < 20 && !meeting.sharing(); i++) {
+const SHARE_STARTS_MS = 4000;
+async function shareStarts(meeting: Meeting, signal: AbortSignal, ms: number) {
+  for (let left = ms; left > 0 && !meeting.sharing(); left -= 200) {
     signal.throwIfAborted();
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
 }
+
+/** Who waits: nobody yet, the person who pressed, or a card. */
+type For = "itself" | "press" | "card";
 
 /**
  * Pictures of the connected meeting, and only of it. One is taken the moment
@@ -66,26 +121,31 @@ async function shareStarts(meeting: Meeting, signal: AbortSignal) {
  * answer sees what they were pointing at. It stays in memory until used.
  */
 export function questionPictures(services: LiveServices) {
-  const early = new Map<string, Promise<Pictures>>();
+  const shots = questionShots(services);
   const enabled = () => services.settings().questions.screenQuestions;
-  async function find(asked: Asked, signal: AbortSignal): Promise<Pictures> {
+  async function find(
+    asked: Asked,
+    signal: AbortSignal,
+    by: For,
+  ): Promise<Pictures> {
     const { meeting } = services;
     if (!meeting?.selected()) return { images: [], problem: NOT_CONNECTED };
+    const began = services.clock();
+    // What they are about to show takes its time, but not after a press.
+    const within = by === "press" ? WAIT_MS : undefined;
     if (asked.scope === "sequence" || asked.scope === "unfolding") {
       const unfolding = asked.scope === "unfolding";
       const views = await meeting
-        .collect({ signal, unfolding })
+        .collect({ signal, unfolding, within })
         .catch(() => undefined);
       signal.throwIfAborted();
       if (views?.length) return { images: views };
     }
-    if (announcesShare(asked.text) && !meeting.sharing())
-      await shareStarts(meeting, signal);
-    else {
-      const first = await early.get(asked.utteranceId);
-      if (first?.images.length) return first;
+    if (announcesShare(asked.text) && !meeting.sharing()) {
+      await shareStarts(meeting, signal, within ?? SHARE_STARTS_MS);
+      shots.start(meeting, asked, within ? { since: began } : {});
     }
-    return single(meeting, services.clock());
+    return shots.read(meeting, asked, { began, patient: by === "card" });
   }
   return {
     enabled,
@@ -96,16 +156,15 @@ export function questionPictures(services: LiveServices) {
     },
     heard(speech: Utterance) {
       const { meeting } = services;
-      if (!enabled() || !meeting?.selected()) return;
-      early.delete(speech.utteranceId);
-      early.set(
-        speech.utteranceId,
-        single(meeting, Date.parse(speech.heardAt)),
-      );
-      for (const id of early.keys()) if (early.size > KEPT) early.delete(id);
+      if (enabled() && meeting?.selected())
+        shots.start(meeting, speech, { at: Date.parse(speech.heardAt) });
     },
-    take: async (asked: Asked, signal: AbortSignal): Promise<Pictures> => {
-      const found = await find(asked, signal);
+    take: async (
+      asked: Asked,
+      signal: AbortSignal,
+      by: For,
+    ): Promise<Pictures> => {
+      const found = await find(asked, signal, by);
       // Switched off while it was being taken.
       return enabled() ? found : { images: [], problem: OFF };
     },
@@ -115,7 +174,7 @@ export function questionPictures(services: LiveServices) {
         ? single(meeting, services.clock(), true)
         : Promise.resolve({ images: [], problem: NOT_CONNECTED });
     },
-    clear: () => early.clear(),
+    clear: () => shots.clear(),
   };
 }
 export type QuestionPictures = ReturnType<typeof questionPictures>;

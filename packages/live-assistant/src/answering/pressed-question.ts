@@ -1,6 +1,7 @@
 import type { LiveSuggestion } from "@nestor/contracts";
 import { soundsLikeRequest } from "../transcription/phrase-end";
 import type { AnswerPipeline } from "./answer-pipeline";
+import type { ComingAnswers } from "./coming-answers";
 import type { CurrentQuestion } from "./current-question";
 import type { OpenPhrase } from "./open-phrase";
 import type { questionThread } from "./question-thread";
@@ -15,6 +16,9 @@ export interface SendDeps {
   readonly phrase: OpenPhrase;
   /** What they are asking now. */
   readonly read: () => CurrentQuestion | null;
+  /** Until it has all they have said by now. Undefined when it does. */
+  readonly caughtUp: () => Promise<void> | undefined;
+  readonly coming: ComingAnswers;
   readonly sessionId: () => string;
 }
 
@@ -39,7 +43,7 @@ export function pressing(deps: SendDeps) {
         suggestions.passBefore(card);
       },
       failed() {
-        if (!asked.followed() && suggestions.find(id)) asked.back(id);
+        if (suggestions.find(id)) asked.back(() => id);
       },
     };
   }
@@ -66,11 +70,11 @@ export function pressing(deps: SendDeps) {
         suggestions.passBefore(speech);
       },
       failed() {
-        if (call !== sessionId() || asked.followed()) return;
+        if (call !== sessionId()) return;
         // Dismissed, or sent another way, in the meantime.
         if (card && !suggestions.find(card.id)) return;
         // Just asked for, so it waits in front however long ago they said it.
-        asked.back(image.card(question, card?.id, { passed: false }));
+        asked.back((again) => image.card(again, card?.id, { passed: false }));
       },
     };
   }

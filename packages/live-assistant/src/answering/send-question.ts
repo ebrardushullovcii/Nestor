@@ -3,122 +3,103 @@ import type {
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
+import type { Utterance } from "../transcription/their-phrases";
+import { holds } from "./asked-words";
 import type { AnswerAsk } from "./answer-pipeline";
 import type { CurrentQuestion } from "./current-question";
-import { pressing, type Asked, type SendDeps } from "./pressed-question";
+import type { Press } from "./coming-answers";
+import { pressing, type SendDeps } from "./pressed-question";
+import { OVERTAKEN, sendOut } from "./send-out";
 
 export class NothingHeard extends Error {
   constructor() {
     super("Nothing to answer yet. Waiting for them to speak.");
   }
 }
-const OVERTAKEN = "Another question went out first.";
-
-interface Send {
-  readonly card?: LiveSuggestion | undefined;
-  /** Takes a picture when the question points at one. */
-  readonly look?: CurrentQuestion;
-  readonly press: () => Asked;
-}
-
-async function send(
-  { answers, image }: SendDeps,
-  ask: AnswerAsk,
-  { card, look, press }: Send,
-): Promise<LiveTurn> {
-  const problem = answers.textProblem();
-  if (problem && card?.picture?.state !== "ready") throw new Error(problem);
-  const request = image.reserve(card?.id);
-  const { accepted, failed } = press();
-  let out = false;
-  try {
-    const whole = await (card?.picture
-      ? image.forCard(ask, card.id)
-      : look
-        ? image.forNow(ask, look, request.signal)
-        : ask);
-    if (!request.current()) throw new Error(OVERTAKEN);
-    return answers.ask(whole, () => {
-      out = true;
-      accepted();
-    });
-  } finally {
-    request.release();
-    if (!out) failed();
-  }
-}
-
-/** The automatic answer to it is coming: it appears as soon as it can. */
-async function onItsWay({ image, sessionId }: SendDeps) {
+/** The AI has it already, so its answer appears as soon as it can. */
+async function onItsWay(
+  { image, sessionId }: SendDeps,
+  { held, grown }: CurrentQuestion,
+) {
+  if (!held || grown || !image.auto.asked()) return null;
   const call = sessionId();
   const ready = await image.auto.now();
   if (!ready && call !== sessionId()) throw new Error("The call ended.");
   return ready;
 }
 
+/** The question they see, as it goes to the AI. */
+function askOf({ speech, card, grown }: CurrentQuestion): AnswerAsk {
+  const { text, utteranceId } = speech;
+  return {
+    // Nothing was added, so it goes out as the card it is.
+    ...(card && !grown
+      ? { trigger: "suggestion", sentAs: "as_is" }
+      : { trigger: "answer_now" }),
+    question: text,
+    heard: text,
+    utteranceId,
+    update: card?.update,
+    images: [],
+  };
+}
+
 /** Sends what they see, and what is being added to it at this moment. */
 function answering(deps: SendDeps, pressed: ReturnType<typeof pressing>) {
-  const { read } = deps;
-  function out(now: CurrentQuestion, sent: () => void) {
-    const { speech, card, grown } = now;
-    const { text, utteranceId } = speech;
-    const update = card?.update;
-    const ask = {
-      question: text,
-      heard: text,
-      utteranceId,
-      update,
-      images: [],
-    };
-    const press = () => {
-      const asked = pressed.ofAll(now);
-      return {
-        ...asked,
-        accepted() {
-          sent();
-          asked.accepted();
-        },
-      };
-    };
-    // Nothing was added, so it goes out as the card it is.
-    if (card && !grown)
-      return send(
-        deps,
-        { ...ask, trigger: "suggestion", sentAs: "as_is" },
-        { card, press },
-      );
-    return send(
-      deps,
-      { ...ask, trigger: "answer_now" },
-      { card, look: now, press },
-    );
+  const { read, answers } = deps;
+  /** There is no newer question than the one being answered. */
+  function onScreen() {
+    const turn = answers.writing();
+    if (!turn) throw new NothingHeard();
+    return (turn.quiet ? answers.again(turn.id) : null) ?? turn;
+  }
+  function out(now: CurrentQuestion, press: Press) {
+    const { card, grown } = now;
+    const take = () => pressed.ofAll(now);
+    const look = card && !grown ? undefined : now;
+    return sendOut(deps, askOf(now), { card, look, take, press });
   }
   /** The last one, and if its answer is on screen. */
   let last:
-    | { heardAt: string; turn: Promise<LiveTurn>; out: boolean }
+    | { asked: Utterance; turn: Promise<LiveTurn>; out: boolean }
     | undefined;
+  /** Pressed twice is asked once, unless they said more, or it is another card. */
+  function twice(now: CurrentQuestion | null, card: boolean) {
+    if (!last || last.out) return undefined;
+    const same =
+      !now ||
+      (card
+        ? last.asked.text.includes(now.speech.text)
+        : now.speech.heardAt <= last.asked.heardAt);
+    return same ? last.turn : undefined;
+  }
 
-  return async function answerNow(): Promise<LiveTurn> {
+  async function answer(press: Press, card = false): Promise<LiveTurn> {
     const now = read();
-    // Pressed twice is asked once, unless they said more.
-    if (last && !last.out && (!now || now.speech.heardAt <= last.heardAt))
-      return last.turn;
-    if (!now) throw new NothingHeard();
-    const { speech, held, grown } = now;
-    if (held && !grown) {
-      const ready = await onItsWay(deps);
-      if (ready) return ready;
-      // Meanwhile it was asked some other way.
-      if (ready === undefined)
-        return last && speech.heardAt <= last.heardAt
-          ? last.turn
-          : Promise.reject(new Error(OVERTAKEN));
+    const before = twice(now, card);
+    if (before) return before;
+    if (!now) return onScreen();
+    const { speech } = now;
+    const ready = await onItsWay(deps, now);
+    if (ready) {
+      press.shown();
+      return ready.turn;
     }
-    const turn = out(now, () => (mine.out = true));
-    const mine = { heardAt: speech.heardAt, turn, out: false };
+    // Meanwhile it was asked some other way.
+    if (ready === undefined)
+      return last && speech.heardAt <= last.asked.heardAt
+        ? last.turn
+        : Promise.reject(new Error(OVERTAKEN));
+    const shown = () => {
+      mine.out = true;
+      press.shown();
+    };
+    const turn = out(now, { ...press, shown });
+    const mine = { asked: speech, turn, out: false };
     last = mine;
     return turn.finally(() => (mine.out = true));
-  };
+  }
+  return { send: answer, twice };
 }
 
 /** All they see, when the edit began with those words. */
@@ -134,43 +115,76 @@ const editing = (
   all: CurrentQuestion | null,
 ) => ({
   heard: all?.speech.text ?? card.text,
-  press: () => (all ? pressed.ofAll(all) : pressed.ofCard(card)),
+  take: () => (all ? pressed.ofAll(all) : pressed.ofCard(card)),
 });
+
+/** What they had said by the press goes along, also when it is read a moment later. */
+async function onceRead(
+  { read, caughtUp, sessionId, coming }: SendDeps,
+  { id }: Press,
+  answer: () => Promise<LiveTurn>,
+) {
+  const unread = caughtUp();
+  if (!unread) return answer();
+  const call = sessionId();
+  const before = read();
+  // An automatic answer shows for itself that it is coming.
+  const hide =
+    before && !before.held
+      ? coming.add({ ...askOf(before), id }, { card: before.card?.id })
+      : undefined;
+  try {
+    await unread;
+    if (call !== sessionId()) throw new Error("The call ended.");
+    // Answered by itself, or dismissed, in the meantime.
+    return before && !read() ? null : await answer();
+  } finally {
+    hide?.();
+  }
+}
 
 /** Every way a person sends what was asked. */
 export function questionSender(deps: SendDeps) {
-  const { suggestions, image, phrase, read } = deps;
+  const { suggestions, image, phrase, read, coming } = deps;
   const pressed = pressing(deps);
-  const answerNow = answering(deps, pressed);
+  const answer = answering(deps, pressed);
+  /** One card, as it is shown. The newest goes out with what is being added to it. */
+  function sendCard(input: LiveSendSuggestionInput | undefined, press: Press) {
+    const card = suggestions.find(input?.id);
+    if (!card) throw new Error("There is no suggestion to send.");
+    const question = input?.question;
+    if (question === undefined && read()?.card?.id === card.id)
+      return answer.send(press, true);
+    const { utteranceId, update } = card;
+    const { heard, take } = editing(pressed, card, whole(read(), input));
+    const text = question ?? heard;
+    const ask: AnswerAsk = {
+      trigger: "suggestion",
+      question: text,
+      heard,
+      utteranceId,
+      update,
+      sentAs: text === heard ? "as_is" : "edited",
+      images: [],
+    };
+    return sendOut(deps, ask, { card, take, press });
+  }
   return {
-    answerNow,
-    /** One card. The newest goes out with what is being added to it. */
-    async send(input?: LiveSendSuggestionInput) {
-      const card = suggestions.find(input?.id);
-      if (!card) throw new Error("There is no suggestion to send.");
-      const question = input?.question;
-      if (question === undefined && read()?.card?.id === card.id)
-        return answerNow();
-      const { utteranceId, update } = card;
-      const { heard, press } = editing(pressed, card, whole(read(), input));
-      const text = question ?? heard;
-      return send(
-        deps,
-        {
-          trigger: "suggestion",
-          question: text,
-          heard,
-          utteranceId,
-          update,
-          sentAs: text === heard ? "as_is" : "edited",
-          images: [],
-        },
-        {
-          card,
-          press,
-        },
-      );
+    answerNow: () =>
+      coming.press((press) => onceRead(deps, press, () => answer.send(press))),
+    /** Try again: with what was added to that question by now, or null when it is another, or in the person's own words. */
+    again: ({ utteranceId, question, sentAs }: LiveTurn) => {
+      const now = sentAs === "edited" ? undefined : read()?.speech;
+      const same =
+        now &&
+        (now.text.includes(question) ||
+          (now.utteranceId === utteranceId && holds(now.text, question)));
+      return same ? coming.press((press) => answer.send(press)) : null;
     },
+    /** Pressing Answer now is the same press once more. */
+    repeats: (now: CurrentQuestion) => !!answer.twice(now, false),
+    send: (input?: LiveSendSuggestionInput) =>
+      coming.press(async (press) => sendCard(input, press)),
     /** For a picture that goes out with what they are asking now. */
     reserve(given: string) {
       const now = given ? null : read();
@@ -180,6 +194,7 @@ export function questionSender(deps: SendDeps) {
       let out = false;
       return {
         ...request,
+        card: now?.card?.id,
         question,
         settle: () => {
           out = true;

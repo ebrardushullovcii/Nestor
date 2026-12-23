@@ -333,7 +333,7 @@ try {
   }
   // Only the meeting that was lost comes back by itself, never another one.
   async function checkLostMeeting() {
-    const call = await openCall(false, "Meet", [false, false, false]);
+    const call = await openCall(false, "Meet", [false, false, false, false]);
     await call.connect({ app: "Meet" });
     const { meeting } = await waitFor(() => connectedTab, "No meeting tab");
     assert.match(meeting, /^[0-9a-f]{64}$/);
@@ -347,6 +347,24 @@ try {
     await call.connect(lost);
     await waitFor(() => connectedTab, "The same meeting did not come back");
     assert.equal(connectedTab.meeting, meeting);
+    // Both are listed by name, and the one behind can be chosen from there.
+    await page.evaluate(() => (document.title = "Weekly"));
+    await again.evaluate(() => (document.title = "Interview"));
+    const listed = async () => {
+      const command = { type: "list" };
+      return (await relay.rpc(browserId, "meeting.control", { command })).tabs;
+    };
+    const named = async (title) =>
+      (await listed()).find((tab) => tab.title === title);
+    assert.equal(
+      (await waitFor(() => named("Interview"), "Not listed")).app,
+      "Meet",
+    );
+    const behind = await waitFor(() => named("Weekly"), "Not listed");
+    connectedTab = undefined;
+    await call.connect({ app: "Meet", tab: behind.id });
+    await waitFor(() => connectedTab, "The chosen tab did not connect");
+    assert.notEqual(connectedTab.meeting, meeting);
     await again.close();
     connectedTab = undefined;
     // Asked for by hand, the other one is fine.

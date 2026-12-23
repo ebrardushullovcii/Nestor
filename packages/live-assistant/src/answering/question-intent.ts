@@ -79,8 +79,6 @@ function newRequest(text: string, visual: boolean): Intent {
 // needs a request, whereas a cut-off request can finish with a noun phrase.
 const setupLead =
   /^(?:imagine|suppose|assume|assuming|given that|let[’']s (?:say|assume))\b/i;
-const missingObject =
-  /^(?:(?:how (?:would|could|do|can) you|(?:can|could|would) you)\s+)?(?:please\s+)?(?:design|implement|describe|explain|handle|build|solve|compare|debug|optimize|write|test|prevent|walk me through|tell me about)[.?!…]*$/i;
 const resetTopic =
   /^(?:(?:a )?(?:different|new|another|unrelated) question|switching topics|moving on)\b/i;
 /** The transcriber may end a setup with a question mark that nobody asked. */
@@ -112,10 +110,9 @@ export function fallbackIntent(
   if (filler.test(text) || resetTopic.test(text)) return cue;
   const request = hasRequest(text);
   if (
-    missingObject.test(text) ||
-    (setupLead.test(text) &&
-      !request &&
-      (incomplete || cue.kind !== "continue"))
+    setupLead.test(text) &&
+    !request &&
+    (incomplete || cue.kind !== "continue")
   )
     return { kind: "wait", visual: cue.visual };
   if (!previous || !incomplete || cue.kind === "wait") return cue;

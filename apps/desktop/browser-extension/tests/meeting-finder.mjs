@@ -71,11 +71,14 @@ async function call(world, { mode = "suggest", sound } = {}) {
       await meeting.tabAction("connect", clock.pass(wait));
       await clock.pass(500);
     },
-    async choose(name) {
+    async choose(name, kind = "window") {
       const listing = meeting.list();
-      await clock.pass(10);
-      const row = (await listing).find(({ title }) => title.includes(name));
-      meeting.select(row.token);
+      await clock.pass(30);
+      const row = (await listing).find(
+        ({ title, tab: isTab }) =>
+          title.includes(name) && !!isTab === (kind === "tab"),
+      );
+      void meeting.select(row.token);
     },
     /** What a question about the screen would send now. */
     async picture() {
@@ -527,6 +530,49 @@ const cases = {
     const n = await call(w);
     await press(n);
     assert.match(n.said(), /More than one meeting is open/);
+    only(w);
+  },
+  async "two tabs in one window: both are listed, and the chosen one is used"() {
+    for (const name of [A, B]) {
+      const w = world({
+        extension: "new",
+        tabs: [tab(A), tab(B, { sight: "behind" })],
+        windows: [window(A)],
+      });
+      const n = await call(w);
+      const listing = n.meeting.list();
+      await n.clock.pass(30);
+      const rows = await listing;
+      assert.deepEqual(
+        rows.map(({ title, tab: isTab, meeting }) => [title, isTab, meeting]),
+        [
+          [A, true, "Meet"],
+          [B, true, "Meet"],
+          [window(A).title, undefined, undefined],
+        ],
+      );
+      await n.choose(name, "tab");
+      await n.clock.pass(500);
+      const shown = w.tabs.find((one) => one.name === name);
+      w.sight(shown, "showing");
+      await n.clock.pass(5000);
+      await shows(n, name);
+      only(w, name);
+    }
+  },
+  async "an older extension lists the windows only"() {
+    const w = world({
+      extension: "old",
+      tabs: [tab(A), tab(B)],
+      windows: [window(A)],
+    });
+    const n = await call(w);
+    const listing = n.meeting.list();
+    await n.clock.pass(30);
+    assert.deepEqual(
+      (await listing).map((row) => [row.tab, row.meeting]),
+      [[undefined, "Meet"]],
+    );
     only(w);
   },
   async "fault 2: a Meet tab and another Meet window ask"() {
@@ -1017,8 +1063,8 @@ const cases = {
       const n = await call(w);
       await press(n);
       const listing = n.meeting.list();
-      await n.clock.pass(10);
-      const [row] = await listing;
+      await n.clock.pass(30);
+      const row = (await listing).find((one) => !one.tab);
       const picture = n.meeting.capture().then(shownIn, () => "none");
       await n.clock.pass(wait);
       n.meeting.select(row.token);
@@ -1037,8 +1083,8 @@ const cases = {
     });
     const n = await call(w);
     const listing = n.meeting.list();
-    await n.clock.pass(10);
-    const [row] = await listing;
+    await n.clock.pass(30);
+    const row = (await listing).find((one) => !one.tab);
     w.click(one);
     await n.clock.pass(55);
     n.meeting.select(row.token);
@@ -1624,7 +1670,7 @@ async function randomCall(seed) {
     },
     async choose() {
       const listing = n.meeting.list();
-      await n.clock.pass(w.helper + 5);
+      await n.clock.pass(Math.max(w.helper, 20) + 5);
       const rows = await listing.catch(() => []);
       if (!rows.length) return;
       const row = rows[random(rows.length)];

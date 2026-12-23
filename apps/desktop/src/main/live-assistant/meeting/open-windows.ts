@@ -1,4 +1,4 @@
-import type { LiveAudioApplication } from "@nestor/contracts";
+import type { LiveAudioApplication, LiveListedTab } from "@nestor/contracts";
 import {
   meetingWindows,
   MeetingUnavailable,
@@ -8,7 +8,7 @@ import { systemPreferences } from "electron";
 import { randomUUID } from "node:crypto";
 import { meetingHelper } from "./meeting-helper";
 import { NoPicture } from "./meeting-words";
-import { provider, windowOrder, windowRow } from "./window-details";
+import { provider, tabRow, windowOrder, windowRow } from "./window-details";
 
 /** Windows that look like a meeting, without asking for any permission. */
 export async function seenWindows() {
@@ -52,21 +52,28 @@ export async function withMeetings(apps: LiveAudioApplication[]) {
   });
 }
 
-/** The windows behind "Choose another". */
+export type Choice = { window: MeetingTarget } | { tab: LiveListedTab };
+
+/** The tabs and windows behind "Choose another". */
 export class WindowList {
-  private listed = new Map<string, MeetingTarget>();
-  async read() {
+  private listed = new Map<string, Choice>();
+  async read(openTabs: Promise<readonly LiveListedTab[]>) {
     const { listed } = this;
-    const windows = await meetingWindows(meetingHelper());
+    const [tabs, windows] = await Promise.all([
+      openTabs,
+      meetingWindows(meetingHelper()),
+    ]);
     if (listed !== this.listed) throw new Error("Call changed.");
     listed.clear();
-    return windows
-      .map((target) => {
-        const token = randomUUID();
-        listed.set(token, target);
-        return windowRow(token, target);
-      })
-      .sort(windowOrder);
+    const add = (choice: Choice) => {
+      const token = randomUUID();
+      listed.set(token, choice);
+      return token;
+    };
+    return [
+      ...tabs.map((tab) => tabRow(add({ tab }), tab)),
+      ...windows.map((window) => windowRow(add({ window }), window, tabs)),
+    ].sort(windowOrder);
   }
   find(token: string) {
     return this.listed.get(token);

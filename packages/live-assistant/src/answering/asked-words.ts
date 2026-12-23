@@ -35,6 +35,15 @@ function changes(from: string, to: string) {
   return costs;
 }
 
+/** It has that question in it, or begins with it in the final words. */
+export function holds(text: string, question: string) {
+  if (text.includes(question)) return true;
+  const [from, to] = [question, text].map((words) =>
+    lettersOfAll(words.trim().split(/\s+/)).join(""),
+  ) as [string, string];
+  return Math.min(...changes(from, to)) <= from.length / 4;
+}
+
 /**
  * How many of `words` say what `asked` said. The final words can differ from the
  * ones that were on screen when it was asked, so this is the closest match.

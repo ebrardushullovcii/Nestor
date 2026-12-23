@@ -1,5 +1,7 @@
 import type { LiveImageInput } from "@nestor/contracts";
+import { CaptureProblem } from "@nestor/live-assistant";
 import {
+  displayImage,
   lookedAtImage,
   meetingImage,
   MeetingUnavailable,
@@ -58,8 +60,8 @@ async function readDisplay({ id, size, scaleFactor }: Display) {
   return picture("Screen", new Uint8Array(source.thumbnail.toJPEG(85)));
 }
 
-/** Without the helper: the whole display, with Nestor's windows left out of it. */
-function wholeDisplay(display: Display) {
+/** Without the helper: the display, with Nestor's windows left out of it. */
+function readWithout(display: Display) {
   // One after the other: each shows Nestor's windows again when it is done.
   const read = reading.then(() => hiddenRead(display));
   reading = read.catch(() => undefined);
@@ -80,26 +82,52 @@ async function hiddenRead(display: Display) {
   }
 }
 
+type Popup = Rectangle | undefined;
+const under = (popup: Popup) => popup && screen.getDisplayMatching(popup);
+
 /**
  * What the person is looking at: the front window on the popup's display, or
  * the focused window while the popup is hidden. Nestor stays on screen and is
  * never in the picture.
  */
-export async function captureScreen(
-  popup: Rectangle | undefined,
-): Promise<LiveImageInput> {
-  const display = popup && screen.getDisplayMatching(popup);
-  try {
-    const { app, bytes } = await lookedAtImage(
-      meetingHelper(),
-      display && areaOf(display),
+async function frontWindow(popup: Popup) {
+  const display = under(popup);
+  const look = () => lookedAtImage(meetingHelper(), display && areaOf(display));
+  const { app, bytes } = await look().catch((error: unknown) => {
+    // It can close while its picture is taken. Then another one is in front.
+    const why = cause(error);
+    if (why === "closed" || why === "unavailable") return look();
+    throw error;
+  });
+  return picture(app?.replace(/[\\/:]/g, " ").trim() || "Screen", bytes);
+}
+const cause = (error: unknown) =>
+  error instanceof MeetingUnavailable ? error.problem : undefined;
+
+/** For a picture that goes out at once: that window, never all of the screen. */
+export function captureWindow(popup: Popup): Promise<LiveImageInput> {
+  return frontWindow(popup).catch((error: unknown) => {
+    if (cause(error) === "permission") throw new NoPicture("permission");
+    throw new CaptureProblem(
+      cause(error) === "slow"
+        ? "The picture took too long, so nothing was sent. Try again."
+        : "Couldn’t find a window to take a picture of, so nothing was sent. The Screenshot button takes the whole screen and shows it to you first.",
     );
-    return picture(app?.replace(/[\\/:]/g, " ").trim() || "Screen", bytes);
-  } catch (error) {
-    if (error instanceof MeetingUnavailable && error.problem === "permission")
-      throw new NoPicture("permission");
-    return wholeDisplay(
-      display ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()),
+  });
+}
+
+/** For a picture they see before it goes out: that window, or else the display. */
+export function captureScreen(popup: Popup): Promise<LiveImageInput> {
+  return frontWindow(popup).catch(async (error: unknown) => {
+    if (cause(error) === "permission") throw new NoPicture("permission");
+    const display =
+      under(popup) ??
+      screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    // A helper that hangs isn't asked again.
+    if (cause(error) === "slow") return readWithout(display);
+    return displayImage(meetingHelper(), areaOf(display)).then(
+      (bytes) => picture("Screen", bytes),
+      () => readWithout(display),
     );
-  }
+  });
 }

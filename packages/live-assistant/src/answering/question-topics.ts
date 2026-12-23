@@ -2,6 +2,7 @@ import type { LiveSuggestion } from "@nestor/contracts";
 import type { OwnSpeech } from "../transcription/own-speech";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 import { samePhrase } from "./asked-phrases";
+import { holds } from "./asked-words";
 import type { Intent } from "./question-intent";
 import { ANSWERED_WORDS, MAX_WAITING_QUESTIONS, OLD_MS } from "./suggestions";
 
@@ -24,7 +25,13 @@ export type Topic = {
   card: string | undefined;
   sent: boolean;
   incomplete: boolean;
+  /** The newer one that has its words. */
+  follower?: Topic;
+  /** With the card its words were on. */
+  dismissed?: boolean;
 };
+/** "Let me see." is a reply. An "mhm" or "right, okay" counts no words at all. */
+const REPLY_WORDS = 3;
 /** More than "sure, let me think": the person is answering, so the question is settled. */
 const ANSWERING_WORDS = 8;
 /** A long spoken answer can still be corrected. */
@@ -42,7 +49,13 @@ function topicList() {
     newest: () => topics[0],
     /** In the place of the questions it was joined to. A person has one. */
     add(next: Topic, within: readonly (Topic | null | undefined)[]) {
-      const { speakers } = next;
+      const { speakers, phrases, speech } = next;
+      const has = (topic: Topic) =>
+        within.includes(topic) ||
+        (phrases.includes(topic.speech.utteranceId) &&
+          holds(speech.text, topic.speech.text)) ||
+        speech.text.includes(topic.speech.text);
+      for (const topic of topics) if (has(topic)) topic.follower ??= next;
       const others = topics.filter((topic) => !within.includes(topic));
       for (const topic of others)
         topic.speakers = topic.speakers.filter((s) => !speakers.includes(s));
@@ -52,8 +65,15 @@ function topicList() {
       );
       return next;
     },
-    remove(over: readonly Topic[]) {
-      topics = topics.filter((topic) => !over.includes(topic));
+    /** What is left of one keeps its place among the others. */
+    remove(over: readonly Topic[], one?: Topic, left?: () => Topic) {
+      const before = topics;
+      topics = before.filter((topic) => !over.includes(topic));
+      const rest = left?.();
+      if (rest)
+        topics = before
+          .map((topic) => (topic === one ? rest : topic))
+          .filter((topic) => !over.includes(topic));
     },
     of(speech: Utterance): Topic | null {
       // The rest of a phrase is for the question its beginning was asked in.
@@ -68,6 +88,9 @@ function topicList() {
   };
 }
 type Topics = ReturnType<typeof topicList>;
+
+const newestOf = (topic: Topic): Topic =>
+  topic.follower ? newestOf(topic.follower) : topic;
 
 /** Whose words it has, and from which phrases. */
 const sourcesOf = (speech: Utterance, within: readonly (Topic | null)[]) => ({
@@ -98,6 +121,8 @@ export function questionTopics(own: OwnSpeech) {
   }
   return {
     answering,
+    replied: ({ speech }: Topic, next: Utterance) =>
+      own.words(speech.saidAt ?? speech.heardAt, next.startedAt) >= REPLY_WORDS,
     recent(speech: Utterance) {
       const topic = topics.of(speech);
       if (!topic || speech.rest?.asked) return topic;
@@ -149,20 +174,16 @@ function answered(topics: Topics) {
       return {
         topic,
         /** They added to it, or it was asked with more: the newer one has all of it. */
-        followed: () =>
-          topics
-            .all()
-            .some(
-              (next) =>
-                next !== topic &&
-                (next.phrases.includes(topic.speech.utteranceId) ||
-                  next.speech.text.includes(topic.speech.text)),
-            ),
+        followed: () => !!topic.follower,
         accepted: () => {
           topic.card = undefined;
         },
-        back: (again: string | undefined) => {
-          Object.assign(topic, { card: again, sent: false });
+        /** It couldn't go out. Returns what waits for a card again: it, or the newer one with its words. */
+        back: () => {
+          topic.sent = false;
+          const now = newestOf(topic);
+          if (now.dismissed) return;
+          return now === topic || !(now.sent || now.card) ? now : undefined;
         },
       };
     },
@@ -178,18 +199,24 @@ function answered(topics: Topics) {
         .find(({ phrases }) => phrases.includes(utteranceId));
       if (topic) Object.assign(topic, { card, sent: false });
     },
-    /** Also the one it was joined to. Returns what was never on the card. */
+    /** Also the one it was joined to. What was never on the card stays, read on its own. */
     dismiss: (
       { id, text }: Pick<LiveSuggestion, "id" | "text">,
-      joined?: Topic | null,
+      joined: Topic | null | undefined,
+      alone: (speech: Question) => Question,
     ) => {
       const over = topics.all().filter((t) => t.card === id || t === joined);
-      topics.remove(over);
       const more = over.find(({ speech }) => speech.text.startsWith(text));
       const left = more?.speech.text.slice(text.length).trim();
-      return more && left
-        ? { ...more, speech: { ...more.speech, text: left } }
-        : undefined;
+      for (const topic of over) topic.dismissed = true;
+      if (!more || !left) return topics.remove(over);
+      topics.remove(over, more, () => ({
+        ...more,
+        speech: alone({ ...more.speech, text: left }),
+        card: undefined,
+        sent: false,
+        dismissed: false,
+      }));
     },
     clear: () => topics.remove(topics.all()),
   };

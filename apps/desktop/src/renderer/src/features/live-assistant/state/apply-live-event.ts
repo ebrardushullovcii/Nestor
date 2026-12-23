@@ -43,7 +43,9 @@ function appendDelta(
   text: string,
 ): readonly LiveTurn[] {
   return turns.map((turn) =>
-    turn.id === turnId ? { ...turn, answer: turn.answer + text } : turn,
+    turn.id === turnId
+      ? { ...turn, answer: turn.answer + text, quiet: false }
+      : turn,
   );
 }
 
@@ -118,6 +120,7 @@ const HANDLERS: Handlers = {
     currentQuestion: event.question,
     problem: event.question && state.problem?.untilHeard ? null : state.problem,
   }),
+  coming: (state, event) => ({ ...state, coming: event.coming }),
   draft: (state, event) =>
     inCall(state, event.draft.sessionId)
       ? { ...state, draft: event.draft }
@@ -168,6 +171,7 @@ const HANDLERS: Handlers = {
           answerContext: null,
           draft: null,
           currentQuestion: null,
+          coming: [],
           lines: [],
           turns: [],
           suggestions: [],

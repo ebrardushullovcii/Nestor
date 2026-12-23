@@ -105,7 +105,7 @@ function AdvancedQuestions({
       />
       <ToggleSetting
         label="Meeting chat"
-        hint="Shows the last three chat messages above the chat box, so you can add one to your question."
+        hint="Adds a line above the chat box that opens the last three chat messages. Click one to add it to your question."
         tags={[needs("the browser extension")]}
         checked={questions.meetingChat}
         onChange={(meetingChat) => save({ meetingChat })}

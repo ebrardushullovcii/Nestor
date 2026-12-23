@@ -29,7 +29,7 @@ These are off by default and sit under **Settings → Questions**.
 - **Meeting chat** (Advanced) shows the last three visible messages of up to 1,200 characters. Select one to add it to your draft. The reader does not open panels, follow links or submit messages.
 - **Send only the shared screen** (Advanced) needs one identifiable remote screen-share video or canvas. Nestor checks its location before and after capture, looks again for about a second while the layout settles and retakes a frame once if the page moved. If the region is unavailable or ambiguous, it gives the reason and offers to send the whole tab this time. Controls inside that rectangle can still appear. It does not limit window or screen pictures.
 
-A connected Companion also reports how many meeting tabs are open per service, never their addresses or titles. The connected tab adds a fingerprint of its meeting code, so Nestor can tell the same meeting from another. A matching address can be a lobby or an ended call.
+A connected Companion also reports how many meeting tabs are open per service, never their addresses or titles. Only when you open **Choose another** in Nestor does it tell the titles of those tabs, so you can pick one by name. The connected tab adds a fingerprint of its meeting code, so Nestor can tell the same meeting from another. A matching address can be a lobby or an ended call.
 
 ## Implementation and checks
 

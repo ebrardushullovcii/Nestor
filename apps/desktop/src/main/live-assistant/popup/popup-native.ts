@@ -19,7 +19,7 @@ const KINDS: Record<
     title: "Call controls",
     route: "/toolbar",
     page: "popup",
-    minimum: { width: 52, height: 240 },
+    minimum: { width: 46, height: 240 },
   },
   settings: {
     title: "Popup settings",
@@ -36,45 +36,54 @@ const KINDS: Record<
 };
 const sizedByHand = (kind: PopupKind) => kind === "chat" || kind === "pinned";
 
-export function load(
+function load(
   window: BrowserWindow,
   currentDir: string,
   kind: PopupKind,
-): void {
+): Promise<void> {
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
   const { route, page } = KINDS[kind];
   const hash = "/live-assistant/popup" + route;
   const file = page + ".html";
-  const loaded = rendererUrl
+  return rendererUrl
     ? window.loadURL(`${new URL(file, rendererUrl).href}#${hash}`)
     : window.loadFile(path.join(currentDir, "../renderer", file), { hash });
-  void loaded.catch(() => {
-    if (!window.isDestroyed()) window.destroy();
-  });
 }
 
-/** Crashing again this soon, it would only crash once more. */
-const CRASHED_AGAIN_MS = 10_000;
+/** Failing again this soon, it would only fail once more. */
+const FAILED_AGAIN_MS = 10_000;
 
 /**
- * A page that crashes is loaded again in its own window, so it is back in the
- * same place. The controls and the settings only close: the popup has them too.
+ * A page that crashes or doesn't load is loaded again in its own window, so it
+ * is back in the same place. The controls and the settings only close: the
+ * popup has them too.
  */
-export function comeBack(
+export function keepPage(
   window: BrowserWindow,
   currentDir: string,
   { kind, gaveUp }: { kind: PopupKind; gaveUp: () => void },
 ) {
-  let crashedAt = 0;
-  window.webContents.on("render-process-gone", (_event, { reason }) => {
-    if (window.isDestroyed() || reason === "clean-exit") return;
-    const before = crashedAt;
-    crashedAt = Date.now();
-    const again = crashedAt - before < CRASHED_AGAIN_MS;
-    if (sizedByHand(kind) && !again) return load(window, currentDir, kind);
+  let failedAt = 0;
+  let loading = 0;
+  function show() {
+    const mine = ++loading;
+    // A crash while loading ends that loading too, and counts once.
+    void load(window, currentDir, kind).catch(() => {
+      if (mine === loading) failed();
+    });
+  }
+  function failed() {
+    if (window.isDestroyed()) return;
+    const again = Date.now() - failedAt < FAILED_AGAIN_MS;
+    failedAt = Date.now();
+    if (sizedByHand(kind) && !again) return show();
     window.destroy();
     if (again) gaveUp();
+  }
+  window.webContents.on("render-process-gone", (_event, { reason }) => {
+    if (reason !== "clean-exit") failed();
   });
+  show();
 }
 
 /**

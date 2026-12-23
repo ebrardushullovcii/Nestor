@@ -7,6 +7,7 @@ import { QuickSettings } from "../session/quick-settings";
 import { useDismiss } from "../shell/use-dismiss";
 import { useOpenSettings } from "../settings/open-settings";
 import { dragRegion } from "./popup-view";
+import { useSolidPopup } from "./use-popup-view";
 
 /** Quick settings: a window of its own, or over the answers when there's no room beside them. */
 export function SettingsPanel({
@@ -21,6 +22,7 @@ export function SettingsPanel({
   const panel = useRef<HTMLElement>(null);
   const openSettings = useOpenSettings();
   useDismiss(panel, close);
+  useSolidPopup(inside);
   return (
     <section
       ref={panel}

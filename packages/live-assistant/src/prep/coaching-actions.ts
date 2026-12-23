@@ -86,6 +86,7 @@ export function coaching({
       runAnswerAction(input, session, {
         services,
         answers: pipelines.answers,
+        again: pipelines.flow.again,
       }),
   };
 }

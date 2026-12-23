@@ -23,6 +23,8 @@ export type MeetingProblem =
   | "ambiguous"
   /** macOS Screen Recording is not allowed. */
   | "permission"
+  /** The helper hung and was stopped. */
+  | "slow"
   | "unavailable";
 const exitProblem: Record<number, MeetingProblem> = {
   3: "hidden",
@@ -46,9 +48,19 @@ export class MeetingUnavailable extends Error {
   }
 }
 
+/** Milliseconds each command may take. A picture takes 200 to 400. */
+const limits = {
+  capture: 3000,
+  "looked-at": 3000,
+  display: 3000,
+  list: 8000,
+  passive: 8000,
+  shortcuts: 8000,
+};
+
 function invoke(
   binary: string,
-  command: "capture" | "passive" | "list" | "shortcuts" | "looked-at",
+  command: keyof typeof limits,
   { target, args = [] }: { target?: MeetingTarget; args?: string[] } = {},
 ) {
   return new Promise<Buffer>((resolve, reject) => {
@@ -57,7 +69,9 @@ function invoke(
       [command, String(process.pid), ...args],
       {
         windowsHide: true,
-        timeout: 8000,
+        timeout: limits[command],
+        // One that hangs may not listen to anything milder.
+        killSignal: "SIGKILL",
         maxBuffer: 12 * 1024 * 1024,
         encoding: "buffer",
       },
@@ -65,7 +79,9 @@ function invoke(
         error
           ? reject(
               new MeetingUnavailable(
-                exitProblem[Number(error.code)] ?? "unavailable",
+                error.killed
+                  ? "slow"
+                  : (exitProblem[Number(error.code)] ?? "unavailable"),
               ),
             )
           : resolve(data),
@@ -119,15 +135,11 @@ export async function meetingImage(binary: string, target: MeetingTarget) {
 
 /**
  * The front window on a display (`area`: its x, y, width and height as the
- * system counts them), or the focused window without one. Nestor's own windows
- * are never in it. With no window, the display itself.
+ * system counts them), or the focused window without one. Never one of
+ * Nestor's own. "hidden" when there is none.
  */
 export async function lookedAtImage(binary: string, area?: readonly number[]) {
-  const data = await invoke(
-    binary,
-    "looked-at",
-    area ? { args: [area.map(Math.round).join(",")] } : {},
-  );
+  const data = await invoke(binary, "looked-at", on(area));
   const end = data.indexOf(10);
   const shown: unknown = JSON.parse(data.subarray(0, end).toString());
   const app =
@@ -139,6 +151,13 @@ export async function lookedAtImage(binary: string, area?: readonly number[]) {
       : null;
   return { app, bytes: jpeg(data.subarray(end + 1)) };
 }
+
+/** All of that display, or of the one with the pointer, without Nestor. */
+export const displayImage = async (binary: string, area?: readonly number[]) =>
+  jpeg(await invoke(binary, "display", on(area)));
+
+const on = (area?: readonly number[]) =>
+  area ? { args: [area.map(Math.round).join(",")] } : {};
 
 function jpeg(data: Buffer) {
   if (

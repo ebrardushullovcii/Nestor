@@ -7,15 +7,19 @@ import {
   Eye,
   PictureInPicture2,
   SlidersHorizontal,
-  Sparkles,
-  type LucideIcon,
 } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
+import { AnswerIcon } from "../conversation/answer-icon";
 import { answerRoute } from "../settings/answer-route";
 import { useOpenSettings } from "../settings/open-settings";
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
@@ -29,7 +33,10 @@ function ControlButton({
   hint,
   children,
   ...props
-}: { icon: LucideIcon; hint: string } & ComponentProps<typeof Button>) {
+}: {
+  icon: ComponentType<{ className?: string }>;
+  hint: string;
+} & ComponentProps<typeof Button>) {
   return (
     <HintTip content={hint}>
       <Button type="button" size="sm" variant="ghost" {...props}>
@@ -157,7 +164,7 @@ export function CallControls(props: {
         aria-label="Call controls"
       >
         <ControlButton
-          icon={Sparkles}
+          icon={AnswerIcon}
           variant="primary"
           hint={hint("Answer what they said so far", "answer_now")}
           disabled={!answerRoute(view.status, session?.interview).ready}

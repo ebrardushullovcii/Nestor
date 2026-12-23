@@ -166,14 +166,23 @@ export function projectResumeRecordCollection(
  * send turns out not to have gone, that resume is as out of date as any
  * other, so it is marked to be written again then (`resumes_once_unsent`).
  */
-function markSentResumes(store: JobStore, which: string): void {
+function markSentResumes(
+  store: JobStore,
+  which: string,
+  jobIds?: readonly number[],
+): void {
+  if (jobIds?.length === 0) return;
   store
     .sql(
       `UPDATE resumes SET rewrite_if_unsent = 1
        WHERE rewrite_if_unsent = 0 AND (${which})
+         AND (? IS NULL OR job_id IN (SELECT value FROM json_each(?)))
          AND EXISTS (SELECT 1 FROM applications a WHERE a.job_id = resumes.job_id AND a.state = 'submitted')`,
     )
-    .run();
+    .run(
+      jobIds ? JSON.stringify(jobIds) : null,
+      jobIds ? JSON.stringify(jobIds) : null,
+    );
 }
 
 /** Runs inside the fact write, so no Apply reader can observe new facts with old approval. */
@@ -208,11 +217,13 @@ export function invalidateProfileResumes(
  WHERE job_id IN (SELECT value FROM json_each(?))`,
     )
     .run(now, now, reason, new Date(now).toISOString(), ids);
+  // Not the person's move, so the job keeps its date. A later one would say
+  // that they picked it again after Apply skipped it (REAPPROVED_AFTER_STOP).
   store
     .sql(
-      `UPDATE jobs SET stage='shortlisted',stage_at=? WHERE stage='resume' AND id IN (SELECT value FROM json_each(?))`,
+      `UPDATE jobs SET stage='shortlisted' WHERE stage='resume' AND id IN (SELECT value FROM json_each(?))`,
     )
-    .run(now, ids);
+    .run(ids);
   store.notify({
     cause: "resume",
     stages: ["shortlisted", "resume"],
@@ -247,20 +258,21 @@ export function invalidateChangedProfileResumes(
   after: ResumeRenderProfile,
 ): void {
   if (JSON.stringify(before) === JSON.stringify(after)) return;
-  if (resumeRenderHeaderChanged(before, after))
-    markSentResumes(store, "level <> 'original' AND approved_at IS NOT NULL");
   const rows = store
     .sql(
-      `SELECT r.job_id,json_extract(r.draft_json,'$.identity') AS identity_json FROM resumes r JOIN jobs j ON j.id=r.job_id
-    WHERE j.stage IN ('shortlisted','resume') AND r.level<>'original'
-    AND r.approved_at IS NOT NULL
-    AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id AND a.state='submitted')`,
+      `SELECT * FROM (
+      SELECT r.job_id,j.stage,json_extract(r.draft_json,'$.identity') AS identity_json,
+        EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id AND a.state='submitted') AS sent
+      FROM resumes r JOIN jobs j ON j.id=r.job_id
+      WHERE r.level<>'original' AND r.approved_at IS NOT NULL
+    ) WHERE sent=1 OR stage IN ('shortlisted','resume')`,
     )
     .all() as {
     job_id: number;
     identity_json: string | null;
+    sent: 0 | 1;
   }[];
-  const ids = rows
+  const changed = rows
     .filter((row) => {
       const draft = {
         identity: ResumeDraftIdentitySchema.nullable().parse(
@@ -271,9 +283,11 @@ export function invalidateChangedProfileResumes(
         JSON.stringify(buildResumeRenderHeader(before, draft)) !==
         JSON.stringify(buildResumeRenderHeader(after, draft))
       );
-    })
-    .map((row) => row.job_id);
-  invalidateProfileResumes(store, PROFILE_RESUME_STALE_REASON, ids);
+    });
+  const idsOf = (sent: 0 | 1) =>
+    changed.filter((row) => row.sent === sent).map((row) => row.job_id);
+  markSentResumes(store, "approved_at IS NOT NULL", idsOf(1));
+  invalidateProfileResumes(store, PROFILE_RESUME_STALE_REASON, idsOf(0));
 }
 
 export function applySettingsResumeEffects(

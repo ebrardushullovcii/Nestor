@@ -146,7 +146,7 @@ describe("createLiveAssistantStore", () => {
       questions: { mode: "manual" },
     });
     expect(second.getSession("s1")?.roundKey).toBe("23:7");
-    expect(second.interruptOpenSessions("2026-12-01T11:00:00.000Z")).toBe(1);
+    second.interruptOpenSessions("2026-12-01T11:00:00.000Z");
     expect(second.getSession("s1")).toMatchObject({
       status: "interrupted",
       endedAt: "2026-12-01T11:00:00.000Z",

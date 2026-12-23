@@ -107,6 +107,8 @@ export interface LiveTurn {
   readonly update?: boolean;
   readonly answer: string;
   readonly status: LiveTurnStatus;
+  /** Still being written, but the model has sent nothing for a while. */
+  readonly quiet?: boolean;
   readonly error: string | null;
   readonly model: string;
   readonly reasoningEffort: string;

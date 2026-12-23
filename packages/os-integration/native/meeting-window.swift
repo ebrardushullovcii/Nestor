@@ -241,31 +241,36 @@ private func lookedAt(_ display: CGRect?) -> (id: UInt32, app: String?)? {
 }
 
 @available(macOS 14.0, *)
-private func captureLookedAt(_ display: CGRect?) async throws {
-    async let listed = shareable(desktop: true)
-    let front = lookedAt(display)
-    let content = try await listed
+private func picture(_ filter: SCContentFilter, _ size: CGSize) async throws -> CGImage {
     let config = SCStreamConfiguration()
     config.showsCursor = false
-    func image(_ filter: SCContentFilter, _ size: CGSize) async throws -> CGImage {
-        let scale = min(2, 1920 / max(size.width, size.height, 1))
-        config.width = max(1, Int(size.width * scale))
-        config.height = max(1, Int(size.height * scale))
-        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-    }
-    if let found = front, let window = content.windows.first(where: { $0.windowID == found.id }) {
-        let picture = try await image(SCContentFilter(desktopIndependentWindow: window), window.frame.size)
-        try output(Shown(app: found.app))
-        return write(picture)
-    }
+    let scale = min(2, 1920 / max(size.width, size.height, 1))
+    config.width = max(1, Int(size.width * scale))
+    config.height = max(1, Int(size.height * scale))
+    return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+}
+
+@available(macOS 14.0, *)
+private func captureLookedAt(_ display: CGRect?) async throws {
+    async let listed = shareable(desktop: false)
+    guard let front = lookedAt(display) else { throw Unavailable.hidden }
+    guard let window = try await listed.windows.first(where: { $0.windowID == front.id })
+    else { throw Unavailable.closed }
+    let image = try await picture(SCContentFilter(desktopIndependentWindow: window), window.frame.size)
+    try output(Shown(app: front.app))
+    write(image)
+}
+
+/// All of a display, or of the one with the pointer. Nestor is left out.
+@available(macOS 14.0, *)
+private func captureDisplay(_ display: CGRect?) async throws {
+    let content = try await shareable(desktop: true)
     let middle = display.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGEvent(source: nil)?.location ?? .zero
     guard let screen = content.displays.first(where: { $0.frame.contains(middle) }) ?? content.displays.first
     else { throw Unavailable.hidden }
     let own = content.applications.filter { $0.processID == getppid() }
-    let picture = try await image(
-        SCContentFilter(display: screen, excludingApplications: own, exceptingWindows: []), screen.frame.size)
-    try output(Shown(app: nil))
-    write(picture)
+    write(try await picture(
+        SCContentFilter(display: screen, excludingApplications: own, exceptingWindows: []), screen.frame.size))
 }
 
 @main
@@ -287,11 +292,12 @@ struct MeetingWindow {
                 try output(TakenShortcuts(system: systemShortcuts(), held: heldShortcuts(Array(args.dropFirst(3)))))
                 return
             }
-            if args[1] == "looked-at" {
+            if args[1] == "looked-at" || args[1] == "display" {
                 guard #available(macOS 14.0, *) else { exit(2) }
                 guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
                 else { throw Unavailable.permission }
-                try await captureLookedAt(args.count > 3 ? area(args[3]) : nil)
+                let display = args.count > 3 ? area(args[3]) : nil
+                try await args[1] == "display" ? captureDisplay(display) : captureLookedAt(display)
                 return
             }
             guard let line = readLine() else { return }
