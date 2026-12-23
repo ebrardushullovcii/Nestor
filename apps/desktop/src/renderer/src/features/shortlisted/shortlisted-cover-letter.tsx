@@ -264,11 +264,7 @@ function JobLetter(props: {
   } else if (editing !== null) {
     const unchanged = editing.trim() === letter?.text.trim();
     body = (
-      <div
-        className="grid min-w-0 gap-2"
-        data-letter-editor
-        data-unsaved-text={editing.trim() && !unchanged ? "" : undefined}
-      >
+      <div className="grid min-w-0 gap-2" data-letter-editor>
         <Textarea
           aria-label="Cover letter text"
           className="min-h-56 max-w-prose resize-y"
@@ -386,12 +382,23 @@ function JobLetter(props: {
     );
   }
 
-  if (!props.open) return null;
+  // The letter as it will be is not the saved one yet. It stays so while the
+  // person looks at another view, so the mark for Approve and Apply does too.
+  const unsaved =
+    busy === "drafting"
+      ? "writing"
+      : busy === "saving" ||
+          (editing !== null && editing.trim() !== (letter?.text.trim() ?? ""))
+        ? "edited"
+        : undefined;
+  if (!props.open)
+    return unsaved ? <span data-unsaved-text={unsaved} hidden /> : null;
   return (
     <section
       aria-label="Cover letter"
       className="min-h-0 flex-1 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) px-4 py-3"
       data-shortlisted-cover-letter
+      data-unsaved-text={unsaved}
     >
       <div className="grid max-w-prose min-w-0 gap-3">
         <h3 className="flex items-center gap-2 text-sm font-medium text-foreground">

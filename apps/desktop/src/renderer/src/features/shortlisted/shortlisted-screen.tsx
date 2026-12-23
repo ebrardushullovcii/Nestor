@@ -159,20 +159,16 @@ const showsAnotherJob = (now: {
 }) => now.displayedJobId !== null && now.displayedJobId !== now.activeId;
 
 /**
- * Whether the open job has text that is not saved: a letter, a request for
- * changes, a line being edited in Changes. None of it would be part of what
- * Approve and Apply use, however they are pressed.
+ * What stands between the open job and Approve or Apply: text that is not
+ * saved (a cover letter, a request for changes, a line in Changes, a new
+ * section's title) or a letter still being written. They would use the older
+ * version, however they are pressed. The editors mark themselves, and keep
+ * the mark while another view hides them.
  */
-const hasUnsavedText = () =>
-  document.querySelector(
-    "main [data-resume-job-id] :is([data-unsaved-text], [data-inline-diff-editor])",
-  ) !== null;
-const UNSAVED_TEXT_TOAST = {
-  title: "Save or cancel your text first",
-  description:
-    "What you wrote for this job isn’t saved yet, so it wouldn’t be part of the application.",
-  tone: "warning",
-} as const;
+const unsavedText = () =>
+  document
+    .querySelector("main [data-resume-job-id] [data-unsaved-text]")
+    ?.getAttribute("data-unsaved-text") ?? null;
 
 const FILTER_ID = "shortlisted-filter";
 
@@ -799,6 +795,38 @@ export function ShortlistedScreen() {
     return selection.ids.size > 0 ? { ids: [...selection.ids] } : null;
   }, []);
 
+  /** Whether an action takes in the open job before its text is saved; says so. */
+  const waitsForText = useCallback(
+    (input: JobSelectionInput, readyOnly = false): boolean => {
+      const { activeId, list } = latest.current;
+      const text = activeId === null ? null : unsavedText();
+      if (activeId === null || text === null) return false;
+      const included =
+        "ids" in input
+          ? input.ids.includes(activeId)
+          : !input.except?.includes(activeId) &&
+            (!readyOnly ||
+              list.rows.some((row) => row.id === activeId && row.canApplyInBulk));
+      if (!included) return false;
+      showToast(
+        text === "writing"
+          ? {
+              title: "The cover letter is still being written",
+              description: "Approve and apply once it’s there.",
+              tone: "warning",
+            }
+          : {
+              title: "Save or cancel your text first",
+              description:
+                "What you wrote for the open job isn’t saved yet, so it wouldn’t be part of the application.",
+              tone: "warning",
+            },
+      );
+      return true;
+    },
+    [showToast],
+  );
+
   /** Approves the open resume (it stays open, settled in place) or the
    * ticked ones; Approve & apply on the open one moves on to the next. */
   const approve = useCallback(
@@ -820,10 +848,8 @@ export function ShortlistedScreen() {
       if (busy !== null || approvalPending.current) return;
       const ticked = !!options.selected;
       if (!ticked && showsAnotherJob(latest.current)) return;
-      if (!ticked && hasUnsavedText()) {
-        showToast(UNSAVED_TEXT_TOAST);
-        return;
-      }
+      const chosen = target(ticked);
+      if (chosen && waitsForText(chosen)) return;
       if (!ticked && (activeId === null || view.resume?.state !== "ready"))
         return;
       const existing = !ticked
@@ -1257,10 +1283,6 @@ export function ShortlistedScreen() {
       const { activeId, view, tab } = latest.current;
       if (latest.current.busy !== null) return;
       if (scope === "open" && showsAnotherJob(latest.current)) return;
-      if (scope === "open" && hasUnsavedText()) {
-        showToast(UNSAVED_TEXT_TOAST);
-        return;
-      }
       const input: JobSelectionInput | null =
         scope === "all"
           ? options.namedJobId !== undefined
@@ -1274,6 +1296,7 @@ export function ShortlistedScreen() {
               }
             : target(scope === "selected");
       if (!input || ("ids" in input && input.ids.length === 0)) return;
+      if (waitsForText(input, scope === "all")) return;
       // Ticked rows apply with bulk rules even when only one is ticked, the
       // same rules their count shows; the open job's Apply is the per-job path.
       const bulk =
