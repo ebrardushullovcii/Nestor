@@ -1,4 +1,8 @@
-import { resumeLevelValues, type ResumeLevel } from "@nestor/contracts";
+import {
+  isOwnSendReportKey,
+  resumeLevelValues,
+  type ResumeLevel,
+} from "@nestor/contracts";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -637,9 +641,10 @@ function recordApplicationSend(
       | undefined;
     if (!row) return false;
     const sent = readSent(row, ledger);
-    const callKey = sent.ownSend
-      ? null
-      : (sent.receipt?.idempotencyKey ?? null);
+    // A report names itself, so a check that confirms it later finds this
+    // record again. One that carries a refused press's key names no send.
+    const key = sent.receipt?.idempotencyKey ?? null;
+    const callKey = sent.ownSend && !isOwnSendReportKey(key) ? null : key;
     // The receipt names the attempt that sent it. Without one (a send
     // projected from the ledger by an older build), it is the row's.
     const attempt =

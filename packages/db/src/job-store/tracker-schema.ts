@@ -469,6 +469,12 @@ WHEN OLD.state = 'submitted' AND NEW.state <> 'submitted' AND NOT EXISTS (
   WHERE job_id = NEW.job_id AND status = 'applied';
   UPDATE jobs SET stage = 'shortlisted', stage_at = NEW.updated_at
   WHERE id = NEW.job_id AND stage = 'applied';
+  -- The send had called a draft that waited to be rewritten ready. It is out
+  -- of date for an application that is not sent.
+  UPDATE resumes SET state = 'queued', error = NULL
+  WHERE job_id = NEW.job_id AND state = 'ready' AND approved_at IS NULL
+    AND CASE WHEN json_valid(draft_json)
+      THEN json_extract(draft_json, '$.staleReason') IS NOT NULL ELSE 0 END;
 END;
 
 -- The soonest open interview, assessment or reminder, so lists sort and Home counts by it.

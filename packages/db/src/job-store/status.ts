@@ -127,12 +127,18 @@ export const APPLICATION_AWAITS_AI = `(a.state = 'failed' AND a.disposition IS N
  * matching lives here and nowhere else. A stored reason code replaces it later.
  */
 
+/** The characters JavaScript's own trim takes off, by code point. */
+const WHITE_SPACE = [
+  9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198,
+  8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279,
+].join(", ");
+
 /**
  * A recorded sentence without the white space around it, line breaks
  * included. SQLite's own trim takes off spaces only.
  */
 const sentence = (expr: string) =>
-  `trim(coalesce(${expr}, ''), char(9, 10, 11, 12, 13, 32, 160))`;
+  `trim(coalesce(${expr}, ''), char(${WHITE_SPACE}))`;
 
 const DECLINED_TEXT_SQL = (expr: string) =>
   `(lower(${sentence(expr)}) LIKE 'did not apply%' OR lower(${sentence(expr)}) LIKE 'the model finished without sending%')`;

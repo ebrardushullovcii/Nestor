@@ -4,6 +4,20 @@ import type { ResumeLevel } from "./resumes";
 import type { TrackerStatus } from "./tracker";
 
 /**
+ * The send key of a person's own "I sent it myself" report. Each report is a
+ * send of its own, so no two share a key, and reopening or checking a report
+ * keeps the one it has, whoever confirms it next.
+ */
+export function ownSendReportKey(resultId: string, reportId: string): string {
+  return `person_${resultId}_checked_${reportId}`;
+}
+
+/** Whether a send key names such a report. Earlier builds gave it no id. */
+export function isOwnSendReportKey(key: string | null | undefined): boolean {
+  return /^person_.+_checked(?:_[0-9a-f-]+)?$/iu.test(key ?? "");
+}
+
+/**
  * How far a sent application got, in order. Unlike a tracker status it never
  * goes back: an interview followed by a rejection stays `interview`.
  */

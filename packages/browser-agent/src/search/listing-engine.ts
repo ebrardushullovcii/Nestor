@@ -615,6 +615,7 @@ function readUnlistedPage(
   const shown = page.visibleText ?? readCleanPageText(page.html);
   const settled =
     Boolean(body.text) &&
+    Boolean(shown.trim()) &&
     (lane === "browser" || !body.renderSuggested) &&
     !STILL_LOADING_TEXT.test(body.text) &&
     !STILL_LOADING_TEXT.test(shown) &&

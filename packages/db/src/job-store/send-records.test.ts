@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,6 +14,7 @@ import {
   type ReplyCheckOutcome,
   type ResumeLevel,
   type SubmissionOutcomeRecord,
+  ownSendReportKey,
 } from "@nestor/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -370,15 +371,18 @@ const sent = (store: JobStore, jobId: number) =>
 
 /**
  * The person's "I sent it myself" report as the application service words
- * it: the same id each time it is made for an attempt, on the page they
- * reported, and with the lineage of the row's last receipt when it has one.
+ * it: an id of its own each time it is made, on the page they reported, and
+ * with the lineage of the row's last receipt when it has one.
  */
 function ownReport(
   row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
   reportedAt: string,
   previous?: SubmissionOutcomeRecord,
 ): SubmissionOutcomeRecord {
-  const key = `person_application_${row.id}_attempt_${row.attempt}_checked`;
+  const key = ownSendReportKey(
+    `application_${row.id}_attempt_${row.attempt}`,
+    randomUUID(),
+  );
   return SubmissionOutcomeRecordSchema.parse({
     id: key,
     preflightId: previous?.preflightId ?? key,
@@ -457,6 +461,46 @@ it("records what was true as an application is sent", async () => {
       },
     },
   });
+});
+
+it("keeps one record of the person's own send when a check confirms it later", async () => {
+  const db = await onDisk();
+  const { added } = db.store.saveFoundJobs({ searchId: null, jobs: [job(1)] });
+  const applications = createApplicationStore(db.store);
+  const row = prepare(db, added[0]!, {
+    sha256: sha("a"),
+    level: "tailored",
+    name: "resume-tailored.pdf",
+  });
+  applications.finishPreparation({
+    id: row.id,
+    attempt: row.attempt,
+    state: "failed",
+    error: "The browser closed before the form could be sent.",
+  });
+  const report = ownReport(row, at(5));
+  expect(applications.reportSendByPerson(row.id, report)).toBe(true);
+  expect(sent(db.store, added[0]!)?.record).toMatchObject({ sentBy: "person" });
+
+  // Reopened, then confirmed by a check: the ledger holds the same send call
+  // under a new receipt, with the site's word in place of the person's.
+  const checked = {
+    ...report,
+    id: `${report.id}_model_1`,
+    verifiedAt: at(7),
+    evidence: [
+      { ...report.evidence[0]!, id: "site_1", kind: "employer_site_state" },
+    ],
+  };
+  db.store
+    .sql(
+      "UPDATE applications SET submitted_at = ?, submission_outcome_id = ?, submission_outcome_json = ? WHERE id = ?",
+    )
+    .run(Date.parse(at(7)), checked.id, JSON.stringify(checked), row.id);
+  ensureSendRecords(db.store);
+
+  expect(records(db.store)).toHaveLength(1);
+  expect(sent(db.store, added[0]!)?.record).toMatchObject({ sentBy: "person" });
 });
 
 it("names the rubric of a judgment saved without one only while its fit context is still in force", async () => {

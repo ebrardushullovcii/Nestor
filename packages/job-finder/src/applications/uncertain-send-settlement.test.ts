@@ -26,6 +26,7 @@ import { createSeed } from "../test-fixtures";
 import {
   applicationIdentity,
   createApplicationService,
+  createApplyHistoryReader,
 } from "./application-service";
 import { settleAllUnsettledApplicationSends } from "./uncertain-send-settlement";
 import { reopenConfirmedSend } from "./reopen-confirmed-send";
@@ -880,6 +881,21 @@ it("the person's own send on a Blocked row, reported through the service, is tak
   expect(own.idempotencyKey).not.toBe(refused.idempotencyKey);
   expect(own.preflightId).not.toBe(refused.preflightId);
   expect(own.attemptedAt).not.toBe(refused.attemptedAt);
+  // The employer's history tells the two apart: the refusal carries no time
+  // of sending, and the person's send is there beside it.
+  const { priorSiteSendOutcomes } = await createApplyHistoryReader(
+    env.applications,
+    env.jobs.getJob(row.jobId)!.company,
+  )("https://replica.test");
+  expect(
+    priorSiteSendOutcomes.map(({ outcome, submittedAt }) => [
+      outcome,
+      submittedAt === null || submittedAt === undefined ? null : "sent",
+    ]),
+  ).toEqual([
+    ["not_submitted", null],
+    ["submitted", "sent"],
+  ]);
   expect(env.applications.ownSendReport(row.id)).toEqual({ undoable: true });
 
   expect(env.applications.undoOwnSendReport(row.id)).toEqual({ undone: true });
@@ -895,6 +911,13 @@ it("the person's own send on a Blocked row, reported through the service, is tak
   expect(env.executeExactlyOneFinalAction).not.toHaveBeenCalled();
   expect(env.clickElement).not.toHaveBeenCalled();
   expect(env.applications.claimNext()).toBeNull();
+
+  // Reported again, it is another send, with an Undo of its own.
+  expect(await env.service.reportSendByPerson(row.id, true)).toBe(true);
+  expect(
+    env.applications.getSubmissionReceipt(row.id)!.idempotencyKey,
+  ).not.toBe(own.idempotencyKey);
+  expect(env.applications.ownSendReport(row.id)).toEqual({ undoable: true });
 });
 
 it.each([true, false])(

@@ -801,6 +801,9 @@ export function ShortlistedScreen() {
         waitingOnThePerson ||
         existing?.lane === "working" ||
         existing?.lane === "awaiting_approval";
+      // The keys do what the pane's buttons do: on an application that ended
+      // another way (its posting closed, skipped, sent) it offers no Apply.
+      if (existing && !continuing && !applyFailed(existing)) return;
       const queueApply = options.queueApply && !continuing;
       approvalPending.current = true;
       setBusy(queueApply ? "approve_apply" : "approve");

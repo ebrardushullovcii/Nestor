@@ -7,7 +7,7 @@ import {
 } from "@nestor/ai-providers";
 import { listingFitPrefixFingerprint } from "@nestor/browser-agent";
 import { normalizeEmployerKey, speedLevelOf } from "@nestor/contracts";
-import { reportSelfLimitHit } from "@nestor/core";
+import { reportSelfLimitHit, yieldToEventLoop } from "@nestor/core";
 import {
   runTraceEnabled,
   traceEvent,
@@ -362,9 +362,13 @@ export function createFitQueue(
     onProgress();
     let activePrefix: FitPrefix | undefined;
     try {
-      const { current, revision } = await liveContext().finally(() => {
-        readingContext--;
-      });
+      // Answers that land together start as many batches together. Each one's
+      // reads take a turn of their own, so the window can respond in between.
+      const { current, revision } = await yieldToEventLoop()
+        .then(liveContext)
+        .finally(() => {
+          readingContext--;
+        });
       if (signal.aborted) return;
       // An edit or active Apply wave can arrive while this batch is reading its
       // inputs, before the request is sent. Return its IDs to the queue without
@@ -494,6 +498,9 @@ export function createFitQueue(
         requests.signal.throwIfAborted();
         const newUpdates = updates.filter(({ id }) => !answered.has(id));
         if (!newUpdates.length) return;
+        // Saving is a turn of its own too, before the context is read, so
+        // nothing changes between that read and the write.
+        await yieldToEventLoop();
         // Keep a paid answer until the edits settle. If the final inputs
         // match, including after a reverted edit, it can still be reused.
         let latest: JobSearchContext;

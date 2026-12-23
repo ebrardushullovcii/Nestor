@@ -204,7 +204,7 @@ const CASES: Case[] = [
   { name: "paused by a site limit before starting", state: "stopped", sitePaused: true, error: 'Paused by site application quota on jobs.example: "Weekly limit" (reset time unknown).', lane: "not_sent", reason: "paused_by_site_limit" },
   { name: "the model declined", state: "stopped", error: "Declined: the posting requires on-site work.", lane: "not_sent", reason: "stopped" },
   { name: "archived after stopping", state: "stopped", error: "Declined.", archived: true, lane: "not_sent", reason: "stopped" },
-  { name: "declined before the state was saved, with a line break before the sentence", state: "ready", filledForm: true, error: "\n\tThe model finished without sending: it asks for a licence.\r\n", lane: "not_sent", reason: "declined" },
+  { name: "declined before the state was saved, with a line break before the sentence", state: "ready", filledForm: true, error: "\u2003\n\t\ufeffThe model finished without sending: it asks for a licence.\r\n\u2028", lane: "not_sent", reason: "declined" },
 ];
 
 const at = (minute: number) =>

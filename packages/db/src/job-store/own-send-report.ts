@@ -10,6 +10,10 @@ import { isOwnApplicationAttemptLineage } from "./application-send-review";
 import { invalidateEmployerFits } from "./confirmed-submission-details";
 import type { JobStore } from "./job-store";
 import { STANDING_SEND_OF_ROW } from "./send-identity";
+import {
+  invalidateProfileResumes,
+  PROFILE_RESUME_STALE_REASON,
+} from "./profile-effects";
 import { effectiveLedgerOutcomes } from "./sent-postings";
 
 /**
@@ -40,6 +44,8 @@ interface Before {
    * any more. Absent on a report kept by an earlier build.
    */
   resume?: Cells | null;
+  /** The Profile's revision when the report was made. */
+  profileRevision?: number;
   job: Cells;
   tracker: Cells | null;
   /** The newest tracker event when the report was made. */
@@ -78,6 +84,20 @@ const EMPLOYER_REPLY_STATUSES = new Set([
   "offer",
   "rejected",
 ]);
+
+const profileRevision = (store: JobStore): number =>
+  Number(
+    (
+      store.sql("SELECT version FROM profile_revision WHERE id = 1").get() as
+        | { version: number }
+        | undefined
+    )?.version ?? 0,
+  );
+
+const resumeOf = (store: JobStore, jobId: number): Cells | undefined =>
+  store
+    .sql("SELECT state, level FROM resumes WHERE job_id = ?")
+    .get(jobId) as Cells | undefined;
 
 function columnsOf(store: JobStore, table: string): Set<string> {
   return new Set(
@@ -237,6 +257,7 @@ export function beginOwnSendReport(
       (sql(
         "SELECT state, error, updated_at FROM resumes WHERE job_id = ?",
       ).get(jobId) as Cells | undefined) ?? null,
+    profileRevision: profileRevision(store),
     job,
     tracker:
       (sql("SELECT * FROM tracker WHERE job_id = ?").get(jobId) as
@@ -391,7 +412,7 @@ export function undoOwnSendReport(
     // (a send taken back returns its job to Shortlisted; a moved job ends
     // Daily's ownership). Write both until both hold what was saved.
     const restoreJob = job.stage === "applied";
-    let resumeWaits = false;
+    const resumeWas = resumeOf(store, jobId)?.state;
     const settled = () =>
       (!restoreJob || holds(store, "jobs", "id", jobId, before.job)) &&
       holds(store, "applications", "id", id, before.application);
@@ -448,13 +469,22 @@ export function undoOwnSendReport(
     // written or changed since stands.
     const { resume } = before;
     if (resume && (resume.state === "queued" || resume.state === "writing"))
-      resumeWaits =
-        sql(`UPDATE resumes SET state = 'queued', error = ?
-          WHERE job_id = ? AND state = 'ready' AND updated_at = ?`).run(
-          resume.error ?? null,
-          jobId,
-          resume.updated_at ?? 0,
-        ).changes > 0;
+      sql(`UPDATE resumes SET state = 'queued', error = ?
+        WHERE job_id = ? AND state IN ('ready', 'queued') AND updated_at = ?`).run(
+        resume.error ?? null,
+        jobId,
+        resume.updated_at ?? 0,
+      );
+    // A Profile edit leaves the resume of a sent job alone. This one is not
+    // sent, so an edit made while the report stood reaches it now.
+    if (
+      before.profileRevision !== undefined &&
+      before.profileRevision !== profileRevision(store) &&
+      resumeOf(store, jobId)?.level !== "original"
+    )
+      invalidateProfileResumes(store, PROFILE_RESUME_STALE_REASON, [jobId]);
+    const resumeWaits =
+      resumeWas !== "queued" && resumeOf(store, jobId)?.state === "queued";
     // Last, once the row and its job stand as they did: a row that waits
     // again has its unanswered items open again, whichever report or other
     // change closed them, and Needs you decides which open item each joins.

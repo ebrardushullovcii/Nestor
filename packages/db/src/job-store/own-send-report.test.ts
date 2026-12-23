@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   type ApplicationRow,
   type FoundJob,
   type SubmissionOutcomeRecord,
+  ownSendReportKey,
 } from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
 
@@ -167,7 +169,10 @@ function ownSend(
   n = 1,
   board = "o",
 ): SubmissionOutcomeRecord {
-  const key = `person_application_${row.id}_attempt_${row.attempt}_checked`;
+  const key = ownSendReportKey(
+    `application_${row.id}_attempt_${row.attempt}`,
+    randomUUID(),
+  );
   return SubmissionOutcomeRecordSchema.parse({
     id: key,
     preflightId: previous?.preflightId ?? key,
@@ -1094,6 +1099,65 @@ it("gives a draft that still waited to be rewritten its wait back", () => {
   expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
   expect(resume()).toMatchObject({ state: "ready", updated_at: 99 });
 });
+
+/** A job whose application failed, with a written draft of its own. */
+function failedWithDraft(draft: object, cells: string) {
+  const run = running();
+  couldNotApply(run);
+  const { store, applications, app, jobId } = run;
+  store
+    .sql(
+      `UPDATE resumes SET level = 'tailored', draft_json = ?, ${cells} WHERE job_id = ?`,
+    )
+    .run(JSON.stringify(draft), jobId);
+  return {
+    ...run,
+    report: () => applications.reportSendByPerson(app.id, ownSend(app)),
+    resume: () =>
+      store
+        .sql("SELECT state, approved_at FROM resumes WHERE job_id = ?")
+        .get(jobId),
+    applyTakes: () => [...createResumeStore(store).applyReadyIds([jobId])],
+  };
+}
+
+it("never leaves an outdated draft ready when the send turns out not to have gone", () => {
+  const { store, app, report, resume, applyTakes } = failedWithDraft(
+    { status: "stale", staleReason: "Profile details changed." },
+    "state = 'queued', approved_at = NULL",
+  );
+  report();
+  expect(resume()).toMatchObject({ state: "ready" });
+  // Reopened for checking, then found not sent.
+  store
+    .sql(
+      "UPDATE applications SET state = 'uncertain', submitted_at = NULL WHERE id = ?",
+    )
+    .run(app.id);
+  expect(resume()).toMatchObject({ state: "queued" });
+  store.sql("UPDATE applications SET state = 'stopped' WHERE id = ?").run(app.id);
+  expect(resume()).toMatchObject({ state: "queued" });
+  expect(applyTakes()).toEqual([]);
+});
+
+it.each([
+  { edited: true, state: "queued", approvedAt: null },
+  { edited: false, state: "ready", approvedAt: 50 },
+])(
+  "asks for a fresh review after Undo only when the Profile changed meanwhile ($edited)",
+  ({ edited, state, approvedAt }) => {
+    const { store, applications, app, report, resume } = failedWithDraft(
+      { status: "approved" },
+      "state = 'ready', approved_at = 50",
+    );
+    report();
+    if (edited)
+      store.sql("UPDATE profile_revision SET version = version + 1").run();
+    expect(resume()).toMatchObject({ state: "ready", approved_at: 50 });
+    expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
+    expect(resume()).toMatchObject({ state, approved_at: approvedAt });
+  },
+);
 
 it("stands aside once the row has moved on from the report", () => {
   const { store, applications, app } = running();
