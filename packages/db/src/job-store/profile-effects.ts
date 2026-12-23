@@ -217,11 +217,13 @@ export function invalidateProfileResumes(
  WHERE job_id IN (SELECT value FROM json_each(?))`,
     )
     .run(now, now, reason, new Date(now).toISOString(), ids);
+  // Not the person's move, so the job keeps its date. A later one would say
+  // that they picked it again after Apply skipped it (REAPPROVED_AFTER_STOP).
   store
     .sql(
-      `UPDATE jobs SET stage='shortlisted',stage_at=? WHERE stage='resume' AND id IN (SELECT value FROM json_each(?))`,
+      `UPDATE jobs SET stage='shortlisted' WHERE stage='resume' AND id IN (SELECT value FROM json_each(?))`,
     )
-    .run(now, ids);
+    .run(ids);
   store.notify({
     cause: "resume",
     stages: ["shortlisted", "resume"],

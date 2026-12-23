@@ -158,6 +158,22 @@ const showsAnotherJob = (now: {
   displayedJobId: number | null;
 }) => now.displayedJobId !== null && now.displayedJobId !== now.activeId;
 
+/**
+ * Whether the open job has text that is not saved: a letter, a request for
+ * changes, a line being edited in Changes. None of it would be part of what
+ * Approve and Apply use, however they are pressed.
+ */
+const hasUnsavedText = () =>
+  document.querySelector(
+    "main [data-resume-job-id] :is([data-unsaved-text], [data-inline-diff-editor])",
+  ) !== null;
+const UNSAVED_TEXT_TOAST = {
+  title: "Save or cancel your text first",
+  description:
+    "What you wrote for this job isn’t saved yet, so it wouldn’t be part of the application.",
+  tone: "warning",
+} as const;
+
 const FILTER_ID = "shortlisted-filter";
 
 /**
@@ -804,6 +820,10 @@ export function ShortlistedScreen() {
       if (busy !== null || approvalPending.current) return;
       const ticked = !!options.selected;
       if (!ticked && showsAnotherJob(latest.current)) return;
+      if (!ticked && hasUnsavedText()) {
+        showToast(UNSAVED_TEXT_TOAST);
+        return;
+      }
       if (!ticked && (activeId === null || view.resume?.state !== "ready"))
         return;
       const existing = !ticked
@@ -1237,6 +1257,10 @@ export function ShortlistedScreen() {
       const { activeId, view, tab } = latest.current;
       if (latest.current.busy !== null) return;
       if (scope === "open" && showsAnotherJob(latest.current)) return;
+      if (scope === "open" && hasUnsavedText()) {
+        showToast(UNSAVED_TEXT_TOAST);
+        return;
+      }
       const input: JobSelectionInput | null =
         scope === "all"
           ? options.namedJobId !== undefined

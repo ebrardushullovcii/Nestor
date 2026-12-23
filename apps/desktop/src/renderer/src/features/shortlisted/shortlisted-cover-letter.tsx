@@ -264,7 +264,11 @@ function JobLetter(props: {
   } else if (editing !== null) {
     const unchanged = editing.trim() === letter?.text.trim();
     body = (
-      <div className="grid min-w-0 gap-2" data-letter-editor>
+      <div
+        className="grid min-w-0 gap-2"
+        data-letter-editor
+        data-unsaved-text={editing.trim() && !unchanged ? "" : undefined}
+      >
         <Textarea
           aria-label="Cover letter text"
           className="min-h-56 max-w-prose resize-y"

@@ -2014,6 +2014,7 @@ export function ResumeDiffPanel(props: {
       <form
         className="grid gap-2 border-t border-(--surface-panel-border) bg-background/60 px-3 pt-2 pb-3"
         data-rewrite-note-form
+        data-unsaved-text={note.trim() ? "" : undefined}
         onSubmit={submitNote}
       >
         <label className="sr-only" htmlFor={`rewrite-note-${draft.id}`}>

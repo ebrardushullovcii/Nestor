@@ -1240,6 +1240,39 @@ it.each([
   },
 );
 
+it.each([{ reported: true }, { reported: false }])(
+  "leaves a job Apply skipped out of bulk Apply once its resume is written again (reported sent and undone: $reported)",
+  ({ reported }) => {
+    const run = failedWithDraft("state = 'ready', approved_at = 50");
+    const { store, applications, app, jobId, report } = run;
+    const bulkTakes = () => [
+      ...createResumeStore(store).bulkApplyReadyIds([jobId]),
+    ];
+    store
+      .sql(
+        "UPDATE applications SET state = 'stopped', disposition = 'skipped', updated_at = 100 WHERE id = ?",
+      )
+      .run(app.id);
+    store
+      .sql("UPDATE jobs SET stage = 'resume', stage_at = 60 WHERE id = ?")
+      .run(jobId);
+    expect(bulkTakes()).toEqual([]);
+
+    if (reported) report();
+    invalidateProfileResumes(store);
+    if (reported)
+      expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
+    expect(run.stage()).toBe("shortlisted");
+    // Only the person picks a skipped job again, never an edit to the Profile.
+    store
+      .sql(
+        `UPDATE resumes SET state = 'ready', draft_json = '{"rewritten":true}' WHERE job_id = ?`,
+      )
+      .run(jobId);
+    expect(bulkTakes()).toEqual([]);
+  },
+);
+
 it("knows on upgrade which sent jobs' resumes were out of date already", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "nestor-own-send-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));

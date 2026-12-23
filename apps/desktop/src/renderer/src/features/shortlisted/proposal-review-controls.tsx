@@ -166,6 +166,7 @@ export function ProposalCardActions(props: {
         <form
           className="flex basis-full flex-wrap items-center gap-1"
           data-revise-proposal-form
+          data-unsaved-text={prompt.trim() ? "" : undefined}
           onSubmit={submit}
         >
           <Input
