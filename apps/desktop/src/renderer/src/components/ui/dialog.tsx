@@ -58,6 +58,7 @@ function Dialog({
   description,
   footer,
   headerActions,
+  ignoreOutside = false,
   initialFocus = "dialog",
   onClose,
   open,
@@ -70,6 +71,8 @@ function Dialog({
   description?: React.ReactNode;
   footer?: React.ReactNode;
   headerActions?: React.ReactNode;
+  /** A press beside the dialog leaves it open; the X and Escape still close it. */
+  ignoreOutside?: boolean;
   /**
    * "dialog" focuses the labelled container so a screen reader announces the
    * dialog name and description rather than the first action.
@@ -189,7 +192,15 @@ function Dialog({
       className={DIALOG_SCRIM_CLASS}
       data-scrim-motion={presence.motion}
       inert={presence.exiting || undefined}
-      onClick={presence.exiting ? undefined : onClose}
+      onClick={presence.exiting || ignoreOutside ? undefined : onClose}
+      onMouseDown={
+        ignoreOutside
+          ? (event) => {
+              // The keyboard stays in the dialog that stays open.
+              if (event.target === event.currentTarget) event.preventDefault();
+            }
+          : undefined
+      }
     >
       <div
         aria-describedby={shown.description ? descriptionId : undefined}
