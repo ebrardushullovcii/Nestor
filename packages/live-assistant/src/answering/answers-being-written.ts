@@ -43,7 +43,7 @@ export function answersBeingWritten() {
       return { ask: { ...ask, question, id: undefined, about }, version };
     },
     /** A new answer to the same thing takes its place. Others go on. */
-    replace: ({ about, question }: AnswerAsk) =>
+    replace: ({ about, question }: Pick<AnswerAsk, "question" | "about">) =>
       stop(
         ({ turn, ask }) =>
           (about !== undefined &&

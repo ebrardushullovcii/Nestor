@@ -10,7 +10,7 @@ import type { ComingAnswers } from "./coming-answers";
 import { localIntent } from "./question-intent";
 import { questionPictures, withPictures } from "./question-pictures";
 import type { CurrentQuestion } from "./current-question";
-import type { Question } from "./question-topics";
+import type { Question } from "./topic-list";
 import type { Suggestions } from "./suggestions";
 
 /** Waiting in front, or among those the call left behind. */

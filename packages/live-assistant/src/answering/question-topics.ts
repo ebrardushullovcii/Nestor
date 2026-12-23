@@ -2,40 +2,11 @@ import type { LiveSuggestion } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { OwnSpeech } from "../transcription/own-speech";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
+import { asksBefore } from "../transcription/phrase-end";
 import { samePhrase } from "./asked-phrases";
-import { holds } from "./asked-words";
-import type { Intent } from "./question-intent";
-import {
-  ANSWERED_WORDS,
-  MAX_WAITING_QUESTIONS,
-  OLD_MS,
-  onceOlder,
-} from "./suggestions";
+import { ANSWERED_WORDS, OLD_MS, onceOlder } from "./suggestions";
+import { topicList, type Question, type Topic } from "./topic-list";
 
-export interface Question extends Utterance {
-  visual: boolean;
-  scope?: Intent["scope"];
-  continued: boolean;
-  /** Clearly a request by its own words. */
-  plain: boolean;
-  update: boolean;
-  changed?: boolean;
-}
-
-export type Topic = {
-  speech: Question;
-  /** Everyone with words in it, by name where it is known. All can add to it. */
-  speakers: readonly (string | undefined)[];
-  /** The phrases its words are from. */
-  phrases: readonly string[];
-  card: string | undefined;
-  sent: boolean;
-  incomplete: boolean;
-  /** The newer one that has its words. */
-  follower?: Topic;
-  /** With the card its words were on. */
-  dismissed?: boolean;
-};
 /** "Let me see." is a reply. An "mhm" or "right, okay" counts no words at all. */
 const REPLY_WORDS = 3;
 /** More than "sure, let me think": the person is answering, so the question is settled. */
@@ -47,54 +18,8 @@ const RECENT_MS = 20_000;
 /** How long a set-up or cut-off sentence waits for the rest. */
 const UNFINISHED_MS = 60_000;
 
-const waitsFor = (incomplete: boolean) => (incomplete ? UNFINISHED_MS : OLD_MS);
+const waitsFor = (since: Topic["since"]) => (since ? OLD_MS : UNFINISHED_MS);
 
-/** The questions so far, newest first, and whose they are. */
-function topicList() {
-  let topics: Topic[] = [];
-  return {
-    all: () => topics,
-    newest: () => topics[0],
-    /** In the place of the questions it was joined to. A person has one. */
-    add(next: Topic, within: readonly (Topic | null | undefined)[]) {
-      const { speakers, phrases, speech } = next;
-      const has = (topic: Topic) =>
-        within.includes(topic) ||
-        (phrases.includes(topic.speech.utteranceId) &&
-          holds(speech.text, topic.speech.text)) ||
-        speech.text.includes(topic.speech.text);
-      for (const topic of topics) if (has(topic)) topic.follower ??= next;
-      const others = topics.filter((topic) => !within.includes(topic));
-      for (const topic of others)
-        topic.speakers = topic.speakers.filter((s) => !speakers.includes(s));
-      topics = [next, ...others.filter((topic) => topic.speakers.length)].slice(
-        0,
-        MAX_WAITING_QUESTIONS,
-      );
-      return next;
-    },
-    /** What is left of one keeps its place among the others. */
-    remove(over: readonly Topic[], one?: Topic, left?: () => Topic) {
-      const before = topics;
-      topics = before.filter((topic) => !over.includes(topic));
-      const rest = left?.();
-      if (rest)
-        topics = before
-          .map((topic) => (topic === one ? rest : topic))
-          .filter((topic) => !over.includes(topic));
-    },
-    of(speech: Utterance): Topic | null {
-      // The rest of a phrase is for the question its beginning was asked in.
-      if (speech.rest?.asked)
-        return topics.find((t) => samePhrase(t.speech, speech)) ?? null;
-      const { speakerName, mixed } = speech;
-      // Two at once: nobody's in particular.
-      if (mixed) return topics[0] ?? null;
-      const known = speakerName ? topics : topics.slice(0, 1);
-      return known.find((t) => t.speakers.includes(speakerName)) ?? null;
-    },
-  };
-}
 type Topics = ReturnType<typeof topicList>;
 
 const newestOf = (topic: Topic): Topic =>
@@ -114,6 +39,17 @@ const sourcesOf = (speech: Utterance, within: readonly (Topic | null)[]) => ({
   ],
 });
 
+/** What they add to a question doesn't undo that the person replied to it. */
+const askedSince =
+  (own: OwnSpeech) =>
+  (speech: Utterance, incomplete: boolean, joined?: Topic | null) => {
+    const { text, startedAt, saidAt, heardAt } = speech;
+    const before = joined?.since;
+    if (before && own.words(before, startedAt) >= REPLY_WORDS) return before;
+    const asks = !!before || !incomplete || asksBefore(text);
+    return asks ? (saidAt ?? heardAt) : undefined;
+  };
+
 /** How long what they said can still be added to. */
 export function questionTopics(
   services: LiveServices,
@@ -122,20 +58,25 @@ export function questionTopics(
   lapsed: () => void,
 ) {
   const topics = topicList();
+  const sinceOf = askedSince(own);
+  function lapses({ speech, since }: Pick<Topic, "speech" | "since">) {
+    onceOlder(services, { ...speech, than: waitsFor(since) }, lapsed);
+  }
   /** The person had begun answering it aloud when these words came. */
   const answering = ({ incomplete, speech }: Topic, next: Utterance) =>
     !incomplete && own.words(speech.heardAt, next.startedAt) >= ANSWERING_WORDS;
-  /** The person answered at length, so whatever they left open is over. */
-  const settled = ({ incomplete, speech }: Topic, until?: string) =>
-    incomplete && own.words(speech.heardAt, until) >= ANSWERED_WORDS;
+  /** The person answered at length, so a set-up nobody finished is over. */
+  const settled = ({ since, speech }: Topic, until?: string) =>
+    !since && own.words(speech.heardAt, until) >= ANSWERED_WORDS;
   function patience(topic: Topic, speech: Utterance) {
     if (answering(topic, speech)) return ANSWERING_MS;
     return topic.incomplete ? UNFINISHED_MS : RECENT_MS;
   }
   return {
     answering,
-    replied: ({ speech }: Topic, next: Utterance) =>
-      own.words(speech.saidAt ?? speech.heardAt, next.startedAt) >= REPLY_WORDS,
+    replied: ({ since, speech }: Topic, next: Utterance) =>
+      own.words(since ?? speech.saidAt ?? speech.heardAt, next.startedAt) >=
+      REPLY_WORDS,
     recent(speech: Utterance) {
       const topic = topics.of(speech);
       if (!topic || speech.rest?.asked) return topic;
@@ -148,10 +89,10 @@ export function questionTopics(
     waiting(now: number) {
       const topic = topics.newest();
       if (!topic || topic.sent || (topic.card && !topic.incomplete)) return;
-      const { incomplete, speech } = topic;
+      const { since, speech } = topic;
       const age = now - Date.parse(speech.heardAt);
       const answered = own.words(speech.heardAt) >= ANSWERED_WORDS;
-      return answered || age > waitsFor(incomplete) ? undefined : topic;
+      return answered || age > waitsFor(since) ? undefined : topic;
     },
     remember(
       speech: Question,
@@ -159,15 +100,27 @@ export function questionTopics(
       joined: Topic | null = null,
     ) {
       const sources = sourcesOf(speech, [joined]);
-      topics.add({ speech, ...sources, card, sent, incomplete }, [joined]);
-      onceOlder(services, { ...speech, than: waitsFor(incomplete) }, lapsed);
+      const since = sinceOf(speech, incomplete, joined);
+      topics.add({ speech, ...sources, card, sent, incomplete, since }, [
+        joined,
+      ]);
+      lapses({ speech, since });
     },
-    ...answered(topics),
+    ...answered(topics, { sinceOf, lapses }),
   };
 }
 
 /** What becomes of a question once the person deals with it. */
-function answered(topics: Topics) {
+function answered(
+  topics: Topics,
+  {
+    sinceOf,
+    lapses,
+  }: {
+    sinceOf: ReturnType<typeof askedSince>;
+    lapses: (topic: Topic) => void;
+  },
+) {
   const on = (card: string | undefined) =>
     card ? topics.all().find((topic) => topic.card === card) : undefined;
   return {
@@ -179,8 +132,10 @@ function answered(topics: Topics) {
         .all()
         .filter((topic) => speech.text.includes(topic.speech.text));
       const sources = sourcesOf(speech, within);
+      const first = within.findLast(({ since }) => since);
+      const since = sinceOf(speech, false, first);
       const topic = topics.add(
-        { speech, ...sources, card, sent: true, incomplete: false },
+        { speech, ...sources, card, sent: true, incomplete: false, since },
         within,
       );
       return {
@@ -221,13 +176,17 @@ function answered(topics: Topics) {
       const left = more?.speech.text.slice(text.length).trim();
       for (const topic of over) topic.dismissed = true;
       if (!more || !left) return topics.remove(over);
-      topics.remove(over, more, () => ({
+      const speech = alone({ ...more.speech, text: left });
+      const rest: Topic = {
         ...more,
-        speech: alone({ ...more.speech, text: left }),
+        speech,
+        since: sinceOf(speech, more.incomplete),
         card: undefined,
         sent: false,
         dismissed: false,
-      }));
+      };
+      topics.remove(over, more, rest);
+      lapses(rest);
     },
     clear: () => topics.remove(topics.all()),
   };

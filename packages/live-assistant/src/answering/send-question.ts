@@ -24,7 +24,7 @@ async function onItsWay(
   if (!held || grown || !image.auto.asked()) return null;
   const call = sessionId();
   const ready = await image.auto.now();
-  if (!ready && call !== sessionId()) throw new Error("The call ended.");
+  if (!ready?.turn && call !== sessionId()) throw new Error("The call ended.");
   return ready;
 }
 
@@ -63,25 +63,26 @@ function answering(deps: SendDeps, pressed: ReturnType<typeof pressing>) {
   let last:
     | { asked: Utterance; turn: Promise<LiveTurn>; out: boolean }
     | undefined;
-  /** Pressed twice is asked once, unless they said more, or it is another card. */
-  function twice(now: CurrentQuestion | null, card: boolean) {
+  /** Pressed twice is asked once, unless they said more, or it is `one` they chose. */
+  function twice(now: CurrentQuestion | null, one: boolean) {
     if (!last || last.out) return undefined;
     const same =
       !now ||
-      (card
+      (one
         ? last.asked.text.includes(now.speech.text)
         : now.speech.heardAt <= last.asked.heardAt);
     return same ? last.turn : undefined;
   }
 
-  async function answer(press: Press, card = false): Promise<LiveTurn> {
+  async function answer(press: Press, one = false): Promise<LiveTurn> {
     const now = read();
-    const before = twice(now, card);
+    const before = twice(now, one);
     if (before) return before;
     if (!now) return onScreen();
-    const { speech } = now;
     const ready = await onItsWay(deps, now);
-    if (ready) {
+    // They can have added to it meanwhile.
+    const speech = ready?.question ?? now.speech;
+    if (ready?.turn) {
       press.shown();
       return ready.turn;
     }
@@ -94,7 +95,7 @@ function answering(deps: SendDeps, pressed: ReturnType<typeof pressing>) {
       mine.out = true;
       press.shown();
     };
-    const turn = out(now, { ...press, shown });
+    const turn = out({ ...now, speech }, { ...press, shown });
     const mine = { asked: speech, turn, out: false };
     last = mine;
     return turn.finally(() => (mine.out = true));
@@ -180,7 +181,7 @@ export function questionSender(deps: SendDeps) {
         now &&
         (now.text.includes(question) ||
           (now.utteranceId === utteranceId && holds(now.text, question)));
-      return same ? coming.press((press) => answer.send(press)) : null;
+      return same ? coming.press((press) => answer.send(press, true)) : null;
     },
     /** Pressing Answer now is the same press once more. */
     repeats: (now: CurrentQuestion) => !!answer.twice(now, false),
@@ -190,23 +191,20 @@ export function questionSender(deps: SendDeps) {
     reserve(given: string) {
       const now = given ? null : read();
       const request = image.reserve(now?.card?.id);
-      const asked = now && pressed.ofAll(now);
       const question = now?.speech.text ?? phrase.justAsked();
-      let out = false;
+      const asked = now
+        ? pressed.ofAll(now)
+        : given
+          ? undefined
+          : pressed.takeOver(question);
       return {
         ...request,
         card: now?.card?.id,
         question,
-        settle: () => {
-          out = true;
-          asked?.accepted();
-          // Its own answer gave way to this picture and put it back.
-          const back = suggestions.waiting().find((c) => c.text === question);
-          if (back) pressed.ofCard(back).accepted();
-        },
+        settle: () => asked?.accepted(),
         release: () => {
           request.release();
-          if (!out) asked?.failed();
+          asked?.failed();
         },
       };
     },

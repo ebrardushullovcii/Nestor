@@ -7,7 +7,7 @@ import {
   type Prepared,
   type PrepareDeps,
 } from "./prepared-answer";
-import type { Question } from "./question-topics";
+import type { Question } from "./topic-list";
 
 /** They went on talking: an answer waits this long to see if it still fits. */
 const HOLD_MS = 4000;
@@ -43,7 +43,7 @@ function remaining(item: Held, now: number, talking: number) {
 function heldAnswer(
   services: LiveServices,
   prepare: Prepare,
-  on: Pick<Options, "shown" | "toCard" | "automatic">,
+  on: Pick<Options, "shown" | "toCard" | "automatic" | "coming" | "answers">,
 ) {
   let held: Held | undefined;
   const others = answersOnTheirWay(on);
@@ -58,6 +58,7 @@ function heldAnswer(
     return item;
   }
   function hold(next: Prepared) {
+    if (others.grow(next)) return;
     const item: Held = { ...next, since: services.clock() };
     const before = held;
     held = item;
@@ -70,6 +71,8 @@ function heldAnswer(
       if (held !== item) return;
       if (!verdict) return toCard();
       item.known = verdict === "late" ? "answer" : verdict;
+      // Which decides if what they say now goes with it.
+      on.coming.changed();
       advance();
     });
   }
@@ -136,19 +139,21 @@ export function autoAnswer(services: LiveServices, options: Options) {
     prepare,
     options,
   );
-  /** The question it goes on with, while nobody has seen an answer to that. */
-  function grows({ text }: Question) {
+  function heldFor({ text }: Question) {
     const held = current();
     return held && text.startsWith(held.question.text) ? held : undefined;
   }
+  /** The question it goes on with, while nobody has seen an answer to that. */
+  const grows = (question: Question) =>
+    heldFor(question) ?? others.grows(question);
   /** Joined to such a question, it adds to nothing. */
-  function whole(question: Question): Question {
-    const before = grows(question)?.question;
-    return before ? { ...question, update: before.update } : question;
-  }
+  const whole = (question: Question, before: Prepared | undefined) =>
+    before ? { ...question, update: before.question.update } : question;
   /** What they see as one question stays one while it grows. */
-  const ask = (question: Question) =>
-    prepare(whole(question), { id: grows(question)?.id });
+  function ask(question: Question) {
+    const before = grows(question);
+    return prepare(whole(question, before), { id: before?.id });
+  }
   const newest = () => current() ?? others.newest();
   function dropEarly() {
     early?.drop();
@@ -190,15 +195,16 @@ export function autoAnswer(services: LiveServices, options: Options) {
     },
     /** They went on, and the person sees to it: no answer comes for its beginning. */
     instead: (question: Question) => {
-      const next = whole(question);
+      const before = heldFor(question);
       dropEarly();
       return {
-        next,
-        over: next === question ? undefined : release()?.question,
+        next: whole(question, before),
+        over: before && release()?.question,
       };
     },
     dropEarly,
     talking,
+    wentOut: others.wentOut,
     now,
     giveUp,
     clear,
@@ -206,7 +212,6 @@ export function autoAnswer(services: LiveServices, options: Options) {
     taken: (question: Question) => {
       dropEarly();
       if (current()?.question === question) release();
-      others.taken(question);
     },
     /** Also the one the person asked for. */
     stop: () => {

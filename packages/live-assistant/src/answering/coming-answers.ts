@@ -40,6 +40,7 @@ export function comingAnswers(
   }
   return {
     list: () => list,
+    changed: on.changed,
     pressed: () => presses.size > 0,
     /** Shows it with "Answering…" until the function this returns is called. */
     add(ask: Ask, { card, unsure, after = 0 }: Place = {}) {

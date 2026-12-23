@@ -27,8 +27,35 @@ export interface Asked {
   readonly failed: () => void;
 }
 
+/** The newest question on its way, until its press is over. */
+function onItsWay() {
+  let newest: { text: string; asked: Asked | undefined } | undefined;
+  function follow(text: string, asked: Asked): Asked {
+    const mine: typeof newest = { text, asked };
+    newest = mine;
+    const over = () => {
+      const { asked } = mine;
+      mine.asked = undefined;
+      return asked;
+    };
+    return {
+      accepted: () => over()?.accepted(),
+      failed: () => over()?.failed(),
+    };
+  }
+  /** Pressed once more: this press has it now, and the one before gives nothing back. */
+  function takeOver(text: string) {
+    if (newest?.text !== text || !newest.asked) return undefined;
+    const { asked } = newest;
+    newest.asked = undefined;
+    return follow(text, asked);
+  }
+  return { follow, takeOver };
+}
+
 /** It counts as asked once pressed, so more words are new. If it can't go out, it is back. */
 export function pressing(deps: SendDeps) {
+  const { follow, takeOver } = onItsWay();
   const { suggestions, thread, phrase, image, sessionId } = deps;
   function ofCard(card: LiveSuggestion): Asked {
     const { id, utteranceId = id } = card;
@@ -79,8 +106,12 @@ export function pressing(deps: SendDeps) {
     };
   }
   return {
-    ofCard,
+    takeOver,
+    ofCard: (card: LiveSuggestion) => follow(card.text, ofCard(card)),
     ofAll: (now: CurrentQuestion) =>
-      now.card && !now.grown ? ofCard(now.card) : ofAll(now),
+      follow(
+        now.speech.text,
+        now.card && !now.grown ? ofCard(now.card) : ofAll(now),
+      ),
   };
 }

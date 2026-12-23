@@ -13,7 +13,8 @@ import {
   type Intent,
 } from "./question-intent";
 import { belongs, combine } from "./joined-words";
-import type { Question, questionTopics, Topic } from "./question-topics";
+import type { questionTopics } from "./question-topics";
+import type { Question, Topic } from "./topic-list";
 import { joinWords } from "./asked-phrases";
 import type { Said } from "./speech-queue";
 import type { visualQuestion } from "./visual-question";

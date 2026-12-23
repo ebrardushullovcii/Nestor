@@ -1,12 +1,14 @@
 import type { LiveSuggestion } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/their-phrases";
+import type { AutoAnswer } from "./auto-answer";
 import type { CurrentQuestion } from "./current-question";
 import { earlyCards, type EarlyCard } from "./early-cards";
 import type { Intent } from "./question-intent";
 import { questionMeaning, type ThreadOptions } from "./question-meaning";
 import { combine } from "./joined-words";
-import { questionTopics, type Question, type Topic } from "./question-topics";
+import { questionTopics } from "./question-topics";
+import type { Question, Topic } from "./topic-list";
 import { asksBefore, wholeBefore } from "../transcription/phrase-end";
 import { speechQueue, type Said } from "./speech-queue";
 import { isLate } from "./suggestions";
@@ -81,7 +83,7 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
       if (held) auto.taken(held);
       else auto.dropEarly();
     },
-    ...afterwards({ topics, words }, early),
+    ...afterwards({ topics, words }, early, auto),
     reset() {
       queue.clear();
       auto.clear();
@@ -116,7 +118,7 @@ function deciding({
     if (!doubtful(speech)) return topic;
     // Apart from a question, which it could spoil.
     const waiting = topic ?? topics.recent(speech);
-    return waiting?.incomplete && intent.kind !== "wait" ? waiting : null;
+    return waiting && !waiting.since && intent.kind !== "wait" ? waiting : null;
   }
   function keep(
     speech: Utterance,
@@ -153,6 +155,7 @@ function deciding({
 function afterwards(
   { topics, words }: Meanings,
   early: ReturnType<typeof questionCards>["early"],
+  auto: Pick<AutoAnswer, "wentOut">,
 ) {
   return {
     /** The automatic answer became a card for the person to send. */
@@ -162,6 +165,7 @@ function afterwards(
       const shown = early.take(card);
       const question = whole ?? shown?.question ?? topics.on(card);
       const way = question && topics.asked(question, card);
+      if (question) auto.wentOut(question);
       /** They went on, which shows before it is decided. */
       const grown = () => !!way && early.current()?.topic === way.topic;
       return {

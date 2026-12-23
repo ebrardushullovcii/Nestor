@@ -33,6 +33,8 @@ export interface AnswerPipeline {
   readonly again: (turnId: string) => Promise<LiveTurn> | null;
   /** They finished a sentence that was asked before its end. */
   readonly completed: () => void;
+  /** Older answers to the same give way, because the person asks for this one. */
+  readonly replace: (ask: Pick<AnswerAsk, "question" | "about">) => void;
   /** Asks at once but shows nothing until `show`. Throws when no model is set up. */
   readonly draft: (ask: AnswerAsk) => AnswerRun;
   /** The call ended. */
@@ -158,6 +160,7 @@ export function createAnswerPipeline(
       }
     },
     ask,
+    replace: written.replace,
     history,
     cancel() {
       retry.reset();

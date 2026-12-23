@@ -8,7 +8,7 @@ import type { Utterance } from "../transcription/their-phrases";
 import { joinWords, samePhrase } from "./asked-phrases";
 import type { OpenPhrase } from "./open-phrase";
 import { isSmallTalk } from "./question-intent";
-import type { Question, Topic } from "./question-topics";
+import type { Question, Topic } from "./topic-list";
 import type { Said } from "./speech-queue";
 
 /** What pressing Answer asks at this moment. */
@@ -50,6 +50,7 @@ interface Sources {
   readonly open: OpenPhrase["open"];
   /** What they said last, with the question it is part of. */
   readonly last: OpenPhrase["last"];
+  readonly asked: OpenPhrase["asked"];
 }
 
 interface Shown extends Pick<CurrentQuestion, "card" | "held"> {
@@ -109,7 +110,7 @@ function carded(card: LiveSuggestion, from: Sources): Shown {
   if (topic.card === card.id)
     return { ...now, newest: waiting, text: waiting.text };
   // An older set-up is for what they are saying now, an older question isn't.
-  return topic.incomplete && later.length
+  return !topic.since && later.length
     ? { ...now, text: joinWords(waiting.text, text) }
     : now;
 }
@@ -138,6 +139,10 @@ function answering(from: Sources, card: LiveSuggestion | undefined) {
   return held && isNewer(held, card) && isNewer(held, asked) ? held : undefined;
 }
 
+/** A newer one went out, so what they say now is not for this card. */
+const overtaken = ({ heardAt }: LiveSuggestion, from: Sources) =>
+  heardAt < (from.asked()?.heardAt ?? "");
+
 /** The newest question, before the words that are still coming. */
 function newest(from: Sources): Shown {
   const card = from.card();
@@ -149,7 +154,9 @@ function newest(from: Sources): Shown {
   const own = !card || waiting?.card !== card.id;
   if (waiting && own && isNewer(waiting.speech, card))
     return alone(waiting.speech, later);
-  return card ? carded(card, from) : heard(from.last(), later);
+  return card && !(later.length && overtaken(card, from))
+    ? carded(card, from)
+    : heard(from.last(), later);
 }
 
 /** The question they see, and every word heard since. */

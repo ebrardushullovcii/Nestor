@@ -60,12 +60,12 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   });
   const current = currentQuestion(services, {
     ...thread,
+    ...phrase,
     cards: suggestions.list,
     card: () => suggestions.find(),
     coming: coming.list,
     pressed: coming.pressed,
     repeats: (now) => sender.repeats(now),
-    open: phrase.open,
     last: () => lastHeard(phrase, suggestions),
   });
   const sender = questionSender({

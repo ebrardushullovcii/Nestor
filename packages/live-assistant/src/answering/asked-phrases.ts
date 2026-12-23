@@ -29,9 +29,16 @@ interface Cut {
 /** The latest words replace the ones that were on screen when it was asked. */
 const inFull = ({ asked, text }: Cut, words: string) =>
   text ? text.replace(asked, () => words) : undefined;
-/** After a finished sentence, a whole question is a new one, not the rest. */
-const isNew = (after: string, text: string) =>
-  /[.?!]$/.test(after) && soundsLikeRequest(text);
+const isEnd = (word = "") => /[.?!]$/.test(word);
+/**
+ * After a finished sentence, a whole question is a new one, not the rest. The
+ * end of that sentence can come with it, when it was too short to be asked.
+ */
+function isNew(words: readonly string[], part: number) {
+  const end = words.findIndex((word, n) => n >= part - 1 && isEnd(word)) + 1;
+  const over = end > 0 && end < part + NEW_WORDS;
+  return over && soundsLikeRequest(words.slice(end).join(" "));
+}
 
 /** Phrases of which words went out, or were dismissed, before they were over. */
 export function askedPhrases() {
@@ -48,7 +55,7 @@ export function askedPhrases() {
       if (words.length - part < NEW_WORDS) return null;
       const after = words.slice(0, part).join(" ");
       const text = words.slice(part).join(" ");
-      const asked = isNew(after, text) ? undefined : inFull(before, after);
+      const asked = isNew(words, part) ? undefined : inFull(before, after);
       return {
         ...speech,
         text,

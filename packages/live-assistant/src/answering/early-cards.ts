@@ -2,7 +2,7 @@ import type { LiveServices } from "../live-services";
 import { leftOpen } from "../transcription/phrase-end";
 import type { Utterance } from "../transcription/their-phrases";
 import type { Intent } from "./question-intent";
-import type { Question, Topic } from "./question-topics";
+import type { Question, Topic } from "./topic-list";
 import { isLate } from "./suggestions";
 import type { visualQuestion } from "./visual-question";
 
@@ -26,7 +26,7 @@ const PAUSE_MS = 1000;
 
 /** A question of its own, which may have come from Manual without a card. */
 const waits = (topic: Topic | null): topic is Topic =>
-  !!topic && (!!topic.card || (!topic.sent && !topic.incomplete));
+  !!topic && (!!topic.card || (!topic.sent && !!topic.since));
 
 /**
  * The question shown at their first pause, before it is certain they are done.

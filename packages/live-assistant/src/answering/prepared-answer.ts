@@ -5,7 +5,7 @@ import type { Verdict } from "./answer-verdict";
 import { atLatest } from "./at-latest";
 import type { ComingAnswers } from "./coming-answers";
 import { withPictures, type QuestionPictures } from "./question-pictures";
-import type { Question } from "./question-topics";
+import type { Question } from "./topic-list";
 
 /** An AI that takes longer to begin is waited for as an answer of its own, which can be asked again. */
 const LATE_MS = 10_000;

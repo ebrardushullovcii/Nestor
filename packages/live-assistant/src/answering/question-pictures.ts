@@ -4,7 +4,7 @@ import type { Utterance } from "../transcription/their-phrases";
 import { atLatest } from "./at-latest";
 import { sightProblem } from "./capture-problem";
 import { announcesShare } from "./question-intent";
-import type { Question } from "./question-topics";
+import type { Question } from "./topic-list";
 import type { AnswerAsk } from "./turn-prompt";
 
 export interface Pictures {

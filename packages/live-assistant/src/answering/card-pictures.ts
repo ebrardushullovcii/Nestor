@@ -8,7 +8,7 @@ import {
   type Pictures,
   type QuestionPictures,
 } from "./question-pictures";
-import type { Question } from "./question-topics";
+import type { Question } from "./topic-list";
 import type { Suggestions } from "./suggestions";
 
 type Card = {

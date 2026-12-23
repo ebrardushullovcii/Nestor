@@ -5,7 +5,7 @@ import {
 } from "../transcription/phrase-end";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 import type { Intent } from "./question-intent";
-import type { Question, Topic } from "./question-topics";
+import type { Question, Topic } from "./topic-list";
 
 /** Said in the same breath as the question before it, whatever it is. */
 const SAME_BREATH_MS = 3000;
@@ -76,20 +76,20 @@ interface Between {
 const isWhole = ({ kind, replied }: Intent & Between, text: string) =>
   soundsLikeRequest(text) || (kind === "new" && replied);
 
+/** Once a question is dealt with, "Imagine a slow service." is for the next one. */
+const begins = (on: Intent & Between, text: string) =>
+  isWhole(on, text) || (on.kind === "wait" && !leftOpen(text));
+
 /** Nobody has dealt with it yet. */
 const untouched = ({ seen, replied }: Between) => !seen && !replied;
 
 /** It is no addition, but said so soon after the question that it goes with it. */
 function saidWithIt(topic: Topic, speech: Utterance, on: Intent & Between) {
   const { text } = speech;
-  const whole = isWhole(on, text);
-  const waits = on.kind === "wait";
   const gap = speechGapMs(topic.speech, speech);
-  // Two questions in one breath go out as one. Once the first is dealt with,
-  // "Imagine a slow service." is for the next one.
-  if (gap <= SAME_BREATH_MS)
-    return untouched(on) || !(whole || (waits && !leftOpen(text)));
-  const cutOff = waits && !whole && leftOpen(text);
+  // Two questions in one breath go out as one.
+  if (gap <= SAME_BREATH_MS) return untouched(on) || !begins(on, text);
+  const cutOff = on.kind === "wait" && !begins(on, text);
   return cutOff && !topic.sent && gap <= CUT_OFF_MS;
 }
 
@@ -98,7 +98,7 @@ export function belongs(topic: Topic, speech: Utterance, on: Intent & Between) {
   if (speech.rest?.asked) return true;
   // What they broke off behind a question that is dealt with, a new one leaves.
   const over = !untouched(on) && asksBefore(topic.speech.text);
-  if (topic.incomplete && !(over && isWhole(on, speech.text)))
+  if (topic.incomplete && !(over && begins(on, speech.text)))
     return kind === "continue" || kind === "wait";
   const adds = kind === "continue" && !isWhole(on, speech.text);
   // Only words that change the task reach a person who is already answering.
