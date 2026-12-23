@@ -1,5 +1,5 @@
 import type { LiveEarlierSpeech } from "@nestor/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 
@@ -11,10 +11,16 @@ export const sentUntilNow = ({ interviews, general }: LiveEarlierSpeech) =>
     ? `${sent(general)} in any call`
     : `${sent(interviews)} in interviews, ${sent(general)} in other calls`;
 
+/** Not the second half of a double click that began on what stood there before. */
+const pressed = (act: () => void) => (event: MouseEvent) => {
+  if (event.detail < 2) act();
+};
+
 /**
  * Asked once after the update that made one choice of it. Who had the check of
  * unclear sentences off reads about that first, on its own: there is nothing
- * to choose there. Until the question is answered all of it stays as it was.
+ * to choose there. Who had the same choice for every call keeps it and only
+ * reads that. Until they are through, all of it stays as it was.
  */
 export function SpeechQuestion(props: {
   earlier: LiveEarlierSpeech;
@@ -22,6 +28,7 @@ export function SpeechQuestion(props: {
   answer: (send: boolean) => void;
 }) {
   const { earlier, answer } = props;
+  const { interviews, general } = earlier;
   const [told, tell] = useState(earlier.checkUnclear);
   const question = useRef<HTMLDivElement>(null);
   // The button that led here is gone; the keyboard stays in the dialog.
@@ -38,14 +45,16 @@ export function SpeechQuestion(props: {
           : "Your AI now checks unclear sentences"
       }
       closeLabel="Ask me next time"
+      // Else a double click on what opened it closes it again.
+      ignoreOutside
       onClose={props.close}
       footer={
         told ? (
           <>
-            <Button variant="outline" onClick={() => answer(false)}>
+            <Button variant="outline" onClick={pressed(() => answer(false))}>
               Don’t send it
             </Button>
-            <Button variant="outline" onClick={() => answer(true)}>
+            <Button variant="outline" onClick={pressed(() => answer(true))}>
               Send it
             </Button>
           </>
@@ -74,8 +83,13 @@ export function SpeechQuestion(props: {
             next call it is always on, except in Manual mode.
           </p>
           <Later />
-          {/* On the left, so a double click can't answer the question that follows. */}
-          <Button className="justify-self-start" onClick={() => tell(true)}>
+          {/* On the left, away from the answers that follow. */}
+          <Button
+            className="justify-self-start"
+            onClick={pressed(() =>
+              interviews === general ? answer(general) : tell(true),
+            )}
+          >
             Continue
           </Button>
         </div>
