@@ -44,7 +44,7 @@ export function NextTime({ record }: { record: LiveSessionRecord }) {
     <Disclosure
       size="block"
       className="border-t border-(--border-subtle) pt-3"
-      contentClassName="grid max-w-[75ch] gap-3 pt-3"
+      contentClassName="grid gap-3 pt-3"
       summary="For next time"
       onOpenChange={(open) => {
         if (open && !own.recent) void own.load(false);

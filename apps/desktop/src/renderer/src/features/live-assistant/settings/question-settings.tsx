@@ -60,7 +60,7 @@ export function QuestionSettings(props: {
           {...props}
           save={save}
           saveAll={props.save}
-          idle={!!status && !extensionState(status).connected}
+          connected={!!status && !!extensionState(status).connected}
         />
       </SettingsSection>
       <BrowserExtension extension={extension} />
@@ -73,19 +73,16 @@ function AdvancedQuestions({
   settings,
   save,
   saveAll,
-  idle,
+  connected,
 }: {
   settings: LiveAssistantSettings;
   save: (patch: Partial<Questions>) => Promise<void>;
   saveAll: SaveSettings;
-  /** The browser extension isn't connected, so what needs it does nothing. */
-  idle: boolean;
+  /** The browser extension is. Without it, what needs it does nothing. */
+  connected: boolean;
 }) {
   const { questions, interviewTools } = settings;
-  const needsIt = (hint: string) =>
-    idle
-      ? `${hint} Does nothing until the browser extension is connected.`
-      : hint;
+  const missing = connected ? [] : [needs("the browser extension")];
   return (
     <AdvancedSettings
       note={turnedOn([
@@ -105,19 +102,15 @@ function AdvancedQuestions({
       />
       <ToggleSetting
         label="Send only the shared screen"
-        hint={needsIt(
-          "Cuts people and chat out of meeting pictures. If its edges aren’t clear, Nestor asks before sending the whole tab.",
-        )}
-        tags={[needs("the browser extension")]}
+        hint="Cuts people and chat out of meeting pictures. If its edges aren’t clear, Nestor asks before sending the whole tab."
+        tags={missing}
         checked={questions.cropPresentation}
         onChange={(cropPresentation) => save({ cropPresentation })}
       />
       <ToggleSetting
         label="Meeting chat"
-        hint={needsIt(
-          "Adds a line above the chat box that opens the last three chat messages. Click one to add it to your question.",
-        )}
-        tags={[needs("the browser extension")]}
+        hint="Adds a line above the chat box that opens the last three chat messages. Click one to add it to your question."
+        tags={missing}
         checked={questions.meetingChat}
         onChange={(meetingChat) => save({ meetingChat })}
       />

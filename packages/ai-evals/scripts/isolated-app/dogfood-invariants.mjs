@@ -21192,7 +21192,7 @@ export async function captureFullVisualEvidence({
         await narrow("schedule", "Live Assistant › Schedule", "schedule-open");
         const done = shell
           .locator('main button[data-slot="item"]')
-          .filter({ has: page.locator('[data-slot="item-description"]', { hasText: /Done$/ }) })
+          .filter({ has: page.locator('[data-slot="item-description"]', { hasText: /^Done\b/ }) })
           .first();
         // A finished round stays on the schedule and leads to its past calls.
         if (await done.count())
@@ -21220,7 +21220,7 @@ export async function captureFullVisualEvidence({
         // A finished round leads to its past calls, not to its prep.
         const row = shell
           .locator('main button[data-slot="item"]')
-          .filter({ hasNot: page.locator('[data-slot="item-description"]', { hasText: /Done$/ }) })
+          .filter({ hasNot: page.locator('[data-slot="item-description"]', { hasText: /^Done\b/ }) })
           .first();
         if (!interviews && jobsAtInterview(dataDir))
           throw new Error("no interviews listed, but this profile has jobs at Interview");

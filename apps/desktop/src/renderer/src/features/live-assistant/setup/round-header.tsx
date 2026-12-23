@@ -21,7 +21,7 @@ export function RoundHeader({
         {company ? (
           <>
             <span
-              className="max-w-[44%] shrink-0 [overflow-wrap:anywhere] font-sans text-(length:--text-small) font-medium tracking-normal text-primary"
+              className="max-w-[44%] shrink-0 [overflow-wrap:anywhere] font-sans text-(length:--text-small) leading-5 font-medium tracking-normal text-primary"
               title={company}
             >
               {company}

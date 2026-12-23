@@ -3,7 +3,7 @@ import {
   type LiveAssistantSettings,
   type LivePrivacyPage,
 } from "@nestor/contracts";
-import { ShieldAlert, ShieldCheck } from "lucide-react";
+import { CircleDashed, ShieldAlert } from "lucide-react";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Badge } from "@renderer/components/ui/badge";
@@ -84,15 +84,14 @@ export function MicrophoneRefused(props: { settings: LiveAssistantSettings }) {
   );
 }
 
-/** Whether Nestor may use the microphone or hear and see other apps, with the way to change it. */
+/** What keeps Nestor from the microphone or from other apps, with the way to change it. */
 export function PrivacyAccess({ page }: { page: LivePrivacyPage }) {
   const access = useLiveValue((view) => view.access?.[page]);
   // Only a Mac asks before Nestor can see windows or hear other apps.
   if (page === "screen" && desktopPlatform() !== "darwin") return null;
-  if (!access) return null;
-  const allowed = access === "granted";
+  if (!access || access === "granted") return null;
   const unasked = access === "not-determined";
-  const Icon = allowed || unasked ? ShieldCheck : ShieldAlert;
+  const Icon = unasked ? CircleDashed : ShieldAlert;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Badge
@@ -100,10 +99,9 @@ export function PrivacyAccess({ page }: { page: LivePrivacyPage }) {
         className="h-auto font-normal whitespace-normal"
       >
         <Icon aria-hidden />
-        {PRIVACY_NAMES[page]}:{" "}
-        {allowed ? "allowed" : unasked ? "not asked yet" : "not allowed"}
+        {PRIVACY_NAMES[page]}: {unasked ? "not asked yet" : "not allowed"}
       </Badge>
-      {allowed || unasked ? null : <OpenPrivacy page={page} size="xs" />}
+      {unasked ? null : <OpenPrivacy page={page} size="xs" />}
     </div>
   );
 }

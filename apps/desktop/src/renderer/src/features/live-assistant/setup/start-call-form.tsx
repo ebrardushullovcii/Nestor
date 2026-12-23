@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
 import { answerRoute } from "../settings/answer-route";
-import { startLabel, useSetupNeeded } from "../settings/setup-needed";
+import { useSetupNeeded } from "../settings/setup-needed";
 import { SentApplication } from "../prep/sent-application";
 import { PrepTools } from "../prep/preparation-tools";
 import { JoinMeeting } from "../schedule/meeting-place";
@@ -13,6 +13,7 @@ import { FirstCall } from "./first-call";
 import { SpeechQuestion } from "./speech-question";
 import { PrepBar } from "./prep-bar";
 import { RoundHeader } from "./round-header";
+import { StartButton } from "./start-button";
 import { usePrep, useStart, type FormProps } from "./use-call-setup";
 
 type Call = ReturnType<typeof useStart>;
@@ -28,14 +29,11 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
       <div className="flex shrink-0 items-center gap-2">
         <JoinMeeting place={entry?.place ?? null} />
         {!nav.active ? (
-          <Button
-            size="sm"
-            variant={needed ? "outline" : "primary"}
-            onClick={call.start}
+          <StartButton
+            needed={needed}
+            start={call.start}
             pending={call.pending}
-          >
-            {startLabel(needed)}
-          </Button>
+          />
         ) : null}
       </div>
     </RoundHeader>

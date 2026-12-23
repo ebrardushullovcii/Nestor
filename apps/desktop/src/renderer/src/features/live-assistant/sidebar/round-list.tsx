@@ -69,6 +69,8 @@ function timeline(
   calls: readonly LiveSession[],
 ) {
   const saved = new Set(calls.map((call) => call.roundKey));
+  // The call in progress stands at the top of the sidebar.
+  saved.add(nav.session?.roundKey);
   const entries = nav.schedule.matched.filter(
     (item) => item.job.id === jobId && !saved.has(entryKey(item)),
   );
@@ -137,7 +139,7 @@ function ScheduledRound({
   item: LiveInterviewEntry;
 }) {
   const key = entryKey(item);
-  const label = rowTime(item.dueAt, nav.schedule.today);
+  const label = rowTime(item, nav.schedule.now);
   const selected = nav.selectedKey === key;
   return (
     <button

@@ -78,7 +78,7 @@ export function Conversation({ record }: { record: LiveSessionRecord }) {
   const both = lines.length > 0 && turns.length > 0;
   const view = both ? show : lines.length ? "said" : "answers";
   return (
-    <div ref={list} className="grid max-w-[80ch] gap-3">
+    <div ref={list} className="grid gap-3">
       <div className="sticky top-0 z-10 -my-2 flex flex-wrap items-center justify-between gap-2 bg-background py-2 empty:hidden">
         {both ? (
           <SegmentedControl

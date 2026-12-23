@@ -16,30 +16,39 @@ export function PrepBar(
   const { workspace, settings, status, setup, showSetup } = props;
   const { draft, change, entry, nav } = workspace;
   const audio = useAudioLabel(settings);
+  const role = draft.job?.title;
+  // Without a name for the round, the role is the page's title.
+  const named = !!draft.title && draft.title !== role;
   return (
-    <div className="grid shrink-0 gap-2 border-b border-(--border-subtle) px-4 py-3">
-      {entry ? <RoundFacts entry={entry} title={draft.job?.title} /> : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <CallType compact draft={draft} change={change} />
-        <Button
-          size="sm"
-          variant={setup ? "secondary" : "outline"}
-          aria-expanded={setup}
-          onClick={() => showSetup(!setup)}
-        >
-          <SlidersHorizontal />
-          Call setup
-        </Button>
-        {!nav.active && status.transcription.ready ? (
-          <span
-            className={cn(
-              "text-(length:--text-small) text-foreground-soft",
-              audio.warning && "text-(--warning-text)",
-            )}
+    <div className="grid shrink-0 gap-2 border-b border-(--border-subtle) px-4 py-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="grid min-w-60 flex-1">
+          {entry ? (
+            <RoundFacts entry={entry} title={named ? role : undefined} />
+          ) : null}
+          {!nav.active && status.transcription.ready ? (
+            <p
+              className={cn(
+                "text-(length:--text-small) leading-5 text-foreground-soft",
+                audio.warning && "text-(--warning-text)",
+              )}
+            >
+              {audio.text}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          <CallType draft={draft} change={change} />
+          <Button
+            size="sm"
+            variant={setup ? "secondary" : "outline"}
+            aria-expanded={setup}
+            onClick={() => showSetup(!setup)}
           >
-            {audio.text}
-          </span>
-        ) : null}
+            <SlidersHorizontal />
+            Call setup
+          </Button>
+        </div>
       </div>
       {nav.active ? null : (
         <>

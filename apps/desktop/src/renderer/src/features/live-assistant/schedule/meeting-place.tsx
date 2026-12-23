@@ -3,7 +3,7 @@ import { Video } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 
-/** Opens the meeting in the default browser; nothing for a place in words. */
+/** Opens the meeting in the default browser; nothing for a place in words. The page itself says where. */
 export function JoinMeeting({ place }: { place: string | null }) {
   const [failed, setFailed] = useState(false);
   const meeting = LiveMeetingPlace(place);
@@ -14,6 +14,7 @@ export function JoinMeeting({ place }: { place: string | null }) {
       type="button"
       size="sm"
       variant="outline"
+      title={"Opens " + label}
       onClick={() => {
         setFailed(false);
         window.nestor.liveAssistant
@@ -22,7 +23,7 @@ export function JoinMeeting({ place }: { place: string | null }) {
       }}
     >
       <Video />
-      {failed ? "Couldn’t open it. Retry" : "Join " + label}
+      {failed ? "Couldn’t open it. Retry" : "Join"}
     </Button>
   );
 }

@@ -16,18 +16,25 @@ export const entryKey = (entry: RoundEntry) =>
 const HOUR = 3_600_000;
 const CLOSE = 15 * 60_000;
 
+/** Started more than an hour ago: nobody is still coming late for it. */
+const isOver = ({ dueAt }: LiveInterviewEntry, now: number) =>
+  !!dueAt && Date.parse(dueAt) <= now - HOUR;
+
+/** Over, but still under today's date, where nothing else tells it from the next one. */
+export const isPastToday = (entry: LiveInterviewEntry, now: number) =>
+  isOver(entry, now) &&
+  dayKey(new Date(entry.dueAt ?? "")) === dayKey(new Date(now));
+
 /**
  * What belongs at the top: an interview that started within the hour and has
  * no call yet, because its person may be late for it, or else the next one.
  * One that starts within 15 minutes joins it. Entries come in order of time.
  */
 export function atTheTop(entries: LiveInterviewEntry[], now: number) {
-  const dated = entries.filter(({ dueAt }) => dueAt);
+  const dated = entries.filter((entry) => entry.dueAt && !isOver(entry, now));
   const time = ({ dueAt }: LiveInterviewEntry) => Date.parse(dueAt ?? "");
   const upcoming = dated.filter((entry) => time(entry) > now);
-  const started = dated.filter(
-    (entry) => time(entry) <= now && time(entry) > now - HOUR,
-  );
+  const started = dated.filter((entry) => time(entry) <= now);
   const [next] = upcoming;
   const top = started.length
     ? [...started, ...upcoming.filter((entry) => time(entry) <= now + CLOSE)]
@@ -61,16 +68,21 @@ export function countInMonth(entries: LiveInterviewEntry[], day: number) {
 }
 
 /** The time for something today, the day for anything else. */
-export function rowTime(iso: string | null, today: number) {
-  if (!iso) return "No date";
-  return dayKey(new Date(iso)) === today ? formatTime(iso) : formatDate(iso);
+export function rowTime(entry: LiveInterviewEntry, now: number) {
+  const { dueAt } = entry;
+  if (!dueAt) return "No date";
+  if (isPastToday(entry, now)) return "Past · " + formatTime(dueAt);
+  return dayKey(new Date(dueAt)) === dayKey(new Date(now))
+    ? formatTime(dueAt)
+    : formatDate(dueAt);
 }
 
 export function scheduleFor(
   entries: LiveInterviewEntry[],
   text: string,
-  today: number,
+  now: number,
 ) {
+  const today = dayKey(new Date(now));
   const words = text.toLowerCase().trim().split(/\s+/);
   const days = new Map<number, LiveInterviewEntry[]>();
   const waiting: LiveInterviewEntry[] = [];
@@ -90,23 +102,31 @@ export function scheduleFor(
     list.push(entry);
     days.set(day, list);
   }
+  // What is still to come first, also within today.
+  const settled = (entry: LiveInterviewEntry) =>
+    entry.done || isOver(entry, now);
+  const todays = days.get(today);
+  todays?.sort((a, b) => Number(settled(a)) - Number(settled(b)));
   const upcoming = [...days.keys()].filter((day) => day >= today);
   const past = [...days.keys()].filter((day) => day < today).reverse();
-  const add = (entry: LiveInterviewEntry) => {
-    if (!entry.done && !jobs.has(entry.job.id)) jobs.set(entry.job.id, entry);
-  };
-  for (const day of upcoming) days.get(day)?.forEach(add);
-  waiting.forEach(add);
-  for (const day of past) days.get(day)?.slice().reverse().forEach(add);
+  const open = matched.filter(isOpen);
+  const dated = open.filter(({ dueAt }) => dueAt);
+  for (const entry of [
+    ...dated.filter((row) => !settled(row)),
+    ...waiting,
+    ...dated.filter(settled).reverse(),
+  ])
+    if (!jobs.has(entry.job.id)) jobs.set(entry.job.id, entry);
   return {
     /** Rounds still to be held. */
-    matched: matched.filter(isOpen),
+    matched: open,
     /** Every round with a date, held or not. */
     days,
     waiting,
     upcoming,
     past,
     jobs: [...jobs.values()],
+    now,
     today,
   };
 }

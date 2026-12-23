@@ -16,7 +16,7 @@ import {
 } from "@renderer/components/ui/item";
 import { cn } from "@renderer/lib/utils";
 import { formatDate, formatTime } from "@renderer/lib/format-date";
-import { entryKey } from "./schedule";
+import { entryKey, isPastToday } from "./schedule";
 
 const NEAR_DAYS: Record<number, string> = {
   [-1]: "Yesterday",
@@ -51,6 +51,8 @@ function InterviewRow({
 }) {
   const { job, round, dueAt, done } = entry;
   const place = LiveMeetingPlace(entry.place)?.label;
+  const state = done ? "Done" : isPastToday(entry, nav.schedule.now) && "Past";
+  const detail = [state, round, place].filter(Boolean).join(" · ");
 
   return (
     // Job Finder's Schedule row: its inset, height, divider and time face.
@@ -91,9 +93,9 @@ function InterviewRow({
             <strong className="font-semibold">{job.company}</strong> ·{" "}
             {job.title}
           </ItemTitle>
-          {round || place || done ? (
+          {detail ? (
             <ItemDescription className="line-clamp-2 [overflow-wrap:anywhere]">
-              {[round, place, done && "Done"].filter(Boolean).join(" · ")}
+              {detail}
             </ItemDescription>
           ) : null}
         </ItemContent>

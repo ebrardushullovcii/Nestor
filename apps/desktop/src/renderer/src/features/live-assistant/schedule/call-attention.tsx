@@ -47,7 +47,9 @@ export function CallAttention(props: {
                   {call.title}
                 </ItemTitle>
                 <ItemDescription>
-                  {callDay(call, calls) + " · " + NEEDS[need]}
+                  {[callDay(call, calls), NEEDS[need]]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </ItemDescription>
               </ItemContent>
               <span className="shrink-0 text-(length:--text-small) font-medium text-primary">

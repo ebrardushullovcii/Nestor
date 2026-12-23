@@ -16,6 +16,8 @@ import { ReviewHeader } from "./review-header";
 import { useReview } from "./use-history";
 
 const TABS = ["Summary", "Conversation", "Notes"] as const;
+/** One right edge for everything on the page. */
+const WIDTH = "max-w-[80ch]";
 type Run = (action: () => Promise<unknown>) => void;
 
 interface ReviewProps {
@@ -42,12 +44,14 @@ export function SessionReview(props: ReviewProps) {
       className="grid min-w-0 content-start gap-4 p-4 pr-2 [overflow-wrap:anywhere]"
       aria-label={record.session.title}
     >
-      <ReviewHeader
-        session={record.session}
-        run={run}
-        onLink={props.onLink}
-        onDelete={props.onDelete}
-      />
+      <div className={WIDTH}>
+        <ReviewHeader
+          session={record.session}
+          run={run}
+          onLink={props.onLink}
+          onDelete={props.onDelete}
+        />
+      </div>
       {error ? (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -83,8 +87,8 @@ function ReviewTabs(props: {
         options={TABS.map((value) => ({ value, label: value }))}
       />
       {/* Kept mounted, so an unsaved draft survives a look at the conversation. */}
-      <div hidden={tab !== "Summary"}>
-        <div className="grid max-w-[80ch] gap-6">
+      <div hidden={tab !== "Summary"} className={WIDTH}>
+        <div className="grid gap-6">
           {record.session.lineCount ||
           record.session.turnCount ||
           record.summary?.text ? (
@@ -97,9 +101,13 @@ function ReviewTabs(props: {
           <NextSteps record={record} addRound={addRound} />
         </div>
       </div>
-      {tab === "Conversation" ? <Conversation record={record} /> : null}
-      <div hidden={tab !== "Notes"}>
-        <section aria-label="Notes" className="grid max-w-[75ch] gap-3">
+      {tab === "Conversation" ? (
+        <div className={WIDTH}>
+          <Conversation record={record} />
+        </div>
+      ) : null}
+      <div hidden={tab !== "Notes"} className={WIDTH}>
+        <section aria-label="Notes" className="grid gap-3">
           <NoteForm sessionId={record.session.id} onAdded={reload} />
           {record.notes.length ? (
             <ul className="grid gap-2 text-sm leading-6">

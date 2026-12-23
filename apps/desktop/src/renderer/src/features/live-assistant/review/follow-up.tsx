@@ -38,7 +38,7 @@ export function FollowUp({ record }: { record: LiveSessionRecord }) {
       </div>
       {text || followUp ? (
         <Textarea
-          className="min-h-52 max-w-[75ch]"
+          className="min-h-52"
           aria-label="Follow-up email"
           maxLength={16_000}
           value={text}

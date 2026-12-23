@@ -94,7 +94,7 @@ export function SpeechModel(props: {
           <p className="text-xs text-muted-foreground">
             {ready
               ? "Installed"
-              : "Needed to hear calls. Downloaded once and checked before use. Audio stays on this computer."}
+              : "Needed to hear calls. Downloaded once and checked before use."}
           </p>
           {short ? null : <SpeechLicence />}
         </div>

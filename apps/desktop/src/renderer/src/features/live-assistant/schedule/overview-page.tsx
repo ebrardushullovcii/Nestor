@@ -23,15 +23,6 @@ import { InterviewList } from "./schedule-agenda";
 
 const LISTED = 5;
 
-function useNow() {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
-
 /** Counts and unfinished calls from the saved calls, without their text. */
 function useOverview(version: number, today: number) {
   const [overview, setOverview] = useState<LiveOverview>();
@@ -119,8 +110,7 @@ function OverviewBody({
   nav: JobNavigation;
   overview: LiveOverview;
 }) {
-  const now = useNow();
-  const { entries, thisMonth } = nav.schedule;
+  const { entries, thisMonth, now } = nav.schedule;
   if (!entries.length && !thisMonth && nothingYet(overview))
     return (
       <>

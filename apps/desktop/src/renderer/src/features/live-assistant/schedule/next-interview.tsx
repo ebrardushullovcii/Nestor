@@ -1,9 +1,9 @@
 import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
-import { AudioLines } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { formatDateTime } from "@renderer/lib/format-date";
-import { startLabel, useSetupNeeded } from "../settings/setup-needed";
+import { useSetupNeeded } from "../settings/setup-needed";
 import { callType } from "../setup/call-type";
+import { StartButton } from "../setup/start-button";
 import type { JobNavigation } from "../sidebar/job-list";
 import { JoinMeeting } from "./meeting-place";
 
@@ -66,10 +66,11 @@ export function NextInterview(props: {
       </div>
       <div className="flex flex-wrap gap-2">
         {calling ? (
-          <Button size="sm" variant={lead} onClick={() => nav.begin(entry)}>
-            <AudioLines />
-            {startLabel(needed)}
-          </Button>
+          <StartButton
+            needed={needed}
+            second={second}
+            start={() => nav.begin(entry)}
+          />
         ) : null}
         <Button
           size="sm"

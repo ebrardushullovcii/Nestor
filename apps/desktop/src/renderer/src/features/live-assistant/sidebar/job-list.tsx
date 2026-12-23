@@ -131,7 +131,7 @@ function JobGroup({
           <span className={cn(NAV_ROW_TITLE, "flex-1")}>{job.company}</span>
           {!expanded && entry.dueAt ? (
             <span className="text-xs text-muted-foreground">
-              {rowTime(entry.dueAt, nav.schedule.today)}
+              {rowTime(entry, nav.schedule.now)}
             </span>
           ) : null}
           <Icon className="size-3.5" />

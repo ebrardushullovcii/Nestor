@@ -1,7 +1,7 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { SpeechQuestion } from "../setup/speech-question";
+import { SpeechQuestion, sentUntilNow } from "../setup/speech-question";
 import {
   SettingRow,
   SettingsSection,
@@ -45,11 +45,7 @@ function OwnSpeech({ settings: { ownSpeech }, save }: StyleProps) {
       />
     );
   return (
-    <SettingRow
-      toggle
-      label={label}
-      hint="Your earlier choice holds until you answer one question about it."
-    >
+    <SettingRow toggle label={label} hint={`Now: ${sentUntilNow(ownSpeech)}.`}>
       <Button size="sm" variant="outline" onClick={() => ask(true)}>
         Choose
       </Button>

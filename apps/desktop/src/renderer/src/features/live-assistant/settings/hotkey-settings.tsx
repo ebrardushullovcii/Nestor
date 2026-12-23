@@ -1,4 +1,5 @@
 import {
+  ANSWER_NOW,
   editableShortcut,
   shortcutConflict,
   shortcutInput,
@@ -13,11 +14,11 @@ import { Button } from "@renderer/components/ui/button";
 import { SettingRow, TextSetting } from "./setting-fields";
 
 export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
-  answer_now: "Answer now",
+  answer_now: ANSWER_NOW,
   screenshot_and_answer: "Screenshot and answer",
   toggle_pause: "Pause or resume",
-  toggle_layer: "Hide or restore Live Assistant and all popups",
-  toggle_popup: "Show or hide the live popup",
+  toggle_layer: "Hide everything, or bring it back",
+  toggle_popup: "Show or hide only the popup",
   send_suggestion: "Answer the waiting question",
   dismiss_suggestion: "Dismiss the waiting question",
 };

@@ -17,7 +17,6 @@ import {
 } from "@renderer/components/ui/select";
 import { SettingsSection, ToggleSetting } from "../settings/setting-fields";
 import { JobPicker } from "../prep/job-picker";
-import { RoundFacts } from "../schedule/round-facts";
 import { CallNotes } from "./call-notes";
 
 export interface Draft {
@@ -105,56 +104,46 @@ function JobActions({
   history: (job: LiveJobLink) => void;
 }) {
   return (
-    <div className="grid min-w-0 gap-1 text-sm">
-      {entry ? <RoundFacts entry={entry} /> : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={() => history(job)}>
-          Past calls
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" onClick={() => history(job)}>
+        Past calls
+      </Button>
+      {entry ? (
+        <Button asChild size="sm" variant="ghost">
+          <Link to={"/job-finder/applications?jobId=" + job.id}>
+            View application
+          </Link>
         </Button>
-        {entry ? (
-          <Button asChild size="sm" variant="ghost">
-            <Link to={"/job-finder/applications?jobId=" + job.id}>
-              View application
-            </Link>
-          </Button>
-        ) : null}
-      </div>
+      ) : null}
     </div>
   );
 }
 
 export function CallType({
-  compact,
   draft,
   change,
-}: Pick<DetailProps, "draft" | "change"> & { compact?: boolean }) {
+}: Pick<DetailProps, "draft" | "change">) {
   return (
-    <Field className={compact ? "flex h-auto items-center gap-2" : ""}>
-      <FieldLabel htmlFor="interview-type">Call type</FieldLabel>
-      <Select
-        value={draft.interview}
-        onValueChange={(interview: LiveInterview) => change({ interview })}
+    <Select
+      value={draft.interview}
+      onValueChange={(interview: LiveInterview) => change({ interview })}
+    >
+      <SelectTrigger
+        aria-label="Call type"
+        title="Call type"
+        size="toolbar"
+        className="w-fit text-(length:--text-small) font-semibold"
       >
-        <SelectTrigger
-          id="interview-type"
-          size={compact ? "toolbar" : "default"}
-          className={
-            compact
-              ? "w-fit text-(length:--text-small) font-semibold"
-              : "w-full"
-          }
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent position="popper">
-          {Object.entries(LIVE_INTERVIEWS).map(([value, label]) => (
-            <SelectItem key={value} value={value}>
-              {label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </Field>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent position="popper">
+        {Object.entries(LIVE_INTERVIEWS).map(([value, label]) => (
+          <SelectItem key={value} value={value}>
+            {label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 

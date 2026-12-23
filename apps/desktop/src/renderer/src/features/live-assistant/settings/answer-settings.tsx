@@ -13,7 +13,7 @@ import {
 } from "./setting-fields";
 import { modelLabel, useModelChoices } from "../models/model-choices";
 import { AdvancedSettings } from "./advanced-settings";
-import { ModelPicker } from "./model-picker";
+import { ModelPicker, useProviderOptions } from "./model-picker";
 import { ModelTest } from "./model-test";
 
 const tasks = [
@@ -82,6 +82,10 @@ function ProviderSettings(props: AnswerProps) {
   const chat = LiveModelSettingsSchema.parse(settings.answer);
   const { choices } = useModelChoices(false, chat.model);
   const others = tasks.filter(({ value }) => settings.answer[value]).length;
+  const saved = useProviderOptions(null);
+  // Without a key there is no model to choose; the providers above ask for one.
+  if (!status.answer.ready && chat.providerId !== "custom" && !saved.length)
+    return null;
   return (
     <SettingsSection
       title="AI model"

@@ -14,7 +14,7 @@ import { ChoiceSetting } from "./setting-fields";
 import { EFFORT_LEVELS, useModelChoices } from "../models/model-choices";
 
 /** Providers with a key, plus the one in use. A custom one is set up in Job Finder. */
-function useProviderOptions(current: AiProviderPresetId | null) {
+export function useProviderOptions(current: AiProviderPresetId | null) {
   const { providers } = useProviders();
   const { choices } = useModelChoices(true);
   const usable = new Set([
@@ -130,7 +130,7 @@ function ProviderSetting(props: {
       }
       footer={<AddKey>Add a provider</AddKey>}
       value={props.current}
-      placeholder={options.length ? "Choose one" : "None connected yet"}
+      placeholder="Choose one"
       options={options}
       onChange={props.onChange}
     />

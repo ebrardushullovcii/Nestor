@@ -16,7 +16,7 @@ export function MeetingSummary({
   return (
     <section aria-label="Summary" className="grid gap-3">
       {summary?.text ? (
-        <div className="max-w-[75ch] text-sm leading-6">
+        <div className="text-sm leading-6">
           <AssistantMarkdown content={summary.text} />
         </div>
       ) : null}
