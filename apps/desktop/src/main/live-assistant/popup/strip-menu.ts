@@ -1,4 +1,5 @@
 import { screen, type BrowserWindow } from "electron";
+import { placeOf, putAt } from "./popup-place";
 
 /** The detached strip: its border, a grip and its six buttons. */
 export const STRIP = { width: 46, height: 304 };
@@ -15,13 +16,13 @@ export function stripMenu(strip: () => BrowserWindow | null) {
   function show(what?: keyof typeof WIDTH) {
     const window = strip();
     if (!window || window.isDestroyed()) return;
-    const now = window.getBounds();
+    const now = placeOf(window);
     const x = open?.side === "left" ? now.x + now.width - STRIP.width : now.x;
     const { workArea: area } = screen.getDisplayMatching(now);
     const by = what ? WIDTH[what] : 0;
     const right = x + STRIP.width + by <= area.x + area.width;
     open = what && { what, side: right ? "right" : "left" };
-    window.setBounds({
+    putAt(window, {
       ...now,
       x: right ? x : x - by,
       width: STRIP.width + by,
@@ -44,13 +45,13 @@ export function stripMenu(strip: () => BrowserWindow | null) {
     fit(collapsed: boolean) {
       const window = strip();
       if (!window || window.isDestroyed()) return;
-      const now = window.getBounds();
+      const now = placeOf(window);
       const { workArea: area } = screen.getDisplayMatching(now);
       const full = STRIP.height + (collapsed ? STATUS_HEIGHT : 0);
       const height = Math.min(full, area.height);
       if (height === now.height) return;
       const y = Math.min(now.y, area.y + area.height - height);
-      window.setBounds({ ...now, y, height });
+      putAt(window, { ...now, y, height });
     },
     forget() {
       open = undefined;

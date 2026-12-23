@@ -40,6 +40,12 @@ const REAL = [
   "__init__ and __main__, snake_case_name",
   "arr[0] and [Your name] and arr[i](x)",
   "[1, 2, 3]",
+  "2 * 3 * 4",
+  "a*b*c and int *p = a*b",
+  "(*p)*(q) and /*note*/ and ^.*foo.*$",
+  "**/dist/** and *.js or dist/*",
+  '"*" and "*", "**" and "**"',
+  "_, err = f(_)",
   "The answer is:\n42",
   "The fields are _id",
 ];
@@ -80,6 +86,39 @@ describe("the text of an answer", () => {
     expect(draw("1. One\n1. Two")).toBe("<ol 1><li>One</li><li>Two</li></ol>");
   });
 
+  test.each([
+    ["**CI**/**CD**/**QA**", "<b>CI</b>/<b>CD</b>/<b>QA</b>"],
+    ["**Cost**(high)", "<b>Cost</b>(high)"],
+    ["foo**bar**", "foo<b>bar</b>"],
+    ["1.**Bold**", "1.<b>Bold</b>"],
+    [
+      "**Note:**This and **a** b**c**",
+      "<b>Note:</b>This and <b>a</b> b<b>c</b>",
+    ],
+    ["foo*bar* and *foo*s", "foo<i>bar</i> and <i>foo</i>s"],
+    ["*a*/*b*", "<i>a</i>/<i>b</i>"],
+    ["中文**粗体**中文", "中文<b>粗体</b>中文"],
+    ["*a **b** c*", "<i>a </i><b><i>b</i></b><i> c</i>"],
+    ["**a *b* c**", "<b>a <i>b</i> c</b>"],
+    ["x**y and **Bold**, 2**3", "x**y and <b>Bold</b>, 2**3"],
+    [
+      "__all__ = [__b__] and __two words__",
+      "__all__ = [__b__] and <b>two words</b>",
+    ],
+  ])("draws bold and italic: %s", (text, drawn) => {
+    const tags = drawn
+      .replace(/(<\/?)b>/g, "$1strong>")
+      .replace(/(<\/?)i>/g, "$1em>");
+    for (const ending of [undefined, "cut", "writing"] as const)
+      expect(draw(text, ending)).toBe(tags);
+  });
+
+  test("shows all the words behind an opening fence", () => {
+    expect(draw("``` hello world\nx\n```")).toBe(
+      "hello world<pre><code>x</code></pre>",
+    );
+  });
+
   test("still knows its marks", () => {
     expect(
       draw("**Bold:** *it* and _it too_, ***both***, __two words__, (*x*)."),
@@ -95,7 +134,7 @@ describe("the text of an answer", () => {
 describe("an answer being written", () => {
   test("shows no mark before its first letter, and looks finished after it", () => {
     const text =
-      "**Give every order one key.** Then *a repeat* updates it.\n\n- Write with an **upsert** on `order_id`\n- Keep it\n\n## The **short** one\nEnd";
+      "**Give every order one key.** Then ***only*** *a repeat* updates it.\n\n- Write with an **upsert** on `order_id`\n- Keep it\n\n## The **short** one\nEnd";
     const whole = draw(text).replace(/<[^>]+>/g, "");
     for (let end = 1; end <= text.length; end += 1) {
       const shown = draw(text.slice(0, end), "writing");
@@ -117,8 +156,21 @@ describe("an answer being written", () => {
 
 test("a line of thousands of marks is drawn, and fast", () => {
   const start = performance.now();
-  for (const mark of ["*", "_", "**", "[", "`", "**a ", " _a", " *a", "**a** "])
+  for (const mark of [
+    "*",
+    "_",
+    "**",
+    "[",
+    "`",
+    "**a ",
+    " _a",
+    " *a",
+    "**a** ",
+    "*a_",
+  ])
     for (const ending of [undefined, "cut", "writing"] as const)
       expect(draw(mark.repeat(20_000), ending).length).toBeGreaterThan(0);
+  const nested = "*a ".repeat(20_000) + "a* ".repeat(20_000);
+  expect(draw(nested)).toMatch(/^<em>/);
   expect(performance.now() - start).toBeLessThan(5_000);
 });

@@ -1,4 +1,5 @@
 import { resizedBounds } from "./popup-bounds";
+import { placeOf, putAt } from "./popup-place";
 import type { LiveResizeEdge } from "@nestor/contracts";
 import {
   screen,
@@ -31,13 +32,14 @@ export function resizePopup(
   if (action !== "move" && action !== "end") {
     const [width, height] = window.getMinimumSize();
     drags.set(window, {
-      bounds: window.getBounds(),
+      bounds: placeOf(window),
       edge: action,
       origin: cursor,
       minimum: { width: width!, height: height! },
     });
   } else if (drag) {
-    window.setBounds(
+    putAt(
+      window,
       resizedBounds(drag.bounds, drag.edge, {
         dx: cursor.x - drag.origin.x,
         dy: cursor.y - drag.origin.y,

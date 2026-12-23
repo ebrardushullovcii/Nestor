@@ -120,21 +120,32 @@ const heard = (last: Utterance | undefined, later: Shown["later"]): Shown =>
     ? alone(last, later)
     : { text: later[0]?.rest?.asked ?? "", later };
 
-const isNewer = (question: Question, card?: LiveSuggestion) =>
-  !card || card.heardAt <= question.heardAt;
+const isNewer = (
+  question: Question,
+  than: Pick<Utterance, "heardAt"> | undefined,
+) => !than || than.heardAt <= question.heardAt;
 
 /** They are asking something else by now. Its own card has it already. */
 const apart = (first: Utterance | undefined, from: Sources) =>
   !!first && !samePhrase(first, from.early()?.speech) && from.alone(first);
 
+/** The answer on its way, unless they asked something after it. */
+function answering(from: Sources, card: LiveSuggestion | undefined) {
+  const held = from.held();
+  const waiting = from.waiting();
+  // In Manual, a new question is on no card.
+  const asked = waiting?.incomplete ? undefined : waiting?.speech;
+  return held && isNewer(held, card) && isNewer(held, asked) ? held : undefined;
+}
+
 /** The newest question, before the words that are still coming. */
 function newest(from: Sources): Shown {
   const card = from.card();
-  const held = from.held();
+  const held = answering(from, card);
   const waiting = from.waiting();
   const later = coming(from);
   if (apart(later[0], from)) return heard(undefined, later);
-  if (held && isNewer(held, card)) return { ...alone(held, later), held };
+  if (held) return { ...alone(held, later), held };
   const own = !card || waiting?.card !== card.id;
   if (waiting && own && isNewer(waiting.speech, card))
     return alone(waiting.speech, later);

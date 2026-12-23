@@ -1,3 +1,5 @@
+import { emphasis } from "./markdown-emphasis";
+
 type MarkdownBlock =
   | { type: "paragraph"; content: string }
   | { type: "heading"; content: string; level: number }
@@ -48,7 +50,7 @@ function parseMarkdownBlocks(
       continue;
     }
 
-    const codeFenceMatch = line.match(/^\s*(`{3,})\s*([^\s`]*)[^`]*$/);
+    const codeFenceMatch = line.match(/^\s*(`{3,})([^`]*)$/);
     if (codeFenceMatch) {
       index += 1;
       const codeLines: string[] = [];
@@ -69,7 +71,7 @@ function parseMarkdownBlocks(
       blocks.push({
         type: "code",
         content: codeLines.join("\n"),
-        language: codeFenceMatch[2] || null,
+        language: codeFenceMatch[2]?.trim() || null,
       });
       continue;
     }
@@ -198,43 +200,25 @@ type ElementBuilder<T> = (
   children: (T | string)[],
 ) => T;
 
-/** The words in a mark. Code in them is stepped over: its stars are its own. */
-const words = (others: string) =>
-  String.raw`(?:\x60[^\x60\n]+\x60|\x60(?![^\x60\n]+\x60)|[^\x60\n*_]|${others})+?`;
-/** Not after a word, a bracket or a path: there a star is a sum or a file name. */
-const before = String.raw`(?<![\w)\]}/.*\\])`;
-const after = String.raw`(?![\w*(/]|[.:]\w)`;
-
 /**
- * Links, code, bold, italic and line breaks, each with its own named part.
- * Anything that could be a real character of the text stays as it is. In a text
- * that isn't whole, its end closes what surely is a mark.
+ * Links, code and line breaks, each with its own named part, and what
+ * `emphasis` reads. In a text that isn't whole, its end closes what is open.
  */
 const tokens = (ending?: MarkdownEnding) => {
   const end = ending ? "|$" : "";
-  // Not in a bracket that is still open: it may be a call like f(**options).
-  const boldEnd = ending
-    ? String.raw`|${ending === "writing" ? String.raw`\*?` : ""}$(?<!\((?:[^()\n*]|\*(?!\*))*\*\*[^\n]*)`
-    : "";
   return new RegExp(
     [
       String.raw`\[(?<label>[^\[\]\n]+)\]\((?<url>https?:\/\/[^\s)]+)(?:\)${end})`,
       String.raw`\x60(?<code>[^\x60\n]+)(?:\x60${end})`,
-      String.raw`${before}\*\*(?=[^\s*/,.;:)]|\*[\p{L}\p{N}]|\.\w)(?<!["']\*\*(?=["']))` +
-        String.raw`(?<stars>${words(String.raw`_|\*(?!\*)|\*(?=\*\*(?!\*))`)})` +
-        String.raw`(?:(?<!\s)\*\*(?![\d*(/]|\.\w)${boldEnd})`,
-      String.raw`(?<![\w\\])__(?<lines>(?:(?!__)\S)+[ \t](?:(?!__)[^\n])*)(?<!\s)__(?!\w)`,
-      String.raw`${before}\*(?=[\p{L}\p{N}$\x60])(?<star>${words("_")})(?<!\s)\*${after}`,
-      String.raw`${before}_(?=[\p{L}\p{N}\x60])(?<line>${words(String.raw`\*|(?<=\w)_(?=\w)`)})(?<!\s)_${after}`,
       ...(ending === "writing"
         ? [
-            // Plain words so far: with more in it, it may be a name like *args.
-            String.raw`${before}\*(?<lean>[\p{L}\p{N}][\p{L}\p{N} '’-]*)$`,
             String.raw`(?<!\w)\[(?<name>[^\[\]\n]+)\]\((?:h|ht|htt|https?:?\/{0,2})?$`,
-            String.raw`(?<bare>${before}(?:\*{1,3}|\x60)$)`,
+            String.raw`(?<bare>(?<![\w)\]}/.*\\])\x60$)`,
           ]
         : []),
-      String.raw`\n`,
+      String.raw`(?<mark>(?<!\\)(?:\*+|_+))`,
+      String.raw`(?<space>[ \t]+)`,
+      String.raw`[()\n]`,
     ].join("|"),
     "gu",
   );
@@ -245,59 +229,96 @@ const patterns = {
   writing: tokens("writing"),
 };
 
+interface Piece<T> {
+  readonly node: T | string;
+  readonly bold: boolean;
+  readonly italic: boolean;
+}
+
+/** A link, code or a line break. */
+function atom<T>(
+  { label, name, url, code }: Record<string, string | undefined>,
+  element: ElementBuilder<T>,
+): T {
+  const title = label ?? name;
+  if (title) {
+    const parts = [element("span", "font-medium text-foreground", [title])];
+    if (url)
+      parts.push(element("span", "text-muted-foreground", ["(" + url + ")"]));
+    return element("span", "inline-flex flex-wrap items-baseline gap-1", parts);
+  }
+  if (code)
+    return element(
+      "code",
+      "rounded-(--radius-small) border border-border/35 bg-background/80 px-1.5 py-0.5 font-mono text-(length:--text-small) break-words text-foreground",
+      [code],
+    );
+  return element("br", "", []);
+}
+
+/** The text in pieces of one look each, without its marks. */
+function pieces<T>(
+  text: string,
+  element: ElementBuilder<T>,
+  ending?: MarkdownEnding,
+): Piece<T>[] {
+  const matches = [...text.matchAll(patterns[ending ?? "whole"])];
+  const atoms = matches
+    .filter(({ 0: token, groups }) => {
+      const { label, name, code, bare } = groups ?? {};
+      return !!(label ?? name ?? code ?? bare) || token === "\n";
+    })
+    .map(({ index, 0: token, groups = {} }) => ({
+      from: index,
+      to: index + token.length,
+      ...(groups.bare ? {} : { node: atom(groups, element) }),
+    }));
+  const all: Piece<T>[] = [];
+  let offset = 0;
+  const open = { bold: 0, italic: 0 };
+  const add = (node: T | string) =>
+    all.push({ node, bold: open.bold > 0, italic: open.italic > 0 });
+  const cuts = [...atoms, ...emphasis(text, matches, ending)];
+  for (const cut of cuts.sort((a, b) => a.from - b.from)) {
+    if (cut.from > offset) add(text.slice(offset, cut.from));
+    if ("node" in cut) add(cut.node);
+    else if ("look" in cut && cut.look) open[cut.look] += cut.opens ? 1 : -1;
+    offset = cut.to;
+  }
+  if (offset < text.length) add(text.slice(offset));
+  return all;
+}
+
+/** Neighbours with this look go into one element. */
+function grouped<T>(
+  all: readonly Piece<T>[],
+  look: "bold" | "italic",
+  draw: (group: readonly Piece<T>[], has: boolean) => (T | string)[],
+): (T | string)[] {
+  const nodes: (T | string)[] = [];
+  for (let start = 0, end = 0; start < all.length; start = end) {
+    const has = all[start]![look];
+    while (end < all.length && all[end]![look] === has) end += 1;
+    for (const node of draw(all.slice(start, end), has)) nodes.push(node);
+  }
+  return nodes;
+}
+
 function inline<T>(
   text: string,
   element: ElementBuilder<T>,
   ending?: MarkdownEnding,
 ): (T | string)[] {
-  const nodes: (T | string)[] = [];
-  let offset = 0;
-  for (const match of text.matchAll(patterns[ending ?? "whole"])) {
-    if (match.index > offset) nodes.push(text.slice(offset, match.index));
-    const [token] = match;
-    const { label, name, url, code, stars, lines, star, line, lean, bare } =
-      match.groups!;
-    const end = match.index + token.length;
-    const title = label ?? name;
-    const bold = stars ?? lines;
-    const italic = star ?? line ?? lean;
-    if (title) {
-      const parts = [element("span", "font-medium text-foreground", [title])];
-      if (url)
-        parts.push(element("span", "text-muted-foreground", ["(" + url + ")"]));
-      nodes.push(
-        element("span", "inline-flex flex-wrap items-baseline gap-1", parts),
-      );
-    } else if (code) {
-      nodes.push(
-        element(
-          "code",
-          "rounded-(--radius-small) border border-border/35 bg-background/80 px-1.5 py-0.5 font-mono text-(length:--text-small) break-words text-foreground",
-          [code],
-        ),
-      );
-    } else if (bold) {
-      nodes.push(
-        element(
-          "strong",
-          "font-semibold text-foreground",
-          // Closed, it has both its marks, and nothing in it is open.
-          inline(
-            bold,
-            element,
-            token.length < bold.length + 4 ? ending : undefined,
-          ),
-        ),
-      );
-    } else if (italic) {
-      nodes.push(element("em", "italic", inline(italic, element)));
-    } else if (!bare) {
-      nodes.push(element("br", "", []));
-    }
-    offset = end;
-  }
-  if (offset < text.length) nodes.push(text.slice(offset));
-  return nodes;
+  const italics = (group: readonly Piece<T>[]) =>
+    grouped(group, "italic", (same, italic) => {
+      const nodes = same.map(({ node }) => node);
+      return italic ? [element("em", "italic", nodes)] : nodes;
+    });
+  return grouped(pieces(text, element, ending), "bold", (group, bold) =>
+    bold
+      ? [element("strong", "font-semibold text-foreground", italics(group))]
+      : italics(group),
+  );
 }
 
 function renderBlock<T>(
