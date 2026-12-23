@@ -463,6 +463,21 @@ export function openJobStore(
           tracker_reply_checks.undo_id IS NULL OR c.undo_id < tracker_reply_checks.undo_id
         )), 0)`);
     }
+    if (
+      addedColumns.some(
+        (entry) =>
+          entry.table === "resumes" && entry.column === "rewrite_if_unsent",
+      )
+    ) {
+      // Resumes a send overtook before that was remembered: the draft itself
+      // still says that it is out of date.
+      db.exec(`UPDATE resumes SET rewrite_if_unsent = 1
+        WHERE state = 'ready' AND approved_at IS NULL
+          AND CASE WHEN json_valid(draft_json)
+            THEN json_extract(draft_json, '$.staleReason') IS NOT NULL ELSE 0 END
+          AND EXISTS (SELECT 1 FROM applications a WHERE a.job_id = resumes.job_id
+            AND a.state IN ('submitted', 'uncertain', 'submitting'))`);
+    }
     const proofBankColumnsAdded = addedColumns.some(
       (entry) => entry.table === "profile_proof_bank",
     );

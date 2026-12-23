@@ -475,10 +475,14 @@ END;
 -- A sent job's resume is left as it went out: one that waited to be written
 -- again is called ready, and edits to the Profile pass it by, each leaving a
 -- mark. Once it is certain that nothing was sent, whichever way that came
--- out, the marked one waits to be written again, or Apply could take it.
+-- out, the marked one waits to be written again, or Apply could take it. A
+-- send still being checked, or stopped before that was known, is not certain.
 DROP TRIGGER IF EXISTS resumes_once_unsent;
-CREATE TRIGGER resumes_once_unsent AFTER UPDATE OF state ON applications
-WHEN OLD.state IN ('submitted', 'uncertain') AND NEW.state NOT IN ('submitted', 'uncertain') BEGIN
+CREATE TRIGGER resumes_once_unsent AFTER UPDATE OF state, submission_outcome_json ON applications
+WHEN NEW.state NOT IN ('submitted', 'uncertain', 'submitting')
+  AND COALESCE(CASE WHEN json_valid(NEW.submission_outcome_json)
+    THEN json_extract(NEW.submission_outcome_json, '$.outcome') END, 'not_submitted') = 'not_submitted'
+BEGIN
   UPDATE resumes
   SET state = 'queued', error = NULL, approved_at = NULL, pdf_path = NULL,
       rewrite_if_unsent = 0

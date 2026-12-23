@@ -461,6 +461,14 @@ export function undoOwnSendReport(
       );
     const resumeWaits =
       resumeWas !== "queued" && resumeState(store, jobId) === "queued";
+    // Nothing approved is left of it, so its job is to be reviewed again, as
+    // after any such edit. A resume is written for those jobs only. The job
+    // keeps its date: a later one would say that the person picked it again,
+    // and a job they skipped would be Apply's to take once it is written.
+    if (resumeWaits)
+      sql(
+        "UPDATE jobs SET stage = 'shortlisted' WHERE id = ? AND stage = 'resume'",
+      ).run(jobId);
     // Last, once the row and its job stand as they did: a row that waits
     // again has its unanswered items open again, whichever report or other
     // change closed them, and Needs you decides which open item each joins.
