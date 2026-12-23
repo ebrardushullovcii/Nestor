@@ -10,6 +10,7 @@ import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
 import { answerRoute } from "../settings/answer-route";
 import { LoadingNote } from "../shell/loading-note";
 import { CallProblem } from "./call-problem";
+import { useCallProblem } from "./use-call-problem";
 import { CallReference } from "./call-reference";
 import { CallControls } from "./call-controls";
 import { TranscriptList } from "./transcript-list";
@@ -50,13 +51,14 @@ function CallView(props: {
 }) {
   const { view } = props;
   const session = view.session;
+  const notice = useCallProblem();
   if (!session) return null;
   const status = callStatus(view);
   const silent = status === "Audio off";
   return (
     <div className="flex min-h-full flex-col min-[760px]:h-full">
       <CallHeader view={view} rail={props.rail} status={status} />
-      <CallProblem className="mx-4 my-2" />
+      <CallProblem notice={notice} className="mx-4 my-2" />
       <div className="grid min-h-0 flex-1 min-[760px]:grid-cols-[minmax(18rem,34fr)_minmax(0,66fr)]">
         <section
           aria-label={session.job ? "Call reference" : "Transcript"}
@@ -94,7 +96,7 @@ function CallView(props: {
             </div>
           </CallReference>
         </section>
-        <AnswerPane />
+        <AnswerPane told={notice.told} />
       </div>
     </div>
   );
@@ -102,7 +104,7 @@ function CallView(props: {
 // Keep the composer mounted while another tab is open, and catch up on return.
 export const LiveCallView = memo(CallView, (_previous, next) => !next.visible);
 
-function AnswerPane() {
+function AnswerPane({ told }: { told: string | undefined }) {
   return (
     <section
       aria-label="Answers"
@@ -116,7 +118,7 @@ function AnswerPane() {
       </header>
       {/* One column, so the question, its answer and the box share both edges. */}
       <div className="mx-auto flex min-h-96 w-full max-w-200 flex-1 flex-col gap-2 px-5 py-4 min-[760px]:min-h-0">
-        <AnswerChat />
+        <AnswerChat told={told} />
       </div>
     </section>
   );

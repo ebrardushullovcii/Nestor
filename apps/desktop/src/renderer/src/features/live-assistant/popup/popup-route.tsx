@@ -5,6 +5,7 @@ import type {
   LiveSession,
 } from "@nestor/contracts";
 import { CallProblem } from "../session/call-problem";
+import { useCallProblem, type OwnProblem } from "../session/use-call-problem";
 import { EndSession } from "../session/end-session";
 import { ENDING_NOTE } from "../session/hearing";
 import { LoadingNote } from "../shell/loading-note";
@@ -39,11 +40,12 @@ function CallPane(props: {
   settings: LiveAssistantSettings;
   layout: Layout | undefined;
   ending: boolean;
-  problem: { text: string; dismiss: () => void };
+  problem: OwnProblem;
 }) {
   const { session, settings } = props;
   const { open, close } = usePanel(props.layout);
   const notes = open === "notes";
+  const notice = useCallProblem(props.problem);
   return (
     <div
       data-scroll-gutter="none"
@@ -59,11 +61,11 @@ function CallPane(props: {
           {ENDING_NOTE}
         </LoadingNote>
       ) : null}
-      <CallProblem aboveMeeting own={props.problem} />
+      <CallProblem notice={notice} />
       {notes ? <JobNotes session={session} close={close} /> : null}
       {/* Kept mounted, so a typed question and the reading place survive. */}
       <div className={notes ? "hidden" : "contents"}>
-        <AnswerChat />
+        <AnswerChat told={notice.told} />
       </div>
       {open === "settings" ? (
         <SettingsPanel inside settings={settings} close={close} />

@@ -6,6 +6,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { useLiveValue } from "../state/live-store";
 import { Offer } from "./meeting-offer";
 import { SightFix } from "./sight-fix";
+import { wayOut } from "../session/use-call-problem";
 
 /** One plain line: whether Nestor can see the meeting, and what is on it. */
 export function meetingStatus(meeting: LiveMeetingState, pictures: boolean) {
@@ -17,13 +18,17 @@ export function meetingStatus(meeting: LiveMeetingState, pictures: boolean) {
   );
 }
 
-function Connected({ meeting }: { meeting: LiveMeetingState }) {
+function Connected(props: {
+  meeting: LiveMeetingState;
+  told: string | undefined;
+}) {
+  const { meeting, told } = props;
   const pictures = !!useLiveValue(
     (view) => view.settings.questions.screenQuestions,
   );
   const { blocked, note, checking } = meeting;
   if (blocked)
-    return (
+    return blocked.message === told ? null : (
       <div className="shrink-0">
         <SightFix problem={blocked} />
       </div>
@@ -79,23 +84,31 @@ function Connecting() {
 }
 
 /** The problem stays after "Try again" fails, also when no meeting is offered any more. */
-function offerOf({ offer, problem }: LiveMeetingOptions) {
-  if (offer) return <Offer offer={offer} {...(problem ? { problem } : {})} />;
-  return problem ? (
-    <div className="shrink-0">
-      <SightFix
-        problem={
-          problem.fix === "allow-access"
-            ? problem
-            : { ...problem, fix: "choose-source" }
-        }
+function offerOf(
+  { offer, problem }: LiveMeetingOptions,
+  told: string | undefined,
+) {
+  const reason = problem?.message === told ? undefined : wayOut(problem);
+  if (offer)
+    return (
+      <Offer
+        offer={offer}
+        reason={reason?.message}
+        {...(problem ? { problem } : {})}
       />
+    );
+  return reason ? (
+    <div className="shrink-0">
+      <SightFix problem={reason} />
     </div>
   ) : null;
 }
 
-/** The meeting at the top of the call: offered, connecting, seen, or not. */
-export function MeetingBar() {
+/**
+ * The meeting at the top of the call: offered, connecting, seen, or not.
+ * The reason that is `told` in the notice above isn't said again.
+ */
+export function MeetingBar({ told }: { told: string | undefined }) {
   const meeting = useLiveValue((view) => view.meeting);
   const options = useLiveValue((view) => view.meetingOptions);
   const paused = useLiveValue((view) => view.session?.status !== "active");
@@ -104,8 +117,8 @@ export function MeetingBar() {
   const open = options && !paused && (!meeting?.blocked || options.offer);
   return (
     <>
-      {meeting ? <Connected meeting={meeting} /> : null}
-      {open ? offerOf(options) : null}
+      {meeting ? <Connected meeting={meeting} told={told} /> : null}
+      {open ? offerOf(options, told) : null}
       {options?.soundHint ? (
         <p role="status" className="shrink-0 text-xs text-foreground-soft">
           {options.soundHint}

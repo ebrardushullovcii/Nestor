@@ -34,13 +34,14 @@ function OfferButton(props: {
 
 /** What gets them further comes first. After a problem, pressing the same again may only say the same. */
 function OfferButtons(props: {
-  fix: LiveSightProblem["fix"];
+  problem: LiveSightProblem | undefined;
   failed: boolean;
   connect: () => void;
   choose: () => void;
   openPrivacy: () => void;
 }) {
-  const { fix, failed } = props;
+  const fix = props.problem?.fix;
+  const failed = props.failed || !!props.problem;
   const pick = fix === "choose-source";
   const refused = fix === "allow-access";
   return (
@@ -70,12 +71,14 @@ function OfferButtons(props: {
 export function Offer(props: {
   offer: NonNullable<LiveMeetingOptions["offer"]>;
   problem?: LiveSightProblem;
+  /** Why it didn't work, unless the notice above has it. */
+  reason: string | undefined;
 }) {
   const { title, another } = props.offer;
   const which = another ? "another" : "this";
   const [choosing, choose] = useState(false);
   const { attempt, problem: failed } = useAttempt();
-  const problem = failed || props.problem?.message;
+  const problem = failed || props.reason;
   const pick = props.problem?.fix === "choose-source";
   const meetingTab = (action: "connect" | "dismiss") =>
     void attempt(() => window.nestor.liveAssistant.meetingTab(action));
@@ -115,8 +118,8 @@ export function Offer(props: {
           "Nestor sends a picture of it to your AI when they ask about something on screen."}
       </p>
       <OfferButtons
-        fix={props.problem?.fix}
-        failed={!!problem}
+        problem={props.problem}
+        failed={!!failed}
         connect={() => meetingTab("connect")}
         choose={() => choose(true)}
         openPrivacy={() =>

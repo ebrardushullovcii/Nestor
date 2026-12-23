@@ -1,6 +1,18 @@
 import type { LiveResizeEdge } from "@nestor/contracts";
 import { screen, type Rectangle, type Size } from "electron";
 
+/** The whole of it on this screen, smaller where that has no room. */
+function inside(bounds: Rectangle, area: Rectangle): Rectangle {
+  const width = Math.min(bounds.width, area.width);
+  const height = Math.min(bounds.height, area.height);
+  return {
+    width,
+    height,
+    x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)),
+  };
+}
+
 export function liveBounds(saved: Rectangle | null): Rectangle {
   if (
     saved &&
@@ -14,14 +26,11 @@ export function liveBounds(saved: Rectangle | null): Rectangle {
           saved.y < a.y + a.height - 40,
       )
   )
-    return saved;
+    return inside(saved, screen.getDisplayMatching(saved).workArea);
   const area = screen.getPrimaryDisplay().workArea;
-  return {
-    width: 420,
-    height: 560,
-    x: area.x + area.width - 444,
-    y: area.y + 24,
-  };
+  const { width, height } = saved ?? { width: 420, height: 560 };
+  const x = area.x + area.width - width - 24;
+  return inside({ width, height, x, y: area.y + 24 }, area);
 }
 
 /** Place new references beside the answer window, cascading on smaller displays. */

@@ -146,7 +146,11 @@ function EmptyChat() {
 }
 
 /** What is wrong with the sound, the meeting, or the shortcuts. */
-function CallNotices({ waiting }: { waiting: boolean }) {
+function CallNotices(props: {
+  waiting: boolean;
+  told: string | undefined;
+}) {
+  const { waiting, told } = props;
   const unheard = useHearingProblem();
   const soundProblem = !!unheard && unheard.state !== "quiet";
   return (
@@ -160,14 +164,17 @@ function CallNotices({ waiting }: { waiting: boolean }) {
             : "contents"
         }
       >
-        <MeetingBar />
+        <MeetingBar told={told} />
         {soundProblem ? null : <ShortcutNotice />}
       </div>
     </>
   );
 }
 
-export function AnswerChat() {
+export function AnswerChat(props: {
+  /** The meeting's reason that the notice above has. */
+  told: string | undefined;
+}) {
   const mode = useLiveValue((view) => view.settings.questions.mode);
   const shown = useShownTurns();
   const suggestions = shown?.suggestions;
@@ -191,7 +198,7 @@ export function AnswerChat() {
   const empty = !turns.length && !shown.suggestions.length;
   return (
     <>
-      {ending ? null : <CallNotices waiting={current.length > 0} />}
+      {ending ? null : <CallNotices waiting={current.length > 0} told={props.told} />}
       {empty || ending ? null : <SetupNeeded />}
       {/* Once the call ends there is nothing left to answer. */}
       <fieldset disabled={ending} className="contents">

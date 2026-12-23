@@ -1,7 +1,7 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { BrowserWindow, type Rectangle, type Size } from "electron";
 import path from "node:path";
-import { openedAt, placeOf } from "./popup-place";
+import { chosenFor, openedAt } from "./popup-place";
 
 export type PopupKind = "chat" | "toolbar" | "settings" | "pinned";
 
@@ -95,7 +95,11 @@ export function keepPage(
 export function createWindow(
   currentDir: string,
   bounds: Rectangle,
-  { kind, onTop }: { kind: PopupKind; onTop: boolean },
+  {
+    kind,
+    onTop,
+    chosen = bounds,
+  }: { kind: PopupKind; onTop: boolean; chosen?: Rectangle | undefined },
 ): BrowserWindow {
   const { title, page, minimum } = KINDS[kind];
   const window = new BrowserWindow({
@@ -116,7 +120,7 @@ export function createWindow(
       sandbox: true,
     },
   });
-  openedAt(window, bounds);
+  openedAt(window, bounds, chosen);
   window.removeMenu();
   return window;
 }
@@ -132,7 +136,7 @@ export function rememberBounds(
     timer = undefined;
     if (window.isDestroyed()) return;
     try {
-      onBounds(placeOf(window));
+      onBounds(chosenFor(window));
     } catch (error) {
       // Its place is not worth stopping a call, or the end of one.
       console.error("[Popup] Couldn’t save where it is.", error);

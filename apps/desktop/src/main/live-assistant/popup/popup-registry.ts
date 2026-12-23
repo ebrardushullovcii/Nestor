@@ -43,11 +43,13 @@ export function createRegistry(deps: RegistryOptions) {
     layer.visibility(window, show);
     deps.changed();
   }
-  function open(bounds: Rectangle, kind: PopupKind) {
+  /** `chosen`: what the person wants, where this screen has no room for it. */
+  function open(bounds: Rectangle, kind: PopupKind, chosen?: Rectangle) {
     const pinned = kind === "pinned";
     const window = createWindow(deps.currentDir, bounds, {
       kind,
       onTop: settings.alwaysOnTop,
+      chosen,
     });
     const id = window.webContents.id;
     const entry = { window, pinned, ready: false };

@@ -91,6 +91,9 @@ function closeWindows({ entries }: Registry, closePins: boolean) {
   }
 }
 
+const openChat = ({ open }: Registry, saved: Rectangle | null) =>
+  open(liveBounds(saved), "chat", saved ?? undefined);
+
 export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   let live: BrowserWindow | null = null;
@@ -112,7 +115,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     if (registry.hidden()) return;
     registry.want(true);
     if (live) return;
-    const window = (live = registry.open(liveBounds(settings.bounds), "chat"));
+    const window = (live = openChat(registry, settings.bounds));
     flushBounds = rememberBounds(window, deps.onBounds);
     window.once("closed", () => {
       if (live !== window) return;
