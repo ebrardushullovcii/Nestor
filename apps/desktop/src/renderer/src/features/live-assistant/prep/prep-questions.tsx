@@ -63,7 +63,7 @@ export function PrepQuestions({
                     size="sm"
                     variant="outline"
                     disabled={!!brief.generating}
-                    className="max-w-full"
+                    className="max-w-full [&>span]:min-w-0"
                     onClick={() => ask(question)}
                   >
                     <span className="truncate">{label}</span>

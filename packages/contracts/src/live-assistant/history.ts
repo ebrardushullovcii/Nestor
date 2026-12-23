@@ -22,7 +22,6 @@ export type LiveCallNeed = "cut-off" | "summary" | "follow-up";
 /** Counts and recent calls for the landing page, without any transcript. */
 export interface LiveOverview {
   readonly month: {
-    readonly interviews: number;
     readonly minutes: number;
     readonly answers: number;
   };

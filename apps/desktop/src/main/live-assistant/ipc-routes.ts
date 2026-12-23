@@ -119,8 +119,8 @@ const HANDLERS: Record<Routed, Handler> = {
   },
   listInterviews: (host) => {
     const completed = host.core.completedRounds();
-    return listInterviews().filter(
-      (entry) => !completed.has(LiveInterviewKey(entry)),
+    return listInterviews().map((entry) =>
+      completed.has(LiveInterviewKey(entry)) ? { ...entry, done: true } : entry,
     );
   },
   openMeeting: (_host, input) => openMeeting(input),

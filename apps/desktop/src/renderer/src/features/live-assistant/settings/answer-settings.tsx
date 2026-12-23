@@ -6,8 +6,6 @@ import {
   type LiveModelSettings,
 } from "@nestor/contracts";
 import { useState } from "react";
-import { Alert, AlertDescription } from "@renderer/components/ui/alert";
-import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import {
   SettingsSection,
@@ -17,7 +15,7 @@ import {
 } from "./setting-fields";
 import { modelLabel, useModelChoices } from "../models/model-choices";
 import { ModelPicker } from "./model-picker";
-import { failureText } from "../shell/attempt";
+import { ModelTest } from "./model-test";
 
 const tasks = [
   { value: "chat", label: "Chat" },
@@ -37,70 +35,6 @@ const hints = {
   summary:
     "Creates notes from the full transcript after a call. Choose a model that handles long conversations.",
 };
-
-function ModelTest({
-  task,
-  route,
-  model,
-}: {
-  task: LiveModelTask;
-  route: LiveAssistantStatus["answer"];
-  model: string;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState("");
-  const [problem, setProblem] = useState("");
-  const vision = task === "vision";
-  async function check() {
-    setBusy(true);
-    setProblem("");
-    setResult("");
-    try {
-      const { latencyMs, firstTextMs } =
-        await window.nestor.liveAssistant.testModel(task);
-      const label = vision ? "Image read correctly" : "Connected";
-      const first =
-        firstTextMs === null ? "" : ` · First text in ${firstTextMs} ms`;
-      setResult(`${label}${first} · ${latencyMs} ms total`);
-    } catch (error) {
-      setProblem(failureText(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div className="grid gap-2 border-t border-(--surface-panel-border) pt-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          pending={busy}
-          disabled={busy}
-          onClick={() => void check()}
-        >
-          {vision ? "Test image support" : "Test connection"}
-        </Button>
-        <span role="status" className="text-sm">
-          {busy
-            ? "Testing…"
-            : result || (route.ready ? "Configured" : "Key needed")}
-        </span>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Tests <strong>{model}</strong> with{" "}
-        {vision ? "a generated color chart" : "a short prompt"}. Your provider
-        may charge for this request.
-      </p>
-      {problem || (!result && route.detail) ? (
-        // A failed test is an error; missing setup is a calm notice (C2).
-        <Alert variant={problem ? "destructive" : "warning"} size="compact">
-          <AlertDescription>{problem || route.detail}</AlertDescription>
-        </Alert>
-      ) : null}
-    </div>
-  );
-}
 
 interface AnswerProps {
   settings: LiveAssistantSettings;
@@ -168,6 +102,7 @@ function ProviderSettings({ settings, status, save }: AnswerProps) {
       task={task}
       route={route}
       model={modelLabel(selected.model, choices)}
+      canAddKey={selected.providerId !== "custom"}
     />
   );
   return (

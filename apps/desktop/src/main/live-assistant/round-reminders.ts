@@ -39,9 +39,9 @@ function dueReminders(
   sent: ReadonlySet<string>,
 ): Reminder[] {
   return rounds.flatMap((entry) => {
-    const { job, eventId, round, dueAt, place } = entry;
+    const { job, eventId, round, dueAt, place, done } = entry;
     const start = dueAt ? Date.parse(dueAt) : NaN;
-    if (eventId === null || !(start > now)) return [];
+    if (done || eventId === null || !(start > now)) return [];
     const minutes = Math.ceil((start - now) / 60_000);
     const lead = LEADS.find((value) => minutes <= value);
     const key = `${eventId}:${start}:${lead}`;

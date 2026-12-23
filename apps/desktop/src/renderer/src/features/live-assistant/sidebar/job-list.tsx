@@ -36,21 +36,24 @@ export function InterviewSearch({ schedule }: { schedule: Interviews }) {
   );
 }
 
+/** Above the jobs: the search, the calendar, and the call in progress. */
+export function JobsTop({ nav }: { nav: JobNavigation }) {
+  return (
+    <div className="grid min-w-0 gap-1.5 py-1">
+      <SearchCalendar nav={nav} />
+      <ActiveRound nav={nav} />
+    </div>
+  );
+}
+
 export function InterviewJobs(nav: JobNavigation) {
-  const { schedule, selected, session } = nav;
+  const { schedule, selected } = nav;
   const [closed, collapse] = useState<number>();
   const expanded = closed === selected ? undefined : selected;
-  const inline =
-    session &&
-    expanded === session.job?.id &&
-    schedule.jobs.some((item) => item.job.id === expanded);
+  const grouped = sections(schedule);
   return (
     <div className="grid min-w-0 gap-0.5">
-      <div className="sticky top-0 z-10 grid gap-1.5 bg-(--sidebar-bg) py-1">
-        <SearchCalendar nav={nav} />
-        {!inline ? <ActiveRound nav={nav} compact /> : null}
-      </div>
-      {sections(schedule).map(([label, entries]) =>
+      {Object.entries(grouped).map(([label, entries]) =>
         entries.length ? (
           <section className="grid min-w-0 gap-0.5" key={label}>
             <GroupLabel>{label}</GroupLabel>
@@ -71,17 +74,17 @@ export function InterviewJobs(nav: JobNavigation) {
           Retry loading interviews
         </Button>
       ) : null}
-      <PastGroups nav={nav} previous={schedule.past.length > 0} />
+      <PastGroups nav={nav} previous={grouped.Previous.length > 0} />
     </div>
   );
 }
 
 function sections(schedule: Interviews) {
-  const grouped: Record<string, LiveInterviewEntry[]> = {
-    Today: [],
-    Upcoming: [],
-    "No date yet": [],
-    Previous: [],
+  const grouped = {
+    Today: [] as LiveInterviewEntry[],
+    Upcoming: [] as LiveInterviewEntry[],
+    "No date yet": [] as LiveInterviewEntry[],
+    Previous: [] as LiveInterviewEntry[],
   };
   for (const entry of schedule.jobs) {
     const date = entry.dueAt ? dayKey(new Date(entry.dueAt)) : null;
@@ -93,9 +96,9 @@ function sections(schedule: Interviews) {
           : date > schedule.today
             ? "Upcoming"
             : "Previous";
-    grouped[key]?.push(entry);
+    grouped[key].push(entry);
   }
-  return Object.entries(grouped);
+  return grouped;
 }
 function JobGroup({
   nav,

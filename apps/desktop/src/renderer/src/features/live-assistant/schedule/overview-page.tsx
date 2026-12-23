@@ -12,6 +12,8 @@ import {
 } from "@renderer/components/ui/empty";
 import type { JobNavigation } from "../sidebar/job-list";
 import { LoadingNote } from "../shell/loading-note";
+import { SetupNeeded } from "../settings/setup-needed";
+import { callType } from "../setup/call-type";
 import { CallAttention } from "./call-attention";
 import { MonthNumbers } from "./month-numbers";
 import { NextInterview } from "./next-interview";
@@ -106,7 +108,7 @@ function ComingUp({
 }
 
 const nothingYet = ({ month, attention }: LiveOverview) =>
-  !attention.length && !month.interviews && !month.minutes && !month.answers;
+  !attention.length && !month.minutes && !month.answers;
 
 function OverviewBody({
   nav,
@@ -116,13 +118,19 @@ function OverviewBody({
   overview: LiveOverview;
 }) {
   const now = useNow();
-  const { entries } = nav.schedule;
-  if (!entries.length && nothingYet(overview))
-    return <FirstTime start={() => nav.open()} />;
+  const { entries, thisMonth } = nav.schedule;
+  if (!entries.length && !thisMonth && nothingYet(overview))
+    return (
+      <>
+        <SetupNeeded />
+        <FirstTime start={() => nav.open()} />
+      </>
+    );
   const { top, later } = atTheTop(entries, now);
   const waiting = entries.filter(({ dueAt }) => !dueAt);
   return (
     <>
+      <SetupNeeded interview={top[0] && callType(top[0].round)} />
       {top.map((entry, index) => (
         <NextInterview
           key={entryKey(entry)}
@@ -138,7 +146,7 @@ function OverviewBody({
         rows={[...later, ...waiting]}
         nav={nav}
       />
-      <MonthNumbers month={overview.month} />
+      <MonthNumbers interviews={thisMonth} month={overview.month} />
     </>
   );
 }

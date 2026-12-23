@@ -76,7 +76,7 @@ platform limits, alternative approaches and the proposed meeting tests.
 ### Around the call
 
 - Closing the main window keeps Nestor and the call running in the menu bar or tray, with a one-time note. Quitting asks first during a call. On a desktop without a tray, closing works as it did before.
-- **Overview** shows the next interview, what is coming, calls that need something, and this month’s numbers from saved counts. **Schedule** has every round by date. Older jobs and unlinked calls stay reachable from the sidebar. Scheduled dates are edited in Job Finder.
+- **Overview** shows the next interview, what is coming, calls that need something, what is not set up yet, and this month’s numbers: the interviews the calendar marks, and saved counts of the calls. **Schedule** has every round by date, finished ones too. Older jobs and unlinked calls stay reachable from the sidebar. Scheduled dates are edited in Job Finder.
 - **Prep** works with or without a linked job. Without one, paste a description, a link or notes, or pick a job. A link is read only on request. The suggested questions are built locally; choosing one is what calls the AI. **Mock interview** and **My examples** are with them. Practice leaves no call history.
 - **Interview reminders** (on by default) come an hour and 15 minutes before a scheduled round while the app runs.
 - A linked job's brief has a **What you sent** tab: the résumé file and text this employer received, its tailoring level, each question and answer on their form and the cover letter, read from Job Finder's record of the send. It rereads when Job Finder records a new send.

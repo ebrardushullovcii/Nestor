@@ -7,7 +7,8 @@ import { cn } from "@renderer/lib/utils";
 const stripButton = cva("[&_svg]:size-4.5", {
   variants: {
     look: {
-      main: "",
+      // Unusable it is only fainter: a filled square would read as "on".
+      main: "disabled:border-transparent disabled:bg-transparent",
       quiet: "",
       end: "text-destructive hover:text-destructive",
     },

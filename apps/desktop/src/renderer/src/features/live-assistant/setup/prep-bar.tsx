@@ -43,7 +43,7 @@ export function PrepBar(
       </div>
       {nav.active ? null : (
         <>
-          <SetupNeeded status={status} interview={draft.interview} />
+          <SetupNeeded interview={draft.interview} />
           <AccessNeeded settings={settings} />
           <CheckOffer settings={settings} />
         </>

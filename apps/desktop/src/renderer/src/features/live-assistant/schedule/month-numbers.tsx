@@ -7,8 +7,13 @@ function duration(minutes: number) {
 }
 
 /** Only true, non-zero numbers; a new person sees none. */
-export function MonthNumbers({ month }: { month: LiveOverview["month"] }) {
-  const { interviews, minutes, answers } = month;
+export function MonthNumbers(props: {
+  /** As many as the calendar marks. */
+  interviews: number;
+  month: LiveOverview["month"];
+}) {
+  const { interviews } = props;
+  const { minutes, answers } = props.month;
   const figures = [
     interviews && {
       value: String(interviews),

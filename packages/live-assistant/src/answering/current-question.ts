@@ -100,8 +100,10 @@ function carded(card: LiveSuggestion, from: Sources): Shown {
   const { speech: waiting } = topic;
   if (topic.card === card.id)
     return { ...now, newest: waiting, text: waiting.text };
-  // An older set-up is for what they are saying now.
-  return later.length ? { ...now, text: joinWords(waiting.text, text) } : now;
+  // An older set-up is for what they are saying now, an older question isn't.
+  return topic.incomplete && later.length
+    ? { ...now, text: joinWords(waiting.text, text) }
+    : now;
 }
 
 /** On no card at all. */

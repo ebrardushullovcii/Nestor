@@ -139,11 +139,13 @@ export function LiveInterviewKey(
   return entry.job.id + ":" + (entry.eventId ?? "waiting");
 }
 
-/** An open round or an application in Interview with no open rounds. */
+/** A round, or an application in Interview with no open rounds. */
 export interface LiveInterviewEntry {
   job: LiveJobLink;
   eventId: number | null;
   round: string | null;
   dueAt: string | null;
   place: string | null;
+  /** Ticked off in Job Finder, or held with Nestor. */
+  done: boolean;
 }

@@ -49,6 +49,17 @@ export function resolveRound(
   );
 }
 
+export const isOpen = ({ done }: LiveInterviewEntry) => !done;
+
+/** What the calendar marks in the month of `day`, whatever is searched for. */
+export function countInMonth(entries: LiveInterviewEntry[], day: number) {
+  const month = (at: Date) => at.getFullYear() * 12 + at.getMonth();
+  const shown = month(new Date(day));
+  return entries.filter(
+    ({ dueAt }) => dueAt && month(new Date(dueAt)) === shown,
+  ).length;
+}
+
 /** The time for something today, the day for anything else. */
 export function rowTime(iso: string | null, today: number) {
   if (!iso) return "No date";
@@ -71,7 +82,7 @@ export function scheduleFor(
   // The repository returns rounds in chronological order, followed by undated entries.
   for (const entry of matched) {
     if (!entry.dueAt) {
-      waiting.push(entry);
+      if (!entry.done) waiting.push(entry);
       continue;
     }
     const day = dayKey(new Date(entry.dueAt));
@@ -82,13 +93,15 @@ export function scheduleFor(
   const upcoming = [...days.keys()].filter((day) => day >= today);
   const past = [...days.keys()].filter((day) => day < today).reverse();
   const add = (entry: LiveInterviewEntry) => {
-    if (!jobs.has(entry.job.id)) jobs.set(entry.job.id, entry);
+    if (!entry.done && !jobs.has(entry.job.id)) jobs.set(entry.job.id, entry);
   };
   for (const day of upcoming) days.get(day)?.forEach(add);
   waiting.forEach(add);
   for (const day of past) days.get(day)?.slice().reverse().forEach(add);
   return {
-    matched,
+    /** Rounds still to be held. */
+    matched: matched.filter(isOpen),
+    /** Every round with a date, held or not. */
     days,
     waiting,
     upcoming,

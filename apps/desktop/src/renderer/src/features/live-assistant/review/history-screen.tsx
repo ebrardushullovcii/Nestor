@@ -10,6 +10,7 @@ import {
   NAV_ROW_TITLE,
   navRowVariants,
 } from "../shell/nav-row";
+import { useOpenRowInView } from "../sidebar/open-row";
 import { useHistory } from "./use-history";
 import { LoadingNote } from "../shell/loading-note";
 
@@ -144,6 +145,7 @@ export function PastGroups({
     nav.schedule.query,
   );
   const { groups, unlinked } = archived(nav, history.sessions ?? []);
+  const list = useOpenRowInView(nav, !!history.sessions);
   if (nav.schedule.query && !nav.schedule.jobs.length && nothing(history))
     return (
       <p
@@ -155,7 +157,7 @@ export function PastGroups({
       </p>
     );
   return (
-    <>
+    <div ref={list} className="grid min-w-0 gap-0.5">
       {groups.size && !previous ? <GroupLabel>Previous</GroupLabel> : null}
       {Array.from(groups, ([key, { job, calls }]) => (
         <details
@@ -195,6 +197,6 @@ export function PastGroups({
         <SavedCall key={call.id} call={call} nav={nav} />
       ))}
       <MoreCalls history={history} />
-    </>
+    </div>
   );
 }

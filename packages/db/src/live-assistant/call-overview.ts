@@ -9,7 +9,6 @@ const SHOWN = 5;
 /** Counts only: opening the landing page never reads a transcript. */
 export function callOverview(database: DatabaseSync, select: string) {
   const month = database.prepare(`SELECT
-    count(*) FILTER (WHERE job IS NOT NULL OR coalesce(interview,'general') <> 'general') interviews,
     coalesce(sum((julianday(ended_at)-julianday(started_at))*1440),0) minutes,
     (SELECT count(*) FROM turns t JOIN sessions c ON c.id=t.session_id
       WHERE t.status='done' AND c.started_at >= $since) answers
@@ -32,7 +31,6 @@ export function callOverview(database: DatabaseSync, select: string) {
     const since = new Date(now - RECENT_DAYS * 86_400_000).toISOString();
     return {
       month: {
-        interviews: Number(counts?.interviews ?? 0),
         minutes: Math.round(Number(counts?.minutes ?? 0)),
         answers: Number(counts?.answers ?? 0),
       },

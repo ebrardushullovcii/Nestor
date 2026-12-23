@@ -123,13 +123,6 @@ const EMPTY = {
   manual: "Press Answer now, or type a question below.",
 } as const;
 
-/** What the call can't do yet, with the buttons that fix it. */
-function Missing() {
-  const status = useLiveValue((view) => view.status);
-  const interview = useLiveValue((view) => view.session?.interview);
-  return status ? <SetupNeeded status={status} interview={interview} /> : null;
-}
-
 /** An empty chat: what will appear, or in its place what has to be set up first. */
 function EmptyChat() {
   const mode = useLiveValue((view) => view.settings.questions.mode);
@@ -139,7 +132,7 @@ function EmptyChat() {
   );
   return (
     <div className="grid gap-2">
-      <Missing />
+      <SetupNeeded />
       {mode && ready ? (
         <p className="text-sm text-muted-foreground">
           {deaf ? NOT_HEARING : EMPTY[mode]}
@@ -196,7 +189,7 @@ export function AnswerChat() {
   return (
     <>
       {ending ? null : <CallNotices waiting={current.length > 0} />}
-      {empty || ending ? null : <Missing />}
+      {empty || ending ? null : <SetupNeeded />}
       {/* Once the call ends there is nothing left to answer. */}
       <fieldset disabled={ending} className="contents">
       {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}

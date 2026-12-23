@@ -2,7 +2,7 @@ import { memo } from "react";
 import { cn } from "@renderer/lib/utils";
 
 import { AudioLines, MessagesSquare } from "lucide-react";
-import { callStatus, ENDING_NOTE, hearingProblem, LISTENING } from "./hearing";
+import { callStatus, ENDING_NOTE, hearingProblem } from "./hearing";
 
 import { AnswerChat } from "../conversation/popup-chat";
 
@@ -19,13 +19,6 @@ const Transcript = memo(TranscriptList);
 const PANE_TITLE =
   "flex items-center gap-2 text-(length:--text-small) font-semibold";
 
-/** Said here only when the sidebar isn't showing it, or something is wrong. */
-function HeaderStatus(props: { rail: boolean; status: string }) {
-  const { rail, status } = props;
-  if (!rail && (LISTENING.has(status) || status === "Paused")) return null;
-  return <span className="text-xs text-muted-foreground">{status}</span>;
-}
-
 function CallHeader(props: {
   view: LiveViewState;
   rail: boolean;
@@ -37,8 +30,12 @@ function CallHeader(props: {
         <LoadingNote className="min-h-8 text-sm">{ENDING_NOTE}</LoadingNote>
       ) : (
         <CallControls view={props.view}>
-          {/* After the buttons, which stay where they are when it changes. */}
-          <HeaderStatus rail={props.rail} status={props.status} />
+          {/* The full sidebar shows it. After the buttons, which stay put. */}
+          {props.rail ? (
+            <span className="text-xs text-muted-foreground">
+              {props.status}
+            </span>
+          ) : null}
         </CallControls>
       )}
     </header>

@@ -1,6 +1,12 @@
 import type { LiveInterviewEntry } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dayKey, scheduleFor, type RoundEntry } from "../schedule/schedule";
+import {
+  countInMonth,
+  dayKey,
+  isOpen,
+  scheduleFor,
+  type RoundEntry,
+} from "../schedule/schedule";
 
 export type Interviews = ReturnType<typeof useInterviews>;
 
@@ -50,7 +56,9 @@ export function useInterviews(historyVersion: number) {
   }, [today]);
   return useMemo(
     () => ({
-      entries,
+      /** Rounds still to be held. */
+      entries: entries.filter(isOpen),
+      thisMonth: countInMonth(entries, today),
       day,
       setDay,
       local,

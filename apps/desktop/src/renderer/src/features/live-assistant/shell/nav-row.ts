@@ -15,7 +15,8 @@ export const navRowVariants = cva(
         round: "px-2 py-1.5 text-xs",
       },
       selected: {
-        true: "bg-(--nav-active-surface) font-semibold text-primary",
+        // Scrolled to, it clears the shadow at the end of the list.
+        true: "scroll-mb-6 bg-(--nav-active-surface) font-semibold text-primary",
         false: "",
       },
     },

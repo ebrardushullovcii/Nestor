@@ -48,7 +48,7 @@ function InterviewRow({
   nav: JobNavigation;
   dated: boolean;
 }) {
-  const { job, round, dueAt } = entry;
+  const { job, round, dueAt, done } = entry;
   const place = LiveMeetingPlace(entry.place)?.label;
 
   return (
@@ -58,7 +58,10 @@ function InterviewRow({
       variant="list"
       className="min-h-14 gap-x-3 border-(--surface-panel-border)/60 px-3.5 py-2.5"
     >
-      <button type="button" onClick={() => nav.open(entry)}>
+      <button
+        type="button"
+        onClick={() => (done ? nav.pastCalls(job) : nav.open(entry))}
+      >
         {dueAt ? (
           <time
             dateTime={dueAt}
@@ -84,9 +87,9 @@ function InterviewRow({
             <strong className="font-semibold">{job.company}</strong> ·{" "}
             {job.title}
           </ItemTitle>
-          {round || place ? (
-            <ItemDescription>
-              {[round, place].filter(Boolean).join(" · ")}
+          {round || place || done ? (
+            <ItemDescription className="line-clamp-2 [overflow-wrap:anywhere]">
+              {[round, place, done && "Done"].filter(Boolean).join(" · ")}
             </ItemDescription>
           ) : null}
         </ItemContent>

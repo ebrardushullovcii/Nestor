@@ -20,6 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { writeFile as writeFileAsync } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1314,6 +1315,155 @@ export function settleAndProbeEvidenceInPage(opts = {}) {
     setTimeout(() => done(readPending()), maxMs + 400);
     tick();
   });
+}
+
+/**
+ * Runs `work` with Live Assistant's answers coming from `reply`, a server of
+ * the check's own, so no real AI is asked. The settings of before come back.
+ */
+async function withAnswersFrom(page, reply, work) {
+  const server = http.createServer((request, response) => {
+    request.resume();
+    reply(response);
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const before = await page.evaluate(async (port) => {
+    const { ai, liveAssistant } = window.nestor;
+    const { keys } = await ai.getState();
+    const { answer } = (await liveAssistant.getState()).settings;
+    // A key from the environment only counts for its own address, not for ours.
+    const hadKey = keys.some((key) => key.providerId === "custom" && key.hasSavedKey);
+    if (!hadKey) await ai.saveApiKey({ providerId: "custom", apiKey: "dogfood-check" });
+    await liveAssistant.updateSettings({
+      answer: {
+        ...answer,
+        providerId: "custom",
+        model: "dogfood-check",
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiMode: "chat_completions",
+      },
+    });
+    return { answer, hadKey };
+  }, server.address().port);
+  try {
+    return await work();
+  } finally {
+    await page.evaluate(async ({ answer, hadKey }) => {
+      const { ai, liveAssistant } = window.nestor;
+      await liveAssistant.updateSettings({ answer });
+      if (!hadKey) await ai.clearApiKey({ providerId: "custom" });
+    }, before);
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+const refuse = (response) => {
+  response.writeHead(401, { "content-type": "application/json" });
+  response.end(JSON.stringify({ error: { message: "Refused by the check" } }));
+};
+
+/**
+ * Owner escape: a sent picture missing from the chat. Sends one from the
+ * popup's own box, as a person does, to a model that refuses it: the picture
+ * has to show in the chat even when the answer fails. `shown` runs while it is
+ * on screen.
+ */
+export async function sendPictureThatFails(page, popup, shown = async () => {}) {
+  await withAnswersFrom(page, refuse, async () => {
+    const box = popup.getByLabel("Question", { exact: true });
+    await box.evaluate(async (target) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 360;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#246";
+      ctx.fillRect(0, 0, 640, 360);
+      const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([blob], "sample.png", { type: "image/png" }));
+      target.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    });
+    // Its tile, or the short count where the popup has no room for tiles.
+    await popup
+      .getByRole("button", { name: /^(?:Enlarge sample\.png|1 picture)$/ })
+      .filter({ visible: true })
+      .first()
+      .waitFor({ state: "visible", timeout: 4_000 });
+    await box.fill("What does this picture show?");
+    await box.press("Enter");
+    const chat = popup.getByLabel("Questions and answers");
+    await chat
+      .getByRole("button", { name: /^Try again/ })
+      .last()
+      .waitFor({ state: "attached", timeout: 10_000 });
+    await chat
+      .getByRole("button", { name: "Enlarge Picture" })
+      .last()
+      .waitFor({ state: "visible", timeout: 5_000 });
+    await shown();
+  });
+}
+
+const HEARD = [
+  ["them", "Thanks for joining. Shall we start with the pipeline you built last year?"],
+  ["me", "Sure. It took orders from three shops and kept one clean table for the reports."],
+  ["them", "Good. We have something similar here, and it sometimes counts an order twice."],
+  ["me", "We had that too, whenever a delivery was sent again."],
+  ["them", "How would you make sure each order is counted only once?"],
+];
+const WRITTEN = [
+  "**Give every order one key and store it once.** ",
+  "Each delivery carries the order number, so a repeat updates the same row instead of adding one.\n\n",
+  "- Write with an upsert on the order number\n- Keep the time of the last change, and ignore older ones\n",
+  "- Count from that table, never from the raw deliveries\n\nWe checked it by sending one day twice: the totals stayed the same.",
+];
+
+/**
+ * What a call looks like once it is heard. The test copy has no speech model
+ * and no sound, so its windows are told of made-up lines, and of a waiting
+ * question, the way main tells them. `again` puts the hearing back after a
+ * real change of settings has said otherwise.
+ */
+async function showHeardCall(page, app) {
+  const state = await page.evaluate(() => window.nestor.liveAssistant.getState());
+  const tell = (events) =>
+    app.evaluate(({ BrowserWindow }, all) => {
+      for (const window of BrowserWindow.getAllWindows())
+        for (const event of all) window.webContents.send("live-assistant:event", event);
+    }, events);
+  const at = new Date().toISOString();
+  const lines = HEARD.map(([speaker, text], seq) => ({
+    type: "line",
+    line: {
+      id: `dogfood-line-${seq}`,
+      sessionId: state.session.id,
+      seq,
+      speaker,
+      text,
+      startedAt: at,
+      endedAt: at,
+      engine: "dogfood",
+      engineMs: 0,
+    },
+  }));
+  const again = async (waiting) => {
+    const { status } = await page.evaluate(() => window.nestor.liveAssistant.getState());
+    const heard = { attempt: 0, problem: null };
+    await tell([
+      { type: "status", status: { ...status, transcription: { ...status.transcription, ready: true, detail: null } } },
+      { type: "sound", sound: { captions: null, me: heard, them: heard } },
+      {
+        type: "suggestions",
+        suggestions: waiting ? [{ id: "dogfood-question", text: HEARD.at(-1)[1], heardAt: at }] : [],
+      },
+    ]);
+  };
+  await again(false);
+  await tell(lines);
+  return again;
 }
 
 /**
@@ -20629,22 +20779,42 @@ export async function captureFullVisualEvidence({
     // Each step is optional; a missing control skips that screen only.
     const captureLiveAssistantScreens = async () => {
       const shell = page.locator("[data-live-assistant-shell]");
-      const both = async (slug, screen, state) => {
+      const both = async (slug, screen, state, width = 1280) => {
         for (const theme of ["light", "dark"]) {
           await setEvidenceTheme(app, page, theme);
           await recordShot({
-            id: `live-assistant-${slug}-${theme}-1280x720`,
+            id: `live-assistant-${slug}-${theme}-${width}x720`,
             area: "live-assistant",
             module: "live-assistant",
             screen,
             state,
             theme,
-            viewport: "1280x720",
-            fileName: `evidence-live-assistant-${slug}${theme === "dark" ? "-dark" : ""}-1280x720.png`,
+            viewport: `${width}x720`,
+            fileName: `evidence-live-assistant-${slug}${theme === "dark" ? "-dark" : ""}-${width}x720.png`,
             keepOverlay: true,
           });
         }
         await setEvidenceTheme(app, page, "light");
+      };
+      const narrow = async (slug, screen, state) => {
+        await setWindowContentSize(app, page, 1050, 720);
+        await waitForUiSettled(page, { frames: 2 });
+        await both(slug, screen, state, 1050);
+        await setWindowContentSize(app, page, 1280, 720);
+        await waitForUiSettled(page, { frames: 2 });
+      };
+      // Each of the page's own tabs, by the name on it; the first one last, so
+      // the page is left as it was found.
+      const tabs = async (group, slug, screen, names) => {
+        const bar = shell.getByRole("group", { name: group, exact: true }).filter({ visible: true }).first();
+        for (const name of names)
+          await step(`${slug} ${name}`, async () => {
+            await bar.getByRole("button", { name, exact: true }).click({ timeout: 4_000 });
+            await waitForUiSettled(page, { frames: 2 });
+            await both(`${slug}-${name.toLowerCase().replace(/\s+/g, "-")}`, `${screen} › ${name}`, "sub-tab");
+          });
+        await bar.getByRole("button").first().click({ timeout: 4_000 });
+        await waitForUiSettled(page, { frames: 2 });
       };
       // A screen that can't be reached is named, so a renamed button never
       // quietly drops it from the evidence.
@@ -20661,21 +20831,64 @@ export async function captureFullVisualEvidence({
         await shell.getByRole("button", { name: "Schedule", exact: true }).first().click({ timeout: 4_000 });
         await waitForUiSettled(page, { frames: 2 });
         await both("schedule", "Live Assistant › Schedule", "schedule-open");
+        await narrow("schedule", "Live Assistant › Schedule", "schedule-open");
+        const done = shell
+          .locator('main button[data-slot="item"]')
+          .filter({ has: page.locator('[data-slot="item-description"]', { hasText: /Done$/ }) })
+          .first();
+        // A finished round stays on the schedule and leads to its past calls.
+        if (await done.count())
+          await step("finished round", async () => {
+            const earlier = shell.locator("main summary", { hasText: "Earlier interviews" });
+            await earlier.click({ timeout: 4_000 });
+            await done.scrollIntoViewIfNeeded({ timeout: 4_000 });
+            await waitForUiSettled(page, { frames: 2 });
+            await both("schedule-earlier", "Live Assistant › Schedule › Earlier interviews", "finished-round");
+            await done.click({ timeout: 4_000 });
+            await page.getByRole("dialog").filter({ hasText: "Past calls" }).waitFor({ state: "visible", timeout: 4_000 });
+            await both("past-calls", "Live Assistant › Past calls", "past-calls-dialog");
+            await page.keyboard.press("Escape");
+            await earlier.click({ timeout: 4_000 });
+          });
       });
       await step("prep", async () => {
         // The first interview row in the agenda opens that round's prep. The
         // header's product switcher also carries aria-expanded, so match the
         // agenda row itself, and wait for the round's title before capturing.
-        const row = shell.locator('main button[data-slot="item"]').first();
-        const company = (await row.locator("strong").first().innerText({ timeout: 4_000 })).trim();
-        await row.click({ timeout: 4_000 });
+        const interviews = await page.evaluate(() =>
+          window.nestor.liveAssistant.listInterviews().then((all) => all.filter((entry) => !entry.done).length),
+        );
+        // A finished round leads to its past calls, not to its prep.
+        const row = shell
+          .locator('main button[data-slot="item"]')
+          .filter({ hasNot: page.locator('[data-slot="item-description"]', { hasText: /Done$/ }) })
+          .first();
+        // A profile without interviews has no rounds. Its page leads to a new
+        // call instead. With interviews, a missing row is a fault.
+        const next = interviews
+          ? row
+          : shell.locator("main").getByRole("button", { name: "New call", exact: true }).first();
+        const title = interviews
+          ? (await row.locator("strong").first().innerText({ timeout: 4_000 })).trim()
+          : "New call";
+        await next.click({ timeout: 4_000 });
         await shell
           .locator("main h1[data-page-title]")
-          .filter({ hasText: company })
+          .filter({ hasText: title })
           .first()
           .waitFor({ state: "visible", timeout: 5_000 });
         await waitForUiSettled(page, { frames: 2 });
         await both("prep", "Live Assistant › Prep", "round-prep");
+        await narrow("prep", "Live Assistant › Prep", "round-prep");
+        if (interviews)
+          await tabs("Interview details", "prep", "Live Assistant › Prep", ["Job brief", "What you sent", "Company", "Other roles"]);
+        await step("call setup", async () => {
+          const setup = shell.getByRole("button", { name: "Call setup", exact: true }).filter({ visible: true }).first();
+          await setup.click({ timeout: 4_000 });
+          await waitForUiSettled(page, { frames: 2 });
+          await both("call-setup", "Live Assistant › Prep › Call setup", "call-setup-open");
+          await setup.click({ timeout: 4_000 });
+        });
       });
       await step("settings", async () => {
         await shell.getByRole("button", { name: "Settings", exact: true }).last().click({ timeout: 4_000 });
@@ -20697,6 +20910,26 @@ export async function captureFullVisualEvidence({
             `Live Assistant › Settings › ${section}`,
             "settings-dialog",
           );
+          const more = page.locator('[role="dialog"]:visible').getByText(/^Advanced(?: ·|$)/).first();
+          const opened = (await more.count()) > 0;
+          if (opened) await more.click({ timeout: 4_000 });
+          await waitForUiSettled(page, { frames: 2 });
+          await waitForAnimationsSettled(page);
+          // The part below the first view, with the advanced settings opened.
+          const scrolled = await page
+            .locator('[role="dialog"]:visible .screen-scroll-area')
+            .last()
+            .evaluate((area) => {
+              area.scrollTop = area.scrollHeight;
+              return area.scrollTop > 0;
+            });
+          if (!opened && !scrolled) continue;
+          await waitForUiSettled(page, { frames: 2 });
+          await both(
+            `settings-${section.toLowerCase().replace(/\s+/g, "-")}-${opened ? "advanced" : "end"}`,
+            `Live Assistant › Settings › ${section} › ${opened ? "Advanced" : "End"}`,
+            opened ? "settings-advanced-open" : "settings-scrolled-to-end",
+          );
         }
         await page.keyboard.press("Escape");
         await waitForUiSettled(page, { frames: 2 });
@@ -20705,7 +20938,7 @@ export async function captureFullVisualEvidence({
         const jobId = await page.evaluate(() =>
           window.nestor.liveAssistant
             .listInterviews()
-            .then((entries) => entries[0]?.job.id ?? null)
+            .then((entries) => entries.find((entry) => !entry.done)?.job.id ?? null)
             .catch(() => null),
         );
         await page.evaluate(async (id) => {
@@ -20825,34 +21058,75 @@ export async function captureFullVisualEvidence({
             await popup.getByRole("button", { name: "Hide popup" }).hover({ timeout: 4_000 });
             await popup.getByRole("tooltip").first().waitFor({ state: "attached", timeout: 4_000 });
             await shotPopup("-tooltip", "smallest-popup-tooltip");
+            await popup.mouse.move(8, 160);
           });
           await step("popup sent picture", async () => {
-            await popup.evaluate(async () => {
-              const canvas = document.createElement("canvas");
-              canvas.width = 640;
-              canvas.height = 360;
-              const ctx = canvas.getContext("2d");
-              ctx.fillStyle = "#246";
-              ctx.fillRect(0, 0, 640, 360);
-              const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
-              // The turn shows its picture even when the model can't answer.
-              void window.nestor.liveAssistant
-                .ask({
-                  question: "What does this picture show?",
-                  images: [
-                    {
-                      name: "sample.png",
-                      mimeType: "image/png",
-                      bytes: new Uint8Array(await blob.arrayBuffer()),
-                    },
-                  ],
-                })
-                .catch(() => undefined);
+            await sendPictureThatFails(page, popup, () =>
+              shotPopup("-sent-image", "sent-image-thumbnail"),
+            );
+          });
+          // At the size it opens with, beside the main window.
+          await app.evaluate(({ BrowserWindow }) => {
+            for (const w of BrowserWindow.getAllWindows())
+              if (/popup/.test(w.webContents.getURL())) w.setSize(420, 560);
+          });
+          await waitForUiSettled(popup, { frames: 2 });
+          await step("popup menu", async () => {
+            await popup.getByRole("button", { name: "More popup actions" }).click({ timeout: 4_000 });
+            await waitForUiSettled(popup, { frames: 2 });
+            await shotPopup("-menu", "popup-menu-open");
+            await popup.keyboard.press("Escape");
+            await popup.mouse.move(8, 160);
+          });
+          await step("heard call", async () => {
+            const again = await showHeardCall(page, app);
+            const shoot = async (slug, state) => {
+              await waitForUiSettled(page, { frames: 2 });
+              await both(slug, "Live Assistant › Live call", state);
+              await shotPopup(`-${slug}`, state);
+            };
+            await sendPictureThatFails(page, popup, async () => {
+              await again(false);
+              await shoot("call-failed-picture", "failed-answer-with-sent-picture");
             });
-            await popup
-              .getByRole("button", { name: "Enlarge Picture" })
-              .waitFor({ state: "visible", timeout: 5_000 });
-            await shotPopup("-sent-image", "sent-image-thumbnail");
+            let finish;
+            const finished = new Promise((done) => (finish = done));
+            const write = async (response) => {
+              response.writeHead(200, { "content-type": "text/event-stream" });
+              const send = (delta, finish_reason = null) =>
+                response.write(
+                  `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", model: "dogfood-check", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+                );
+              const [first, second, ...rest] = WRITTEN;
+              send({ content: first + second });
+              await finished;
+              for (const content of rest) send({ content });
+              send({}, "stop");
+              response.end("data: [DONE]\n\n");
+            };
+            await withAnswersFrom(page, write, async () => {
+              await again(true);
+              await shoot("call-question", "question-waiting");
+              await step("quick settings", async () => {
+                await page.getByRole("button", { name: "Quick settings" }).first().click({ timeout: 4_000 });
+                await waitForUiSettled(page, { frames: 2 });
+                await both("call-quick-settings", "Live Assistant › Live call › Quick settings", "quick-settings-open");
+                await page.keyboard.press("Escape");
+              });
+              const box = popup.getByLabel("Question", { exact: true });
+              await box.fill(HEARD.at(-1)[1]);
+              await box.press("Enter");
+              const chat = popup.getByLabel("Questions and answers");
+              await chat.getByText("a repeat updates the same row").last().waitFor({ state: "attached", timeout: 10_000 });
+              await again(false);
+              await shoot("call-answering", "answer-being-written");
+              finish();
+              await chat.getByText("the totals stayed the same").last().waitFor({ state: "attached", timeout: 10_000 });
+              await again(false);
+              await shoot("call-answered", "answer-finished");
+              await narrow("call-answered", "Live Assistant › Live call", "answer-finished");
+              await tabs("Call view", "call", "Live Assistant › Live call", ["Brief", "Company", "Other roles"]);
+            });
           });
         });
         const sessionId = await page.evaluate(() =>
@@ -20873,6 +21147,8 @@ export async function captureFullVisualEvidence({
           .catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
         await both("review", "Live Assistant › Review", "after-call-review");
+        await narrow("review", "Live Assistant › Review", "after-call-review");
+        await tabs("Review sections", "review", "Live Assistant › Review", ["Conversation", "Notes"]);
       });
     };
 

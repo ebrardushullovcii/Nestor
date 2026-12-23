@@ -192,7 +192,7 @@ function AudioSuggestions({
             variant="outline"
             size="sm"
             type="button"
-            className="min-w-0 justify-start"
+            className="min-w-0 justify-start [&>span]:min-w-0"
             key={id}
             onClick={() =>
               void save({ capture: { application: { label, id } } })

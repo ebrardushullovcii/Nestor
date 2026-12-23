@@ -69,8 +69,8 @@ test("the overview names one need per finished call and forgets a deleted one", 
   store.interviews.saveFollowUp({ sessionId: "s1", text: "Thank you." });
   expect(needs()).toEqual([]);
   expect(store.readRecord("s1")?.followUp).toBe("Thank you.");
-  expect(read().month).toEqual({ interviews: 1, minutes: 30, answers: 0 });
+  expect(read().month).toEqual({ minutes: 30, answers: 0 });
   store.deleteSession("s1");
-  expect(read().month.interviews).toBe(0);
+  expect(read().month.minutes).toBe(0);
   store.close();
 });

@@ -8,7 +8,7 @@ import {
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
-import { ProviderDialog } from "../models/provider-dialog";
+import { AddKey } from "../models/provider-dialog";
 import { useProviders } from "../models/use-providers";
 import { ChoiceSetting } from "./setting-fields";
 import { EFFORT_LEVELS, useModelChoices } from "../models/model-choices";
@@ -107,33 +107,19 @@ function ProviderSetting(props: {
   onChange: (providerId: AiProviderPresetId) => void;
 }) {
   const options = useProviderOptions(props.current);
-  const [adding, setAdding] = useState(false);
   return (
-    <>
-      <ChoiceSetting
-        label="Provider"
-        hint={
-          props.current === "custom"
-            ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
-            : "Lists providers with a key saved under AI providers below."
-        }
-        footer={
-          <Button
-            type="button"
-            variant="link"
-            size="xs"
-            className="justify-self-start px-0"
-            onClick={() => setAdding(true)}
-          >
-            Add a provider
-          </Button>
-        }
-        value={props.current}
-        options={options}
-        onChange={props.onChange}
-      />
-      <ProviderDialog open={adding} onClose={() => setAdding(false)} />
-    </>
+    <ChoiceSetting
+      label="Provider"
+      hint={
+        props.current === "custom"
+          ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
+          : "Lists the providers with a saved key, and the one chosen now."
+      }
+      footer={<AddKey>Add a provider</AddKey>}
+      value={props.current}
+      options={options}
+      onChange={props.onChange}
+    />
   );
 }
 

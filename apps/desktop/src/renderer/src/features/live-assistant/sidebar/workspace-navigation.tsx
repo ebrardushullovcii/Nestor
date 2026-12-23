@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { InterviewJobs, type JobNavigation } from "./job-list";
+import { InterviewJobs, JobsTop, type JobNavigation } from "./job-list";
 import {
   Plus,
   LayoutDashboard,
@@ -66,6 +66,18 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
           </Button>
         ) : null
       }
+      top={
+        <>
+          <SidebarDestination
+            rail={rail}
+            active={props.tab === "interviews"}
+            icon={LayoutDashboard}
+            label="Overview"
+            onSelect={() => props.select("interviews")}
+          />
+          {rail ? null : <JobsTop nav={props.nav} />}
+        </>
+      }
       settings={
         <SidebarDestination
           rail={rail}
@@ -76,13 +88,6 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
         />
       }
     >
-      <SidebarDestination
-        rail={rail}
-        active={props.tab === "interviews"}
-        icon={LayoutDashboard}
-        label="Overview"
-        onSelect={() => props.select("interviews")}
-      />
       {rail && props.nav.active ? (
         <SidebarDestination
           rail
@@ -116,6 +121,9 @@ function RoundList({ rail, nav }: { rail: boolean; nav: JobNavigation }) {
         title="Jobs and rounds"
         onClose={() => nav.showDrawer(false)}
       >
+        <div className="sticky top-0 z-10 bg-(--sidebar-bg)">
+          <JobsTop nav={nav} />
+        </div>
         <InterviewJobs {...nav} />
       </Dialog>
     </>

@@ -1,50 +1,43 @@
-import type { LiveAssistantStatus, LiveInterview } from "@nestor/contracts";
+import type { LiveInterview } from "@nestor/contracts";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
+import { useLiveValue } from "../state/live-store";
 import { answerRoute } from "./answer-route";
 import { useOpenSettings } from "./open-settings";
 
-interface Needs {
-  status: LiveAssistantStatus;
+/**
+ * What has to be set up before Nestor can hear a call and answer in it, with
+ * the ways to do it. One notice, the same everywhere.
+ */
+export function SetupNeeded(props: {
+  /** The type of call it is for; the running call's own by default. */
   interview?: LiveInterview | undefined;
-  only?: "speech" | "model";
-}
-
-/** What has to be set up before Nestor can hear the call and answer in it. */
-function setupNeeds({ status, interview, only }: Needs) {
-  const route = answerRoute(status, interview);
-  return {
-    speech: only !== "model" && !status.transcription.ready,
-    model: only !== "speech" && !route.ready ? route.detail : null,
-  };
-}
-
-/** Each thing that is missing, with the button that puts it right. The same everywhere. */
-export function SetupNeeded(props: Needs) {
+}) {
   const open = useOpenSettings();
-  const { speech, model } = setupNeeds(props);
+  const deaf = useLiveValue((view) => !view.status.transcription.ready);
+  const unanswered = useLiveValue(({ status, session }) => {
+    const route = answerRoute(status, props.interview ?? session?.interview);
+    return route.ready ? null : (route.detail ?? "No AI model is set up.");
+  });
+  if (!deaf && !unanswered) return null;
   return (
-    <>
-      {speech ? (
-        <Alert variant="warning" size="compact" className="w-auto shrink-0">
-          <AlertDescription>
-            Nestor can’t hear calls until its speech model is downloaded.
-            <Button variant="link" onClick={() => open("audio")}>
-              Get the speech model
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ) : null}
-      {model ? (
-        <Alert variant="warning" size="compact" className="w-auto shrink-0">
-          <AlertDescription>
-            {model}
-            <Button variant="link" onClick={() => open("model")}>
-              Set up an AI model
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ) : null}
-    </>
+    <Alert variant="warning" size="compact" className="w-auto shrink-0">
+      <AlertDescription className="gap-x-3">
+        {deaf && unanswered
+          ? "Nestor can’t hear calls or answer in them yet."
+          : (unanswered ??
+            "Nestor can’t hear calls until its speech model is downloaded.")}
+        {deaf ? (
+          <Button variant="link" onClick={() => open("audio")}>
+            Get the speech model
+          </Button>
+        ) : null}
+        {unanswered ? (
+          <Button variant="link" onClick={() => open("model")}>
+            Set up an AI model
+          </Button>
+        ) : null}
+      </AlertDescription>
+    </Alert>
   );
 }

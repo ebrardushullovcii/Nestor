@@ -85,6 +85,7 @@ const newRound = (job: LiveJobLink) => ({
   dueAt: null,
   eventId: null,
   place: null,
+  done: false,
 });
 
 function useNavigation(
@@ -198,6 +199,7 @@ export function useCallWorkspace(
     open,
     begin,
     review,
+    pastCalls: navigation.history,
     add,
     status,
     historyVersion,

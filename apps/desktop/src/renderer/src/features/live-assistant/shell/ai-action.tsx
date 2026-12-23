@@ -28,7 +28,7 @@ export function AiAction(props: {
         {props.done ? props.again : props.label}
       </Button>
       <p className="text-xs leading-5 text-foreground-soft">
-        {ready ? props.note : "Set up an AI model in Settings first."}
+        {ready ? props.note : "Needs an AI model."}
       </p>
     </div>
   );

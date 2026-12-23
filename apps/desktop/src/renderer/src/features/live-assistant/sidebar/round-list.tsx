@@ -9,14 +9,16 @@ import { SavedCall, MoreCalls } from "../review/history-screen";
 import { useHistory } from "../review/use-history";
 import { entryKey, rowTime } from "../schedule/schedule";
 import { navRowVariants } from "../shell/nav-row";
+import { useOpenRowInView } from "./open-row";
 
-/** The call in progress, pinned at the top of the sidebar; amber while paused. */
+/** The call in progress, pinned at the top of the sidebar; its icon is amber while paused. */
 const activeRoundVariants = cva(
   "flex w-full items-center gap-1.5 border border-(--surface-panel-border) py-2 font-medium",
   {
     variants: {
       look: {
-        warning: "text-(--warning-text)",
+        // Only the icon: amber words are too faint on the selected row.
+        warning: "text-foreground [&>svg]:text-(--warning-text)",
         quiet: "text-foreground",
         heard: "text-primary",
       },
@@ -24,13 +26,7 @@ const activeRoundVariants = cva(
     defaultVariants: { look: "heard" },
   },
 );
-export function ActiveRound({
-  nav,
-  compact,
-}: {
-  nav: JobNavigation;
-  compact: boolean;
-}) {
+export function ActiveRound({ nav }: { nav: JobNavigation }) {
   const { session, status } = nav;
   if (!session) return null;
   const paused = session.status === "paused";
@@ -53,7 +49,7 @@ export function ActiveRound({
     >
       <Icon className="size-4 shrink-0" />
       <span className="grid min-w-0 flex-1">
-        {compact && session.job ? (
+        {session.job ? (
           <small className="truncate">{session.job.company}</small>
         ) : null}
         <span className="truncate font-semibold">{session.title}</span>
@@ -96,13 +92,12 @@ export function JobRounds({
     nav.schedule.query,
   );
   const rows = timeline(nav, entry.job.id, history.sessions ?? []);
-  const extra =
-    nav.session?.job?.id === entry.job.id &&
-    !rows.some(
-      (row) => "item" in row && entryKey(row.item) === nav.session?.roundKey,
-    );
+  const list = useOpenRowInView(nav, !!history.sessions);
   return (
-    <div className="grid min-w-0 ml-3 gap-0.5 border-l border-(--surface-panel-border) pl-2">
+    <div
+      ref={list}
+      className="grid min-w-0 ml-3 gap-0.5 border-l border-(--surface-panel-border) pl-2"
+    >
       <MoreCalls history={history} />
       {rows.map((item) =>
         "call" in item ? (
@@ -115,7 +110,6 @@ export function JobRounds({
           />
         ),
       )}
-      {extra ? <ActiveRound nav={nav} compact={false} /> : null}
       <button
         type="button"
         className={cn(navRowVariants(), row, "text-primary")}
@@ -135,21 +129,16 @@ function ScheduledRound({
   item: LiveInterviewEntry;
 }) {
   const key = entryKey(item);
-  if (nav.session?.roundKey === key)
-    return <ActiveRound nav={nav} compact={false} />;
   const label = rowTime(item.dueAt, nav.schedule.today);
+  const selected = nav.selectedKey === key;
   return (
     <button
       type="button"
+      aria-current={selected ? "page" : undefined}
       title={[item.round ?? item.job.title, formatDateTime(item.dueAt)]
         .filter(Boolean)
         .join(" · ")}
-      className={cn(
-        navRowVariants({
-          selected: nav.selectedKey === key,
-        }),
-        "flex items-start gap-1.5",
-      )}
+      className={cn(navRowVariants({ selected }), "flex items-start gap-1.5")}
       onClick={() => nav.open(item)}
     >
       <CalendarDays className="mt-0.5 size-3.5 shrink-0" />
