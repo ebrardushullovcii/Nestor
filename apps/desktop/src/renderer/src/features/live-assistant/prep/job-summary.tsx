@@ -62,6 +62,7 @@ export function JobSummary({
   run: (input: LivePrepare) => void;
 }) {
   const { job } = brief.facts;
+  const digestingNow = !!brief.digesting && !brief.summary;
   return (
     <>
       <JobFacts facts={brief.facts} />
@@ -76,7 +77,7 @@ export function JobSummary({
         note="Your AI reads the posting and your notes for this call."
         ready={ready}
         disabled={!!brief.generating}
-        pending={brief.generating === "summarize"}
+        pending={brief.generating === "summarize" || digestingNow}
         done={!!brief.summary}
         onClick={() =>
           run({

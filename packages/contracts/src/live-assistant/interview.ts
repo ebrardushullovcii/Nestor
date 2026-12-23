@@ -93,6 +93,8 @@ export interface LiveInterviewBrief {
   comparison?: string | null;
   chat?: LivePrepTurn[];
   pendingChat?: LivePrepTurn | null;
+  /** The role and the company are being summarized because the job was linked. */
+  digesting?: boolean;
   generating?: "summarize" | "company" | "compare" | "ask" | null;
   error?: string | null;
   searching?: boolean;

@@ -45,6 +45,7 @@ export function CompanyInfo({
   run: (input: LivePrepare) => void;
 }) {
   const { facts, companySummary, interview, generating, error } = brief;
+  const digestingNow = !!brief.digesting && !companySummary;
   return (
     <section className="grid min-w-0 gap-3 text-sm">
       <div className="grid gap-1">
@@ -76,7 +77,7 @@ export function CompanyInfo({
           again="Summarize again"
           note="Your AI reads the posting and the listings found."
           ready={ready}
-          pending={generating === "company"}
+          pending={generating === "company" || digestingNow}
           done={!!companySummary}
           disabled={!!generating}
           onClick={() =>

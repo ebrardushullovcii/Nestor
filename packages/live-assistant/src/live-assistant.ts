@@ -224,7 +224,7 @@ function endCall(
 }
 
 function affectsContext(patch: LiveAssistantSettingsPatch) {
-  return patch.autoCompact !== undefined || patch.answer || patch.speechContext;
+  return patch.answer || patch.ownSpeech !== undefined;
 }
 
 function subscribeTo(

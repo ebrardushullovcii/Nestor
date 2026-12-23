@@ -130,11 +130,6 @@ const QuestionSettingsSchema = z.object({
   mode: z.enum(["suggest", "automatic", "manual"]).default("suggest"),
   /** A picture of the connected meeting goes with questions about the screen. */
   screenQuestions: z.boolean().default(true),
-  /**
-   * Sends speech that may or may not be a question to the Background model,
-   * which decides. offer: off since before the update, and asked about once.
-   */
-  checkUnclear: z.enum(["on", "off", "offer"]).default("on"),
   meetingChat: z.boolean().default(false),
   cropPresentation: z.boolean().default(false),
   speakerNames: z.boolean().default(false),
@@ -142,9 +137,8 @@ const QuestionSettingsSchema = z.object({
 
 /**
  * Settings saved when on-screen questions had a mode of their own. Nobody
- * starts sending more than they chose: speech is checked only where it was
- * already, and pictures go only where they were as automatic as the one mode
- * would now make them.
+ * starts sending more than they chose: pictures go only where they were as
+ * automatic as the one mode would now make them.
  */
 function oneAnswerMode(saved: unknown): unknown {
   if (!saved || typeof saved !== "object" || "screenQuestions" in saved)
@@ -153,7 +147,6 @@ function oneAnswerMode(saved: unknown): unknown {
   const spoken = "mode" in saved ? saved.mode : "suggest";
   return {
     ...saved,
-    checkUnclear: "smart" in saved && saved.smart ? "on" : "offer",
     screenQuestions:
       saved.visuals === "automatic" ||
       (saved.visuals === "suggest" && spoken !== "automatic"),
@@ -175,19 +168,22 @@ export const LIVE_MIN_OPACITY = 10;
 const PopupSettingsSchema = z.object({
   /** Always applies, also to the window in use. */
   opacity: z.number().int().min(LIVE_MIN_OPACITY).max(100).default(85),
-  dimOpacity: z.number().int().min(20).max(100).default(42),
-  autoDim: z.boolean().default(false),
   showOnStart: z.boolean().default(true),
-  alwaysOnTop: z.boolean().default(true),
   /** Best effort only. Some screen recorders ignore content protection. */
   hideFromScreenShare: z.boolean().default(true),
   bounds: BoundsSchema.nullable().default(null),
 });
 
-const SpeechContextSchema = z.object({
-  interviews: z.boolean().default(false),
-  general: z.boolean().default(true),
+/**
+ * What someone chose before one switch covered every call and unclear questions
+ * were always checked. It holds until they answered the question about that.
+ */
+const EarlierSpeechSchema = z.object({
+  interviews: z.boolean(),
+  general: z.boolean(),
+  checkUnclear: z.boolean(),
 });
+export type LiveEarlierSpeech = z.infer<typeof EarlierSpeechSchema>;
 
 const InterviewToolsSchema = z.object({
   vocabulary: z
@@ -225,11 +221,9 @@ export const LiveAssistantSettingsSchema = z.object({
   /** When this computer was first asked for the call's sound or a picture of it. A Mac doesn't tell "refused" from "never asked". */
   soundAskedAt: IsoDateTimeSchema.nullable().default(null),
   autoSummary: z.boolean().default(false),
-  autoCompact: z.boolean().default(true),
   interviewTools: InterviewToolsSchema.default({}),
-  speechContext: SpeechContextSchema.default({}),
-  autoBrief: z.boolean().default(false),
-  autoCompany: z.boolean().default(false),
+  /** Live answers can also use what the person says themselves. */
+  ownSpeech: z.union([z.boolean(), EarlierSpeechSchema]).default(true),
   autoRoles: z.boolean().default(false),
   autoCompare: z.boolean().default(false),
   capture: CaptureSettingsSchema.default({}),
@@ -240,26 +234,14 @@ export const LiveAssistantSettingsSchema = z.object({
 });
 export type LiveAssistantSettings = z.infer<typeof LiveAssistantSettingsSchema>;
 
-/** Whether answers in this call also get what the person says. A linked job makes it an interview. */
-export const LiveSendsOwnSpeech = (
-  { speechContext }: Pick<LiveAssistantSettings, "speechContext">,
-  call: { linked: boolean; interview: string | undefined },
-) =>
-  call.linked || call.interview !== "general"
-    ? speechContext.interviews
-    : speechContext.general;
-
 /** A change to some sections; each given section is merged field by field. */
 export const LiveAssistantSettingsPatchSchema = z
   .object({
     acknowledgedAt: IsoDateTimeSchema.nullable(),
     soundAskedAt: IsoDateTimeSchema.nullable(),
     autoSummary: z.boolean(),
-    autoCompact: z.boolean(),
     interviewTools: InterviewToolsSchema.partial(),
-    speechContext: SpeechContextSchema.partial(),
-    autoBrief: z.boolean(),
-    autoCompany: z.boolean(),
+    ownSpeech: z.boolean(),
     autoRoles: z.boolean(),
     autoCompare: z.boolean(),
     capture: CaptureSettingsSchema.partial(),

@@ -42,11 +42,11 @@ test("one unreadable setting never lets pictures or speech out by itself", () =>
   const write = (value: unknown) =>
     edit("UPDATE settings SET value = ?", JSON.stringify(value));
 
-  write({ ...before, questions: { ...before.questions, mode: "nonsense" } });
-  expect(reopened().questions).toMatchObject({
-    screenQuestions: false,
-    checkUnclear: "offer",
-  });
+  const acknowledgedAt = "2026-12-01T10:00:00.000Z";
+  const broken = { ...before.questions, mode: "nonsense" };
+  write({ ...before, acknowledgedAt, questions: broken });
+  expect(reopened().questions.screenQuestions).toBe(false);
+  expect(reopened().ownSpeech).toMatchObject({ checkUnclear: false });
 
   // Another broken section leaves this one as the person set it.
   const chosen = { ...before.questions, screenQuestions: true };
@@ -55,6 +55,54 @@ test("one unreadable setting never lets pictures or speech out by itself", () =>
 
   edit("UPDATE settings SET value = ?", "{ not json");
   expect(reopened().questions.screenQuestions).toBe(false);
+  expect(reopened().ownSpeech).toBe(false);
+});
+
+interface Saved {
+  speechContext: object;
+  questions: object;
+}
+test("what was chosen per kind of call holds until they answer, here and in an older Nestor", () => {
+  reopened();
+  const stored = () => {
+    const database = new DatabaseSync(filePath, { readOnly: true });
+    const row = database.prepare("SELECT value FROM settings").get();
+    database.close();
+    return JSON.parse(String(row?.value)) as Saved;
+  };
+  const save = (change: object) => {
+    const store = createLiveAssistantStore({ filePath });
+    store.writeSettings({ ...store.readSettings(), ...change });
+    store.close();
+  };
+  const from = (speechContext: object | undefined, checkUnclear?: string) => {
+    save({ acknowledgedAt: "2026-12-01T10:00:00.000Z" });
+    const questions = { ...stored().questions, checkUnclear };
+    const old = { ...stored(), speechContext, questions };
+    edit("UPDATE settings SET value = ?", JSON.stringify(old));
+    return reopened().ownSpeech;
+  };
+  const both = { interviews: true, general: true };
+  const none = { interviews: false, general: false };
+  const usual = { interviews: false, general: true };
+  // Nothing changes for them, so nothing is asked.
+  expect(from(both, "on")).toBe(true);
+  expect(from(none, "on")).toBe(false);
+  expect(from(undefined)).toEqual({ ...usual, checkUnclear: true });
+  for (const check of ["off", "offer"])
+    expect(from(both, check)).toEqual({ ...both, checkUnclear: false });
+
+  // Saving something else changes none of it, for either version.
+  expect(from(usual, "off")).toEqual({ ...usual, checkUnclear: false });
+  save({ autoSummary: true });
+  expect(reopened().ownSpeech).toEqual({ ...usual, checkUnclear: false });
+  expect(stored()).toMatchObject({
+    speechContext: usual,
+    questions: { checkUnclear: "off" },
+  });
+  save({ ownSpeech: false });
+  expect(reopened().ownSpeech).toBe(false);
+  expect(stored().speechContext).toEqual(none);
 });
 
 /** The file as the version before the newest one left it. */

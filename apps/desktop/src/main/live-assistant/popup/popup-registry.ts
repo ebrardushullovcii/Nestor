@@ -40,7 +40,6 @@ export function createRegistry(deps: RegistryOptions) {
     if (!pinned) setRendererHidden(window.webContents, !show);
     if (show) window.showInactive();
     else window.hide();
-    layer.visibility(window, show);
     deps.changed();
   }
   /** `chosen`: what the person wants, where this screen has no room for it. */
@@ -48,7 +47,6 @@ export function createRegistry(deps: RegistryOptions) {
     const pinned = kind === "pinned";
     const window = createWindow(deps.currentDir, bounds, {
       kind,
-      onTop: settings.alwaysOnTop,
       chosen,
     });
     const id = window.webContents.id;
@@ -84,7 +82,7 @@ export function createRegistry(deps: RegistryOptions) {
       entries.forEach(sync);
     },
     apply(next: PopupSettings) {
-      const changed = displayChanged(settings, next);
+      const changed = settings.hideFromScreenShare !== next.hideFromScreenShare;
       settings = next;
       layer.apply(next);
       if (!changed) return;
@@ -96,11 +94,4 @@ export function createRegistry(deps: RegistryOptions) {
       entries.forEach(sync);
     },
   };
-}
-
-function displayChanged(old: PopupSettings, next: PopupSettings) {
-  return (
-    old.alwaysOnTop !== next.alwaysOnTop ||
-    old.hideFromScreenShare !== next.hideFromScreenShare
-  );
 }

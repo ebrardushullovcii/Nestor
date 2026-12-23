@@ -1,5 +1,6 @@
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import type { LiveServices } from "../live-services";
+import { checksUnclear } from "../settings/speech-consent";
 import { soundsLikeRequest } from "../transcription/phrase-end";
 import type { OwnSpeech } from "../transcription/own-speech";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
@@ -127,10 +128,10 @@ export function questionMeaning(
     };
     return classify(model(), input, signal);
   }
-  /** Speech goes to the Background model only where the person allows it. */
+  /** In Manual nothing is sent without a press. */
   function mayCheck() {
-    const { mode, checkUnclear } = services.settings().questions;
-    return awake() && mode !== "manual" && checkUnclear === "on";
+    const { questions, ownSpeech } = services.settings();
+    return awake() && questions.mode !== "manual" && checksUnclear(ownSpeech);
   }
   function read(speech: Utterance): Intent {
     const topic = topics.recent(speech);

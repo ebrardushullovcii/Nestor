@@ -7,7 +7,6 @@ import { SetupNeeded } from "../settings/setup-needed";
 import { askForSound } from "../transcription/audio-sample";
 import { CallType } from "./call-details";
 import { audioLabel } from "./call-setup";
-import { CheckOffer } from "./check-offer";
 import type { FormProps } from "./use-call-setup";
 
 /** When and where, what the call will hear, and what to set or check before it. */
@@ -46,7 +45,6 @@ export function PrepBar(
         <>
           <SetupNeeded interview={draft.interview} ask={askForSound} />
           <MicrophoneRefused settings={settings} />
-          <CheckOffer settings={settings} />
         </>
       )}
     </div>

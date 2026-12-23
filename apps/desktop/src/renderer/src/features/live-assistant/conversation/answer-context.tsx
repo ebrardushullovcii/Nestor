@@ -1,5 +1,5 @@
 import { HintTip } from "@renderer/components/ui/tooltip";
-import type { LiveAnswerContext } from "@nestor/contracts";
+import type { LiveAnswerContext, LiveCompaction } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
@@ -54,36 +54,37 @@ function ContextSources({ context }: { context: LiveAnswerContext }) {
   );
 }
 
-function SummaryProgress({ context }: { context: LiveAnswerContext }) {
-  const { compaction, last } = context;
+function SummaryProgress(props: {
+  compaction: LiveCompaction;
+  used: boolean | undefined;
+}) {
+  const { state, lines, turns } = props.compaction;
   const descriptions = {
     waiting:
       "The oldest part is shortened in the background when a long call nears the limit.",
     updating: "Compacting in the background. You can keep asking.",
     ready: "The older part is shortened and ready.",
     failed: "Compacting failed. It tries again shortly.",
-    unavailable: "Set up a model under AI model › Background.",
+    unavailable: "Set up an AI in Settings › AI model.",
   };
   return (
     <div className="grid gap-1 border-t border-(--border) pt-3">
       <p className="font-medium">Older part of the call</p>
       <div role="status" className="text-foreground-soft">
-        {compaction
-          ? descriptions[compaction.state]
-          : "Not shortened by itself, so the oldest part is left out when a long call passes the limit. Turn on “Compact long calls” in Settings › Automation."}
-        {compaction && (compaction.lines > 0 || compaction.turns > 0) ? (
+        {descriptions[state]}
+        {lines > 0 || turns > 0 ? (
           <p>
-            Shortened · {compaction.lines} lines · {compaction.turns} Q&As
+            Shortened · {lines} lines · {turns} Q&As
           </p>
         ) : null}
-        {last?.usedSummary ? <p>Used in the last answer.</p> : null}
+        {props.used ? <p>Used in the last answer.</p> : null}
       </div>
     </div>
   );
 }
 
 function ContextDetails({ context }: { context: LiveAnswerContext }) {
-  const { last } = context;
+  const { compaction, last } = context;
   return (
     <div className="grid gap-3 text-(length:--text-small) leading-5">
       <p className="font-medium [overflow-wrap:anywhere]">
@@ -103,7 +104,9 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
           ? "What you say yourself is sent too."
           : "What you say yourself is not sent."}
       </p>
-      <SummaryProgress context={context} />
+      {compaction ? (
+        <SummaryProgress compaction={compaction} used={last?.usedSummary} />
+      ) : null}
       <div className="grid gap-1 border-t border-(--border) pt-3">
         <p className="font-medium">
           {last ? "Also sent" : "Sent with each answer"}

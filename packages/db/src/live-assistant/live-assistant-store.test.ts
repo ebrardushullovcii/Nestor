@@ -120,14 +120,9 @@ describe("createLiveAssistantStore", () => {
     const filePath = path.join(tempFolder(), "live.sqlite");
     const first = createLiveAssistantStore({ filePath });
     const settings = first.readSettings();
-    // Summarizing older context during calls is on by default.
-    expect(settings.autoCompact).toBe(true);
     first.writeSettings({
       ...settings,
-      autoCompact: true,
       autoSummary: true,
-      autoCompany: true,
-      autoBrief: true,
       autoRoles: false,
       autoCompare: true,
       questions: { ...settings.questions, mode: "manual" },
@@ -137,10 +132,7 @@ describe("createLiveAssistantStore", () => {
 
     const second = createLiveAssistantStore({ filePath });
     expect(second.readSettings()).toMatchObject({
-      autoCompact: true,
       autoSummary: true,
-      autoCompany: true,
-      autoBrief: true,
       autoRoles: false,
       autoCompare: true,
       questions: { mode: "manual" },
@@ -274,12 +266,11 @@ test("history filters before paging and reads bounded portions without truncatin
   }
 });
 
-test("old opted-in users retain the previous summary provider until choosing Chat", () => {
+test("older installs retain the previous summary provider until choosing Chat", () => {
   const filePath = path.join(tempFolder(), "live.sqlite");
   createLiveAssistantStore({ filePath }).close();
   const db = new DatabaseSync(filePath);
   const old = {
-    autoCompact: true,
     answer: {
       model: "chat",
       summary: { model: "notes", providerId: "anthropic" },

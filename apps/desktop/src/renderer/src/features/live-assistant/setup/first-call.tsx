@@ -3,9 +3,7 @@ import { Dialog } from "@renderer/components/ui/dialog";
 
 /** Asked once, before the first call starts. */
 export function FirstCall(props: {
-  /** Settings → Questions → Check unclear questions. */
-  checks: boolean;
-  /** Settings → Send what I say, for this type of call. */
+  /** Send what I say. */
   ownSpeech: boolean;
   close: () => void;
   agree: () => void;
@@ -33,16 +31,13 @@ export function FirstCall(props: {
         </li>
         <li>
           {props.ownSpeech
-            ? "It also gets what you say in this type of call. Settings → AI model turns this off."
-            : "It doesn’t get what you say in this type of call, unless you turn that on in Settings → AI model."}
+            ? "It also gets what you say yourself. Settings → AI model turns this off."
+            : "It doesn’t get what you say yourself, unless you turn that on in Settings → AI model."}
         </li>
-        {props.checks ? (
-          <li>
-            When it isn’t clear whether they asked something, your AI provider
-            gets those sentences by itself and decides. Settings → Questions
-            turns this off.
-          </li>
-        ) : null}
+        <li>
+          When it isn’t clear whether they asked something, your AI provider
+          gets those sentences by itself and decides, except in Manual mode.
+        </li>
         <li>Calls stay on this computer until you delete them.</li>
       </ul>
     </Dialog>

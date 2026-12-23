@@ -1,13 +1,13 @@
-import {
-  LiveSendsOwnSpeech,
-  type LiveAnswerContext,
-  type LiveSession,
-  type LiveStartSessionInputSchema,
+import type {
+  LiveAnswerContext,
+  LiveSession,
+  LiveStartSessionInputSchema,
 } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
 import { CallCompaction } from "./call-compaction";
 import type { ResolveJob } from "./session-controller";
+import { sendsOwnSpeech } from "../settings/speech-consent";
 
 function memory(label: string, values: readonly object[]) {
   return values.length
@@ -43,11 +43,9 @@ export function createAnswerContext(
 ) {
   let compaction: CallCompaction | undefined;
   let snapshot: LiveAnswerContext | null = null;
-  let call: Parameters<typeof LiveSendsOwnSpeech>[1] = {
-    linked: false,
-    interview: "general",
-  };
-  const includeSpeech = () => LiveSendsOwnSpeech(services.settings(), call);
+  let interview = false;
+  const includeSpeech = () =>
+    sendsOwnSpeech(services.settings().ownSpeech, interview);
   let linked: Source | undefined;
   function use(sessionId: string, job: Job, input: Includes) {
     const { prepChat } = services.store;
@@ -74,7 +72,7 @@ export function createAnswerContext(
       input: typeof LiveStartSessionInputSchema._output,
       job?: Job,
     ) {
-      call = { linked: !!job, interview: input.interview };
+      interview = !!job || input.interview !== "general";
       compaction = new CallCompaction(
         sessionId,
         { services, routes },
@@ -93,7 +91,7 @@ export function createAnswerContext(
     /** The running call got another job, or none. */
     link(session: LiveSession, job: Job) {
       if (!snapshot) return;
-      call = { linked: !!job, interview: session.interview };
+      interview = !!job || session.interview !== "general";
       publish({ ...snapshot, ...use(session.id, job, POSTING) });
       this.configure(session.turnCount);
     },

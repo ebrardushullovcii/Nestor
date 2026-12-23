@@ -208,5 +208,6 @@ function expireRetry(
   patch: LiveAssistantSettingsPatch,
 ) {
   // Another model is a way to try again, with the same picture.
-  if (changed || visualChange || patch.speechContext) answers.retry.clear();
+  if (changed || visualChange || patch.ownSpeech !== undefined)
+    answers.retry.clear();
 }

@@ -47,7 +47,11 @@ export function createQueue(
           : null;
       await model.run(
         { generating: input.action, pendingChat, error: null },
-        (signal) => ask(input, posting, signal),
+        async (signal) => ({
+          generating: null,
+          pendingChat: null,
+          ...(await ask(input, posting, signal)),
+        }),
       );
     };
     pending = last === token && pending ? pending.then(run) : run();
@@ -55,32 +59,6 @@ export function createQueue(
     return pending;
   };
 }
-export function startModels(
-  brief: LiveInterviewBrief,
-  context: string,
-  {
-    services,
-    enqueue,
-  }: { services: LiveServices; enqueue: ReturnType<typeof createQueue> },
-) {
-  const settings = services.settings();
-  const ref = { jobId: brief.facts.job.id, interview: brief.interview };
-  if (settings.autoBrief && !brief.summary && brief.generating !== "summarize")
-    void enqueue(
-      { ...ref, action: "summarize", context },
-      () => services.settings().autoBrief,
-    );
-  if (
-    settings.autoCompany &&
-    !brief.companySummary &&
-    brief.generating !== "company"
-  )
-    void enqueue(
-      { ...ref, action: "company" },
-      () => services.settings().autoCompany,
-    );
-}
-
 export function compare(
   brief: LiveInterviewBrief,
   services: LiveServices,

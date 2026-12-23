@@ -99,7 +99,7 @@ const HINTS = {
 
 const PROBLEMS = {
   failed: "Couldn’t compact. Try again.",
-  unavailable: "Set up a model under AI model › Background.",
+  unavailable: "Set up an AI in Settings › AI model.",
 };
 type Failure = keyof typeof PROBLEMS;
 

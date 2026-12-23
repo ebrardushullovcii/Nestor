@@ -1,4 +1,4 @@
-import { LIVE_CONTEXT_LIMIT, LiveSendsOwnSpeech } from "@nestor/contracts";
+import { LIVE_CONTEXT_LIMIT } from "@nestor/contracts";
 import { AudioLines } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
@@ -11,6 +11,7 @@ import { JoinMeeting } from "../schedule/meeting-place";
 import { CallDetails } from "./call-details";
 import { SetupAnswers, SetupAudio } from "./call-setup";
 import { FirstCall } from "./first-call";
+import { SpeechQuestion } from "./speech-question";
 import { PrepBar } from "./prep-bar";
 import { RoundHeader } from "./round-header";
 import { usePrep, useStart, type FormProps } from "./use-call-setup";
@@ -40,6 +41,25 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
         ) : null}
       </div>
     </RoundHeader>
+  );
+}
+
+/** What they agree to or choose before the call starts. */
+function BeforeCall({ settings, call }: FormProps & { call: Call }) {
+  const { ownSpeech } = settings;
+  const close = () => call.ask(false);
+  return typeof ownSpeech === "object" ? (
+    <SpeechQuestion
+      earlier={ownSpeech}
+      close={close}
+      answer={(send) => call.run({ ownSpeech: send })}
+    />
+  ) : (
+    <FirstCall
+      ownSpeech={ownSpeech}
+      close={close}
+      agree={() => call.run({ acknowledgedAt: new Date().toISOString() })}
+    />
   );
 }
 
@@ -120,17 +140,7 @@ export function StartCallForm(props: FormProps) {
           />
         ) : null}
       </PrepArea>
-      {call.asking ? (
-        <FirstCall
-          ownSpeech={LiveSendsOwnSpeech(props.settings, {
-            linked,
-            interview: draft.interview,
-          })}
-          checks={props.settings.questions.checkUnclear === "on"}
-          close={() => call.ask(false)}
-          agree={call.run}
-        />
-      ) : null}
+      {call.asking ? <BeforeCall {...props} call={call} /> : null}
     </div>
   );
 }

@@ -87,19 +87,12 @@ export function generate(
       })
     ).trim();
     if (!answer) throw new Error("The model returned an empty answer.");
-    if (input.action === "compare")
-      return { generating: null, comparison: answer };
-    if (input.action === "company")
-      return { generating: null, companySummary: answer };
-    if (input.action === "summarize")
-      return { generating: null, summary: answer };
+    if (input.action === "compare") return { comparison: answer };
+    if (input.action === "company") return { companySummary: answer };
+    if (input.action === "summarize") return { summary: answer };
     signal.throwIfAborted();
     const turn = { question: input.question, answer };
     services.store.prepChat.append(current.facts.job, turn);
-    return {
-      generating: null,
-      pendingChat: null,
-      chat: [...(current.chat ?? []), turn],
-    };
+    return { chat: [...(current.chat ?? []), turn] };
   };
 }

@@ -98,18 +98,16 @@ const EDGE =
   process.platform === "win32" ? { transparent: true, thickFrame: false } : {};
 
 /**
- * `onTop` popups on macOS are panels: a normal window stays on its own desktop
- * and never appears over a full-screen meeting. Panels can't be turned back
- * into windows, so the setting applies to popups opened after it changes.
+ * On macOS popups are panels: a normal window stays on its own desktop and
+ * never appears over a full-screen meeting.
  */
 export function createWindow(
   currentDir: string,
   bounds: Rectangle,
   {
     kind,
-    onTop,
     chosen = bounds,
-  }: { kind: PopupKind; onTop: boolean; chosen?: Rectangle | undefined },
+  }: { kind: PopupKind; chosen?: Rectangle | undefined },
 ): BrowserWindow {
   const { title, page, minimum } = KINDS[kind];
   const window = new BrowserWindow({
@@ -124,7 +122,7 @@ export function createWindow(
     maximizable: false,
     skipTaskbar: true,
     ...EDGE,
-    ...(onTop && process.platform === "darwin" ? { type: "panel" } : {}),
+    ...(process.platform === "darwin" ? { type: "panel" } : {}),
     webPreferences: {
       preload: path.join(currentDir, "../preload", page + ".cjs"),
       contextIsolation: true,
@@ -171,7 +169,7 @@ export function applyTo(
   if (window.isDestroyed()) return;
   // On a Mac, above a full-screen meeting but under menus, Nestor's own included.
   window.setAlwaysOnTop(
-    settings.alwaysOnTop,
+    true,
     process.platform === "darwin" ? "status" : "screen-saver",
   );
   hideFromShare(window, settings.hideFromScreenShare);

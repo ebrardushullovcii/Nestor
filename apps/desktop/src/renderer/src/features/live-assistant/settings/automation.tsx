@@ -5,7 +5,6 @@ import {
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
-import { AdvancedSettings, turnedOn } from "./advanced-settings";
 
 /** What runs without being asked. Everything here also has a button of its own. */
 export function AutomationSettings(props: {
@@ -13,9 +12,7 @@ export function AutomationSettings(props: {
   save: SaveSettings;
 }) {
   const { settings, save } = props;
-  const { interviewTools, autoBrief, autoCompany, autoSummary } = settings;
-  const { autoRoles, autoCompare, autoCompact } = settings;
-  const roles = autoRoles || autoCompare;
+  const { interviewTools, autoSummary, autoRoles, autoCompare } = settings;
   return (
     <SettingsSection
       title="Automation"
@@ -35,28 +32,12 @@ export function AutomationSettings(props: {
         onChange={(value) => save({ autoSummary: value })}
       />
       <ToggleSetting
-        label="Summarize the job when a call starts"
-        hint="The role and the company, for a quick look during the call."
+        label="Look up the company’s other roles"
+        hint="Finds them when a call starts. Then your AI compares them with this job."
         tags={[AI_REQUESTS]}
-        checked={autoBrief || autoCompany}
-        onChange={(value) => save({ autoBrief: value, autoCompany: value })}
+        checked={autoRoles || autoCompare}
+        onChange={(value) => save({ autoRoles: value, autoCompare: value })}
       />
-      <AdvancedSettings note={turnedOn([autoCompact, roles])}>
-        <ToggleSetting
-          label="Compact long calls"
-          hint="Shortens the oldest part near the model’s limit, so nothing is left out."
-          tags={[AI_REQUESTS]}
-          checked={autoCompact}
-          onChange={(value) => save({ autoCompact: value })}
-        />
-        <ToggleSetting
-          label="Look up the company’s other roles"
-          hint="Finds them when a call starts. Then your AI compares them with this job."
-          tags={[AI_REQUESTS]}
-          checked={roles}
-          onChange={(value) => save({ autoRoles: value, autoCompare: value })}
-        />
-      </AdvancedSettings>
     </SettingsSection>
   );
 }

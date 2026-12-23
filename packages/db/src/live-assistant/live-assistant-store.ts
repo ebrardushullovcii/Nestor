@@ -1,4 +1,4 @@
-import { storedSettings } from "./stored-settings";
+import { savedSettings, storedSettings } from "./stored-settings";
 import {
   type LiveHistoryQuery,
   type LiveAssistantSettings,
@@ -99,7 +99,7 @@ function writing(
 > {
   return {
     writeSettings: (settings) =>
-      write(() => q.writeSettings.run(JSON.stringify(settings))),
+      write(() => q.writeSettings.run(savedSettings(settings))),
     insertSession: (s) =>
       write(() =>
         q.insertSession.run(

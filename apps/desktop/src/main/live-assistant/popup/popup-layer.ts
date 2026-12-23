@@ -5,7 +5,6 @@ import {
   type LivePopupView,
 } from "@nestor/contracts";
 import type { BrowserWindow } from "electron";
-import { createPopupIdle } from "./popup-idle";
 import { resizePopup } from "./popup-resize";
 
 type Settings = LiveAssistantSettings["popup"];
@@ -15,15 +14,18 @@ interface Appearance {
   controls: number | null;
 }
 
-function viewFor(id: number, state: Appearance, idle: boolean): LivePopupView {
+function viewFor(id: number, state: Appearance): LivePopupView {
   if (state.controls === id) return "click-through";
-  return idle || state.dim || state.controls !== null ? "dimmed" : "normal";
+  return state.dim || state.controls !== null ? "dimmed" : "normal";
 }
+
+/** Dimmed, in percent. */
+const DIMMED = 42;
 
 /** How strong all of a window is, in percent. Dimmed is never stronger than what the person chose. */
 function opacity(settings: Settings, view: LivePopupView) {
   return view === "dimmed"
-    ? Math.min(settings.dimOpacity, settings.opacity)
+    ? Math.min(DIMMED, settings.opacity)
     : settings.opacity;
 }
 
@@ -45,12 +47,11 @@ export function createPopupLayer(settings: Settings) {
   const ignored = new WeakSet<BrowserWindow>();
   const solid = solidWindows();
   const state: Appearance = { dim: false, controls: null };
-  const idle = createPopupIdle(settings.autoDim, () => windows.forEach(paint));
 
   function paint(window: BrowserWindow) {
     if (window.isDestroyed()) return;
     const id = window.webContents.id;
-    const view = viewFor(id, state, idle.dimmed());
+    const view = viewFor(id, state);
     const through = state.controls !== null && state.controls !== id;
     if (ignored.has(window) !== through) {
       window.setIgnoreMouseEvents(through);
@@ -62,7 +63,6 @@ export function createPopupLayer(settings: Settings) {
     window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, view);
   }
   function select(dim: boolean, controls: number | null = null) {
-    idle.wake();
     if (state.dim === dim && state.controls === controls) return;
     state.dim = dim;
     state.controls = controls;
@@ -76,18 +76,13 @@ export function createPopupLayer(settings: Settings) {
       windows.set(id, window);
       window.once("closed", () => {
         windows.delete(id);
-        idle.visibility(window, false);
         if (state.controls === id || !windows.size) select(false);
       });
       window.once("ready-to-show", () => paint(window));
     },
-    visibility: idle.visibility,
     apply(next: Settings) {
-      const changed =
-        settings.dimOpacity !== next.dimOpacity ||
-        settings.opacity !== next.opacity;
+      const changed = settings.opacity !== next.opacity;
       settings = next;
-      idle.enable(next.autoDim);
       if (changed) windows.forEach(paint);
     },
     clickThrough(controls: BrowserWindow) {

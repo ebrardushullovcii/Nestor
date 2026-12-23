@@ -13,7 +13,7 @@ import {
   Check,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import { SpeechContext } from "./speech-options";
+import { AnswerStyle } from "./answer-style";
 import { AnswerSettings } from "./answer-settings";
 import {
   PROVIDER_NOTE,
@@ -88,7 +88,7 @@ function SettingsGroup({
             <ProviderList />
           </SettingsSection>
           <AnswerSettings settings={settings} status={status} save={save} />
-          <SpeechContext settings={settings} save={save} />
+          <AnswerStyle settings={settings} save={save} />
         </>
       );
     case "shortcuts":

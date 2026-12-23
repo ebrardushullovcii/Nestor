@@ -18,7 +18,7 @@ Use these headings in this order and leave out any that would be empty:
 ## Open points: unanswered questions, contradictions and follow-ups.`;
 
 const empty = (turn = 0) => ({ line: 0, lines: 0, turn, turns: 0, text: "" });
-type Report = (status: LiveCompaction | undefined) => void;
+type Report = (status: LiveCompaction) => void;
 
 /** Far above one window; only bounds one read. */
 const BATCH_LIMIT = { lines: 5_000, turns: 500 };
@@ -68,11 +68,10 @@ export class CallCompaction {
 
   /**
    * Summarizes everything before `to` in the background, once at a time.
-   * `byHand` runs even with the live summary off or after a failure.
+   * `byHand` doesn't wait after a failure.
    */
   ahead(to: Floor, byHand = false) {
     if (this.paused || this.active) return;
-    if (!byHand && !this.services.settings().autoCompact) return;
     if (to.line <= this.saved.line && to.turn <= this.saved.turn) return;
     if (!byHand && this.services.clock() < this.retryAfter) return;
     const controller = new AbortController();
@@ -92,30 +91,23 @@ export class CallCompaction {
       this.remoteOnly = remoteOnly;
       this.saved = empty(this.fromTurn);
     }
-    const { autoCompact, answer } = this.services.settings();
+    const { answer } = this.services.settings();
     // Chat instructions and other task overrides do not affect the summary route.
-    const routeKey = autoCompact
-      ? JSON.stringify(
-          LiveModelSettingsSchema.parse(answer.compaction ?? answer),
-        )
-      : undefined;
+    const routeKey = JSON.stringify(
+      LiveModelSettingsSchema.parse(answer.compaction ?? answer),
+    );
     if (!changed && routeKey === this.routeKey && this.retryAfter !== Infinity)
       return;
     this.routeKey = routeKey;
     this.cancel();
     this.retryAfter = 0;
-    if (!autoCompact) {
-      this.saved = empty(this.fromTurn);
-      this.report(undefined);
-      return;
-    }
     this.idle();
   }
 
   invalidateSpeaker() {
     this.cancel();
     this.saved = empty(this.fromTurn);
-    if (this.services.settings().autoCompact) this.idle();
+    this.idle();
   }
   pause(paused: boolean) {
     this.paused = paused;

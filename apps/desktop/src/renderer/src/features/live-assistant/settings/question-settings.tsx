@@ -60,7 +60,7 @@ export function QuestionSettings(props: {
   );
 }
 
-/** Chat, picture and checking details most calls never need. */
+/** Chat and picture details most calls never need. */
 function AdvancedQuestions({
   settings,
   save,
@@ -74,19 +74,11 @@ function AdvancedQuestions({
   return (
     <AdvancedSettings
       note={turnedOn([
-        questions.checkUnclear === "on",
         interviewTools.closingQuestions,
         questions.meetingChat,
         questions.cropPresentation,
       ])}
     >
-      <ToggleSetting
-        label="Check unclear questions"
-        hint="When it isn’t clear whether they asked something, your AI gets those words and decides. Off, nothing is checked: only clear questions count, and only clear words about their screen take a picture."
-        tags={[AI_REQUESTS]}
-        checked={questions.checkUnclear === "on"}
-        onChange={(on) => save({ checkUnclear: on ? "on" : "off" })}
-      />
       <ToggleSetting
         label="Questions to ask them"
         hint="Suggests two when they ask if you have any questions."

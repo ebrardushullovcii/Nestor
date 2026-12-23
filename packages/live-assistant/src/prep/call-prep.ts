@@ -12,7 +12,8 @@ import type {
   SessionController,
   ResolveJob,
 } from "../session/session-controller";
-import { createQueue, compare, startModels } from "./prep-queue";
+import { jobDigest } from "./job-digest";
+import { createQueue, compare } from "./prep-queue";
 
 import { lookup, withoutJob, worker, type JobPreparation } from "./prep-work";
 export type { JobPreparation } from "./prep-work";
@@ -47,6 +48,7 @@ function prepSurface(
   }
   const model = worker(patch, "model"),
     board = worker(patch, "board");
+  const digest = jobDigest({ services, routes }, patch);
   function cancel() {
     generation++;
     model.cancel();
@@ -56,6 +58,7 @@ function prepSurface(
     if (samePosting(job, selected) && brief?.interview === interview) return;
     cancel();
     board.cancel();
+    digest.cancel();
     if (selected && brief)
       saved.set(chatKey(selected), { job: selected, brief });
     selected = job;
@@ -89,15 +92,14 @@ function prepSurface(
     model.cancel();
     patch(stopped(services, brief, brief.pendingChat));
   }
-  const start = (context: string) => {
-    if (brief) startPreparation(brief, context, { services, enqueue, search });
-  };
+  /** A job was linked, before a call or in one. */
+  const linked = (notes?: string) => digest.start(brief, selected, notes);
+  function start(context: string) {
+    linked(context);
+    if (brief) lookUpRoles(brief, { services, enqueue, search });
+  }
   async function prepare(input: Exclude<LivePrepare, Selection>) {
-    if (
-      !brief ||
-      brief.facts.job.id !== input.jobId ||
-      brief.interview !== input.interview
-    )
+    if (!brief || !shows(brief, input))
       throw new Error("The selected interview changed.");
     if (input.action === "clearChat") {
       cancel();
@@ -109,8 +111,11 @@ function prepSurface(
     if (input.action === "ask") stop();
     return enqueue(input);
   }
-  return { bind, start, prepare, current: () => brief };
+  return { bind, linked, start, prepare, current: () => brief };
 }
+
+const shows = ({ facts, interview }: LiveInterviewBrief, input: LivePrepare) =>
+  facts.job.id === input.jobId && interview === input.interview;
 
 const IDLE = { pendingChat: null, generating: null } as const;
 
@@ -166,7 +171,9 @@ export function createInterviewPrep(
         );
       const job = resolve?.(input.jobId, false).prep;
       if (!job) throw new Error("This job has no preparation details.");
-      return surface.bind(job, input.interview);
+      surface.bind(job, input.interview);
+      // During a call another round is only looked at.
+      if (!browse) surface.linked();
     },
   };
 }
@@ -203,9 +210,8 @@ function restore(
   };
 }
 
-function startPreparation(
+function lookUpRoles(
   brief: LiveInterviewBrief,
-  context: string,
   {
     services,
     enqueue,
@@ -216,10 +222,8 @@ function startPreparation(
     search: (region: string) => Promise<void>;
   },
 ) {
-  if (brief.facts.job.id === LIVE_NO_JOB) return;
+  if (brief.facts.job.id === LIVE_NO_JOB || brief.searching) return;
   const settings = services.settings();
-  startModels(brief, context, { services, enqueue });
-  if (brief.searching) return;
   if (settings.autoRoles && !brief.openings) void search("");
   else if (settings.autoCompare && brief.generating !== "compare")
     void compare(brief, services, enqueue);

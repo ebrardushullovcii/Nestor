@@ -1,5 +1,6 @@
 import {
   LIVE_NO_JOB,
+  type LiveAssistantSettingsPatch,
   type LiveInterviewBrief,
   type LiveStartSessionInput,
 } from "@nestor/contracts";
@@ -56,15 +57,13 @@ export function useStart(props: FormProps) {
   const [asking, ask] = useState(false);
   const [error, setError] = useState("");
   const bridge = window.nestor.liveAssistant;
-  const run = async () => {
+  /** `agreed`: what they just answered, saved before anything can be sent. */
+  const run = async (agreed?: LiveAssistantSettingsPatch) => {
     ask(false);
     setError("");
     setPending(true);
     try {
-      if (!props.settings.acknowledgedAt)
-        await bridge.updateSettings({
-          acknowledgedAt: new Date().toISOString(),
-        });
+      if (agreed) await bridge.updateSettings(agreed);
       await bridge.startSession(callInput(props.workspace));
     } catch (reason) {
       setPending(false);
@@ -79,7 +78,9 @@ export function useStart(props: FormProps) {
       setError("Couldn’t save this. Try again.");
     }
   };
-  const start = () => (props.settings.acknowledgedAt ? void run() : ask(true));
+  const { acknowledgedAt, ownSpeech } = props.settings;
+  const settled = !!acknowledgedAt && typeof ownSpeech !== "object";
+  const start = () => (settled ? void run() : ask(true));
   useBegin(props, start);
   return {
     save,
@@ -87,7 +88,7 @@ export function useStart(props: FormProps) {
     asking,
     ask,
     error,
-    run: () => void run(),
+    run: (agreed: LiveAssistantSettingsPatch) => void run(agreed),
     start,
   };
 }
