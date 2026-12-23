@@ -8,6 +8,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/utils";
 import { useLiveValue } from "../state/live-store";
 import { useAttempt } from "../shell/attempt";
 import { SightFix } from "./sight-fix";
@@ -16,9 +17,10 @@ import { WindowList } from "./window-list";
 const PROMPT =
   "grid shrink-0 gap-2 rounded-(--radius-button) border border-(--surface-panel-border) bg-(--surface-panel-raised) p-2.5 text-xs popup-tight:flex popup-tight:items-center popup-tight:gap-1 popup-tight:border-0 popup-tight:bg-transparent popup-tight:p-0";
 
-/** The main one comes first, and alone in a tight popup. */
+/** The main one comes first. In a tight popup it is alone until something went wrong. */
 function OfferButton(props: {
   main: boolean;
+  alone: boolean;
   press: () => void;
   children: string;
 }) {
@@ -26,7 +28,10 @@ function OfferButton(props: {
     <Button
       size="xs"
       variant={props.main ? "primary" : "ghost"}
-      className={props.main ? undefined : "order-last popup-tight:hidden"}
+      className={cn(
+        !props.main && "order-last",
+        !props.main && props.alone && "popup-tight:hidden",
+      )}
       onClick={props.press}
     >
       {props.children}
@@ -35,8 +40,12 @@ function OfferButton(props: {
 }
 
 /** "Use this meeting?": one button, and what pressing it means. */
-function Offer(props: { title: string; problem?: LiveSightProblem }) {
-  const { title } = props;
+function Offer(props: {
+  offer: NonNullable<LiveMeetingOptions["offer"]>;
+  problem?: LiveSightProblem;
+}) {
+  const { title, another } = props.offer;
+  const which = another ? "another" : "this";
   const [choosing, choose] = useState(false);
   const { attempt, problem: failed } = useAttempt();
   const problem = failed || props.problem?.message;
@@ -46,14 +55,22 @@ function Offer(props: { title: string; problem?: LiveSightProblem }) {
     void attempt(() => window.nestor.liveAssistant.meetingTab(action));
   if (choosing) return <WindowList close={() => choose(false)} />;
   return (
-    <section aria-label="Use this meeting?" className={PROMPT}>
+    <section
+      aria-label="Use this meeting?"
+      className={cn(PROMPT, problem && "popup-tight:flex-wrap")}
+    >
       {/* A tight popup keeps one line, so the answer has the room. */}
       <div className="flex items-start gap-1 popup-tight:contents">
         <p className="min-w-0 flex-1 text-(length:--text-small) leading-5 font-semibold popup-tight:hidden">
-          Use this {title} call?
+          Use {which} {title} call?
         </p>
-        <p className="hidden min-w-0 flex-1 text-xs popup-tight:block">
-          {problem ?? "Show your " + title + " call to your AI?"}
+        <p
+          className={cn(
+            "hidden min-w-0 flex-1 text-xs popup-tight:block",
+            problem && "popup-tight:basis-full",
+          )}
+        >
+          {problem ?? `Show ${which} ${title} call to your AI?`}
         </p>
         <HintTip content="Not now">
           <Button
@@ -72,10 +89,14 @@ function Offer(props: { title: string; problem?: LiveSightProblem }) {
           "Nestor sends a picture of it to your AI when they ask about something on screen."}
       </p>
       <div className="flex flex-wrap gap-1.5 popup-tight:contents">
-        <OfferButton main={!pick} press={() => meetingTab("connect")}>
+        <OfferButton
+          main={!pick}
+          alone={!problem}
+          press={() => meetingTab("connect")}
+        >
           {problem ? "Try again" : "Use it"}
         </OfferButton>
-        <OfferButton main={pick} press={() => choose(true)}>
+        <OfferButton main={pick} alone={!problem} press={() => choose(true)}>
           {pick ? "Choose" : "Choose another"}
         </OfferButton>
       </div>
@@ -156,8 +177,7 @@ function Connecting() {
 
 /** The problem stays after "Try again" fails, also when no meeting is offered any more. */
 function offerOf({ offer, problem }: LiveMeetingOptions) {
-  if (offer)
-    return <Offer title={offer.title} {...(problem ? { problem } : {})} />;
+  if (offer) return <Offer offer={offer} {...(problem ? { problem } : {})} />;
   return problem ? (
     <div className="shrink-0">
       <SightFix problem={{ ...problem, fix: "choose-source" }} />
@@ -171,8 +191,8 @@ export function MeetingBar() {
   const options = useLiveValue((view) => view.meetingOptions);
   const paused = useLiveValue((view) => view.session?.status !== "active");
   if (options?.connecting) return <Connecting />;
-  // A meeting that is gone for now leaves room for another that is open.
-  const open = options && !paused && (!meeting || options.offer);
+  // A meeting that can't be seen says why itself, and leaves room for another that is open.
+  const open = options && !paused && (!meeting?.blocked || options.offer);
   return (
     <>
       {meeting ? <Connected meeting={meeting} /> : null}

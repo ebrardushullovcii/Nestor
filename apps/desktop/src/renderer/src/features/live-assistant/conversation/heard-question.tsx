@@ -40,19 +40,18 @@ function Words(props: {
   open: boolean;
   clipped: boolean;
 }) {
-  const cut = cn(
-    "max-h-15 justify-end overflow-hidden popup-short:max-h-5",
-    props.clipped &&
-      "[mask-image:linear-gradient(to_bottom,transparent,black_0.75rem)]",
-  );
+  const cut = "max-h-15 justify-end overflow-hidden popup-short:max-h-5";
   return (
-    <span
-      className={cn(
-        "flex flex-col whitespace-pre-wrap",
-        props.open ? "max-h-40 overflow-y-auto" : cut,
-      )}
-    >
-      <span ref={props.inner}>{props.text}</span>
+    <span className="flex">
+      {props.clipped && !props.open ? <span aria-hidden>…&nbsp;</span> : null}
+      <span
+        className={cn(
+          "flex min-w-0 flex-1 flex-col whitespace-pre-wrap",
+          props.open ? "max-h-40 overflow-y-auto" : cut,
+        )}
+      >
+        <span ref={props.inner}>{props.text}</span>
+      </span>
     </span>
   );
 }

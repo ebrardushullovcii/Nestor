@@ -23,10 +23,9 @@ const CLEAR_SPEECH = 0.9;
 function readCaption(
   chunk: LiveAudioChunkInput,
   { text, confidence = 1 }: Heard,
-  engine: { label: string; now: number; id: string | undefined },
+  engine: { label: string; now: number },
 ) {
   return {
-    ...(engine.id ? { utteranceId: engine.id } : {}),
     ...(confidence < CLEAR_SPEECH ? { unclear: true } : {}),
     chunk,
     text: cleanTranscript(text),
@@ -36,10 +35,13 @@ function readCaption(
 }
 
 interface CaptionEvents {
-  readonly append: (result: TranscribedChunk, skipQuestion: boolean) => void;
+  readonly append: (result: TranscribedChunk) => void;
   /** Their phrase so far, read again during a short pause. */
   readonly settled: (result: TranscribedChunk) => void;
-  readonly preview: (text: string) => void;
+  /** Their words so far. */
+  readonly hearing: (chunk: LiveAudioChunkInput, text: string) => void;
+  /** Nothing more comes of the open phrase. */
+  readonly stopped: () => void;
   readonly speaking: (active: boolean) => void;
   readonly delay: (delay: LiveCaptionDelay | null) => void;
   /** Sound arrives, but no words can be made out in it. */
@@ -50,36 +52,23 @@ interface CaptionEvents {
 
 export function createLiveCaptions(
   services: CaptionServices,
-  { append, settled, preview, speaking, ...events }: CaptionEvents,
+  { append, settled, hearing, speaking, stopped, ...events }: CaptionEvents,
 ) {
   const spell = vocabulary();
-  let open: { text: string; startedAt: string; heardAt: string } | undefined;
-  let answeredId: string | undefined;
   let finishing = false;
   function clear() {
-    preview("");
+    stopped();
     speaking(false);
-    open = undefined;
-    answeredId = undefined;
     for (const speaker of ["me", "them"] as const)
       services.emit({ type: "caption", speaker, text: "" });
   }
   const written = (chunk: LiveAudioChunkInput, text: string) =>
     chunk.endOfUtterance
       ? ""
-      : spell(services.settings().interviewTools.vocabulary, text);
-  /** Their words so far, and whether they belong to Answer now already. */
-  function hearThem(chunk: LiveAudioChunkInput, draft: string) {
-    const { startedAt, endedAt: heardAt } = chunk;
-    open = draft ? { text: draft, startedAt, heardAt } : undefined;
-    if (!chunk.endOfUtterance && !answeredId) preview(draft);
-  }
-  function endThem(result: TranscribedChunk) {
-    speaking(false);
-    if (!result.text) preview("");
-    append(result, finishing || !!answeredId);
-    answeredId = undefined;
-  }
+      : spell(
+          services.settings().interviewTools.vocabulary,
+          cleanTranscript(text) ?? "",
+        );
   const connection = captionConnection(services, {
     clear,
     events,
@@ -89,17 +78,16 @@ export function createLiveCaptions(
       if (heard.phase === "started") return them && speaking(true);
       const draft = written(chunk, heard.text);
       services.emit({ type: "caption", speaker, text: draft });
-      if (them) hearThem(chunk, draft);
+      if (them && !final && draft) hearing(chunk, draft);
       const pause = them && heard.phase === "settled";
       if (!final && !pause) return;
       const result = readCaption(chunk, heard, {
         label: engine.label,
         now: services.clock(),
-        id: them ? answeredId : undefined,
       });
-      if (!final) return finishing || answeredId ? undefined : settled(result);
-      if (them) endThem(result);
-      else append(result, finishing);
+      if (!final) return settled(result);
+      if (them) speaking(false);
+      append(result);
     },
   });
   return {
@@ -108,11 +96,6 @@ export function createLiveCaptions(
     push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
       if (!finishing && chunk.bytes.byteLength === 3072)
         connection.push(engine, chunk);
-    },
-    takeOpen() {
-      if (!open || answeredId) return null;
-      answeredId = services.newId();
-      return { ...open, utteranceId: answeredId };
     },
     finish() {
       finishing = true;

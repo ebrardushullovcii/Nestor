@@ -3,9 +3,10 @@
 // how smooth the open screen stays meanwhile. Also the sampler `perf --observe`
 // attaches to a running isolated-app instance.
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { desktopDir, requireDesktop, tempRoot } from "./common.mjs";
+import { desktopDir, requireDesktop } from "./common.mjs";
+import { createRunDir, removeRunDir } from "./disk-use.mjs";
 import { startPerfModel } from "./perf-model.mjs";
 import {
   countIpc,
@@ -50,6 +51,8 @@ export async function startReplicaSites(logDir) {
       windowsHide: true,
     },
   );
+  // On Ctrl+C the run exits before anything calls stop().
+  process.once("exit", () => child.kill());
   let output = "";
   const url = await new Promise((resolve, reject) => {
     const timer = setTimeout(
@@ -505,7 +508,7 @@ export async function measureLoad({
   appCopy,
   launch,
 }) {
-  const dataDir = mkdtempSync(path.join(tempRoot, `nestor-perf-load-${jobs}-`));
+  const dataDir = createRunDir(`perf-load-${jobs}`);
   const appDir = appCopy();
   const replica = await startReplicaSites(appDir);
   const model = await startPerfModel();
@@ -561,8 +564,8 @@ export async function measureLoad({
     await run?.app.close().catch(() => {});
     await model.close();
     await replica.stop();
-    rmSync(appDir, { recursive: true, force: true });
-    rmSync(dataDir, { recursive: true, force: true });
+    removeRunDir(appDir);
+    removeRunDir(dataDir);
   }
 }
 
@@ -651,7 +654,7 @@ function comparisonUrls(sitesUrl, _manifest, count) {
 export async function measureChromium(count, realUrls = null) {
   if (process.platform !== "win32")
     throw new Error("--chromium measures process trees on Windows only");
-  const logDir = mkdtempSync(path.join(tempRoot, "nestor-perf-sites-"));
+  const logDir = createRunDir("perf-sites");
   const replica = await startReplicaSites(logDir);
   const { chromium } = requireDesktop("playwright");
   // A server, so its root process is known for the process-tree reading.
@@ -695,7 +698,7 @@ export async function measureChromium(count, realUrls = null) {
     await browser.close();
     await server.close();
     await replica.stop();
-    rmSync(logDir, { recursive: true, force: true });
+    removeRunDir(logDir);
   }
 }
 
@@ -729,7 +732,7 @@ export async function measureNestorPages(
   realUrls,
   { seed, appCopy, launch },
 ) {
-  const dataDir = mkdtempSync(path.join(tempRoot, "nestor-perf-pages-"));
+  const dataDir = createRunDir("perf-pages");
   const appDir = appCopy();
   const replica = await startReplicaSites(appDir);
   let run;
@@ -767,8 +770,8 @@ export async function measureNestorPages(
   } finally {
     await run?.app.close().catch(() => {});
     await replica.stop();
-    rmSync(appDir, { recursive: true, force: true });
-    rmSync(dataDir, { recursive: true, force: true });
+    removeRunDir(appDir);
+    removeRunDir(dataDir);
   }
 }
 
@@ -833,7 +836,7 @@ export async function measureApplyRounds({
   appCopy,
   launch,
 }) {
-  const dataDir = mkdtempSync(path.join(tempRoot, "nestor-perf-rounds-"));
+  const dataDir = createRunDir("perf-rounds");
   const appDir = appCopy();
   const replica = await startReplicaSites(appDir);
   const model = await startPerfModel();
@@ -1034,8 +1037,8 @@ export async function measureApplyRounds({
     await run?.app.close().catch(() => {});
     await model.close();
     await replica.stop();
-    rmSync(appDir, { recursive: true, force: true });
-    rmSync(dataDir, { recursive: true, force: true });
+    removeRunDir(appDir);
+    removeRunDir(dataDir);
   }
 }
 

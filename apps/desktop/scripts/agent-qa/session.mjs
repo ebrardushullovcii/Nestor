@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { _electron as electron } from "playwright";
 import {
@@ -98,8 +98,13 @@ export async function createAgentSession({
             !survivors.some(isAlive) &&
             (!child || !isAlive(child.pid)) &&
             (!qa.sites || !isAlive(qa.sites.pid))
-          )
+          ) {
+            // The run's evidence stays; its copy of the build is not evidence.
+            await rm(build.appDir, { recursive: true, force: true }).catch(
+              (error) => errors.push(error),
+            );
             await lease.release();
+          }
           if (errors.length)
             throw new AggregateError(
               errors,

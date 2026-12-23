@@ -6,7 +6,7 @@ import type {
 } from "@nestor/contracts";
 import type { TabLabels } from "./meeting-observer";
 import { randomUUID } from "node:crypto";
-import { tabProblem } from "./meeting-problems";
+import { NoPicture } from "./meeting-words";
 import type { MeetingLink } from "./call-link";
 
 function normalize(
@@ -105,7 +105,26 @@ function wantsSignals(settings: LiveTabSettings) {
   );
 }
 
-export type TabView = Extract<LiveTabResponse, { type: "showing" }>;
+/**
+ * "Send only the shared screen" is a privacy choice, so its failures offer the
+ * whole tab and never send it unasked. An older Companion gives no reason and
+ * can't make that exception.
+ */
+function tabProblem(
+  reason: LiveTabFailure | undefined,
+  asked: { cropped: boolean; whole: boolean },
+) {
+  if (reason === "not-showing" || reason === "covered")
+    return new NoPicture(`tab-${reason}`);
+  if (asked.whole && !reason) return new NoPicture("tab-silent");
+  const cropped = asked.cropped && !asked.whole;
+  return new NoPicture(
+    `tab-${reason ?? (cropped ? "no-presentation" : "no-frame")}`,
+    cropped ? "whole-tab" : "reconnect",
+  );
+}
+
+type TabView = Extract<LiveTabResponse, { type: "showing" }>;
 interface TabEvents {
   read: (signal: TabLabels & LiveMeetingDetails) => void;
   audio: (samples: Float32Array) => void;
@@ -185,4 +204,20 @@ export function meetingTab(client: MeetingLink, events: TabEvents) {
       });
     },
   };
+}
+
+/** Takes a picture that goes nowhere, before the tab takes the place of a window. */
+export function tabWorks(client: MeetingLink, settings: LiveTabSettings) {
+  const ignore = () => undefined;
+  const tab = meetingTab(client, {
+    read: ignore,
+    audio: ignore,
+    showing: ignore,
+    disconnected: ignore,
+  });
+  tab.configure({ ...settings, paused: false });
+  return tab.capture({ sample: false, whole: true }).then(
+    () => true,
+    () => false,
+  );
 }

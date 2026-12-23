@@ -59,7 +59,7 @@ function CallPane(props: {
           {ENDING_NOTE}
         </LoadingNote>
       ) : null}
-      <CallProblem own={props.problem} />
+      <CallProblem aboveMeeting own={props.problem} />
       {notes ? <JobNotes session={session} close={close} /> : null}
       {/* Kept mounted, so a typed question and the reading place survive. */}
       <div className={notes ? "hidden" : "contents"}>

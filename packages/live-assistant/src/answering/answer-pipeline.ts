@@ -44,7 +44,7 @@ function newTurn(
   const kind =
     ask.windowImage || ask.trigger === "screenshot" ? "screenshot" : "image";
   return {
-    id: ask.replaces?.id ?? services.newId(),
+    id: services.newId(),
     sessionId: session.id,
     seq: 0,
     trigger: ask.trigger,
@@ -61,6 +61,8 @@ function newTurn(
       mimeType: image.mimeType,
       byteSize: image.bytes.byteLength,
     })),
+    ...(ask.missingPicture ? { missingPicture: ask.missingPicture } : {}),
+    ...(ask.update ? { update: true } : {}),
     model: model.model,
     reasoningEffort: model.reasoningEffort,
     createdAt: isoAt(services.clock()),
@@ -90,14 +92,12 @@ export function createAnswerPipeline(
     let version = retry.generation();
     const run = answerRun(
       services,
-      { turn, ask, model, session: open, replaces: ask.replaces },
+      { turn, ask, model, session: open },
       {
         session,
         history,
         shown(shown) {
           version = retry.generation();
-          // The one whose place it takes, if that is still being written.
-          streaming.get(shown.id)?.stop();
           services.store.insertTurn(shown);
           images.keep(shown.id, ask.images);
           streaming.set(shown.id, run);

@@ -1,3 +1,4 @@
+import type { LiveSightProblem } from "./events";
 import type { LiveInterview } from "./interview";
 import { z } from "zod";
 import { NonEmptyStringSchema } from "../base";
@@ -100,6 +101,10 @@ export interface LiveTurn {
   /** For a sent suggestion: whether the person edited it first. */
   readonly sentAs: "as_is" | "edited" | null;
   readonly attachments: ReadonlyArray<z.infer<typeof LiveAttachmentSchema>>;
+  /** They asked about the screen and no picture went along: why not. */
+  readonly missingPicture?: LiveSightProblem;
+  /** They went on after the answer before this one: this one adds to it. */
+  readonly update?: boolean;
   readonly answer: string;
   readonly status: LiveTurnStatus;
   readonly error: string | null;

@@ -11,6 +11,13 @@ export interface Utterance {
   readonly mixed?: boolean;
   /** Probably not English, so wait for a person before answering. */
   readonly unclear?: boolean;
+  /** What is left of a phrase of which the beginning was asked, or dismissed. */
+  readonly rest?: {
+    /** The beginning. */
+    readonly after: string;
+    /** The question it was in, in the words known now. None when dismissed. */
+    readonly asked?: string;
+  };
 }
 
 // Recognition and network queues can delay either result independently.
@@ -30,24 +37,28 @@ function attribution(speaker: Speaker) {
   return typeof speaker === "string" ? { speakerName: speaker } : speaker;
 }
 
-type Source = { speaker: Speaker; unclear?: boolean | undefined };
+interface Source {
+  readonly speaker?: Speaker;
+  readonly unclear?: boolean | undefined;
+  /** Of a phrase that is over. */
+  readonly utteranceId?: string | undefined;
+}
 
 /** Gives each of their phrases one id, from its first settled words to the end. */
 export function theirPhrases(
   services: LiveServices,
   onFinished: (utterance: Utterance) => void,
-  preview: (text: string) => void,
 ) {
   let id: string | undefined;
   const identify = () => (id ??= services.newId());
   const soFar = (
     chunk: LiveAudioChunkInput,
     text: string,
-    { speaker, unclear }: Source = { speaker: undefined },
+    { speaker, unclear, utteranceId = identify() }: Source = {},
   ): Utterance => ({
     ...attribution(speaker),
     ...(unclear ? { unclear } : {}),
-    utteranceId: identify(),
+    utteranceId,
     text,
     startedAt: chunk.startedAt,
     heardAt: chunk.endedAt,
@@ -55,16 +66,10 @@ export function theirPhrases(
   return {
     identify,
     soFar,
-    hear(chunk: LiveAudioChunkInput, text: string | null, source?: Source) {
-      if (chunk.speaker === "me") return;
-      const utterance = text ? soFar(chunk, text, source) : null;
-      id = undefined;
-      if (!utterance) return;
-      const manual = services.settings().questions.mode === "manual";
-      preview(manual ? utterance.text : "");
-      onFinished(utterance);
+    hear(chunk: LiveAudioChunkInput, text: string, source: Source) {
+      if (chunk.speaker === "them") onFinished(soFar(chunk, text, source));
     },
-    /** The phrase was used or dropped; the next one is new. */
+    /** The phrase is over; the next one is new. */
     stop() {
       id = undefined;
     },

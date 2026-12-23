@@ -114,6 +114,8 @@ export interface LiveMeetingOptions {
 interface LiveMeetingOffer {
   /** "Google Meet", never the page title, which can name people. */
   readonly title: string;
+  /** Not the meeting this call was connected to. */
+  readonly another?: boolean;
 }
 export interface LiveMeetingWindow {
   readonly token: string;
@@ -142,6 +144,12 @@ export interface LiveMeetingState extends LiveMeetingDetails {
   readonly note?: string;
 }
 
+/** What pressing Answer asks at this moment, and the card that shows it. */
+export interface LiveCurrentQuestion {
+  readonly text: string;
+  readonly card?: string;
+}
+
 /** What a window reads once before it applies events. */
 export interface LiveAssistantState {
   readonly meetingOptions?: LiveMeetingOptions;
@@ -165,8 +173,7 @@ export interface LiveAssistantState {
     panel?: "settings" | "end" | "notes";
   };
   readonly sound?: LiveSound;
-  readonly questionPreview?: string;
-  readonly pendingQuestion?: string;
+  readonly currentQuestion?: LiveCurrentQuestion | null;
   readonly checklists?: LiveChecklists;
   readonly draft?: LiveAnswerDraft | null;
   readonly browsing?: LiveInterviewBrief | null;
@@ -203,7 +210,7 @@ export type LiveAssistantEvent =
       readonly type: "problem";
       readonly message: string | null;
       readonly fix?: LiveScreenshotFix;
-      /** The question the picture was for, so a fix can send it again. */
+      /** For a picture that failed: its question, so a fix can send it again. */
       readonly question?: string;
     }
   /** A screenshot for the chat box of the window that receives it. Not sent yet. */
@@ -219,8 +226,10 @@ export type LiveAssistantEvent =
       readonly type: "toolbar";
       readonly layout: NonNullable<LiveAssistantState["toolbar"]>;
     }
-  | { readonly type: "pending-question"; readonly text: string }
-  | { readonly type: "question-preview"; readonly text: string }
+  | {
+      readonly type: "current-question";
+      readonly question: LiveCurrentQuestion | null;
+    }
   | { readonly type: "draft"; readonly draft: LiveAnswerDraft }
   | {
       readonly type: "prep-text";

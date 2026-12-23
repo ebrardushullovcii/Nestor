@@ -18,8 +18,7 @@ type LetterBridge = Pick<
   "getJobCoverLetter" | "saveJobCoverLetter" | "draftJobCoverLetter"
 >;
 
-const WRITE_FAILED =
-  "Job Finder couldn’t write the letter right now. Try again.";
+const WRITE_FAILED = "Job Finder couldn’t write the letter right now. Try again.";
 const SAVE_FAILED = "The letter wasn’t saved. Try again.";
 
 /** The calls this section needs, when the bridge has them. */

@@ -26,7 +26,8 @@ function restored(
   if (lines.some((text) => !text) || lines[0] === lines[1]) return;
   return voices.map((voice, i) => ({
     ...original,
-    utteranceId: services.newId(),
+    // The first keeps the phrase, and with it the card it may be on.
+    utteranceId: i ? services.newId() : original.utteranceId!,
     engine:
       original.engine +
       (voice.speakerName ? " · participant track" : " · separated"),
@@ -45,30 +46,36 @@ function restored(
 // mixed line rather than allowing a late result to reorder the conversation.
 export function overlapOutput(
   services: LiveServices,
-  publish: (result: TranscribedChunk, answered: boolean) => void,
+  /** Part of this phrase was asked already, so its voices stay together. */
+  answered: (utteranceId: string) => boolean,
+  publish: (result: TranscribedChunk, silent: boolean) => void,
 ) {
   let pending:
     | { flush: (silent: boolean) => void; done: Promise<void> }
     | undefined;
-  function append(original: TranscribedChunk, answered: boolean) {
+  function append(original: TranscribedChunk) {
     pending?.flush(false);
-    const { chunk } = original;
+    const { chunk, utteranceId = "" } = original;
     const meeting = services.meeting;
     if (
-      answered ||
+      answered(utteranceId) ||
       chunk.speaker !== "them" ||
       !enabled(services) ||
       !meeting?.overlap
     )
-      return publish(original, answered);
+      return publish(original, false);
     const names = meeting.overlapping?.(chunk.startedAt, chunk.endedAt);
-    if (!names) return publish(original, answered);
+    if (!names) return publish(original, false);
     const controller = new AbortController();
-    const fallback = { ...original, mixed: true };
+    const together = (silent: boolean) =>
+      publish(
+        answered(utteranceId) ? original : { ...original, mixed: true },
+        silent,
+      );
     function flush(silent: boolean) {
       pending = undefined;
       controller.abort();
-      publish(fallback, silent);
+      together(silent);
     }
     const done = meeting.overlap
       .recover(chunk, controller.signal, names)
@@ -77,8 +84,8 @@ export function overlapOutput(
         if (controller.signal.aborted) return;
         pending = undefined;
         const result = restored(services, original, voices);
-        if (result) for (const line of result) publish(line, false);
-        else publish(fallback, false);
+        if (!result || answered(utteranceId)) return together(false);
+        for (const line of result) publish(line, false);
       });
     pending = { flush, done };
   }

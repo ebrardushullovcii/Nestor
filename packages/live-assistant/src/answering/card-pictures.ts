@@ -98,7 +98,7 @@ export function cardPictures(
     refresh() {
       prune();
       const connected = !!services.meeting?.selected();
-      for (const [card, entry] of cards) {
+      for (const [card, entry] of [...cards]) {
         // The meeting shows something else by now.
         if (suggestions.find(card)?.passed) continue;
         if (!connected || (entry.found && !entry.found.images.length))

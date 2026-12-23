@@ -5,6 +5,9 @@ export const hasInterviewer = (
   session: Pick<LiveSession, "interview" | "job"> | null | undefined,
 ) => !!session?.job || (session?.interview ?? "general") !== "general";
 
+/** On a card or an answer: they went on after the one before it. */
+export const ADDED = "added to the last question";
+
 /** Who asked, in words: position and colour alone would not say it. */
 export function heardLabel(name: string | undefined, interviewer: boolean) {
   if (name) return name + " asked";

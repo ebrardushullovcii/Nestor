@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { dropOldBackup, keepBackup } from "./backup";
 
 /** Bump with a new step in MIGRATIONS; never edit a shipped step. */
 const MIGRATIONS: readonly string[] = [
@@ -63,11 +64,16 @@ const MIGRATIONS: readonly string[] = [
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     body TEXT NOT NULL
   );`,
+  `ALTER TABLE turns ADD COLUMN missing_picture TEXT;`,
+  `ALTER TABLE turns ADD COLUMN is_update INTEGER;`,
 ];
 
-function migrate(database: DatabaseSync): void {
+function migrate(database: DatabaseSync, filePath: string): void {
   const row = database.prepare("PRAGMA user_version").get();
   const version = Number(row?.user_version ?? 0);
+  if (version > 0 && version < MIGRATIONS.length)
+    keepBackup(database, filePath);
+  else dropOldBackup(filePath);
   for (let step = version; step < MIGRATIONS.length; step += 1) {
     database.exec("BEGIN IMMEDIATE");
     try {
@@ -90,7 +96,7 @@ export function openLiveAssistantDatabase(filePath: string): DatabaseSync {
     database.exec(
       "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
     );
-    migrate(database);
+    migrate(database, filePath);
     return database;
   } catch (error) {
     database.close();

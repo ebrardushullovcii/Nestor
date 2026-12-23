@@ -2,4 +2,6 @@
   publish = "."
   command = ""
   # Deploy only when the website changed, not on every app commit.
-  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- ."
+  # The live site compares a merge with the commit before it: the cached commit can be the
+  # pull request's own preview, which holds the same files and made Netlify skip the merge.
+  ignore = 'if [ "$CONTEXT" = production ]; then git diff --quiet HEAD^ HEAD -- .; else git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- .; fi'

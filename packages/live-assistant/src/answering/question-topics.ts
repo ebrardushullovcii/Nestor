@@ -1,8 +1,9 @@
-import { MAX_WAITING_QUESTIONS } from "./suggestions";
+import type { LiveSuggestion } from "@nestor/contracts";
 import type { OwnSpeech } from "../transcription/own-speech";
-import { leftOpen, soundsLikeRequest } from "../transcription/phrase-end";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
+import { samePhrase } from "./asked-phrases";
 import type { Intent } from "./question-intent";
+import { ANSWERED_WORDS, MAX_WAITING_QUESTIONS, OLD_MS } from "./suggestions";
 
 export interface Question extends Utterance {
   visual: boolean;
@@ -16,116 +17,167 @@ export interface Question extends Utterance {
 
 export type Topic = {
   speech: Question;
+  /** Everyone with words in it, by name where it is known. All can add to it. */
+  speakers: readonly (string | undefined)[];
   card: string | undefined;
   sent: boolean;
   incomplete: boolean;
 };
-/** Said in the same breath as the question before it, whatever it is. */
-const SAME_BREATH_MS = 3000;
 /** More than "sure, let me think": the person is answering, so the question is settled. */
 const ANSWERING_WORDS = 8;
 /** A long spoken answer can still be corrected. */
 const ANSWERING_MS = 180_000;
-/** A sentence cut off this soon after a question is still about it. */
-const CUT_OFF_MS = 8000;
+/** Until then, words can be about the question before them. */
+const RECENT_MS = 20_000;
+/** How long a set-up or cut-off sentence waits for the rest. */
+const UNFINISHED_MS = 60_000;
 
-export function combine(
-  speech: Utterance,
-  intent: Intent,
-  topic: Topic | null,
-): Question {
+/** The questions so far, newest first, and whose they are. */
+function topicList() {
+  let topics: Topic[] = [];
   return {
-    ...speech,
-    plain: soundsLikeRequest(speech.text) || !!topic?.speech.plain,
-    continued: !!topic,
-    update: !!topic?.sent || !!topic?.speech.update,
-    scope: intent.scope ?? topic?.speech.scope,
-    visual: intent.visual || !!topic?.speech.visual,
-    text: topic
-      ? (topic.speech.text + " " + speech.text).slice(-16000)
-      : speech.text,
+    all: () => topics,
+    newest: () => topics[0],
+    /** In the place of the questions it was joined to. A person has one. */
+    add(next: Topic, within: readonly (Topic | null | undefined)[]) {
+      const { speakers } = next;
+      const others = topics.filter((topic) => !within.includes(topic));
+      for (const topic of others)
+        topic.speakers = topic.speakers.filter((s) => !speakers.includes(s));
+      topics = [next, ...others.filter((topic) => topic.speakers.length)].slice(
+        0,
+        MAX_WAITING_QUESTIONS,
+      );
+      return next;
+    },
+    remove(over: readonly Topic[]) {
+      topics = topics.filter((topic) => !over.includes(topic));
+    },
+    of(speech: Utterance): Topic | null {
+      // The rest of a phrase is for the question its beginning was asked in.
+      if (speech.rest?.asked)
+        return topics.find((t) => samePhrase(t.speech, speech)) ?? null;
+      const { speakerName, mixed, heardAt } = speech;
+      // Two voices can be told apart after the next words were asked.
+      if (mixed)
+        return (
+          topics.slice(0, 1).find((t) => t.speech.heardAt <= heardAt) ?? null
+        );
+      const known = speakerName ? topics : topics.slice(0, 1);
+      return known.find((t) => t.speakers.includes(speakerName)) ?? null;
+    },
   };
 }
+type Topics = ReturnType<typeof topicList>;
 
-/** The rest of a sentence that was still open, with its beginning. */
-export function completed(speech: Utterance, prior: Topic | null): Utterance {
-  return prior?.incomplete && prior.speech.utteranceId !== speech.utteranceId
-    ? combine(speech, { kind: "continue", visual: false }, prior)
-    : speech;
-}
+const speakersIn = (speech: Utterance, within: readonly (Topic | null)[]) => [
+  ...new Set([
+    speech.speakerName,
+    ...within.flatMap((topic) => topic?.speakers ?? []),
+  ]),
+];
 
-/** "Imagine a slow service." is for the next question, not the last one. */
-const cutOffSoon = (kind: Intent["kind"], text: string, gap: number) =>
-  kind === "wait" && gap <= CUT_OFF_MS && leftOpen(text);
-
-export function belongs(
-  topic: Topic,
-  speech: Utterance,
-  { kind, answering }: Intent & { answering: boolean },
-) {
-  if (topic.incomplete) return kind === "continue" || kind === "wait";
-  // A whole question stands on its own. Joined to an older one it would be
-  // answered about the wrong thing, with the wrong picture.
-  const whole = soundsLikeRequest(speech.text);
-  const adds = !whole && kind === "continue";
-  // Only words that change the task reach a person who is already answering.
-  if (adds || answering) return adds;
-  const gap = speechGapMs(topic.speech, speech);
-  if (gap <= SAME_BREATH_MS) return !topic.sent || !whole;
-  return !topic.sent && !whole && cutOffSoon(kind, speech.text, gap);
-}
-
+/** How long what they said can still be added to. */
 export function questionTopics(own: OwnSpeech) {
-  // Keep a bounded recent question per identified speaker. A panelist
-  // may come back to their own question after another person interrupts.
-  let topics: Topic[] = [];
+  const topics = topicList();
   /** The person had begun answering it aloud when these words came. */
   const answering = ({ incomplete, speech }: Topic, next: Utterance) =>
     !incomplete && own.words(speech.heardAt, next.startedAt) >= ANSWERING_WORDS;
-  const recent = (speech: Utterance) => {
-    if (speech.mixed) return null;
-    const topic = speech.speakerName
-      ? topics.find((t) => t.speech.speakerName === speech.speakerName)
-      : topics[0]?.speech.speakerName
-        ? undefined
-        : topics[0];
-    if (!topic) return null;
-    const known = answering(topic, speech)
-      ? ANSWERING_MS
-      : topic.incomplete
-        ? 60000
-        : 20000;
-    return speechGapMs(topic.speech, speech) <= known ? topic : null;
-  };
+  /** The person answered at length, so whatever they left open is over. */
+  const settled = ({ incomplete, speech }: Topic, until?: string) =>
+    incomplete && own.words(speech.heardAt, until) >= ANSWERED_WORDS;
+  function patience(topic: Topic, speech: Utterance) {
+    if (answering(topic, speech)) return ANSWERING_MS;
+    return topic.incomplete ? UNFINISHED_MS : RECENT_MS;
+  }
   return {
-    recent,
     answering,
-    remember(speech: Question, card: string | undefined, incomplete: boolean) {
-      const topic = { speech, card, sent: !card && !incomplete, incomplete };
-      topics = [
-        topic,
-        ...topics.filter((t) => t.speech.speakerName !== speech.speakerName),
-      ].slice(0, MAX_WAITING_QUESTIONS);
+    recent(speech: Utterance) {
+      const topic = topics.of(speech);
+      if (!topic || speech.rest?.asked) return topic;
+      if (settled(topic, speech.startedAt)) return null;
+      return speechGapMs(topic.speech, speech) <= patience(topic, speech)
+        ? topic
+        : null;
+    },
+    /** Theirs, not asked yet and not finished on a card. */
+    waiting(now: number) {
+      const topic = topics.newest();
+      if (!topic || topic.sent || (topic.card && !topic.incomplete)) return;
+      const { incomplete, speech } = topic;
+      const age = now - Date.parse(speech.heardAt);
+      const answered = own.words(speech.heardAt) >= ANSWERED_WORDS;
+      return answered || age > (incomplete ? UNFINISHED_MS : OLD_MS)
+        ? undefined
+        : topic;
+    },
+    remember(
+      speech: Question,
+      { card, sent = false, incomplete = false }: Partial<Topic> = {},
+      joined: Topic | null = null,
+    ) {
+      const speakers = speakersIn(speech, [joined]);
+      topics.add({ speech, speakers, card, sent, incomplete }, [joined]);
+    },
+    ...answered(topics),
+  };
+}
+
+/** What becomes of a question once the person deals with it. */
+function answered(topics: Topics) {
+  const on = (card: string | undefined) =>
+    card ? topics.all().find((topic) => topic.card === card) : undefined;
+  return {
+    /** The question on this card. */
+    on: (card: string | undefined) => on(card)?.speech,
+    /** On its way out. It keeps its card until it is. */
+    asked(speech: Question, card: string | undefined) {
+      const within = topics
+        .all()
+        .filter((topic) => speech.text.includes(topic.speech.text));
+      const speakers = speakersIn(speech, within);
+      const topic = topics.add(
+        { speech, speakers, card, sent: true, incomplete: false },
+        within,
+      );
+      return {
+        /** They added to it, or it was asked with more: the newer one has all of it. */
+        followed: () => {
+          const next = topics.newest();
+          if (!next || next === topic) return false;
+          const { update, text } = next.speech;
+          return update || text.includes(topic.speech.text);
+        },
+        accepted: () => {
+          topic.card = undefined;
+        },
+        back: (again: string | undefined) => {
+          Object.assign(topic, { card: again, sent: false });
+        },
+      };
+    },
+    /** The rest of its phrase, too little to be asked again. */
+    completed: (speech: Utterance, text: string) => {
+      const topic = topics.all().find((t) => samePhrase(t.speech, speech));
+      if (topic) topic.speech = { ...topic.speech, text };
     },
     restore: (card: string) => {
-      const topic = topics[0];
-      if (topic) {
-        topic.sent = false;
-        topic.card = card;
-      }
+      const topic = topics.newest();
+      if (topic) Object.assign(topic, { card, sent: false });
     },
-    sent: (id: string) => {
-      const topic = topics.find((t) => t.card === id);
-      if (topic) {
-        topic.sent = true;
-        topic.card = undefined;
-      }
+    /** Also the one it was joined to. Returns what was never on the card. */
+    dismiss: (
+      { id, text }: Pick<LiveSuggestion, "id" | "text">,
+      joined?: Topic | null,
+    ) => {
+      const over = topics.all().filter((t) => t.card === id || t === joined);
+      topics.remove(over);
+      const more = over.find(({ speech }) => speech.text.startsWith(text));
+      const left = more?.speech.text.slice(text.length).trim();
+      return more && left
+        ? { ...more, speech: { ...more.speech, text: left } }
+        : undefined;
     },
-    dismiss: (id: string) => {
-      topics = topics.filter((t) => t.card !== id);
-    },
-    clear: () => {
-      topics = [];
-    },
+    clear: () => topics.remove(topics.all()),
   };
 }

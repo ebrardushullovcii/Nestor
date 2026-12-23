@@ -207,7 +207,7 @@ export function SettingsAiSpendSummary(props: {
 
   return (
     <article
-      className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-4"
+      className="grid min-w-0 gap-3 border-t border-(--border) pt-4"
       data-testid="settings-ai-spend-summary"
     >
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
@@ -238,7 +238,7 @@ export function SettingsAiSpendSummary(props: {
 
       {usage ? (
         <div className="grid min-w-0 gap-3">
-          <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+          <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-6 sm:*:col-span-2 sm:[&>:nth-child(n+4)]:col-span-3">
             <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
               <span className="text-xs text-muted-foreground">Today</span>
               <strong
@@ -356,7 +356,7 @@ export function SettingsAiSpendSummary(props: {
           >
             {/* Top-aligned, so a target's taller line never moves the
                 presets down. */}
-            <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+            <div className="grid min-w-0 items-start gap-x-6 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]">
               <div className="grid min-w-0 gap-0.5">
                 <span className="text-xs font-medium text-foreground">
                   Monthly budget target (optional)
@@ -543,7 +543,7 @@ export function SettingsAiSpendSummary(props: {
               ) : null}
               {billingUrl ? (
                 <a
-                  className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+                  className="inline-flex min-h-6 items-center text-xs font-medium text-primary underline-offset-2 hover:underline"
                   href={billingUrl}
                   rel="noreferrer"
                   target="_blank"
@@ -555,7 +555,7 @@ export function SettingsAiSpendSummary(props: {
           </div>
 
           <div
-            className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4"
+            className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3"
             data-testid="ai-stage-breakdown"
           >
             {usage.byStage.map((entry) => (

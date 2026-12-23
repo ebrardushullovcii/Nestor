@@ -6,17 +6,21 @@ import { Textarea } from "@renderer/components/ui/textarea";
 
 /** A waiting question being reworded before it is answered. */
 export function EditSuggestion(props: {
-  suggestion: LiveSuggestion;
+  suggestion: Pick<LiveSuggestion, "id" | "text">;
   onDone: () => void;
 }) {
-  const [original] = useState(props.suggestion.text);
+  const [original, setOriginal] = useState(props.suggestion.text);
   const [draft, setDraft] = useState(props.suggestion.text);
   const [problem, setProblem] = useState("");
   const send = () => {
     if (!draft.trim()) return;
     setProblem("");
     void window.nestor.liveAssistant
-      .sendSuggestion({ id: props.suggestion.id, question: draft })
+      .sendSuggestion({
+        id: props.suggestion.id,
+        question: draft,
+        heard: original,
+      })
       .then(props.onDone, () =>
         setProblem("Couldn’t send it. Your edit is still here. Try again."),
       );
@@ -41,7 +45,10 @@ export function EditSuggestion(props: {
             variant="link"
             size="xs"
             className="px-0"
-            onClick={() => setDraft(props.suggestion.text)}
+            onClick={() => {
+              setDraft(props.suggestion.text);
+              setOriginal(props.suggestion.text);
+            }}
           >
             Use the new wording
           </Button>

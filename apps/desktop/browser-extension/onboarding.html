@@ -13,89 +13,44 @@
         <img src="icons/logo.svg" alt="" />
         <div>
           <h1>Nestor Browser Companion</h1>
-          <p>
-            Lets Nestor work in this browser, with your sign-ins, and hand pages
-            back to you.
-          </p>
+          <p>Lets Nestor work in this browser, with your sign-ins, and hand pages back to you.</p>
         </div>
       </header>
 
       <section class="card">
         <div class="status-row">
           <h2 id="status-title">Looking for Nestor</h2>
-          <span id="status-badge" class="badge" data-tone="off"
-            >Looking for Nestor</span
-          >
+          <span id="status-badge" class="badge" data-tone="off">Looking for Nestor</span>
         </div>
-        <p id="status-detail" class="muted">
-          Open the Nestor app on this computer.
-        </p>
+        <p id="status-detail" class="muted">Open the Nestor app on this computer.</p>
       </section>
 
       <section class="card" id="pair-section">
         <h2>Connect to Nestor</h2>
         <ol class="steps">
           <li>Open <strong>Nestor</strong> on this computer.</li>
-          <li>
-            For meetings, open Live Assistant’s
-            <strong>Settings → Questions → Browser extension</strong> and press
-            <strong>Set it up</strong>. For Job Finder, open
-            <strong>Settings → App &amp; device</strong> and press
-            <strong>Connect selected browser</strong>.
-          </li>
-          <li>
-            Nestor connects by itself. If it doesn’t, type the code it shows
-            here.
-          </li>
+          <li>For meetings, open Live Assistant’s <strong>Settings → Questions → Browser extension</strong> and press <strong>Set it up</strong>. For Job Finder, open <strong>Settings → App &amp; device</strong> and press <strong>Connect selected browser</strong>.</li>
+          <li>Nestor connects by itself. If it doesn’t, type the code it shows here.</li>
         </ol>
         <form id="pair-form" class="inline" autocomplete="off">
-          <input
-            id="pair-code"
-            class="code"
-            type="text"
-            inputmode="text"
-            maxlength="9"
-            placeholder="XXXX-XXXX"
-            aria-label="Connection code"
-            spellcheck="false"
-          />
-          <button id="pair-button" class="primary" type="submit">
-            Connect
-          </button>
+          <input id="pair-code" class="code" type="text" inputmode="text" maxlength="9" placeholder="XXXX-XXXX" aria-label="Connection code" spellcheck="false" />
+          <button id="pair-button" class="primary" type="submit">Connect</button>
         </form>
         <p id="pair-message" class="message" hidden></p>
       </section>
 
       <section class="card done" id="done-section" hidden>
         <h2>You're set</h2>
-        <p>
-          Nestor knows this browser as
-          <strong id="done-browser">this browser</strong>. Job Finder tabs open
-          in the background, in a collapsed “Nestor” group.
-        </p>
-        <p>
-          In a call, Live Assistant asks whether to use your open meeting. To
-          let it see the meeting from behind other tabs, click the Nestor icon
-          on the meeting tab once.
-        </p>
-        <p>
-          Keep <strong>Developer mode</strong> on in your browser’s Extensions
-          page. Without it the browser turns Nestor off.
-        </p>
-        <p class="muted">
-          When Nestor needs you on a page, a card appears there with a Continue
-          button. To take over a tab yourself at any time, click the Nestor
-          button in the toolbar.
-        </p>
+        <p>Nestor knows this browser as <strong id="done-browser">this browser</strong>. Job Finder tabs open in the background, in a collapsed “Nestor” group.</p>
+        <p>In a call, Live Assistant asks whether to use your open meeting. To let it see the meeting from behind other tabs, click the Nestor icon on the meeting tab once.</p>
+        <p>Keep <strong>Developer mode</strong> on in your browser’s Extensions page. Without it the browser turns Nestor off.</p>
+        <p class="muted">When Nestor needs you on a page, a card appears there with a Continue button. To take over a tab yourself at any time, click the Nestor button in the toolbar.</p>
         <div class="actions">
           <button id="open-settings" type="button">Open settings</button>
         </div>
       </section>
 
-      <footer>
-        Nestor Browser Companion connects only to the Nestor app on this
-        computer (127.0.0.1).
-      </footer>
+      <footer>Nestor Browser Companion connects only to the Nestor app on this computer (127.0.0.1).</footer>
     </main>
     <script type="module" src="onboarding.js"></script>
   </body>

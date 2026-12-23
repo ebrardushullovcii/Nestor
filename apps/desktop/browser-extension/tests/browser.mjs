@@ -122,7 +122,7 @@ async function openCall(audio, app, everywhere) {
       );
       bridge.configure(settings);
     },
-    refused() {},
+    closed() {},
     ended() {
       disconnected = true;
     },
@@ -198,7 +198,7 @@ try {
   await page.goto("https://meet.google.com/abc-defg-hij");
   const browserCDP = await context.browser().newBrowserCDPSession();
   async function connect(audio = false, app = "Meet") {
-    await openCall(audio, app, [true]);
+    await openCall(audio, app, [true, true]);
     await clickToolbar();
   }
   // One button in Nestor and no toolbar click: pictures work while the meeting
@@ -223,6 +223,7 @@ try {
     await waitFor(() => showing.at(-1) === true, "Return was not reported");
     await sleep(600);
     await capture();
+    await checkPause(capture);
     // The toolbar click upgrades the same call, with nothing pressed in Nestor.
     await clickToolbar();
     await waitFor(
@@ -243,6 +244,50 @@ try {
         !(await worker.evaluate(() => chrome.offscreen.hasDocument())),
       "Tab capture survived the end of the call",
     );
+  }
+  // While paused, nothing is run in the meeting's page.
+  async function checkPause(capture) {
+    await worker.evaluate(() => {
+      const { scripting } = chrome;
+      const run = scripting.executeScript.bind(scripting);
+      globalThis.scripts = 0;
+      scripting.executeScript = (...args) => (
+        globalThis.scripts++,
+        run(...args)
+      );
+    });
+    const count = () => worker.evaluate(() => globalThis.scripts);
+    await waitFor(count, "The page is not looked at");
+    bridge.configure({ ...settings, paused: true });
+    await sleep(1200);
+    const before = await count();
+    await sleep(2500);
+    assert.equal(await count(), before, "Scripts run in the page while paused");
+    bridge.configure({ ...settings, paused: false });
+    await waitFor(
+      async () => (await count()) > before,
+      "The page is not looked at after the pause",
+    );
+    await capture();
+  }
+  // Zoom's pages before and after a call stay open, and are not the call.
+  async function checkStartPage() {
+    const discover = async () =>
+      (
+        await relay.rpc(browserId, "meeting.control", {
+          command: { type: "discover" },
+        })
+      ).counts.Zoom;
+    const zoom = await context.newPage();
+    await zoom.goto("https://app.zoom.us/j/81234567890");
+    assert.equal(await discover(), undefined);
+    await zoom.goto("https://app.zoom.us/wc/81234567890/join");
+    assert.equal(await discover(), 1);
+    // Where Zoom goes after they leave the call.
+    await zoom.goto("https://app.zoom.us/wc/leave?meetingNumber=81234567890");
+    assert.equal(await discover(), undefined);
+    await zoom.close();
+    await page.bringToFront();
   }
   async function clickToolbar() {
     const { targetInfos } = await browserCDP.send("Target.getTargets", {
@@ -281,8 +326,42 @@ try {
     await page.goto("https://meet.google.com/abc-defg-hij");
     packets.length = observations.length = showing.length = 0;
   }
+  // Its pictures stop but the call is still heard: a click brings both back.
+  async function checkBrokenPictures() {
+    const capture = () => bridge.capture(NOW);
+    const heard = async (reason) => {
+      const before = chunks;
+      await waitFor(() => chunks > before, reason);
+    };
+    const { targetInfos } = await browserCDP.send("Target.getTargets");
+    const { targetId } = targetInfos.find((i) =>
+      i.url.endsWith("/offscreen.html"),
+    );
+    const { sessionId } = await browserCDP.send("Target.attachToTarget", {
+      targetId,
+      flatten: false,
+    });
+    const expression = "Worker.prototype.postMessage = () => {}";
+    await browserCDP.send("Target.sendMessageToTarget", {
+      sessionId,
+      message: JSON.stringify({
+        id: 1,
+        method: "Runtime.evaluate",
+        params: { expression },
+      }),
+    });
+    await assert.rejects(capture, /sent no picture/);
+    assert.equal(disconnected, false, "No picture disconnected the tab");
+    await heard("No picture ended the sound");
+    connectedTab = undefined;
+    await clickToolbar();
+    await waitFor(() => connectedTab, "The click did not connect it anew");
+    await waitFor(capture, "No picture after the click");
+    await heard("No sound after the click");
+  }
   await checkWithoutClick();
   await checkLostMeeting();
+  await checkStartPage();
   await connect();
   const first = await waitFor(
     () => packets.find((i) => i.type === "signals"),
@@ -512,6 +591,7 @@ try {
   await sleep(600);
   assert.equal(disconnected, false, "A second click disconnected");
   assert.ok(await worker.evaluate(() => chrome.offscreen.hasDocument()));
+  await checkBrokenPictures();
   packets.length = 0;
   // No step in Nestor first: the call is still open, so the click is enough.
   disconnected = false;

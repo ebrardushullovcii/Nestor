@@ -105,12 +105,14 @@ export async function meetingCommand(request: JsonObject): Promise<JsonObject> {
 
 /**
  * The toolbar click during a call. It connects this meeting tab, or adds what
- * only a click allows to one already connected. More clicks change nothing:
- * people press again while it connects, and Nestor has the button to stop.
+ * only a click allows to one already connected. More clicks change nothing
+ * while it connects or works: people press again, and Nestor has the button to
+ * stop. Once it gives no pictures, a click connects it anew.
  */
 export function meetingClick(tabId: number, url: string | undefined): boolean {
   if (!armed) return false;
-  if (session?.tabId === tabId && session.mode === "stream") return true;
+  const same = session?.tabId === tabId && session.mode === "stream";
+  if (same && !session?.broken) return true;
   return attach(tabId, url, "stream");
 }
 
@@ -201,6 +203,7 @@ function reply(current: MeetingSession, message: Reply) {
   clearTimeout(current.captureTimer);
   current.pending = null;
   const live = message.type !== "failed";
+  current.broken = !live && message.reason === "no-frame";
   if (live !== !!current.live) {
     if (live) current.live = true;
     else delete current.live;
@@ -348,6 +351,7 @@ async function reportShowing(current: MeetingSession) {
 function look(changed = true) {
   const current = session;
   if (!current?.started || current.mode !== "visible") return;
+  if (current.settings?.paused) return;
   if (current.looks) {
     if (changed) current.looks = "again";
     return;

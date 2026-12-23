@@ -8,8 +8,8 @@ import type { CompanionRelay } from "../../services/browser/companion/companion-
 
 export interface MeetingLink {
   send(command: LiveTabCommand): void;
-  /** Lets go of the tab. The call can still connect another. */
-  close(): void;
+  /** Lets go of the tab, unless another took its place. The call can still connect one. */
+  close(): boolean;
   listen(receive: (data: LiveTabResponse) => void): void;
 }
 export type ConnectedTab = Omit<
@@ -22,10 +22,6 @@ export type WantedTab = Omit<
   Extract<LiveTabCommand, { type: "connect" }>,
   "type"
 >;
-export const wantedAgain = ({ meeting }: ConnectedTab): WantedTab => ({
-  lost: meeting ? { meeting } : {},
-});
-
 /**
  * The call's line to the paired browser, open from start to end. A meeting tab
  * connects when Nestor asks for it, or whenever the person clicks the Nestor
@@ -36,8 +32,8 @@ export function callLink(
   audio: boolean,
   events: {
     connected: (link: MeetingLink, tab: ConnectedTab) => void;
-    /** The tab went away before it was connected. */
-    refused: () => void;
+    /** The tab went away, connected or not yet. */
+    closed: () => void;
     /** The browser is gone, not only the tab. */
     ended: () => void;
   },
@@ -45,6 +41,8 @@ export function callLink(
   let listener: ((data: LiveTabResponse) => void) | undefined;
   let tab = 0;
   let closed = false;
+  /** A tab that connects before the browser heard this is one it lets go of. */
+  let lettingGo = 0;
   const channel = relay.openMeeting(randomUUID(), (value) => {
     if (closed) return;
     if (value === null) return end();
@@ -53,8 +51,8 @@ export function callLink(
     const { data } = parsed;
     if (data.type === "connected") connected(data);
     else if (data.type === "closed") {
-      if (listener) lost();
-      else events.refused();
+      lost();
+      events.closed();
     } else if (audio || !isSound(data)) listener?.(data);
   });
   function lost() {
@@ -62,7 +60,14 @@ export function callLink(
     listener = undefined;
     receive?.({ type: "closed" });
   }
+  async function letGo(command: LiveTabCommand) {
+    tab++;
+    listener = undefined;
+    lettingGo++;
+    await channel.send(command).finally(() => lettingGo--);
+  }
   function connected(info: ConnectedTab) {
+    if (lettingGo) return;
     // A click can replace the tab or add to it. The old link goes quiet.
     listener = undefined;
     const mine = ++tab;
@@ -72,12 +77,7 @@ export function callLink(
         send(command) {
           if (current()) void channel.send(command).catch(lost);
         },
-        close() {
-          if (!current()) return;
-          tab++;
-          listener = undefined;
-          void channel.send({ type: "release" }).catch(() => undefined);
-        },
+        close: () => current() && release(),
         listen(receive) {
           if (current()) listener = receive;
         },
@@ -85,14 +85,24 @@ export function callLink(
       info,
     );
   }
+  function release() {
+    void letGo({ type: "release" }).catch(() => undefined);
+    return true;
+  }
   function end() {
     if (closed) return;
     closed = true;
-    lost();
     events.ended();
+    lost();
   }
   return {
     ready: channel.send({ type: "arm", audio }),
+    /** The browser lets go of the tab, but still knows which one it was. */
+    hear(sound: boolean) {
+      audio = sound;
+      return letGo({ type: "arm", audio });
+    },
+    release,
     connect: (wanted: WantedTab) =>
       channel.send({ type: "connect", ...wanted }),
     close() {

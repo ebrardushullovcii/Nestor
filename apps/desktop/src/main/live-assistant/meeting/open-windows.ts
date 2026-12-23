@@ -1,0 +1,77 @@
+import type { LiveAudioApplication } from "@nestor/contracts";
+import {
+  meetingWindows,
+  MeetingUnavailable,
+  type MeetingTarget,
+} from "@nestor/os-integration";
+import { systemPreferences } from "electron";
+import { randomUUID } from "node:crypto";
+import { meetingHelper } from "./meeting-helper";
+import { NoPicture } from "./meeting-words";
+import { provider, windowOrder, windowRow } from "./window-details";
+
+/** Windows that look like a meeting, without asking for any permission. */
+export async function seenWindows() {
+  try {
+    return (await meetingWindows(meetingHelper(), true)).filter(provider);
+  } catch {
+    return [];
+  }
+}
+
+/** Meeting windows, best first. Asks for screen recording access if needed. */
+export async function askedWindows() {
+  const windows = await meetingWindows(meetingHelper()).catch(
+    (error: unknown) => {
+      throw new NoPicture(
+        error instanceof MeetingUnavailable ? error.problem : "unavailable",
+      );
+    },
+  );
+  return windows
+    .filter(provider)
+    .sort((a, b) => Number(!!a.floating) - Number(!!b.floating));
+}
+
+/** The same, without anyone asking: only where that is allowed already. */
+export async function allowedWindows() {
+  if (
+    process.platform === "darwin" &&
+    systemPreferences.getMediaAccessStatus("screen") !== "granted"
+  )
+    return [];
+  return askedWindows().catch(() => []);
+}
+
+/** Marks the apps that have a meeting open. */
+export async function withMeetings(apps: LiveAudioApplication[]) {
+  const matches = await seenWindows();
+  return apps.map((app) => {
+    const target = matches.find(({ appId }) => appId === app.id);
+    return target ? { ...app, suggestedFor: provider(target)! } : app;
+  });
+}
+
+/** The windows behind "Choose another". */
+export class WindowList {
+  private listed = new Map<string, MeetingTarget>();
+  async read() {
+    const { listed } = this;
+    const windows = await meetingWindows(meetingHelper());
+    if (listed !== this.listed) throw new Error("Call changed.");
+    listed.clear();
+    return windows
+      .map((target) => {
+        const token = randomUUID();
+        listed.set(token, target);
+        return windowRow(token, target);
+      })
+      .sort(windowOrder);
+  }
+  find(token: string) {
+    return this.listed.get(token);
+  }
+  clear() {
+    this.listed = new Map();
+  }
+}

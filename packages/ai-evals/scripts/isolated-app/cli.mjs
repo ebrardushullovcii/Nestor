@@ -8,6 +8,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -48,6 +49,7 @@ import {
   workRoot,
   writeState,
 } from "./common.mjs";
+import { clearOldRuns, runningCommands } from "./disk-use.mjs";
 import {
   prepareLiveProfile,
   assertLiveProfile,
@@ -135,7 +137,9 @@ async function build() {
 /**
  * macOS activates a regular app whenever it shows a window, even with showInactive.
  * An agent app (LSUIElement) does not, so instances run from an APFS clone of the
- * checkout's Electron.app marked as one. The clone is instant and shares disk blocks.
+ * checkout's Electron.app marked as one. The clone is instant and shares disk blocks,
+ * but keeps all 290 MB once that checkout is deleted. So this Mac has one per Electron
+ * version, not one per work folder.
  */
 function quietElectron() {
   const original = requireDesktop("electron");
@@ -150,17 +154,18 @@ function quietElectron() {
       "utf8",
     ),
   ).version;
-  const clone = path.join(
-    workRoot,
-    ".verify-state",
-    "_electron",
-    version,
+  const clones = path.join(os.homedir(), "Library/Caches/nestor-isolated-app");
+  const home = path.join(clones, version);
+  const executable = path.join(
+    home,
     "Electron.app",
+    path.relative(bundle, original),
   );
-  const executable = path.join(clone, path.relative(bundle, original));
   if (!existsSync(executable)) {
-    rmSync(path.dirname(clone), { recursive: true, force: true });
-    mkdirSync(path.dirname(clone), { recursive: true });
+    // Made aside, then renamed: a run starting now never finds half of one.
+    const making = `${home}-p${process.pid}`;
+    const clone = path.join(making, "Electron.app");
+    mkdirSync(making, { recursive: true });
     execFileSync("cp", ["-cR", bundle, clone]);
     execFileSync("plutil", [
       "-replace",
@@ -169,6 +174,18 @@ function quietElectron() {
       "true",
       path.join(clone, "Contents/Info.plist"),
     ]);
+    if (existsSync(executable)) rmSync(making, { recursive: true });
+    else {
+      rmSync(home, { recursive: true, force: true });
+      renameSync(making, home);
+    }
+    const running = runningCommands();
+    for (const name of readdirSync(clones))
+      if (
+        !name.startsWith(version) &&
+        !running.includes(path.join(clones, name))
+      )
+        rmSync(path.join(clones, name), { recursive: true, force: true });
   }
   return executable;
 }
@@ -249,6 +266,8 @@ async function up() {
       );
   }
 
+  const cleared = clearOldRuns();
+  if (cleared) console.log(cleared);
   ensureDirs();
   rmSync(path.join(stateDir, "app"), { recursive: true, force: true });
   for (const f of ["next-open.txt", "token"])

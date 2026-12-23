@@ -19,7 +19,10 @@ export function withPictures(
   if (!found) return ask;
   return found.images.length
     ? { ...ask, images: found.images, windowImage: true }
-    : { ...ask, missingImage: true };
+    : {
+        ...ask,
+        missingPicture: found.problem ?? { message: "No picture was taken." },
+      };
 }
 
 type Asked = Pick<Question, "utteranceId" | "heardAt" | "text" | "scope">;
@@ -27,6 +30,7 @@ type Meeting = NonNullable<LiveServices["meeting"]>;
 
 // A few questions can be waiting at once; older pictures are never used.
 const KEPT = 4;
+const OFF: LiveSightProblem = { message: "Screen questions are off." };
 const NOT_CONNECTED: LiveSightProblem = {
   message: "No meeting is connected.",
   fix: "choose-source",
@@ -64,6 +68,25 @@ async function shareStarts(meeting: Meeting, signal: AbortSignal) {
 export function questionPictures(services: LiveServices) {
   const early = new Map<string, Promise<Pictures>>();
   const enabled = () => services.settings().questions.screenQuestions;
+  async function find(asked: Asked, signal: AbortSignal): Promise<Pictures> {
+    const { meeting } = services;
+    if (!meeting?.selected()) return { images: [], problem: NOT_CONNECTED };
+    if (asked.scope === "sequence" || asked.scope === "unfolding") {
+      const unfolding = asked.scope === "unfolding";
+      const views = await meeting
+        .collect({ signal, unfolding })
+        .catch(() => undefined);
+      signal.throwIfAborted();
+      if (views?.length) return { images: views };
+    }
+    if (announcesShare(asked.text) && !meeting.sharing())
+      await shareStarts(meeting, signal);
+    else {
+      const first = await early.get(asked.utteranceId);
+      if (first?.images.length) return first;
+    }
+    return single(meeting, services.clock());
+  }
   return {
     enabled,
     /** They are sharing something and a picture of it would go through. */
@@ -81,24 +104,10 @@ export function questionPictures(services: LiveServices) {
       );
       for (const id of early.keys()) if (early.size > KEPT) early.delete(id);
     },
-    async take(asked: Asked, signal: AbortSignal): Promise<Pictures> {
-      const { meeting } = services;
-      if (!meeting?.selected()) return { images: [], problem: NOT_CONNECTED };
-      if (asked.scope === "sequence" || asked.scope === "unfolding") {
-        const unfolding = asked.scope === "unfolding";
-        const views = await meeting
-          .collect({ signal, unfolding })
-          .catch(() => undefined);
-        signal.throwIfAborted();
-        if (views?.length) return { images: views };
-      }
-      if (announcesShare(asked.text) && !meeting.sharing())
-        await shareStarts(meeting, signal);
-      else {
-        const first = await early.get(asked.utteranceId);
-        if (first?.images.length) return first;
-      }
-      return single(meeting, services.clock());
+    take: async (asked: Asked, signal: AbortSignal): Promise<Pictures> => {
+      const found = await find(asked, signal);
+      // Switched off while it was being taken.
+      return enabled() ? found : { images: [], problem: OFF };
     },
     wholeTab: () => {
       const { meeting } = services;

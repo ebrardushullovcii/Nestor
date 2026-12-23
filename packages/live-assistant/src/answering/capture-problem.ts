@@ -12,15 +12,17 @@ export class CaptureProblem extends Error {
   }
 }
 
+/** Shown until the next answer, or until the meeting can be seen again. */
 export function reportCapture(
   services: LiveServices,
   { message, fix }: LiveSightProblem,
-  { question, sent }: { question: string; sent?: boolean },
+  question: string,
 ) {
   services.emit({
     type: "problem",
-    message: sent ? "Answered without a picture. " + message : message,
-    ...(fix ? { fix, question } : {}),
+    message,
+    question,
+    ...(fix ? { fix } : {}),
   });
 }
 

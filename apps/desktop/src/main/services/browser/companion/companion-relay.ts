@@ -57,6 +57,18 @@ interface RelayOptions {
   placeOffer?: (offer: CompanionOffer | null) => void;
 }
 
+/** A fault in what listens to the browser is not a fault of the connection. */
+function heard(listener: () => void) {
+  try {
+    listener();
+  } catch (error) {
+    console.error(
+      "[Companion] Couldn’t use a message from the browser.",
+      error,
+    );
+  }
+}
+
 export class CompanionRelay {
   private server: Awaited<ReturnType<typeof serveCompanion>> | null = null;
   private reconnecting?: { browserId: string; until: number } | undefined;
@@ -85,14 +97,15 @@ export class CompanionRelay {
       if (this.connections.get(pinnedBrowserId) === connection)
         void request({ type: "stop" }).catch(() => undefined);
     };
+    const tell = (value: unknown) => heard(() => receive(value));
     this.meeting = {
       id,
       connection,
-      receive,
+      receive: tell,
       end: () => {
         close();
         // The whole line is gone, so the call opens a new one.
-        receive(null);
+        tell(null);
       },
     };
     return {
@@ -889,7 +902,7 @@ export class CompanionRelay {
       }
     }
     for (const listener of this.listeners.get(id) ?? [])
-      listener(event, params);
+      heard(() => listener(event, params));
   }
   onStatusChanged(listener: (status: CompanionStatus) => void) {
     this.changes.add(listener);

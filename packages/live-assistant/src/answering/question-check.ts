@@ -86,7 +86,9 @@ export async function classify(
   const { previous, speech, answering } = input;
   const fallback = () =>
     fallbackIntent(answering ? null : previous, speech, input);
-  if (!model || input.timeoutMs <= 0) return fallback();
+  // It can be over in the same moment, as when the person switches to Manual.
+  await Promise.resolve();
+  if (!model || input.timeoutMs <= 0 || signal.aborted) return fallback();
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel, { once: true });

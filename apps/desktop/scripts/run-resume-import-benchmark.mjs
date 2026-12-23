@@ -49,7 +49,7 @@ async function main() {
   const userDataDirectory = await mkdtemp(path.join(os.tmpdir(), 'nestor-resume-benchmark-'))
 
   const app = await electron.launch({
-    args: ['.'],
+    args: ['-r', './scripts/agent-qa/block-capture.cjs', '.'],
     cwd: desktopDir,
     env: {
       ...process.env,

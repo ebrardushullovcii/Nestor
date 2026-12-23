@@ -14,7 +14,7 @@ import {
   type Rectangle,
 } from "electron";
 import { meetingHelper } from "./meeting-helper";
-import { captureProblem, SCREEN_ACCESS } from "./meeting-problems";
+import { NoPicture, SCREEN_ACCESS } from "./meeting-words";
 
 const MAX_EDGE = 1920;
 
@@ -24,10 +24,12 @@ const picture = (name: string, bytes: Uint8Array): LiveImageInput => ({
   bytes,
 });
 
-/** A picture of the meeting's window, or why not in words. */
+/** A picture of the meeting's window, or why not. */
 export function windowImage(target: MeetingTarget) {
   return meetingImage(meetingHelper(), target).catch((error: unknown) => {
-    throw captureProblem(error);
+    throw new NoPicture(
+      error instanceof MeetingUnavailable ? error.problem : "unavailable",
+    );
   });
 }
 
@@ -59,7 +61,15 @@ async function readDisplay({ id, size, scaleFactor }: Display) {
 }
 
 /** Without the helper: the whole display, with Nestor's windows left out of it. */
-async function wholeDisplay(display: Display) {
+function wholeDisplay(display: Display) {
+  // One after the other: each shows Nestor's windows again when it is done.
+  const read = reading.then(() => hiddenRead(display));
+  reading = read.catch(() => undefined);
+  return read;
+}
+let reading: Promise<unknown> = Promise.resolve();
+
+async function hiddenRead(display: Display) {
   const exposed = BrowserWindow.getAllWindows().filter(
     (window) => window.isVisible() && !window.isContentProtected(),
   );

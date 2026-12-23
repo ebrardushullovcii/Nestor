@@ -24,35 +24,18 @@ export class CompanionConnection {
     return new Promise<Params>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.requests.delete(id);
-        if (
-          typeof params?.tabId === "number" &&
-          this.socket.readyState === this.socket.OPEN
-        ) {
-          this.socket.send(
-            JSON.stringify({ type: "rpc_cancel", id }),
-            () => undefined,
-          );
+        if (typeof params?.tabId === "number" && this.socket.readyState === this.socket.OPEN) {
+          this.socket.send(JSON.stringify({ type: "rpc_cancel", id }), () => undefined);
         }
         if (method === "tabs.create" && params?.group !== false)
           this.abandonedCreates.add(id);
         // The operation name and integer IDs are enough to locate a stall.
         // Never include a page URL, script, form contents or command payload.
-        const operation =
-          method === "debugger.sendCommand" &&
-          typeof params?.method === "string"
-            ? params.method
-            : method;
-        const tab =
-          typeof params?.tabId === "number" ? ", tab " + params.tabId : "";
+        const operation = method === "debugger.sendCommand" && typeof params?.method === "string"
+          ? params.method : method;
+        const tab = typeof params?.tabId === "number" ? ", tab " + params.tabId : "";
         const error = new Error(
-          "The paired browser did not respond. " +
-            operation +
-            " (request " +
-            id +
-            tab +
-            ", " +
-            timeoutMs +
-            " ms).",
+          "The paired browser did not respond. " + operation + " (request " + id + tab + ", " + timeoutMs + " ms).",
         );
         error.name = "CompanionRpcTimeout";
         reject(error);
@@ -79,20 +62,12 @@ export class CompanionConnection {
     if (typeof message.id !== "number") return;
     const pending = this.requests.get(message.id);
     if (!pending) {
-      if (
-        this.abandonedCreates.delete(message.id) &&
-        isObject(message.result) &&
-        message.result.guardedDiscard === true &&
-        typeof message.result.tabId === "number"
-      ) {
+      if (this.abandonedCreates.delete(message.id) && isObject(message.result)
+        && message.result.guardedDiscard === true && typeof message.result.tabId === "number") {
         // Only the extension can tell if the tab is still ours and inactive.
         const tabId = message.result.tabId;
-        void this.request("tabs.remove", { tabId, ifUnclaimed: true }).catch(
-          () =>
-            console.warn(
-              "[Desktop] Could not reconcile late browser tab",
-              tabId,
-            ),
+        void this.request("tabs.remove", {tabId, ifUnclaimed:true}).catch(() =>
+          console.warn("[Desktop] Could not reconcile late browser tab", tabId),
         );
       }
       return;

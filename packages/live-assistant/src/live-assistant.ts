@@ -185,8 +185,13 @@ function endCall(
     const id = session.current()?.id;
     if (!id) return;
     session.context.compaction?.pause(true);
-    pipelines.flow.pause();
-    await pipelines.audio.finish(finishCapture);
+    try {
+      await pipelines.audio.finish(finishCapture);
+    } catch (error) {
+      // The call goes on.
+      session.context.compaction?.pause(session.current()?.status !== "active");
+      throw error;
+    }
     if (session.current()?.id === id) stop()?.(id);
   };
 }

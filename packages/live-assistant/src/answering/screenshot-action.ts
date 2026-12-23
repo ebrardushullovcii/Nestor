@@ -14,26 +14,31 @@ export function screenshotAction(
     answers,
     capture,
     reserve,
-    spoken,
     answered,
   }: {
     answers: AnswerPipeline;
     capture: (from: ScreenshotFrom) => Promise<LiveImageInput>;
-    reserve: () => { current(): boolean; release(): void };
-    spoken: () => string;
-    /** A whole-tab picture answers the card whose first try failed. */
+    /** Holds what they are asking now, which goes along unless a text is given. */
+    reserve: (given: string) => {
+      readonly question: string;
+      settle(): void;
+      current(): boolean;
+      release(): void;
+    };
+    /** A picture for a question that was sent before answers its card. */
     answered: (question: string) => void;
   },
 ): LiveAssistant["screenshotAndAnswer"] {
   return async (question, from = "screen") => {
     if (!session.current()) throw new Error("Start a call first.");
     services.emit({ type: "problem", message: null });
-    const prompt = question.trim() || spoken();
-    const request = reserve();
+    const given = question.trim();
+    const request = reserve(given);
+    const prompt = given || request.question;
     const epoch = session.epoch();
     const failed = (error: unknown): never => {
       if (epoch === session.epoch())
-        reportCapture(services, sightProblem(error), { question: prompt });
+        reportCapture(services, sightProblem(error), prompt);
       throw error;
     };
     try {
@@ -45,7 +50,7 @@ export function screenshotAction(
       return answers
         .ask(
           { trigger: "screenshot", question: prompt, images: [image] },
-          () => (from === "whole-tab" ? answered(prompt) : undefined),
+          () => (given ? answered(given) : request.settle()),
         )
         .catch(failed);
     } catch (error) {

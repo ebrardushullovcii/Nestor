@@ -1,5 +1,6 @@
 import { closingInvitation } from "./question-parts";
 import {
+  asksBefore,
   beginsRequest,
   leftOpen,
   soundsLikeRequest,
@@ -30,6 +31,7 @@ const sharedReference =
 const announcement =
   /\b(?:shar(?:e|ing)|present(?:ing)?)(?: you)?(?: my| the| this| a)? (?:entire |whole )?(?:screen|window|tab|slides?|desktop|code|editor|ide|browser)\b/i;
 
+export const isSmallTalk = (text: string) => filler.test(text.trim());
 export const announcesShare = (text: string) => announcement.test(text);
 
 function needsVisual(text: string, sharing: boolean): boolean {
@@ -53,7 +55,7 @@ export function localIntent(
   const text = speech.text.trim();
   if (closingInvitation(text)) return { kind: "new", visual: false };
   const visual = needsVisual(text, sharing);
-  if (filler.test(text)) return { kind: "ignore", visual: false };
+  if (isSmallTalk(text)) return { kind: "ignore", visual: false };
   if (previous && linked(previous.text, text))
     return { kind: "continue", visual };
   if (leftOpen(text)) return { kind: "wait", visual };
@@ -127,12 +129,14 @@ export function fallbackIntent(
  * Plainly a request, so nothing has to confirm it first. "Let's say a customer
  * calls" can be for the question before it or for the next one.
  */
-export const plainRequest = (
+export function plainRequest(
   { kind }: Intent,
-  { text, unclear, mixed }: Utterance,
+  { text, unclear, mixed, rest }: Utterance,
   open: boolean,
-) =>
-  (kind === "new" ||
-    (open && kind === "continue" && !setupLead.test(text.trim()))) &&
-  !unclear &&
-  !mixed;
+) {
+  // Its beginning was asked already.
+  if (rest?.asked) return true;
+  if (unclear || mixed) return false;
+  if (kind === "continue") return open && !setupLead.test(text.trim());
+  return kind === "new" || (kind === "wait" && asksBefore(text));
+}

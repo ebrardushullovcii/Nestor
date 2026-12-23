@@ -2,7 +2,7 @@ import type { LiveServices } from "../live-services";
 import { leftOpen } from "../transcription/phrase-end";
 import type { Utterance } from "../transcription/their-phrases";
 import type { Intent } from "./question-intent";
-import type { Question, questionTopics, Topic } from "./question-topics";
+import type { Question, Topic } from "./question-topics";
 import { isLate } from "./suggestions";
 import type { visualQuestion } from "./visual-question";
 
@@ -16,96 +16,86 @@ export interface EarlyCard {
 
 interface Deps {
   readonly image: ReturnType<typeof visualQuestion>;
-  readonly topics: ReturnType<typeof questionTopics>;
   /** Puts a question on a card, or updates the card it is on. */
   readonly put: (question: Question, card: string | undefined) => string;
   readonly read: (speech: Utterance, intent: Intent) => Omit<EarlyCard, "card">;
-  /** The words so far are on a card, so nothing else has to show them. */
-  readonly onEarly: () => void;
 }
 
 /** After this long in a phrase that is still open they have gone on. */
 const PAUSE_MS = 1000;
 
-const wordsOf = (text: string) => text.trim().split(/\s+/);
-/** The recognizer may change the last word when more follows. */
-const NEW_WORDS = 2;
-
-/** What they said after the words the person used, or null. */
-function laterThan(used: Utterance | undefined, speech: Utterance) {
-  if (used?.utteranceId !== speech.utteranceId) return speech;
-  const later = wordsOf(speech.text).slice(wordsOf(used.text).length);
-  if (later.length < NEW_WORDS) return null;
-  return { ...speech, text: later.join(" "), startedAt: used.heardAt };
-}
+/** A question of its own, which may have come from Manual without a card. */
+const waits = (topic: Topic | null): topic is Topic =>
+  !!topic && (!!topic.card || (!topic.sent && !topic.incomplete));
 
 /**
  * The question shown at their first pause, before it is certain they are done.
- * If they go on, the same card grows. If the person used it meanwhile, only the
- * words that came after it still count.
+ * If they go on, the same card grows.
  */
 export function earlyCards(services: LiveServices, deps: Deps) {
-  const { image, topics, put } = deps;
+  const { image, put } = deps;
   let shown: EarlyCard | undefined;
-  let used: Utterance | undefined;
   const of = (speech: Utterance) =>
     shown?.speech.utteranceId === speech.utteranceId ? shown : undefined;
-  /** Answered or dismissed while the phrase was still open. */
-  function use(id: string) {
-    if (shown?.card !== id) return;
-    const { question, speech } = shown;
-    used = speech;
-    shown = undefined;
-    return question;
-  }
   function withdraw() {
     if (!shown) return;
     const { card, topic } = shown;
     shown = undefined;
-    if (topic?.card === card) image.card(topic.speech, card);
+    if (waits(topic)) giveBack(topic, card);
     else image.withdraw(card);
+  }
+  /** The question this card had before they went on. */
+  function giveBack(topic: Topic, card: string) {
+    topic.card = image.card(topic.speech, card);
+  }
+  function place(
+    { question, topic }: Omit<EarlyCard, "card" | "speech">,
+    prior?: EarlyCard,
+  ) {
+    const own = topic?.card;
+    if (!prior) return put(question, own);
+    if (prior.topic !== topic && waits(prior.topic)) {
+      // It is a question of its own after all: the one before keeps its card.
+      giveBack(prior.topic, prior.card);
+      return put(question, own);
+    }
+    // One question, one card: the one it was added to can have its own again.
+    if (own && own !== prior.card) image.withdraw(prior.card);
+    return put(question, own ?? prior.card);
   }
   return {
     current: () => shown,
-    withdraw,
     show(speech: Utterance, intent: Intent) {
       const sure = !speech.unclear && !speech.mixed && !leftOpen(speech.text);
       if (!sure || isLate(services, speech, PAUSE_MS)) return;
       if (intent.kind === "ignore" || intent.kind === "wait") return;
       const next = deps.read(speech, intent);
-      const card = put(next.question, of(speech)?.card ?? next.topic?.card);
+      const card = place(next, of(speech));
       shown = { ...next, card };
-      deps.onEarly();
     },
     /** They finished: its card, brought up to date. */
-    finish(speech: Utterance, next: Question) {
+    finish(speech: Utterance, next: Question, topic: Topic | null) {
       const early = of(speech);
       if (!early) return;
       shown = undefined;
       const { question, card } = early;
       const same = question.text === next.text;
-      return same && question.visual === next.visual ? card : put(next, card);
+      if (same && question.visual === next.visual) return card;
+      return place({ question: next, topic }, early);
     },
     /** It was no question after all, or a person has to look at it first. */
     drop(speech: Utterance) {
       if (of(speech)) withdraw();
     },
-    /** Words the person already answered are not asked again. */
-    unused: (hear: (speech: Utterance) => void) => (speech: Utterance) => {
-      const rest = laterThan(used, speech);
-      if (rest) hear(rest);
-    },
-    sent: (id: string) => {
-      const question = use(id);
-      if (question) topics.remember(question, undefined, false);
-      else topics.sent(id);
-    },
-    dismiss: (id: string) => {
-      use(id);
-      topics.dismiss(id);
+    /** Answered or dismissed while they are still in that phrase. */
+    take(id: string | undefined) {
+      if (!shown || shown.card !== id) return;
+      const taken = shown;
+      shown = undefined;
+      return taken;
     },
     clear() {
-      shown = used = undefined;
+      shown = undefined;
     },
   };
 }

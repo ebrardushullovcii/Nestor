@@ -217,10 +217,7 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
       detail:
         "The send result is unconfirmed. Check the employer site before retrying.",
       action: "Check",
-      to: shortlistedViewHref({
-        tab: "approved",
-        shortlistStatus: "uncertain",
-      }),
+      to: shortlistedViewHref({ tab: "approved", shortlistStatus: "uncertain" }),
     });
 
   for (const [tab, count] of [
@@ -316,10 +313,7 @@ function appendShortlistedSteps(steps: NextStep[], summary: HomeSummary): void {
       text: `Review ${plural(approvedFailed, "approved job")} that Apply couldn’t finish`,
       detail: "Check what went wrong before trying again.",
       action: "Review",
-      to: shortlistedViewHref({
-        tab: "approved",
-        shortlistStatus: "apply_failed",
-      }),
+      to: shortlistedViewHref({ tab: "approved", shortlistStatus: "apply_failed" }),
     });
 
   if (onDemand > 0)
@@ -541,7 +535,8 @@ export function nextSteps(
       action: "Open Find jobs",
       to: JOB_FINDER_ROUTE_PATHS.discovery,
     });
-  } else if (pendingFit > 0)
+  }
+  else if (pendingFit > 0)
     steps.push({
       id: "fit-pending",
       text: `${plural(pendingFit, "found job")} still ${pendingFit === 1 ? "needs" : "need"} a fit score`,
@@ -668,11 +663,7 @@ export function nextSteps(
       text: `Check ${plural(summary.unconfirmed, "unconfirmed send")}`,
       detail: "Review the receipt before retrying.",
       action: "Check",
-      to: applicationsViewHref({
-        activity: "unconfirmed",
-        layout: "list",
-        sort: "recent",
-      }),
+      to: applicationsViewHref({ activity: "unconfirmed", layout: "list", sort: "recent" }),
     });
   }
   if (summary.readyToApply > 0)
@@ -856,9 +847,7 @@ export function HomeScreen() {
                     ) : (
                       <MailCheck aria-hidden />
                     )}
-                    {replyCheck.isRunning
-                      ? "Checking replies…"
-                      : "Check replies"}
+                    {replyCheck.isRunning ? "Checking replies…" : "Check replies"}
                   </Button>
                 </HintTip>
               ) : null}
@@ -874,8 +863,7 @@ export function HomeScreen() {
         }
         description={
           showHighlights
-            ? highlights.map(({ text }) => text).join(" · ") ||
-              "No follow-ups due"
+            ? highlights.map(({ text }) => text).join(" · ") || "No follow-ups due"
             : describeApply(summary, needsYouBadge)
         }
         descriptionNode={
@@ -961,9 +949,7 @@ export function describeApply(summary: HomeSummary, badgeCount = 0): string {
     working > 0
       ? `Apply is working on ${plural(working, "application")}`
       : null,
-    badgeCount > 0
-      ? `${plural(badgeCount, "item")} waiting in Needs you`
-      : null,
+    badgeCount > 0 ? `${plural(badgeCount, "item")} waiting in Needs you` : null,
     needsYou > 0
       ? `${plural(needsYou, "paused application")}${badgeCount ? "" : " in Needs you"}`
       : null,
@@ -1064,13 +1050,8 @@ function HomeDashboard(props: {
                   // counts each logged reply on the day it arrived, and says
                   // so, so the two never read as the same number.
                   <>
-                    <HintTip
-                      content={`Of applications sent in the last ${HOME_RECENT_DAYS} days, the share with a recorded reply, assessment, interview, offer or rejection. Each application counts once.`}
-                    >
-                      <span
-                        tabIndex={0}
-                        className="rounded-(--radius-small) tabular-nums focus-ring"
-                      >
+                    <HintTip content={`Of applications sent in the last ${HOME_RECENT_DAYS} days, the share with a recorded reply, assessment, interview, offer or rejection. Each application counts once.`}>
+                      <span tabIndex={0} className="rounded-(--radius-small) tabular-nums focus-ring">
                         <strong className="text-foreground">
                           {formatHomePercent(heardBack, sentRecently)}
                         </strong>{" "}
@@ -1124,11 +1105,7 @@ function HomeDashboard(props: {
               const otherSteps = queue.filter((step) => !isNeedsYouStep(step));
               const orderedQueue = [...needsYouSteps, ...otherSteps];
               const needsYouApplications =
-                Math.max(
-                  0,
-                  summary.applyWaiting.needsYou -
-                    (summary.applyWaiting.parked ?? 0),
-                ) +
+                Math.max(0, summary.applyWaiting.needsYou - (summary.applyWaiting.parked ?? 0)) +
                 summary.applyWaiting.ready +
                 (summary.unconfirmed ?? 0);
               const subtitleParts = [
@@ -1238,10 +1215,7 @@ function HomeDashboard(props: {
                           >
                             <ul className="grid min-w-0">
                               {otherSteps.map((step, index) =>
-                                renderStepRow(
-                                  step,
-                                  needsYouSteps.length + index,
-                                ),
+                                renderStepRow(step, needsYouSteps.length + index),
                               )}
                             </ul>
                           </Disclosure>
@@ -1276,12 +1250,14 @@ function HomeDashboard(props: {
               changes={summary.recentChanges ?? []}
               navigate={navigate}
             />
-            <section aria-labelledby="home-upcoming" className={PANEL}>
+            <section
+              aria-labelledby="home-upcoming"
+              className={PANEL}
+            >
               <UpcomingHeader
                 awaitingOutcome={
-                  summary.upcoming.filter(
-                    (item) => Date.parse(item.at) < Date.now(),
-                  ).length
+                  summary.upcoming.filter((item) => Date.parse(item.at) < Date.now())
+                    .length
                 }
                 interviews={summary.interviewsThisWeek}
               />
@@ -1640,8 +1616,9 @@ function FirstRunHome(props: {
       >
         <ChartColumn aria-hidden className="mt-0.5 size-4 shrink-0" />
         <p className="min-w-0">
-          After your first application, this shows what you sent this week, how
-          many employers answered, and your assessments, interviews and offers.
+          After your first application, this shows what you sent this week,
+          how many employers answered, and your assessments, interviews and
+          offers.
         </p>
       </section>
     </div>
@@ -1764,7 +1741,7 @@ function UpcomingHeader({
         ) : null}
         {awaitingOutcome > 0 ? (
           <Link
-            className="inline-flex min-h-6 items-center rounded-(--radius-small) bg-(--surface-panel) px-1.5 text-(length:--text-small) tabular-nums text-foreground-soft hover:text-foreground hover:underline focus-ring"
+            className="inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) tabular-nums text-foreground-soft hover:text-foreground hover:underline focus-ring"
             to={JOB_FINDER_ROUTE_PATHS.schedule}
           >
             {awaitingOutcome.toLocaleString()} awaiting outcome

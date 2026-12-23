@@ -39,6 +39,7 @@ interface AnswerPromptInput {
   readonly missingImage?: boolean | undefined;
   readonly mayLook?: boolean | undefined;
   readonly mayDecline?: boolean | undefined;
+  readonly update?: boolean | undefined;
   readonly tools?: { closingQuestions: boolean };
   readonly session: LiveSession;
   readonly instructions: string;
@@ -83,8 +84,18 @@ function systemPrompt(input: AnswerPromptInput): string {
   return parts.join("\n\n");
 }
 
+/** Only when the answer it adds to is finished, so the model can see it. */
+function additionHint({ update, history, question }: AnswerPromptInput) {
+  const last = history.at(-1)?.turn;
+  return update && last?.question && question.startsWith(last.question)
+    ? [
+        "They went on with the question you just answered. I still have that answer in front of me and may be saying it. Give only what the new words add or change, so it can be said right after it. If that answer no longer fits, give the whole answer again.",
+      ]
+    : [];
+}
+
 function questionHints(input: AnswerPromptInput): string {
-  const hints: string[] = [];
+  const hints = additionHint(input);
   const count = input.tools ? questionParts(input.question).length : 0;
   if (count > 1) hints.push("Check all " + count + " explicit parts.");
   if (input.missingImage)

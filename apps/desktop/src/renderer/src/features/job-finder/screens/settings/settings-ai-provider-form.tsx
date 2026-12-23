@@ -129,6 +129,12 @@ export function SettingsAiProviderForm({
   const activeKeyInfo = keyStatusLabel(state, draft.providerId, draft.model);
   const hasPendingApiKey = Boolean(apiKeyInput.trim());
   const hasUnsavedChanges = dirty || hasPendingApiKey;
+  const saveSettingsDisabledReason =
+    hasPendingApiKey && !state.encryptionAvailable
+      ? "OS keychain encryption is unavailable here, so API keys cannot be saved in-app."
+      : !hasUnsavedChanges
+        ? "Make a provider, model, or API key change to enable saving."
+        : undefined;
   const normalizedDraftModel = draft.model.trim().toLowerCase();
   const isFreePromoModel =
     normalizedDraftModel.endsWith("-free") ||
@@ -145,7 +151,7 @@ export function SettingsAiProviderForm({
 
   return (
     <article
-      className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-4"
+      className="grid min-w-0 gap-3 border-t border-(--border) pt-4"
       data-testid="settings-ai-provider-form"
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -339,7 +345,7 @@ export function SettingsAiProviderForm({
             </label>
             {activePreset.billingUrl ? (
               <a
-                className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+                className="inline-flex min-h-6 items-center text-xs font-medium text-primary underline-offset-2 hover:underline"
                 href={activePreset.billingUrl}
                 rel="noreferrer"
                 target="_blank"
@@ -393,7 +399,7 @@ export function SettingsAiProviderForm({
           ) : (
             <p className="text-xs text-muted-foreground">
               Keys are encrypted with your OS keychain and never written to
-              SQLite or logs.
+              the local database or logs.
             </p>
           )}
         </div>
@@ -407,8 +413,7 @@ export function SettingsAiProviderForm({
       />
 
       <div
-        className="flex min-w-0 flex-wrap items-center gap-2 border-t border-(--surface-panel-border) pt-3"
-        data-settings-commit-row=""
+        className="flex min-w-0 flex-wrap items-center gap-2 border-t border-(--border) pt-3"
       >
         <Button
           size="sm"
@@ -418,6 +423,7 @@ export function SettingsAiProviderForm({
             (hasPendingApiKey && !state.encryptionAvailable)
           }
           pending={saving}
+          title={saveSettingsDisabledReason}
           onClick={onSaveSettings}
         >
           Save AI settings

@@ -76,12 +76,11 @@ function Workspace(props: WorkspaceProps) {
       </div>
       {workspace.settingsOpen ? (
         <WorkspaceSettings
-          asked={asked}
+          request={String(asked)}
           jobs={props.jobSettings}
           close={() => workspace.showSettings(false)}
           calls={
             <SettingsScreen
-              modal
               active={active}
               settings={view.settings}
               status={view.status}

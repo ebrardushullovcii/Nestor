@@ -15,15 +15,11 @@ import { StatusBadge } from "../status-badge";
 import { refreshNeedsYouCounts } from "@renderer/features/needs-you/use-needs-you-count";
 
 /** What searches last recorded about signing in to the site. */
-export type SiteAccountFacts = Partial<
-  Pick<JobSite, "health" | "lastSearchedAt">
->;
+export type SiteAccountFacts = Partial<Pick<JobSite, "health" | "lastSearchedAt">>;
 
 function reviewedReport(state: JobSiteProfileState): boolean {
   return (
-    !!state.reportedAt &&
-    !!state.reviewedAt &&
-    state.reviewedAt >= state.reportedAt
+    !!state.reportedAt && !!state.reviewedAt && state.reviewedAt >= state.reportedAt
   );
 }
 
@@ -162,17 +158,17 @@ export function ProfileSiteAccountCard(props: {
   const aiConnection = useAiConnectionState();
   const state = latestState(site.siteProfile, local);
   const report = state?.report ?? null;
-  const emailAtReport =
-    report && state?.intendedEmail !== undefined
-      ? state.intendedEmail
-      : (props.accountEmail ?? null);
+  const emailAtReport = report && state?.intendedEmail !== undefined
+    ? state.intendedEmail
+    : props.accountEmail ?? null;
   const running = state?.status === "running";
   const reviewed =
     !!state?.reportedAt &&
     ((!!state.reviewedAt && state.reviewedAt >= state.reportedAt) ||
       reviewedLocally?.reportedAt === state.reportedAt);
   // A run that could not use AI is fixed in Settings, not by retrying here.
-  const aiFailure = state?.status === "failed" ? (state.failure ?? null) : null;
+  const aiFailure =
+    state?.status === "failed" ? (state.failure ?? null) : null;
   // An AI account connected since that run makes the retry worth offering.
   const aiConnectedSince =
     aiFailure === "ai_not_connected" &&
@@ -257,7 +253,8 @@ export function ProfileSiteAccountCard(props: {
         setReviewedLocally({ reportedAt, at: new Date().toISOString() });
         // Its Needs you reminder clears now, not on the next site change.
         void refreshNeedsYouCounts();
-      } else setError("A newer report arrived. Review it before marking it.");
+      }
+      else setError("A newer report arrived. Review it before marking it.");
     } catch (reason) {
       setError(messageOf(reason, "Could not mark this report reviewed."));
     } finally {
@@ -283,8 +280,8 @@ export function ProfileSiteAccountCard(props: {
       : personStepFirst
         ? "Open site for your step"
         : report.profileUrl
-          ? "Open site profile"
-          : "Open job site";
+        ? "Open site profile"
+        : "Open job site";
 
   const reportedAt = state?.reportedAt ?? null;
   const reviewedAt = !reviewed
@@ -380,8 +377,8 @@ export function ProfileSiteAccountCard(props: {
               and <strong>{props.accountEmail}</strong>
             </>
           ) : null}
-          , fill your profile for Easy Apply and upload your original resume. Or
-          sign in yourself first. Setup never applies to a job.
+          , fill your profile for Easy Apply and upload your original resume.
+          Or sign in yourself first. Setup never applies to a job.
         </p>
       ) : null}
       <div className="flex min-w-0 flex-wrap gap-2">
@@ -500,7 +497,8 @@ function SiteProfileGaps({
           className="min-w-0 break-words text-foreground"
           data-testid="site-account-person-step"
         >
-          <span className={`${label} mr-2`}>Your step</span> {report.personStep}
+          <span className={`${label} mr-2`}>Your step</span>{" "}
+          {report.personStep}
         </p>
       ) : null}
       {report.remaining.length > 0 ? (

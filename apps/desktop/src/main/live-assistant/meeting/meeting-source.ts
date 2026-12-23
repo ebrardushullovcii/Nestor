@@ -1,105 +1,164 @@
-import type { LiveTabSettings } from "@nestor/contracts";
-import {
-  watchMeeting,
-  type MeetingLabels,
-  type MeetingTarget,
-} from "@nestor/os-integration";
-import type { ConnectedTab, MeetingLink } from "./call-link";
-import type { MeetingBrowser } from "./meeting-browser";
+import type { LiveMeetingDetails, LiveTabSettings } from "@nestor/contracts";
+import { watchMeeting, type MeetingTarget } from "@nestor/os-integration";
+import type { OpenTab } from "./browser-line";
+import type { ConnectedTab } from "./call-link";
 import { meetingHelper } from "./meeting-helper";
-import { asError, TAB_LOST } from "./meeting-problems";
-import { windowImage } from "./screen-capture";
+import type { TabLabels } from "./meeting-observer";
 import { MeetingShot } from "./meeting-shot";
-import { MeetingSight } from "./meeting-sight";
-import { friendlyName, provider } from "./window-details";
+import { meetingTab, tabWorks } from "./meeting-tab";
+import { NoPicture, type Why } from "./meeting-words";
+import { windowImage } from "./screen-capture";
+import { friendlyName, provider, sameTab } from "./window-details";
 
-/** A meeting that couldn't be seen is tried again this often. */
-const RETRY_MS = 5000;
+/** One bad picture soon after a test needs no other test. */
+const RECENT_MS = 5000;
 
-/** The connected meeting, a browser tab or a window, and whether it can be seen. */
+interface SourceEvents {
+  /** Another meeting, lost, or seen or not. */
+  changed: () => void;
+  read: (data: TabLabels & LiveMeetingDetails) => void;
+  track: (name: string, samples: Float32Array) => void;
+  /** The history of a share needs small samples of each picture. */
+  sampling: () => boolean;
+}
+interface WindowUse {
+  /** The tab of the same meeting couldn't be used. */
+  standIn?: boolean;
+  /** That tab shows more, so it takes over once it can be connected. */
+  awaits?: ConnectedTab | undefined;
+}
+
+/**
+ * The connected meeting, a browser tab or a window: its pictures, and why there
+ * are none. It never looks for a meeting and never tries again by itself.
+ */
 export class MeetingSource {
   private target: MeetingTarget | undefined;
-  private stop: (() => void) | undefined;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private tab: ReturnType<typeof meetingTab> | undefined;
+  private unwatch: (() => void) | undefined;
   private options: LiveTabSettings | undefined;
+  private listener: ((samples: Float32Array) => void) | undefined;
   private round = 0;
   private lastCheck = 0;
   private checking: Promise<boolean> | undefined;
-  private sight = new MeetingSight();
-  note: string | undefined;
-  /** The lost tab that this window stands in for until the tab is back. */
-  insteadOf: ConnectedTab | undefined;
+  /** What the tab or window itself says, before anyone takes a picture. */
+  private told: Why | undefined;
+  private failed: Why | undefined;
+  private worked = false;
   private readonly shot = new MeetingShot((whole) => this.image(whole));
-  constructor(
-    private readonly browser: MeetingBrowser,
-    private readonly events: {
-      read: (data: MeetingLabels) => void;
-      /** The history of a share needs small samples of each picture. */
-      sampling: () => boolean;
-      /** Chosen, lost, or in sight again. */
-      changed: () => void;
-    },
-  ) {}
+  /** Which meeting it is. Stays known after it is lost. */
+  known: ConnectedTab | undefined;
+  standIn = false;
+  awaits: ConnectedTab | undefined;
+  /** That tab gave no picture. Tried again only when the window can't be seen. */
+  declined = false;
+  sharedOnly = false;
+  /** Another number for every meeting that is connected or let go. */
+  connection = 0;
+  constructor(private readonly events: SourceEvents) {}
+
   get title() {
-    const { target } = this;
-    if (!target) return this.browser.title;
-    const app = provider(target);
-    return app ? friendlyName(app) : (target.appName ?? target.title);
-  }
-  get app() {
-    return this.target ? provider(this.target) : this.browser.meeting?.app;
+    const { known, target } = this;
+    return known
+      ? friendlyName(known.app)
+      : target && (target.appName ?? target.title);
   }
   get kind(): "tab" | "window" {
     return this.target ? "window" : "tab";
   }
-  get blocked() {
-    return this.title ? this.sight.blocked : undefined;
+  get why() {
+    return this.told ?? this.failed;
   }
-  get lostTab() {
-    return !this.target && !!this.title && this.sight.lostTab;
+  /** Not called connected until a picture has worked. */
+  get seen() {
+    return this.worked && !this.why;
   }
-  /** Looked for in vain, so another meeting may be offered. */
-  get missing() {
-    return this.lostTab && this.sight.missing;
+  /** Something else as soon as another meeting is connected, or this one is seen, or not for another reason. */
+  get state() {
+    return [this.connection, this.why, this.seen].join();
   }
-  get proven() {
-    return this.sight.proven;
+  /** The tab to try instead of this window now. */
+  get wanted() {
+    return this.declined && this.seen ? undefined : this.awaits;
   }
-  useTab(link: MeetingLink, tab: ConnectedTab) {
+  /** Its pictures fail and nothing says why it can't be seen. */
+  get failing() {
+    return !this.told && !!this.failed;
+  }
+  get lost() {
+    return this.told === "tab-lost" || this.told === "closed";
+  }
+  /** Connected by the click in the browser, which also allows its sound. */
+  get audible() {
+    return !!this.tab && !!this.known?.everywhere;
+  }
+  listenAudio = (receive: (samples: Float32Array) => void) => {
+    this.listener = receive;
+    return () => {
+      if (this.listener === receive) this.listener = undefined;
+    };
+  };
+  sampleFor = (bytes: Uint8Array) => this.tab?.sampleFor(bytes);
+
+  useTab({ link, ...known }: OpenTab) {
     this.replace();
-    this.browser.connect(link, tab);
-    this.events.changed();
+    this.known = known;
+    this.tab = meetingTab(link, {
+      track: this.events.track,
+      audio: (samples) => this.listener?.(samples),
+      read: this.events.read,
+      showing: ({ showing, covered, sharedOnly }) => {
+        this.sharedOnly = !!sharedOnly;
+        this.tell(
+          showing ? undefined : covered ? "tab-covered" : "tab-not-showing",
+        );
+      },
+      disconnected: this.loseTab,
+    });
     this.begin();
   }
-  useWindow(target: MeetingTarget, note?: string, insteadOf?: ConnectedTab) {
+  useWindow(target: MeetingTarget, { standIn = false, awaits }: WindowUse) {
+    const app = provider(target);
     this.replace();
-    this.browser.clear();
     this.target = target;
-    this.note = note;
-    this.insteadOf = insteadOf;
-    this.events.changed();
+    this.known = sameTab(target) ?? (app && { app });
+    this.standIn = standIn;
+    this.awaits = awaits;
     this.begin();
+  }
+  works({ link }: OpenTab) {
+    return !!this.options && tabWorks(link, this.options);
   }
   clear() {
     this.replace();
-    this.browser.clear();
     this.events.changed();
   }
+  /** The browser let go of it. */
+  loseTab = () => {
+    if (!this.tab) return;
+    this.tab = undefined;
+    this.sharedOnly = false;
+    this.tell("tab-lost");
+  };
   private replace() {
     this.halt();
-    this.target = undefined;
-    this.note = undefined;
-    this.insteadOf = undefined;
-    this.sight = new MeetingSight();
+    this.tab?.close();
+    this.tab = this.target = this.known = this.awaits = undefined;
+    this.told = this.failed = undefined;
+    this.worked = this.standIn = this.sharedOnly = this.declined = false;
     this.lastCheck = 0;
+    this.connection++;
   }
-  private halt() {
+  /** Pictures asked for before a change of share must not arrive after it. */
+  reset() {
     this.round++;
-    clearTimeout(this.timer);
     this.checking = undefined;
     this.shot.reset();
-    this.stop?.();
-    this.stop = undefined;
+  }
+  private halt() {
+    this.reset();
+    this.unwatch?.();
+    this.unwatch = undefined;
   }
   /** Settings changed, or the call was paused or resumed. */
   configure(options: LiveTabSettings) {
@@ -109,15 +168,16 @@ export class MeetingSource {
   }
   private begin() {
     const { options, target } = this;
-    if (!options || !this.title) return;
-    this.browser.configure(options);
+    this.events.changed();
+    if (!options || !this.title || this.lost) return;
+    this.tab?.configure(options);
     if (options.paused) return;
     if (target)
-      this.stop = watchMeeting(
+      this.unwatch = watchMeeting(
         meetingHelper(),
         target,
         (data) => {
-          this.look((sight) => sight.window(data.error));
+          this.tell(outOfSight(data.error));
           this.events.read(data);
         },
         options,
@@ -125,17 +185,17 @@ export class MeetingSource {
     void this.check();
   }
   /** The window or tab says whether it can be seen, before anyone asks. */
-  look(notice: (sight: MeetingSight) => void) {
-    const before = this.sight.blocked?.message;
-    notice(this.sight);
-    const now = this.sight.blocked?.message;
-    if (before === now) return;
+  private tell(told: Why | undefined) {
+    const back = !!this.told && !told;
+    this.told = told;
+    if (told) this.worked = false;
+    // What a failed picture said is out of date once the meeting is back.
+    if (back) this.failed = undefined;
     this.events.changed();
-    if (!now) void this.check();
+    if (back) void this.check();
   }
   /** Takes a picture that goes nowhere, to know rather than assume it works. */
   check(): Promise<boolean> {
-    if (!this.title) return Promise.resolve(false);
     // Everyone who asks while one is being taken gets the same answer.
     if (this.checking) return this.checking;
     const task = this.test().finally(() => {
@@ -145,53 +205,50 @@ export class MeetingSource {
     return task;
   }
   private async test(): Promise<boolean> {
-    clearTimeout(this.timer);
-    const { round } = this;
-    const before = this.sight.proven;
+    const { round, connection } = this;
     this.lastCheck = Date.now();
-    let failure: { error: unknown } | undefined;
-    try {
-      await this.shot.captureWhole();
-    } catch (error) {
-      failure = { error };
-    }
-    if (round !== this.round) return false;
-    if (failure) this.sight.failed(failure.error);
-    else this.sight.worked();
-    if (!before || failure) this.events.changed();
-    // Telling the others may have ended this round.
-    if (failure && round === this.round) this.retry();
-    return this.sight.proven;
+    const failed = await this.shot.captureWhole().then(
+      () => undefined,
+      (error: unknown) => this.whyOf(error),
+    );
+    // Settings or the share changed meanwhile, so that picture says nothing any more.
+    if (round !== this.round)
+      return connection === this.connection && !this.options?.paused
+        ? this.check()
+        : false;
+    this.failed = failed;
+    this.worked = !failed;
+    this.events.changed();
+    return this.seen;
   }
-  private retry() {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      if (this.sight.gone) this.retry();
-      else void this.check();
-    }, RETRY_MS);
+  private whyOf(error: unknown): Why {
+    if (error instanceof NoPicture) return error.why;
+    return this.target ? "unavailable" : "tab-no-frame";
   }
   async capture(whole = false) {
     try {
       return await (whole ? this.shot.captureWhole() : this.shot.capture());
     } catch (error) {
       // One bad picture is not a lost meeting. Look again before saying so.
-      if (Date.now() - this.lastCheck > RETRY_MS && !this.options?.paused)
+      if (Date.now() - this.lastCheck > RECENT_MS && !this.options?.paused)
         void this.check();
       throw error;
     }
   }
-  /** Pictures asked for before a change of share must not arrive after it. */
-  reset() {
-    this.shot.reset();
-  }
   private async image(whole: boolean) {
     if (this.target) return windowImage(this.target);
-    const picture = this.browser.capture({
-      sample: !whole && this.events.sampling(),
-      whole,
-    });
     // In the words of the status, so they never disagree.
-    if (!picture) throw asError(this.sight.blocked ?? TAB_LOST);
-    return picture;
+    if (!this.tab) throw new NoPicture(this.told ?? "tab-lost");
+    const sample = !whole && this.events.sampling();
+    return this.tab.capture({ sample, whole });
   }
 }
+
+/** Not being able to read names or sharing isn't a reason to see nothing. */
+const outOfSight = (error: Why | undefined) =>
+  error === "hidden" ||
+  error === "covered" ||
+  error === "changed" ||
+  error === "closed"
+    ? error
+    : undefined;

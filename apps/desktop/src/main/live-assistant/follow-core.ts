@@ -1,6 +1,7 @@
 import type {
   LiveAssistantEvent,
   LiveAssistantSettings,
+  LiveSession,
 } from "@nestor/contracts";
 import type { LiveAssistant } from "@nestor/live-assistant";
 import type { EventBroadcast } from "./event-broadcast";
@@ -23,7 +24,7 @@ export function followCore(
   /** The last words can take a minute, so every window and the menu bar say so. */
   endingChanged: (ending: boolean) => void,
 ) {
-  let ending: { closePins: boolean } | undefined;
+  let ending: { closePins: boolean; done: Promise<void> } | undefined;
   let settings: LiveAssistantSettings = parts.core.getState().settings;
   let inCall = false;
   const applySettings = (next: LiveAssistantSettings) => {
@@ -68,15 +69,20 @@ export function followCore(
   const endSession = async (sessionId: string, closePins: boolean) => {
     const { session } = parts.core.getState();
     if (session?.id !== sessionId) throw new Error("The call changed.");
-    if (ending) return;
-    ending = { closePins };
+    // Another End is on its way: both succeed, or both can be tried again.
+    if (ending) return ending.done;
+    ending = { closePins, done: Promise.resolve() };
+    ending.done = end(session);
+    return ending.done;
+  };
+  const end = async (session: LiveSession) => {
     endingChanged(true);
     try {
       await parts.core.endSession(
         session.status === "active"
           ? () => {
-              finishApplication(sessionId);
-              return parts.broadcast.finishCapture(sessionId);
+              finishApplication(session.id);
+              return parts.broadcast.finishCapture(session.id);
             }
           : undefined,
       );

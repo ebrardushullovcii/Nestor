@@ -1,9 +1,11 @@
 import type { LiveTurn } from "@nestor/contracts";
 import { ChatQuestion } from "./chat-parts";
 import { CopyMessage } from "./copy-message";
-import { askedBy, heardLabel } from "./asked-by";
+import { ADDED, askedBy, heardLabel } from "./asked-by";
 import { HeardQuestion } from "./heard-question";
 import { TurnImages } from "./turn-images";
+import { SightFix } from "../meeting/sight-fix";
+import { useLiveValue } from "../state/live-store";
 
 const count = (images: number) =>
   images === 1 ? "1 picture" : `${images} pictures`;
@@ -28,6 +30,29 @@ function Pictures({ turn, review }: { turn: LiveTurn; review: boolean }) {
   return <TurnImages id={turn.id} label={from} align={you ? "end" : "start"} />;
 }
 
+const WITHOUT = "Answered without a picture.";
+
+/**
+ * That this answer had no picture, for as long as the answer is there. What is
+ * wrong with the meeting itself is said once, by the bar above the answers.
+ */
+function MissingPicture({ turn, review }: { turn: LiveTurn; review: boolean }) {
+  const { missingPicture: problem, question } = turn;
+  const barSays = useLiveValue(
+    ({ meeting, meetingOptions }) =>
+      !!(meeting || meetingOptions?.offer || meetingOptions?.problem),
+  );
+  if (!problem) return null;
+  if (review || (barSays && problem.fix !== "whole-tab"))
+    return <p className="text-xs text-foreground-soft">{WITHOUT}</p>;
+  return (
+    <SightFix
+      problem={{ ...problem, message: `${WITHOUT} ${problem.message}` }}
+      wholeTab={() => window.nestor.liveAssistant.screenshotWholeTab(question)}
+    />
+  );
+}
+
 /** The question above an answer: the person's bubble, or what was heard. */
 export function TurnQuestion(props: {
   turn: LiveTurn;
@@ -47,6 +72,7 @@ export function TurnQuestion(props: {
       </div>
     );
   const edited = turn.sentAs === "edited";
+  const note = edited ? "edited" : turn.update ? ADDED : undefined;
   return (
     <HeardQuestion
       label={
@@ -54,7 +80,7 @@ export function TurnQuestion(props: {
           ? heardLabel(props.name, props.interviewer)
           : "Question in this call"
       }
-      note={edited ? "edited" : undefined}
+      note={note}
       at={turn.createdAt}
       text={text}
       aside={<CopyMessage text={text} kind="question" reveal />}
@@ -63,6 +89,7 @@ export function TurnQuestion(props: {
         <p className="text-xs">They said: {turn.heard}</p>
       ) : null}
       {pictures}
+      <MissingPicture turn={turn} review={review} />
     </HeardQuestion>
   );
 }

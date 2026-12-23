@@ -1,87 +1,54 @@
-import type {
-  LiveAssistantEvent,
-  LiveAssistantSettings,
-  LiveAudioApplication,
-  LiveMeetingState,
-  LiveMeetingTabAction,
+import {
+  LIVE_TAB_AUDIO,
+  type LiveAssistantEvent,
+  type LiveAssistantSettings,
+  type LiveAudioApplication,
+  type LiveMeetingOptions,
+  type LiveMeetingState,
+  type LiveMeetingTabAction,
 } from "@nestor/contracts";
 import { OverlapRecovery } from "../transcription/overlap-recovery";
-import { connectMeeting } from "./connect-meeting";
-import { MeetingBrowser } from "./meeting-browser";
-import { MeetingChoices } from "./meeting-choices";
+import { MeetingFinder } from "./meeting-finder";
 import {
   MeetingObserver,
-  meetingState,
   signalSettings,
   type MeetingListeners,
 } from "./meeting-observer";
-import { MeetingRecovery } from "./meeting-recovery";
-import { MeetingSearch } from "./meeting-search";
-import { MeetingSource } from "./meeting-source";
-import { MeetingStandby } from "./meeting-standby";
+import { NoPicture, say } from "./meeting-words";
+import { WindowList, withMeetings } from "./open-windows";
 import { ShareTracker } from "./share-tracker";
 
-/** The meeting of the current call: finding it, connecting it, reading it. */
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+/** The meeting of the current call, for the rest of Nestor. */
 export class MeetingWindow {
   readonly overlap: OverlapRecovery;
   constructor(paths?: { dir: string; home: string }) {
     this.overlap = new OverlapRecovery(paths);
   }
   private listeners: MeetingListeners | undefined;
-  private readonly chooser = new MeetingChoices((options) =>
-    this.listeners?.emit({ type: "meeting-options", options }),
-  );
-  private readonly observer = new MeetingObserver(this.publish.bind(this));
-  private readonly browser: MeetingBrowser = new MeetingBrowser({
+  private readonly windows = new WindowList();
+  private readonly observer = new MeetingObserver(() => this.publish());
+  private readonly finder: MeetingFinder = new MeetingFinder({
+    changed: () => this.changed(),
+    chosen: () => this.listeners?.allowPictures(),
+    read: (data) => this.observer.read(data, this.options()),
     track: (name, samples) => this.overlap.track(name, samples),
-    read: (data) => this.observer.read(data, this.options()),
-    sight: (state) => {
-      this.source.look((sight) => sight.tab(state));
-      this.publish(this.sharing(), this.current?.speaker);
-      if (state === "gone") this.recovery.start();
-    },
-  });
-  private readonly source: MeetingSource = new MeetingSource(this.browser, {
-    read: (data) => this.observer.read(data, this.options()),
     sampling: () => this.tracker.running,
-    changed: () => {
-      if (this.source.blocked) this.observer.clear();
-      if (this.source.proven) this.chooser.withdraw();
-      this.search.hint();
-      this.publish(this.sharing(), this.current?.speaker);
-      this.listeners?.changed();
-    },
   });
-  private readonly standby = new MeetingStandby((link, tab) => {
-    this.observer.clear();
-    this.chooser.finish();
-    this.source.useTab(link, tab);
-    this.listeners?.allowPictures();
-  });
-  private readonly parts = {
-    browser: this.browser,
-    chooser: this.chooser,
-    source: this.source,
-    standby: this.standby,
-  };
-  private readonly recovery = new MeetingRecovery(
-    this.parts,
-    () => this.active,
-  );
-  private readonly search = new MeetingSearch(
-    this.parts,
-    () => this.active,
-    () => this.offers,
-  );
+  private readonly source = this.finder.source;
   private readonly tracker: ShareTracker = new ShareTracker(
-    () => this.source.capture(),
+    () => this.capture(),
     () => this.sharing(),
-    (bytes) => this.browser.sampleFor(bytes),
+    this.source.sampleFor,
   );
   private current: LiveMeetingState | null = null;
+  private asked: LiveMeetingOptions = { offer: null, connecting: false };
+  /** What the core last heard about: which meeting, and whether it can be seen. */
+  private told: unknown;
   private session: string | null = null;
   private active = false;
-  private offers = false;
   private follow = false;
   private signals!: ReturnType<typeof signalSettings>;
 
@@ -89,17 +56,21 @@ export class MeetingWindow {
     this.listeners = listeners;
     this.configure(settings);
   }
-  listenAudio = this.browser.listenAudio;
+  listenAudio = this.source.listenAudio;
   overlapping = this.observer.samples.overlapping;
   speaker = this.observer.samples.during;
   state = () => this.current;
-  choices = () => this.chooser.state();
+  choices = () => this.asked;
   selected = () => !!this.source.title;
-  blocked = () => this.source.blocked;
-  sharing = () => !!this.current?.sharing && this.observer.fresh();
+  blocked = () => this.current?.blocked;
+  sharing = () => this.observer.sharing;
   view = (at: number) => this.tracker.view(at);
   collect: ShareTracker["collect"] = (options) => this.tracker.collect(options);
-  capture = (wholeTab = false) => this.source.capture(wholeTab);
+  async capture(wholeTab = false) {
+    const { why } = this.finder;
+    if (why && this.source.lost) throw new NoPicture(why);
+    return this.source.capture(wholeTab);
+  }
 
   event(event: LiveAssistantEvent) {
     if (event.type === "settings") this.configure(event.settings);
@@ -107,115 +78,88 @@ export class MeetingWindow {
     const id = event.session?.id ?? null;
     const active = event.session?.status === "active";
     if (this.session === id && active === this.active) return;
-    if (this.session !== id) this.forget();
+    if (this.session !== id) {
+      this.finder.forget();
+      this.windows.clear();
+    }
     this.session = id;
     this.active = active;
     this.restart();
-    this.search.scan();
-  }
-  private forget() {
-    this.recovery.stop();
-    this.standby.stop();
-    this.source.clear();
-    this.chooser.reset();
+    this.finder.run(active);
+    this.publish();
   }
   private configure(settings: LiveAssistantSettings) {
-    const { mode, screenQuestions } = settings.questions;
-    this.offers = mode !== "manual";
-    if (this.browser.updateAudio(settings)) this.rearm();
+    const { questions, capture } = settings;
+    const offers = questions.mode !== "manual";
+    const audio =
+      capture.systemAudio && capture.application?.id === LIVE_TAB_AUDIO.id;
+    this.finder.configure({ offers, audio });
     const signals = signalSettings(settings);
-    const follow = screenQuestions && this.offers;
-    if (
-      this.follow === follow &&
-      JSON.stringify(this.signals) === JSON.stringify(signals)
-    )
-      return;
+    const follow = questions.screenQuestions && offers;
+    if (this.follow === follow && same(this.signals, signals))
+      return this.publish();
     this.follow = follow;
     this.signals = signals;
     this.restart();
   }
-  // The browser is told once per call whether it may pass on the sound.
-  private rearm() {
-    const connected = this.source.kind === "tab" && this.selected();
-    this.standby.stop();
-    if (!this.active) return;
-    if (connected) {
-      this.source.clear();
-      void this.connect().catch(() => undefined);
-    } else this.search.scan();
-  }
   suggestAudio(apps: LiveAudioApplication[] | null) {
-    return apps && !this.session ? this.chooser.audio(apps) : apps;
+    return apps && !this.session ? withMeetings(apps) : apps;
   }
   list() {
     if (!this.session) throw new Error("Start a call first.");
-    return this.chooser.list();
+    return this.windows.read();
   }
   async tabAction(action: LiveMeetingTabAction) {
-    if (action === "dismiss") this.chooser.dismiss();
-    else await this.connect();
-  }
-  private async connect() {
-    if (!this.active) throw new Error("Resume your call first.");
-    if (this.chooser.busy()) return;
-    const { session } = this;
-    const live = () => this.active && this.session === session;
-    this.chooser.start();
-    const problem = await connectMeeting(this.parts, {
-      audio: this.browser.audio,
-      live,
-    });
-    if (!live()) return;
-    this.chooser.finish(problem);
-    if (this.selected()) this.listeners?.allowPictures();
+    if (action === "dismiss") this.finder.dismiss(false);
+    else await this.finder.connect();
   }
   select(token: string | null) {
-    const target = token ? this.chooser.resolve(token) : undefined;
+    const target = token ? this.windows.find(token) : undefined;
     if (!this.session || (token !== null && !target))
       throw new Error("Refresh meeting windows.");
-    this.observer.clear();
-    if (target) {
-      this.source.useWindow(target);
-      this.chooser.finish();
-      this.listeners?.allowPictures();
-    } else {
-      this.source.clear();
-      // They let go of it, so don't ask for it again in this call.
-      this.chooser.dismiss();
+    if (target) this.finder.choose(target);
+    else this.finder.dismiss(true);
+  }
+  /** Another meeting, or whether this one can be seen. */
+  private changed() {
+    const { connection, seen } = this.source;
+    const told = [connection, seen, this.finder.why];
+    const news = !same(told, this.told);
+    this.told = told;
+    if (news && !seen) this.observer.clear();
+    this.publish();
+    if (!news) return;
+    try {
+      this.listeners?.changed();
+    } catch (error) {
+      // What goes wrong with a question must not leave the meeting half connected.
+      console.error("[Meeting] Couldn’t use the change of meeting.", error);
     }
   }
-  private publish(sharing = false, speaker: string | null | undefined = null) {
-    const { browser, standby } = this;
-    const { details, note } = this.observer;
-    if (this.observer.switched(this.current, sharing)) {
+  private publish() {
+    const { observer, source } = this;
+    const { details, namesRefused, sharing, speaker } = observer;
+    if (observer.switched(this.current)) {
       this.tracker.stop();
-      this.source.reset();
+      source.reset();
     }
     this.tracker.sync(this.follow && sharing && !details.loading);
-    const { title, kind, blocked, proven } = this.source;
-    this.update(
-      meetingState({
-        title,
-        kind,
-        ...details,
-        sharing,
-        speaker: speaker ?? null,
-        blocked,
-        checking: !blocked && !proven,
-        note: this.source.note ?? browser.note ?? standby.note(kind) ?? note,
-      }),
+    const { meeting, options } = say(
+      { ...this.finder.standing(), namesRefused },
+      { ...details, sharing, speaker },
     );
-  }
-  private update(meeting: LiveMeetingState | null) {
-    if (JSON.stringify(meeting) === JSON.stringify(this.current)) return;
-    this.current = meeting;
-    this.listeners?.emit({ type: "meeting", meeting });
+    if (!same(meeting, this.current)) {
+      this.current = meeting;
+      this.listeners?.emit({ type: "meeting", meeting });
+    }
+    if (same(options, this.asked)) return;
+    this.asked = options;
+    this.listeners?.emit({ type: "meeting-options", options });
   }
   private options = () => ({ ...this.signals, paused: !this.active });
   private restart() {
     this.overlap.clear();
     this.observer.clear();
     this.source.configure(this.options());
-    this.publish();
   }
 }

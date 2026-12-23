@@ -1,0 +1,172 @@
+import type { LiveCurrentQuestion, LiveSuggestion } from "@nestor/contracts";
+import type { LiveServices } from "../live-services";
+import type { Utterance } from "../transcription/their-phrases";
+import { joinWords, samePhrase } from "./asked-phrases";
+import type { OpenPhrase } from "./open-phrase";
+import { isSmallTalk } from "./question-intent";
+import type { Question, Topic } from "./question-topics";
+import type { Said } from "./speech-queue";
+
+/** What pressing Answer asks at this moment. */
+export interface CurrentQuestion {
+  readonly speech: Utterance;
+  readonly visual: boolean;
+  readonly scope: Question["scope"];
+  /** The card it is on. */
+  readonly card?: LiveSuggestion;
+  /** The automatic answer that is on its way to it. */
+  readonly held?: Question;
+  /** Words were added that are not on that card, or in that answer, yet. */
+  readonly grown: boolean;
+  /** The phrases in it that are not over, as far as they were heard. */
+  readonly within: readonly Utterance[];
+}
+
+interface Sources {
+  /** The newest question waiting on a card. */
+  readonly card: () => LiveSuggestion | undefined;
+  /** The automatic answer nobody sees yet. */
+  readonly held: () => Question | undefined;
+  /** A question on no card: a set-up that waits for the rest, or any in Manual. */
+  readonly waiting: () => Topic | undefined;
+  /** The card of the phrase they are still in, and the words it holds. */
+  readonly early: () => { speech: Utterance; card: string } | undefined;
+  /** What they said that is not decided yet, oldest first. */
+  readonly said: () => readonly Said[];
+  readonly phrase: Pick<OpenPhrase, "open" | "last">;
+}
+
+interface Shown extends Pick<CurrentQuestion, "card" | "held"> {
+  /** What they see it as, and the newest words in it. */
+  readonly seen?: Utterance | undefined;
+  readonly newest?: Utterance | undefined;
+  readonly text: string;
+  readonly later: readonly Utterance[];
+}
+
+/** Heard, and not known yet to be small talk. */
+function coming({ said, phrase }: Sources) {
+  const open = phrase.open();
+  const words = said()
+    .filter(({ verdict }) => verdict?.().kind !== "ignore")
+    .map(({ speech }) => speech)
+    .filter(({ text }) => !isSmallTalk(text));
+  const known = said().some(
+    ({ speech }) => samePhrase(speech, open) && speech.text === open?.text,
+  );
+  if (!open || known || isSmallTalk(open.text)) return words;
+  return [...words.filter((speech) => !samePhrase(speech, open)), open];
+}
+
+/** The text on the card, which grows with its own phrase, and all words after it. */
+function onCard(card: LiveSuggestion, from: Sources) {
+  const words = coming(from);
+  const early = from.early();
+  if (early?.card !== card.id) return { text: card.text, later: words };
+  const own = words.find((speech) => samePhrase(speech, early.speech));
+  return {
+    text: own
+      ? joinWords(
+          own.rest?.asked ??
+            card.text.slice(0, -early.speech.text.length).trim(),
+          own.text,
+        )
+      : card.text,
+    later: words.filter((speech) => speech !== own),
+  };
+}
+
+const alone = (seen: Utterance, later: Shown["later"]): Shown => ({
+  seen,
+  text: seen.text,
+  later,
+});
+
+/** The question on this card, with what no card shows. */
+function carded(card: LiveSuggestion, from: Sources): Shown {
+  const { id: utteranceId } = card;
+  const { text, later } = onCard(card, from);
+  const now = { card, seen: { utteranceId, ...card }, text, later };
+  const topic = from.waiting();
+  if (!topic || text.includes(topic.speech.text)) return now;
+  const { speech: waiting } = topic;
+  if (topic.card === card.id)
+    return { ...now, newest: waiting, text: waiting.text };
+  // An older set-up is for what they are saying now.
+  return later.length ? { ...now, text: joinWords(waiting.text, text) } : now;
+}
+
+/** On no card at all. */
+const heard = (last: Utterance | undefined, later: Shown["later"]): Shown =>
+  last && !later.length
+    ? alone(last, later)
+    : { text: later[0]?.rest?.asked ?? "", later };
+
+const isNewer = (question: Question, card?: LiveSuggestion) =>
+  !card || card.heardAt <= question.heardAt;
+
+/** The newest question, before the words that are still coming. */
+function newest(from: Sources): Shown {
+  const card = from.card();
+  const held = from.held();
+  const waiting = from.waiting();
+  const later = coming(from);
+  if (held && isNewer(held, card)) return { ...alone(held, later), held };
+  const own = !card || waiting?.card !== card.id;
+  if (waiting && own && isNewer(waiting.speech, card))
+    return alone(waiting.speech, later);
+  return card ? carded(card, from) : heard(from.phrase.last(), later);
+}
+
+/** The question they see, and every word heard since. */
+function read(from: Sources): CurrentQuestion | null {
+  const now = newest(from);
+  const { card, held, seen, later } = now;
+  const speech = later.at(-1) ?? now.newest ?? seen;
+  if (!speech) return null;
+  const text = joinWords(now.text, ...later.map((next) => next.text));
+  return {
+    ...(card ? { card } : {}),
+    ...(held ? { held } : {}),
+    ...pointsAt(held ?? from.waiting()?.speech),
+    speech: { ...speech, text },
+    grown: text !== seen?.text,
+    within: coming(from),
+  };
+}
+const pointsAt = (question?: Question) => ({
+  visual: !!question?.visual,
+  scope: question?.scope,
+});
+
+/**
+ * The only place that decides what they are asking now. The card shows it, and
+ * every way of answering sends it.
+ */
+export function currentQuestion(services: LiveServices, from: Sources) {
+  let told = "null";
+  let waits = false;
+  function snapshot(): LiveCurrentQuestion | null {
+    const now = read(from);
+    if (!now) return null;
+    const { speech, card } = now;
+    return { text: speech.text, ...(card ? { card: card.id } : {}) };
+  }
+  function tell() {
+    waits = false;
+    const question = snapshot();
+    const next = JSON.stringify(question);
+    if (next === told) return;
+    told = next;
+    services.emit({ type: "current-question", question });
+  }
+  return {
+    read: () => read(from),
+    snapshot,
+    /** Told once everything that changes together has changed. */
+    refresh: () => {
+      if (!waits) queueMicrotask(tell);
+      waits = true;
+    },
+  };
+}

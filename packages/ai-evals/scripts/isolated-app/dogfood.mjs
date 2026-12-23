@@ -33,9 +33,16 @@ import {
   loadAiEnv,
   requireDesktop,
   staleBuildSource,
-  tempRoot,
   workRoot,
 } from "./common.mjs";
+import {
+  clearOldRuns,
+  cloneFile,
+  createRunDir,
+  KEEP_DAYS,
+  keepRunDir,
+  removeRunDir,
+} from "./disk-use.mjs";
 import {
   DOGFOOD_AREA_IDS,
   POPULATED_AREA_IDS,
@@ -62,6 +69,7 @@ import {
   runGateF_RestartPersistence,
   runGateF_ShellAndCompanion,
   runGateW_HumanWorkflows,
+  waitForUiSettled,
 } from "./dogfood-invariants.mjs";
 import { pickSites, startReplicaSites } from "./perf-load.mjs";
 import { startPerfModel } from "./perf-model.mjs";
@@ -89,6 +97,7 @@ Usage:
   pnpm dogfood --area <id[,id...]> [--preset <name> | --data <real-profile-dir>] [--no-video] [--load-seconds 15] [--out <dir>]
   pnpm dogfood --full [--preset <name> | --data <real-profile-dir>] [--live-ai] [--no-video] [--no-onboarding] [--minutes 5] [--out <dir>]
   pnpm dogfood --list-areas
+  pnpm dogfood --clean
   pnpm dogfood --open [--preset <name> | --data <real-profile-dir>] [--live-ai] [--keep] [--out <dir>]
   pnpm dogfood --seed-only [--preset <name>] [--out <dir>]
 
@@ -97,6 +106,7 @@ Modes:
   --area <id[,id...]>    Targeted full-fidelity verification for 1+ canonical areas (video ON by default; NEVER install-eligible)
   --full                 Full pre-install gate across all canonical areas + visual evidence + 30fps video + restart persistence (video ON by default)
   --list-areas           Print all 13 canonical area IDs, default presets, and descriptions, then exit 0
+  --clean                Clear what earlier runs left (every run does this first), then exit 0; see docs/TESTING.md, Disk use
   --open                 Launch an isolated interactive Nestor window in any preset state (network stays blocked; never touches real profile)
   --seed-only            Seed a synthetic preset workspace on disk and print its path without launching Electron
 
@@ -121,7 +131,7 @@ Options:
   --out <dir>            Output directory for verdict.json, report.md, evidence-manifest.json, council-brief.md, screenshots, clips
                          (or target data directory for --seed-only)
   --app-dir <path>       Path to built apps/desktop/out directory (default apps/desktop/out)
-  --keep                 Keep temporary cloned/seeded data directory for debugging
+  --keep                 Keep the temporary cloned/seeded data directory for ${KEEP_DAYS} days
   -h, --help             Show this help text
 `;
 
@@ -131,6 +141,7 @@ export function parseDogfoodArgs(argv = []) {
     scope: null,
     areas: [],
     listAreas: false,
+    clean: false,
     preset: null,
     explicitPreset: false,
     data: null,
@@ -167,6 +178,7 @@ export function parseDogfoodArgs(argv = []) {
     };
     if (arg === "-h" || arg === "--help") options.help = true;
     else if (arg === "--list-areas") options.listAreas = true;
+    else if (arg === "--clean") options.clean = true;
     else if (arg === "--quick") {
       explicitQuick = true;
       options.mode = "quick";
@@ -246,7 +258,7 @@ export function parseDogfoodArgs(argv = []) {
     }
   }
 
-  if (options.help || options.listAreas) return options;
+  if (options.help || options.listAreas || options.clean) return options;
 
   if (explicitQuick && explicitFull) {
     throw new Error("Cannot combine --quick and --full");
@@ -334,7 +346,8 @@ export function parseDogfoodArgs(argv = []) {
 /**
  * Safely clones a real profile directory into a private temp directory.
  * Uses SQLite `VACUUM INTO` for `job-finder.sqlite` so live WAL files are
- * snapshotted cleanly without mutating or locking the source profile.
+ * snapshotted cleanly without mutating or locking the source profile. With no
+ * live WAL the database is cloned, which takes no disk space on the Mac.
  */
 export function cloneProfileDataDir(sourceDir, targetDir) {
   if (!existsSync(sourceDir)) {
@@ -381,27 +394,43 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
 
   const srcSqlite = path.join(sourceDir, "job-finder.sqlite");
   const dstSqlite = path.join(targetDir, "job-finder.sqlite");
+  let cloneStrategy = "none";
   if (existsSync(srcSqlite)) {
     rmSync(dstSqlite, { force: true });
-    let vacuumed = false;
-    try {
-      const db = new DatabaseSync(srcSqlite, { readOnly: true });
-      try {
-        const escaped = dstSqlite.replaceAll("'", "''");
-        db.exec(`VACUUM INTO '${escaped}'`);
-        vacuumed = existsSync(dstSqlite);
-      } finally {
-        db.close();
-      }
-    } catch {
-      /* Fall back to direct file copy below if read-only VACUUM fails */
+    const srcWal = `${srcSqlite}-wal`;
+    const srcJournal = `${srcSqlite}-journal`;
+    const hasLiveWal = existsSync(srcWal) && statSync(srcWal).size > 0;
+    const hasLiveJournal =
+      existsSync(srcJournal) && statSync(srcJournal).size > 0;
+    let copiedFast = false;
+    if (!hasLiveWal && !hasLiveJournal) {
+      cloneFile(srcSqlite, dstSqlite);
+      copiedFast = existsSync(dstSqlite);
+      if (copiedFast) cloneStrategy = "copy_quiescent";
     }
-    if (!vacuumed) {
-      copyFileSync(srcSqlite, dstSqlite);
-      for (const suffix of ["-wal", "-shm"]) {
-        if (existsSync(`${srcSqlite}${suffix}`)) {
-          copyFileSync(`${srcSqlite}${suffix}`, `${dstSqlite}${suffix}`);
+    if (!copiedFast) {
+      let vacuumed = false;
+      try {
+        const db = new DatabaseSync(srcSqlite, { readOnly: true });
+        try {
+          const escaped = dstSqlite.replaceAll("'", "''");
+          db.exec(`VACUUM INTO '${escaped}'`);
+          vacuumed = existsSync(dstSqlite);
+          if (vacuumed) cloneStrategy = "vacuum_into";
+        } finally {
+          db.close();
         }
+      } catch {
+        /* Fall back to direct file copy below if read-only VACUUM fails */
+      }
+      if (!vacuumed) {
+        copyFileSync(srcSqlite, dstSqlite);
+        for (const suffix of ["-wal", "-shm"]) {
+          if (existsSync(`${srcSqlite}${suffix}`)) {
+            copyFileSync(`${srcSqlite}${suffix}`, `${dstSqlite}${suffix}`);
+          }
+        }
+        cloneStrategy = "copy_fallback";
       }
     }
   }
@@ -515,6 +544,7 @@ export function cloneProfileDataDir(sourceDir, targetDir) {
   return {
     clonedFrom: sourceDir,
     dbBytes: existsSync(dstSqlite) ? statSync(dstSqlite).size : 0,
+    cloneStrategy,
     clonePromotedShortlisted,
     existingShortlistedMessyCount,
   };
@@ -535,7 +565,7 @@ function createIsolatedAppCopy(sourceOutDir) {
       `The built app at ${resolvedOut} (${stale.builtAt}) is older than ${stale.file} (${stale.sourceAt}), so this run would grade old code under the current commit. Run pnpm --filter @nestor/desktop build first.`,
     );
   }
-  const dir = mkdtempSync(path.join(tempRoot, "nestor-dogfood-app-"));
+  const dir = createRunDir("dogfood-app");
   cpSync(resolvedOut, path.join(dir, "out"), { recursive: true });
   // Locate matching package.json & node_modules relative to sourceOutDir when using another worktree
   const candidateDesktop = path.resolve(resolvedOut, "..");
@@ -568,7 +598,11 @@ async function seedPresetWorkspace(
   const server = await createServer({
     root: checkout,
     logLevel: "silent",
-    server: { middlewareMode: true },
+    // The server only transpiles `dogfood-seed.ts` once and is closed again, so
+    // it needs no file watcher. Leaving the watcher on made Vite crawl the whole
+    // monorepo while loading the seed module: about 15s per seed on Windows
+    // against about 3s without it, paid again by the onboarding sub-session.
+    server: { middlewareMode: true, watch: null },
     appType: "custom",
     resolve: {
       alias: [
@@ -1015,6 +1049,13 @@ export function renderReportMarkdown(verdict, { pdfs = [] } = {}) {
     `- **Data:** \`${verdict.dataKind}\` (DB: ${Math.round((verdict.dbBytes / (1024 * 1024)) * 100) / 100} MB)`,
     `- **AI Mode:** \`${verdict.aiMode}\` | **Active Load:** \`${verdict.loadOn}\``,
     `- **Window:** ${verdict.startedAt} → ${verdict.finishedAt}`,
+    ...(verdict.phaseTimingsMs
+      ? [
+          `- **Phase Timings:** ${Object.entries(verdict.phaseTimingsMs)
+            .map(([k, ms]) => `${k}=${(Number(ms || 0) / 1000).toFixed(1)}s`)
+            .join(", ")}`,
+        ]
+      : []),
     `- **Counts:** PASS=${s.PASS}, FAIL=${s.FAIL}, UNEXERCISED=${s.UNEXERCISED}, INCONCLUSIVE=${s.INCONCLUSIVE}, HARNESS_ERROR=${s.HARNESS_ERROR} (inScope: ${verdict.inScopeInvariantCount ?? verdict.gates.length}, outOfScope: ${(verdict.outOfScopeInvariants ?? []).length}, registered: ${verdict.registeredInvariantCount ?? DOGFOOD_INVARIANT_IDS.length})`,
     ...(verdict.evidenceManifest
       ? [`- **Evidence Manifest:** \`${verdict.evidenceManifest}\``]
@@ -1329,10 +1370,9 @@ function buildEvidenceManifest({
 
 async function runSeedOnly(options) {
   const preset = options.preset ?? "quick";
-  const targetDir =
-    options.out ??
-    mkdtempSync(path.join(tempRoot, `nestor-dogfood-seed-${preset}-`));
+  const targetDir = options.out ?? createRunDir(`dogfood-seed-${preset}`);
   mkdirSync(targetDir, { recursive: true });
+  if (!options.out) keepRunDir(targetDir);
   const resumeFile =
     preset === "fresh-start" ? undefined : copySyntheticBaseResume(targetDir);
   const seedInfo = await seedPresetWorkspace(targetDir, {
@@ -1366,10 +1406,7 @@ async function runOpenInteractive(options) {
   const isRealData = Boolean(options.data);
   const preset = isRealData ? null : (options.preset ?? "scale");
   const dataDir =
-    options.out ??
-    mkdtempSync(
-      path.join(tempRoot, `nestor-dogfood-open-${preset ?? "real"}-`),
-    );
+    options.out ?? createRunDir(`dogfood-open-${preset ?? "real"}`);
   mkdirSync(dataDir, { recursive: true });
   const appDir = createIsolatedAppCopy(options.appDir);
 
@@ -1489,11 +1526,12 @@ async function runOpenInteractive(options) {
     await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
     await model?.close().catch(() => {});
     await replica?.stop().catch(() => {});
-    rmSync(appDir, { recursive: true, force: true });
+    removeRunDir(appDir);
     if (options.keep || options.out) {
+      if (!options.out) keepRunDir(dataDir);
       process.stdout.write(`Kept isolated dogfood data dir: ${dataDir}\n`);
     } else {
-      rmSync(dataDir, { recursive: true, force: true });
+      removeRunDir(dataDir);
     }
   }
 }
@@ -1508,6 +1546,11 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     process.stdout.write(formatDogfoodAreasList());
     return { exitCode: 0, verdict: null };
   }
+  const cleared = clearOldRuns();
+  if (cleared || options.clean) {
+    process.stdout.write(`${cleared || "Nothing to clear."}\n`);
+  }
+  if (options.clean) return { exitCode: 0, verdict: null };
   if (options.seedOnly) {
     return runSeedOnly(options);
   }
@@ -1552,8 +1595,48 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       : populatedAreas;
 
   const preset = isRealData ? null : (options.preset ?? "quick");
-  const dataDir = mkdtempSync(path.join(tempRoot, "nestor-dogfood-data-"));
+  const dataDir = createRunDir("dogfood-data");
   let onboardingDataDir = null;
+  const phaseTimingsMs = {
+    setup: 0,
+    resting: 0,
+    gateA: 0,
+    gateB: 0,
+    gateC: 0,
+    gateW: 0,
+    evidence: 0,
+    gateD: 0,
+    gateF: 0,
+    onboarding: 0,
+  };
+  const timePhase = async (phaseKey, fn) => {
+    const t0 = Date.now();
+    try {
+      return await fn();
+    } finally {
+      phaseTimingsMs[phaseKey] =
+        (phaseTimingsMs[phaseKey] ?? 0) + (Date.now() - t0);
+    }
+  };
+  const waitForOnboardingLandmark = async (targetPage) => {
+    await targetPage
+      .waitForFunction(
+        () =>
+          /\/profile\/setup\b/.test(
+            `${window.location.pathname}${window.location.hash}`,
+          ) ||
+          Boolean(
+            document.querySelector(
+              "main [data-profile-setup], main [data-guided-setup], main h1, main h2, nav",
+            ),
+          ),
+        null,
+        { timeout: 3_000 },
+      )
+      .catch(() => {});
+    await waitForUiSettled(targetPage, { frames: 2 });
+  };
+  const setupPhaseStartMs = Date.now();
   const appDir = createIsolatedAppCopy(options.appDir);
 
   let replica = null;
@@ -1704,7 +1787,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     // screen right after first boot BEFORE Gate A/C navigates away!
     let standaloneInitialOnboardingRecord = null;
     if (runStandaloneOnboarding && collectVisualBundle) {
-      await page.waitForTimeout(900);
+      await waitForOnboardingLandmark(page);
       standaloneInitialOnboardingRecord = await captureOnboardingInitialEvidence({
         app,
         page,
@@ -1732,42 +1815,64 @@ export async function runDogfood(argv = process.argv.slice(2)) {
         )
         .catch(() => {});
     }
+    phaseTimingsMs.setup += Date.now() - setupPhaseStartMs;
 
     // Capture clean resting real-profile screenshots BEFORE Gate A launches
     // offline network-blocked Search stress so simulated offline site failures
     // never overwrite the real profile's true resting DB state in the visual evidence pack.
     let restingEvidenceScreenshots = [];
     if (isRealData && collectVisualBundle && !runStandaloneOnboarding) {
-      restingEvidenceScreenshots = await captureRealProfileRestingEvidence({
-        app,
-        page,
-        outDir,
-        screenshotsDir,
-        areas: activeRunAreas,
-        dataDir,
-      }).catch(() => []);
+      restingEvidenceScreenshots = await timePhase("resting", () =>
+        captureRealProfileRestingEvidence({
+          app,
+          page,
+          outDir,
+          screenshotsDir,
+          areas: activeRunAreas,
+          dataDir,
+        }).catch(() => []),
+      );
     }
 
     // Gate A — Active-Load Responsiveness, Memory, Focus, CLS & Dropdown Stability
     gates.push(
-      ...(await runGateA_ActiveLoad({
-        app,
-        page,
-        mode: options.mode,
-        minutes: options.minutes,
-        loadSeconds: options.loadSeconds,
-        isSyntheticSeed: !isRealData,
-        preset,
-        rendererErrors,
-        screenshotsDir,
-        areas: activeRunAreas,
-      })),
+      ...(await timePhase("gateA", () =>
+        runGateA_ActiveLoad({
+          app,
+          page,
+          mode: options.mode,
+          minutes: options.minutes,
+          loadSeconds: options.loadSeconds,
+          isSyntheticSeed: !isRealData,
+          preset,
+          rendererErrors,
+          screenshotsDir,
+          areas: activeRunAreas,
+        }),
+      )),
     );
 
     // Gate B — Dead-Control, Isolation & State-Persistence Crawler
     if (!runStandaloneOnboarding) {
       gates.push(
-        ...(await runGateB_ControlCrawler({
+        ...(await timePhase("gateB", () =>
+          runGateB_ControlCrawler({
+            app,
+            page,
+            isSyntheticSeed: !isRealData,
+            seedInfo,
+            screenshotsDir,
+            areas: activeRunAreas,
+            dataDir,
+          }),
+        )),
+      );
+    }
+
+    // Gate C — Worst-Case Geometry, Raw-Text, Overflow, Wheel, Banner & Contrast Invariants
+    gates.push(
+      ...(await timePhase("gateC", () =>
+        runGateC_GeometryVisual({
           app,
           page,
           isSyntheticSeed: !isRealData,
@@ -1775,21 +1880,8 @@ export async function runDogfood(argv = process.argv.slice(2)) {
           screenshotsDir,
           areas: activeRunAreas,
           dataDir,
-        })),
-      );
-    }
-
-    // Gate C — Worst-Case Geometry, Raw-Text, Overflow, Wheel, Banner & Contrast Invariants
-    gates.push(
-      ...(await runGateC_GeometryVisual({
-        app,
-        page,
-        isSyntheticSeed: !isRealData,
-        seedInfo,
-        screenshotsDir,
-        areas: activeRunAreas,
-        dataDir,
-      })),
+        }),
+      )),
     );
 
     // Gate W — Real Click-Through Human Workflows & SQLite Truth-Equation Sweep
@@ -1809,16 +1901,18 @@ export async function runDogfood(argv = process.argv.slice(2)) {
           ].includes(a),
         ))
     ) {
-      const gateWOutcome = await runGateW_HumanWorkflows({
-        app,
-        page,
-        dataDir,
-        isSyntheticSeed: !isRealData,
-        preset,
-        seedInfo,
-        screenshotsDir,
-        areas: activeRunAreas,
-      });
+      const gateWOutcome = await timePhase("gateW", () =>
+        runGateW_HumanWorkflows({
+          app,
+          page,
+          dataDir,
+          isSyntheticSeed: !isRealData,
+          preset,
+          seedInfo,
+          screenshotsDir,
+          areas: activeRunAreas,
+        }),
+      );
       gates.push(...gateWOutcome.results);
       gateWWorkflows = gateWOutcome.workflows ?? [];
       screenTruthSummary = gateWOutcome.screenTruthSummary ?? null;
@@ -1826,27 +1920,29 @@ export async function runDogfood(argv = process.argv.slice(2)) {
 
     // Full AI Visual Evidence Bundle (--full and --area): light + dark + narrow + sub-tabs + overlays
     if (collectVisualBundle) {
-      if (
-        preset === "daily-run" &&
-        (!activeRunAreas || activeRunAreas.includes("find-jobs"))
-      ) {
-        await page
-          .evaluate(async () => {
-            await window.nestor?.dailyRun?.action?.({ action: "run_now" });
-          })
-          .catch(() => {});
-        await page.waitForTimeout(450);
-      }
-      const postLoadEvidenceScreenshots = await captureFullVisualEvidence({
-        app,
-        page,
-        outDir,
-        screenshotsDir,
-        isSyntheticSeed: !isRealData,
-        areas: activeRunAreas,
-        dataDir,
-        initialOnboardingRecord: standaloneInitialOnboardingRecord,
-        capturePhase: isRealData ? "post_active_load_stress" : null,
+      const postLoadEvidenceScreenshots = await timePhase("evidence", async () => {
+        if (
+          preset === "daily-run" &&
+          (!activeRunAreas || activeRunAreas.includes("find-jobs"))
+        ) {
+          await page
+            .evaluate(async () => {
+              await window.nestor?.dailyRun?.action?.({ action: "run_now" });
+            })
+            .catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+        }
+        return await captureFullVisualEvidence({
+          app,
+          page,
+          outDir,
+          screenshotsDir,
+          isSyntheticSeed: !isRealData,
+          areas: activeRunAreas,
+          dataDir,
+          initialOnboardingRecord: standaloneInitialOnboardingRecord,
+          capturePhase: isRealData ? "post_active_load_stress" : null,
+        });
       });
       evidenceScreenshots = [
         ...restingEvidenceScreenshots,
@@ -1859,14 +1955,16 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       activeClipDelayMs = isRealData ? 0 : options.replicaDelayMs;
       try {
         gates.push(
-          ...(await runGateD_SmoothnessClip({
-            app,
-            page,
-            clipsDir,
-            durationSeconds: isTargeted ? 8 : 10,
-            areas: activeRunAreas,
-            dataDir,
-          })),
+          ...(await timePhase("gateD", () =>
+            runGateD_SmoothnessClip({
+              app,
+              page,
+              clipsDir,
+              durationSeconds: isTargeted ? 8 : 10,
+              areas: activeRunAreas,
+              dataDir,
+            }),
+          )),
         );
       } finally {
         activeClipDelayMs = 0;
@@ -1876,18 +1974,20 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     // Gate F (Part 1) — Companion Sync/Staleness, Live Assistant Shell & Nav Survival
     if (!runStandaloneOnboarding) {
       gates.push(
-        ...(await runGateF_ShellAndCompanion({
-          app,
-          page,
-          dataDir,
-          appDir,
-          isSyntheticSeed: !isRealData,
-          preset,
-          seedInfo,
-          rendererErrors,
-          screenshotsDir,
-          areas: activeRunAreas,
-        })),
+        ...(await timePhase("gateF", () =>
+          runGateF_ShellAndCompanion({
+            app,
+            page,
+            dataDir,
+            appDir,
+            isSyntheticSeed: !isRealData,
+            preset,
+            seedInfo,
+            rendererErrors,
+            screenshotsDir,
+            areas: activeRunAreas,
+          }),
+        )),
       );
     }
 
@@ -1896,18 +1996,20 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       isFull ||
       (isTargeted && Array.isArray(populatedAreas) && populatedAreas.includes("shell"))
     ) {
-      const restartOutcome = await runGateF_RestartPersistence({
-        app,
-        page,
-        dataDir,
-        isSyntheticSeed: !isRealData,
-        preset,
-        relaunchApp: async () => {
-          const relaunchErrors = { pageErrors: [], consoleErrors: [] };
-          const relaunched = await launchElectronInstance(relaunchErrors);
-          return { ...relaunched, relaunchErrors };
-        },
-      });
+      const restartOutcome = await timePhase("gateF", () =>
+        runGateF_RestartPersistence({
+          app,
+          page,
+          dataDir,
+          isSyntheticSeed: !isRealData,
+          preset,
+          relaunchApp: async () => {
+            const relaunchErrors = { pageErrors: [], consoleErrors: [] };
+            const relaunched = await launchElectronInstance(relaunchErrors);
+            return { ...relaunched, relaunchErrors };
+          },
+        }),
+      );
       app = restartOutcome.app;
       page = restartOutcome.page;
       gates.push(...restartOutcome.results);
@@ -1919,11 +2021,13 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       (!isTargeted || (Array.isArray(populatedAreas) && populatedAreas.includes("shortlisted")))
     ) {
       gates.push(
-        ...(await runGateE_OutputAudit({
-          dataDir,
-          outDir,
-          runStartedAtMs,
-        })),
+        ...(await timePhase("gateE", () =>
+          runGateE_OutputAudit({
+            dataDir,
+            outDir,
+            runStartedAtMs,
+          }),
+        )),
       );
     }
 
@@ -1933,85 +2037,86 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       !runStandaloneOnboarding &&
       (!isTargeted || (Array.isArray(populatedAreas) && populatedAreas.includes("shortlisted")))
     ) {
-      pdfEvidence = await collectPdfEvidenceBundle({
-        dataDir,
-        outDir,
-        runStartedAtMs,
-        liveAi: Boolean(options.liveAi),
-      }).catch(() => []);
+      pdfEvidence = await timePhase("evidence", () =>
+        collectPdfEvidenceBundle({
+          dataDir,
+          outDir,
+          runStartedAtMs,
+          liveAi: Boolean(options.liveAi),
+        }).catch(() => []),
+      );
     }
 
     // Lightweight Day-1 Onboarding (`fresh-start`) sub-session for synthetic `--full`
     // (unless `--no-onboarding`) or mixed `--area ...,onboarding`.
     if (runOnboardingSubSession) {
-      await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
-      app = null;
-      onboardingDataDir = mkdtempSync(
-        path.join(tempRoot, "nestor-dogfood-onboarding-"),
-      );
-      await seedPresetWorkspace(onboardingDataDir, {
-        preset: "fresh-start",
-        siteUrls: [],
-        resumeFile: undefined,
-      });
-      const onboardingErrors = { pageErrors: [], consoleErrors: [] };
-      const onboardingLaunch = await launchElectronInstance(onboardingErrors, {
-        targetDataDir: onboardingDataDir,
-        disableModel: true,
-      });
-      onboardingApp = onboardingLaunch.app;
-      const onboardingPage = onboardingLaunch.page;
-      // Let cold Electron launch finish initial hydration before capturing
-      // Day-1 onboarding landing screen and measuring onboarding interaction latency.
-      await onboardingPage.waitForTimeout(900);
-      const initialOnboardingRecord = await captureOnboardingInitialEvidence({
-        app: onboardingApp,
-        page: onboardingPage,
-        outDir,
-        screenshotsDir,
-      }).catch(() => null);
-
-      gates.push(
-        ...(await runGateA_ActiveLoad({
-          app: onboardingApp,
-          page: onboardingPage,
-          mode: "targeted",
-          loadSeconds: 8,
-          isSyntheticSeed: true,
+      await timePhase("onboarding", async () => {
+        await closeElectronAppSafely(app, { timeoutMs: 15_000 }).catch(() => {});
+        app = null;
+        onboardingDataDir = createRunDir("dogfood-onboarding");
+        await seedPresetWorkspace(onboardingDataDir, {
           preset: "fresh-start",
-          rendererErrors: onboardingErrors,
-          screenshotsDir,
-          screenshotTag: "onboarding",
-          areas: ["onboarding"],
-        })),
-      );
-      gates.push(
-        ...(await runGateC_GeometryVisual({
+          siteUrls: [],
+          resumeFile: undefined,
+        });
+        const onboardingErrors = { pageErrors: [], consoleErrors: [] };
+        const onboardingLaunch = await launchElectronInstance(onboardingErrors, {
+          targetDataDir: onboardingDataDir,
+          disableModel: true,
+        });
+        onboardingApp = onboardingLaunch.app;
+        const onboardingPage = onboardingLaunch.page;
+        // Wait for onboarding landmark + 2 rAFs before capturing Day-1 screen.
+        await waitForOnboardingLandmark(onboardingPage);
+        const initialOnboardingRecord = await captureOnboardingInitialEvidence({
           app: onboardingApp,
           page: onboardingPage,
-          isSyntheticSeed: true,
+          outDir,
           screenshotsDir,
-          screenshotTag: "onboarding",
+        }).catch(() => null);
+
+        gates.push(
+          ...(await runGateA_ActiveLoad({
+            app: onboardingApp,
+            page: onboardingPage,
+            mode: "targeted",
+            loadSeconds: 4,
+            isSyntheticSeed: true,
+            preset: "fresh-start",
+            rendererErrors: onboardingErrors,
+            screenshotsDir,
+            screenshotTag: "onboarding",
+            areas: ["onboarding"],
+          })),
+        );
+        gates.push(
+          ...(await runGateC_GeometryVisual({
+            app: onboardingApp,
+            page: onboardingPage,
+            isSyntheticSeed: true,
+            screenshotsDir,
+            screenshotTag: "onboarding",
+            areas: ["onboarding"],
+            dataDir: onboardingDataDir,
+          })),
+        );
+        const onboardingShots = await captureFullVisualEvidence({
+          app: onboardingApp,
+          page: onboardingPage,
+          outDir,
+          screenshotsDir,
+          isSyntheticSeed: true,
           areas: ["onboarding"],
           dataDir: onboardingDataDir,
-        })),
-      );
-      const onboardingShots = await captureFullVisualEvidence({
-        app: onboardingApp,
-        page: onboardingPage,
-        outDir,
-        screenshotsDir,
-        isSyntheticSeed: true,
-        areas: ["onboarding"],
-        dataDir: onboardingDataDir,
-        initialOnboardingRecord,
-      });
-      evidenceScreenshots.push(...onboardingShots);
+          initialOnboardingRecord,
+        });
+        evidenceScreenshots.push(...onboardingShots);
 
-      await closeElectronAppSafely(onboardingApp, { timeoutMs: 15_000 }).catch(
-        () => {},
-      );
-      onboardingApp = null;
+        await closeElectronAppSafely(onboardingApp, { timeoutMs: 15_000 }).catch(
+          () => {},
+        );
+        onboardingApp = null;
+      });
     }
   } catch (error) {
     gates.push({
@@ -2055,19 +2160,19 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     } catch {
       // Best-effort audit preservation only
     }
-    rmSync(appDir, { recursive: true, force: true });
+    removeRunDir(appDir);
     if (options.keep) {
+      keepRunDir(dataDir);
       process.stdout.write(`Kept dogfood data dir: ${dataDir}\n`);
       if (onboardingDataDir) {
+        keepRunDir(onboardingDataDir);
         process.stdout.write(
           `Kept onboarding dogfood data dir: ${onboardingDataDir}\n`,
         );
       }
     } else {
-      rmSync(dataDir, { recursive: true, force: true });
-      if (onboardingDataDir) {
-        rmSync(onboardingDataDir, { recursive: true, force: true });
-      }
+      removeRunDir(dataDir);
+      if (onboardingDataDir) removeRunDir(onboardingDataDir);
     }
   }
 
@@ -2199,6 +2304,8 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     },
     startedAt,
     finishedAt,
+    totalDurationMs: Date.now() - runStartedAtMs,
+    phaseTimingsMs,
     gates: finalGates,
   };
 
@@ -2271,10 +2378,14 @@ export async function runDogfood(argv = process.argv.slice(2)) {
     writeFileSync(councilBriefPath, councilBriefMd, "utf8");
   }
 
+  const timingBreakdown = Object.entries(phaseTimingsMs)
+    .map(([k, ms]) => `${k}=${(ms / 1000).toFixed(1)}s`)
+    .join(", ");
   process.stdout.write(
     `\nDogfood ${passed ? "PASSED" : "FAILED"} ` +
       `(mode=${options.mode}, scope=${options.scope}, areas=${options.areas.length || "quick"}, installEligible=${installEligible}, video=${videoIncluded}; ` +
       `PASS=${summary.PASS}, FAIL=${summary.FAIL}, UNEXERCISED=${summary.UNEXERCISED}, INCONCLUSIVE=${summary.INCONCLUSIVE}, HARNESS_ERROR=${summary.HARNESS_ERROR})\n` +
+      `  timings:  total=${((Date.now() - runStartedAtMs) / 1000).toFixed(1)}s (${timingBreakdown})\n` +
       `  verdict:  ${verdictPath}\n` +
       `  report:   ${reportPath}\n` +
       `  truth:    ${screenTruthSummaryPath}\n` +

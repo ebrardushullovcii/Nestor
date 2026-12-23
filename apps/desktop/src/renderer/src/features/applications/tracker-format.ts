@@ -28,7 +28,10 @@ import {
   toTimeInput,
   weekdayShortName,
 } from "@renderer/features/schedule/schedule-model";
-import { eventStatusLabel, isTrackedRoundKind } from "./event-outcome";
+import {
+  eventStatusLabel,
+  isTrackedRoundKind,
+} from "./event-outcome";
 import { aiAccessWait } from "./ai-access-wait";
 
 /** The tracker includes queued/unsent applications as well as sent ones. */
@@ -54,12 +57,7 @@ export const STAGE_GROUPS: readonly {
   /** What its count counts, where a nearby number could read as the same. */
   hint: string;
 }[] = [
-  {
-    id: "applying",
-    label: "Applying",
-    statuses: ["applying"],
-    hint: "Applications queued or in progress, including forms being filled in.",
-  },
+  { id: "applying", label: "Applying", statuses: ["applying"], hint: "Applications queued or in progress, including forms being filled in." },
   {
     id: "ready",
     label: "Ready",
@@ -88,36 +86,11 @@ export const STAGE_GROUPS: readonly {
     statuses: ["applied"],
     hint: "Sent applications still awaiting a reply, interview, or decision. Sidebar counts all recorded applications.",
   },
-  {
-    id: "replied",
-    label: "Heard back",
-    statuses: ["replied"],
-    hint: "Applications with an employer reply and no later stage recorded.",
-  },
-  {
-    id: "assessment",
-    label: "Assessment",
-    statuses: ["assessment"],
-    hint: "Applications at the test or assessment stage.",
-  },
-  {
-    id: "interview",
-    label: "Interview",
-    statuses: ["interview"],
-    hint: "Applications at the interview stage.",
-  },
-  {
-    id: "offer",
-    label: "Offer",
-    statuses: ["offer"],
-    hint: "Applications with an offer.",
-  },
-  {
-    id: "closed",
-    label: "Closed",
-    statuses: CLOSED_TRACKER_STATUSES,
-    hint: "Applications marked rejected, withdrawn or no reply.",
-  },
+  { id: "replied", label: "Heard back", statuses: ["replied"], hint: "Applications with an employer reply and no later stage recorded." },
+  { id: "assessment", label: "Assessment", statuses: ["assessment"], hint: "Applications at the test or assessment stage." },
+  { id: "interview", label: "Interview", statuses: ["interview"], hint: "Applications at the interview stage." },
+  { id: "offer", label: "Offer", statuses: ["offer"], hint: "Applications with an offer." },
+  { id: "closed", label: "Closed", statuses: CLOSED_TRACKER_STATUSES, hint: "Applications marked rejected, withdrawn or no reply." },
 ];
 
 /**
@@ -204,9 +177,7 @@ export function isQuietAppliedRow(
  */
 export function describeSince(
   row: Pick<TrackerRow, "status" | "work" | "statusAt" | "statusAtPrecision"> &
-    Partial<
-      Pick<TrackerRow, "attemptedAt" | "workError" | "resumeApprovalRequired">
-    >,
+    Partial<Pick<TrackerRow, "attemptedAt" | "workError" | "resumeApprovalRequired">>,
 ): string {
   // Keep month + day together ("Dec 20") so the Status · Since column never
   // orphans a bare day number on a second line.
@@ -214,9 +185,7 @@ export function describeSince(
     formatDate(iso).replace(/ /gu, "\u00A0");
   const day = nbDate(row.statusAt);
   if (row.status !== "applying" && row.status !== "not_sent")
-    return row.statusAtPrecision === "unknown"
-      ? `Recorded ${day}`
-      : `Since ${day}`;
+    return row.statusAtPrecision === "unknown" ? `Recorded ${day}` : `Since ${day}`;
   const work = effectiveApplicationWorkState({
     state: row.work,
     error: row.workError,
@@ -225,8 +194,7 @@ export function describeSince(
     case "failed":
     case "uncertain":
       if (row.attemptedAt) return `Tried ${nbDate(row.attemptedAt)}`;
-      if (row.workError === APPLICATION_NOT_SENT_BY_PERSON)
-        return `Marked not sent ${day}`;
+      if (row.workError === APPLICATION_NOT_SENT_BY_PERSON) return `Marked not sent ${day}`;
       if (work === "uncertain") return `Since ${day}`;
       return `Tried ${day}`;
     case "skipped":
@@ -638,9 +606,7 @@ export function describeNext(
       error: row.workError,
     });
     if (work === "uncertain" && row.receiptCheckPending) {
-      const checkAtMs = row.receiptCheckAt
-        ? Date.parse(row.receiptCheckAt)
-        : Number.NaN;
+      const checkAtMs = row.receiptCheckAt ? Date.parse(row.receiptCheckAt) : Number.NaN;
       return {
         text:
           Number.isFinite(checkAtMs) && checkAtMs > now

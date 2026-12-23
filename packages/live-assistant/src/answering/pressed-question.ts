@@ -1,0 +1,83 @@
+import type { LiveSuggestion } from "@nestor/contracts";
+import { soundsLikeRequest } from "../transcription/phrase-end";
+import type { AnswerPipeline } from "./answer-pipeline";
+import type { CurrentQuestion } from "./current-question";
+import type { OpenPhrase } from "./open-phrase";
+import type { questionThread } from "./question-thread";
+import type { Suggestions } from "./suggestions";
+import type { visualQuestion } from "./visual-question";
+
+export interface SendDeps {
+  readonly answers: AnswerPipeline;
+  readonly suggestions: Suggestions;
+  readonly image: ReturnType<typeof visualQuestion>;
+  readonly thread: ReturnType<typeof questionThread>;
+  readonly phrase: OpenPhrase;
+  /** What they are asking now. */
+  readonly read: () => CurrentQuestion | null;
+  readonly sessionId: () => string;
+  /** It has no cards. */
+  readonly manual: () => boolean;
+}
+
+export interface Asked {
+  readonly accepted: () => void;
+  readonly failed: () => void;
+}
+
+/** It counts as asked once pressed, so more words are new. If it can't go out, it is back. */
+export function pressing(deps: SendDeps) {
+  const { suggestions, thread, phrase, image, sessionId } = deps;
+  function ofCard(card: LiveSuggestion): Asked {
+    const { id, utteranceId = id } = card;
+    const early = thread.early();
+    const within = early?.card === id ? [early.speech] : [];
+    const asked = thread.asked(id);
+    phrase.used({ ...card, utteranceId }, within);
+    return {
+      accepted() {
+        asked.accepted();
+        suggestions.answered(card, asked.followed() ? undefined : id);
+        suggestions.passBefore(card);
+      },
+      failed() {
+        if (!asked.followed() && suggestions.find(id)) asked.back(id);
+      },
+    };
+  }
+  function ofAll(now: CurrentQuestion): Asked {
+    const { speech, visual, scope, card, held, within } = now;
+    const call = sessionId();
+    const question = {
+      ...speech,
+      visual,
+      scope,
+      plain: soundsLikeRequest(speech.text),
+      continued: false,
+      // Their earlier words went out already.
+      update: !!speech.rest?.asked || !!(card ?? held)?.update,
+    };
+    if (card) suggestions.add({ ...card, ...speech }, {}, card.id);
+    thread.takeOut(now);
+    const asked = thread.asked(card?.id, question);
+    phrase.used(speech, within);
+    return {
+      accepted() {
+        asked.accepted();
+        suggestions.answered(speech, asked.followed() ? undefined : card?.id);
+        suggestions.passBefore(speech);
+      },
+      failed() {
+        if (call !== sessionId() || asked.followed()) return;
+        // Dismissed, or sent another way, in the meantime.
+        if (card && !suggestions.find(card.id)) return;
+        asked.back(deps.manual() ? undefined : image.card(question, card?.id));
+      },
+    };
+  }
+  return {
+    ofCard,
+    ofAll: (now: CurrentQuestion) =>
+      now.card && !now.grown ? ofCard(now.card) : ofAll(now),
+  };
+}

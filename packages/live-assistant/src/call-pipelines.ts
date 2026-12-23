@@ -32,14 +32,14 @@ export function callPipelines(
       routes.status(task).answer.detail ?? "Answers are not set up.",
   });
   const own = ownSpeech();
-  const suggestions = createSuggestions(services, own);
+  const suggestions = createSuggestions(services, own, () => flow.refresh());
   const flow = createQuestionFlow(services, {
     answers,
     suggestions,
     routes,
     own,
-    onEarly: () => audio.hidePreview(),
-    sessionId: () => session.current()?.id ?? "",
+    session: session.current,
+    ending: () => audio.ending(),
   });
   const sound = soundHealth(services, {
     session: session.current,
@@ -49,6 +49,8 @@ export function callPipelines(
     session,
     routes,
     onSpeaking: flow.speaking,
+    onHearing: flow.hearing,
+    answered: flow.answered,
     onSettled: flow.settled,
     onUtterance: flow.finished,
     onOwn: flow.answering,
@@ -62,30 +64,10 @@ export function callPipelines(
     flow.reset();
     own.clear();
   }
-  function configure(
-    next: LiveAssistantSettings,
-    patch: LiveAssistantSettingsPatch,
-  ) {
-    const before = services.settings();
-    const change = audioChange(before, next);
-    const changed = change === "all";
-    const prior = before.questions;
-    const { mode, screenQuestions, checkUnclear } = next.questions;
-    const visualChange = prior.screenQuestions !== screenQuestions;
-    clearDisabledOverlap(services, prior, next.questions);
-    expireRetry(answers, { changed: change !== "none", visualChange }, patch);
-    if (changed) audio.stop(true);
-    if (change === "microphone") audio.resetMicrophone();
-    if (prior.mode !== mode) audio.showPending(flow.changeMode(mode));
-    else if (changed || prior.checkUnclear !== checkUnclear || patch.answer)
-      flow.pause(!changed && mode === "manual");
-    if (visualChange && !screenQuestions) flow.picturesOff();
-  }
   const snapshot = () => ({
     checklists: parts.snapshot(),
     sound: sound.current(),
-    questionPreview: audio.preview(),
-    pendingQuestion: flow.pendingQuestion(),
+    currentQuestion: flow.currentQuestion(),
     suggestions: suggestions.list(),
   });
   return {
@@ -94,10 +76,46 @@ export function callPipelines(
     flow,
     audio,
     sound,
-    configure,
+    configure: settingsChange(services, { answers, audio, flow }),
     stop,
     parts,
     snapshot,
+  };
+}
+
+/** What a call under way does when its settings change. */
+function settingsChange(
+  services: LiveServices,
+  {
+    answers,
+    audio,
+    flow,
+  }: {
+    answers: ReturnType<typeof createAnswerPipeline>;
+    audio: ReturnType<typeof createCallAudio>;
+    flow: ReturnType<typeof createQuestionFlow>;
+  },
+) {
+  return (next: LiveAssistantSettings, patch: LiveAssistantSettingsPatch) => {
+    const before = services.settings();
+    const change = audioChange(before, next);
+    const prior = before.questions;
+    const visualChange =
+      prior.screenQuestions !== next.questions.screenQuestions;
+    clearDisabledOverlap(services, prior, next.questions);
+    expireRetry(answers, { changed: change !== "none", visualChange }, patch);
+    if (change === "all") {
+      audio.settle();
+      flow.unheard();
+      audio.stop(true);
+    }
+    if (change === "microphone") audio.resetMicrophone();
+    if (prior.mode !== next.questions.mode) {
+      // What they said before it still gets its card.
+      audio.settle();
+      flow.changeMode(next.questions.mode);
+    }
+    if (visualChange && prior.screenQuestions) flow.picturesOff();
   };
 }
 
@@ -131,10 +149,11 @@ export function callActions(
       sound.retry(speaker);
     },
     togglePause() {
-      flow.pause();
+      session.setPaused(session.current()?.status === "active");
+      audio.settle();
+      flow.unheard();
       answers.retry.clear();
       audio.stop(false);
-      session.setPaused(session.current()?.status === "active");
       sound.restart();
     },
     ask: (input) => {
@@ -145,19 +164,18 @@ export function callActions(
       });
     },
     answerNow() {
-      // Check before takeOpen marks an in-progress utterance as answered.
-      const problem = answers.textProblem();
-      if (
-        problem &&
-        (audio.preview() ||
-          flow.pendingQuestion() ||
-          suggestions.find()?.picture?.state !== "ready")
-      )
-        return Promise.reject(new Error(problem));
-      return flow.answerNow(audio.takeOpen());
+      // It asks what is on screen, also from two voices still being told apart.
+      const turn = flow.answerNow();
+      audio.settle();
+      return turn;
     },
-    sendSuggestion: (input) =>
-      flow.send(input ? LiveSendSuggestionInputSchema.parse(input) : {}),
+    sendSuggestion(input) {
+      const turn = flow.send(
+        input && LiveSendSuggestionInputSchema.parse(input),
+      );
+      audio.settle();
+      return turn;
+    },
     dismissSuggestion: (id) => flow.dismiss(id),
     turnImages: (id) => [...answers.images(id), ...flow.cardImages(id)],
     screenshotAndAnswer: screenshotAction(services, session, {
@@ -175,9 +193,11 @@ export function callActions(
         const card = suggestions.list().find((s) => s.text === question);
         if (card) flow.dismiss(card.id);
       },
-      spoken: () =>
-        audio.preview() || flow.pendingQuestion() || flow.recentQuestion(),
-      reserve: flow.reserve,
+      reserve(given) {
+        const request = flow.reserve(given);
+        audio.settle();
+        return request;
+      },
     }),
   } satisfies Partial<LiveAssistant>;
 }

@@ -81,6 +81,16 @@ export async function checkSources({
       },
     );
     assert.deepEqual(await discover(), { counts: { [app]: 1 } });
+    if (app === "Meet") {
+      // The same meeting twice is one meeting; another code is another.
+      const extra = await page.context().newPage();
+      await extra.goto(url + "?authuser=1");
+      assert.deepEqual(await discover(), { counts: { Meet: 1 } });
+      await extra.goto("https://meet.google.com/abc-defg-hij");
+      assert.deepEqual(await discover(), { counts: { Meet: 2 } });
+      await extra.close();
+      await page.bringToFront();
+    }
     packets.length = 0;
     await connect(false, app);
     const latest = () => packets.findLast((p) => p.type === "signals");

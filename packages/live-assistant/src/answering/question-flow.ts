@@ -1,101 +1,162 @@
-import type { LiveSendSuggestionInput, LiveTurn } from "@nestor/contracts";
+import type { LiveAssistantSettings, LiveSession } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
 import type { OwnSpeech } from "../transcription/own-speech";
 import type { Utterance } from "../transcription/their-phrases";
-import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
+import type { AnswerPipeline } from "./answer-pipeline";
+import { currentQuestion } from "./current-question";
+import { openPhrase, type OpenPhrase } from "./open-phrase";
+import type { SendDeps } from "./pressed-question";
+import { questionSender } from "./send-question";
 import type { Suggestions } from "./suggestions";
 import { visualQuestion } from "./visual-question";
 import { questionThread } from "./question-thread";
-import { immediateAnswer } from "./answer-now";
 
 interface FlowDeps {
   readonly answers: AnswerPipeline;
   readonly suggestions: Suggestions;
   readonly routes: LiveRoutes;
   readonly own: OwnSpeech;
-  /** What they are saying is on a card now. */
-  readonly onEarly: () => void;
-  readonly sessionId: () => string;
+  readonly session: () => LiveSession | null;
+  /** The last words are being written down. */
+  readonly ending: () => boolean;
 }
 
 export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
-  const { suggestions } = deps;
-  let last: Utterance | null = null;
-  /** Dismissed words go along with nothing, but Answer now may still ask them. */
-  let dismissed: string | undefined;
-  const newest = () => thread.early()?.speech ?? last;
-  const recent = () => (newest()?.utteranceId === dismissed ? null : newest());
-  const image = visualQuestion(services, deps, (card) => thread.asked(card));
+  const { suggestions, answers, session } = deps;
+  const sessionId = () => session()?.id ?? "";
+  /** Paused or ending, only what the person asks for goes to the AI. */
+  const awake = () => session()?.status === "active" && !deps.ending();
+  const phrase = openPhrase(services, {
+    changed: () => current.refresh(),
+    cut: () => thread.cut(phrase.unasked),
+  });
+  const image = visualQuestion(
+    services,
+    { answers, suggestions, awake },
+    {
+      toCard: (card) => thread.toCard(card),
+      shown: (question) => {
+        suggestions.answered(question);
+        phrase.used(question);
+      },
+    },
+  );
   const thread = questionThread(services, {
     image,
     own: deps.own,
     model: () => deps.routes.model("compaction"),
-    sessionId: deps.sessionId,
-    onEarly: deps.onEarly,
+    sessionId,
+    awake,
+    changed: () => current.refresh(),
   });
-  const send = suggestionSender(deps, image, thread);
-  const listening = () => services.settings().questions.mode !== "manual";
-  const stop = () => {
-    image.interrupt();
-    thread.invalidate();
+  const { early, held, waiting, said } = thread;
+  const current = currentQuestion(services, {
+    card: () => suggestions.find(),
+    early,
+    held,
+    waiting,
+    said,
+    phrase,
+  });
+  const sender = questionSender({
+    answers,
+    suggestions,
+    image,
+    thread,
+    phrase,
+    read: current.read,
+    sessionId,
+    manual: manual(services),
+  });
+  return {
+    speaking: thread.speaking,
+    ...listening(thread, phrase),
+    ...automation(services, image, deps),
+    ...sender,
+    currentQuestion: current.snapshot,
+    refresh: current.refresh,
+    interrupt: () => image.interrupt(),
+    dismiss: dismissing({ suggestions, image, thread, phrase }),
+    /** What they asked stays: an answer nobody has seen becomes a card. */
+    changeMode(mode: LiveAssistantSettings["questions"]["mode"]) {
+      if (mode === "manual") thread.toManual();
+      image.auto.dropEarly();
+      image.auto.giveUp();
+    },
+    reset: () => {
+      image.composing(false);
+      image.auto.stop();
+      thread.reset();
+      image.interrupt();
+      suggestions.clear();
+      image.cards.clear();
+      phrase.clear();
+    },
   };
-  function clear() {
-    pause();
-    suggestions.clear();
-    image.cards.clear();
-  }
-  function dismiss(id?: string) {
+}
+
+/** Its own sentence goes with it, also what they added by now. */
+function dismissing({
+  suggestions,
+  image,
+  thread,
+  phrase,
+}: Pick<SendDeps, "suggestions" | "image" | "thread" | "phrase">) {
+  return (id?: string) => {
     const removed = suggestions.take(id);
     if (!removed) return;
     image.cancelCard(removed.id);
-    thread.dismiss(removed.id);
-    dismissed = removed.utteranceId;
-  }
-  function pause(keepManualQuestion = false) {
-    thread.reset();
-    image.interrupt();
-    if (!keepManualQuestion) last = null;
-  }
-  const context = {
-    last: () => last,
-    consume() {
-      stop();
-      last = null;
-    },
+    const { utteranceId = removed.id } = removed;
+    const open = phrase.phrase();
+    const heard = [
+      ...(open ? [open] : []),
+      ...thread.said().map(({ speech }) => speech),
+    ];
+    // Two voices told apart: its words can be in the other one now.
+    const on = heard.filter(
+      ({ mixed, text }) =>
+        mixed && (removed.text.includes(text) || text.includes(removed.text)),
+    );
+    const own = heard.filter((speech) => speech.utteranceId === utteranceId);
+    thread.dismiss(removed);
+    phrase.dismissed(
+      { ...removed, utteranceId },
+      on.length ? on : own.slice(0, 1),
+    );
   };
+}
+
+const manual = (services: LiveServices) => () =>
+  services.settings().questions.mode === "manual";
+
+/** What they say, without the words that were asked already. */
+function listening(
+  thread: ReturnType<typeof questionThread>,
+  phrase: OpenPhrase,
+) {
+  function finished(speech: Utterance) {
+    const rest = phrase.unasked(speech);
+    if (!rest) {
+      const asked = phrase.completed(speech);
+      if (asked) thread.completed(speech, asked);
+      return phrase.hearing(null);
+    }
+    phrase.finished(rest);
+    thread.finished(rest);
+  }
   return {
-    speaking: thread.speaking,
-    settled: (speech: Utterance) =>
-      listening() ? thread.settled(speech) : undefined,
-    finished: (speech: Utterance) => {
-      last = speech;
-      if (listening()) thread.finished(speech);
-      else image.heard(speech);
+    answered: phrase.answered,
+    hearing: phrase.hearing,
+    settled: (speech: Utterance) => {
+      const rest = phrase.unasked(speech);
+      if (rest) thread.settled(rest);
     },
-    send,
-    ...automation(services, image, deps),
-    answerNow: immediateAnswer(deps, { send, image, thread }, context),
-    reserve: () => {
-      thread.invalidate();
-      return image.reserve();
-    },
-    interrupt: stop,
-    pause,
-    recentQuestion: () => recentQuestion(services, suggestions, recent()),
-    pendingQuestion: thread.pending,
-    dismiss,
-    changeMode(mode: string) {
-      const pending =
-        thread.complete(thread.pendingSpeech() ?? null) ??
-        groupedSpeech(recent(), suggestions);
-      clear();
-      if (mode === "manual") last = pending;
-      return last?.text ?? "";
-    },
-    reset() {
-      image.composing(false);
-      clear();
+    finished,
+    /** They are no longer heard: what they were saying ends here. */
+    unheard: () => {
+      const open = phrase.phrase();
+      if (open) finished(open);
     },
   };
 }
@@ -112,7 +173,7 @@ function automation(
     },
     /** The meeting came back, was replaced or is gone. */
     sourceChanged() {
-      if (!services.meeting?.selected()) image.interrupt();
+      if (!services.meeting?.selected()) image.sourceGone();
       image.cards.refresh();
     },
     picturesOff: image.cards.clear,
@@ -123,62 +184,4 @@ function automation(
       if (value) image.auto.giveUp();
     },
   };
-}
-function suggestionSender(
-  { answers, suggestions }: FlowDeps,
-  image: ReturnType<typeof visualQuestion>,
-  thread: ReturnType<typeof questionThread>,
-) {
-  return async function send(
-    input: Partial<LiveSendSuggestionInput> = {},
-  ): Promise<LiveTurn> {
-    const suggestion = suggestions.find(input.id);
-    if (!suggestion) throw new Error("There is no suggestion to send.");
-    const question = input.question ?? suggestion.text;
-    let ask: AnswerAsk = {
-      trigger: "suggestion",
-      question,
-      utteranceId: suggestion.utteranceId,
-      heard: suggestion.text,
-      sentAs: question === suggestion.text ? "as_is" : "edited",
-      images: [],
-    };
-    thread.invalidate();
-    const request = image.reserve(suggestion.id);
-    try {
-      if (suggestion.picture) {
-        ask = await image.forCard(ask, suggestion.id);
-        if (!request.current())
-          throw new Error("Another question went out first.");
-      }
-      // A continuation can replace the visible card during capture. Send
-      // the original edit and leave the new text available for review.
-      return answers.ask(ask, () => {
-        const now = suggestions.find(suggestion.id);
-        if (!now || now.text !== suggestion.text) return;
-        suggestions.take(suggestion.id);
-        suggestions.passBefore(suggestion);
-        thread.sent(suggestion.id);
-      });
-    } finally {
-      request.release();
-    }
-  };
-}
-
-function recentQuestion(
-  services: LiveServices,
-  suggestions: Suggestions,
-  last: Utterance | null,
-) {
-  if (!last || services.clock() - Date.parse(last.heardAt) > 20000) return "";
-  return groupedSpeech(last, suggestions)?.text ?? "";
-}
-
-// A follow-up replaces the card text while the transcript keeps each fragment.
-function groupedSpeech(last: Utterance | null, suggestions: Suggestions) {
-  const newest = suggestions.find();
-  return last && newest?.utteranceId === last.utteranceId
-    ? { ...last, text: newest.text }
-    : last;
 }

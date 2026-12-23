@@ -1,0 +1,87 @@
+import type { LiveServices } from "../live-services";
+import type { Utterance } from "../transcription/their-phrases";
+import { askedPhrases, joinWords, samePhrase } from "./asked-phrases";
+import { isSmallTalk } from "./question-intent";
+import { OLD_MS } from "./suggestions";
+
+/** A picture taken this soon after an answer is still about that question. */
+const JUST_ASKED_MS = 20_000;
+
+/** Their latest words, and which of them were asked already. */
+export function openPhrase(
+  { clock }: Pick<LiveServices, "clock">,
+  on: {
+    readonly changed: () => void;
+    /** Words of a phrase they may still be in went out. */
+    readonly cut: () => void;
+  },
+) {
+  const { changed } = on;
+  let phrase: Utterance | undefined;
+  /** The part of it that was not asked yet. */
+  let open: Utterance | undefined;
+  let last: Utterance | undefined;
+  let asked: Utterance | undefined;
+  const before = askedPhrases();
+  const { unasked } = before;
+
+  const younger = (speech: Utterance | undefined, ms: number) =>
+    speech && clock() - Date.parse(speech.heardAt) < ms ? speech : undefined;
+  /** It went out, or was dismissed. What they add to `within` later is new. */
+  function over(
+    question: Utterance,
+    within: readonly Utterance[],
+    text: string,
+  ) {
+    asked = { ...question, text };
+    before.add(asked, within);
+    open = (phrase && unasked(phrase)) ?? undefined;
+    // A phrase can end a moment after the pause at which it was asked.
+    if (
+      last &&
+      (samePhrase(last, question) ||
+        question.text.includes(last.text) ||
+        last.heardAt <= question.heardAt)
+    )
+      last = undefined;
+    on.cut();
+    changed();
+  }
+  return {
+    unasked,
+    phrase: () => phrase,
+    open: () => open,
+    last: () => younger(last, OLD_MS),
+    justAsked: () => younger(asked, JUST_ASKED_MS)?.text ?? "",
+    completed: before.completed,
+    /** Part of this phrase was asked already. */
+    answered: before.has,
+    /** Their words so far, or null when nothing came of them. */
+    hearing: (speech: Utterance | null) => {
+      phrase = speech ?? undefined;
+      open = (speech && unasked(speech)) ?? undefined;
+      changed();
+    },
+    finished(speech: Utterance) {
+      const next = phrase && phrase.heardAt > speech.heardAt;
+      if (!next) phrase = open = undefined;
+      if (!isSmallTalk(speech.text)) {
+        last = { ...speech, text: joinWords(speech.rest?.asked, speech.text) };
+        setTimeout(changed, OLD_MS + 50);
+      }
+      changed();
+    },
+    used: (question: Utterance, within: readonly Utterance[] = []) =>
+      over(question, within, question.text),
+    dismissed(card: Utterance, within: readonly Utterance[]) {
+      before.dismiss(card);
+      over(card, within, "");
+    },
+    clear() {
+      phrase = open = asked = last = undefined;
+      before.clear();
+      changed();
+    },
+  };
+}
+export type OpenPhrase = ReturnType<typeof openPhrase>;

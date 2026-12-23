@@ -4,6 +4,7 @@ import {
   type LiveAnswerAction,
   type LiveImageInput,
   type LiveSession,
+  type LiveSightProblem,
   type LiveTurn,
   type LiveTurnTrigger,
 } from "@nestor/contracts";
@@ -19,14 +20,14 @@ export interface AnswerAsk {
   readonly revision?: LiveAnswerAction;
   readonly reference?: string;
   readonly windowImage?: boolean;
-  /** They asked to send a picture and it could not be taken. */
-  readonly missingImage?: boolean;
+  /** They asked about the screen and no picture could be taken: why not. */
+  readonly missingPicture?: LiveSightProblem;
   /** The model may ask for a picture of their screen instead of guessing. */
   readonly mayLook?: boolean;
   /** Not plainly a question, so the model may still say it needs no answer. */
   readonly mayDecline?: boolean;
-  /** An answer still on screen that this one takes the place of. */
-  readonly replaces?: LiveTurn | undefined;
+  /** They added to the question before it, which was answered already. */
+  readonly update?: boolean | undefined;
   readonly utteranceId?: string | undefined;
   readonly trigger: LiveTurnTrigger;
   readonly question: string;
@@ -43,7 +44,6 @@ export interface TurnRun {
   readonly ask: AnswerAsk;
   readonly model: LiveAnswerModel;
   readonly session: LiveSession;
-  readonly replaces?: LiveTurn | undefined;
 }
 
 /**
@@ -105,7 +105,8 @@ function promptFor(
     lines: sent.rest,
     trigger: run.ask.trigger,
     question: run.ask.question,
-    missingImage: run.ask.missingImage,
+    missingImage: !!run.ask.missingPicture,
+    update: run.ask.update,
     mayLook: run.ask.mayLook,
     mayDecline: run.ask.mayDecline,
     images: run.ask.images,

@@ -8,7 +8,7 @@ import { TurnImages } from "./turn-images";
 import { shortcutHint } from "../settings/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
 import { Problem, useAttempt } from "../shell/attempt";
-import { hasInterviewer, heardLabel } from "./asked-by";
+import { ADDED, hasInterviewer, heardLabel } from "./asked-by";
 import { EditSuggestion } from "./edit-suggestion";
 import { HeardQuestion } from "./heard-question";
 
@@ -20,7 +20,7 @@ function suggestionNote(suggestion: LiveSuggestion) {
   if (suggestion.unclear) return "hard to hear, check it";
   if (suggestion.late) return "from a moment ago, captions were behind";
   if (suggestion.changed) return "they changed the question";
-  if (suggestion.update) return "added to the last question";
+  if (suggestion.update) return ADDED;
   return suggestion.continued ? "updated" : undefined;
 }
 
@@ -92,7 +92,8 @@ function SuggestionItem({
   more?: ReactNode;
 } & SuggestionKeys) {
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
-  const { id, text } = suggestion;
+  const { id } = suggestion;
+  const text = useCardText(suggestion);
   const { attempt, problem } = useAttempt();
   return (
     <HeardQuestion
@@ -111,7 +112,7 @@ function SuggestionItem({
         <SuggestionPicture suggestion={suggestion} attempt={attempt} />
         {editing ? (
           <EditSuggestion
-            suggestion={suggestion}
+            suggestion={{ id, text }}
             onDone={() => setEditing(false)}
           />
         ) : (
@@ -156,6 +157,12 @@ function SuggestionItem({
     </HeardQuestion>
   );
 }
+
+/** With the words they are adding at this moment: what Answer sends. */
+const useCardText = ({ id, text }: LiveSuggestion) =>
+  useLiveValue(({ currentQuestion }) =>
+    currentQuestion?.card === id ? currentQuestion.text : text,
+  ) ?? text;
 
 /** The question being edited or pointed at. It never moves from under the person. */
 export function useQuestionInUse() {

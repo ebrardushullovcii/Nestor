@@ -1,6 +1,7 @@
 import type { LiveMeetingApp, LiveMeetingWindow } from "@nestor/contracts";
 import type { MeetingTarget } from "@nestor/os-integration";
 import { createHash } from "node:crypto";
+import type { ConnectedTab } from "./call-link";
 
 export function provider({
   title,
@@ -24,6 +25,27 @@ export function provider({
 export function fingerprint({ title }: MeetingTarget) {
   const code = /\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b/.exec(title)?.[0];
   return code && createHash("sha256").update(`Meet:${code}`).digest("hex");
+}
+
+/** The browser tab that would show the same meeting, where that is certain. */
+export function sameTab(target: MeetingTarget): ConnectedTab | undefined {
+  const meeting = fingerprint(target);
+  return meeting ? { app: "Meet", meeting } : undefined;
+}
+
+/** Nothing says that these are two meetings. Not every address or title names its own. */
+export const maybeSame = (a: ConnectedTab, b: ConnectedTab) =>
+  a.app === b.app && (!a.meeting || !b.meeting || a.meeting === b.meeting);
+
+/**
+ * A call in the app itself, so not the window around a browser tab, that doesn't
+ * say which one it is. An app installed from a browser is still its tab.
+ */
+export function inApp(target: MeetingTarget) {
+  const app = provider(target);
+  const { appId = "", appName = app } = target;
+  const own = !!app && !!appName?.toLowerCase().includes(app.toLowerCase());
+  return own && !appId.includes(".app.") && !fingerprint(target);
 }
 
 /** How many different meetings these windows show. An app is in one at a time. */

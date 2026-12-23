@@ -46,12 +46,7 @@ export const ExternalBrowserPreferenceSchema = z.object({
   mode: ExternalBrowserModeSchema.default("built_in_only"),
   pinnedBrowserId: z.string().min(1).max(200).nullable().default(null),
   preferredFamily: ExternalBrowserFamilySchema.nullable().default(null),
-  preferredProfileDirectory: z
-    .string()
-    .min(1)
-    .max(200)
-    .nullable()
-    .default(null),
+  preferredProfileDirectory: z.string().min(1).max(200).nullable().default(null),
   preferredProfileLabel: z.string().min(1).max(200).nullable().default(null),
 });
 export type ExternalBrowserPreference = z.infer<
@@ -63,7 +58,12 @@ export const ExternalBrowserPreferencePatchSchema = z
     mode: ExternalBrowserModeSchema.optional(),
     pinnedBrowserId: z.string().min(1).max(200).nullable().optional(),
     preferredFamily: ExternalBrowserFamilySchema.nullable().optional(),
-    preferredProfileDirectory: z.string().min(1).max(200).nullable().optional(),
+    preferredProfileDirectory: z
+      .string()
+      .min(1)
+      .max(200)
+      .nullable()
+      .optional(),
     preferredProfileLabel: z.string().min(1).max(200).nullable().optional(),
   })
   .strict();

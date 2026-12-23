@@ -13,6 +13,7 @@ import {
   RESUME_APPROACH_OPTIONS,
   STRONG_REWRITE_WARNING,
 } from "../../components/profile/profile-tailoring-copy";
+import { createReadCache } from "./settings-read-cache";
 import { resolveCurrentResumeApproach } from "./workflow-presets";
 
 const resumeLevelOptions: readonly ChoiceCardOption<ResumeApproach>[] = [
@@ -51,6 +52,8 @@ function isTailoringMode(value: unknown): value is TailoringMode {
   );
 }
 
+const tailoringModeCache = createReadCache<TailoringMode>();
+
 /**
  * The saved resume level: Original is the application default, the other
  * three are the tailoring strength saved with the search goals. Read again
@@ -61,7 +64,7 @@ function useSavedResumeLevel(
   settings: JobFinderSettings,
 ): ResumeApproach | null {
   const [tailoringMode, setTailoringMode] = useState<TailoringMode | null>(
-    null,
+    () => tailoringModeCache.read(window.nestor?.jobs),
   );
   useEffect(() => {
     const jobs = window.nestor?.jobs;
@@ -77,6 +80,7 @@ function useSavedResumeLevel(
             goals && typeof goals === "object" && "tailoringMode" in goals
               ? goals.tailoringMode
               : null;
+          if (isTailoringMode(mode)) tailoringModeCache.write(jobs, mode);
           setTailoringMode(isTailoringMode(mode) ? mode : null);
         },
         () => undefined,

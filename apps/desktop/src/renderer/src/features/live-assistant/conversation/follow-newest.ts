@@ -54,12 +54,21 @@ function paintEdges(pane: HTMLElement, place: ReturnType<typeof restingPlace>) {
  * Shows the start of the newest answer under its question and holds it there
  * while text streams in, so the reader never chases moving words. Someone who
  * scrolled away to read is left alone, and `behind` says there is a new answer.
+ * So is an answer they may be reading out when more words came by themselves.
  */
 export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
   const [behind, setBehind] = useState(false);
-  const view = useRef({ following: true, atEnd: true, placed: 0, seen: "" });
+  const view = useRef({
+    following: true,
+    /** Not moving for this one: it only adds to the answer they may be saying. */
+    held: false,
+    atEnd: true,
+    placed: 0,
+    seen: "",
+  });
   const id = newest?.id;
   const mine = newest?.trigger === "typed" || newest?.trigger === "screenshot";
+  const added = !!newest?.update && newest.trigger === "detected_question";
 
   const settle = useCallback(() => {
     const pane = list.current;
@@ -67,7 +76,7 @@ export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
     if (!pane?.clientHeight) return;
     const state = view.current;
     const place = restingPlace(pane, id);
-    if (state.following) {
+    if (state.following && !state.held) {
       pane.scrollTop = place.target;
       state.placed = pane.scrollTop;
       state.seen = id ?? "";
@@ -83,9 +92,10 @@ export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
 
   useLayoutEffect(() => {
     const state = view.current;
+    state.held = added;
     if (mine || state.atEnd) state.following = true;
     settle();
-  }, [mine, settle]);
+  }, [mine, added, settle]);
 
   useEffect(() => {
     const pane = list.current;
@@ -104,6 +114,7 @@ export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
       const away = Math.abs(pane.scrollTop - target);
       // The first small step away already counts; only coming back settles.
       state.following = away < NEAR && away < Math.abs(state.placed - target);
+      state.held = false;
       state.placed = pane.scrollTop;
       state.atEnd = end - pane.scrollTop < NEAR;
       settle();
@@ -120,6 +131,7 @@ export function useFollowNewest(list: Pane, newest: LiveTurn | undefined) {
 
   const catchUp = useCallback(() => {
     view.current.following = true;
+    view.current.held = false;
     settle();
   }, [settle]);
   return { behind, catchUp };

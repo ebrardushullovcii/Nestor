@@ -11,7 +11,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { StatusBadge } from "../../components/status-badge";
-import { useEffectWhileKeptRouteShown } from "../../lib/kept-route-visibility";
+import { createReadCache } from "./settings-read-cache";
+import { SettingsSectionHeading } from "./settings-section-heading";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
 import {
   SettingsAiProviderForm,
@@ -81,12 +82,19 @@ function seedDraftFromState(state: AiProviderControlState): AiProviderDraft {
   };
 }
 
+const providerStateCache = createReadCache<AiProviderControlState>();
+const usageCache = createReadCache<AiUsageSummary>();
+
 export function SettingsAiProviderSection() {
   const aiBridge =
     typeof window !== "undefined" ? window.nestor?.ai : undefined;
 
-  const [state, setState] = useState<AiProviderControlState | null>(null);
-  const [draft, setDraft] = useState<AiProviderDraft | null>(null);
+  const [state, setState] = useState<AiProviderControlState | null>(() =>
+    providerStateCache.read(aiBridge),
+  );
+  const [draft, setDraft] = useState<AiProviderDraft | null>(() =>
+    state ? seedDraftFromState(state) : null,
+  );
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
@@ -108,7 +116,9 @@ export function SettingsAiProviderSection() {
   const apiKeyInputRef = useRef(apiKeyInput);
   apiKeyInputRef.current = apiKeyInput;
 
-  const [usage, setUsage] = useState<AiUsageSummary | null>(null);
+  const [usage, setUsage] = useState<AiUsageSummary | null>(() =>
+    usageCache.read(aiBridge),
+  );
   const [applicationsSent30d, setApplicationsSent30d] = useState<
     number | null
   >(null);
@@ -136,6 +146,7 @@ export function SettingsAiProviderSection() {
             ).catch(() => null)
           : Promise.resolve(null),
       ]);
+      usageCache.write(aiBridge, summary);
       setUsage(summary);
       setApplicationsSent30d(home ? sentInLastThirtyDays(home.recent) : null);
     } catch (reason) {
@@ -150,9 +161,12 @@ export function SettingsAiProviderSection() {
   const loadState = useCallback(async () => {
     if (!aiBridge) return;
     try {
+      const revision = draftRevisionRef.current;
       const next = await aiBridge.getState();
       setState(next);
-      setDraft(seedDraftFromState(next));
+      // The form may already be open on the last read: keep what was typed.
+      if (draftRevisionRef.current === revision)
+        setDraft(seedDraftFromState(next));
       setErrorMessage(null);
     } catch (reason) {
       setErrorMessage(
@@ -168,7 +182,11 @@ export function SettingsAiProviderSection() {
     void loadState();
   }, [aiBridge, loadState]);
 
-  useEffectWhileKeptRouteShown(() => {
+  useEffect(() => {
+    if (aiBridge && state) providerStateCache.write(aiBridge, state);
+  }, [aiBridge, state]);
+
+  useEffect(() => {
     if (!aiBridge) return;
     void loadUsage();
   }, [aiBridge, loadUsage]);
@@ -491,7 +509,7 @@ export function SettingsAiProviderSection() {
   const spendSummaryNode = state ? (
     collapseEmptySpend ? (
       <div
-        className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-3"
+        className="grid min-w-0 gap-3 border-t border-(--border) pt-3"
         data-testid="settings-ai-spend-collapsed"
       >
         <button
@@ -547,22 +565,15 @@ export function SettingsAiProviderSection() {
 
   return (
     <section
-      className="surface-panel-shell scroll-mt-(--settings-subnav-offset) relative grid min-w-0 content-start gap-4 overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) px-4 py-4 outline-none"
+      className="grid min-w-0 content-start gap-4 outline-none"
       data-testid="settings-ai-provider"
       id="settings-ai-provider"
       tabIndex={-1}
     >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="grid min-w-0 max-w-[70ch] flex-1 gap-1">
-          <h3 className="min-w-0 font-semibold text-(--text-headline)">
-            AI provider, routing &amp; spend
-          </h3>
-          <p className="text-(length:--text-description) leading-5 text-foreground-soft">
-            Choose your provider, verify credits before running a batch, track
-            where spend goes, and optionally route individual stages to another
-            model or effort. Changes here stay pending until you save them.
-          </p>
-        </div>
+      <SettingsSectionHeading
+        description="Choose your provider, verify credits before running a batch, track where spend goes, and optionally route individual stages to another model or effort. Changes here stay pending until you save them."
+        title="AI provider, routing & spend"
+      >
         {state ? (
           <StatusBadge
             tone={state.effective.hasApiKey ? "positive" : "warning"}
@@ -572,7 +583,7 @@ export function SettingsAiProviderSection() {
               : `API key needed · ${activeEffectivePreset?.label ?? state.effective.providerId}`}
           </StatusBadge>
         ) : null}
-      </div>
+      </SettingsSectionHeading>
 
       {isUnconfigured ? (
         <>

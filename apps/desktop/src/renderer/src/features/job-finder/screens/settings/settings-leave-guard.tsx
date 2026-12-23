@@ -11,8 +11,6 @@ import {
   useBlocker,
   type Location,
 } from "react-router-dom";
-import { RetryKeptRoute } from "@renderer/pages/job-finder-kept-routes";
-import { KeptRouteVisibilityContext } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import {
   JobFinderUnsavedChangesDialog,
   type JobFinderLeaveConfirmation,
@@ -20,7 +18,7 @@ import {
 import { applyJobFinderWindowCloseGuard } from "@renderer/pages/job-finder-window-close-guard";
 import type { SettingsDirtySection } from "./settings-dirty-sections";
 
-/** Hash-only jumps inside Settings keep the screen mounted with its drafts. */
+/** Hash-only jumps inside Settings keep the popup open with its drafts. */
 function keepsSettingsScreen(current: Location, next: Location): boolean {
   return current.pathname === next.pathname && current.search === next.search;
 }
@@ -30,14 +28,11 @@ function SettingsRouteBlocker(props: {
   saveBeforeLeaving: () => Promise<boolean>;
 }) {
   const { confirmation, saveBeforeLeaving } = props;
-  const retryKeptRoute = useContext(RetryKeptRoute);
-  const visibility = useContext(KeptRouteVisibilityContext);
   const current = useRef(confirmation);
   current.current = confirmation;
 
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      !visibility.isHidden() &&
       current.current !== null &&
       !keepsSettingsScreen(currentLocation, nextLocation),
   );
@@ -68,12 +63,7 @@ function SettingsRouteBlocker(props: {
         if (blocker.state === "blocked") blocker.reset();
       }}
       onLeaveWithoutSaving={() => {
-        if (blocker.state === "blocked") {
-          blocker.proceed();
-          // Settings stays mounted while clean; remount it when discarding
-          // unsaved drafts so stale inputs never linger on the next visit.
-          retryKeptRoute?.();
-        }
+        if (blocker.state === "blocked") blocker.proceed();
       }}
       onSave={async () => {
         savePressed.current = true;

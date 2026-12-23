@@ -76,8 +76,8 @@ export function answerRun(
       // Its place in the call is where it appears, not where it was started.
       current = {
         ...current,
-        seq: run.replaces?.seq ?? deps.session.nextTurnSeq(),
-        createdAt: run.replaces?.createdAt ?? isoAt(services.clock()),
+        seq: deps.session.nextTurnSeq(),
+        createdAt: isoAt(services.clock()),
       };
       deps.shown(over ? { ...current, status: "streaming" } : current);
       if (over) deps.finished(current);

@@ -1,4 +1,1 @@
-export {
-  SettingsRow,
-  SETTINGS_MEASURE_CLASS,
-} from "@renderer/components/settings-row";
+export { SettingsRow } from "@renderer/components/settings-row";

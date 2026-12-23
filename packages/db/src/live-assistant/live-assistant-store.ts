@@ -1,6 +1,6 @@
+import { storedSettings } from "./stored-settings";
 import {
   type LiveHistoryQuery,
-  LiveAssistantSettingsSchema,
   type LiveAssistantSettings,
   type LiveNote,
   type LiveSession,
@@ -25,6 +25,7 @@ import { contextBatch, tailQuery } from "./context-batch";
 import { interviewReview, lookupSession } from "./call-reflections";
 import { callPrep, prepChat } from "./prep-chat";
 import { callOverview } from "./call-overview";
+import { forgetBackup } from "./backup";
 import { inTransaction, openLiveAssistantDatabase } from "./schema";
 
 /**
@@ -99,7 +100,7 @@ function prepareStatements(database: DatabaseSync) {
     ),
     insertTurn: sql(
       // An answer can take the place of one that began on half a question.
-      "INSERT OR REPLACE INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ),
     finishTurn: sql(
       "UPDATE turns SET answer = ?, status = ?, error = ?, first_token_ms = ?, total_ms = ? WHERE id = ?",
@@ -120,29 +121,6 @@ function prepareStatements(database: DatabaseSync) {
     ),
     deleteSession: sql("DELETE FROM sessions WHERE id = ?"),
   };
-}
-
-function readSettings(row: Row | undefined): LiveAssistantSettings {
-  const raw = row ? (JSON.parse(String(row.value)) as unknown) : {};
-  const parsed = LiveAssistantSettingsSchema.safeParse(raw);
-  if (!parsed.success) return LiveAssistantSettingsSchema.parse({});
-  // Older installs shared the summary route. Keep an opted-in call on its
-  // existing provider. An explicit null always means inherit Chat.
-  const { autoCompact, answer } = parsed.data;
-  if (autoCompact && answer.summary && !hasCompactionSetting(raw))
-    answer.compaction = { ...answer.summary };
-  return parsed.data;
-}
-
-function hasCompactionSetting(raw: unknown) {
-  return (
-    !!raw &&
-    typeof raw === "object" &&
-    "answer" in raw &&
-    !!raw.answer &&
-    typeof raw.answer === "object" &&
-    "compaction" in raw.answer
-  );
 }
 
 const rows = (
@@ -166,7 +144,10 @@ export function createLiveAssistantStore(
     prepChat: prep,
     overview: callOverview(database, SESSION_SELECT),
     contextBatch: contextBatch(database),
-    readSettings: () => readSettings(q.readSettings.get() as Row | undefined),
+    readSettings: () => {
+      const row = q.readSettings.get() as Row | undefined;
+      return storedSettings(row && String(row.value));
+    },
     writeSettings: (settings) =>
       void q.writeSettings.run(JSON.stringify(settings)),
     insertSession: (s) =>
@@ -222,6 +203,7 @@ export function createLiveAssistantStore(
     deleteSession: (id) => {
       prep.clear(callPrep(id));
       q.deleteSession.run(id);
+      forgetBackup(options.filePath);
     },
     close: () => database.close(),
   };

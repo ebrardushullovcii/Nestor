@@ -283,12 +283,12 @@ export function ScheduleScreen() {
         <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_18rem] min-[1400px]:grid-cols-[minmax(0,1fr)_19.5rem]">
           {/* pt-2 inside each scroller: rows scroll away right at the
               header's hairline, 8px clear of it at rest (S3, S5), and a soft
-              shadow at the bottom edge while more is below. */}
+              fade inside the final 24px of bottom padding. Both tabs
+              reserve the same scrollbar gutter, even when one is short. */}
           <div
-            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 pb-6 xl:pr-1 scroll-edge-shadow"
+            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 pb-6 xl:pr-1 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
             data-locked-pane-scroll-region
             data-schedule-agenda
-            data-scroll-gutter="none"
             ref={agendaRef}
           >
             {schedule.error ? (

@@ -3,10 +3,11 @@ import type { Intent } from "./question-intent";
 
 /** Something they said, from its first pause until it is decided. */
 export interface Said {
-  readonly speech: Utterance;
+  speech: Utterance;
   /** Aborted when they went on talking and these words changed. */
   readonly signal: AbortSignal;
-  verdict?: Intent;
+  /** What it means, next to everything decided before it. */
+  verdict?: () => Intent;
   finished: boolean;
 }
 
@@ -16,8 +17,6 @@ interface Events {
   /** Decided at a pause, with nothing before it still open. They may go on. */
   readonly early: (speech: Utterance, verdict: Intent) => void;
   readonly changed: () => void;
-  /** Finished, but not decided yet. */
-  readonly undecided: (speech: Utterance) => void;
   readonly decided: (speech: Utterance, verdict: Intent) => void;
   /** A voice, or words still to be decided. */
   readonly busy: (active: boolean) => void;
@@ -40,20 +39,20 @@ export function speechQueue(on: Events) {
   function open(speech: Utterance) {
     const last = items.at(-1);
     if (!last || last.said.finished) return;
-    if (last.said.speech.text === speech.text) return last.said;
-    last.controller.abort();
+    const { said, controller } = last;
+    if (said.speech.text === speech.text)
+      // Who said it can be known only by now.
+      return Object.assign(said, { speech });
+    controller.abort();
     items.pop();
     on.changed();
     return;
   }
   function advance() {
     for (let next = items[0]?.said; next?.finished; next = items[0]?.said) {
-      if (!next.verdict) {
-        on.undecided(next.speech);
-        break;
-      }
+      if (!next.verdict) break;
       items.shift();
-      on.decided(next.speech, next.verdict);
+      on.decided(next.speech, next.verdict());
     }
     tell();
   }
@@ -70,14 +69,40 @@ export function speechQueue(on: Events) {
       said.finished = true;
       advance();
     },
-    decide: (said: Said, verdict: Intent) => {
+    decide: (said: Said, verdict: () => Intent) => {
       if (said.signal.aborted) return;
       said.verdict = verdict;
       if (!said.finished && items[0]?.said === said)
-        on.early(said.speech, verdict);
+        on.early(said.speech, verdict());
       advance();
     },
-    last: () => items.at(-1)?.said.speech,
+    /** Without waiting for a check, which may not have begun. */
+    hurry: (read: (speech: Utterance) => Intent) => {
+      for (const { said, controller } of items) {
+        if (said.verdict) continue;
+        controller.abort();
+        said.verdict = () => read(said.speech);
+      }
+      advance();
+    },
+    /** Still to be decided, or shown while they may go on. */
+    said: () => items.map(({ said }) => said),
+    /** Some of it went out, and only what they added still waits. */
+    cut: (unasked: (speech: Utterance) => Utterance | null) => {
+      const before = items;
+      items = [];
+      for (const item of before) {
+        const { speech, finished } = item.said;
+        const rest = unasked(speech);
+        if (rest?.text === speech.text) {
+          items.push(item);
+          continue;
+        }
+        item.controller.abort();
+        if (rest) begin(rest).finished = finished;
+      }
+      advance();
+    },
     clear: () => {
       for (const { controller } of items) controller.abort();
       items = [];

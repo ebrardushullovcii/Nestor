@@ -5,7 +5,10 @@ import type { SoundSpan } from "./sound-backlog";
 import type { TranscribedChunk } from "./transcribed-chunk";
 
 export function speechLink(
-  result: TranscribedChunk,
+  result: Pick<
+    TranscribedChunk,
+    "chunk" | "mixed" | "utteranceId" | "recovered"
+  >,
   identify: () => string,
   services: LiveServices,
 ) {

@@ -9,7 +9,6 @@ import {
   type UpdateWorkspaceBehaviorInput,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { cn } from "@renderer/lib/cn";
 import {
   FeedbackLine,
   PairedBrowserRow,
@@ -21,7 +20,6 @@ import {
   profileOptionLabel,
   type Feedback,
 } from "./settings-external-browser-parts";
-import { SETTINGS_MEASURE_CLASS } from "./settings-row";
 
 interface SettingsExternalBrowserSectionProps {
   onUpdateWorkspaceBehavior: (
@@ -420,7 +418,7 @@ export function SettingsExternalBrowserSection({
 
   return (
     <div
-      className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) pt-3"
+      className="grid min-w-0 gap-3 border-t border-(--border) pt-3"
       data-settings-external-browser
     >
       <div className="grid min-w-0 max-w-[70ch] gap-0.5">
@@ -461,7 +459,7 @@ export function SettingsExternalBrowserSection({
             selected={selectedProfile}
           />
 
-          <div className="grid min-w-0 gap-3 border-t border-(--surface-panel-border) py-3 last:pb-0">
+          <div className="grid min-w-0 gap-3 border-t border-(--border) py-3 last:pb-0">
             {/* Status pills share the row with 32px compact buttons, so they
                 take the same 32px tier (K2) instead of sitting ~26px tall. */}
             <div className="flex min-w-0 flex-wrap items-center gap-2 [&>[data-external-browser-status]]:h-8">
@@ -539,7 +537,7 @@ export function SettingsExternalBrowserSection({
             {paired.length > 0 ? (
               <ul
                 aria-label="Connected browsers"
-                className={cn("grid min-w-0 gap-2", SETTINGS_MEASURE_CLASS)}
+                className="grid min-w-0 gap-2"
               >
                 {paired.map((browser) => (
                   <PairedBrowserRow

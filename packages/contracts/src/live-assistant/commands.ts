@@ -155,6 +155,8 @@ export const LiveSendSuggestionInputSchema = z.object({
   id: NonEmptyStringSchema,
 
   question: z.string().trim().min(1).max(16_000).optional(),
+  /** The words on the card that `question` was edited from. */
+  heard: z.string().max(16_000).optional(),
 });
 export type LiveSendSuggestionInput = z.input<
   typeof LiveSendSuggestionInputSchema

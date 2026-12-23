@@ -84,7 +84,7 @@ function AdvancedQuestions({
     >
       <ToggleSetting
         label="Check unclear questions"
-        hint="When it isn’t clear whether they asked something, your AI gets those words and decides. Off, only clear questions count."
+        hint="When it isn’t clear whether they asked something, your AI gets those words and decides. Off, nothing is checked: only clear questions count, and only clear words about their screen take a picture."
         tags={[AI_REQUESTS]}
         checked={questions.checkUnclear === "on"}
         onChange={(on) => save({ checkUnclear: on ? "on" : "off" })}

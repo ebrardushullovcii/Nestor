@@ -32,7 +32,8 @@ async function meetingTabs() {
           ? /\/(?:meet|meetup-join|calling|meeting|light-meetings|pre-join)(?:\/|$)/i.test(
               path,
             ) || /\bmeeting\b/i.test(tab.title ?? "")
-          : /^\/(?:wc|j|meeting)\//i.test(path))
+          : // Not /j/, which only starts the Zoom app, nor the page after a call.
+            /^\/(?:wc|meeting)\/(?!(?:leave|home)\b)/i.test(path))
     )
       return [];
     return [{ tab, app }];
@@ -45,8 +46,14 @@ export async function candidates(): Promise<{
   counts: Partial<Record<MeetingApp, number>>;
 }> {
   const counts: Partial<Record<MeetingApp, number>> = {};
-  for (const { app } of await meetingTabs())
+  const seen = new Set<string>();
+  for (const { app, tab } of await meetingTabs()) {
+    // The same meeting in two tabs is one meeting.
+    const meeting = await fingerprint(tab.url);
+    if (meeting && seen.has(meeting)) continue;
+    if (meeting) seen.add(meeting);
     counts[app] = (counts[app] ?? 0) + 1;
+  }
   return { counts };
 }
 

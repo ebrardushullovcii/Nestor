@@ -21,6 +21,17 @@ const request = new RegExp("\\?\\s*$|(?:^|[.?!,:]\\s+)" + requestStart, "i");
 export const leftOpen = (text: string) =>
   [dangling, openPreposition, openClause].some((cue) => cue.test(text.trim()));
 
+const sentenceEnd = /[.?!]\s+(?=\S)/g;
+/** What was whole before the sentence they broke off. */
+export function wholeBefore(text: string) {
+  const end = [...text.matchAll(sentenceEnd)].at(-1)?.index;
+  const whole = end === undefined ? "" : text.slice(0, end + 1);
+  return leftOpen(whole) ? "" : whole;
+}
+/** "What is a queue? And how would you" already asks something. */
+export const asksBefore = (text: string) =>
+  soundsLikeRequest(wholeBefore(text));
+
 export const soundsLikeRequest = (text: string) => request.test(text.trim());
 export const beginsRequest = (text: string) => startsRequest.test(text.trim());
 

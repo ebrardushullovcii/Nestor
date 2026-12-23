@@ -203,9 +203,7 @@ function useFocusLabel(
 function useContentWidth(): number {
   const [width, setWidth] = useState(() => {
     if (typeof window === "undefined") return 1440;
-    const nav = document.querySelector<HTMLElement>(
-      "[data-job-finder-sidebar]",
-    );
+    const nav = document.querySelector<HTMLElement>("[data-job-finder-sidebar]");
     const navWidth =
       nav && getComputedStyle(nav).display !== "none"
         ? nav.getBoundingClientRect().width
@@ -610,10 +608,10 @@ function AssistantSidebarPanel() {
   const aiConnection = useAiConnectionState(state.status);
   const needsAiSetup = Boolean(
     state.status &&
-    !state.status.available &&
-    !state.status.scripted &&
-    aiConnection &&
-    !aiConnection.effective.hasApiKey,
+      !state.status.available &&
+      !state.status.scripted &&
+      aiConnection &&
+      !aiConnection.effective.hasApiKey,
   );
   // A provider already chosen in Settings is not "not set up": say which one
   // is selected and that its key could not be used, so this never contradicts
@@ -1107,7 +1105,9 @@ function AssistantSidebarPanel() {
       !hasOpenJobFinderOverlays() &&
       event.target instanceof Node &&
       asideRef.current?.contains(event.target) &&
-      !asideRef.current.querySelector('[aria-haspopup][aria-expanded="true"]')
+      !asideRef.current.querySelector(
+        '[aria-haspopup][aria-expanded="true"]',
+      )
     ) {
       event.preventDefault();
       assistant?.setOpen(false);
@@ -1454,10 +1454,7 @@ function AssistantSidebarPanel() {
             role="status"
           >
             <span className="flex min-w-0 flex-1 items-start gap-2">
-              <span
-                aria-hidden="true"
-                className="flex h-lh shrink-0 items-center"
-              >
+              <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
                 <span className="size-1.5 rounded-full bg-(--warning-text)" />
               </span>
               <span className="min-w-0">{aiSetupNotice}</span>
@@ -1662,9 +1659,7 @@ function AssistantSidebarPanel() {
           <div
             className="flex shrink-0 items-center gap-2 border-t border-(--surface-panel-shell-border) px-3 py-2 text-(length:--text-small) text-muted-foreground"
             data-assistant-activity
-            {...(backgroundWatching
-              ? { "data-assistant-background-watch": "" }
-              : {})}
+            {...(backgroundWatching ? { "data-assistant-background-watch": "" } : {})}
           >
             <LoaderCircle
               aria-hidden="true"
@@ -1853,10 +1848,10 @@ function AssistantSidebarPanel() {
               needsAiSetup
                 ? "Add an API key in AI settings to start chatting"
                 : viewingArchive
-                  ? "This chat is archived. Sending starts a new chat."
-                  : running
-                    ? "Add to what I'm doing, or ask something else"
-                    : "Ask or tell the assistant… (@ to mention)"
+                ? "This chat is archived. Sending starts a new chat."
+                : running
+                  ? "Add to what I'm doing, or ask something else"
+                  : "Ask or tell the assistant… (@ to mention)"
             }
             ref={textareaRef}
             rows={1}

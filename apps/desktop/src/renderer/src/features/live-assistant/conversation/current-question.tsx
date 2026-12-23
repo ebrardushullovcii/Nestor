@@ -7,12 +7,14 @@ import { HeardQuestion } from "./heard-question";
 export function CurrentQuestion() {
   const speaker = useLiveValue(captionSpeaker);
   const interviewer = useLiveValue((view) => hasInterviewer(view.session));
-  const text = useLiveValue(
-    (view) => view.questionPreview || view.pendingQuestion,
-  );
-  if (!text?.trim()) return null;
+  const question = useLiveValue((view) => view.currentQuestion);
+  // A card shows its own words.
+  if (!question || question.card) return null;
   const who = speaker ?? (interviewer ? "Interviewer" : null);
   return (
-    <HeardQuestion label={who ? who + " is saying" : "Heard now"} text={text} />
+    <HeardQuestion
+      label={who ? who + " is saying" : "Heard now"}
+      text={question.text}
+    />
   );
 }

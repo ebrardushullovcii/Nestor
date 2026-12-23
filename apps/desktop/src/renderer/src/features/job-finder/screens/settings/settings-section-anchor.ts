@@ -1,35 +1,49 @@
-/**
- * One shared way to reach a Settings section, used by the sticky section nav
- * and by the sticky unsaved-changes bar. Both must land on the same element
- * and move focus there, so a keyboard user who follows either affordance ends
- * up in the same place.
- *
- * Returns whether a target was found. Movement is best effort: an environment
- * without `scrollIntoView` still gets focus, and a missing target never
- * throws out of a click handler and takes the rest of the interaction with it.
- */
+import {
+  JOB_FINDER_SETTINGS_SECTIONS,
+  JOB_FINDER_SETTINGS_SECTION_IDS,
+  settingsSectionElementId,
+  type JobFinderSettingsSection,
+} from "@nestor/contracts";
+import {
+  SETTINGS_AI_JOB_SEARCH_ANCHOR_ID,
+  SETTINGS_RESUME_LEVEL_ANCHOR_ID,
+} from "../../lib/job-finder-route-hrefs";
+import { SETTINGS_SPEED_ANCHOR } from "./settings-speed-control";
 
-/** Marks the sticky section nav so the landing can measure it directly. */
-export const SETTINGS_SUBNAV_DATA_ATTRIBUTE = "data-settings-subnav";
+export type SettingsPaneId = ReturnType<typeof settingsSectionElementId>;
 
-/**
- * Space kept between the sticky nav's bottom edge and the section heading a
- * jump lands on, so the heading and its first description line sit clearly
- * below the band instead of grazing it.
- */
-export const SETTINGS_SECTION_LANDING_GAP_PX = 16;
+function paneOf(section: JobFinderSettingsSection): SettingsPaneId {
+  const entry = JOB_FINDER_SETTINGS_SECTIONS[section];
+  return settingsSectionElementId("within" in entry ? entry.within : section);
+}
+
+/** Which pane of the popup shows each place a link can name. */
+const PANE_BY_ANCHOR: ReadonlyMap<string, SettingsPaneId> = new Map([
+  ...JOB_FINDER_SETTINGS_SECTION_IDS.map(
+    (section) => [settingsSectionElementId(section), paneOf(section)] as const,
+  ),
+  ["settings-ai-provider", paneOf("ai-behavior")] as const,
+  [SETTINGS_AI_JOB_SEARCH_ANCHOR_ID, paneOf("ai-behavior")] as const,
+  [SETTINGS_RESUME_LEVEL_ANCHOR_ID, paneOf("application-defaults")] as const,
+  [SETTINGS_SPEED_ANCHOR, paneOf("app-device")] as const,
+]);
+
+/** The pane that holds an anchor, or null for one Settings does not have. */
+export function settingsPaneOf(anchorId: string): SettingsPaneId | null {
+  return PANE_BY_ANCHOR.get(anchorId) ?? null;
+}
 
 /**
  * Cards above a target can still settle after the jump (provider status,
- * spend totals, saved-answer lists load after the route mounts and can come
+ * spend totals, saved-answer lists load after the popup opens and can come
  * in shorter than their placeholders). The landing is re-applied on these
- * delays and whenever the page's content resizes within the settle window,
- * so a late height change above cannot slide the heading back under the
- * sticky nav. Any scroll input from the person ends the window at once.
+ * delays and whenever the pane resizes within the settle window, so a late
+ * height change above cannot move the heading away. Any scroll input from the
+ * person ends the window at once.
  */
-const SETTINGS_SECTION_SETTLE_DELAYS_MS = [0, 120, 360] as const;
-const SETTINGS_SECTION_SETTLE_WINDOW_MS = 1500;
-const SETTINGS_SECTION_SETTLE_CANCEL_EVENTS = [
+const SETTLE_DELAYS_MS = [0, 120, 360] as const;
+const SETTLE_WINDOW_MS = 1500;
+const SETTLE_CANCEL_EVENTS = [
   "wheel",
   "touchstart",
   "pointerdown",
@@ -38,96 +52,55 @@ const SETTINGS_SECTION_SETTLE_CANCEL_EVENTS = [
 
 let cancelPendingSettle: (() => void) | null = null;
 
-function landSection(scrollOwner: HTMLElement, target: HTMLElement): void {
-  if (target.hasAttribute("data-settings-first-section")) {
-    // The first section starts immediately after the page title and nav.
-    // Aligning the section itself clips the title on short windows.
-    scrollOwner.scrollTop = 0;
-    return;
-  }
-  // scrollIntoView also scrolls the outer document, even with overflow:hidden.
-  // That moves the entire shell behind its fixed header and exposes a bottom gap.
-  //
-  // The clearance is the larger of the target's own scroll margin and the
-  // sticky nav's measured height plus a breathing gap. A target nested inside
-  // a section (a deep link to one group) has no scroll margin of its own, and
-  // a scroll margin read before the nav's first measurement can be stale; the
-  // nav itself is the thing the heading must clear.
-  const marginClearance =
-    Number.parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
-  const subnav = scrollOwner.querySelector<HTMLElement>(
-    `[${SETTINGS_SUBNAV_DATA_ATTRIBUTE}]`,
-  );
-  const subnavHeight = subnav ? subnav.getBoundingClientRect().height : 0;
-  const clearance = Math.max(
-    marginClearance,
-    subnavHeight > 0 ? subnavHeight + SETTINGS_SECTION_LANDING_GAP_PX : 0,
-  );
-  const topPadding =
-    Number.parseFloat(getComputedStyle(scrollOwner).paddingTop) || 0;
-  const delta =
-    target.getBoundingClientRect().top -
-    scrollOwner.getBoundingClientRect().top -
-    scrollOwner.clientTop -
-    clearance -
-    topPadding;
-  // Sub-pixel drift is not worth a scroll event.
-  if (Math.abs(delta) >= 1) scrollOwner.scrollTop += delta;
+/** Stops a jump still settling, so the pane stays where it is put next. */
+export function cancelSettingsLanding(): void {
+  cancelPendingSettle?.();
 }
 
-export function focusSettingsSection(sectionId: string): boolean {
-  if (typeof document === "undefined") {
-    return false;
-  }
+/** Puts the target's top at the top of the pane, below its padding. */
+function land(scroller: HTMLElement, target: HTMLElement): void {
+  const padding = Number.parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+  const delta =
+    target.getBoundingClientRect().top -
+    scroller.getBoundingClientRect().top -
+    padding;
+  // Sub-pixel drift is not worth a scroll event.
+  if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
+}
 
-  const target = document.getElementById(sectionId);
-  if (!target) {
-    return false;
-  }
+/**
+ * Scrolls a place in the shown pane to its top and focuses it, so a keyboard
+ * user who follows a link or Review ends up there too. A missing or hidden
+ * target does nothing.
+ */
+export function focusSettingsSection(anchorId: string): void {
+  cancelSettingsLanding();
+  const target = document.getElementById(anchorId);
+  const scroller = target?.closest<HTMLElement>("[data-settings-modal-scroll]");
+  if (!target || !scroller || target.closest("[hidden]")) return;
 
-  cancelPendingSettle?.();
-  cancelPendingSettle = null;
+  const timers: number[] = [];
+  const cancel = () => {
+    for (const timer of timers) window.clearTimeout(timer);
+    resized.disconnect();
+    for (const type of SETTLE_CANCEL_EVENTS)
+      window.removeEventListener(type, cancel, true);
+    if (cancelPendingSettle === cancel) cancelPendingSettle = null;
+  };
+  const reland = () => {
+    if (target.isConnected && !target.closest("[hidden]"))
+      land(scroller, target);
+    else cancel();
+  };
+  const resized = new ResizeObserver(reland);
+  cancelPendingSettle = cancel;
+  for (const type of SETTLE_CANCEL_EVENTS)
+    window.addEventListener(type, cancel, { capture: true, passive: true });
+  for (const delay of SETTLE_DELAYS_MS)
+    timers.push(window.setTimeout(reland, delay));
+  timers.push(window.setTimeout(cancel, SETTLE_WINDOW_MS));
+  for (const pane of scroller.children) resized.observe(pane);
 
-  const scrollOwner = target.closest<HTMLElement>("main.screen-scroll-area");
-  if (scrollOwner) {
-    landSection(scrollOwner, target);
-    const timers: number[] = [];
-    let resized: ResizeObserver | null = null;
-    const cancel = () => {
-      for (const timer of timers) window.clearTimeout(timer);
-      resized?.disconnect();
-      for (const type of SETTINGS_SECTION_SETTLE_CANCEL_EVENTS)
-        scrollOwner.removeEventListener(type, cancel);
-      if (cancelPendingSettle === cancel) cancelPendingSettle = null;
-    };
-    const reland = () => {
-      // Settings stays mounted as a kept route when the person navigates away
-      // to Home, Profile, or Needs you. Never re-apply a Settings scroll jump
-      // onto another screen once Settings is hidden.
-      if (
-        !target.isConnected ||
-        Boolean(target.closest('[data-kept-route="hidden"], [inert]'))
-      ) {
-        cancel();
-        return;
-      }
-      landSection(scrollOwner, target);
-    };
-    resized =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reland);
-    for (const type of SETTINGS_SECTION_SETTLE_CANCEL_EVENTS)
-      scrollOwner.addEventListener(type, cancel, { passive: true });
-    for (const delay of SETTINGS_SECTION_SETTLE_DELAYS_MS)
-      timers.push(window.setTimeout(reland, delay));
-    timers.push(window.setTimeout(cancel, SETTINGS_SECTION_SETTLE_WINDOW_MS));
-    const content = scrollOwner.firstElementChild;
-    if (content) resized?.observe(content);
-    cancelPendingSettle = cancel;
-  } else if (typeof target.scrollIntoView === "function") {
-    target.scrollIntoView({ block: "start" });
-  }
-  if (typeof target.focus === "function") {
-    target.focus({ preventScroll: true });
-  }
-  return true;
+  land(scroller, target);
+  target.focus({ preventScroll: true });
 }

@@ -52,8 +52,14 @@ if (!callSound)
     session.setDisplayMediaRequestHandler = (handler, options) =>
       set(handler && ((_request, answer) => answer({})), options);
   });
-// Call sound asks for a screen too, but never for its picture.
-if (!screen && !callSound) desktopCapturer.getSources = async () => [];
+if (!screen) {
+  const sources = desktopCapturer.getSources.bind(desktopCapturer);
+  // Call sound asks for a screen too, but never for its picture.
+  desktopCapturer.getSources = async (options) => {
+    const { width, height } = options?.thumbnailSize ?? {};
+    return callSound && width === 0 && height === 0 ? sources(options) : [];
+  };
+}
 
 const standIns =
   process.env.NESTOR_TEST_HELPERS ?? path.join(__dirname, "stand-ins");

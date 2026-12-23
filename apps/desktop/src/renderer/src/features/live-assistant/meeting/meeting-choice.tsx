@@ -25,9 +25,16 @@ function choiceStatus(
 export function MeetingChoice() {
   const meeting = useLiveValue((view) => view.meeting);
   const connecting = !!useLiveValue((view) => view.meetingOptions?.connecting);
+  // Then the call shows that one, with a button of its own.
+  const another = !!useLiveValue((view) => view.meetingOptions?.offer?.another);
   const paused = useLiveValue((view) => view.session?.status) !== "active";
   const status = useLiveValue((view) =>
     choiceStatus(view, !!view.settings.questions.screenQuestions),
+  );
+  // They looked for their meeting while a window that is none is connected.
+  const none = useLiveValue(
+    ({ meeting, meetingOptions }) =>
+      meeting && !meeting.blocked && meetingOptions?.problem?.message,
   );
   const [choosing, choose] = useState(false);
   const { attempt, problem } = useAttempt();
@@ -38,7 +45,7 @@ export function MeetingChoice() {
         {status}
       </p>
       <div className="flex flex-wrap gap-1.5">
-        {meeting && !meeting.blocked?.fix ? null : (
+        {another || (meeting && !meeting.blocked?.fix) ? null : (
           <Button
             size="xs"
             variant="secondary"
@@ -69,7 +76,7 @@ export function MeetingChoice() {
           </Button>
         ) : null}
       </div>
-      <Problem text={problem} />
+      <Problem text={problem || none || ""} />
       {paused ? (
         <p className="text-xs text-muted-foreground">
           Resume the call to change the meeting.

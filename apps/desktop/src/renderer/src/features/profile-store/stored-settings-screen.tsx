@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { FormSectionsSkeleton } from "@renderer/features/job-finder/components/route-skeleton";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { useNavigate } from "react-router-dom";
 import type { DesktopBrowserState } from "@nestor/contracts";
 import { ListReadError } from "@renderer/features/job-lists";
-import { useToast } from "@renderer/components/ui/toast";
-import { PageHeaderStack } from "@renderer/features/job-finder/components/page-header";
 import {
-  SETTINGS_PAGE_DESCRIPTION,
+  SettingsFooter,
+  type SettingsSaveNote,
+} from "@renderer/features/job-finder/screens/settings/settings-footer";
+import { SettingsLayout } from "@renderer/features/job-finder/screens/settings/settings-layout";
+import {
   SettingsScreen,
+  useSettingsPane,
 } from "@renderer/features/job-finder/screens/settings/settings-screen";
 import { listLocalResumeTemplates } from "../../../../shared/job-finder-resume-catalog";
 import { ScreenReadWarning } from "./screen-read-warning";
@@ -79,75 +81,92 @@ function useBrowserState(): DesktopBrowserState | null {
   return state;
 }
 
-/** Settings owns its small read, independently of Profile and every job list. */
+/** How the newest of the saves that happen by themselves went. */
+function useSaveNote() {
+  const [note, setNote] = useState<SettingsSaveNote>(null);
+  const latest = useRef(0);
+  const track = async (
+    save: Promise<boolean>,
+    undo?: () => void,
+  ): Promise<boolean> => {
+    const request = ++latest.current;
+    setNote({ status: "saving" });
+    const saved = await save;
+    // A save that failed is said beside its setting, with a way to retry.
+    if (request === latest.current)
+      setNote(saved ? { status: "saved", undo } : null);
+    return saved;
+  };
+  return { note, track };
+}
+
+/**
+ * Job Finder's side of the Settings popup. It owns its small read,
+ * independently of Profile and every job list.
+ */
 export function StoredSettingsScreen() {
   const store = useStoredSettings();
   const browser = useBrowserState();
   const navigate = useNavigate();
-  const { showToast } = useToast();
+  const { note, track } = useSaveNote();
+  const { pane, selectPane } = useSettingsPane();
   if (!store.settings)
     return (
-      <section aria-label="Settings">
-        <PageHeaderStack
-          title="Settings"
-          description={SETTINGS_PAGE_DESCRIPTION}
-        />
+      <SettingsLayout
+        footer={<SettingsFooter dirtySections={[]} />}
+        onSelectPane={selectPane}
+        pane={pane}
+      >
         {store.error ? (
-          <div className="grid place-items-center p-10">
-            <ListReadError
-              error={store.error}
-              kept={null}
-              onRetry={() => void store.refresh()}
-              what="Your settings"
-            />
-          </div>
+          <ListReadError
+            error={store.error}
+            kept={null}
+            onRetry={() => void store.refresh()}
+            what="Your settings"
+          />
         ) : (
-          <>
-            <p className="sr-only" role="status">
-              Loading your settings…
-            </p>
-            <FormSectionsSkeleton tabs={4} />
-          </>
+          <p className="text-sm text-muted-foreground" role="status">
+            Loading your settings…
+          </p>
         )}
-      </section>
+      </SettingsLayout>
     );
   return (
-    <>
-      <ScreenReadWarning
-        onRetry={() => void store.refresh()}
-        readError={store.readError}
-        saveError={store.error}
-        what="Your settings"
-      />
-      <SettingsScreen
-        availableResumeTemplates={RESUME_TEMPLATES}
-        browser={browser}
-        onResetWorkspace={async () => {
-          await window.nestor.jobFinder.resetWorkspace();
-          // Reset leaves nothing set up, so guided setup opens next.
-          void navigate("/job-finder/profile/setup");
-        }}
-        settings={store.settings}
-        onUpdateAppearanceTheme={store.updateAppearanceTheme}
-        onUpdateAiBehavior={async (input, options) => {
-          const ok = await store.updateAiBehavior(input);
-          if (ok && options?.undo)
-            showToast({
-              title: "Settings saved",
-              tone: "success",
-              action: { label: "Undo", onClick: options.undo },
-            });
-          return ok;
-        }}
-        onUpdateApplicationDefaults={store.updateApplicationDefaults}
-        onUpdateResumeApproach={async (approach) => {
-          const ok = await store.updateResumeApproach(approach);
-          if (ok)
-            showToast({ title: "Resume level saved", tone: "success" });
-          return ok;
-        }}
-        onUpdateWorkspaceBehavior={store.updateWorkspaceBehavior}
-      />
-    </>
+    <SettingsScreen
+      availableResumeTemplates={RESUME_TEMPLATES}
+      browser={browser}
+      notice={
+        <ScreenReadWarning
+          onRetry={() => void store.refresh()}
+          readError={store.readError}
+          saveError={store.error}
+          what="Your settings"
+        />
+      }
+      onResetWorkspace={async () => {
+        await window.nestor.jobFinder.resetWorkspace();
+        // Reset leaves nothing set up, so guided setup opens next.
+        void navigate("/job-finder/profile/setup");
+      }}
+      onSelectPane={selectPane}
+      onUpdateAppearanceTheme={(theme) =>
+        track(store.updateAppearanceTheme(theme))
+      }
+      onUpdateAiBehavior={(input, options) =>
+        track(store.updateAiBehavior(input), options?.undo)
+      }
+      onUpdateApplicationDefaults={(input) =>
+        track(store.updateApplicationDefaults(input))
+      }
+      onUpdateResumeApproach={(approach) =>
+        track(store.updateResumeApproach(approach))
+      }
+      onUpdateWorkspaceBehavior={(input) =>
+        track(store.updateWorkspaceBehavior(input))
+      }
+      pane={pane}
+      saveNote={note}
+      settings={store.settings}
+    />
   );
 }

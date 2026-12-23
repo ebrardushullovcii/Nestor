@@ -16,13 +16,11 @@ import { theirPhrases, type Utterance } from "./their-phrases";
 /** Audio in; transcript lines and finished utterances from them out. */
 export interface CallAudio {
   readonly resetMicrophone: () => void;
-  readonly showPending: (text: string) => void;
-  readonly preview: () => string;
-  /** The same words are shown elsewhere, until they go on. */
-  readonly hidePreview: () => void;
   readonly receive: (chunk: LiveAudioChunkInput) => void;
-  /** Ends what they are saying now and returns it, for "answer now". */
-  readonly takeOpen: () => Utterance | null;
+  /** Two voices still being told apart count as they were heard. */
+  readonly settle: () => void;
+  /** The last words are being written down. */
+  readonly ending: () => boolean;
   readonly finish: (finishCapture?: () => Promise<void>) => Promise<void>;
   /** `told`: words still on their way are marked as missing. Pause drops them. */
   readonly stop: (told: boolean) => void;
@@ -34,6 +32,10 @@ interface CallAudioDeps {
   readonly routes: LiveRoutes;
   /** They started, or stopped, making a sound. */
   readonly onSpeaking: (active: boolean) => void;
+  /** Their words so far, or null when nothing came of them. */
+  readonly onHearing: (utterance: Utterance | null) => void;
+  /** Part of this phrase was answered already. */
+  readonly answered: (utteranceId: string) => boolean;
   /** A pause: the same words as the utterance, unless they go on. */
   readonly onSettled: (utterance: Utterance) => void;
   readonly onUtterance: (utterance: Utterance) => void;
@@ -53,49 +55,65 @@ function wanted(
   return chunk.speaker === "me" ? capture.microphone : capture.systemAudio;
 }
 
+/** What they have said of a phrase by now, and who it is. */
+const spoken =
+  (services: LiveServices, phrases: ReturnType<typeof theirPhrases>) =>
+  (
+    { chunk, unclear }: Pick<TranscribedChunk, "chunk" | "unclear">,
+    text: string,
+  ) => {
+    const { speaker } = speechLink({ chunk }, phrases.identify, services);
+    return phrases.soFar(chunk, text, { speaker, unclear });
+  };
+
 export function createCallAudio(
   services: LiveServices,
   deps: CallAudioDeps,
 ): CallAudio {
-  const { preview, read, showPending, onUtterance } = questionPreview(
-    services,
-    deps,
-  );
-  const utterances = theirPhrases(services, onUtterance, preview);
+  const { onHearing, onUtterance } = deps;
+  const utterances = theirPhrases(services, onUtterance);
+  const soFar = spoken(services, utterances);
 
   const correct = correctSpelling(services);
-  let finishing = false;
-  function onResult(input: TranscribedChunk, answered = false): void {
+  let ending = false;
+  function onResult(input: TranscribedChunk, silent = false): void {
     const result = correct(input);
-    const skipQuestion = finishing || answered;
-    const { chunk, text } = result;
-    const endingRemote = finishing && chunk.speaker === "them";
+    const { chunk, text, unclear, utteranceId } = result;
     if (text === null) {
-      if (!skipQuestion) utterances.hear(chunk, null);
-      else if (endingRemote) utterances.stop();
+      if (chunk.speaker === "them") onHearing(null);
       return;
     }
     const { speaker, link } = speechLink(result, utterances.identify, services);
     const line = storeLine(services, deps, { result, link });
-    if (!skipQuestion && result.recovered)
-      recovered(line, services, { preview, onUtterance });
-    else if (!skipQuestion)
-      utterances.hear(chunk, text, { speaker, unclear: result.unclear });
-    else if (endingRemote && chunk.endOfUtterance) utterances.stop();
+    if (silent) return;
+    if (result.recovered) recovered(line, onUtterance);
+    else utterances.hear(chunk, text, { speaker, unclear, utteranceId });
   }
 
-  const output = overlapOutput(services, onResult);
+  const output = overlapOutput(services, deps.answered, onResult);
   // Work starts on what they said before it is certain they are done.
   function settled(input: TranscribedChunk) {
-    const { text, chunk, unclear } = correct(input);
-    if (!text) return;
-    const { speaker } = speechLink(input, utterances.identify, services);
-    deps.onSettled(utterances.soFar(chunk, text, { speaker, unclear }));
+    const result = correct(input);
+    if (!result.text) return;
+    // The phrase before it is decided first.
+    output.flush();
+    deps.onSettled(soFar(result, result.text));
+  }
+  /** Their phrase is over at once, also while its voices are still separated. */
+  function append(result: TranscribedChunk) {
+    const { chunk } = result;
+    if (chunk.speaker === "me") return output.append(result);
+    const utteranceId = utterances.identify();
+    utterances.stop();
+    output.append({ ...result, utteranceId });
   }
   const captions = createLiveCaptions(services, {
-    append: output.append,
+    append,
     settled,
-    preview,
+    hearing: (chunk, text) => {
+      onHearing(soFar({ chunk }, text));
+    },
+    stopped: () => onHearing(null),
     speaking: deps.onSpeaking,
     delay: deps.sound.delayed,
     unread: deps.sound.unread,
@@ -112,68 +130,30 @@ export function createCallAudio(
     },
     resetMicrophone: () => captions.resetMicrophone(),
     retry: captions.retry,
-    showPending,
-    preview: read,
-    hidePreview: () => preview(""),
-    takeOpen() {
-      output.flush();
-      preview("");
-      utterances.stop();
-      return captions.takeOpen();
-    },
+    settle: output.flush,
+    ending: () => ending,
     async finish(finishCapture) {
-      finishing = true;
-      if (finishCapture) await finishCapture();
-      await captions.finish();
-      await output.finish();
+      ending = true;
+      try {
+        await finishCapture?.();
+        await captions.finish();
+        await output.finish();
+      } finally {
+        ending = false;
+      }
     },
     stop(told) {
       output.stop();
-      preview("");
-      finishing = false;
       captions.stop(told);
       utterances.stop();
     },
   };
 }
 
-function questionPreview(services: LiveServices, deps: CallAudioDeps) {
-  let open = false;
-  let question = "";
-  function publish(text: string) {
-    if (text === question) return;
-    question = text;
-    services.emit({ type: "question-preview", text });
-  }
-  return {
-    read: () => question,
-    preview: (text: string) => {
-      open = !!text;
-      publish(text);
-    },
-    onUtterance: (speech: Utterance) => {
-      open = false;
-      deps.onUtterance(speech);
-    },
-    showPending: (text: string) => {
-      // Mode changes can replace a completed question, never a live caption.
-      if (!open) publish(text);
-    },
-  };
-}
-
 function recovered(
   line: LiveTranscriptLine,
-  services: LiveServices,
-  {
-    preview,
-    onUtterance,
-  }: {
-    preview: (text: string) => void;
-    onUtterance: CallAudioDeps["onUtterance"];
-  },
+  onUtterance: CallAudioDeps["onUtterance"],
 ) {
-  preview(services.settings().questions.mode === "manual" ? line.text : "");
   onUtterance({
     utteranceId: line.utteranceId!,
     text: line.text,

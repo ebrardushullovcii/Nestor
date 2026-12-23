@@ -2,20 +2,17 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
-  type LiveSightProblem,
   type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
 } from "@nestor/contracts";
+import { problemAfter, toProblem, type CallProblem } from "./call-problem";
 import { renameLines } from "./rename-lines";
-
-/** What didn’t work in the call. A failed screenshot has its question, to send again. */
-type CallProblem = LiveSightProblem & { question: string };
 
 /** What a window shows: main's state and what only this window keeps. */
 export interface LiveViewState extends LiveAssistantState {
   readonly windowHidden?: boolean;
-  readonly problem?: CallProblem | null;
+  readonly problem: CallProblem | null;
   /** The last picture added to this window's chat box; a new object each time. */
   readonly draftImage?: LiveImageInput;
   readonly captionSpeaker?: string | null | undefined;
@@ -25,7 +22,7 @@ export interface LiveViewState extends LiveAssistantState {
 }
 
 export function initialViewState(state: LiveAssistantState): LiveViewState {
-  return { ...state, captions: {}, historyVersion: 0 };
+  return { ...state, problem: null, captions: {}, historyVersion: 0 };
 }
 
 const keepLast = <T>(items: readonly T[], limit: number) =>
@@ -86,10 +83,6 @@ const HANDLERS: Handlers = {
     inCall(state, event.sessionId)
       ? { ...state, checklists: event.checklists }
       : state,
-  "pending-question": (state, event) => ({
-    ...state,
-    pendingQuestion: event.text,
-  }),
   "meeting-options": (state, event) => ({
     ...state,
     meetingOptions: event.options,
@@ -97,6 +90,7 @@ const HANDLERS: Handlers = {
   meeting: (state, { meeting }) => ({
     ...state,
     meeting,
+    problem: problemAfter(state, { meeting }),
     captionSpeaker: state.captions.them
       ? draftSpeaker(state, meeting)
       : undefined,
@@ -109,16 +103,7 @@ const HANDLERS: Handlers = {
     ...state,
     windowHidden: event.hidden,
   }),
-  problem: (state, event) => ({
-    ...state,
-    problem: event.message
-      ? {
-          message: event.message,
-          question: event.question ?? "",
-          ...(event.fix ? { fix: event.fix } : {}),
-        }
-      : null,
-  }),
+  problem: (state, event) => ({ ...state, problem: toProblem(event) }),
   "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
   layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
   ending: (state, event) => ({ ...state, ending: event.ending }),
@@ -128,9 +113,9 @@ const HANDLERS: Handlers = {
     pinned,
   }),
   toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
-  "question-preview": (state, event) => ({
+  "current-question": (state, event) => ({
     ...state,
-    questionPreview: event.text,
+    currentQuestion: event.question,
   }),
   draft: (state, event) =>
     inCall(state, event.draft.sessionId)
@@ -181,8 +166,7 @@ const HANDLERS: Handlers = {
           meeting: null,
           answerContext: null,
           draft: null,
-          questionPreview: "",
-          pendingQuestion: "",
+          currentQuestion: null,
           lines: [],
           turns: [],
           suggestions: [],
@@ -208,7 +192,11 @@ const HANDLERS: Handlers = {
       : state,
   turn: (state, event) =>
     inCall(state, event.turn.sessionId)
-      ? { ...state, turns: upsertTurn(state.turns, event.turn) }
+      ? {
+          ...state,
+          turns: upsertTurn(state.turns, event.turn),
+          problem: problemAfter(state, { turnId: event.turn.id }),
+        }
       : state,
   "turn-delta": (state, event) => ({
     ...state,

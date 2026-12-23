@@ -12,8 +12,8 @@ import { cn } from "@renderer/lib/cn";
 export const SETTINGS_MEASURE_CLASS = "max-w-[calc(70ch+1.5rem+16rem)]";
 
 const LAYOUT = {
-  /** The control ends on the shared settings measure, however wide it is. */
-  text: "@min-[28rem]:grid-cols-[minmax(0,70ch)_minmax(0,1fr)] @min-[28rem]:items-start @min-[28rem]:justify-start",
+  /** The control takes the width it needs, and the text the rest. */
+  fit: "@min-[28rem]:grid-cols-[minmax(0,1fr)_auto] @min-[28rem]:items-start",
   /** A field, as wide in every row. */
   field: "@min-[28rem]:grid-cols-[minmax(0,1fr)_16rem]",
   /** A switch is small enough to stay beside its text at any width. */
@@ -23,8 +23,7 @@ const LAYOUT = {
 /**
  * One settings row, the same shape as the switch rows: what it is and why on
  * the left at a reading measure (about 70 characters), the control right-aligned
- * to the end of the shared settings measure (`SETTINGS_MEASURE_CLASS`), and one
- * hairline between rows. Puts the control under the text when the row itself,
+ * to the end of the row, and one hairline between rows. Puts the control under the text when the row itself,
  * not the window, is too narrow for both.
  */
 export function SettingsRow(props: {
@@ -39,7 +38,7 @@ export function SettingsRow(props: {
   id?: string;
   tabIndex?: number;
 }) {
-  const { layout = "text" } = props;
+  const { layout = "fit" } = props;
   return (
     <div
       className={cn(
@@ -76,8 +75,7 @@ export function SettingsRow(props: {
             <div className="mt-1 grid gap-2">{props.footer}</div>
           ) : null}
         </div>
-        {/* Right-aligned flush to the shared settings measure edge (70ch + 1.5rem + 16rem)
-            so controls across App & device, Resumes, and Applying share one vertical rail. */}
+        {/* Flush to the row's right edge, so every control shares one vertical rail. */}
         <div className="flex min-w-0 @min-[28rem]:justify-end">
           {props.control}
         </div>

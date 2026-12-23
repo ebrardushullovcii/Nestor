@@ -5,11 +5,9 @@ import type {
   LiveTabSettings,
   LiveMeetingState,
   LiveMeetingDetails,
-  LiveSightProblem,
 } from "@nestor/contracts";
 import type { MeetingLabels } from "@nestor/os-integration";
 import { meetingSignals, speakerSamples } from "./meeting-signals";
-import { NAMES_NEED_ACCESS } from "./meeting-problems";
 
 /** What only a tab can tell. */
 export type TabLabels = MeetingLabels & {
@@ -21,9 +19,9 @@ export type TabLabels = MeetingLabels & {
 
 export interface MeetingListeners {
   emit(event: LiveAssistantEvent): void;
-  /** Chosen, lost, or in sight again. */
+  /** Another meeting, lost, or in sight again. */
   changed(): void;
-  /** Connecting a meeting is the choice to use its pictures. */
+  /** The person connected a meeting, which is the choice to use its pictures. */
   allowPictures(): void;
 }
 
@@ -106,29 +104,32 @@ export class MeetingObserver {
   readonly samples = speakerSamples();
   private timer?: ReturnType<typeof setTimeout>;
   private lastSeen = 0;
-  /** Something the person can allow, while pictures already work. */
-  note: string | undefined;
-  constructor(
-    private readonly publish: (
-      sharing?: boolean,
-      speaker?: string | null,
-    ) => void,
-  ) {}
-  switched(current: LiveMeetingState | null, sharing: boolean) {
-    if (!current?.sharing || !sharing) return false;
+  /** What the last look at the meeting said. */
+  private shared = false;
+  speaker: string | null = null;
+  /** The system keeps the names to itself, while pictures already work. */
+  namesRefused = false;
+  constructor(private readonly publish: () => void) {}
+  get sharing() {
+    return this.shared && this.fresh();
+  }
+  switched(current: LiveMeetingState | null) {
+    if (!current?.sharing || !this.sharing) return false;
     return (
       current.shareId !== this.details.shareId ||
       current.presenter !== this.details.presenter ||
       (!current.loading && !!this.details.loading)
     );
   }
-  fresh() {
+  private fresh() {
     return Date.now() - this.lastSeen < 2500;
   }
   clear() {
     clearTimeout(this.timer);
     this.lastSeen = 0;
     this.details = {};
+    this.shared = false;
+    this.speaker = null;
     this.samples.clear();
   }
   private failed(
@@ -138,8 +139,7 @@ export class MeetingObserver {
     // One missed read during a title change or a redraw is not a problem.
     if (error !== "closed" && this.fresh()) return;
     this.clear();
-    this.note =
-      error === "access" && speakerNames ? NAMES_NEED_ACCESS : undefined;
+    this.namesRefused = error === "access" && speakerNames;
     this.publish();
   }
   read(data: TabLabels & LiveMeetingDetails, options: LiveTabSettings) {
@@ -150,7 +150,9 @@ export class MeetingObserver {
     this.details = detailsFor(data, options, signal);
     if (options.speakerNames && mixed) this.details.mixed = true;
     this.lastSeen = Date.now();
-    this.note = undefined;
+    this.shared = sharing;
+    this.speaker = speaker;
+    this.namesRefused = false;
     if (options.speakerNames)
       this.samples.push({
         ...signal.voice,
@@ -158,7 +160,7 @@ export class MeetingObserver {
         pair: signal.pair,
         time: this.lastSeen,
       });
-    this.publish(sharing, speaker);
+    this.publish();
     clearTimeout(this.timer);
     if (sharing || speaker || this.details.mixed || data.chat)
       this.timer = setTimeout(() => {
@@ -166,22 +168,4 @@ export class MeetingObserver {
         this.publish();
       }, 2500);
   }
-}
-
-export function meetingState(
-  state: Omit<LiveMeetingState, "title" | "blocked" | "note"> & {
-    title: string | undefined;
-    blocked: LiveSightProblem | undefined;
-    note: string | undefined;
-  },
-): LiveMeetingState | null {
-  const { title, blocked, note, checking, ...rest } = state;
-  if (!title) return null;
-  return {
-    ...rest,
-    title,
-    ...(blocked ? { blocked } : {}),
-    ...(checking ? { checking } : {}),
-    ...(note ? { note } : {}),
-  };
 }

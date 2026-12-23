@@ -11,13 +11,13 @@ export const MAX_WAITING_QUESTIONS = 3;
 const MAX_PASSED = 30;
 /** Two questions this close together both still wait for an answer. */
 const NEWER_MS = 20_000;
-const OLD_MS = 120_000;
+export const OLD_MS = 120_000;
 /** The captions were behind: the talk has moved on, but it may still be open. */
 const LATE_MS = 10_000;
 /** So far behind that it is only kept to be found. */
 const TOO_LATE_MS = 30_000;
 /** Said by the person since the question: they answered it themselves. */
-const ANSWERED_WORDS = 20;
+export const ANSWERED_WORDS = 20;
 
 export const isLate = (
   services: Pick<LiveServices, "clock">,
@@ -25,12 +25,36 @@ export const isLate = (
   than = LATE_MS,
 ) => services.clock() - Date.parse(heardAt) > than;
 
+const lateness = (services: LiveServices, utterance: Utterance) => ({
+  ...(isLate(services, utterance) ? { late: true } : {}),
+  ...(isLate(services, utterance, TOO_LATE_MS) ? { passed: true } : {}),
+});
+/** One question is on one card. */
+const without = (
+  entries: readonly LiveSuggestion[],
+  { id, text }: LiveSuggestion,
+  replace?: string,
+) =>
+  entries.filter(
+    (entry) => ![id, replace].includes(entry.id) && entry.text !== text,
+  );
+/** Words that come late never go in front of a newer question. */
+const newestFirst = (next: LiveSuggestion, others: readonly LiveSuggestion[]) =>
+  [next, ...others]
+    .toSorted((a, b) => b.heardAt.localeCompare(a.heardAt))
+    .slice(0, MAX_PASSED);
+
 /** Preserve the card identity and any open editor when a question grows. */
-export function createSuggestions(services: LiveServices, own: OwnSpeech) {
+export function createSuggestions(
+  services: LiveServices,
+  own: OwnSpeech,
+  changed: () => void,
+) {
   let entries: readonly LiveSuggestion[] = [];
   const publish = (next: readonly LiveSuggestion[]) => {
     entries = next;
     services.emit({ type: "suggestions", suggestions: entries });
+    changed();
   };
   const waiting = () => entries.filter((entry) => !entry.passed);
   const find = (id?: string) =>
@@ -60,19 +84,9 @@ export function createSuggestions(services: LiveServices, own: OwnSpeech) {
       replace?: string,
     ) {
       const id = replace && !find(replace)?.passed ? replace : services.newId();
-      const delayed = {
-        ...(isLate(services, utterance) ? { late: true } : {}),
-        ...(isLate(services, utterance, TOO_LATE_MS) ? { passed: true } : {}),
-      };
-      publish(
-        [
-          { ...utterance, ...flags, ...delayed, id },
-          ...entries.filter((entry) => ![id, replace].includes(entry.id)),
-        ]
-          // Words that come late never go in front of a newer question.
-          .sort((a, b) => b.heardAt.localeCompare(a.heardAt))
-          .slice(0, MAX_PASSED),
-      );
+      const late = lateness(services, utterance);
+      const next = { ...utterance, ...flags, ...late, id };
+      publish(newestFirst(next, without(entries, next, replace)));
       pass(
         (entry, place) =>
           place >= MAX_WAITING_QUESTIONS ||
@@ -92,8 +106,15 @@ export function createSuggestions(services: LiveServices, own: OwnSpeech) {
         }),
       );
     },
+    /** These words went out, maybe from a card. */
+    answered({ text }: Pick<Utterance, "text">, card?: string) {
+      const left = entries.filter(
+        ({ id, text: words }) => id !== card && !text.includes(words),
+      );
+      if (left.length < entries.length) publish(left);
+    },
     /** Answering a newer question leaves the ones before it behind. */
-    passBefore: ({ heardAt }: LiveSuggestion) =>
+    passBefore: ({ heardAt }: Pick<LiveSuggestion, "heardAt">) =>
       pass((entry) => entry.heardAt < heardAt),
     take(id?: string) {
       const found = find(id);

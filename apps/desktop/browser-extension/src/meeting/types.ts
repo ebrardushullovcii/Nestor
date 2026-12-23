@@ -97,6 +97,8 @@ export interface MeetingSession {
   settings?: TabSettings;
   started?: true;
   live?: true;
+  /** It is connected but gave no picture, so a click connects it anew. */
+  broken?: boolean;
   pending?: string | null;
   request?: TabCapture;
   retried?: boolean;
