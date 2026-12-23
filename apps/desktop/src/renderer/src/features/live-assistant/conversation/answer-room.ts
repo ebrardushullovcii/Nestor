@@ -18,18 +18,25 @@ export interface QuestionRoom {
 const QUESTION = 148;
 /** The least of one that isn't brief: its label, a line and its buttons. */
 const SHORTEST = 96;
+/** The gap between two that wait. */
+const BETWEEN = 8;
 /** The least there always is of the answers. */
 const ANSWERS = 48;
 
-/** About half of the height for both, or what the newest answer leaves of it. */
-function share(both: number, answer?: HTMLElement | null): QuestionRoom {
-  const left = both - (answer?.offsetHeight ?? 0);
+/** What is above the question: the newest answer, only older questions, or nothing. */
+type Above = HTMLElement | "questions" | null;
+
+/** With an answer above about half of the height for both, or what that leaves of it. Otherwise all that is free. */
+function share(both: number, above: Above): QuestionRoom {
+  const most = above ? both - ANSWERS : both;
+  if (!above || above === "questions")
+    return { brief: false, tall: most, opened: most };
+  const left = both - above.offsetHeight;
   const tall = Math.min(both * 0.55, left);
-  const most = both - ANSWERS;
   // Opened, it still leaves the answer in its place, unless that would hide the question.
-  const reading = answer ? readingRoom(answer) : ANSWERS;
+  const reading = readingRoom(above);
   return {
-    brief: !!answer && left < QUESTION,
+    brief: left < QUESTION,
     tall,
     opened: Math.min(most, Math.max(tall, both - reading, QUESTION)),
   };
@@ -37,11 +44,12 @@ function share(both: number, answer?: HTMLElement | null): QuestionRoom {
 const same = (a: QuestionRoom, b: QuestionRoom) =>
   a.brief === b.brief && a.tall === b.tall && a.opened === b.opened;
 
+const half = (height: number) => (height - BETWEEN) / 2;
 /** Two questions wait: each gets half, or a line when that is too little. */
 export const halved = (room: QuestionRoom): QuestionRoom => ({
-  brief: room.brief || room.opened / 2 < SHORTEST,
-  tall: room.tall / 2,
-  opened: room.opened / 2,
+  brief: room.brief || half(room.opened) < SHORTEST,
+  tall: half(room.tall),
+  opened: half(room.opened),
 });
 
 /**
@@ -51,12 +59,15 @@ export const halved = (room: QuestionRoom): QuestionRoom => ({
  * the size of the question never changes the outcome, nothing goes back and
  * forth, and the answer above it stays where it is.
  */
-export function useQuestionRoom(
-  list: Box,
-  waiting: Box,
-  newest: LiveTurn | undefined,
-): QuestionRoom {
-  const [room, setRoom] = useState(() => share(0));
+export function useQuestionRoom(props: {
+  list: Box;
+  waiting: Box;
+  newest: LiveTurn | undefined;
+  /** Nothing at all stands above it. */
+  alone: boolean;
+}): QuestionRoom {
+  const { list, waiting, newest, alone } = props;
+  const [room, setRoom] = useState(() => share(0, null));
   const id = newest?.id;
   const writing = newest?.status === "streaming";
   useLayoutEffect(() => {
@@ -68,15 +79,17 @@ export function useQuestionRoom(
       : null;
     const measure = () => {
       const both = pane.clientHeight + below.offsetHeight;
-      const next = share(both, answer);
+      const next = share(both, answer ?? (alone ? null : "questions"));
       setRoom((now) => (same(now, next) ? now : next));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
+    // With all of the room taken, only this one gets smaller with the popup.
+    observer.observe(below);
     if (answer) observer.observe(answer);
     return () => observer.disconnect();
-  }, [list, waiting, id]);
+  }, [list, waiting, id, alone]);
   return useMemo(
     () => ({ ...room, brief: writing || room.brief }),
     [room, writing],

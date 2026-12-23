@@ -57,11 +57,12 @@ function arrived(ear: Ear, chunk: LiveAudioChunkInput, muted: boolean) {
 }
 type Application = LiveAssistantSettings["capture"]["application"];
 
+/** The status says that nothing is heard, so a lost side says what that means. */
 function microphoneProblem(ear: Ear): LiveSoundProblem | null {
   if (ear.idle >= NO_PACKETS)
     return {
       state: "lost",
-      message: "Nothing is arriving from your microphone.",
+      message: "What you say now isn’t written down.",
     };
   return ear.silent < (MUTED[ear.cameBack] ?? Infinity)
     ? null
@@ -78,7 +79,7 @@ function callProblem(
   // Windows sends nothing at all while a chosen app is quiet.
   const steady = !chosen || chosen.id === LIVE_TAB_AUDIO.id;
   if (steady && idle >= NO_PACKETS)
-    return { state: "lost", message: "Nothing is arriving from the call." };
+    return { state: "lost", message: "What they say now isn’t written down." };
   if (silent < (heard ? NOTHING_LATELY : NOTHING_YET)) return null;
   const source = chosen?.label ?? "the call";
   return heard

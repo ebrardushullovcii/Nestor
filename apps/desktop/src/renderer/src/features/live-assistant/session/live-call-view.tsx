@@ -2,7 +2,12 @@ import { memo } from "react";
 import { cn } from "@renderer/lib/utils";
 
 import { AudioLines, MessagesSquare } from "lucide-react";
-import { callStatus, ENDING_NOTE, hearingProblem } from "./hearing";
+import {
+  callStatus,
+  ENDING_NOTE,
+  hearingProblem,
+  saidByStatus,
+} from "./hearing";
 
 import { AnswerChat } from "../conversation/popup-chat";
 
@@ -41,6 +46,13 @@ function CallHeader(props: {
       )}
     </header>
   );
+}
+
+/** Why there is no line yet. What the notice beside it explains, it only names. */
+function nothingSaid(view: LiveViewState) {
+  const problem = hearingProblem(view);
+  if (!problem) return "Waiting for someone to speak…";
+  return saidByStatus(problem) ? problem.message : problem.status + ".";
 }
 
 /** The running call: transcript on one side, answers and the ask box on the other. */
@@ -89,8 +101,7 @@ function CallView(props: {
                 empty={
                   silent
                     ? "Nestor isn’t listening, so there is no transcript."
-                    : (hearingProblem(view)?.message ??
-                      "Waiting for someone to speak…")
+                    : nothingSaid(view)
                 }
               />
             </div>
