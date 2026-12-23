@@ -91,7 +91,7 @@ function Line({ question, open }: { question: Question; open: () => void }) {
         size="sm"
         variant="ghost"
         aria-expanded={false}
-        className="-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 font-semibold text-foreground"
+        className="-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 font-semibold text-foreground hover:bg-primary/10 active:bg-primary/10"
         onClick={open}
       >
         <span dir="rtl" className="min-w-0 truncate">

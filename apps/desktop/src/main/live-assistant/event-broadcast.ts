@@ -4,6 +4,7 @@ import {
 } from "@nestor/contracts";
 import { BrowserWindow, type WebContents } from "electron";
 import { getRegisteredMainWindow } from "../setup/finished-work-notifier-instance";
+import { hideFromShare } from "./window-protection";
 
 export interface EventBroadcast {
   readonly finishCapture: (sessionId: string) => Promise<void>;
@@ -104,7 +105,7 @@ export function createEventBroadcast(
     if (needed === protectedHere.has(contents)) return;
     const window = BrowserWindow.fromWebContents(contents);
     if (!window || window.isDestroyed()) return;
-    window.setContentProtection(needed);
+    hideFromShare(window, needed);
     if (needed) protectedHere.add(contents);
     else protectedHere.delete(contents);
   }

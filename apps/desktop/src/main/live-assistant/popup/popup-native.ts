@@ -1,6 +1,7 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { BrowserWindow, type Rectangle, type Size } from "electron";
 import path from "node:path";
+import { hideFromShare } from "../window-protection";
 import { chosenFor, openedAt } from "./popup-place";
 
 export type PopupKind = "chat" | "toolbar" | "settings" | "pinned";
@@ -173,5 +174,5 @@ export function applyTo(
     settings.alwaysOnTop,
     process.platform === "darwin" ? "status" : "screen-saver",
   );
-  window.setContentProtection(settings.hideFromScreenShare);
+  hideFromShare(window, settings.hideFromScreenShare);
 }

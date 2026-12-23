@@ -8,12 +8,12 @@ import {
   type MeetingTarget,
 } from "@nestor/os-integration";
 import {
-  BrowserWindow,
   desktopCapturer,
   screen,
   type Display,
   type Rectangle,
 } from "electron";
+import { hiddenWhile } from "../window-protection";
 import { meetingHelper } from "./meeting-helper";
 import { NoPicture } from "./meeting-words";
 
@@ -61,26 +61,8 @@ async function readDisplay({ id, size, scaleFactor }: Display) {
 }
 
 /** Without the helper: the display, with Nestor's windows left out of it. */
-function readWithout(display: Display) {
-  // One after the other: each shows Nestor's windows again when it is done.
-  const read = reading.then(() => hiddenRead(display));
-  reading = read.catch(() => undefined);
-  return read;
-}
-let reading: Promise<unknown> = Promise.resolve();
-
-async function hiddenRead(display: Display) {
-  const exposed = BrowserWindow.getAllWindows().filter(
-    (window) => window.isVisible() && !window.isContentProtected(),
-  );
-  for (const window of exposed) window.setContentProtection(true);
-  try {
-    return await readDisplay(display);
-  } finally {
-    for (const window of exposed)
-      if (!window.isDestroyed()) window.setContentProtection(false);
-  }
-}
+const readWithout = (display: Display) =>
+  hiddenWhile(() => readDisplay(display));
 
 type Popup = Rectangle | undefined;
 const under = (popup: Popup) => popup && screen.getDisplayMatching(popup);

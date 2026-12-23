@@ -363,6 +363,12 @@
   color: var(--foreground);
 }
 
+/* The page draws the window's edge, so nothing may show outside its corners. */
+html[data-own-edge],
+html[data-own-edge] body {
+  background: transparent;
+}
+
 /*
  * Palette: "Paper and pine".
  *

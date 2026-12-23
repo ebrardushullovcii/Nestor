@@ -21444,22 +21444,22 @@ export async function captureFullVisualEvidence({
                 await shoot("call-manual", "heard-in-manual-mode");
               });
               await mode("suggest");
-            });
-            await step("paused call", async () => {
-              const pause = () => page.evaluate(() => window.nestor.liveAssistant.runAction("toggle_pause"));
-              await pause();
-              await popup.getByText("Paused", { exact: true }).first().waitFor({ state: "visible", timeout: 4_000 });
-              await shoot("call-paused", "paused-call");
-              await pause();
-            });
-            await step("slim strip", async () => {
-              const only = (toolbar) =>
-                popup.evaluate((toolbar) => window.nestor.liveAssistant.setPopupView({ toolbar }), toolbar);
-              await only("collapse");
-              const strip = await waitForWindow(app, /popup\/toolbar/);
-              await strip.getByRole("button", { name: "More popup actions" }).waitFor({ state: "visible", timeout: 4_000 });
-              await shotPopup("-strip", "slim-strip", strip);
-              await only("expand");
+              await step("slim strip", async () => {
+                const only = (toolbar) =>
+                  popup.evaluate((toolbar) => window.nestor.liveAssistant.setPopupView({ toolbar }), toolbar);
+                await only("collapse");
+                const strip = await waitForWindow(app, /popup\/toolbar/);
+                await strip.getByRole("button", { name: "More popup actions" }).waitFor({ state: "visible", timeout: 4_000 });
+                await shotPopup("-strip", "slim-strip", strip);
+                await only("expand");
+              });
+              await step("paused call", async () => {
+                const pause = () => page.evaluate(() => window.nestor.liveAssistant.runAction("toggle_pause"));
+                await pause();
+                await popup.getByText("Paused", { exact: true }).first().waitFor({ state: "visible", timeout: 4_000 });
+                await shoot("call-paused", "paused-call");
+                await pause();
+              });
             });
           });
         });
