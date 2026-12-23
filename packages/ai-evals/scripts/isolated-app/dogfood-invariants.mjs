@@ -949,13 +949,21 @@ export function checkRegionPainted(
 }
 
 /**
- * Fast deterministic UI settle helper: waits `frames` animation frames
- * (2 rAFs ≈ ~33ms) instead of blind 250–550ms sleeps, optionally honoring
- * a `minMs` floor when an async transition needs a minimum wall interval.
+ * How long a click's answer gets before a check reads the screen once. Most
+ * answers cross to the main process and its database and back before React
+ * draws them, and frames keep coming meanwhile. Two frames alone (~33ms) read
+ * that too early on a busy PC, where a different check then failed each run.
+ */
+export const UI_SETTLE_FLOOR_MS = 120;
+
+/**
+ * Fast deterministic UI settle helper: waits `frames` animation frames and at
+ * least `minMs`, instead of blind 250–550ms sleeps. A single frame has no
+ * floor: it is for reading the very next paint.
  */
 export async function waitForUiSettled(
   page,
-  { frames = 2, minMs = 0 } = {},
+  { frames = 2, minMs = frames > 1 ? UI_SETTLE_FLOOR_MS : 0 } = {},
 ) {
   const started = minMs > 0 ? Date.now() : 0;
   const frameCount = Math.max(1, Math.min(8, Math.round(frames)));
@@ -18132,6 +18140,19 @@ export async function runGateC_GeometryVisual({
           .catch(() => false);
         if (deepLinkRevealed) {
           await waitForUiSettled(page, { frames: 2 });
+          // The list reads its way to the job first. One that never shows
+          // still fails below.
+          await waitForPageCondition(
+            page,
+            (targetId) =>
+              Boolean(
+                document
+                  .querySelector(`main [data-job-detail-id="${targetId}"]`)
+                  ?.checkVisibility?.(),
+              ),
+            seedInfo.archivedAnswerRunJobId,
+            { maxMs: 4_000 },
+          );
           const revealed = await page
             .evaluate((targetId) => {
               const detail = document.querySelector(
