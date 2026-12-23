@@ -34,6 +34,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import { useAssistantContextSource } from "@renderer/features/job-finder/assistant/assistant-provider";
+import { ASSISTANT_PANEL } from "@renderer/lib/shortcut-events";
 import {
   describeEmployerPacing,
   describeFit,
@@ -1506,7 +1507,7 @@ export function ShortlistedScreen() {
       if (latest.current.tab !== "shortlisted") return;
       if (
         event.target instanceof Element &&
-        (event.target.closest("[data-assistant-sidebar]") ||
+        (event.target.closest(ASSISTANT_PANEL) ||
           event.target.closest("[data-rewrite-note-form]") ||
           event.target.closest("[data-inline-diff-editor]"))
       )

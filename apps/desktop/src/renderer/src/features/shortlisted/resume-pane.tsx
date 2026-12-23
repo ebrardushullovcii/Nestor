@@ -46,6 +46,10 @@ import {
   useListDetailRegionId,
 } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
+import {
+  ASSISTANT_PANEL,
+  isEditableShortcutTarget,
+} from "@renderer/lib/shortcut-events";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { applyFailureLine } from "../applications/apply-failure";
 import type { StopReason } from "./application-stop-reason";
@@ -928,9 +932,9 @@ export function ResumePane(props: {
           Boolean(target.closest('[role="dialog"]'));
         if (inDialog) return;
         const inEditable =
-          target instanceof HTMLElement &&
-          (target.matches("input, textarea, select, [contenteditable=true]") ||
-            Boolean(target.closest("[data-assistant-sidebar]")));
+          isEditableShortcutTarget(target) ||
+          (target instanceof HTMLElement &&
+            Boolean(target.closest(ASSISTANT_PANEL)));
         const key = event.key.toLowerCase();
         // Quiet single-key reading shortcuts when not typing in a field:
         // 1=Resume, 2=Edit, 3=Changes, 4=Cover letter, A=Approve.

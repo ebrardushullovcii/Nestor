@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation } from "react-router-dom";
+import { ASSISTANT_PANEL } from "@renderer/lib/shortcut-events";
 import { useEffectWhileKeptRouteShown } from "../lib/kept-route-visibility";
 import type {
   AssistantAttachment,
@@ -109,11 +110,6 @@ interface AssistantProviderValue {
 
 const AssistantContext = createContext<AssistantProviderValue | null>(null);
 
-// The panel itself. `<html>` carries data-assistant-sidebar too (docked,
-// narrow or closed, for styling), so a bare attribute selector matches every
-// element on the page and would treat the whole page as the sidebar.
-const SIDEBAR_PANEL = "aside[data-assistant-sidebar]";
-
 export function AssistantProvider(props: { children: ReactNode }) {
   const location = useLocation();
   const stored = useMemo(readStored, []);
@@ -176,7 +172,7 @@ export function AssistantProvider(props: { children: ReactNode }) {
         active instanceof HTMLTextAreaElement ||
         active instanceof HTMLInputElement
       ) {
-        if (active.closest(SIDEBAR_PANEL)) return;
+        if (active.closest(ASSISTANT_PANEL)) return;
         const start = active.selectionStart ?? 0;
         const end = active.selectionEnd ?? 0;
         lastSelection.current =
@@ -194,7 +190,7 @@ export function AssistantProvider(props: { children: ReactNode }) {
       const inSidebar =
         anchor instanceof Node &&
         (anchor instanceof Element ? anchor : anchor.parentElement)?.closest(
-          SIDEBAR_PANEL,
+          ASSISTANT_PANEL,
         );
       if (inSidebar) return;
       const text = selection?.toString().trim() ?? "";
