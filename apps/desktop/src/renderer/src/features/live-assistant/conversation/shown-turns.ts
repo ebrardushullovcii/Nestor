@@ -10,14 +10,19 @@ import { useLiveValue } from "../state/live-store";
 
 const NONE: readonly LiveComingAnswer[] = [];
 
-/** Stopped because the same was asked again, not by the person. */
-const isReplaced = (turn: LiveTurn, later: readonly LiveTurn[]) =>
-  turn.status === "cancelled" &&
-  later.some(({ question }) => question.includes(turn.question));
+/** Stopped or failed, and the same was asked again since. A picture without words is replaced by the next one. */
+const isReplaced = (
+  { status, question }: LiveTurn,
+  later: readonly LiveTurn[],
+) =>
+  /cancelled|failed/.test(status) &&
+  later.some((turn) =>
+    question ? turn.question.includes(question) : !turn.question,
+  );
 
-/** Stopped before its first word: the later one, or its card, has its place. */
+/** Over before its first word: the later one, or its card, has its place. */
 const isElsewhere = (turn: LiveTurn, replaced: boolean) =>
-  turn.status === "cancelled" && !turn.answer && (replaced || !!turn.heard);
+  !turn.answer && (replaced || (turn.status === "cancelled" && !!turn.heard));
 
 /** An answer is written or on its way, so there is something to stop. */
 export const isAnswering = ({

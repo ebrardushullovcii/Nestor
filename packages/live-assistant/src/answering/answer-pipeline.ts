@@ -135,7 +135,10 @@ export function createAnswerPipeline(
         history,
         inFull: deps.inFull,
         began: deps.changed,
-        ...shown.hooks({ ask, version, model }, () => run),
+        ...shown.hooks(
+          { askedAt: turn.createdAt, ask, version, model },
+          () => run,
+        ),
       },
     );
     return run;

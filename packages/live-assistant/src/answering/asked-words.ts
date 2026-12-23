@@ -37,7 +37,7 @@ function changes(from: string, to: string) {
 
 /** It has that question in it, or begins with it in the final words. */
 export function holds(text: string, question: string) {
-  if (text.includes(question)) return true;
+  if (text.includes(question) || says(text, question)) return true;
   const [from, to] = [question, text].map((words) =>
     lettersOfAll(words.trim().split(/\s+/)).join(""),
   ) as [string, string];

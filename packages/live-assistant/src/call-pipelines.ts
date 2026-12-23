@@ -34,7 +34,7 @@ export function callPipelines(
       routes.status(task).answer.detail ?? "Answers are not set up.",
     changed: () => flow.refresh(),
     inFull: (question) => flow.inFull(question),
-    current: (turn) => flow.isCurrent(turn),
+    current: (askedAt) => flow.isCurrent(askedAt),
     again: ({ sessionId, id }) =>
       act({ sessionId, turnId: id, action: "retry" }),
   });

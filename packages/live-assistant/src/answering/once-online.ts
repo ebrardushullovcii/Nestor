@@ -1,6 +1,6 @@
 import type { LiveTurn } from "@nestor/contracts";
 import { isLate, OLD_MS } from "./suggestions";
-import type { LiveServices } from "../live-services";
+import { isoAt, type LiveServices } from "../live-services";
 
 const LOOK_MS = 1_000;
 
@@ -8,7 +8,13 @@ export interface OnlineDeps {
   /** Asks the same once more, as Try again does. */
   readonly again: (turn: LiveTurn) => Promise<unknown>;
   /** They asked nothing newer, and the person didn't answer it aloud. */
-  readonly current: (turn: LiveTurn) => boolean;
+  readonly current: (askedAt: string) => boolean;
+}
+
+interface Waiting {
+  readonly turn: LiveTurn;
+  readonly askedAt: string;
+  readonly reachable: () => Promise<boolean>;
 }
 
 /**
@@ -16,22 +22,24 @@ export interface OnlineDeps {
  * the AI can be reached again. A newer answer, Stop, Pause or End ends that.
  */
 export function onceOnline(services: LiveServices, deps: OnlineDeps) {
-  let newest: string | undefined;
-  let waiting: LiveTurn | undefined;
+  /** Of the questions with an answer on screen. That answer may still fail, which can take seconds. */
+  let newest = { id: "", askedAt: "" };
+  let waiting: Waiting | undefined;
   let look: ReturnType<typeof setTimeout> | undefined;
   /** Its one time is over. */
   let tried: string | undefined;
-  function forget() {
+  function rest() {
     clearTimeout(look);
     waiting = undefined;
   }
-  async function reach(turn: LiveTurn, reachable: () => Promise<boolean>) {
-    const back = services.online() && (await reachable());
-    if (waiting !== turn) return;
-    const old = isLate(services, { heardAt: turn.createdAt }, OLD_MS);
-    if (old || !deps.current(turn)) return forget();
-    if (!back) return watch(turn, reachable);
-    forget();
+  async function reach(one: Waiting) {
+    const back = services.online() && (await one.reachable());
+    if (waiting !== one) return;
+    const { turn, askedAt } = one;
+    const old = isLate(services, { heardAt: askedAt }, OLD_MS);
+    if (old || !deps.current(askedAt)) return rest();
+    if (!back) return watch(one);
+    rest();
     tried = turn.question;
     try {
       await deps.again(turn);
@@ -39,20 +47,27 @@ export function onceOnline(services: LiveServices, deps: OnlineDeps) {
       // Its picture is no longer kept, for one. The failed answer stays as it is.
     }
   }
-  function watch(turn: LiveTurn, reachable: () => Promise<boolean>) {
-    forget();
-    waiting = turn;
-    look = setTimeout(() => void reach(turn, reachable), LOOK_MS);
+  function watch(one: Waiting) {
+    rest();
+    waiting = one;
+    look = setTimeout(() => void reach(one), LOOK_MS);
   }
   return {
-    forget,
-    began({ id }: LiveTurn) {
-      forget();
-      newest = id;
+    /** Nothing asked before that, also when its answer has yet to fail or to appear. */
+    forget: () => {
+      rest();
+      newest = { id: "", askedAt: isoAt(services.clock()) };
+    },
+    /** An answer can appear after that to a newer question. */
+    began({ id }: LiveTurn, askedAt: string) {
+      if (newest.askedAt > askedAt) return;
+      rest();
+      newest = { id, askedAt };
     },
     failed(turn: LiveTurn, reachable?: () => Promise<boolean>) {
-      const last = turn.id === newest && turn.question !== tried;
-      if (reachable && last) watch(turn, reachable);
+      if (!reachable || turn.id !== newest.id || turn.question === tried)
+        return;
+      watch({ turn, askedAt: newest.askedAt, reachable });
     },
     answered: () => (tried = undefined),
   };

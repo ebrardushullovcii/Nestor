@@ -1,6 +1,6 @@
 import type { Utterance } from "../transcription/their-phrases";
 import { samePhrase } from "./asked-phrases";
-import { says } from "./asked-words";
+import { holds } from "./asked-words";
 import type { Intent } from "./question-intent";
 import { MAX_WAITING_QUESTIONS } from "./suggestions";
 
@@ -98,7 +98,7 @@ export function topicList() {
       const has = (topic: Topic) =>
         within.includes(topic) ||
         (phrases.includes(topic.speech.utteranceId) &&
-          says(speech.text, topic.speech.text)) ||
+          holds(speech.text, topic.speech.text)) ||
         speech.text.includes(topic.speech.text);
       for (const topic of topics) if (has(topic)) topic.follower ??= next;
       const others = topics.filter((topic) => !within.includes(topic));

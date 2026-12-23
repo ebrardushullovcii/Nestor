@@ -1,8 +1,4 @@
-import type {
-  LiveAssistantSettings,
-  LiveSession,
-  LiveTurn,
-} from "@nestor/contracts";
+import type { LiveAssistantSettings, LiveSession } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
 import type { OwnPhrase, OwnSpeech } from "../transcription/own-speech";
@@ -190,13 +186,13 @@ function automation(
       image.auto.dropEarly();
       image.auto.giveUp();
     },
-    /** They asked nothing after this answer began, and nobody answered it. */
-    isCurrent({ createdAt }: LiveTurn) {
+    /** They asked nothing after that, and nobody answered it. */
+    isCurrent(askedAt: string) {
       const waiting = thread.waiting()?.speech;
       const asked = [...suggestions.waiting(), image.auto.unseen(), waiting];
       return (
-        !asked.some((one) => one && one.heardAt > createdAt) &&
-        own.words(createdAt) < ANSWERED_WORDS
+        !asked.some((one) => one && one.heardAt > askedAt) &&
+        own.words(askedAt) < ANSWERED_WORDS
       );
     },
     /** The person talks themselves, maybe answering what still waits. */

@@ -15,7 +15,6 @@ import { ModelSwitch } from "../models/model-switch";
 import {
   useEffect,
   useRef,
-  useState,
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -25,7 +24,7 @@ import {
   InputGroupAddon,
   InputGroupTextarea,
 } from "@renderer/components/ui/input-group";
-import { failureText } from "../shell/attempt";
+import { failureText, useFailure } from "../shell/attempt";
 
 /** Type a question, attach or paste images, or answer from a screenshot. */
 function useQuestion() {
@@ -41,7 +40,7 @@ function useQuestion() {
     // The next thing to do is type about it.
     field.current?.focus();
   }, [shot, add]);
-  const [error, setError] = useState<string | null>(null);
+  const { failure, setFailure } = useFailure();
   const empty = reading || (!question.trim() && images.length === 0);
   // What is missing stands above the answers; the words stay until it is there.
   const ready = useLiveValue(
@@ -49,8 +48,8 @@ function useQuestion() {
   );
 
   const run = (action: () => Promise<void>) => {
-    setError(null);
-    action().catch((reason: unknown) => setError(failureText(reason)));
+    setFailure("");
+    action().catch((reason: unknown) => setFailure(failureText(reason)));
   };
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
@@ -85,7 +84,7 @@ function useQuestion() {
     attach,
     question,
     setQuestion,
-    error: error ?? (failed ? "Draft could not sync. Edit to retry." : null),
+    error: failure || (failed ? "Draft could not sync. Edit to retry." : null),
     typed: reading || !!question.trim() || images.length > 0,
     blocked: empty || !ready,
     run,

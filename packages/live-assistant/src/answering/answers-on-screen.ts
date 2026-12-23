@@ -14,6 +14,8 @@ export interface ScreenDeps extends OnlineDeps {
 }
 
 interface Asked {
+  /** It can appear a while later. */
+  readonly askedAt: string;
   readonly ask: AnswerAsk;
   /** Of the pictures that may still be sent. */
   readonly version: number;
@@ -38,9 +40,9 @@ export function answersOnScreen(services: LiveServices, deps: ScreenDeps) {
     images: images.read,
     stayOffline: online.forget,
     /** What happens as one answer appears, and when it is over. */
-    hooks: ({ ask, version, model }: Asked, run: () => AnswerRun) => ({
+    hooks: ({ askedAt, ask, version, model }: Asked, run: () => AnswerRun) => ({
       shown(turn: LiveTurn) {
-        online.began(turn);
+        online.began(turn, askedAt);
         services.store.insertTurn(turn);
         images.keep(turn.id, ask.images);
         written.add({ run: run(), turn, ask, version });
