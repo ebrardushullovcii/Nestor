@@ -34,7 +34,10 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import { useAssistantContextSource } from "@renderer/features/job-finder/assistant/assistant-provider";
-import { ASSISTANT_PANEL } from "@renderer/lib/shortcut-events";
+import {
+  ASSISTANT_PANEL,
+  isEditableShortcutTarget,
+} from "@renderer/lib/shortcut-events";
 import {
   describeEmployerPacing,
   describeFit,
@@ -1499,20 +1502,31 @@ export function ShortlistedScreen() {
     filterSelector: `#${FILTER_ID}`,
   });
   // Cmd/Ctrl+Enter approves, queues Apply, and opens the next one, even while
-  // editing: the edit is saved first.
+  // editing the resume: the edit is saved first. Nothing else a person types
+  // here is (a cover letter, a note, a search), so there the keys do nothing.
   useEffectWhileKeptRouteShown(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return;
       if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
       if (latest.current.tab !== "shortlisted") return;
+      const { target } = event;
       if (
-        event.target instanceof Element &&
-        (event.target.closest(ASSISTANT_PANEL) ||
-          event.target.closest("[data-rewrite-note-form]") ||
-          event.target.closest("[data-inline-diff-editor]"))
+        target instanceof HTMLElement &&
+        (target.closest(ASSISTANT_PANEL) ||
+          target.closest("[data-rewrite-note-form]") ||
+          target.closest("[data-inline-diff-editor]") ||
+          (isEditableShortcutTarget(target) &&
+            target.dataset.resumeEditorTarget === undefined))
       )
         return;
       if (document.querySelector('[aria-modal="true"]')) return;
+      // Only for a resume in view: a narrow window can show the list alone.
+      if (
+        !document
+          .querySelector(`[data-resume-job-id="${latest.current.activeId}"]`)
+          ?.checkVisibility()
+      )
+        return;
       event.preventDefault();
       void approveAndApply();
     };

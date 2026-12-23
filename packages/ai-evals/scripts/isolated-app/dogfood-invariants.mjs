@@ -23789,7 +23789,14 @@ export async function runGateF_ShellAndCompanion({
         await clickProfileTab(page, /^(?:Job sites|Sources)$/i);
         await waitForUiSettled(page, { frames: 2 });
 
-        const afterNavUi = await readBulkCheckUi();
+        // The bar comes with the tab's first read. Judge what it says once it
+        // is there; one that never comes back still fails.
+        let afterNavUi = await readBulkCheckUi();
+        const backDeadline = Date.now() + 4_000;
+        while (!afterNavUi.visible && Date.now() < backDeadline) {
+          await waitForUiSettled(page, { frames: 2 });
+          afterNavUi = await readBulkCheckUi();
+        }
         const stillRunning = Boolean(afterNavUi.isChecking && afterNavUi.hasStopBtn);
         const cleanlyFinished = Boolean(afterNavUi.isCleanlyFinished && !afterNavUi.isStopped);
         const survivedNav = startedOk && (stillRunning || cleanlyFinished);
@@ -23949,6 +23956,12 @@ export async function runGateF_RestartPersistence({
 
       // Dismiss a persistent Profile import suggestion / notice BEFORE editing
       // `identity.headline` (editing headline auto-resolves its pending suggestion).
+      // Its suggestions arrive after the form. The notices on the fallback
+      // screens can be hidden for the session only, so give these their time.
+      await findVisibleDismissButtons(activePage)
+        .first()
+        .waitFor({ state: "visible", timeout: 4_000 })
+        .catch(() => {});
       dismissedTarget = await tryDismissVisibleNotice(activePage, "Profile");
 
       const headlineInput = activePage

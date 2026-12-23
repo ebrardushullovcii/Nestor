@@ -5,6 +5,7 @@ import path from "node:path";
 
 import {
   ApplyExecutionResultSchema,
+  ResumeRenderProfileSchema,
   SubmissionOutcomeRecordSchema,
   type ApplicationRow,
   type FoundJob,
@@ -20,7 +21,10 @@ import {
   type JobStore,
 } from "./job-store";
 import { OWN_SEND_REPORT_UNDONE_SUMMARY } from "./own-send-report";
-import { invalidateProfileResumes } from "./profile-effects";
+import {
+  invalidateChangedProfileResumes,
+  invalidateProfileResumes,
+} from "./profile-effects";
 import { createResumeStore } from "./resumes";
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -29,6 +33,12 @@ afterEach(async () => {
 });
 
 const SITE = "https://careers.replica.test";
+/** A synthetic person, as a resume's header names one. */
+const PERSON = {
+  firstName: "Robin",
+  lastName: "Test",
+  fullName: "Robin Test",
+};
 const at = (minute: number) =>
   `2026-12-05T10:${String(minute).padStart(2, "0")}:00.000Z`;
 
@@ -1118,12 +1128,21 @@ function failedWithDraft(cells: string) {
   return {
     ...run,
     report: () => applications.reportSendByPerson(app.id, ownSend(app)),
-    become: (state: string) =>
+    /** What the site or the person said since, and where that leaves it. */
+    become: (state: string, outcome = "outcome_uncertain") =>
       store
         .sql(
-          "UPDATE applications SET state = ?, submitted_at = NULL WHERE id = ?",
+          `UPDATE applications SET state = ?, submitted_at = NULL,
+            submission_outcome_json = json_set(submission_outcome_json, '$.outcome', ?)
+          WHERE id = ?`,
         )
-        .run(state, app.id),
+        .run(state, outcome, app.id),
+    stage: () =>
+      (
+        store.sql("SELECT stage FROM jobs WHERE id = ?").get(jobId) as {
+          stage: string;
+        }
+      ).stage,
     resume: () =>
       store
         .sql("SELECT state, approved_at FROM resumes WHERE job_id = ?")
@@ -1142,7 +1161,13 @@ it("has a resume that waited to be rewritten wait again once nothing was sent, n
   // Reopened for checking: it may well have been sent, so nothing is written.
   become("uncertain");
   expect(resume()).toMatchObject({ state: "ready" });
+  // A check that could not tell leaves it where it was, and so does stopping
+  // before anyone knows.
+  become("submitting");
+  become("uncertain");
   become("stopped");
+  expect(resume()).toMatchObject({ state: "ready" });
+  become("stopped", "not_submitted");
   expect(resume()).toMatchObject({ state: "queued" });
   expect(applyTakes()).toEqual([]);
 });
@@ -1158,7 +1183,7 @@ it("keeps what was written while a reopened send was checked", () => {
       `UPDATE resumes SET draft_json = '{"rewritten":true}', approved_at = 60 WHERE job_id = ?`,
     )
     .run(jobId);
-  become("stopped");
+  become("stopped", "not_submitted");
   expect(resume()).toMatchObject({ state: "ready", approved_at: 60 });
 });
 
@@ -1166,7 +1191,8 @@ it.each(["Undo", "reopened, then not sent"])(
   "has an approved resume reviewed again when an edit passed it by while it counted as sent (%s)",
   (way) => {
     const run = failedWithDraft("state = 'ready', approved_at = 50");
-    const { store, applications, app, report, become, resume } = run;
+    const { store, applications, app, jobId, report, become, resume } = run;
+    store.sql("UPDATE jobs SET stage = 'resume' WHERE id = ?").run(jobId);
     report();
     invalidateProfileResumes(store);
     // As it went out, for as long as it counts as sent.
@@ -1175,22 +1201,72 @@ it.each(["Undo", "reopened, then not sent"])(
       expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
     else {
       become("uncertain");
-      become("stopped");
+      become("stopped", "not_submitted");
     }
     expect(resume()).toMatchObject({ state: "queued", approved_at: null });
+    // To review, the only jobs a resume is written for.
+    expect(run.stage()).toBe("shortlisted");
     expect(run.applyTakes()).toEqual([]);
   },
 );
 
-it("keeps an approval through Undo when no edit touched the resume", () => {
-  const { store, applications, app, report, resume } = failedWithDraft(
-    "state = 'ready', approved_at = 50",
-  );
-  report();
-  // An edit no resume shows, like a backup phone, still moves the revision.
-  store.sql("UPDATE profile_revision SET version = version + 1").run();
-  expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
-  expect(resume()).toMatchObject({ state: "ready", approved_at: 50 });
+it.each([
+  { own: null, kept: false },
+  { own: "Platform Engineer", kept: true },
+])(
+  "keeps an approval through Undo unless the edit shows on that resume (its own headline: $own)",
+  ({ own, kept }) => {
+    const run = failedWithDraft("state = 'ready', approved_at = 50");
+    const { store, applications, app, jobId, report, resume } = run;
+    store.sql("UPDATE jobs SET stage = 'resume' WHERE id = ?").run(jobId);
+    store
+      .sql("UPDATE resumes SET draft_json = ? WHERE job_id = ?")
+      .run(JSON.stringify({ identity: own ? { headline: own } : null }), jobId);
+    report();
+    const headed = (headline: string) =>
+      ResumeRenderProfileSchema.parse({ ...PERSON, headline });
+    invalidateChangedProfileResumes(
+      store,
+      headed("Engineer"),
+      headed("Senior Engineer"),
+    );
+    expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
+    expect(resume()).toMatchObject(
+      kept
+        ? { state: "ready", approved_at: 50 }
+        : { state: "queued", approved_at: null },
+    );
+    expect(run.stage()).toBe(kept ? "resume" : "shortlisted");
+  },
+);
+
+it("knows on upgrade which sent jobs' resumes were out of date already", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "nestor-own-send-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, "job-finder.sqlite");
+  const before = open(file);
+  const jobIds = [1, 2].map((n) => {
+    const run = running(before, n);
+    couldNotApply(run);
+    run.applications.reportSendByPerson(run.app.id, ownSend(run.app));
+    return run.jobId;
+  });
+  before
+    .sql(
+      `UPDATE resumes SET level = 'tailored', approved_at = NULL,
+        draft_json = CASE job_id WHEN ? THEN '{"staleReason":"Profile details changed."}' ELSE '{}' END`,
+    )
+    .run(jobIds[0]!);
+  // As the build before this one left the file.
+  before.db.exec(`DROP TRIGGER tracker_on_submit; DROP TRIGGER resumes_once_unsent;
+    DROP TRIGGER resumes_written_anew;
+    ALTER TABLE resumes DROP COLUMN rewrite_if_unsent;`);
+  before.close();
+
+  const marked = open(file)
+    .sql("SELECT job_id FROM resumes WHERE rewrite_if_unsent = 1")
+    .all();
+  expect(marked).toEqual([{ job_id: jobIds[0] }]);
 });
 
 it("stands aside once the row has moved on from the report", () => {
