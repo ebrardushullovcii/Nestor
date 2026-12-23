@@ -10,6 +10,7 @@ import {
 import { AdvancedSettings, turnedOn } from "./advanced-settings";
 import { PrivacyAccess } from "./privacy-access";
 import { BrowserExtension } from "../meeting/browser-extension";
+import { extensionState, useExtension } from "../meeting/use-extension";
 import { answerModeHint, QuestionMode } from "../session/question-mode";
 
 type Questions = LiveAssistantSettings["questions"];
@@ -20,6 +21,8 @@ export function QuestionSettings(props: {
   save: SaveSettings;
 }) {
   const { questions, capture } = props.settings;
+  const extension = useExtension();
+  const { status } = extension;
   const save = (patch: Partial<Questions>) => props.save({ questions: patch });
   return (
     <>
@@ -53,9 +56,14 @@ export function QuestionSettings(props: {
             {null}
           </SettingRow>
         )}
-        <AdvancedQuestions {...props} save={save} saveAll={props.save} />
+        <AdvancedQuestions
+          {...props}
+          save={save}
+          saveAll={props.save}
+          idle={!!status && !extensionState(status).connected}
+        />
       </SettingsSection>
-      <BrowserExtension />
+      <BrowserExtension extension={extension} />
     </>
   );
 }
@@ -65,12 +73,19 @@ function AdvancedQuestions({
   settings,
   save,
   saveAll,
+  idle,
 }: {
   settings: LiveAssistantSettings;
   save: (patch: Partial<Questions>) => Promise<void>;
   saveAll: SaveSettings;
+  /** The browser extension isn't connected, so what needs it does nothing. */
+  idle: boolean;
 }) {
   const { questions, interviewTools } = settings;
+  const needsIt = (hint: string) =>
+    idle
+      ? `${hint} Does nothing until the browser extension is connected.`
+      : hint;
   return (
     <AdvancedSettings
       note={turnedOn([
@@ -90,14 +105,18 @@ function AdvancedQuestions({
       />
       <ToggleSetting
         label="Send only the shared screen"
-        hint="Cuts people and chat out of meeting pictures. If its edges aren’t clear, Nestor asks before sending the whole tab."
+        hint={needsIt(
+          "Cuts people and chat out of meeting pictures. If its edges aren’t clear, Nestor asks before sending the whole tab.",
+        )}
         tags={[needs("the browser extension")]}
         checked={questions.cropPresentation}
         onChange={(cropPresentation) => save({ cropPresentation })}
       />
       <ToggleSetting
         label="Meeting chat"
-        hint="Adds a line above the chat box that opens the last three chat messages. Click one to add it to your question."
+        hint={needsIt(
+          "Adds a line above the chat box that opens the last three chat messages. Click one to add it to your question.",
+        )}
         tags={[needs("the browser extension")]}
         checked={questions.meetingChat}
         onChange={(meetingChat) => save({ meetingChat })}

@@ -33,13 +33,15 @@ export type LiveTabCommand =
   /**
    * Pictures of the meeting tab while it shows, without a toolbar click. After
    * `lost`, only that same meeting: its own tab, or one with its fingerprint.
-   * `tab` is one they chose from the list.
+   * `tab` is one they chose from the list. `alone`: nobody pressed for it, so
+   * only while they are in that call and no other meeting tab is open.
    */
   | {
       type: "connect";
       app?: LiveMeetingApp;
       lost?: { meeting?: string };
       tab?: number;
+      alone?: boolean;
     }
   /** Lets go of the tab. The call stays ready for another. */
   | { type: "release" }

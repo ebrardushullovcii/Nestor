@@ -25,6 +25,8 @@ export type Current = () => boolean;
  */
 export class MeetingWays {
   private before: ConnectedTab | undefined;
+  /** The connection nobody pressed for in this call. */
+  private unasked: number | undefined;
   constructor(
     private readonly line: BrowserLine,
     private readonly source: MeetingSource,
@@ -50,8 +52,8 @@ export class MeetingWays {
     return this.prove(current);
   }
   /** The tab of this meeting and no other. */
-  async tab(wanted: ConnectedTab, current: Current) {
-    const tab = await this.ask(wanted, current);
+  async tab(wanted: ConnectedTab, current: Current, alone = false) {
+    const tab = await this.ask(wanted, current, alone);
     if (!tab) return false;
     if (current()) this.source.useTab(tab);
     else this.line.refuse(tab);
@@ -63,18 +65,32 @@ export class MeetingWays {
       this.before = !letGo && known?.meeting ? known : undefined;
   }
   /** Without a press: the meeting they said yes to, or a better picture of it. True when that took over. */
-  async byItself(dismissed: boolean, current: Current) {
+  async byItself(may: boolean, current: Current) {
     const { source } = this;
-    if (!source.title && !dismissed) await this.agreed(current);
+    if (!source.title && may) await this.agreed(current);
     else if (await this.tabInstead(current)) return true;
     else if (source.failing) await source.check();
     return false;
   }
-  /** The meeting of the call before, if it is certainly the same that is open now. */
+  /**
+   * The meeting of the call before, only while no other can be meant: they are
+   * in it now, and none else is open. A window can't tell the first, so it asks.
+   */
   private async agreed(current: Current) {
-    const { before } = this;
-    if (!before || (await this.tab(before, current)) || !current()) return;
-    await this.sameWindow(before, current);
+    const { before, source } = this;
+    if (!before?.meeting || !(await this.meetings.only(before.meeting))) return;
+    if ((await this.tab(before, current, true)) && current())
+      this.unasked = source.connection;
+  }
+  /** What is open now. What nobody pressed for is let go once another may be meant, so they are asked. */
+  async look(current: Current) {
+    const { source, line } = this;
+    // Open for the whole call, so a click in the browser always works.
+    await line.look();
+    const { connection, known } = source;
+    if (this.unasked !== connection || !known?.meeting) return;
+    const other = (await this.meetings.only(known.meeting)) === false;
+    if ((other || source.lost) && current()) source.clear();
   }
   /** The tab instead of the window that shows it now, once a picture of it has worked. */
   private async tabInstead(current: Current) {
@@ -90,10 +106,14 @@ export class MeetingWays {
     if (current()) source.declined = true;
     return false;
   }
-  private async ask({ app, meeting }: ConnectedTab, current: Current) {
+  private async ask(
+    { app, meeting }: ConnectedTab,
+    current: Current,
+    alone = false,
+  ) {
     if (!current()) return;
     const lost = meeting ? { meeting } : {};
-    const tab = await this.line.connect({ app, lost });
+    const tab = await this.line.connect({ app, lost, alone });
     // An address can stop naming its meeting. It is still that one.
     return tab && { ...tab, ...lost };
   }

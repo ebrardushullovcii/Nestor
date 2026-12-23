@@ -331,9 +331,34 @@ try {
       targetId: targetInfo.targetId,
     });
   }
+  // Without a press only the one meeting that is open, and only during its call.
+  async function checkAlone(call, wanted, again) {
+    const button = (icon) =>
+      again.evaluate(
+        (icon) => (document.body.innerHTML = `<button><i>${icon}</i></button>`),
+        icon,
+      );
+    await button("call_end");
+    await assert.rejects(call.connect(wanted), "Took one of two meetings");
+    const { href } = new URL(page.url());
+    await page.goto("about:blank");
+    await button("videocam");
+    await assert.rejects(call.connect(wanted), "Took a call they are not in");
+    await button("call_end");
+    connectedTab = undefined;
+    await call.connect(wanted);
+    await waitFor(() => connectedTab, "The only running call did not connect");
+    await page.goto(href);
+  }
   // Only the meeting that was lost comes back by itself, never another one.
   async function checkLostMeeting() {
-    const call = await openCall(false, "Meet", [false, false, false, false]);
+    const call = await openCall(false, "Meet", [
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
     await call.connect({ app: "Meet" });
     const { meeting } = await waitFor(() => connectedTab, "No meeting tab");
     assert.match(meeting, /^[0-9a-f]{64}$/);
@@ -347,6 +372,7 @@ try {
     await call.connect(lost);
     await waitFor(() => connectedTab, "The same meeting did not come back");
     assert.equal(connectedTab.meeting, meeting);
+    await checkAlone(call, { ...lost, app: "Meet", alone: true }, again);
     // Both are listed by name, and the one behind can be chosen from there.
     await page.evaluate(() => (document.title = "Weekly"));
     await again.evaluate(() => (document.title = "Interview"));

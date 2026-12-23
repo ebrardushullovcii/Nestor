@@ -39,15 +39,16 @@ export async function askedWindows() {
     .sort((a, b) => Number(!!a.floating) - Number(!!b.floating));
 }
 
-/** The same, without anyone asking: only where that is allowed already. */
-export async function allowedWindows() {
+/** The same, without anyone asking. Undefined where that isn't allowed already, or fails. */
+export async function knownWindows() {
   if (
     process.platform === "darwin" &&
     systemPreferences.getMediaAccessStatus("screen") !== "granted"
   )
-    return [];
-  return askedWindows().catch(() => []);
+    return;
+  return askedWindows().catch(() => undefined);
 }
+export const allowedWindows = async () => (await knownWindows()) ?? [];
 
 /** Marks the apps that have a meeting open. */
 export async function withMeetings(apps: LiveAudioApplication[]) {

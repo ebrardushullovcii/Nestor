@@ -22,8 +22,8 @@ interface FinderEvents extends SourceEvents {
  * connect a meeting are tried when this says so.
  *
  * By itself it connects only a meeting they said yes to: the one the call
- * already had, or for certain the same in the call before. Any other takes a
- * press, and with several open the person chooses.
+ * already had, or the one of the call before while they are in it and no other
+ * is open. Any other takes a press, and with several open the person chooses.
  */
 export class MeetingFinder {
   readonly source: MeetingSource;
@@ -158,14 +158,13 @@ export class MeetingFinder {
   }
   private look() {
     void this.work(async (current) => {
-      const { line, source, ways } = this;
-      // Open for the whole call, so a click in the browser always works.
-      await line.look();
+      const { source, ways } = this;
+      await ways.look(current);
       const open = this.failed && (await this.meetings.all());
       if (current() && this.failed?.open !== open) this.failed = undefined;
       if (!current()) return;
       if (this.returns) await this.comeBack(current);
-      else if (await ways.byItself(this.dismissed, current)) return;
+      else if (await ways.byItself(this.asks, current)) return;
       if (!current() || !this.asks) return;
       const found = await this.meetings.offer(source.known);
       if (current()) this.found = found;

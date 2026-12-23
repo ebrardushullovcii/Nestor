@@ -70,6 +70,8 @@ export function SettingRow(
   return (
     <SettingsRow
       layout={props.toggle ? "switch" : "field"}
+      // Beside a tall field the hint stays under its name.
+      className="[&>div>div:first-child]:content-start"
       label={
         <>
           {props.label}

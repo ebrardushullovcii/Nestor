@@ -17,6 +17,10 @@ export interface JobPreparation {
   ) => Promise<{ roles: LiveOpening[]; source: string; partial: boolean }>;
 }
 
+/** The same as long as neither the job nor its posting changed. */
+export const postingKey = ({ facts, posting }: JobPreparation) =>
+  JSON.stringify([facts.job, facts.url, posting]);
+
 /** A call without a linked job: the person's notes are all there is to go on. */
 export function withoutJob(chat: LiveJobLink): JobPreparation {
   return {

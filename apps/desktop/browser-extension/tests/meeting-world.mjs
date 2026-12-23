@@ -128,8 +128,9 @@ export const shownIn = ({ bytes }) =>
   Buffer.from(bytes).subarray(4, -2).toString();
 
 /**
- * tabs: { app, code, id, sight: "showing"|"behind"|"covered", fails, streamFails, slow, refuses, nameless, left }
+ * tabs: { app, code, id, sight: "showing"|"behind"|"covered", fails, streamFails, slow, refuses, nameless, left, out }
  *   `streamFails`: only the pictures that a click on the icon allows. `left`: a page after the call.
+ *   `out`: its address is a meeting's, but they left the call or didn't join yet.
  * windows: { id, pid, title, name, problem, appName }  `name` is what its picture shows.
  */
 export class World {
@@ -279,7 +280,7 @@ export class World {
     line?.receive({ type: "closed" });
     if (this.line === line) line.ended = true;
   }
-  connect(line, { app, lost, tab: chosen }) {
+  connect(line, { app, lost, tab: chosen, alone }) {
     const old = this.extension === "old";
     const same = (tab) => {
       const found = fingerprint(tab);
@@ -296,6 +297,12 @@ export class World {
           (!app || tab.app === app) &&
           (chosen === undefined || tab.id === chosen) &&
           (old || !lost || same(tab)),
+      )
+      .filter(
+        (tab, _, found) =>
+          !alone ||
+          (!tab.out &&
+            found.length === this.tabs.filter(({ left }) => !left).length),
       )
       .sort((a, b) => rank(b) - rank(a));
     if (!tab) throw new Error("No meeting tab.");

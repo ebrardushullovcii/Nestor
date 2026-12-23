@@ -34,7 +34,7 @@ function keepSummaryRoute({ answer }: LiveAssistantSettings, saved: unknown) {
 /**
  * The file keeps one choice per kind of call and, while it is off, the one for
  * unclear questions. An older Nestor reads the same file, so nothing starts
- * being sent by going back to one.
+ * being sent by going back to one, and nothing nobody agreed to yet.
  */
 export function savedSettings(settings: LiveAssistantSettings): string {
   const { ownSpeech: own, questions, ...rest } = settings;
@@ -42,6 +42,7 @@ export function savedSettings(settings: LiveAssistantSettings): string {
     typeof own === "object"
       ? own
       : { interviews: own, general: own, checkUnclear: true };
+  if (!rest.acknowledgedAt) speechContext.interviews = false;
   return JSON.stringify({
     ...rest,
     speechContext,

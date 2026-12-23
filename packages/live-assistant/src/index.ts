@@ -1,5 +1,8 @@
 export { isKeyFailure, plainFailure } from "./plain-failure";
-export { waitingSuggestion } from "./session/waiting-suggestion";
+export {
+  waitingSuggestion,
+  waitingSuggestions,
+} from "./session/waiting-suggestion";
 export { createLiveAssistant, type LiveAssistant } from "./live-assistant";
 export type {
   LiveRoute,

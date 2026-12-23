@@ -3,7 +3,7 @@ import type {
   LiveAssistantSettings,
   LiveSession,
 } from "@nestor/contracts";
-import { waitingSuggestion, type LiveAssistant } from "@nestor/live-assistant";
+import { waitingSuggestions, type LiveAssistant } from "@nestor/live-assistant";
 import type { EventBroadcast } from "./event-broadcast";
 import type { SessionHotkeys } from "./hotkeys/session-hotkeys";
 import type { MeetingWindow } from "./meeting/meeting-window";
@@ -20,15 +20,20 @@ export interface HostParts {
   readonly armHotkeys: () => void;
 }
 
-/** A hidden popup comes back for each new question. Hidden again, it stays so for that one. */
-function backForQuestions(popup: PopupWindow) {
-  let waited: string | undefined;
+/** What there is to see now: questions that wait, or an answer on its way. */
+function newsIn(event: LiveAssistantEvent) {
+  if (event.type === "suggestions")
+    return waitingSuggestions(event).map(({ id }) => id);
+  const answers = event.type === "turn" && event.turn.status === "streaming";
+  return answers ? [event.turn.id] : [];
+}
+/** A hidden popup comes back once for each of them. Hidden again, it stays so. */
+function backForNews(popup: PopupWindow) {
+  const seen = new Set<string>();
   return (event: LiveAssistantEvent) => {
-    if (event.type !== "suggestions") return;
-    const id = waitingSuggestion(event)?.id;
-    if (!id || id === waited) return;
-    waited = id;
-    popup.comeBack();
+    const news = newsIn(event).filter((id) => !seen.has(id));
+    for (const id of news) seen.add(id);
+    if (news.length) popup.comeBack();
   };
 }
 
@@ -92,7 +97,7 @@ export function followCore(
       }
     }
   };
-  const comeBack = backForQuestions(parts.popup);
+  const comeBack = backForNews(parts.popup);
   parts.core.subscribe((event) => {
     parts.broadcast.send(event);
     react(event);

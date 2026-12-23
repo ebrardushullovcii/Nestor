@@ -1,7 +1,7 @@
 import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
-import type { worker, JobPreparation } from "./prep-work";
+import { lookup, type worker, type JobPreparation } from "./prep-work";
 import { generate } from "./prep-answer";
 type Request = Extract<
   LivePrepare,
@@ -73,4 +73,35 @@ export function compare(
     },
     () => services.settings().autoCompare,
   );
+}
+
+/** Other roles there, and how they compare when that is wanted. */
+export function roleSearch(
+  {
+    services,
+    board,
+    enqueue,
+  }: {
+    services: LiveServices;
+    board: ReturnType<typeof worker>;
+    enqueue: ReturnType<typeof createQueue>;
+  },
+  read: () => {
+    brief: LiveInterviewBrief | null;
+    selected: JobPreparation | undefined;
+  },
+) {
+  return async (region: string) => {
+    const { selected: job, brief: before } = read();
+    if (!job || !before) return;
+    const automatic = services.settings().autoCompare;
+    await board.run(
+      { searching: true, searchError: null },
+      lookup(job, region, services.clock),
+    );
+    const { selected, brief } = read();
+    const found = brief?.openings !== before.openings;
+    if (selected === job && brief && found && automatic)
+      await compare(brief, services, enqueue);
+  };
 }

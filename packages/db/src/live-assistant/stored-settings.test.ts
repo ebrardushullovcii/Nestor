@@ -85,6 +85,11 @@ test("what was chosen per kind of call holds until they answer, here and in an o
   const both = { interviews: true, general: true };
   const none = { interviews: false, general: false };
   const usual = { interviews: false, general: true };
+  // Before the first call nobody agreed to it, so an older one doesn't send it.
+  save({ autoSummary: false });
+  expect(stored().speechContext).toEqual(usual);
+  expect(reopened().ownSpeech).toBe(true);
+
   // Nothing changes for them, so nothing is asked.
   expect(from(both, "on")).toBe(true);
   expect(from(none, "on")).toBe(false);

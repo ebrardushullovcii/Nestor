@@ -3,7 +3,7 @@ import type { MeetingTarget } from "@nestor/os-integration";
 import type { BrowserLine } from "./browser-line";
 import type { ConnectedTab } from "./call-link";
 import type { Standing, Why } from "./meeting-words";
-import { seenWindows } from "./open-windows";
+import { knownWindows, seenWindows } from "./open-windows";
 import { fingerprint, inApp, provider } from "./window-details";
 
 /** The meetings that are open now, in tabs and windows. Only looks, and asks for nothing. */
@@ -32,6 +32,15 @@ export class OpenMeetings {
       another,
       several: asks ? await this.several(app) : undefined,
     };
+  }
+  /**
+   * No other meeting than this one is open. A window that doesn't say which it
+   * shows counts as another. Undefined when Nestor can't look.
+   */
+  async only(meeting: string) {
+    const windows = await knownWindows();
+    if (this.line.open() > 1) return false;
+    return windows?.every((target) => fingerprint(target) === meeting);
   }
   /** Why a press can't know which one they mean. */
   async several(app: LiveMeetingApp | undefined): Promise<Why | undefined> {

@@ -108,6 +108,19 @@ const shows = async (nestor, name) => {
   );
   assert.equal(await nestor.picture(), name);
 };
+/** They said yes to meeting A in one call, and start the next with these open. */
+async function nextCall(facts, how) {
+  const w = world({ extension: "new", tabs: [tab(A)] });
+  const n = await call(w, how);
+  await press(n);
+  n.session(null);
+  await n.clock.pass(1000);
+  Object.assign(w, { tabs: [], windows: [] }, facts);
+  w.pictures.length = 0;
+  n.session("active");
+  await n.clock.pass(2000);
+  return { n, w };
+}
 const world = (facts) => Object.assign(new World(), facts);
 const only = (world, name) =>
   assert.deepEqual(
@@ -1625,6 +1638,93 @@ const cases = {
     assert.equal(n.now(), null);
     assert.equal(n.offer(), null);
     only(w, A);
+  },
+
+  // The next call: a yes from the call before counts only for that meeting,
+  // while they are in it and no other can be meant.
+  async "next call: connected again only when nothing else can be meant"() {
+    const joined = () => tab(A);
+    const left = () => tab(A, { out: true });
+    const again = {
+      "in it": { tabs: [joined()] },
+      "in it, its window in front": { tabs: [joined()], windows: [window(A)] },
+      "in two tabs, one of them left": { tabs: [left(), joined()] },
+      "in two windows": {
+        tabs: [joined()],
+        windows: [window(A), window(A)],
+      },
+    };
+    const asks = {
+      left: { tabs: [left()] },
+      "left, the next is open": { tabs: [left(), tab(B)] },
+      "in it, another tab": { tabs: [joined(), tab(B)] },
+      "in it, a Teams call": { tabs: [joined(), tab("teams one")] },
+      "in it, another browser": { tabs: [joined()], windows: [window(B)] },
+      "in it, a window without a code": {
+        tabs: [joined()],
+        windows: [{ ...window("Weekly"), title: "Meet - Weekly - Safari" }],
+      },
+      "in it, the Zoom app": {
+        tabs: [joined()],
+        windows: [zoomApp("zoom app")],
+      },
+      "in it, may not look at windows": { tabs: [joined()], permission: false },
+      "only its window": { windows: [window(A)] },
+      "only the next": { tabs: [tab(B)] },
+    };
+    for (const [name, facts] of Object.entries({ ...again, ...asks })) {
+      const { n, w } = await nextCall(facts);
+      if (name in again) {
+        assert.ok(n.connected(), name);
+        only(w, A);
+      } else {
+        assert.equal(n.now(), null, name + ": connected by itself");
+        assert.ok(n.offer(), name + ": not asked");
+        only(w);
+      }
+      n.clock.restore();
+    }
+  },
+  async "next call: Manual connects nothing by itself"() {
+    const { n, w } = await nextCall({ tabs: [tab(A)] }, { mode: "manual" });
+    assert.equal(n.now(), null);
+    only(w);
+  },
+  async "next call: started before the next meeting, which is then asked about"() {
+    const { n, w } = await nextCall({ tabs: [tab(A)] });
+    assert.ok(n.connected());
+    w.tabs.push(tab(B));
+    await n.clock.pass(9000);
+    assert.equal(n.now(), null, "kept the earlier meeting");
+    assert.match(n.said(), /More than one meeting is open/);
+    w.pictures.length = 0;
+    await n.clock.pass(MIN);
+    only(w);
+    w.closeTab(w.tabs[0]);
+    await n.clock.pass(9000);
+    await press(n);
+    await shows(n, B);
+  },
+  async "next call: a meeting they press for stays when another opens"() {
+    const { n, w } = await nextCall({ tabs: [tab(A, { out: true })] });
+    await press(n);
+    w.tabs.push(tab(B));
+    await n.clock.pass(MIN);
+    await shows(n, A);
+  },
+  async "next call: joined later in the same tab, and after a reload"() {
+    const one = tab(A, { out: true });
+    const { n, w } = await nextCall({ tabs: [one] });
+    assert.equal(n.now(), null);
+    one.out = false;
+    await n.clock.pass(9000);
+    await shows(n, A);
+    w.go(one, { out: true });
+    await n.clock.pass(9000);
+    assert.equal(n.now(), null);
+    one.out = false;
+    await n.clock.pass(9000);
+    await shows(n, A);
   },
 
   // Any order of events: only a person's choice may change the meeting.

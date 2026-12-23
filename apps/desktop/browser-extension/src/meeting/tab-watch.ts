@@ -18,20 +18,34 @@ const addresses: Record<MeetingApp, RegExp> = {
   Zoom: /^\/(?:wc|meeting)\/(?!(?:leave|home)\b)/i,
 };
 
-/** The button that leaves a call, in the clients Teams serves. */
-const TEAMS_LEAVE =
-  '#hangup-button, [data-inp="hangup-button"], [data-tid="hangup-main-btn"]';
+/**
+ * What a page shows only during its call, mostly the button that leaves it.
+ * Meet's says so in the reader's language, but its icon has one name.
+ */
+const inside: Record<MeetingApp, { found: string; icon?: string }> = {
+  Meet: { found: '[aria-label="Leave call" i]', icon: "call_end" },
+  Teams: {
+    found:
+      '#hangup-button, [data-inp="hangup-button"], [data-tid="hangup-main-btn"]',
+  },
+  Zoom: { found: ".footer-participants-button" },
+};
 /** A page in a call answers at once. One the browser has put to sleep never does. */
 const ANSWER_MS = 1000;
 
-/** Teams often stays at /v2/ all the time: for the chat, the calendar and the call. */
-async function inTeamsCall(tabId: number | undefined) {
+async function inCall({ id: tabId }: chrome.tabs.Tab, app: MeetingApp) {
   if (tabId === undefined) return false;
+  const { found, icon = "" } = inside[app];
   const asked = chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
     injectImmediately: true,
-    args: [TEAMS_LEAVE],
-    func: (leave: string) => !!document.querySelector(leave),
+    args: [found, icon],
+    func: (found: string, icon: string) =>
+      !!document.querySelector(found) ||
+      (!!icon &&
+        [...document.querySelectorAll("button i, button span")].some(
+          ({ textContent }) => textContent?.trim() === icon,
+        )),
   });
   const silent = new Promise<[]>((done) =>
     setTimeout(() => done([]), ANSWER_MS),
@@ -58,10 +72,11 @@ async function meetingTabs() {
     if (!app) return [];
     return [{ tab, app, named: addresses[app].test(path) }];
   });
+  // Teams often stays at /v2/ all the time: for the chat, the calendar and the call.
   const calls = await Promise.all(
     pages.map(
       async ({ tab, app, named }) =>
-        named || (app === "Teams" && (await inTeamsCall(tab.id))),
+        named || (app === "Teams" && (await inCall(tab, app))),
     ),
   );
   return pages.filter((_, index) => calls[index]);
@@ -107,18 +122,24 @@ async function sameMeeting(
 }
 
 async function wantedTabs(
-  { app: only, lost, tab: chosen }: WantedTab,
+  { app: only, lost, tab: chosen, alone }: WantedTab,
   previous: number | undefined,
 ) {
-  const tabs = (await meetingTabs())
+  const open = await meetingTabs();
+  const pages = open
     .filter(({ app }) => !only || app === only)
-    .filter(({ tab }) => chosen === undefined || tab.id === chosen)
-    .map(({ tab }) => tab);
-  if (!lost) return tabs;
+    .filter(({ tab }) => chosen === undefined || tab.id === chosen);
+  if (!lost) return pages.map(({ tab }) => tab);
   const same = await Promise.all(
-    tabs.map((tab) => sameMeeting(tab, lost, previous)),
+    pages.map(({ tab }) => sameMeeting(tab, lost, previous)),
   );
-  return tabs.filter((_, index) => same[index]);
+  const found = pages.filter((_, index) => same[index]);
+  if (alone && found.length < open.length) return [];
+  // Its address stays after they left the call, and before they join it.
+  const joined = await Promise.all(
+    found.map(({ tab, app }) => !alone || inCall(tab, app)),
+  );
+  return found.filter((_, index) => joined[index]).map(({ tab }) => tab);
 }
 
 /** With several meeting tabs open: the last one used here, with sound, showing, used last. */
