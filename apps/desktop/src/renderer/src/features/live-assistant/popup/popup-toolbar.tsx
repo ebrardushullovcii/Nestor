@@ -12,7 +12,9 @@ import { answerRoute } from "../settings/answer-route";
 import { activeShortcut, shortcutKeys } from "../settings/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
 import { MoreMenu } from "./more-menu";
-import { AnswerIcon } from "../conversation/answer-icon";
+import { ANSWER_NOW, AnswerIcon } from "../conversation/answer-icon";
+import { questionWaits } from "../conversation/shown-turns";
+import { useLiveValue } from "../state/live-store";
 import { RestoreToolbar, StripColumn } from "./strip-window";
 import { StripButton } from "./strip-button";
 import { popupAttempt, popupCommand } from "./popup-view";
@@ -48,6 +50,7 @@ type Shown = {
 /** The call: take a picture, get an answer, pause. */
 function CallButtons({ strip, names, view }: Pick<Props, "view"> & Shown) {
   const paused = view.session?.status === "paused";
+  const waits = useLiveValue(questionWaits);
   const both = strip.keys("screenshot_and_answer");
   return (
     <>
@@ -59,9 +62,10 @@ function CallButtons({ strip, names, view }: Pick<Props, "view"> & Shown) {
         onClick={strip.addScreenshot}
       />
       <StripButton
-        look="main"
+        look={waits ? "second" : "main"}
         icon={AnswerIcon}
         label="Answer now"
+        tip={ANSWER_NOW}
         shortcut={strip.keys("answer_now")}
         names={names}
         disabled={!answerRoute(view.status, view.session?.interview).ready}

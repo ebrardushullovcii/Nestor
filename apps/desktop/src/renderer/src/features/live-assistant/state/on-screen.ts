@@ -15,6 +15,7 @@ export function onScreen(
   const setup = tab === "prep" || (tab === "call" && !active);
   return {
     showingLive: running,
+    showingSchedule: tab === "schedule",
     selectedKey: setup ? round : undefined,
     reviewId: tab === "review" ? reviewed?.id : undefined,
   };

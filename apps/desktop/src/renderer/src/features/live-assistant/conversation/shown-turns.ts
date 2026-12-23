@@ -4,6 +4,7 @@ import type {
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
+import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 
 const NONE: readonly LiveComingAnswer[] = [];
@@ -17,6 +18,13 @@ const askedAgain = (turn: LiveTurn, later: readonly LiveTurn[]) =>
 /** Small talk Nestor chose not to answer stays in the transcript and in Review. */
 const smallTalk = (turn: LiveTurn) =>
   turn.status === "skipped" && turn.trigger === "detected_question";
+
+/** A card waits: its own Answer is then the one filled button. */
+export const questionWaits = ({ suggestions, coming }: LiveViewState) =>
+  suggestions.some(
+    ({ id, passed }) =>
+      !passed && !(coming ?? NONE).some(({ card }) => card === id),
+  );
 
 /**
  * The questions of the chat, those still on their way included. One on its way

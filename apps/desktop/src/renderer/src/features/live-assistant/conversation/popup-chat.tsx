@@ -48,6 +48,8 @@ function AnswerList(props: {
   turns: readonly LiveTurn[];
   onTheirWay: readonly LiveComingAnswer[];
   passed: readonly LiveSuggestion[];
+  /** A question waits below. */
+  waiting: boolean;
   /** In place of the first question. */
   empty: ReactNode;
 }) {
@@ -90,6 +92,7 @@ function AnswerList(props: {
                     name={speakerOf(entry.turn, lines)}
                     interviewer={interviewer}
                     older={entry.turn !== newest}
+                    waiting={props.waiting}
                   />
                 </MessageScrollerItem>
               ) : (
@@ -198,6 +201,7 @@ export function AnswerChat() {
           turns={turns}
           onTheirWay={onTheirWay}
           passed={passed}
+          waiting={current.length > 0}
           empty={empty ? <EmptyChat /> : null}
         />
       </section>

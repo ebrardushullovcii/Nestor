@@ -6,6 +6,7 @@ import {
   MessageContent,
   MessageFooter,
 } from "@renderer/components/ui/message";
+import { cn } from "@renderer/lib/utils";
 import { CopyMessage } from "./copy-message";
 
 /** What the person typed: their bubble on the right. */
@@ -51,18 +52,43 @@ export function ChatReply({
   );
 }
 
+/** Under an answer whose words are still coming, in the row its buttons get. */
+export function Writing() {
+  return (
+    <span className="flex min-h-6 shrink-0 items-center gap-1.5 text-(length:--text-small) text-foreground-soft">
+      <span
+        aria-hidden
+        className="size-2 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
+      />
+      Writing…
+    </span>
+  );
+}
+
 /** Copy, then any other answer actions, shown on hover or keyboard focus. Their row keeps its place. */
 export function ReplyFooter({
   answer,
+  writing,
   children,
 }: {
   answer: string;
+  /** More words are coming: says so, first in the row until the buttons are wanted. */
+  writing?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <MessageFooter className="-ml-1 min-h-6 flex-wrap gap-0.5 px-0 font-normal opacity-0 transition-opacity group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 has-[[aria-expanded=true]]:opacity-100">
-      <CopyMessage text={answer} kind="reply" />
-      {children}
+    <MessageFooter className="min-h-6 gap-1 px-0 font-normal">
+      <div
+        className={cn(
+          "-ml-1 flex min-w-0 flex-wrap items-center gap-0.5 opacity-0 transition-opacity group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 has-[[aria-expanded=true]]:opacity-100",
+          writing &&
+            "ml-0 w-0 flex-nowrap overflow-hidden group-focus-within/turn:-ml-1 group-focus-within/turn:w-auto group-focus-within/turn:overflow-visible group-hover/turn:-ml-1 group-hover/turn:w-auto group-hover/turn:overflow-visible",
+        )}
+      >
+        <CopyMessage text={answer} kind="reply" />
+        {children}
+      </div>
+      {writing ? <Writing /> : null}
     </MessageFooter>
   );
 }

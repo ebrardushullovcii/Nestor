@@ -14,6 +14,7 @@ import {
   ItemDescription,
   ItemTitle,
 } from "@renderer/components/ui/item";
+import { cn } from "@renderer/lib/utils";
 import { formatDate, formatTime } from "@renderer/lib/format-date";
 import { entryKey } from "./schedule";
 
@@ -65,7 +66,10 @@ function InterviewRow({
         {dueAt ? (
           <time
             dateTime={dueAt}
-            className="w-24 shrink-0 text-(length:--text-small) leading-5 font-medium tabular-nums text-foreground"
+            className={cn(
+              "shrink-0 text-(length:--text-small) leading-5 font-medium tabular-nums text-foreground",
+              dated ? "w-24" : "w-18",
+            )}
           >
             {dated ? (
               <span className="block text-foreground-soft">

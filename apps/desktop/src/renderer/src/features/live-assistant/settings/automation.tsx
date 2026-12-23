@@ -51,7 +51,7 @@ export function AutomationSettings(props: {
         />
         <ToggleSetting
           label="Look up the company’s other roles"
-          hint="When a call starts, finds them and compares their pay."
+          hint="Finds them when a call starts. Then your AI compares them with this job."
           tags={[AI_REQUESTS]}
           checked={roles}
           onChange={(value) => save({ autoRoles: value, autoCompare: value })}

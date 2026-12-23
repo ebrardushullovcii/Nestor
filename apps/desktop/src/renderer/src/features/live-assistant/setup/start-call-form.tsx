@@ -63,6 +63,7 @@ export function StartCallForm(props: FormProps) {
   const call = useStart(props);
   const [setup, showSetup] = useState(false);
   const linked = !!draft.job;
+  const { ready } = answerRoute(props.status, draft.interview);
   const error = call.error || (prep.failed && "Couldn’t load prep.");
   const details = (
     <CallDetails
@@ -98,11 +99,12 @@ export function StartCallForm(props: FormProps) {
             hasNotes={!!draft.context.trim()}
             browse={nav.active}
             brief={prep.brief}
-            ready={answerRoute(props.status, draft.interview).ready}
+            ready={ready}
             sent={<SentApplication jobId={prep.brief.facts.job.id} />}
             tools={
               nav.active ? null : (
                 <PrepTools
+                  ready={ready}
                   workspace={props.workspace}
                   settings={props.settings}
                 />

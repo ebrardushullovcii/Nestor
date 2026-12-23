@@ -20,7 +20,7 @@ export function SchedulePage(props: OverviewProps) {
           description="Every interview from Job Finder, by day."
         />
         {props.rail ? <InterviewSearch schedule={schedule} /> : null}
-        <div className="grid min-w-0 items-start gap-5 min-[54rem]:grid-cols-[minmax(0,1fr)_21rem]">
+        <div className="grid min-w-0 items-start gap-5 min-[54rem]:grid-cols-[minmax(0,1fr)_17rem] min-[72rem]:grid-cols-[minmax(0,1fr)_21rem]">
           <CalendarPanel schedule={schedule} day={day} select={select} />
           <div className="grid min-w-0 gap-4 min-[54rem]:col-start-1 min-[54rem]:row-start-1">
             {day !== null || schedule.query ? (

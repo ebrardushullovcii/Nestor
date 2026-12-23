@@ -6,6 +6,7 @@ import { AiAction } from "../shell/ai-action";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 import { useState } from "react";
+import { useLiveValue } from "../state/live-store";
 import { PostingLink } from "./posting-link";
 
 export function OtherRoles({
@@ -18,6 +19,7 @@ export function OtherRoles({
   run: (input: LivePrepare) => void;
 }) {
   const { facts, openings, searching, searchError, interview } = brief;
+  const compares = useLiveValue(({ settings }) => settings.autoCompare);
   const [region, setRegion] = useState(openings?.region ?? "");
   const find = () =>
     run({ action: "openings", jobId: facts.job.id, interview, region });
@@ -27,7 +29,10 @@ export function OtherRoles({
         {facts.board
           ? "Looks on the employer’s public " + facts.board + " board."
           : "Looks through your saved jobs at this company."}{" "}
-        Pay is what the listing says. No AI is used.
+        Pay is what the listing says.{" "}
+        {ready && compares
+          ? "Then your AI compares them with this job."
+          : "Finding them uses no AI."}
       </p>
       <form
         className="flex w-full max-w-[27rem] min-w-0 gap-2"

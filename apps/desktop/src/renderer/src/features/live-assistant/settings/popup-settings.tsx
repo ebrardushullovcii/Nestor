@@ -50,7 +50,7 @@ export function PopupSettings({
       />
       <AdvancedSettings note={turnedOn([popup.showOnStart, popup.autoDim])}>
         <ToggleSetting
-          label="Open when a call starts"
+          label="Show the popup when a call starts"
           checked={popup.showOnStart}
           onChange={(showOnStart) => save({ popup: { showOnStart } })}
         />

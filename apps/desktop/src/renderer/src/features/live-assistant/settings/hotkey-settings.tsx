@@ -18,8 +18,8 @@ export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
   toggle_pause: "Pause or resume",
   toggle_layer: "Hide or restore Live Assistant and all popups",
   toggle_popup: "Show or hide the live popup",
-  send_suggestion: "Send the newest suggestion",
-  dismiss_suggestion: "Dismiss the newest suggestion",
+  send_suggestion: "Answer the waiting question",
+  dismiss_suggestion: "Dismiss the waiting question",
 };
 /** One field per action; empty turns the hotkey off. */
 export function HotkeySettings(props: {

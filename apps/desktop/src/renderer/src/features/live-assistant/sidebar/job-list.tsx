@@ -152,6 +152,8 @@ function SearchCalendar({ nav }: { nav: JobNavigation }) {
         variant="ghost"
         aria-label="Schedule"
         title="Schedule"
+        aria-current={nav.showingSchedule ? "page" : undefined}
+        className="aria-[current]:bg-(--nav-active-surface) aria-[current]:text-(--nav-active-foreground)"
         onClick={() => nav.agenda(null)}
       >
         <CalendarDays />

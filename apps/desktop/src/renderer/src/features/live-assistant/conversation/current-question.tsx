@@ -13,6 +13,7 @@ export function CurrentQuestion() {
   const who = speaker ?? (interviewer ? "Interviewer" : null);
   return (
     <HeardQuestion
+      waiting
       label={who ? who + " is saying" : "Heard now"}
       text={question.text}
     />

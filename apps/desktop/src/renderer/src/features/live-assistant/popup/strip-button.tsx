@@ -4,17 +4,27 @@ import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 
+// Unusable it is only fainter: a filled square would read as "on".
+const FAINT = "disabled:border-transparent disabled:bg-transparent";
 const stripButton = cva("[&_svg]:size-4.5", {
   variants: {
     look: {
-      // Unusable it is only fainter: a filled square would read as "on".
-      main: "disabled:border-transparent disabled:bg-transparent",
+      main: FAINT,
+      /** The main one, while something else is what to press. */
+      second: FAINT,
       quiet: "",
       end: "text-destructive hover:text-destructive",
     },
   },
   defaultVariants: { look: "quiet" },
 });
+
+const VARIANT = {
+  main: "primary",
+  second: "outline",
+  quiet: "ghost",
+  end: "ghost",
+} as const;
 
 /** One button on the strip: its icon, with its name and shortcut in a tip. */
 export function StripButton({
@@ -47,7 +57,7 @@ export function StripButton({
       <Button
         type="button"
         size="icon"
-        variant={look === "main" ? "primary" : "ghost"}
+        variant={VARIANT[look ?? "quiet"]}
         aria-label={label}
         className={stripButton({ look })}
         {...props}

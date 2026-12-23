@@ -8,6 +8,7 @@ import {
   ChatQuestion,
   ChatReply,
   ReplyFooter,
+  Writing,
 } from "../conversation/chat-parts";
 import { SendHorizontal } from "lucide-react";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
@@ -76,12 +77,11 @@ export function PrepQuestions({
       </div>
       {asked.size ? <PrepResults brief={brief} /> : null}
       <PrepAsk brief={brief} ready={ready} ask={ask} />
-      {ready ? (
-        <p className="text-(length:--text-small) text-foreground-soft">
-          Saved here. Your AI receives{" "}
-          {brief.facts.job.id ? "the posting and " : ""}your call details.
-        </p>
-      ) : null}
+      <p className="text-(length:--text-small) text-foreground-soft">
+        {ready
+          ? `Saved here. Your AI receives ${brief.facts.job.id ? "the posting and " : ""}your call details.`
+          : "The prep chat needs an AI model."}
+      </p>
       {brief.error ? (
         <p role="alert" className="text-destructive">
           {brief.error}
@@ -161,6 +161,7 @@ function PrepResults({ brief }: { brief: LiveInterviewBrief }) {
           <p className={ANSWER_TEXT + " max-w-[75ch] whitespace-pre-wrap"}>
             {pendingChat.answer || "Thinking…"}
           </p>
+          {pendingChat.answer ? <Writing /> : null}
         </div>
       ) : null}
     </div>

@@ -19,7 +19,8 @@ import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
-import { AnswerIcon } from "../conversation/answer-icon";
+import { ANSWER_NOW, AnswerIcon } from "../conversation/answer-icon";
+import { questionWaits } from "../conversation/shown-turns";
 import { answerRoute } from "../settings/answer-route";
 import { useOpenSettings } from "../settings/open-settings";
 import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
@@ -165,8 +166,8 @@ export function CallControls(props: {
       >
         <ControlButton
           icon={AnswerIcon}
-          variant="primary"
-          hint={hint("Answer what they said so far", "answer_now")}
+          variant={questionWaits(view) ? "outline" : "primary"}
+          hint={hint(ANSWER_NOW, "answer_now")}
           disabled={!answerRoute(view.status, session?.interview).ready}
           onClick={() => act("answer_now")}
         >

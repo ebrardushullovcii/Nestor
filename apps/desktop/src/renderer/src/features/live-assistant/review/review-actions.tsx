@@ -40,7 +40,7 @@ export function ReviewActions(props: {
           variant="outline"
           onClick={() => exportAs("markdown")}
         >
-          <Download /> Export
+          <Download /> Export text
         </Button>
       </HintTip>
       <HintTip content="The whole call as data, for other programs">

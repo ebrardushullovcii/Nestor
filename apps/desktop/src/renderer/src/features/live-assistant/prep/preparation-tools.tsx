@@ -6,7 +6,15 @@ import type { CallWorkspace } from "../state/use-call-workspace";
 import { StoryLibrary } from "./story-library";
 import { PracticeRound } from "./practice-round";
 
-function Tool({ label, children }: { label: string; children: ReactNode }) {
+function Tool({
+  label,
+  disabled,
+  children,
+}: {
+  label: string;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
   const [open, show] = useState(false);
   return (
     <>
@@ -14,6 +22,7 @@ function Tool({ label, children }: { label: string; children: ReactNode }) {
         variant="outline"
         size="sm"
         type="button"
+        disabled={disabled}
         onClick={() => show(true)}
       >
         {label}
@@ -29,16 +38,19 @@ function Tool({ label, children }: { label: string; children: ReactNode }) {
 
 /** With the prep chat's own suggestions: practise answers, and pick examples to use. */
 export function PrepTools({
+  ready,
   workspace,
   settings,
 }: {
+  /** An AI model is set up. */
+  ready: boolean;
   workspace: CallWorkspace;
   settings: LiveAssistantSettings;
 }) {
   const { draft, change } = workspace;
   return (
     <>
-      <Tool label="Practice with me">
+      <Tool label="Practice with me" disabled={!ready}>
         <PracticeRound draft={draft} />
       </Tool>
       <Tool label="My examples">

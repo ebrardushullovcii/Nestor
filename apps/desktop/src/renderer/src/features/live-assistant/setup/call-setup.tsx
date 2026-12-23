@@ -60,7 +60,7 @@ export function SetupAnswers({
         <QuestionMode mode={settings.questions.mode} />
       </div>
       <ToggleSetting
-        label="Show the popup when the call starts"
+        label="Show the popup when a call starts"
         checked={settings.popup.showOnStart}
         onChange={(showOnStart) => save({ popup: { showOnStart } })}
       />

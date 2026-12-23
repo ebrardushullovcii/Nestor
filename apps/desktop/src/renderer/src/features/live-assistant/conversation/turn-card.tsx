@@ -38,7 +38,15 @@ function StatusNote(props: TurnProps & { answer: string }) {
     );
   if (turn.status === "failed")
     return (
-      <p role="alert" className="text-sm text-destructive">
+      <p
+        role="alert"
+        className={
+          "text-sm " +
+          (props.older || props.waiting
+            ? "text-muted-foreground"
+            : "text-destructive")
+        }
+      >
         {turn.error ?? "The answer failed."}
       </p>
     );
@@ -81,6 +89,8 @@ interface TurnProps {
   asked?: boolean;
   /** Steps back a little, because a newer answer is below it. */
   older?: boolean;
+  /** Their next question waits: a failure before it is no longer the news. */
+  waiting?: boolean;
 }
 
 /** One question and its streaming or finished answer. */
@@ -142,7 +152,7 @@ function Reply(props: TurnProps & { answer: string }) {
             {pin}
           </AnswerActions>
         ) : (
-          <ReplyFooter answer={answer}>
+          <ReplyFooter answer={answer} writing={turn.status === "streaming"}>
             {pin}
             {review && timing(turn) ? (
               <span className="px-1">{timing(turn)}</span>
