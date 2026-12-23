@@ -1,4 +1,5 @@
 export { createLocalCliAnswerModel } from "./local-cli";
+export { KEY_REFUSED } from "./model-failure";
 export {
   createLiveAnswerModel,
   liveContextWindow,

@@ -12,7 +12,8 @@ import { EFFORT_LEVELS } from "./model-choices";
  * narrow window it sits under the list. Models that do not reason have none.
  */
 export function EffortLevels(props: {
-  model: string;
+  /** Null while none is chosen. */
+  model: string | null;
   reasoning: boolean;
   value: AiReasoningEffort;
   pick: (value: AiReasoningEffort) => void;
@@ -25,11 +26,13 @@ export function EffortLevels(props: {
     <div className="flex min-h-0 min-w-0 flex-col border-t border-border/70 [grid-area:effort] @min-[28rem]:border-t-0 @min-[28rem]:border-l">
       <div className="flex shrink-0 items-center gap-2 px-3 pt-2 text-sm @min-[28rem]:h-12 @min-[28rem]:border-b @min-[28rem]:border-border/70 @min-[28rem]:pt-0">
         <span className="text-muted-foreground">Effort</span>
-        <HintTip content={props.model}>
-          <span className="ms-auto min-w-0 truncate text-xs text-muted-foreground">
-            {props.model}
-          </span>
-        </HintTip>
+        {props.model ? (
+          <HintTip content={props.model}>
+            <span className="ms-auto min-w-0 truncate text-xs text-muted-foreground">
+              {props.model}
+            </span>
+          </HintTip>
+        ) : null}
       </div>
       {props.reasoning ? (
         <ToggleGroup
@@ -61,7 +64,9 @@ export function EffortLevels(props: {
           ))}
         </ToggleGroup>
       ) : (
-        <p className="px-3 py-2 text-xs text-muted-foreground">This model has no effort levels.</p>
+        <p className="px-3 py-2 text-xs text-muted-foreground">
+          This model has no effort levels.
+        </p>
       )}
     </div>
   );

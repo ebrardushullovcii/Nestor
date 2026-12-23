@@ -112,7 +112,7 @@ const HANDLERS: Record<Routed, Handler> = {
     const command = DesktopBrowserCommandSchema.parse({ type: "open", url });
     await (await loadEmbeddedBrowser()).command(command);
   },
-  installSpeechModel: (host) => host.installSpeechModel(),
+  installSpeechModel: (host) => host.speechDownload.install(),
   linkJob: async (host, input) => {
     const link = LiveLinkJobSchema.parse(input);
     return host.core.linkJob(await refreshed(link, link.jobId));
@@ -137,6 +137,8 @@ const HANDLERS: Record<Routed, Handler> = {
     popupShown: host.popup.visible(),
     pinned: host.popup.pinned(),
     ending: host.ending(),
+    speechDownload: host.speechDownload.state(),
+    access: host.access.read(),
   }),
   subscribe: (host, _input, event) => host.broadcast.add(event.sender),
   updateSettings: (host, input) =>
@@ -167,6 +169,7 @@ const HANDLERS: Record<Routed, Handler> = {
   },
   dismissSuggestion: (host, input) =>
     host.core.dismissSuggestion(NonEmptyStringSchema.parse(input)),
+  stopAnswers: (host) => host.core.stopAnswers(),
   listSessions: (host, input) =>
     host.core.listSessions(LiveHistoryQuerySchema.optional().parse(input)),
   getSession: (host, input) =>

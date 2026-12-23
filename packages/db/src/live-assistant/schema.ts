@@ -66,6 +66,7 @@ const MIGRATIONS: readonly string[] = [
   );`,
   `ALTER TABLE turns ADD COLUMN missing_picture TEXT;`,
   `ALTER TABLE turns ADD COLUMN is_update INTEGER;`,
+  `ALTER TABLE prep_turns ADD COLUMN stopped INTEGER;`,
 ];
 
 /** All steps or none: a stopped update leaves the file as it was. */

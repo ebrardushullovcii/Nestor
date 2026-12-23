@@ -50,7 +50,6 @@ export function soundBridge(
   | "sendAudio"
   | "reportSound"
   | "retrySound"
-  | "readAccess"
   | "openPrivacy"
   | "onFinishCapture"
 > {
@@ -79,7 +78,6 @@ export function soundBridge(
     sendAudio: (input) => call(CHANNEL.sendAudio, input),
     reportSound: (input) => call(CHANNEL.reportSound, input),
     retrySound: (speaker) => call(CHANNEL.retrySound, speaker),
-    readAccess: () => call(CHANNEL.readAccess),
     openPrivacy: (page) => call(CHANNEL.openPrivacy, page),
     onFinishCapture: (listener) => listenForFinish(ipc, listener),
   };

@@ -19,6 +19,68 @@ export interface Press {
   readonly at: number;
   /** Its answer is on screen. */
   readonly shown: () => void;
+  /** For a second press of the same: calls this then, too. Returns what both end in. */
+  readonly also: (shown: () => void) => Press["turn"];
+  /** What it ends in. Null when the person stopped it. */
+  readonly turn: Promise<LiveTurn | null>;
+  /** Its picture is what they ask about, so Answer is no second press of it. */
+  readonly picture?: boolean;
+  /** They added to it before its answer began, and it began anew. That happens once. */
+  readonly grown?: boolean;
+  /** Aborted when the person stops it before that. */
+  readonly signal: AbortSignal;
+}
+
+/** What was pressed, until its answer is on screen or it failed. */
+function openPresses(
+  { newId, clock }: Pick<LiveServices, "newId" | "clock">,
+  changed: () => void,
+) {
+  const open = new Map<Press, AbortController>();
+  return {
+    any: () => open.size > 0,
+    /** They see that it was pressed until its answer is on screen, or it failed. Null when they stopped it. */
+    press: (way: (press: Press) => Promise<LiveTurn | null>): Press["turn"] => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      const others: (() => void)[] = [];
+      const shown = () => {
+        if (!open.delete(press)) return;
+        changed();
+        others.forEach((tell) => tell());
+      };
+      const also = (tell: () => void) => {
+        others.push(tell);
+        return turn;
+      };
+      let end: (turn: Press["turn"]) => void = () => undefined;
+      const turn: Press["turn"] = new Promise((ended) => (end = ended));
+      const press = { id: newId(), at: clock(), shown, also, turn, signal };
+      async function run() {
+        try {
+          return await way(press);
+        } catch (error) {
+          if (signal.aborted) return null;
+          throw error;
+        } finally {
+          shown();
+        }
+      }
+      open.set(press, controller);
+      changed();
+      end(run());
+      return turn;
+    },
+    /** Each gives back what it had taken. */
+    stop: (which: (press: Press) => boolean) =>
+      open.forEach((controller, press) => {
+        if (which(press)) controller.abort();
+      }),
+    /** Until it has given that back. */
+    stopped: (id: string) =>
+      [...open.keys()].some((one) => one.id === id && one.signal.aborted),
+    clear: () => open.clear(),
+  };
 }
 
 /**
@@ -35,7 +97,9 @@ export function comingAnswers(
   },
 ) {
   let list: readonly LiveComingAnswer[] = [];
-  const presses = new Set<Press>();
+  const presses = openPresses(services, on.changed);
+  const shows = (id: string | undefined) =>
+    list.some(({ turn }) => turn.id === id);
   function publish(next: typeof list) {
     list = next;
     on.changed();
@@ -43,7 +107,8 @@ export function comingAnswers(
   return {
     list: () => list,
     changed: on.changed,
-    pressed: () => presses.size > 0,
+    pressed: presses.any,
+    shows,
     /** Shows it with "Answering…" until the function this returns is called. */
     add(ask: Ask, { card, unsure, after = 0 }: Place = {}) {
       let mine: LiveComingAnswer | undefined;
@@ -72,19 +137,15 @@ export function comingAnswers(
           publish(list.filter((entry) => entry !== mine));
       };
     },
-    /** They see that it was pressed until its answer is on screen, or it failed. */
-    press: async <T>(way: (press: Press) => Promise<T>) => {
-      const shown = () => {
-        if (presses.delete(press)) on.changed();
-      };
-      const press = { id: services.newId(), at: services.clock(), shown };
-      presses.add(press);
-      on.changed();
-      try {
-        return await way(press);
-      } finally {
-        shown();
-      }
+    press: presses.press,
+    /**
+     * The person stopped the last box here, or a press that has none yet.
+     * Returns what it was, if there was any.
+     */
+    stop: () => {
+      const last = list.findLast(({ turn }) => !presses.stopped(turn.id));
+      presses.stop(({ id }) => !last || id === last.turn.id);
+      return last?.turn;
     },
     /** The call ended. */
     clear() {

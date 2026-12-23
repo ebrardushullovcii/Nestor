@@ -1,9 +1,11 @@
+import type { LivePrivacyPage } from "@nestor/contracts";
 import { MicOff, VolumeX } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Problem, useAttempt } from "../shell/attempt";
 import { useOpenSettings } from "../settings/open-settings";
+import { OpenPrivacy, useKeptOut } from "../settings/privacy-access";
 import { useLiveValue } from "../state/live-store";
 import { hearingProblem } from "./hearing";
 
@@ -25,65 +27,83 @@ export function AudioSettings({ children }: { children: string }) {
   );
 }
 
-/** The ways back to being heard. */
-function Fixes({ problem, attempt }: { problem: Hearing; attempt: Attempt }) {
+/** Hears every app instead of the chosen one. */
+function UseAllSound({ attempt }: { attempt: Attempt }) {
   const chosen = useLiveValue((view) => view.settings.capture.application);
-  const { speaker, state } = problem;
-  const live = window.nestor.liveAssistant;
+  if (!chosen) return null;
+  return (
+    <HintTip content="Hears every app on this computer, not only the call">
+      <Button
+        size="xs"
+        variant="secondary"
+        onClick={() =>
+          void attempt(() =>
+            window.nestor.liveAssistant.updateSettings({
+              capture: { application: null },
+            }),
+          )
+        }
+      >
+        Use all computer sound
+      </Button>
+    </HintTip>
+  );
+}
+
+/** The ways back to being heard. Only what helps there and then. */
+function Fixes(props: {
+  problem: Hearing;
+  /** The computer refuses it, on this page of its settings. */
+  page: LivePrivacyPage | undefined;
+  attempt: Attempt;
+}) {
+  const { page, attempt } = props;
+  const { speaker, state } = props.problem;
   return (
     <div className="flex flex-wrap gap-1.5">
+      {page ? <OpenPrivacy page={page} size="xs" variant="secondary" /> : null}
       {/* It is already trying by itself. */}
       {state === "reconnecting" ? null : (
         <Button
           size="xs"
           variant="secondary"
-          onClick={() => void attempt(() => live.retrySound(speaker))}
+          onClick={() =>
+            void attempt(() => window.nestor.liveAssistant.retrySound(speaker))
+          }
         >
-          Try again
+          Listen again
         </Button>
       )}
-      {speaker === "them" && chosen ? (
-        <HintTip content="Hears every app on this computer, not only the call">
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={() =>
-              void attempt(() =>
-                live.updateSettings({ capture: { application: null } }),
-              )
-            }
-          >
-            Use all computer sound
-          </Button>
-        </HintTip>
+      {page ? null : speaker === "them" ? (
+        <UseAllSound attempt={attempt} />
       ) : (
-        <AudioSettings>Audio settings</AudioSettings>
+        <AudioSettings>Choose microphone</AudioSettings>
       )}
     </div>
   );
 }
 
 /** Nothing is broken: the source may be wrong, or people are only reading. */
-function Silence({ problem }: { problem: Hearing }) {
+function Silence({ problem, attempt }: { problem: Hearing; attempt: Attempt }) {
+  const unheard = problem.state === "silent";
   return (
     <section
       aria-label="Sound"
       className={cn(
-        "flex shrink-0 items-center gap-2 text-xs text-foreground-soft",
+        "flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-soft",
         // The status above says as much where there is no room.
-        problem.state !== "silent" && "popup-short:hidden popup-picking:hidden",
+        !unheard && "popup-short:hidden popup-picking:hidden",
       )}
     >
       {/* The delay counts down, which would be read out every second. */}
       <p
         role={problem.state === "behind" ? undefined : "status"}
-        className="min-w-0 flex-1 text-xs"
+        className="min-w-0 flex-1 basis-40 text-xs"
       >
         {problem.message}
+        {unheard ? " Is its sound on, and playing on this computer?" : null}
       </p>
-      {problem.state === "silent" ? (
-        <AudioSettings>Check the sound</AudioSettings>
-      ) : null}
+      {unheard ? <UseAllSound attempt={attempt} /> : null}
     </section>
   );
 }
@@ -92,11 +112,13 @@ function Silence({ problem }: { problem: Hearing }) {
 export function HearingNotice() {
   const problem = useHearingProblem();
   const { attempt, problem: failed } = useAttempt();
+  const out = useKeptOut(problem?.speaker ?? "them");
   if (!problem) return null;
-  const { speaker, message, state } = problem;
-  const reason = "reason" in problem ? problem.reason : undefined;
+  const { speaker, state } = problem;
   if (["silent", "quiet", "behind", "starting"].includes(state))
-    return <Silence problem={problem} />;
+    return <Silence problem={problem} attempt={attempt} />;
+  const refused = state === "lost" || state === "reconnecting" ? out : null;
+  const reason = "reason" in problem ? problem.reason : undefined;
   const Icon = speaker === "me" ? MicOff : VolumeX;
   return (
     <section
@@ -107,10 +129,12 @@ export function HearingNotice() {
       <HintTip content={reason}>
         <div role="alert" className="flex min-w-0 items-start gap-1.5">
           <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <p className="min-w-0 text-xs">{message}</p>
+          <p className="min-w-0 text-xs">
+            {refused?.message ?? problem.message}
+          </p>
         </div>
       </HintTip>
-      <Fixes problem={problem} attempt={attempt} />
+      <Fixes problem={problem} page={refused?.page} attempt={attempt} />
       <Problem text={failed} />
     </section>
   );

@@ -5,7 +5,11 @@ import {
   createLocalCliAnswerModel,
   type LiveAnswerModel,
 } from "@nestor/ai-providers";
-import { getAiProviderPreset, type LiveModelSettings } from "@nestor/contracts";
+import {
+  getAiProviderPreset,
+  LIVE_NO_AI,
+  type LiveModelSettings,
+} from "@nestor/contracts";
 import type { LiveRoute } from "@nestor/live-assistant";
 import { resolveAiProviderCredential } from "../../services/ai-provider-control";
 
@@ -15,7 +19,6 @@ export function buildAnswerRoute(
 ): LiveRoute<LiveAnswerModel> {
   if (import.meta.env.DEV && process.env.NESTOR_LIVE_LOCAL_CLI)
     return localOverride(process.env.NESTOR_LIVE_LOCAL_CLI);
-  const preset = getAiProviderPreset(answer.providerId);
   const label = `${answer.model} (${answer.reasoningEffort})`;
   const connection = modelConnection(answer);
   const { endpoint, apiMode } = connection;
@@ -34,14 +37,19 @@ export function buildAnswerRoute(
     return {
       ok: false,
       label,
-      detail: `No API key is saved for ${preset.label}.`,
+      // Without a key no company counts as chosen, so none is named.
+      detail: LIVE_NO_AI,
     };
   return {
     ok: true,
     label,
+    access: [answer.providerId, baseUrl, apiKey].join(" "),
     value: createLiveAnswerModel({
       apiKey,
       baseUrl,
+      ...(answer.providerId === "custom"
+        ? {}
+        : { provider: getAiProviderPreset(answer.providerId).label }),
       model: answer.model,
       apiMode,
       reasoningEffort: answer.reasoningEffort,

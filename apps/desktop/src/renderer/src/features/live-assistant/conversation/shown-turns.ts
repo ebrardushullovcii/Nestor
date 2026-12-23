@@ -4,27 +4,37 @@ import type {
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
+import { waitingSuggestion } from "@nestor/live-assistant";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 
 const NONE: readonly LiveComingAnswer[] = [];
 
-/** Asked again before its answer began: the later one has its place. */
-const askedAgain = (turn: LiveTurn, later: readonly LiveTurn[]) =>
+/** Stopped because the same was asked again, not by the person. */
+const isReplaced = (turn: LiveTurn, later: readonly LiveTurn[]) =>
   turn.status === "cancelled" &&
-  !turn.answer &&
   later.some(({ question }) => question.includes(turn.question));
+
+/** Stopped before its first word: the later one, or its card, has its place. */
+const isElsewhere = (turn: LiveTurn, replaced: boolean) =>
+  turn.status === "cancelled" && !turn.answer && (replaced || !!turn.heard);
+
+/** An answer is written or on its way, so there is something to stop. */
+export const isAnswering = ({
+  turns,
+  coming,
+  currentQuestion,
+}: LiveViewState) =>
+  !!coming?.length ||
+  !!currentQuestion?.pressed ||
+  !!turns?.some(({ status }) => status === "streaming");
 
 /** Small talk Nestor chose not to answer stays in the transcript and in Review. */
 const smallTalk = (turn: LiveTurn) =>
   turn.status === "skipped" && turn.trigger === "detected_question";
 
 /** A card waits: its own Answer is then the one filled button. */
-export const questionWaits = ({ suggestions, coming }: LiveViewState) =>
-  suggestions.some(
-    ({ id, passed }) =>
-      !passed && !(coming ?? NONE).some(({ card }) => card === id),
-  );
+export const questionWaits = (view: LiveViewState) => !!waitingSuggestion(view);
 
 /**
  * The questions of the chat, those still on their way included. One on its way
@@ -41,10 +51,14 @@ export function useShownTurns() {
     const onTheirWay = coming.filter(({ turn }) => !begun.has(turn.id));
     const all = [...turns, ...onTheirWay.map(({ turn }) => turn)];
     const cards = new Set(coming.map(({ card }) => card));
+    const replaced = new Set(
+      all.filter((turn, at) => isReplaced(turn, all.slice(at + 1))),
+    );
     return {
       turns: all.filter(
-        (turn, at) => !smallTalk(turn) && !askedAgain(turn, all.slice(at + 1)),
+        (turn) => !smallTalk(turn) && !isElsewhere(turn, replaced.has(turn)),
       ),
+      replaced,
       onTheirWay,
       suggestions: suggestions.filter(
         ({ id }: LiveSuggestion) => !cards.has(id),

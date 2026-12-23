@@ -32,7 +32,10 @@ function evidence(
     })),
     source,
     region,
-    recentPrep: request.action === "ask" ? brief.chat?.slice(-6) : undefined,
+    recentPrep:
+      request.action === "ask"
+        ? brief.chat?.filter(({ stopped }) => !stopped).slice(-6)
+        : undefined,
   });
   const notes =
     "context" in request && request.context?.trim()

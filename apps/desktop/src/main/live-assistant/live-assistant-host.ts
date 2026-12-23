@@ -7,16 +7,17 @@ import {
   type LiveAssistant,
   type LiveRouteFactories,
 } from "@nestor/live-assistant";
-import { app } from "electron";
+import { app, net } from "electron";
 import path from "node:path";
 import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
-import { followCore, type HostParts } from "./follow-core";
-import { runAction, runningCall } from "./hotkeys/call-actions";
+import { followCore, followMeeting, type HostParts } from "./follow-core";
+import { runAction, runningCall, runShortcut } from "./hotkeys/call-actions";
 import { createAudioTest } from "./transcription/test-audio";
 import { buildAnswerRoute } from "./answering/answer-route";
 import { onAiProviderKeysChange } from "../services/ai-provider-control";
 import { onModelCatalogChange } from "../services/model-catalog";
 import { createEventBroadcast, type EventBroadcast } from "./event-broadcast";
+import { hideWorkspace } from "./window-protection";
 import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
 import { openWorkspace } from "./round-reminders";
 import { MeetingWindow } from "./meeting/meeting-window";
@@ -27,9 +28,14 @@ import {
   type SessionHotkeys,
 } from "./hotkeys/session-hotkeys";
 import {
-  installSpeechModel,
-  speechModelFolder,
-} from "./transcription/speech-model";
+  createSpeechDownload,
+  type SpeechDownload,
+} from "./transcription/speech-download";
+import { speechModelFolder } from "./transcription/speech-model";
+import {
+  createPrivacyAccess,
+  type PrivacyAccess,
+} from "./transcription/privacy-access";
 import {
   streamingRoute,
   waitForSpeechWorkers,
@@ -45,7 +51,8 @@ export interface LiveAssistantHost {
   readonly endSession: (sessionId: string, closePins: boolean) => Promise<void>;
   /** End was pressed and the last words are being written down. */
   readonly ending: () => boolean;
-  readonly installSpeechModel: () => Promise<void>;
+  readonly speechDownload: SpeechDownload;
+  readonly access: PrivacyAccess;
   readonly broadcast: EventBroadcast;
   readonly runAction: (action: LiveHotkeyAction) => Promise<void>;
   readonly testHotkeys: () => Promise<LiveHotkeyAction | null>;
@@ -73,7 +80,11 @@ function openCore(
       transcription,
       answer: buildAnswerRoute,
     },
-    captureScreen: capture,
+    captureScreen: () => {
+      host?.access.asked();
+      return capture();
+    },
+    online: () => net.isOnline(),
     meeting,
   });
 }
@@ -88,19 +99,12 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     captureWindow(popup.bounds()),
   );
   const popupSettings = core.getState().settings.popup;
-  const broadcast = createEventBroadcast(popupSettings.hideFromScreenShare);
+  const broadcast = createEventBroadcast();
+  hideWorkspace(popupSettings.hideFromScreenShare);
   const tell = (message: string) =>
     broadcast.send({ type: "problem", message });
-  meeting.watch(core.getState().settings, {
-    emit: (event) => broadcast.send(event),
-    changed: () => core.meetingChanged(),
-    allowPictures: () => {
-      if (!core.getState().settings.questions.screenQuestions)
-        core.updateSettings({ questions: { screenQuestions: true } });
-    },
-  });
+  followMeeting(core, meeting, broadcast);
   core.subscribe((event) => {
-    meeting.event(event);
     if (event.type === "session" || event.type === "sound") callChanged();
   });
   const popup = createPopupWindow({
@@ -130,11 +134,11 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     }),
   };
   const run = (action: LiveHotkeyAction) =>
-    runAction(calls, action).catch((error: unknown) =>
+    runShortcut(calls, action).catch((error: unknown) =>
       // A shortcut that did nothing says why, like the button would.
       tell(plainFailure(error)),
     );
-  // Routes read model sizes and addresses when built; an empty update rebuilds them.
+  // Routes read model sizes, addresses and the speech folder when built; an empty update rebuilds them.
   const rebuild = () => {
     if (host?.core === core) core.updateSettings({});
   };
@@ -145,11 +149,14 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     meeting,
     audioTest: createAudioTest(core, transcription),
     ...calls,
-    async installSpeechModel() {
-      await installSpeechModel(speechModelFolder(home));
-      // The route reads the folder when built; an empty update rebuilds it.
-      if (host?.core === core) core.updateSettings({});
-    },
+    speechDownload: createSpeechDownload(
+      speechModelFolder(home),
+      (download) => broadcast.send({ type: "speech-model", download }),
+      rebuild,
+    ),
+    access: createPrivacyAccess(core, (access) =>
+      broadcast.send({ type: "access", access }),
+    ),
     runAction: (action) => runAction(calls, action),
     testHotkeys: () =>
       parts.hotkeys.test(
@@ -177,6 +184,9 @@ export function liveAssistantCall() {
   return runningCall(host, host.endSession);
 }
 
+/** What this computer allows, once Live Assistant has been opened. */
+export const liveAssistantAccess = () => host?.access;
+
 export function closeLiveAssistantPopup(): void {
   host?.popup.close();
 }
@@ -191,6 +201,7 @@ export async function shutdownLiveAssistantHost(): Promise<void> {
   host.hotkeys.release();
   host.popup.close();
   host.audioTest.cancel();
+  host.access.close();
   host.meeting.event({ type: "session", session: null });
   host.core.shutdown();
   host = null;

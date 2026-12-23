@@ -3,6 +3,7 @@ import {
   type LiveInterview,
   type LiveInterviewBrief,
   type LivePrepare,
+  type LivePrepTurn,
   type LiveSession,
 } from "@nestor/contracts";
 import type { LiveRoutes } from "../live-routes";
@@ -31,7 +32,7 @@ function samePosting(next?: JobPreparation, previous?: JobPreparation) {
 function prepSurface(
   services: LiveServices,
   routes: LiveRoutes,
-  options: { type: "brief" | "browsing"; saved: Map<string, Saved> },
+  { type, saved }: { type: "brief" | "browsing"; saved: Map<string, Saved> },
 ) {
   let selected: JobPreparation | undefined;
   let brief: LiveInterviewBrief | null = null;
@@ -39,7 +40,7 @@ function prepSurface(
 
   function publish(next: LiveInterviewBrief | null) {
     brief = next;
-    services.emit({ type: options.type, brief });
+    services.emit({ type, brief });
   }
   function patch(update: Update) {
     if (brief) publish({ ...brief, ...update });
@@ -56,15 +57,14 @@ function prepSurface(
     cancel();
     board.cancel();
     if (selected && brief)
-      options.saved.set(chatKey(selected), { job: selected, brief });
+      saved.set(chatKey(selected), { job: selected, brief });
     selected = job;
-    if (!job) return publish(null);
-    publish(restore(job, interview, { saved: options.saved, services }));
+    publish(job ? restore(job, interview, { saved, services }) : null);
   }
   function preview(answer: string) {
     if (!brief?.pendingChat) return;
     brief = { ...brief, pendingChat: { ...brief.pendingChat, answer } };
-    services.emit({ type: "prep-text", surface: options.type, answer });
+    services.emit({ type: "prep-text", surface: type, answer });
   }
   const enqueue = createQueue({ routes, services, model, preview }, () => ({
     generation,
@@ -84,6 +84,11 @@ function prepSurface(
       return;
     await compare(brief, services, enqueue);
   }
+  function stop() {
+    if (!brief?.pendingChat) return;
+    model.cancel();
+    patch(stopped(services, brief, brief.pendingChat));
+  }
   const start = (context: string) => {
     if (brief) startPreparation(brief, context, { services, enqueue, search });
   };
@@ -96,18 +101,33 @@ function prepSurface(
       throw new Error("The selected interview changed.");
     if (input.action === "clearChat") {
       cancel();
-      services.store.prepChat.clear(brief.facts.job);
-      return patch({
-        chat: [],
-        pendingChat: null,
-        generating: null,
-        error: null,
-      });
+      return patch(cleared(services, brief));
     }
     if (input.action === "openings") return search(input.region);
+    if (input.action === "stop") return stop();
+    // The next question doesn't wait for the answer before it.
+    if (input.action === "ask") stop();
     return enqueue(input);
   }
   return { bind, start, prepare, current: () => brief };
+}
+
+const IDLE = { pendingChat: null, generating: null } as const;
+
+function cleared({ store }: LiveServices, { facts }: LiveInterviewBrief) {
+  store.prepChat.clear(facts.job);
+  return { ...IDLE, chat: [], error: null };
+}
+
+/** What is written stays in the chat, so it can be asked again. */
+function stopped(
+  { store }: LiveServices,
+  { facts, chat = [] }: LiveInterviewBrief,
+  written: LivePrepTurn,
+) {
+  const turn = { ...written, stopped: true };
+  store.prepChat.append(facts.job, turn);
+  return { ...IDLE, chat: [...chat, turn] };
 }
 
 export function createInterviewPrep(

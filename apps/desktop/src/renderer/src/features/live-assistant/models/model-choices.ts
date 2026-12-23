@@ -4,6 +4,7 @@ import {
   type LiveModelChoice,
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
+import { useLiveValue } from "../state/live-store";
 
 const NEW_DAYS = 7;
 
@@ -22,12 +23,15 @@ let cached: readonly LiveModelChoice[] | undefined;
 
 /**
  * The models the saved keys reach; reloaded each time `fresh` turns on, so the
- * picker shows the latest catalog, and when `chosen` isn't one of them yet
+ * picker shows the latest catalog, and while it is on after each change to the
+ * keys, and when `chosen` isn't one of them yet
  * because another window picked it.
  */
 export function useModelChoices(fresh: boolean, chosen?: string) {
   const [choices, setChoices] = useState(cached);
   const [failed, setFailed] = useState(false);
+  /** Another one after each change to the keys or the settings. */
+  const route = useLiveValue((view) => view.status.answer);
   useEffect(() => {
     const known = !chosen || cached?.some(({ model }) => model === chosen);
     if (cached && known && !fresh) return;
@@ -44,7 +48,7 @@ export function useModelChoices(fresh: boolean, chosen?: string) {
     return () => {
       live = false;
     };
-  }, [fresh, chosen]);
+  }, [fresh, chosen, route]);
   return { choices, failed };
 }
 

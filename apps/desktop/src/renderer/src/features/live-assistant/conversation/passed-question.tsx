@@ -2,6 +2,7 @@ import type { LiveSuggestion, LiveTurn } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Problem, useAttempt } from "../shell/attempt";
+import { OneLine } from "./cut-text";
 
 type Entry = { turn: LiveTurn } | { passed: LiveSuggestion };
 
@@ -28,8 +29,8 @@ export function PassedQuestion({ question }: { question: LiveSuggestion }) {
     <div className="min-w-0" data-asked-by="passed">
       <div className="flex min-w-0 items-center gap-1">
         <HintTip content={text}>
-          <p className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground">
-            {`Not answered · “${text}”`}
+          <p className="flex min-w-0 flex-1 px-1 text-xs text-muted-foreground">
+            <OneLine text={`Not answered · “${text}”`} />
           </p>
         </HintTip>
         <Button

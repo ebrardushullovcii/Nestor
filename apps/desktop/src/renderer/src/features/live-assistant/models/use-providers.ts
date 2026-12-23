@@ -1,6 +1,7 @@
 import type { LiveProviderStatus } from "@nestor/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { failureText } from "../shell/attempt";
+import { useLiveValue } from "../state/live-store";
 
 type Problem = { providerId: string; message: string };
 
@@ -11,6 +12,8 @@ export function useProviders() {
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [unread, setUnread] = useState("");
+  /** The company that answers, once it has a key. */
+  const inUse = useLiveValue((view) => view.settings.answer.providerId);
   const read = useCallback(() => {
     setUnread("");
     bridge
@@ -43,11 +46,13 @@ export function useProviders() {
   };
   return {
     providers,
+    inUse,
     unread,
     read,
     busy,
     problem,
-    connect: (providerId: string, apiKey: string) =>
+    /** Without a key it uses the one already saved. */
+    connect: (providerId: string, apiKey?: string) =>
       run(providerId, () => bridge.connectProvider({ providerId, apiKey })),
     disconnect: (providerId: string) =>
       run(providerId, () => bridge.disconnectProvider(providerId)),

@@ -1,15 +1,33 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { PROVIDER_NOTE, ProviderList } from "./provider-list";
+import {
+  PROVIDER_NOTE,
+  PROVIDER_QUESTION,
+  ProviderList,
+} from "./provider-list";
 
-/** Add or remove provider keys without leaving the call. */
-export function ProviderDialog(props: { open: boolean; onClose: () => void }) {
+const OPEN = "open-key-window";
+
+/** Opens this window's key window from anywhere in it. */
+export const openKeyWindow = () => window.dispatchEvent(new Event(OPEN));
+
+/**
+ * Add or remove provider keys without leaving the call. Each window has one,
+ * beside everything that opens it, so nothing that changes can close it.
+ */
+export function ProviderDialog() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(OPEN, show);
+    return () => window.removeEventListener(OPEN, show);
+  }, []);
   return (
     <Dialog
-      open={props.open}
-      onClose={props.onClose}
-      title="AI providers"
+      open={open}
+      onClose={() => setOpen(false)}
+      title={PROVIDER_QUESTION}
       description={PROVIDER_NOTE}
       size="md"
     >
@@ -20,19 +38,15 @@ export function ProviderDialog(props: { open: boolean; onClose: () => void }) {
 
 /** A link to the provider keys. */
 export function AddKey({ children }: { children: string }) {
-  const [open, show] = useState(false);
   return (
-    <>
-      <Button
-        type="button"
-        variant="link"
-        size="xs"
-        className="justify-self-start px-0"
-        onClick={() => show(true)}
-      >
-        {children}
-      </Button>
-      <ProviderDialog open={open} onClose={() => show(false)} />
-    </>
+    <Button
+      type="button"
+      variant="link"
+      size="xs"
+      className="justify-self-start px-0"
+      onClick={openKeyWindow}
+    >
+      {children}
+    </Button>
   );
 }

@@ -1,7 +1,8 @@
-import type {
-  LiveAnswerContext,
-  LiveSession,
-  LiveStartSessionInputSchema,
+import {
+  LiveSendsOwnSpeech,
+  type LiveAnswerContext,
+  type LiveSession,
+  type LiveStartSessionInputSchema,
 } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
@@ -42,9 +43,11 @@ export function createAnswerContext(
 ) {
   let compaction: CallCompaction | undefined;
   let snapshot: LiveAnswerContext | null = null;
-  let interview = false;
-  const includeSpeech = () =>
-    services.settings().speechContext[interview ? "interviews" : "general"];
+  let call: Parameters<typeof LiveSendsOwnSpeech>[1] = {
+    linked: false,
+    interview: "general",
+  };
+  const includeSpeech = () => LiveSendsOwnSpeech(services.settings(), call);
   let linked: Source | undefined;
   function use(sessionId: string, job: Job, input: Includes) {
     const { prepChat } = services.store;
@@ -71,7 +74,7 @@ export function createAnswerContext(
       input: typeof LiveStartSessionInputSchema._output,
       job?: Job,
     ) {
-      interview = !!job || input.interview !== "general";
+      call = { linked: !!job, interview: input.interview };
       compaction = new CallCompaction(
         sessionId,
         { services, routes },
@@ -90,7 +93,7 @@ export function createAnswerContext(
     /** The running call got another job, or none. */
     link(session: LiveSession, job: Job) {
       if (!snapshot) return;
-      interview = !!job || session.interview !== "general";
+      call = { linked: !!job, interview: session.interview };
       publish({ ...snapshot, ...use(session.id, job, POSTING) });
       this.configure(session.turnCount);
     },

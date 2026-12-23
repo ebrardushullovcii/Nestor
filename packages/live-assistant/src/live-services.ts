@@ -39,6 +39,8 @@ export interface LiveAssistantDeps {
   readonly routes: LiveRouteFactories;
   /** The window in front of them. It goes out at once, so never more than that. */
   readonly captureScreen: () => Promise<LiveImageInput>;
+  /** False when this computer surely has no connection. */
+  readonly online?: (() => boolean) | undefined;
   readonly clock?: (() => number) | undefined;
   readonly newId?: (() => string) | undefined;
 }
@@ -49,6 +51,7 @@ export interface LiveServices {
   readonly store: LiveAssistantStore;
   readonly emit: (event: LiveAssistantEvent) => void;
   readonly settings: () => LiveAssistantSettings;
+  readonly online: () => boolean;
   /** Milliseconds since the epoch. */
   readonly clock: () => number;
   readonly newId: () => string;
@@ -57,7 +60,10 @@ export interface LiveServices {
 export const isoAt = (ms: number): string => new Date(ms).toISOString();
 
 export function servicesFor(
-  deps: Pick<LiveAssistantDeps, "store" | "clock" | "newId" | "meeting">,
+  deps: Pick<
+    LiveAssistantDeps,
+    "store" | "clock" | "newId" | "meeting" | "online"
+  >,
   listeners: ReadonlySet<(event: LiveAssistantEvent) => void>,
   settings: () => LiveAssistantSettings,
 ): LiveServices {
@@ -74,6 +80,7 @@ export function servicesFor(
         }
       }),
     settings,
+    online: deps.online ?? (() => true),
     clock: deps.clock ?? Date.now,
     newId: deps.newId ?? (() => globalThis.crypto.randomUUID()),
   };

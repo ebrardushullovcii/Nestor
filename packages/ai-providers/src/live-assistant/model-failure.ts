@@ -1,3 +1,5 @@
+import { LIVE_KEY_REFUSED } from "@nestor/contracts";
+
 /** What went wrong with an answer, as the person needs to know it. */
 type FailureKind =
   | "offline"
@@ -23,7 +25,7 @@ const WORDS: Record<FailureKind, string> = {
   local: "The AI model’s app on this computer isn’t running. Start it first.",
   dropped: "The connection dropped before the answer came. Try again.",
   slow: "Your AI provider took too long. Try again, or choose another model.",
-  key: "Your AI provider refused the key. Check it under AI model in settings.",
+  key: "Your AI provider " + LIVE_KEY_REFUSED,
   forbidden:
     "Your AI key can’t use this model. Choose another one in settings.",
   credit:
@@ -56,11 +58,14 @@ export class LiveModelError extends Error {
   constructor(
     readonly kind: FailureKind,
     partial = false,
+    provider = "Your AI provider",
   ) {
     super(
       partial
         ? `${CUT_OFF[kind] ?? "Your AI provider stopped part-way."} This answer isn’t complete.`
-        : WORDS[kind],
+        : kind === "key"
+          ? WORDS.key.replace("Your AI provider", provider)
+          : WORDS[kind],
     );
   }
 }
@@ -98,8 +103,13 @@ function facts(error: unknown): Facts {
 
 export const modelErrorStatus = (error: unknown) => facts(error).status;
 
+/** Google refuses a wrong or expired key with a 400. */
+export const KEY_REFUSED = /API_KEY_INVALID|valid API key|API key expired/iu;
+
 /** What a provider says decides first: they disagree about statuses. */
 const SAID: readonly (readonly [FailureKind, RegExp])[] = [
+  // A program on this computer that passes the request on says it like this.
+  ["offline", /no such host|network is unreachable|no route to host/iu],
   [
     "too-long",
     /input too long|context_length_exceeded|maximum context length|context window.*exceed|prompt.*too (?:long|large)|too many (?:input )?tokens|request too large/iu,
@@ -112,6 +122,7 @@ const SAID: readonly (readonly [FailureKind, RegExp])[] = [
     "blocked",
     /content[_ ](?:filter|policy|management)|safety (?:system|filter)|response was filtered/iu,
   ],
+  ["key", KEY_REFUSED],
   ["busy", /overloaded|at capacity|server is busy/iu],
 ];
 const NO_MODEL =
@@ -162,13 +173,18 @@ export function modelFailure(
     readonly baseUrl: string;
     readonly apiKey: string;
     readonly partial: boolean;
+    readonly provider?: string | undefined;
   },
 ) {
   const found = facts(error);
   const failure =
     error instanceof LiveModelError
       ? new LiveModelError(error.kind, from.partial)
-      : new LiveModelError(kindOf(found, isLocal(from.baseUrl)), from.partial);
+      : new LiveModelError(
+          kindOf(found, isLocal(from.baseUrl)),
+          from.partial,
+          from.provider,
+        );
   const words =
     from.apiKey.length >= 8
       ? found.words.replaceAll(from.apiKey, "[key]")

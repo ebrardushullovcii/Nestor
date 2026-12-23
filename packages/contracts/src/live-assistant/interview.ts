@@ -43,6 +43,8 @@ export const LivePrepareSchema = z.discriminatedUnion("action", [
     sessionId: z.string().min(1).max(256).optional(),
   }),
   selection.extend({ action: z.literal("clearChat") }),
+  /** The answer that is being written in the prep chat. */
+  selection.extend({ action: z.literal("stop") }),
   selection.extend({ action: z.literal("summarize"), context }),
   selection.extend({ action: z.literal("company") }),
   selection.extend({ action: z.literal("compare") }),
@@ -78,6 +80,8 @@ export interface LiveJobFacts extends Omit<LiveOpening, "title"> {
 export interface LivePrepTurn {
   question: string;
   answer: string;
+  /** The person stopped it, so this is only its beginning, or nothing. */
+  stopped?: boolean;
 }
 export interface LiveInterviewBrief {
   /** The saved call this prep belongs to, when it has no job. */

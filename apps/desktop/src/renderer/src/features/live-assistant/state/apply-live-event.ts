@@ -2,12 +2,17 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
-  type LiveCurrentQuestion,
   type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
 } from "@nestor/contracts";
-import { problemAfter, toProblem, type CallProblem } from "./call-problem";
+import {
+  asking,
+  problemAfter,
+  toProblem,
+  withStatus,
+  type CallProblem,
+} from "./call-problem";
 import { renameLines } from "./rename-lines";
 
 /** What a window shows: main's state and what only this window keeps. */
@@ -78,15 +83,6 @@ function draftSpeaker(state: LiveViewState, meeting: LiveViewState["meeting"]) {
   return prior ?? (meeting.speaker || undefined);
 }
 
-const asking = (
-  state: LiveViewState,
-  question: LiveCurrentQuestion | null,
-): LiveViewState => ({
-  ...state,
-  currentQuestion: question,
-  problem: question && state.problem?.untilHeard ? null : state.problem,
-});
-
 export const captionSpeaker = (view: LiveViewState) =>
   view.captions.them ? view.captionSpeaker : view.meeting?.speaker;
 
@@ -119,6 +115,11 @@ const HANDLERS: Handlers = {
   "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
   layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
   ending: (state, event) => ({ ...state, ending: event.ending }),
+  "speech-model": (state, event) => ({
+    ...state,
+    speechDownload: event.download,
+  }),
+  access: (state, { access }) => ({ ...state, access }),
   popup: (state, { shown, pinned }) => ({
     ...state,
     popupShown: shown,
@@ -158,7 +159,7 @@ const HANDLERS: Handlers = {
         ? state.captionSpeaker
         : null,
   }),
-  status: (state, event) => ({ ...state, status: event.status }),
+  status: (state, event) => withStatus(state, event.status),
   session: (state, event) =>
     event.session !== null && inCall(state, event.session.id)
       ? {

@@ -4,24 +4,17 @@ import {
 } from "@nestor/contracts";
 import { BrowserWindow, type WebContents } from "electron";
 import { getRegisteredMainWindow } from "../setup/finished-work-notifier-instance";
-import { hideFromShare } from "./window-protection";
+import { isWorkspace } from "./window-protection";
 
 export interface EventBroadcast {
   readonly finishCapture: (sessionId: string) => Promise<void>;
   readonly captureFinished: (sender: WebContents, sessionId: string) => void;
   readonly hasWorkspace: () => boolean;
   readonly add: (contents: WebContents) => void;
-  readonly protect: (enabled: boolean) => void;
   readonly minimize: (hidden: boolean) => void;
   /** Brings the window with the call forward, when only it can go on. */
   readonly reveal: () => void;
   readonly send: (event: LiveAssistantEvent) => void;
-}
-
-export function isWorkspace(contents: WebContents) {
-  if (contents.isDestroyed()) return false;
-  const route = URL.parse(contents.getURL())?.hash.split("?")[0];
-  return route === "#/live-assistant" || route === "#/live-assistant/";
 }
 
 /** Only the workspace that owns the recorder can acknowledge its final upload. */
@@ -88,27 +81,10 @@ function trackVisibility(contents: WebContents) {
   });
 }
 
-/** Only change the main window while it hosts Live Assistant. Popup windows manage their own protection. */
-export function createEventBroadcast(
-  initialProtection: boolean,
-): EventBroadcast {
+export function createEventBroadcast(): EventBroadcast {
   const subscribers = new Set<WebContents>();
   const capture = captureRequests();
-  const protectedHere = new Set<WebContents>();
   const minimizedHere = new Set<WebContents>();
-  let protect = initialProtection;
-  function sync(contents: WebContents) {
-    if (contents.isDestroyed()) return;
-    const active = isWorkspace(contents);
-    if (!active) minimizedHere.delete(contents);
-    const needed = active && protect;
-    if (needed === protectedHere.has(contents)) return;
-    const window = BrowserWindow.fromWebContents(contents);
-    if (!window || window.isDestroyed()) return;
-    hideFromShare(window, needed);
-    if (needed) protectedHere.add(contents);
-    else protectedHere.delete(contents);
-  }
   return {
     async finishCapture(sessionId) {
       await Promise.all(
@@ -119,10 +95,6 @@ export function createEventBroadcast(
     },
     captureFinished: capture.acknowledge,
     hasWorkspace: () => [...subscribers].some(isWorkspace),
-    protect(enabled) {
-      protect = enabled;
-      subscribers.forEach(sync);
-    },
     minimize(hidden) {
       for (const contents of subscribers) {
         if (!isWorkspace(contents)) continue;
@@ -145,13 +117,14 @@ export function createEventBroadcast(
       if (subscribers.has(contents)) return;
       subscribers.add(contents);
       trackVisibility(contents);
-      sync(contents);
-      contents.on("did-navigate-in-page", () => sync(contents));
-      contents.on("did-navigate", () => sync(contents));
+      const left = () => {
+        if (!isWorkspace(contents)) minimizedHere.delete(contents);
+      };
+      contents.on("did-navigate-in-page", left);
+      contents.on("did-navigate", left);
       contents.once("destroyed", () => {
         capture.remove(contents);
         subscribers.delete(contents);
-        protectedHere.delete(contents);
         minimizedHere.delete(contents);
       });
     },

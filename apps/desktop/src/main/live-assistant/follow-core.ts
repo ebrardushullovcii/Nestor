@@ -3,11 +3,13 @@ import type {
   LiveAssistantSettings,
   LiveSession,
 } from "@nestor/contracts";
-import type { LiveAssistant } from "@nestor/live-assistant";
+import { waitingSuggestion, type LiveAssistant } from "@nestor/live-assistant";
 import type { EventBroadcast } from "./event-broadcast";
 import type { SessionHotkeys } from "./hotkeys/session-hotkeys";
+import type { MeetingWindow } from "./meeting/meeting-window";
 import type { PopupWindow } from "./popup/popup-window";
 import { finishApplication } from "./transcription/application-audio";
+import { hideWorkspace } from "./window-protection";
 
 export interface HostParts {
   readonly broadcast: EventBroadcast;
@@ -16,6 +18,35 @@ export interface HostParts {
   readonly hotkeys: SessionHotkeys;
   /** Takes or releases the shortcuts for the current call and settings. */
   readonly armHotkeys: () => void;
+}
+
+/** A hidden popup comes back for each new question. Hidden again, it stays so for that one. */
+function backForQuestions(popup: PopupWindow) {
+  let waited: string | undefined;
+  return (event: LiveAssistantEvent) => {
+    if (event.type !== "suggestions") return;
+    const id = waitingSuggestion(event)?.id;
+    if (!id || id === waited) return;
+    waited = id;
+    popup.comeBack();
+  };
+}
+
+/** The meeting follows the call and its settings; the core and every window hear about the meeting. */
+export function followMeeting(
+  core: LiveAssistant,
+  meeting: MeetingWindow,
+  broadcast: EventBroadcast,
+) {
+  meeting.watch(core.getState().settings, {
+    emit: (event) => broadcast.send(event),
+    changed: () => core.meetingChanged(),
+    allowPictures: () => {
+      if (!core.getState().settings.questions.screenQuestions)
+        core.updateSettings({ questions: { screenQuestions: true } });
+    },
+  });
+  core.subscribe((event) => meeting.event(event));
 }
 
 /** Windows and shortcuts follow the call. Returns how to end it, and whether that is under way. */
@@ -34,7 +65,7 @@ export function followCore(
     if (
       previous.popup.hideFromScreenShare !== settings.popup.hideFromScreenShare
     )
-      parts.broadcast.protect(settings.popup.hideFromScreenShare);
+      hideWorkspace(settings.popup.hideFromScreenShare);
     if (JSON.stringify(previous.hotkeys) !== JSON.stringify(settings.hotkeys))
       parts.armHotkeys();
   };
@@ -61,9 +92,11 @@ export function followCore(
       }
     }
   };
+  const comeBack = backForQuestions(parts.popup);
   parts.core.subscribe((event) => {
     parts.broadcast.send(event);
     react(event);
+    comeBack(event);
   });
   parts.armHotkeys();
   const endSession = async (sessionId: string, closePins: boolean) => {

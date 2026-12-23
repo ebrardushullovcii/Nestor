@@ -2,8 +2,7 @@ import type { LiveAnswerModel } from "@nestor/ai-providers";
 import type { LiveServices } from "../live-services";
 import { soundsLikeRequest } from "../transcription/phrase-end";
 import type { OwnSpeech } from "../transcription/own-speech";
-import type { Utterance } from "../transcription/their-phrases";
-import type { AutoAnswer } from "./auto-answer";
+import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 import { classify } from "./question-check";
 import {
   announcesShare,
@@ -12,11 +11,12 @@ import {
   plainRequest,
   type Intent,
 } from "./question-intent";
-import { belongs, combine } from "./joined-words";
+import { belongs, combine, SAME_BREATH_MS } from "./joined-words";
 import type { questionTopics } from "./question-topics";
 import type { Question, Topic } from "./topic-list";
 import { joinWords } from "./asked-phrases";
 import type { Said } from "./speech-queue";
+import type { questionSender } from "./send-question";
 import type { visualQuestion } from "./visual-question";
 
 export interface ThreadOptions {
@@ -26,6 +26,11 @@ export interface ThreadOptions {
   readonly awake: () => boolean;
   readonly image: ReturnType<typeof visualQuestion>;
   readonly own: OwnSpeech;
+  /** What a press has to do with the words that follow it. */
+  readonly press: () => Pick<
+    ReturnType<typeof questionSender>,
+    "pressedFor" | "canGrow" | "grow"
+  >;
   /** What they are asking may have changed. */
   readonly changed: () => void;
 }
@@ -63,13 +68,38 @@ function restOf({ text, rest }: Utterance, intent: Intent): Intent | null {
     : null;
 }
 
+/** What a press has to do with the words behind its question. */
+function behindPresses(
+  topics: ReturnType<typeof questionTopics>,
+  press: ThreadOptions["press"],
+) {
+  /** Whether the answer to the question before it has begun. Undefined when nobody pressed for that, or it was replied to. */
+  const pressedBefore = (speech: Utterance, topic = topics.recent(speech)) =>
+    topic?.sent && !topics.replied(topic, speech)
+      ? press().pressedFor(topic.speech)
+      : undefined;
+  /** Said right behind a question they want answered, so it goes with it. No check has to say so. */
+  function behindPress(speech: Utterance, intent: Intent, topic: Topic | null) {
+    const ignored = intent.kind === "ignore" && !isSmallTalk(speech.text);
+    const answer = ignored && pressedBefore(speech, topic);
+    if (!answer || !topic) return null;
+    const near = speechGapMs(topic.speech, speech) <= SAME_BREATH_MS;
+    return answer === "waiting" || near
+      ? { ...intent, kind: "continue" as const }
+      : null;
+  }
+  return { pressedBefore, behindPress };
+}
+
 /** What their words mean next to what they said before. */
 export function questionMeaning(
   services: LiveServices,
-  auto: AutoAnswer,
+  { image, press, model, sessionId, awake }: ThreadOptions,
   topics: ReturnType<typeof questionTopics>,
 ) {
+  const { auto } = image;
   const sharing = shareCue(services);
+  const { pressedBefore, behindPress } = behindPresses(topics, press);
   /** What this belongs to, counting what is still being answered. */
   function parent(speech: Utterance, intent: Intent) {
     const topic = topics.recent(speech);
@@ -77,17 +107,14 @@ export function questionMeaning(
     const answering = topics.answering(topic, speech);
     // The AI waits for the rest of it.
     if (topic.sent && auto.unfinished() && !answering) return topic;
-    const seen = topic.sent && !auto.waiting();
+    const seen = !!topic.stopped || (topic.sent && !auto.waiting());
     const replied = topics.replied(topic, speech);
-    return belongs(topic, speech, { ...intent, answering, seen, replied })
-      ? topic
-      : null;
+    if (belongs(topic, speech, { ...intent, answering, seen, replied }))
+      return topic;
+    return soundsLikeRequest(speech.text) ? topics.setUp(speech) : null;
   }
   /** The Background model reads the words and the question before them. */
-  function check(
-    { speech, signal }: Pick<Said, "speech" | "signal">,
-    { model, sessionId }: ThreadOptions,
-  ) {
+  function check({ speech, signal }: Pick<Said, "speech" | "signal">) {
     const topic = topics.recent(speech);
     const input = {
       timeoutMs: soundsLikeRequest(speech.text) ? ASKED_CHECK_MS : CHECK_MS,
@@ -101,7 +128,7 @@ export function questionMeaning(
     return classify(model(), input, signal);
   }
   /** Speech goes to the Background model only where the person allows it. */
-  function mayCheck({ awake }: ThreadOptions) {
+  function mayCheck() {
     const { mode, checkUnclear } = services.settings().questions;
     return awake() && mode !== "manual" && checkUnclear === "on";
   }
@@ -114,8 +141,8 @@ export function questionMeaning(
       incomplete: !!topic?.incomplete || auto.unfinished(),
       sharing: sharing.active(),
     });
-    const rest = restOf(speech, intent);
-    if (rest) return rest;
+    const goesOn = restOf(speech, intent) ?? behindPress(speech, intent, topic);
+    if (goesOn) return goesOn;
     // "We have a bug. What would you check?" is whole without the one before.
     const alone =
       intent.kind === "continue" &&
@@ -128,11 +155,17 @@ export function questionMeaning(
     parent,
     check,
     mayCheck,
-    ...pictureCheck({ sharing, check, mayCheck }),
+    ...pictureCheck({ sharing, check, mayCheck, image }),
     read,
-    /** While they still say it: already a question of its own. */
-    alone: (speech: Utterance) =>
-      soundsLikeRequest(speech.text) && !parent(speech, read(speech)),
+    /** Too late to go with it, so it has to be seen. */
+    adds: (speech: Utterance) => pressedBefore(speech) === "begun",
+    /** While they still say it: already a question of its own, behind what was set up for it. */
+    opens: (speech: Utterance) => {
+      if (!soundsLikeRequest(speech.text)) return null;
+      const before = parent(speech, read(speech));
+      const own = !before || before === topics.setUp(speech);
+      return own ? { setUp: before?.speech.text ?? "" } : null;
+    },
     /** A request, or the rest of one still open: no check has to confirm it. */
     plain: (speech: Utterance, intent: Intent) =>
       plainRequest(intent, speech, !!parent(speech, intent)),
@@ -151,25 +184,22 @@ function pictureCheck({
   sharing,
   check,
   mayCheck,
-}: {
+  image,
+}: Pick<ThreadOptions, "image"> & {
   sharing: ReturnType<typeof shareCue>;
-  check: (
-    said: Pick<Said, "speech" | "signal">,
-    options: ThreadOptions,
-  ) => Promise<Intent>;
-  mayCheck: (options: ThreadOptions) => boolean;
+  check: (said: Pick<Said, "speech" | "signal">) => Promise<Intent>;
+  mayCheck: () => boolean;
 }) {
   let over = new AbortController();
   return {
-    async look(card: string, next: Question, options: ThreadOptions) {
-      const { image } = options;
+    async look(card: string, next: Question) {
       if (next.visual || !sharing.active() || !image.canLook()) return;
-      if (!mayCheck(options)) return;
+      if (!mayCheck()) return;
       const signal = AbortSignal.any([
         AbortSignal.timeout(CHECK_MS),
         over.signal,
       ]);
-      const { visual } = await check({ speech: next, signal }, options);
+      const { visual } = await check({ speech: next, signal });
       if (visual) image.attach(card, { ...next, visual });
     },
     stop() {

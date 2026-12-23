@@ -2,8 +2,9 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { RoundFacts } from "../schedule/round-facts";
-import { AccessNeeded } from "../settings/privacy-access";
+import { MicrophoneRefused } from "../settings/privacy-access";
 import { SetupNeeded } from "../settings/setup-needed";
+import { askForSound } from "../transcription/audio-sample";
 import { CallType } from "./call-details";
 import { audioLabel } from "./call-setup";
 import { CheckOffer } from "./check-offer";
@@ -43,8 +44,8 @@ export function PrepBar(
       </div>
       {nav.active ? null : (
         <>
-          <SetupNeeded interview={draft.interview} />
-          <AccessNeeded settings={settings} />
+          <SetupNeeded interview={draft.interview} ask={askForSound} />
+          <MicrophoneRefused settings={settings} />
           <CheckOffer settings={settings} />
         </>
       )}

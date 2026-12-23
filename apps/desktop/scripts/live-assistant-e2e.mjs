@@ -578,7 +578,8 @@ async function mainFlow() {
     await mic.click();
     await until("mic on", state, (s) => s.settings.capture.microphone);
     step("choose call audio sources", true);
-    await win.getByRole("button", { name: "Start call" }).click();
+    // Without the call's sound the button says so.
+    await win.getByRole("button", { name: /^Start (?:call|without)/ }).click();
     await win.getByRole("button", { name: "Agree and start" }).click();
     await until("call start", state, (s) => s.session?.status === "active");
     step("start", {

@@ -5,6 +5,8 @@ import { Dialog } from "@renderer/components/ui/dialog";
 export function FirstCall(props: {
   /** Settings → Questions → Check unclear questions. */
   checks: boolean;
+  /** Settings → Send what I say, for this type of call. */
+  ownSpeech: boolean;
   close: () => void;
   agree: () => void;
 }) {
@@ -28,6 +30,11 @@ export function FirstCall(props: {
         <li>
           To answer, your AI provider receives that text, your notes for the
           call, and any pictures you send or allow.
+        </li>
+        <li>
+          {props.ownSpeech
+            ? "It also gets what you say in this type of call. Settings → AI model turns this off."
+            : "It doesn’t get what you say in this type of call, unless you turn that on in Settings → AI model."}
         </li>
         {props.checks ? (
           <li>

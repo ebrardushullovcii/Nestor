@@ -44,6 +44,14 @@ export function holds(text: string, question: string) {
   return Math.min(...changes(from, to)) <= from.length / 4;
 }
 
+/** It has exactly that question in it, however its numbers are written by now. */
+export function says(text: string, question: string) {
+  const [all, part] = [text, question].map((words) =>
+    lettersOfAll(words.trim().split(/\s+/)).join(""),
+  ) as [string, string];
+  return all.includes(part);
+}
+
 /**
  * How many of `words` say what `asked` said. The final words can differ from the
  * ones that were on screen when it was asked, so this is the closest match.

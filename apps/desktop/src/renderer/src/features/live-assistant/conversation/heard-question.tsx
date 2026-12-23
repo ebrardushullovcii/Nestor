@@ -1,47 +1,24 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useState, type ReactNode } from "react";
 import { Bubble, BubbleContent } from "@renderer/components/ui/bubble";
 import { Button } from "@renderer/components/ui/button";
 import { Message } from "@renderer/components/ui/message";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { formatTime } from "@renderer/lib/format-date";
+import type { QuestionRoom } from "./answer-room";
+import { CutText, OneLine, useCut } from "./cut-text";
 
-/** Whether some of the text is above the box's edge, checked again as either changes. */
-function useClipped(text: RefObject<HTMLSpanElement | null>, shown: string) {
-  const [clipped, setClipped] = useState(false);
-  useLayoutEffect(() => {
-    const node = text.current;
-    const box = node?.parentElement;
-    if (!node || !box) return;
-    const measure = () => setClipped(node.offsetHeight > box.clientHeight + 2);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [text, shown]);
-  return clipped;
-}
-
-/**
- * They ask at the end, so a long set-up is cut at its start. One line in a
- * short popup, so the answer stays readable.
- */
+/** As much of it as there is room for, from its beginning. Opened, the rest scrolls in here. */
 function Words(props: {
-  inner: RefObject<HTMLSpanElement | null>;
+  cut: ReturnType<typeof useCut>;
   text: string;
   open: boolean;
-  clipped: boolean;
+  /** Its height follows the room. */
+  fitted: boolean;
   waiting: boolean | undefined;
 }) {
-  const cut = "max-h-[3lh] justify-end overflow-hidden popup-short:max-h-[1lh]";
+  const { words, end } = props.cut;
   return (
     <span
       className={cn(
@@ -51,15 +28,22 @@ function Words(props: {
           "text-base leading-6 font-semibold text-foreground popup-small:text-sm popup-small:leading-5.5 popup-short:leading-5",
       )}
     >
-      {props.clipped && !props.open ? <span aria-hidden>…&nbsp;</span> : null}
-      <span
-        className={cn(
-          "flex min-w-0 flex-1 flex-col whitespace-pre-wrap",
-          props.open ? "max-h-40 overflow-y-auto" : cut,
-        )}
-      >
-        <span ref={props.inner}>{props.text}</span>
-      </span>
+      <CutText
+        words={words}
+        end={props.open ? null : end}
+        text={props.text}
+        className={
+          props.open
+            ? cn(
+                "overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]",
+                !props.fitted && "max-h-40",
+              )
+            : cn(
+                "overflow-hidden",
+                !props.fitted && "max-h-[3lh] popup-short:max-h-[1lh]",
+              )
+        }
+      />
     </span>
   );
 }
@@ -72,8 +56,11 @@ type Question = {
   text: string;
   /** Not answered yet. */
   waiting?: boolean;
-  /** One line until it is opened. What is `group-data-brief/heard:hidden` waits too. */
-  brief?: boolean;
+  /**
+   * While it waits. Brief, it is one line until it is opened, and what is
+   * `group-data-brief/heard:hidden` waits too.
+   */
+  room?: QuestionRoom;
   /** Buttons at the end of the label's row. */
   aside?: ReactNode;
   children?: ReactNode;
@@ -82,7 +69,7 @@ type Question = {
 const about = ({ label, note, at }: Question) =>
   [label, note, formatTime(at)].filter(Boolean).join(" · ");
 
-/** The question in one line, by its end like above. Pressed, it opens. */
+/** The question in one line. Pressed, it opens. */
 function Line({ question, open }: { question: Question; open: () => void }) {
   return (
     <HintTip content={"Show the whole question · " + about(question)}>
@@ -94,9 +81,7 @@ function Line({ question, open }: { question: Question; open: () => void }) {
         className="-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 font-semibold text-foreground hover:bg-primary/10 active:bg-primary/10"
         onClick={open}
       >
-        <span dir="rtl" className="min-w-0 truncate">
-          <bdi dir="ltr">{question.text}</bdi>
-        </span>
+        <OneLine text={question.text} />
         <ChevronDown className="size-3.5 popup-small:hidden" />
       </Button>
     </HintTip>
@@ -161,11 +146,11 @@ function LabelRow(props: {
  * is answered; while it waits, the first thing to see.
  */
 export function HeardQuestion(props: Question) {
-  const words = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
-  const line = !!props.brief && !open;
+  const { room } = props;
+  const line = !!room?.brief && !open;
   const text = line ? "" : props.text;
-  const clipped = useClipped(words, text);
+  const cut = useCut(text, room && (open ? room.opened : room.tall));
   return (
     <Message data-asked-by="heard">
       <Bubble
@@ -181,17 +166,17 @@ export function HeardQuestion(props: Question) {
           ) : (
             <LabelRow
               question={props}
-              long={clipped || open}
+              long={cut.end !== null || open}
               open={open}
               setOpen={setOpen}
             />
           )}
           {text ? (
             <Words
-              inner={words}
+              cut={cut}
               text={text}
               open={open}
-              clipped={clipped}
+              fitted={!!room}
               waiting={props.waiting}
             />
           ) : null}

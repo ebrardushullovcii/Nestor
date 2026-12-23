@@ -21,8 +21,9 @@ interface FinderEvents extends SourceEvents {
  * again. The browser, the windows and the source only report, and the ways to
  * connect a meeting are tried when this says so.
  *
- * By itself it connects only the meeting the call already had. Any other takes
- * a press, and with several open the person chooses.
+ * By itself it connects only a meeting they said yes to: the one the call
+ * already had, or for certain the same in the call before. Any other takes a
+ * press, and with several open the person chooses.
  */
 export class MeetingFinder {
   readonly source: MeetingSource;
@@ -116,6 +117,7 @@ export class MeetingFinder {
     this.stop();
     this.settle();
     this.line.close();
+    this.ways.remember(this.source.known, this.dismissed);
     this.dismissed = false;
     this.source.clear();
   }
@@ -163,8 +165,7 @@ export class MeetingFinder {
       if (current() && this.failed?.open !== open) this.failed = undefined;
       if (!current()) return;
       if (this.returns) await this.comeBack(current);
-      else if (await ways.tabInstead(current)) return;
-      else if (source.failing) await source.check();
+      else if (await ways.byItself(this.dismissed, current)) return;
       if (!current() || !this.asks) return;
       const found = await this.meetings.offer(source.known);
       if (current()) this.found = found;

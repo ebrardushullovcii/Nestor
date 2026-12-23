@@ -1,9 +1,10 @@
-import { LIVE_CONTEXT_LIMIT } from "@nestor/contracts";
+import { LIVE_CONTEXT_LIMIT, LiveSendsOwnSpeech } from "@nestor/contracts";
 import { AudioLines } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
 import { answerRoute } from "../settings/answer-route";
+import { startLabel, useSetupNeeded } from "../settings/setup-needed";
 import { SentApplication } from "../prep/sent-application";
 import { PrepTools } from "../prep/preparation-tools";
 import { JoinMeeting } from "../schedule/meeting-place";
@@ -18,6 +19,7 @@ type Call = ReturnType<typeof useStart>;
 
 function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
   const { draft, entry, nav } = workspace;
+  const needed = useSetupNeeded(draft.interview);
   return (
     <RoundHeader
       company={draft.job?.company}
@@ -26,9 +28,14 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
       <div className="flex shrink-0 items-center gap-2">
         <JoinMeeting place={entry?.place ?? null} />
         {!nav.active ? (
-          <Button size="sm" onClick={call.start} pending={call.pending}>
+          <Button
+            size="sm"
+            variant={needed ? "outline" : "primary"}
+            onClick={call.start}
+            pending={call.pending}
+          >
             <AudioLines />
-            Start call
+            {startLabel(needed)}
           </Button>
         ) : null}
       </div>
@@ -115,6 +122,10 @@ export function StartCallForm(props: FormProps) {
       </PrepArea>
       {call.asking ? (
         <FirstCall
+          ownSpeech={LiveSendsOwnSpeech(props.settings, {
+            linked,
+            interview: draft.interview,
+          })}
           checks={props.settings.questions.checkUnclear === "on"}
           close={() => call.ask(false)}
           agree={call.run}

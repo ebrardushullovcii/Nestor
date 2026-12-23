@@ -76,6 +76,12 @@ export type LiveTurnStatus =
  */
 export const LIVE_NO_ANSWER_MARKER = "NO_ANSWER:";
 
+/** How a failure ends when the company refused the key. */
+export const LIVE_KEY_REFUSED =
+  "refused the key. Check it under AI model in settings.";
+/** Why nothing was asked: no company with a key is chosen. */
+export const LIVE_NO_AI = "No AI is set up for this yet.";
+
 export const LIVE_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 
 /** What is kept about an image after its turn: never the bytes. */

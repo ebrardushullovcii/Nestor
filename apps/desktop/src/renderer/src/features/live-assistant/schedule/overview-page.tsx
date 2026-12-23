@@ -12,8 +12,9 @@ import {
 } from "@renderer/components/ui/empty";
 import type { JobNavigation } from "../sidebar/job-list";
 import { LoadingNote } from "../shell/loading-note";
-import { SetupNeeded } from "../settings/setup-needed";
+import { SetupNeeded, useSetupNeeded } from "../settings/setup-needed";
 import { callType } from "../setup/call-type";
+import { askForSound } from "../transcription/audio-sample";
 import { CallAttention } from "./call-attention";
 import { MonthNumbers } from "./month-numbers";
 import { NextInterview } from "./next-interview";
@@ -54,6 +55,7 @@ function useOverview(version: number, today: number) {
 }
 
 function FirstTime({ start }: { start: () => void }) {
+  const needed = useSetupNeeded();
   return (
     <Empty>
       <EmptyHeader>
@@ -68,7 +70,7 @@ function FirstTime({ start }: { start: () => void }) {
           you add in Job Finder show up here.
         </EmptyDescription>
       </EmptyHeader>
-      <Button onClick={start}>
+      <Button variant={needed ? "outline" : "primary"} onClick={start}>
         <Plus />
         New call
       </Button>
@@ -122,7 +124,7 @@ function OverviewBody({
   if (!entries.length && !thisMonth && nothingYet(overview))
     return (
       <>
-        <SetupNeeded />
+        <SetupNeeded ask={askForSound} />
         <FirstTime start={() => nav.open()} />
       </>
     );
@@ -130,7 +132,10 @@ function OverviewBody({
   const waiting = entries.filter(({ dueAt }) => !dueAt);
   return (
     <>
-      <SetupNeeded interview={top[0] && callType(top[0].round)} />
+      <SetupNeeded
+        interview={top[0] && callType(top[0].round)}
+        ask={askForSound}
+      />
       {top.map((entry, index) => (
         <NextInterview
           key={entryKey(entry)}

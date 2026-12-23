@@ -109,6 +109,7 @@ function heldAnswer(
       others.giveUp();
       toCard();
     },
+    toCard,
     release,
     talking: (active: boolean) => {
       talking = active ? talking || services.clock() : 0;
@@ -134,11 +135,8 @@ export function autoAnswer(services: LiveServices, options: Options) {
   const prepare = preparing({ ...options, services });
   /** `joins`: the place of the question it was added to. */
   let early: (Prepared & { joins: string | undefined }) | undefined;
-  const { current, others, hold, giveUp, release, talking, now } = heldAnswer(
-    services,
-    prepare,
-    options,
-  );
+  const { current, others, hold, giveUp, toCard, release, talking, now } =
+    heldAnswer(services, prepare, options);
   /** The question it goes on with, while nobody has seen an answer to that. */
   function heldFor({ text }: Question) {
     const held = current();
@@ -203,6 +201,7 @@ export function autoAnswer(services: LiveServices, options: Options) {
     dropEarly,
     talking,
     wentOut: others.wentOut,
+    pressed: others.pressed,
     now,
     giveUp,
     clear,
@@ -210,6 +209,13 @@ export function autoAnswer(services: LiveServices, options: Options) {
     taken: (question: Question) => {
       dropEarly();
       if (current()?.question === question) release();
+    },
+    /** The person stopped what they saw coming. */
+    halt(stopped: (one: Prepared) => boolean) {
+      if (early && stopped(early)) dropEarly();
+      const held = current();
+      if (held && stopped(held)) toCard();
+      others.stopped(stopped).forEach(options.toCard);
     },
     /** Also the one the person asked for. */
     stop: () => {

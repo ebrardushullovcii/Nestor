@@ -17,6 +17,7 @@ import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
 import { CallLeaveGuard } from "./session/call-leave-guard";
 
+import { ProviderDialog } from "./models/provider-dialog";
 import { SettingsScreen } from "./settings/settings-screen";
 import { LiveAssistantHeader } from "./shell/live-assistant-header";
 import { WorkspaceNavigation } from "./sidebar/workspace-navigation";
@@ -97,6 +98,7 @@ function Workspace(props: WorkspaceProps) {
         conflicts={view.status.hotkeyConflicts}
         edit={() => settings("shortcuts")}
       />
+      <ProviderDialog />
     </>
   );
 }

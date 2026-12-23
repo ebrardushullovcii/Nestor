@@ -2,13 +2,14 @@ import {
   asksBefore,
   leftOpen,
   soundsLikeRequest,
+  wholeBefore,
 } from "../transcription/phrase-end";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 import type { Intent } from "./question-intent";
 import type { Question, Topic } from "./topic-list";
 
 /** Said in the same breath as the question before it, whatever it is. */
-const SAME_BREATH_MS = 3000;
+export const SAME_BREATH_MS = 3000;
 /** A sentence cut off this soon after a question is still about it. */
 const CUT_OFF_MS = 8000;
 
@@ -104,3 +105,7 @@ export function belongs(topic: Topic, speech: Utterance, on: Intent & Between) {
   // Only words that change the task reach a person who is already answering.
   return adds || (!answering && saidWithIt(topic, speech, on));
 }
+
+/** They broke off, and nothing before that was already a whole question, or whole and more for the one that was asked. */
+export const cutOff = ({ kind }: Intent, { text, rest }: Utterance) =>
+  kind === "wait" && !(rest?.asked ? wholeBefore(text) : asksBefore(text));

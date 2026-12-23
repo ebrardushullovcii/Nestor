@@ -10,7 +10,6 @@ import type { SessionController } from "../session/session-controller";
 import type { interviewCoach } from "./call-coach";
 import type { createMeetingSummaries } from "../review/meeting-summaries";
 import type { callPipelines } from "../call-pipelines";
-import { runAnswerAction } from "../answering/answer-actions";
 export function coaching({
   services,
   session,
@@ -82,11 +81,6 @@ export function coaching({
       interviews.reflect(LiveReflectionSchema.parse(input));
       services.emit({ type: "history" });
     },
-    answerAction: (input) =>
-      runAnswerAction(input, session, {
-        services,
-        answers: pipelines.answers,
-        again: pipelines.flow.again,
-      }),
+    answerAction: pipelines.act,
   };
 }

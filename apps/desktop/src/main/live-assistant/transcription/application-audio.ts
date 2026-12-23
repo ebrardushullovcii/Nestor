@@ -15,7 +15,8 @@ import { plainFailure, type LiveAssistant } from "@nestor/live-assistant";
 import { app, type WebContents } from "electron";
 import path from "node:path";
 import type { MeetingWindow } from "../meeting/meeting-window";
-import { isWorkspace } from "../event-broadcast";
+import { isWorkspace } from "../window-protection";
+import type { PrivacyAccess } from "./privacy-access";
 import { applicationStream } from "./application-stream";
 
 function binary() {
@@ -73,6 +74,7 @@ export function finishApplication(sessionId: string) {
 interface AudioHost {
   core: LiveAssistant;
   meeting: Pick<MeetingWindow, "listenAudio">;
+  access: Pick<PrivacyAccess, "asked">;
 }
 
 function selectedHelper(input: LiveApplicationCapture) {
@@ -89,7 +91,7 @@ function selectedHelper(input: LiveApplicationCapture) {
 }
 
 export function startApplication(
-  { core, meeting }: AudioHost,
+  { core, meeting, access }: AudioHost,
   sender: WebContents,
   input: LiveApplicationCapture,
 ) {
@@ -98,6 +100,7 @@ export function startApplication(
   if (!isWorkspace(sender) || !matches(input, state))
     throw new Error("Check the selected call app and try again.");
   running.get(sender)?.stop();
+  if (helper) access.asked();
   const { token, sessionId } = input;
   let release: (() => void) | undefined;
   const active = () => running.get(sender)?.stop === stop;

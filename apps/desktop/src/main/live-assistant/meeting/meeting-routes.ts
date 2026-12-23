@@ -11,7 +11,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import type { LiveAssistantHost } from "../live-assistant-host";
 import { captureScreen } from "./screen-capture";
 
-type Host = Pick<LiveAssistantHost, "core" | "meeting" | "popup">;
+type Host = Pick<LiveAssistantHost, "access" | "core" | "meeting" | "popup">;
 
 /** Choosing the meeting and the pictures taken from it. */
 export const meetingRoutes = {
@@ -19,7 +19,7 @@ export const meetingRoutes = {
     core.suggestionPicture(LiveSuggestionPictureInputSchema.parse(input)),
   /** The detached strip has no chat box, so its picture goes to the popup's. */
   addScreenshot: async (
-    { popup }: Host,
+    { access, popup }: Host,
     _input: unknown,
     { sender }: IpcMainInvokeEvent,
   ) => {
@@ -29,6 +29,7 @@ export const meetingRoutes = {
     };
     tell({ type: "problem", message: null });
     try {
+      access.asked();
       const image = await captureScreen(popup.bounds());
       tell({ type: "draft-image", image });
     } catch (error) {

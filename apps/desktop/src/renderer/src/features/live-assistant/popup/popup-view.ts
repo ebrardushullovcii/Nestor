@@ -1,7 +1,7 @@
 import { cva } from "class-variance-authority";
 import type { CSSProperties } from "react";
 import type { LivePopupCommand, LivePopupView } from "@nestor/contracts";
-import { failureText } from "../shell/attempt";
+import { failureText } from "../shell/failure-text";
 
 /** A slim column of icons: beside the answers, or a window of its own. */
 export const toolbarVariants = cva(

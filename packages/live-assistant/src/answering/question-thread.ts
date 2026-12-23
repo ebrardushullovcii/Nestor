@@ -6,10 +6,9 @@ import type { CurrentQuestion } from "./current-question";
 import { earlyCards, type EarlyCard } from "./early-cards";
 import type { Intent } from "./question-intent";
 import { questionMeaning, type ThreadOptions } from "./question-meaning";
-import { combine } from "./joined-words";
-import { questionTopics } from "./question-topics";
+import { combine, cutOff } from "./joined-words";
+import { questionTopics, setUpBehind } from "./question-topics";
 import type { Question, Topic } from "./topic-list";
-import { asksBefore, wholeBefore } from "../transcription/phrase-end";
 import { speechQueue, type Said } from "./speech-queue";
 import { isLate } from "./suggestions";
 
@@ -20,16 +19,15 @@ interface Meanings {
 
 /** Turns what they say into questions: answers in Automatic, cards otherwise. */
 export function questionThread(services: LiveServices, options: ThreadOptions) {
-  const { image } = options;
-  const { auto } = image;
+  const { auto } = options.image;
   const topics = questionTopics(services, options.own, options.changed);
-  const words = questionMeaning(services, auto, topics);
+  const words = questionMeaning(services, options, topics);
   const cards = questionCards(services, options, { topics, words });
   const { automatic, manual, early } = cards;
 
   function read({ speech }: Pick<Said, "speech">) {
     words.sharing.hear(speech.text);
-    image.heard(speech);
+    options.image.heard(speech);
     return words.read(speech);
   }
   function start(said: Said) {
@@ -41,19 +39,26 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
         const known = words.read(said.speech);
         return words.plain(said.speech, known) ? known : verdict;
       });
-    if (!words.plain(speech, intent) && words.mayCheck(options))
-      return void words.check(said, options).then(decide);
+    if (!words.plain(speech, intent) && words.mayCheck())
+      return void words.check(said).then(decide);
     decide(intent);
-    if (automatic(speech) && /new|continue/.test(intent.kind))
+    const answers = automatic(speech) && /new|continue/.test(intent.kind);
+    if (answers && !topics.isStopped(speech, words.parent(speech, intent)))
       auto.prepare(words.question(speech, intent));
   }
   const queue = speechQueue({
     start,
     /** Waiting for silence would only delay a card; it can still grow. */
     early(speech, intent) {
-      if (!automatic(speech) && !manual()) early.show(speech, intent);
+      const adds = options.press().canGrow(words.question(speech, intent));
+      if (!automatic(speech) && !manual() && !adds) early.show(speech, intent);
     },
-    decided: deciding({ topics, words, ...cards }),
+    decided: deciding({
+      topics,
+      words,
+      grow: (next) => options.press().grow(next),
+      ...cards,
+    }),
     changed: auto.dropEarly,
     busy(active) {
       auto.talking(active);
@@ -68,7 +73,8 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
       // What they said before it can still be at the check.
       auto.expect();
     },
-    alone: words.alone,
+    opens: words.opens,
+    adds: words.adds,
     early: early.current,
     held: auto.unseen,
     waiting: () => topics.waiting(services.clock()),
@@ -94,10 +100,6 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
   };
 }
 
-/** They broke off, and nothing before that was already a whole question, or whole and more for the one that was asked. */
-const cutOff = ({ kind }: Intent, { text, rest }: Utterance) =>
-  kind === "wait" && !(rest?.asked ? wholeBefore(text) : asksBefore(text));
-
 /** What becomes of words once it is known what they mean. */
 function deciding({
   topics,
@@ -105,10 +107,15 @@ function deciding({
   early,
   manual,
   present,
-}: Meanings & ReturnType<typeof questionCards>) {
+  grow,
+}: Meanings &
+  ReturnType<typeof questionCards> & {
+    /** False when no press can take it any more. */
+    readonly grow: (next: Question) => boolean;
+  }) {
   /** Manual shows no new card, but one that is there still grows. */
-  const place = (next: Question, card: string | undefined) =>
-    manual() && !card ? undefined : present(next, card);
+  const place = (next: Question, card: string | undefined, asks: boolean) =>
+    manual() && !card ? undefined : present(next, card, asks);
   /** A person looks at it first. */
   const doubtful = ({ unclear, mixed, rest }: Utterance) =>
     !manual() && !rest?.asked && !!(unclear ?? mixed);
@@ -126,15 +133,21 @@ function deciding({
     { topic, waits }: { topic: Topic | null; waits: boolean },
   ) {
     const next = words.joined(speech, intent, topic);
+    // Its press asks all of it now, and keeps it.
+    if (!waits && grow(next)) return early.drop(speech);
+    const stopped = topics.isStopped(speech, topic);
     const card = waits
       ? topic?.card
-      : (early.finish(speech, next, topic) ?? place(next, topic?.card));
+      : (early.finish(speech, next, topic) ??
+        place(next, topic?.card, stopped));
     topics.remember(
       next,
       {
         card,
+        stopped,
         sent: !waits && !card && !manual(),
         incomplete: intent.kind === "wait",
+        setUp: setUpBehind(topic, speech, intent),
       },
       topic,
     );
@@ -146,7 +159,7 @@ function deciding({
     const alone = !topic && doubtful(speech);
     if (nothing || waits || alone) early.drop(speech);
     if (nothing) return;
-    if (alone) present(combine(speech, intent, null), undefined);
+    if (alone) present(combine(speech, intent, null), undefined, true);
     else keep(speech, intent, { topic, waits });
   };
 }
@@ -160,6 +173,8 @@ function afterwards(
   return {
     /** The automatic answer became a card for the person to send. */
     toCard: topics.restore,
+    stopped: topics.stopped,
+    addsToStopped: topics.addsToStopped,
     /** It went out: what follows belongs to that answer. */
     asked: (card: string | undefined, whole?: Question) => {
       const shown = early.take(card);
@@ -219,13 +234,14 @@ function questionCards(
       return image.card({ ...next, visual: false }, card);
     const id = image.card(next, card);
     if (over) topics.restore(over, id);
-    void words.look(id, next, options);
+    void words.look(id, next);
     return id;
   }
-  function present(next: Question, card: string | undefined) {
+  /** `asks`: only when the person does. */
+  function present(next: Question, card: string | undefined, asks: boolean) {
     const { unclear, mixed } = next;
     // Maybe another language or two voices at once: a person looks first.
-    if (automatic(next) && !unclear && !mixed) {
+    if (automatic(next) && !unclear && !mixed && !asks) {
       // The answer takes the card's place, for a question the person has seen.
       if (card) image.withdraw(card);
       image.auto.accept(card ? { ...next, plain: true } : next);

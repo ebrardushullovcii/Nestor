@@ -2,10 +2,13 @@ import type { LiveSuggestion } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { OwnSpeech } from "../transcription/own-speech";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
-import { asksBefore } from "../transcription/phrase-end";
+import { asksBefore, leftOpen } from "../transcription/phrase-end";
+import type { Intent } from "./question-intent";
+import { combine, cutOff } from "./joined-words";
 import { samePhrase } from "./asked-phrases";
 import { ANSWERED_WORDS, OLD_MS, onceOlder } from "./suggestions";
-import { topicList, type Question, type Topic } from "./topic-list";
+import { topicList, sourcesOf, type Question, type Topic } from "./topic-list";
+import { askedTopics } from "./asked-topics";
 
 /** "Let me see." is a reply. An "mhm" or "right, okay" counts no words at all. */
 const REPLY_WORDS = 3;
@@ -21,23 +24,6 @@ const UNFINISHED_MS = 60_000;
 const waitsFor = (since: Topic["since"]) => (since ? OLD_MS : UNFINISHED_MS);
 
 type Topics = ReturnType<typeof topicList>;
-
-const newestOf = (topic: Topic): Topic =>
-  topic.follower ? newestOf(topic.follower) : topic;
-
-/** Whose words it has, and from which phrases. */
-const sourcesOf = (speech: Utterance, within: readonly (Topic | null)[]) => ({
-  speakers: [
-    ...new Set([
-      speech.speakerName,
-      ...within.flatMap((topic) => topic?.speakers ?? []),
-    ]),
-  ],
-  phrases: [
-    speech.utteranceId,
-    ...within.flatMap((topic) => topic?.phrases ?? []),
-  ],
-});
 
 /** What they add to a question doesn't undo that the person replied to it. */
 const askedSince =
@@ -59,6 +45,7 @@ export function questionTopics(
 ) {
   const topics = topicList();
   const sinceOf = askedSince(own);
+  const asked = askedTopics(topics, sinceOf);
   function lapses({ speech, since }: Pick<Topic, "speech" | "since">) {
     onceOlder(services, { ...speech, than: waitsFor(since) }, lapsed);
   }
@@ -85,6 +72,13 @@ export function questionTopics(
         ? topic
         : null;
     },
+    /** The set-up behind an older question, until the person is answering that. */
+    setUp(speech: Utterance) {
+      const setUp = topics.of(speech)?.setUp?.topic;
+      if (!setUp) return null;
+      const said = own.words(setUp.speech.heardAt, speech.startedAt);
+      return said >= ANSWERING_WORDS ? null : setUp;
+    },
     /** Theirs, not asked yet and not finished on a card. */
     waiting(now: number) {
       const topic = topics.newest();
@@ -96,18 +90,57 @@ export function questionTopics(
     },
     remember(
       speech: Question,
-      { card, sent = false, incomplete = false }: Partial<Topic> = {},
+      {
+        card,
+        stopped,
+        setUp,
+        sent = false,
+        incomplete = false,
+      }: Partial<Topic> = {},
       joined: Topic | null = null,
     ) {
       const sources = sourcesOf(speech, [joined]);
       const since = sinceOf(speech, incomplete, joined);
-      topics.add({ speech, ...sources, card, sent, incomplete, since }, [
-        joined,
-      ]);
+      const topic = { speech, ...sources, card, sent, incomplete, since };
+      topics.add({ ...topic, stopped, setUp }, [joined]);
       lapses({ speech, since });
     },
+    ...asked,
     ...answered(topics, { sinceOf, lapses }),
+    clear() {
+      topics.remove(topics.all());
+      asked.forget();
+    },
   };
+}
+
+/** Without the question that was asked in the same phrase. */
+function withoutRest(speech: Utterance): Utterance {
+  const words = { ...speech };
+  delete words.rest;
+  return words;
+}
+
+/** Words that wait for a question, said behind one that was whole already. */
+export function setUpBehind(
+  topic: Topic | null,
+  speech: Utterance,
+  intent: Intent,
+): Topic["setUp"] {
+  if (!topic || !cutOff(intent, speech)) return undefined;
+  const { since, setUp } = topic;
+  if (!since || leftOpen(speech.text)) return setUp;
+  const before = setUp?.topic ?? null;
+  const words = withoutRest(speech);
+  const next: Topic = {
+    speech: combine(words, intent, before),
+    ...sourcesOf(speech, [before]),
+    card: undefined,
+    sent: false,
+    incomplete: true,
+    since: undefined,
+  };
+  return { topic: next, behind: setUp?.behind ?? topic.speech };
 }
 
 /** What becomes of a question once the person deals with it. */
@@ -126,44 +159,14 @@ function answered(
   return {
     /** The question on this card. */
     on: (card: string | undefined) => on(card)?.speech,
-    /** On its way out. It keeps its card until it is. */
-    asked(speech: Question, card: string | undefined) {
-      const within = topics
-        .all()
-        .filter((topic) => speech.text.includes(topic.speech.text));
-      const sources = sourcesOf(speech, within);
-      const first = within.findLast(({ since }) => since);
-      const since = sinceOf(speech, false, first);
-      const topic = topics.add(
-        { speech, ...sources, card, sent: true, incomplete: false, since },
-        within,
-      );
-      return {
-        topic,
-        /** They added to it, or it was asked with more: the newer one has all of it. */
-        followed: () => !!topic.follower,
-        accepted: () => {
-          topic.card = undefined;
-        },
-        /** It couldn't go out. Returns what waits for a card again: it, or the newer one with its words. */
-        back: () => {
-          topic.sent = false;
-          const now = newestOf(topic);
-          if (now.dismissed) return;
-          return now === topic || !(now.sent || now.card) ? now : undefined;
-        },
-      };
-    },
     /** The rest of its phrase, too little to be asked again. */
     completed: (speech: Utterance, text: string) => {
       const topic = topics.all().find((t) => samePhrase(t.speech, speech));
       if (topic) topic.speech = { ...topic.speech, text };
     },
     /** Its answer became this card. */
-    restore: ({ utteranceId }: Question, card: string) => {
-      const topic = topics
-        .all()
-        .find(({ phrases }) => phrases.includes(utteranceId));
+    restore: (question: Question, card: string) => {
+      const topic = topics.sent(question.text);
       if (topic) Object.assign(topic, { card, sent: false });
     },
     /** What was never on the card stays, read on its own. */
@@ -171,7 +174,7 @@ function answered(
       { id, text }: Pick<LiveSuggestion, "id" | "text">,
       alone: (speech: Question) => Question,
     ) => {
-      const over = topics.all().filter((topic) => topic.card === id);
+      const over = topics.onCard(id);
       const more = over.find(({ speech }) => speech.text.startsWith(text));
       const left = more?.speech.text.slice(text.length).trim();
       for (const topic of over) topic.dismissed = true;
@@ -188,6 +191,5 @@ function answered(
       topics.remove(over, more, rest);
       lapses(rest);
     },
-    clear: () => topics.remove(topics.all()),
   };
 }

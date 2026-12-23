@@ -7,18 +7,20 @@ import type {
 } from "@nestor/contracts";
 import { isoAt, type LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
-import { failedRequests } from "./answer-actions";
+import type { failedRequests } from "./answer-actions";
+import { says } from "./asked-words";
 import { answerRun, type AnswerRun } from "./answer-run";
-import { answersBeingWritten } from "./answers-being-written";
+import { answersOnScreen, type ScreenDeps } from "./answers-on-screen";
 import { createCallHistory } from "./call-history";
 import { answerTask } from "./stream-text";
-import { turnImages } from "./turn-images";
 import type { AnswerAsk, CallHistory } from "./turn-prompt";
 
 export type { AnswerAsk } from "./turn-prompt";
 
 export interface AnswerPipeline {
   readonly retry: ReturnType<typeof failedRequests>;
+  /** What failed without internet waits for the person again. */
+  readonly stayOffline: () => void;
   readonly images: (turnId: string) => readonly LiveImageInput[];
   readonly textProblem: () => string | undefined;
   /** The answer as it will begin, or null when it can't be asked. */
@@ -37,6 +39,16 @@ export interface AnswerPipeline {
   readonly replace: (ask: Pick<AnswerAsk, "question" | "about">) => void;
   /** Asks at once but shows nothing until `show`. Throws when no model is set up. */
   readonly draft: (ask: AnswerAsk) => AnswerRun;
+  /** What an answer on screen was asked with, while it has no word yet. */
+  readonly waiting: (turnId: string) => AnswerAsk | null;
+  /** Words of an answer to one of these questions came since they asked it, or one is being written. */
+  readonly answered: (
+    turn: LiveTurn,
+    asked: readonly string[],
+    since: string,
+  ) => boolean;
+  /** The person stopped this one, if it is being written. Returns it as it is now. */
+  readonly stop: (turnId: string | undefined) => LiveTurn | undefined;
   /** The call ended. */
   readonly cancel: () => void;
   /** What live answers send; also asked for a summary by hand. */
@@ -51,13 +63,16 @@ interface Sent {
   readonly accepted: () => void;
 }
 
-interface PipelineDeps {
+interface PipelineDeps extends ScreenDeps {
   readonly session: SessionController;
   readonly model: (task: LiveModelTask) => LiveAnswerModel | null;
   readonly unavailable: (task: LiveModelTask) => string;
   /** The question with the rest of its sentence, once that is over. */
   readonly inFull: (question: string) => string;
 }
+
+/** Answers back in which a question can still be the one they ask now. */
+const LATELY = 20;
 
 function newTurn(
   services: LiveServices,
@@ -99,10 +114,9 @@ export function createAnswerPipeline(
   deps: PipelineDeps,
 ): AnswerPipeline {
   const { session } = deps;
-  const retry = failedRequests();
   const history = createCallHistory();
-  const images = turnImages();
-  const written = answersBeingWritten();
+  const shown = answersOnScreen(services, deps);
+  const { retry, written } = shown;
 
   function draft(ask: AnswerAsk, since?: number): AnswerRun {
     const open = session.current();
@@ -120,18 +134,8 @@ export function createAnswerPipeline(
         session,
         history,
         inFull: deps.inFull,
-        shown(shown) {
-          services.store.insertTurn(shown);
-          images.keep(shown.id, ask.images);
-          written.add({ run, turn: shown, ask, version });
-          services.emit({ type: "turn", turn: shown });
-        },
-        finished(done) {
-          written.over(done, run);
-          retry.remember(done, ask, version);
-          services.store.finishTurn(done);
-          services.emit({ type: "turn", turn: done });
-        },
+        began: deps.changed,
+        ...shown.hooks({ ask, version, model }, () => run),
       },
     );
     return run;
@@ -147,36 +151,49 @@ export function createAnswerPipeline(
 
   return {
     retry,
-    images: images.read,
+    stayOffline: shown.stayOffline,
+    images: shown.images,
     textProblem: () => textProblem(deps),
     draft,
-    preview(ask) {
-      const open = session.current();
-      const model = open && deps.model(answerTask(ask, open));
-      return open && model ? newTurn(services, open, { ask, model }) : null;
-    },
+    preview: (ask) => preview(services, deps, ask),
     read: written.read,
     writing: written.newest,
+    waiting: (turnId) => written.waiting(turnId)?.ask ?? null,
     again(turnId) {
       const same = written.askOf(turnId);
       return same && ask(retry.allowed(same.ask, same.version));
     },
-    completed() {
-      for (const turn of written.completed()) {
-        services.store.finishTurn(turn);
-        services.emit({ type: "turn", turn });
-      }
-    },
+    completed: () => written.completed().forEach(shown.save),
     ask,
     replace: written.replace,
     history,
-    cancel() {
-      retry.reset();
-      images.clear();
-      written.stop();
-    },
+    answered: (turn, asked, since) =>
+      written.asks(asked) || answeredSince(services, turn, { asked, since }),
+    stop: shown.stop,
+    cancel: shown.clear,
   };
 }
+
+/** The answer as it will begin. Null when it can't be asked. */
+function preview(services: LiveServices, deps: PipelineDeps, ask: AnswerAsk) {
+  const open = deps.session.current();
+  const model = open && deps.model(answerTask(ask, open));
+  return open && model ? newTurn(services, open, { ask, model }) : null;
+}
+
+const answeredSince = (
+  { store }: LiveServices,
+  { sessionId }: LiveTurn,
+  { asked, since }: { asked: readonly string[]; since: string },
+) =>
+  store
+    .readTail(sessionId, { lines: 0, turns: LATELY, answered: true })
+    .turns.some(
+      ({ answer, createdAt, question }) =>
+        answer &&
+        createdAt >= since &&
+        asked.some((one) => says(question, one)),
+    );
 
 function textProblem(deps: PipelineDeps) {
   const session = deps.session.current();

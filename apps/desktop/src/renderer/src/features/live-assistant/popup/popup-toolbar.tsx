@@ -52,9 +52,12 @@ type Shown = {
 };
 
 /** The call: take a picture, get an answer, pause. */
-function CallButtons({ strip, names, view }: Pick<Props, "view"> & Shown) {
+function CallButtons(props: Pick<Props, "view" | "layout"> & Shown) {
+  const { strip, names, view } = props;
   const paused = view.session?.status === "paused";
-  const waits = useLiveValue(questionWaits);
+  const waits = !!useLiveValue(questionWaits);
+  // Its card has the filled button. With only the controls there is no card, so this one tells.
+  const alone = !!props.layout?.collapsed;
   const both = strip.keys("screenshot_and_answer");
   return (
     <>
@@ -66,14 +69,18 @@ function CallButtons({ strip, names, view }: Pick<Props, "view"> & Shown) {
         onClick={strip.addScreenshot}
       />
       <StripButton
-        look={waits ? "second" : "main"}
+        look={waits === alone ? "main" : "second"}
         icon={AnswerIcon}
         label="Answer now"
         tip={ANSWER_NOW}
         shortcut={strip.keys("answer_now")}
         names={names}
         disabled={!answerRoute(view.status, view.session?.interview).ready}
-        onClick={() => strip.run("answer_now")}
+        onClick={() => {
+          // An answer nobody sees is no use.
+          if (alone) popupCommand("expand");
+          strip.run("answer_now");
+        }}
       />
       <StripButton
         icon={paused ? Play : Pause}
@@ -161,7 +168,7 @@ export function PopupToolbar(props: Props) {
     <>
       <StripColumn floating={floating} layout={props.layout}>
         <fieldset disabled={!!view.ending} className="contents">
-          <CallButtons {...shown} view={view} />
+          <CallButtons {...shown} view={view} layout={props.layout} />
         </fieldset>
         <div className="flex-1" />
         <StripButton

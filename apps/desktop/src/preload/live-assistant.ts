@@ -73,6 +73,7 @@ export function createLiveAssistantBridge(
     ask: (input) => call(CHANNEL.ask, input),
     sendSuggestion: (input) => call(CHANNEL.sendSuggestion, input),
     dismissSuggestion: (id) => call(CHANNEL.dismissSuggestion, id),
+    stopAnswers: () => call(CHANNEL.stopAnswers),
     listSessions: (query) => call(CHANNEL.listSessions, query),
     getSession: (sessionId) => call(CHANNEL.getSession, sessionId),
     addNote: (input) => call(CHANNEL.addNote, input),

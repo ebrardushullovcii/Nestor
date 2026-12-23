@@ -7,7 +7,9 @@ import { cn } from "@renderer/lib/utils";
 import { shortcutHint } from "../settings/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
 import { Problem, useAttempt } from "../shell/attempt";
+import type { QuestionRoom } from "./answer-room";
 import { ADDED, hasInterviewer, heardLabel } from "./asked-by";
+import { useCardText } from "./current-question";
 import { EditSuggestion } from "./edit-suggestion";
 import { HeardQuestion } from "./heard-question";
 import { SuggestionPicture } from "./suggestion-picture";
@@ -108,7 +110,7 @@ function SuggestionItem({
   suggestion,
   editing,
   setEditing,
-  brief,
+  room,
   more,
   sendShortcut,
   dismissShortcut,
@@ -116,8 +118,7 @@ function SuggestionItem({
   suggestion: LiveSuggestion;
   editing: boolean;
   setEditing: (editing: boolean) => void;
-  /** In one line: the answer above needs the room. */
-  brief: boolean;
+  room: QuestionRoom;
   /** Opens the questions behind this one, beside the label. */
   more?: ReactNode;
 } & SuggestionKeys) {
@@ -138,7 +139,7 @@ function SuggestionItem({
       text={editing ? "" : text}
       aside={editing ? null : more}
       // A reason it couldn't go out has to be read.
-      brief={brief && !editing && !problem}
+      room={editing || problem ? { ...room, brief: false } : room}
     >
       <Problem text={problem} />
       <div className="grid min-w-0 group-data-brief/heard:flex group-data-brief/heard:shrink-0 group-data-brief/heard:items-center group-data-brief/heard:gap-2 popup-tight:flex popup-tight:flex-wrap popup-tight:items-center popup-tight:gap-1">
@@ -165,12 +166,6 @@ function SuggestionItem({
   );
 }
 
-/** With the words they are adding at this moment: what Answer sends. */
-const useCardText = ({ id, text }: LiveSuggestion) =>
-  useLiveValue(({ currentQuestion }) =>
-    currentQuestion?.card === id ? currentQuestion.text : text,
-  ) ?? text;
-
 /** The question being edited or pointed at. It never moves from under the person. */
 export function useQuestionInUse() {
   const [editing, setEditing] = useState<string>();
@@ -187,16 +182,17 @@ export function SuggestionList(
   props: SuggestionKeys & {
     suggestions: readonly LiveSuggestion[];
     inUse: InUse;
-    /** The answer above needs their room. */
-    brief: boolean;
+    room: QuestionRoom;
   },
 ) {
   const [all, showAll] = useState(false);
   const { editing, setEditing, held, hold } = props.inUse;
-  // Pointed at, it keeps its size: a press must not land on something else.
-  const [brief, setBrief] = useState(props.brief);
+  // Pointed at, it keeps its size while that fits: a press must not land on something else.
+  const [kept, keep] = useState(props.room);
   const pointed = props.suggestions.some(({ id }) => id === held);
-  if (brief !== props.brief && !pointed) setBrief(props.brief);
+  if (kept !== props.room && !pointed) keep(props.room);
+  const { opened } = props.room;
+  const room = { ...kept, opened, tall: Math.min(kept.tall, opened) };
   const waiting = props.suggestions.length;
   if (waiting === 0) return null;
   const tip = all ? "Show only the newest" : "Read or answer the earlier ones";
@@ -231,7 +227,7 @@ export function SuggestionList(
               suggestion={suggestion}
               editing={suggestion.id === editing}
               setEditing={(on) => setEditing(on ? suggestion.id : undefined)}
-              brief={brief}
+              room={room}
               more={index === 0 ? more : null}
               sendShortcut={index === 0 ? props.sendShortcut : null}
               dismissShortcut={index === 0 ? props.dismissShortcut : null}

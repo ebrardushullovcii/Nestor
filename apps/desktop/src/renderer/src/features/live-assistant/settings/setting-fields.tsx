@@ -146,7 +146,9 @@ export function TextSetting(
 
 export function ChoiceSetting<T extends string>(
   props: RowText & {
-    value: T;
+    /** Null when nothing is chosen: `placeholder` stands there. */
+    value: T | null;
+    placeholder?: string;
     onOpen?: () => void;
     options: ReadonlyArray<{ value: T; label: string }>;
     onChange: (value: T) => void;
@@ -155,14 +157,15 @@ export function ChoiceSetting<T extends string>(
   return (
     <SettingRow {...props}>
       <Select
-        value={props.value}
+        value={props.value ?? ""}
+        disabled={!props.options.length}
         onOpenChange={(open) => {
           if (open) props.onOpen?.();
         }}
         onValueChange={(value) => props.onChange(value as T)}
       >
         <SelectTrigger aria-label={props.label} className="w-full">
-          <SelectValue />
+          <SelectValue placeholder={props.placeholder} />
         </SelectTrigger>
         <SelectContent position="popper" align="start">
           {props.options.map((option) => (

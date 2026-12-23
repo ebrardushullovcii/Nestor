@@ -14,7 +14,7 @@ import { ChoiceSetting } from "./setting-fields";
 import { EFFORT_LEVELS, useModelChoices } from "../models/model-choices";
 
 /** Providers with a key, plus the one in use. A custom one is set up in Job Finder. */
-function useProviderOptions(current: AiProviderPresetId) {
+function useProviderOptions(current: AiProviderPresetId | null) {
   const { providers } = useProviders();
   const { choices } = useModelChoices(true);
   const usable = new Set([
@@ -91,6 +91,8 @@ function providerDefaults(
   };
 }
 
+const MANUAL = { value: "__manual__", label: "Enter a model ID…" };
+
 /** The catalog's live models for this provider; the provider's own list until it loads. */
 function useProviderModels(preset: ReturnType<typeof getAiProviderPreset>) {
   const { choices } = useModelChoices(true);
@@ -102,8 +104,19 @@ function useProviderModels(preset: ReturnType<typeof getAiProviderPreset>) {
     : preset.suggestedModels.map(({ id, label }) => ({ id, label }));
 }
 
+/** The provider's models, the one in use even when it isn't listed, and any other by its ID. */
+function modelOptions(
+  models: ReturnType<typeof useProviderModels>,
+  used: string | null,
+) {
+  const options = models.map(({ id, label }) => ({ value: id, label }));
+  if (used && !models.some(({ id }) => id === used))
+    options.push({ value: used, label: used });
+  return [...options, MANUAL];
+}
+
 function ProviderSetting(props: {
-  current: AiProviderPresetId;
+  current: AiProviderPresetId | null;
   onChange: (providerId: AiProviderPresetId) => void;
 }) {
   const options = useProviderOptions(props.current);
@@ -113,10 +126,11 @@ function ProviderSetting(props: {
       hint={
         props.current === "custom"
           ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
-          : "Lists the providers with a saved key, and the one chosen now."
+          : "Lists the companies with a saved key."
       }
       footer={<AddKey>Add a provider</AddKey>}
       value={props.current}
+      placeholder={options.length ? "Choose one" : "None connected yet"}
       options={options}
       onChange={props.onChange}
     />
@@ -125,11 +139,17 @@ function ProviderSetting(props: {
 
 export function ModelPicker({
   model,
+  connected,
   save,
   children,
-}: Props & { children: ReactNode }) {
+}: Props & {
+  /** Its company has a key. Until then nothing counts as chosen. */
+  connected: boolean;
+  children: ReactNode;
+}) {
   const [draft, setDraft] = useState<LiveModelSettings | null>(null);
   const current = draft ?? model;
+  const chosen = connected || current.providerId === "custom";
   const preset = getAiProviderPreset(current.providerId);
   function changeProvider(providerId: AiProviderPresetId) {
     const value = providerDefaults(model, providerId);
@@ -138,23 +158,18 @@ export function ModelPicker({
     save(value);
   }
   const models = useProviderModels(preset);
-  const options = models.map(({ id, label }) => ({
-    value: id,
-    label,
-  }));
-  const known = options.some((item) => item.value === model.model);
-  if (!known && !draft)
-    options.push({ value: model.model, label: model.model });
+  const known = models.some((item) => item.id === model.model);
   return (
     <>
-      <ProviderSetting current={current.providerId} onChange={changeProvider} />
+      <ProviderSetting
+        current={chosen ? current.providerId : null}
+        onChange={changeProvider}
+      />
       <ChoiceSetting
         label="Model"
-        value={draft ? "__manual__" : model.model}
-        options={[
-          ...options,
-          { value: "__manual__", label: "Enter a model ID…" },
-        ]}
+        value={draft ? MANUAL.value : chosen ? model.model : null}
+        placeholder="Comes with the provider"
+        options={chosen ? modelOptions(models, draft ? null : model.model) : []}
         onChange={(id) => {
           const selected = models.find((item) => item.id === id);
           if (!selected)

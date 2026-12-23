@@ -8,6 +8,7 @@ import { CallProblem } from "../session/call-problem";
 import { useCallProblem, type OwnProblem } from "../session/use-call-problem";
 import { EndSession } from "../session/end-session";
 import { ENDING_NOTE } from "../session/hearing";
+import { useFailure } from "../shell/attempt";
 import { LoadingNote } from "../shell/loading-note";
 import { useLiveValue } from "../state/live-store";
 import { JobNotes } from "./job-notes";
@@ -85,8 +86,8 @@ function LivePopup({ session }: { session: LiveSession }) {
   const status = useLiveValue((view) => view.status);
   const ending = !!useLiveValue((view) => view.ending);
   const appearance = usePopupView();
-  const [error, setError] = useState("");
-  useEffect(() => watchPopupProblem(setError), []);
+  const { failure: error, setFailure } = useFailure();
+  useEffect(() => watchPopupProblem(setFailure), [setFailure]);
   if (!settings || !status) return null;
   const alone = route === "settings";
   return (
@@ -100,7 +101,7 @@ function LivePopup({ session }: { session: LiveSession }) {
           settings={settings}
           layout={layout}
           ending={ending}
-          problem={{ text: error, dismiss: () => setError("") }}
+          problem={{ text: error, dismiss: () => setFailure("") }}
         />
       )}
       {floating || (!alone && !layout?.detached) ? (

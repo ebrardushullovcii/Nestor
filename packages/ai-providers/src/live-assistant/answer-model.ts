@@ -22,6 +22,8 @@ import {
 interface LiveAnswerRoute {
   readonly apiKey: string;
   readonly baseUrl: string;
+  /** The company's name, for when it refuses the key. */
+  readonly provider?: string | undefined;
   readonly model: string;
   readonly apiMode: ModelApiMode;
   readonly reasoningEffort: ModelReasoningEffort;
@@ -62,6 +64,8 @@ export interface LiveAnswerModel {
   /** Tokens the model accepts; unknown models get the conservative default. */
   readonly contextWindowTokens?: number;
   answer(request: LiveAnswerRequest): Promise<string>;
+  /** Whether its address answers at all. Nothing of the call is sent. */
+  readonly reachable?: () => Promise<boolean>;
 }
 
 function toSdkMessage(message: LiveAnswerMessage): ModelMessage {
@@ -80,6 +84,8 @@ function toSdkMessage(message: LiveAnswerMessage): ModelMessage {
     ],
   };
 }
+
+const REACH_MS = 3_000;
 
 /** A stream can also end politely with half an answer, or with none. */
 function checkEnd(
@@ -173,5 +179,13 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
       resolveAssistantModelCapabilities({ model: bareModel(route.model) })
         .contextWindowTokens,
     answer,
+    reachable: () =>
+      (route.fetchImpl ?? fetch)(route.baseUrl, {
+        method: "HEAD",
+        signal: AbortSignal.timeout(REACH_MS),
+      }).then(
+        () => true,
+        () => false,
+      ),
   };
 }

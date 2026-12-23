@@ -1,18 +1,7 @@
-import type {
-  LiveInterviewBrief,
-  LivePrepare,
-  LivePrepTurn,
-} from "@nestor/contracts";
-import {
-  ANSWER_TEXT,
-  ChatQuestion,
-  ChatReply,
-  ReplyFooter,
-  Writing,
-} from "../conversation/chat-parts";
-import { SendHorizontal } from "lucide-react";
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { PinButton } from "../conversation/pin-button";
+import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
+import { useEffect, useState, type ReactNode } from "react";
+import { SendButton } from "../conversation/send-button";
+import { PrepChat } from "./prep-chat";
 import { ClearChat } from "./clear-chat";
 import { prepSuggestions } from "./prep-suggestions";
 
@@ -21,7 +10,6 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import {
   InputGroup,
   InputGroupAddon,
-  InputGroupButton,
   InputGroupInput,
 } from "@renderer/components/ui/input-group";
 
@@ -41,14 +29,13 @@ export function PrepQuestions({
   ready: boolean;
   run: (input: LivePrepare) => void;
 }) {
+  const { interview } = brief;
+  const jobId = brief.facts.job.id;
   const ask = (question: string) =>
-    run({
-      context,
-      jobId: brief.facts.job.id,
-      interview: brief.interview,
-      action: "ask",
-      question,
-    });
+    run({ context, jobId, interview, action: "ask", question });
+  const stop = brief.pendingChat
+    ? () => run({ jobId, interview, action: "stop" })
+    : undefined;
   const asked = new Set(brief.chat?.map(({ question }) => question));
   if (brief.pendingChat) asked.add(brief.pendingChat.question);
   return (
@@ -80,8 +67,8 @@ export function PrepQuestions({
           Practice and questions about the role need an AI model.
         </p>
       )}
-      {asked.size ? <PrepResults brief={brief} /> : null}
-      <PrepAsk brief={brief} ready={ready} ask={ask} />
+      {asked.size ? <PrepChat brief={brief} ask={ask} /> : null}
+      <PrepAsk brief={brief} ready={ready} ask={ask} stop={stop} />
       {ready ? (
         <p className="text-(length:--text-small) text-foreground-soft">
           Saved here. Your AI receives{" "}
@@ -102,8 +89,9 @@ function PrepAsk(props: {
   brief: LiveInterviewBrief;
   ready: boolean;
   ask: (question: string) => void;
+  stop: (() => void) | undefined;
 }) {
-  const { chat, generating, facts } = props.brief;
+  const { chat, generating, pendingChat, facts } = props.brief;
   const [question, setQuestion] = useState("");
   const response = chat?.at(-1);
   useEffect(() => {
@@ -111,7 +99,10 @@ function PrepAsk(props: {
       setQuestion((value) => (value.trim() === response.question ? "" : value));
   }, [response]);
   const about = facts.job.company || "this call";
-  const disabled = !props.ready || !question.trim() || !!generating;
+  // The question stays in the box until its answer is there.
+  const typed = !!question.trim() && question.trim() !== pendingChat?.question;
+  const busy = !!generating && !pendingChat;
+  const disabled = !props.ready || !typed || busy;
   return (
     <form
       className="mt-auto"
@@ -130,74 +121,9 @@ function PrepAsk(props: {
           onChange={(event) => setQuestion(event.target.value)}
         />
         <InputGroupAddon align="inline-end">
-          <InputGroupButton
-            type="submit"
-            variant="primary"
-            size="icon-sm"
-            aria-label="Ask"
-            title="Ask"
-            pending={generating === "ask"}
-            disabled={disabled}
-          >
-            <SendHorizontal />
-          </InputGroupButton>
+          <SendButton stop={props.stop} typed={typed} disabled={disabled} />
         </InputGroupAddon>
       </InputGroup>
     </form>
   );
 }
-
-function PrepResults({ brief }: { brief: LiveInterviewBrief }) {
-  const { chat, pendingChat } = brief;
-  const log = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [chat?.length, pendingChat]);
-  return (
-    <div
-      ref={log}
-      role="log"
-      aria-label="Prep chat"
-      className="-mr-2 grid min-h-0 min-w-0 content-start gap-6 overflow-y-auto overscroll-contain pt-1"
-    >
-      {chat?.length ? <CompletedPrep chat={chat} /> : null}
-      {pendingChat ? (
-        <div className="grid gap-2" aria-busy="true">
-          <ChatQuestion text={pendingChat.question} />
-          {pendingChat.answer ? (
-            <div className="max-w-[75ch]">
-              <ChatReply answer={pendingChat.answer} ending="writing">
-                <Writing />
-              </ChatReply>
-            </div>
-          ) : (
-            <p className={ANSWER_TEXT}>Thinking…</p>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-// Avoid parsing every completed Markdown answer again on each streamed word.
-const CompletedPrep = memo(function CompletedPrep({
-  chat,
-}: {
-  chat: LivePrepTurn[];
-}) {
-  return chat.map(({ question, answer }, index) => (
-    <div key={index} className="group/turn grid min-w-0 gap-2">
-      <ChatQuestion text={question} />
-      <div className="max-w-[75ch]">
-        <ChatReply answer={answer}>
-          <ReplyFooter answer={answer}>
-            <PinButton
-              label="Pin prep answer"
-              snapshot={() => ({ kind: "prep", title: question, answer })}
-            />
-          </ReplyFooter>
-        </ChatReply>
-      </div>
-    </div>
-  ));
-});

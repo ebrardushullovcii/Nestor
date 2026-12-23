@@ -2,6 +2,8 @@ import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
 import { AudioLines } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { formatDateTime } from "@renderer/lib/format-date";
+import { startLabel, useSetupNeeded } from "../settings/setup-needed";
+import { callType } from "../setup/call-type";
 import type { JobNavigation } from "../sidebar/job-list";
 import { JoinMeeting } from "./meeting-place";
 
@@ -30,13 +32,15 @@ export function NextInterview(props: {
   entry: LiveInterviewEntry;
   now: number;
   nav: JobNavigation;
-  /** Below another one: only the first has the filled button. */
+  /** Below another one: only the first has the filled button, once all is set up. */
   second: boolean;
 }) {
   const { entry, now, nav, second } = props;
   const { job, round, dueAt, place } = entry;
   const start = dueAt ? Date.parse(dueAt) : now;
-  const soon = start - now <= SOON_MINUTES * MINUTE;
+  const calling = start - now <= SOON_MINUTES * MINUTE && !nav.active;
+  const needed = useSetupNeeded(callType(round));
+  const lead = second || needed ? "outline" : "primary";
   return (
     <section
       aria-label={start <= now ? "Interview happening now" : "Next interview"}
@@ -61,19 +65,15 @@ export function NextInterview(props: {
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
-        {soon && !nav.active ? (
-          <Button
-            size="sm"
-            variant={second ? "outline" : "primary"}
-            onClick={() => nav.begin(entry)}
-          >
+        {calling ? (
+          <Button size="sm" variant={lead} onClick={() => nav.begin(entry)}>
             <AudioLines />
-            Start call
+            {startLabel(needed)}
           </Button>
         ) : null}
         <Button
           size="sm"
-          variant={second || (soon && !nav.active) ? "outline" : "primary"}
+          variant={calling ? "outline" : lead}
           onClick={() => nav.open(entry)}
         >
           Prepare

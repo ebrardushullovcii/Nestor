@@ -1,7 +1,5 @@
 import { AttachedSummary } from "./attached-summary";
-import { HintTip } from "@renderer/components/ui/tooltip";
 import { MeetingMessages } from "./meeting-messages";
-import { shortcutHint } from "../settings/shortcut-labels";
 import {
   AttachedImages,
   AttachImageButton,
@@ -11,8 +9,9 @@ import { useAnswerDraft } from "./use-answer-draft";
 import { AnswerContext } from "./answer-context";
 import { answerRoute } from "../settings/answer-route";
 import { useLiveValue } from "../state/live-store";
+import { SendButton } from "./send-button";
+import { isAnswering } from "./shown-turns";
 import { ModelSwitch } from "../models/model-switch";
-import { SendHorizontal } from "lucide-react";
 import {
   useEffect,
   useRef,
@@ -24,7 +23,6 @@ import {
 import {
   InputGroup,
   InputGroupAddon,
-  InputGroupButton,
   InputGroupTextarea,
 } from "@renderer/components/ui/input-group";
 import { failureText } from "../shell/attempt";
@@ -88,6 +86,7 @@ function useQuestion() {
     question,
     setQuestion,
     error: error ?? (failed ? "Draft could not sync. Edit to retry." : null),
+    typed: reading || !!question.trim() || images.length > 0,
     blocked: empty || !ready,
     run,
     submit,
@@ -99,6 +98,10 @@ function useQuestion() {
 export function AskBox() {
   const draft = useQuestion();
   const { images, error, blocked, submit } = draft;
+  const answering = useLiveValue(isAnswering);
+  const stop = answering
+    ? () => draft.run(() => window.nestor.liveAssistant.stopAnswers())
+    : undefined;
   const remove = (index: number) =>
     draft.setImages(images.filter((_, at) => at !== index));
   return (
@@ -136,24 +139,7 @@ export function AskBox() {
           value={draft.question}
         />
         <InputGroupAddon align="inline-end">
-          <HintTip
-            content={[
-              shortcutHint("Send", "Enter"),
-              shortcutHint("New line", "Shift+Enter"),
-            ].join(", ")}
-            side="top"
-            align="end"
-          >
-            <InputGroupButton
-              type="submit"
-              variant="primary"
-              size="icon-sm"
-              aria-label="Ask"
-              disabled={blocked}
-            >
-              <SendHorizontal />
-            </InputGroupButton>
-          </HintTip>
+          <SendButton stop={stop} typed={draft.typed} disabled={blocked} />
         </InputGroupAddon>
       </InputGroup>
       <div className="@container flex min-w-0 items-center gap-1">

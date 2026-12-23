@@ -1,4 +1,5 @@
 import type { LiveAnswerModel } from "@nestor/ai-providers";
+import { isoAt, type LiveServices } from "./live-services";
 import type { LaunchSpeech } from "./transcription/engine-run";
 import type {
   LiveAssistantSettings,
@@ -15,6 +16,8 @@ export type LiveRoute<T> =
       readonly value: T;
       readonly label: string;
       readonly local?: LiveLocalModel;
+      /** The company and key it asks with, only to notice another. Never leaves main. */
+      readonly access?: string;
     }
   | { readonly ok: false; readonly label: string; readonly detail: string };
 
@@ -83,12 +86,19 @@ function answerRoutes(
   return { models, overrides };
 }
 
+const accessOf = ({ models }: ReturnType<typeof answerRoutes>) =>
+  Object.values(models)
+    .map((route) => (route.ok ? route.access : ""))
+    .join("\n");
+
 export function createLiveRoutes(
   factories: LiveRouteFactories,
   settings: LiveAssistantSettings,
+  clock: LiveServices["clock"],
 ): LiveRoutes {
   let engine = factories.transcription(settings);
   let answers = answerRoutes(factories, settings);
+  let changedAt: string | undefined;
   return {
     engine: () => (engine.ok ? engine.value : null),
     model: (task = "chat") => {
@@ -99,10 +109,13 @@ export function createLiveRoutes(
       transcription: describe(engine),
       answer: describe(answers.models[task]),
       overrides: answers.overrides,
+      ...(changedAt ? { aiChangedAt: changedAt } : {}),
     }),
     rebuild(next) {
       engine = factories.transcription(next);
+      const before = accessOf(answers);
       answers = answerRoutes(factories, next);
+      if (accessOf(answers) !== before) changedAt = isoAt(clock());
     },
   };
 }

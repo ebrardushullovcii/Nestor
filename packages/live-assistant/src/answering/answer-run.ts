@@ -2,6 +2,7 @@ import type { LiveTurn } from "@nestor/contracts";
 import { isoAt, type LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import { readVerdict, type Verdict } from "./answer-verdict";
+import { isOffline } from "../plain-failure";
 import { quietModel } from "./quiet-model";
 import { answered, settled, streamText } from "./stream-text";
 import { requestAnswer, type CallHistory, type TurnRun } from "./turn-prompt";
@@ -10,7 +11,9 @@ interface RunDeps {
   readonly session: SessionController;
   readonly history: CallHistory;
   readonly shown: (turn: LiveTurn) => void;
-  readonly finished: (turn: LiveTurn) => void;
+  /** One on screen has its first word. */
+  readonly began: () => void;
+  readonly finished: (turn: LiveTurn, offline: boolean) => void;
   /** The question with the rest of its sentence, as it would be asked now. */
   readonly inFull: (question: string) => string;
 }
@@ -30,8 +33,15 @@ export interface AnswerRun {
 
 /** What has to be asked again shows what would be asked. An answer shows what it is to. */
 function asShown(turn: LiveTurn, { ask }: TurnRun, { inFull }: RunDeps) {
-  const again = turn.status === "failed" || turn.quiet;
+  const again = turn.quiet || /failed|cancelled/.test(turn.status);
   return { ...turn, question: again ? inFull(ask.question) : ask.question };
+}
+
+/** Known by its first words, or when it is over. */
+function deciding() {
+  let decide: (verdict: Verdict) => void = () => undefined;
+  const verdict = new Promise<Verdict>((resolve) => (decide = resolve));
+  return { verdict, decide };
 }
 
 export function answerRun(
@@ -45,8 +55,8 @@ export function answerRun(
   let current = run.turn;
   let visible = false;
   let over = false;
-  let decide: (verdict: Verdict) => void;
-  const verdict = new Promise<Verdict>((resolve) => (decide = resolve));
+  let offline = false;
+  const { verdict, decide } = deciding();
   const update = (turn: LiveTurn) => (current = asShown(turn, run, deps));
   const quiet = quietModel(started - (run.since ?? started), () => {
     update({ ...current, quiet: true });
@@ -58,7 +68,9 @@ export function answerRun(
     visible: () => visible,
     read: () => current,
     write(next) {
+      const begins = visible && !current.answer;
       update({ ...next, quiet: false });
+      if (begins) deps.began();
       quiet.listen(current.answer);
       const known = readVerdict(current.answer);
       if (known) decide(known);
@@ -69,21 +81,17 @@ export function answerRun(
     over = true;
     quiet.over();
     update({ ...turn, quiet: false, totalMs: services.clock() - started });
-    decide(current.status === "failed" ? "failed" : verdictOf(current));
-    if (visible) deps.finished(current);
+    decide(verdictOf(current));
+    if (visible) deps.finished(current, offline);
   }
   async function write() {
     quiet.listen("");
     try {
-      const { session, history } = deps;
-      const answer = await requestAnswer(services, run, {
-        session,
-        history,
-        signal,
-        onText,
-      });
+      const how = { ...deps, signal, onText };
+      const answer = await requestAnswer(services, run, how);
       if (!signal.aborted) finish(answered(current, answer));
     } catch (error) {
+      offline = isOffline(error);
       finish(settled(current, error, signal.aborted));
     }
     return current;
@@ -102,7 +110,7 @@ export function answerRun(
         createdAt: isoAt(services.clock()),
       };
       deps.shown(over ? { ...current, status: "streaming" } : current);
-      if (over) deps.finished(current);
+      if (over) deps.finished(current, offline);
       return current;
     },
     stop() {
@@ -118,4 +126,8 @@ export function answerRun(
 }
 
 const verdictOf = ({ answer, status }: LiveTurn): Verdict =>
-  status === "skipped" ? "ignore" : (readVerdict(answer) ?? "answer");
+  status === "failed"
+    ? "failed"
+    : status === "skipped"
+      ? "ignore"
+      : (readVerdict(answer) ?? "answer");

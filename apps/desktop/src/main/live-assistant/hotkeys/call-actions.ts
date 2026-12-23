@@ -1,6 +1,6 @@
 import type {
+  LiveAssistantState,
   LiveHotkeyAction,
-  LiveSound,
   LiveSoundState,
 } from "@nestor/contracts";
 import { NothingHeard, type LiveAssistant } from "@nestor/live-assistant";
@@ -62,10 +62,15 @@ const WORST_FIRST: readonly LiveSoundState[] = [
   ...(["behind", "starting", "silent", "quiet"] as const),
 ];
 /** The worst of both sides and the captions. */
-function soundOf(sound: LiveSound | undefined): LiveSoundState | "heard" {
+function soundOf({
+  sound,
+  settings,
+}: LiveAssistantState): LiveSoundState | "heard" {
   const { me, them, captions } = sound ?? {};
   const states = [me?.problem?.state, them?.problem?.state, captions?.state];
-  return WORST_FIRST.find((state) => states.includes(state)) ?? "heard";
+  const worst = WORST_FIRST.find((state) => states.includes(state));
+  const nothing = settings.capture.systemAudio && !them?.heard;
+  return worst ?? (nothing ? "silent" : "heard");
 }
 
 /** The running call as the menu bar and tray show it. */
@@ -81,7 +86,7 @@ export function runningCall(
   return {
     ending: parts.ending(),
     paused: session.status === "paused",
-    sound: soundOf(core.getState().sound),
+    sound: soundOf(core.getState()),
     popupShown: popup.visible(),
     togglePopup: () => run(popup.hidden() ? "toggle_layer" : "toggle_popup"),
     togglePause: () => run("toggle_pause"),
@@ -96,4 +101,11 @@ export async function runAction(
   if (parts.ending() && action !== "toggle_popup" && action !== "toggle_layer")
     throw new Error("The call is ending.");
   await ACTIONS[action](parts);
+}
+
+/** An answer nobody sees is no use: where only the controls are on screen, the popup opens for it. */
+export function runShortcut(parts: CallActions, action: LiveHotkeyAction) {
+  if (action === "answer_now" || action === "send_suggestion")
+    parts.popup.reveal();
+  return runAction(parts, action);
 }

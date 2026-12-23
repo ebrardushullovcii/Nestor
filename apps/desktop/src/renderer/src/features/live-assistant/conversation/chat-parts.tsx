@@ -55,6 +55,15 @@ export function ChatReply({
   );
 }
 
+/** Below what there is of an answer that ended early. */
+export function Stopped({
+  children = "Stopped",
+}: {
+  children?: string | undefined;
+}) {
+  return <p className="text-xs text-muted-foreground">{children}</p>;
+}
+
 /** Under an answer whose words are still coming, in the row its buttons get. */
 export function Writing() {
   return (

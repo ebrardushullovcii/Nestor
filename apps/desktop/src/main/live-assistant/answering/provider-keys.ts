@@ -5,8 +5,10 @@ import {
   LiveConnectProviderSchema,
   LiveLocalModelSchema,
   type AiProviderPresetId,
+  type LiveAssistantSettingsPatch,
   type LiveProviderStatus,
 } from "@nestor/contracts";
+import { KEY_REFUSED } from "@nestor/ai-providers";
 import { shell } from "electron";
 import {
   clearAiProviderApiKey,
@@ -56,17 +58,61 @@ async function refusal(providerId: AiProviderPresetId, apiKey: string) {
     redirect: "error",
     signal: AbortSignal.timeout(8_000),
   }).catch(() => null);
-  return response?.status === 401 || response?.status === 403
+  const refused =
+    response?.status === 401 ||
+    response?.status === 403 ||
+    (response?.status === 400 && KEY_REFUSED.test(await response.text()));
+  return refused
     ? `${preset.label} did not accept this key. Check it and try again.`
     : null;
 }
 
-async function connect(input: unknown) {
+type Core = Pick<LiveAssistant, "getState" | "updateSettings">;
+
+/**
+ * Every task whose company can't be asked goes to this one. A choice that
+ * works stays, and so does the model of a company that just got its key back.
+ * When the person `asked` for it, it also replaces the company that answers, in
+ * every task that company has.
+ */
+function chooseCompany(
+  core: Core,
+  providerId: AiProviderPresetId,
+  asked: boolean,
+) {
+  const { settings, status } = core.getState();
+  const model = {
+    providerId,
+    model: getAiProviderPreset(providerId).defaultModel,
+    apiMode: null,
+    baseUrl: null,
+  };
+  const answer: LiveAssistantSettingsPatch["answer"] = {};
+  if (asked || !status.answer.ready) Object.assign(answer, model);
+  for (const task of [
+    "technical",
+    "vision",
+    "compaction",
+    "summary",
+  ] as const) {
+    const own = settings.answer[task];
+    const replaced = asked && own?.providerId === settings.answer.providerId;
+    if (own && (replaced || !status.overrides?.[task]?.ready))
+      answer[task] = { ...own, ...model };
+  }
+  if (Object.keys(answer).length) core.updateSettings({ answer });
+}
+
+async function connect(core: Core, input: unknown) {
   const { providerId, apiKey } = LiveConnectProviderSchema.parse(input);
   const id = AiProviderPresetIdSchema.parse(providerId);
-  const refused = await refusal(id, apiKey);
-  if (refused) throw new Error(refused);
-  saveAiProviderApiKey({ providerId: id, apiKey });
+  if (apiKey) {
+    const refused = await refusal(id, apiKey);
+    if (refused) throw new Error(refused);
+    // Saving also rebuilds the routes, so the status read next knows this key.
+    saveAiProviderApiKey({ providerId: id, apiKey });
+  }
+  chooseCompany(core, id, !apiKey);
   return liveProviders();
 }
 
@@ -95,7 +141,8 @@ export const providerRoutes = {
     // An empty update rebuilds the routes and saves nothing new.
     core.updateSettings({});
   },
-  connectProvider: (_host: unknown, input: unknown) => connect(input),
+  connectProvider: ({ core }: { core: Core }, input: unknown) =>
+    connect(core, input),
   disconnectProvider: (_host: unknown, input: unknown) => disconnect(input),
   openProviderKeyPage: (_host: unknown, input: unknown) => openKeyPage(input),
 };

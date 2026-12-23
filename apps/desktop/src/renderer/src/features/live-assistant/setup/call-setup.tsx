@@ -9,7 +9,7 @@ import {
   ToggleSetting,
   type SaveSettings,
 } from "../settings/setting-fields";
-import { SpeechModel } from "../settings/speech-options";
+import { SpeechModel } from "../settings/speech-model";
 
 export interface SetupProps {
   settings: LiveAssistantSettings;

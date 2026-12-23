@@ -42,10 +42,12 @@ const channel = {
   pin: "live-assistant:pin",
   sendSuggestion: "live-assistant:send-suggestion",
   dismissSuggestion: "live-assistant:dismiss-suggestion",
+  stopAnswers: "live-assistant:stop-answers",
   runAction: "live-assistant:run-action",
   updateSettings: "live-assistant:update-settings",
   endSession: "live-assistant:end-session",
   retrySound: "live-assistant:retry-sound",
+  installSpeechModel: "live-assistant:install-speech-model",
 } satisfies Partial<typeof LIVE_ASSISTANT_CHANNELS>;
 
 /** All the popup can call; windows/popup holds its screens to it. */
@@ -103,10 +105,12 @@ const liveAssistant: PopupBridge = {
   pin: (input) => invoke(channel.pin, input),
   sendSuggestion: (input) => invoke(channel.sendSuggestion, input),
   dismissSuggestion: (id) => invoke(channel.dismissSuggestion, id),
+  stopAnswers: () => invoke(channel.stopAnswers),
   runAction: (action) => invoke(channel.runAction, action),
   updateSettings: (patch) => invoke(channel.updateSettings, patch),
   endSession: (input) => invoke(channel.endSession, input),
   retrySound: (speaker) => invoke(channel.retrySound, speaker),
+  installSpeechModel: () => invoke(channel.installSpeechModel),
   setPopupView: (command) => invoke(channel.popupView, command),
   onPopupView(listener) {
     const receive = (_event: unknown, view: LivePopupView) => listener(view);

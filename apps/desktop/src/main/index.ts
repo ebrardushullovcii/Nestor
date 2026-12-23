@@ -60,6 +60,7 @@ import type * as CandidateAssetLibraryApi from "./services/job-finder/candidate-
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
 import { carryOnAfterErrors } from "./setup/carry-on-after-errors";
 import type * as LiveAssistantHost from "./live-assistant/live-assistant-host";
+import { followWorkspace } from "./live-assistant/window-protection";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 registerDesktopProcessTrace(
@@ -312,6 +313,7 @@ function createMainWindowSafely(): BrowserWindow | null {
       return true;
     });
     attachEmbeddedBrowserWhenLoaded(window);
+    followWorkspace(window);
     registerFinishedWorkWindow(window);
     return window;
   } catch (error) {
@@ -449,7 +451,7 @@ void app
       );
     }, 5_000).unref();
 
-    configureMediaPermissions();
+    configureMediaPermissions(() => liveAssistantHost?.liveAssistantAccess());
 
     app.on("activate", () => {
       const existing = mainWindow();

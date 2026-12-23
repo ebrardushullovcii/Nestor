@@ -111,7 +111,8 @@ export interface LiveProviderStatus {
 
 export const LiveConnectProviderSchema = z.object({
   providerId: z.string().min(1).max(64),
-  apiKey: z.string().trim().min(1).max(4096),
+  /** Left out to use the key that is already saved. */
+  apiKey: z.string().trim().min(1).max(4096).optional(),
 });
 export type LiveConnectProvider = z.infer<typeof LiveConnectProviderSchema>;
 
@@ -221,6 +222,8 @@ const InterviewToolsSchema = z.object({
 export const LiveAssistantSettingsSchema = z.object({
   /** The one-time disclosure: audio transcribed here, text sent to the AI provider. */
   acknowledgedAt: IsoDateTimeSchema.nullable().default(null),
+  /** When this computer was first asked for the call's sound or a picture of it. A Mac doesn't tell "refused" from "never asked". */
+  soundAskedAt: IsoDateTimeSchema.nullable().default(null),
   autoSummary: z.boolean().default(false),
   autoCompact: z.boolean().default(true),
   interviewTools: InterviewToolsSchema.default({}),
@@ -237,10 +240,20 @@ export const LiveAssistantSettingsSchema = z.object({
 });
 export type LiveAssistantSettings = z.infer<typeof LiveAssistantSettingsSchema>;
 
+/** Whether answers in this call also get what the person says. A linked job makes it an interview. */
+export const LiveSendsOwnSpeech = (
+  { speechContext }: Pick<LiveAssistantSettings, "speechContext">,
+  call: { linked: boolean; interview: string | undefined },
+) =>
+  call.linked || call.interview !== "general"
+    ? speechContext.interviews
+    : speechContext.general;
+
 /** A change to some sections; each given section is merged field by field. */
 export const LiveAssistantSettingsPatchSchema = z
   .object({
     acknowledgedAt: IsoDateTimeSchema.nullable(),
+    soundAskedAt: IsoDateTimeSchema.nullable(),
     autoSummary: z.boolean(),
     autoCompact: z.boolean(),
     interviewTools: InterviewToolsSchema.partial(),

@@ -13,7 +13,7 @@ import { AdvancedSettings } from "./advanced-settings";
 import { Microphones, CallApplications } from "./audio-devices";
 import { AudioTest } from "./audio-test";
 import { PrivacyAccess } from "./privacy-access";
-import { SpeechModel } from "./speech-options";
+import { SpeechModel } from "./speech-model";
 
 /** Kept visible before every call so the person knows which audio is shared. */
 export function AudioSources({

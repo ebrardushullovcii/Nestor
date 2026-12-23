@@ -3,6 +3,7 @@ import type { LiveProviderStatus } from "@nestor/contracts";
 import { ExternalLink } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Input } from "@renderer/components/ui/input";
 import {
   Item,
@@ -20,14 +21,19 @@ import { useProviders } from "./use-providers";
 
 type Providers = ReturnType<typeof useProviders>;
 
+export const PROVIDER_QUESTION = "Which AI do you have a key for?";
 export const PROVIDER_NOTE =
-  "Add an API key to use that provider's models. The provider may charge you for what Nestor asks it. Keys are encrypted on this device and only sent to that provider.";
+  "One is enough. The company may charge you for what Nestor asks it. Keys are encrypted on this device and only sent to that company.";
 
-function statusLine(item: LiveProviderStatus) {
+/** The companies most people know, first; the rest are one click away. */
+const KNOWN = ["openai", "anthropic", "google"];
+
+function statusLine(item: LiveProviderStatus, inUse: boolean) {
   const models = item.models ? ` · ${item.models} models` : "";
   if (!item.connected) return `Not connected${models}`;
-  if (item.fromEnvironment) return `Key from environment${models}`;
-  return `Connected · ${item.maskedKey ?? "key saved"}${models}`;
+  if (item.fromEnvironment)
+    return `${inUse ? "In use · key" : "Key"} from environment${models}`;
+  return `${inUse ? "In use" : "Connected"} · ${item.maskedKey ?? "key saved"}${models}`;
 }
 
 /** Paste a key; the provider checks it before it is saved. */
@@ -83,53 +89,83 @@ function KeyForm(props: {
   );
 }
 
+/** Choosing the company, and putting in, replacing or removing its key. */
+function KeyActions(props: {
+  item: LiveProviderStatus;
+  state: Providers;
+  adding: boolean;
+  setAdding: (adding: boolean) => void;
+}) {
+  const { item, state, adding } = props;
+  const busy = state.busy === item.providerId;
+  return (
+    <>
+      {item.connected && item.providerId !== state.inUse ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="compact"
+          disabled={busy}
+          onClick={() => void state.connect(item.providerId)}
+        >
+          Use for answers
+        </Button>
+      ) : null}
+      {item.fromEnvironment ? null : (
+        <Button
+          type="button"
+          variant={item.connected ? "ghost" : "outline"}
+          size="compact"
+          disabled={busy}
+          aria-expanded={adding}
+          onClick={() => props.setAdding(!adding)}
+        >
+          {adding ? "Cancel" : item.connected ? "Replace" : "Add key"}
+        </Button>
+      )}
+      {item.connected && !item.fromEnvironment ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="compact"
+          disabled={busy}
+          onClick={() => void state.disconnect(item.providerId)}
+        >
+          Remove
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
   const { item, state } = props;
   const [adding, setAdding] = useState(false);
-  const busy = state.busy === item.providerId;
   const problem =
     state.problem?.providerId === item.providerId
       ? state.problem.message
       : null;
-  const removable = item.connected && !item.fromEnvironment;
   return (
     <Item role="listitem" variant="list" size="flush">
       <ItemMedia>
         <ProviderIcon providerId={item.providerId} className="size-5" />
       </ItemMedia>
-      <ItemContent>
-        <ItemTitle>
-          {item.label}
-        </ItemTitle>
+      {/* In the popup the buttons go below before they squeeze the name. */}
+      <ItemContent className="min-w-32">
+        <ItemTitle>{item.label}</ItemTitle>
         <ItemDescription>
-          {statusLine(item)}
+          {statusLine(item, item.providerId === state.inUse)}
         </ItemDescription>
       </ItemContent>
-      <ItemActions>
-        {removable ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="compact"
-            disabled={busy}
-            onClick={() => void state.disconnect(item.providerId)}
-          >
-            Remove
-          </Button>
-        ) : null}
-        {!item.connected ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="compact"
-            aria-expanded={adding}
-            onClick={() => setAdding(!adding)}
-          >
-            {adding ? "Cancel" : "Add key"}
-          </Button>
-        ) : null}
+      <ItemActions className="ms-auto">
+        <KeyActions
+          item={item}
+          state={state}
+          adding={adding}
+          setAdding={setAdding}
+        />
       </ItemActions>
-      {adding && !item.connected ? (
+      {adding ? (
         <KeyForm item={item} state={state} done={() => setAdding(false)} />
       ) : null}
       {problem ? (
@@ -142,9 +178,9 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
 }
 
 /**
- * Every provider the app can call, one row each, as T3 Code and OpenCode list
- * them: add a key to use that provider's models, remove it to stop. Keys are
- * encrypted on this device and only ever sent to their own provider.
+ * Every provider the app can call, one row each: add a key to use that
+ * provider's models, remove it to stop. Keys are encrypted on this device and
+ * only ever sent to their own provider.
  */
 export function ProviderList() {
   const state = useProviders();
@@ -163,11 +199,29 @@ export function ProviderList() {
         Loading providers…
       </LoadingNote>
     );
+  const { providers } = state;
+  const rows = (items: readonly LiveProviderStatus[]) =>
+    items.map((item) => (
+      <ProviderRow key={item.providerId} item={item} state={state} />
+    ));
+  const others = providers.filter((item) => !KNOWN.includes(item.providerId));
   return (
-    <ItemGroup aria-label="AI providers">
-      {state.providers.map((item) => (
-        <ProviderRow key={item.providerId} item={item} state={state} />
-      ))}
-    </ItemGroup>
+    <div className="grid gap-2">
+      <ItemGroup aria-label="AI providers">
+        {rows(
+          KNOWN.flatMap((id) =>
+            providers.filter((item) => item.providerId === id),
+          ),
+        )}
+      </ItemGroup>
+      <Disclosure
+        summary="Other companies"
+        // Its arrow and name stand under the companies' logos and names.
+        summaryClassName="gap-3.5 pr-2 pl-px"
+        defaultOpen={others.some((item) => item.connected)}
+      >
+        <ItemGroup aria-label="Other AI providers">{rows(others)}</ItemGroup>
+      </Disclosure>
+    </div>
   );
 }

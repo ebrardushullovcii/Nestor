@@ -1,18 +1,20 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import type { LiveAnswerAction, LiveTurn } from "@nestor/contracts";
-import { questionParts } from "@nestor/live-assistant";
+import { isKeyFailure, questionParts } from "@nestor/live-assistant";
 import { Button } from "@renderer/components/ui/button";
 import { ModelSwitch } from "../models/model-switch";
 import { useOpenSettings } from "../settings/open-settings";
 import { AdjustAnswer } from "./adjust-answer";
 import { ReplyFooter } from "./chat-parts";
-import { failureText } from "../shell/attempt";
+import { failureText, useFailure } from "../shell/attempt";
+import { openKeyWindow } from "../models/provider-dialog";
+import { useTurnFailure } from "./turn-failure";
 
 function useActions(turn: LiveTurn) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { failure: error, setFailure: setError } = useFailure();
   const parts = useMemo(() => questionParts(turn.question), [turn.question]);
   const run = async (action: LiveAnswerAction["action"], part?: number) => {
     setBusy(true);
@@ -43,18 +45,18 @@ function useActions(turn: LiveTurn) {
 export type Actions = ReturnType<typeof useActions>;
 
 /** Try again, or put right what kept the answer from coming. */
-function AskAgain(props: {
-  busy: boolean;
-  picture: boolean;
+export function AskAgain(props: {
+  busy?: boolean;
+  picture?: boolean;
   retry: () => void;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-1">
       <Button
         variant="outline"
         size="xs"
-        pending={props.busy}
+        pending={!!props.busy}
         onClick={props.retry}
       >
         <RefreshCw />
@@ -78,21 +80,27 @@ export function AnswerActions({
   const actions = useActions(turn);
   const { run, busy, error } = actions;
   const openSettings = useOpenSettings();
-  const failed = turn.status === "failed";
-  const askAgain = failed || turn.status === "streaming";
+  const failure = useTurnFailure(turn);
+  const { status } = turn;
+  const askAgain = status !== "done";
   const action = askAgain ? (
     <AskAgain
       busy={busy}
       picture={turn.attachments.length > 0}
       retry={() => void run("retry")}
     >
-      {failed ? (
-        <Button variant="link" size="xs" onClick={() => openSettings("model")}>
+      {failure ? (
+        <Button
+          variant="link"
+          size="xs"
+          onClick={() =>
+            isKeyFailure(failure) ? openKeyWindow() : openSettings("model")
+          }
+        >
           AI model settings
         </Button>
-      ) : (
-        <ModelSwitch />
-      )}
+      ) : null}
+      {status === "streaming" ? <ModelSwitch /> : null}
     </AskAgain>
   ) : (
     <AdjustAnswer turn={turn} actions={actions} />

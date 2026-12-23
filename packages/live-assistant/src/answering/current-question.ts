@@ -43,8 +43,10 @@ interface Sources {
   readonly pressed: () => boolean;
   /** Pressing Answer now would only be that press once more. */
   readonly repeats: (now: CurrentQuestion) => boolean;
-  /** It is a question of its own, not more of the one before it. */
-  readonly alone: (speech: Utterance) => boolean;
+  /** It is a question of its own, not more of the one before it, and what was set up for it. */
+  readonly opens: (speech: Utterance) => { setUp: string } | null;
+  /** Said behind a question that was pressed for, whose answer began. */
+  readonly adds: (speech: Utterance) => boolean;
   /** What they said that is not decided yet, oldest first. */
   readonly said: () => readonly Said[];
   readonly open: OpenPhrase["open"];
@@ -128,7 +130,7 @@ const isNewer = (
 
 /** They are asking something else by now. Its own card has it already. */
 const apart = (first: Utterance | undefined, from: Sources) =>
-  !!first && !samePhrase(first, from.early()?.speech) && from.alone(first);
+  first && !samePhrase(first, from.early()?.speech) ? from.opens(first) : null;
 
 /** The answer on its way, unless they asked something after it. */
 function answering(from: Sources, card: LiveSuggestion | undefined) {
@@ -149,7 +151,8 @@ function newest(from: Sources): Shown {
   const held = answering(from, card);
   const waiting = from.waiting();
   const later = coming(from);
-  if (apart(later[0], from)) return heard(undefined, later);
+  const next = apart(later[0], from);
+  if (next) return { text: next.setUp, later };
   if (held) return { ...alone(held, later), held };
   const own = !card || waiting?.card !== card.id;
   if (waiting && own && isNewer(waiting.speech, card))
@@ -195,11 +198,13 @@ export function currentQuestion(services: LiveServices, from: Sources) {
     const pressed = from.pressed();
     const next = read(from);
     const now = next && pressed && from.repeats(next) ? null : next;
-    if (!now && !pressed) return null;
+    if (!now) return pressed ? { text: "", pressed } : null;
+    const { card, speech } = now;
     return {
-      text: now?.speech.text ?? "",
-      ...(now?.card ? { card: now.card.id } : {}),
+      text: speech.text,
+      ...(card ? { card: card.id } : {}),
       ...(pressed ? { pressed } : {}),
+      ...(!card && from.adds(speech) ? { adds: true } : {}),
     };
   }
   function tell() {

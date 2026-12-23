@@ -46,7 +46,7 @@ export function earlyCards(services: LiveServices, deps: Deps) {
   }
   /** The question this card had before they went on. */
   function giveBack(topic: Topic, card: string) {
-    topic.card = image.card(topic.speech, card);
+    topic.card = image.card(topic.setUp?.behind ?? topic.speech, card);
   }
   function place(
     { question, topic }: Omit<EarlyCard, "card" | "speech">,

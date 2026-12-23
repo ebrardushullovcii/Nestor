@@ -7,8 +7,8 @@ import type { Question } from "./topic-list";
 /** The question as it was by then, with its whole answer once that is on screen. */
 export interface Outcome {
   readonly question: Question;
-  /** None when the press has to send it: the AI had no answer for it as it was, or they added to it. */
-  readonly turn?: Promise<LiveTurn>;
+  /** None when the press has to send it: the AI had no answer for it as it was, or they added to it. Null once the person stopped it. */
+  readonly turn?: Promise<LiveTurn | null>;
 }
 interface Going {
   readonly item: Prepared;
@@ -37,11 +37,14 @@ function goingAnswers() {
     newest: () => going.at(-1),
     /** False when it was over before. */
     over: (one: Going) => remove((next) => next === one).length > 0,
-    /** Not this way any more. What was pressed for goes on with `next`. */
-    stop: (which: (one: Going) => boolean, next?: Question) =>
+    /** Not this way any more. What was pressed for ends in `outcome`. */
+    stop: (
+      which: (one: Going) => boolean,
+      outcome?: (question: Question) => Outcome,
+    ) =>
       remove(which).map(({ item, tell }) => {
         item.drop();
-        tell(next && { question: next });
+        tell(outcome?.(item.question));
         return item.question;
       }),
   };
@@ -89,6 +92,11 @@ export function answersOnTheirWay(on: {
   return {
     onScreen,
     newest: () => going.newest()?.item,
+    /** The newest one, once the person has pressed Answer for it. */
+    pressed: () => {
+      const last = going.newest();
+      return last?.pressed ? last.item.question : undefined;
+    },
     /**
      * They added to what the person pressed Answer for. That press sends the
      * whole question now. What comes after counts as added to an answer, so a
@@ -98,7 +106,7 @@ export function answersOnTheirWay(on: {
       going.stop(
         ({ item, pressed }) =>
           pressed && next.text.startsWith(item.question.text),
-        next,
+        () => ({ question: next }),
       ).length > 0,
     /** They asked something else, so nothing is added to it any more. */
     leave: (item: Prepared) => add(item, false),
@@ -121,8 +129,13 @@ export function answersOnTheirWay(on: {
     giveUp() {
       going.stop((one) => !one.pressed).forEach(on.toCard);
     },
-    drop() {
-      going.stop(() => true);
-    },
+    /** By the person, so its press ends as well. */
+    stopped: (which: (item: Prepared) => boolean) =>
+      going.stop(
+        ({ item }) => which(item),
+        (question) => ({ question, turn: Promise.resolve(null) }),
+      ),
+    /** All of them, also what the person pressed for. */
+    drop: () => going.stop(() => true),
   };
 }

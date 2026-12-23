@@ -3,8 +3,25 @@ import type { AnswerAsk } from "./answer-pipeline";
 import type { Press } from "./coming-answers";
 import type { CurrentQuestion } from "./current-question";
 import type { Asked, SendDeps } from "./pressed-question";
+import { untilStopped } from "./until-stopped";
 
 export const OVERTAKEN = "Another question went out first.";
+
+/** The question they see, as it goes to the AI. */
+export function askOf({ speech, card, grown }: CurrentQuestion): AnswerAsk {
+  const { text, utteranceId } = speech;
+  return {
+    // Nothing was added, so it goes out as the card it is.
+    ...(card && !grown
+      ? { trigger: "suggestion", sentAs: "as_is" }
+      : { trigger: "answer_now" }),
+    question: text,
+    heard: text,
+    utteranceId,
+    update: card?.update,
+    images: [],
+  };
+}
 
 interface Send {
   readonly card?: LiveSuggestion | undefined;
@@ -28,11 +45,14 @@ export async function sendOut(
   const hide = coming.add(ask, { card: card?.id });
   let out = false;
   try {
-    const whole = await (card?.picture
-      ? image.forCard(ask, card.id)
-      : look
-        ? image.forNow(ask, look, request.signal)
-        : ask);
+    const whole = await untilStopped<AnswerAsk>(
+      press.signal,
+      card?.picture
+        ? image.forCard(ask, card.id)
+        : look
+          ? image.forNow(ask, look, request.signal)
+          : ask,
+    );
     if (!request.current()) throw new Error(OVERTAKEN);
     return answers.ask(whole, {
       at: press.at,

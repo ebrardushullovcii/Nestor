@@ -4,6 +4,7 @@ import {
   LiveAskInputSchema,
   LiveSendSuggestionInputSchema,
   LiveSuggestionPictureInputSchema,
+  type LiveAnswerAction,
   type LiveAssistantSettings,
   type LiveAssistantSettingsPatch,
 } from "@nestor/contracts";
@@ -14,6 +15,7 @@ import type { createLiveRoutes } from "./live-routes";
 import { createCallAudio } from "./transcription/call-audio";
 import { ownSpeech } from "./transcription/own-speech";
 import { soundHealth } from "./transcription/sound-health";
+import { runAnswerAction } from "./answering/answer-actions";
 import { createAnswerPipeline } from "./answering/answer-pipeline";
 import { screenshotAction } from "./answering/screenshot-action";
 import { createQuestionFlow } from "./answering/question-flow";
@@ -30,7 +32,11 @@ export function callPipelines(
     model: routes.model,
     unavailable: (task) =>
       routes.status(task).answer.detail ?? "Answers are not set up.",
+    changed: () => flow.refresh(),
     inFull: (question) => flow.inFull(question),
+    current: (turn) => flow.isCurrent(turn),
+    again: ({ sessionId, id }) =>
+      act({ sessionId, turnId: id, action: "retry" }),
   });
   const own = ownSpeech();
   const suggestions = createSuggestions(services, own, () => flow.refresh());
@@ -43,6 +49,8 @@ export function callPipelines(
     ending: () => audio.ending(),
     unread: () => audio.unread(),
   });
+  const act = (input: LiveAnswerAction) =>
+    runAnswerAction(input, session, { services, answers, again: flow.again });
   const sound = soundHealth(services, {
     session: session.current,
     ready: () => !!routes.engine(),
@@ -73,6 +81,7 @@ export function callPipelines(
     suggestions: suggestions.list(),
   });
   return {
+    act,
     answers,
     suggestions,
     flow,
@@ -149,6 +158,7 @@ export function callActions(
     togglePause() {
       session.setPaused(session.current()?.status === "active");
       audio.rest();
+      answers.stayOffline();
       answers.retry.clear();
       sound.restart();
     },
@@ -163,6 +173,7 @@ export function callActions(
     sendSuggestion: (input) =>
       flow.send(input && LiveSendSuggestionInputSchema.parse(input)),
     dismissSuggestion: (id) => flow.dismiss(id),
+    stopAnswers: () => flow.stop(),
     turnImages: (id) => [...answers.images(id), ...flow.cardImages(id)],
     screenshotAndAnswer: screenshotAction(services, session, {
       answers,
@@ -177,8 +188,8 @@ export function callActions(
       },
       caughtUp: () => audio.unread(),
       coming: flow.coming,
-      reserve(given) {
-        const request = flow.reserve(given);
+      reserve(given, press) {
+        const request = flow.reserve(given, press);
         if (!given) return request;
         /** A question that is on a card as well is answered with this. */
         function settle() {

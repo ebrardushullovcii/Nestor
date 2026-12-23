@@ -20,9 +20,11 @@ export type Current = () => boolean;
 
 /**
  * The ways to connect a meeting: its tab, or its window. Each is one try that
- * remembers nothing. When to try is up to the finder.
+ * remembers only which meeting they had said yes to. When to try is up to the
+ * finder.
  */
 export class MeetingWays {
+  private before: ConnectedTab | undefined;
   constructor(
     private readonly line: BrowserLine,
     private readonly source: MeetingSource,
@@ -55,8 +57,27 @@ export class MeetingWays {
     else this.line.refuse(tab);
     return true;
   }
+  /** A call ended. Its meeting is asked about once, not in every call, unless they let go of it. */
+  remember(known: ConnectedTab | undefined, letGo: boolean) {
+    if (known || letGo)
+      this.before = !letGo && known?.meeting ? known : undefined;
+  }
+  /** Without a press: the meeting they said yes to, or a better picture of it. True when that took over. */
+  async byItself(dismissed: boolean, current: Current) {
+    const { source } = this;
+    if (!source.title && !dismissed) await this.agreed(current);
+    else if (await this.tabInstead(current)) return true;
+    else if (source.failing) await source.check();
+    return false;
+  }
+  /** The meeting of the call before, if it is certainly the same that is open now. */
+  private async agreed(current: Current) {
+    const { before } = this;
+    if (!before || (await this.tab(before, current)) || !current()) return;
+    await this.sameWindow(before, current);
+  }
   /** The tab instead of the window that shows it now, once a picture of it has worked. */
-  async tabInstead(current: Current) {
+  private async tabInstead(current: Current) {
     const { line, source } = this;
     const { wanted } = source;
     const tab = wanted && (await this.ask(wanted, current));
@@ -88,10 +109,11 @@ export class MeetingWays {
       const problem = await tryPicture(target);
       if (!current() || source.seen) return true;
       if (problem) continue;
-      const tab = source.kind === "tab";
+      const tab = !!source.title && source.kind === "tab";
+      const gone = !source.title || (tab && source.lost);
       source.useWindow(target, {
         standIn: tab || source.standIn,
-        awaits: tab && source.lost ? { app, meeting } : source.awaits,
+        awaits: gone ? { app, meeting } : source.awaits,
       });
       return true;
     }

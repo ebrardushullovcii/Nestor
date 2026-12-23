@@ -39,6 +39,22 @@ function countdown(speaker: LiveSpeaker, remaining: number, frame: Int16Array) {
   };
 }
 
+/**
+ * Opens the call's sound as a call does and lets go at once, so the computer
+ * asks to allow it. All sound, because a chosen app may be closed; the
+ * permission is the same.
+ */
+export function askForSound() {
+  const { release } = captureSource({
+    speaker: "them",
+    sessionId: null,
+    microphoneId: null,
+    applicationId: null,
+    send: () => Promise.resolve(release()),
+    report: () => release(),
+  });
+}
+
 /** Use the same capture source as a call, but collect just 42 complete packets (~4 seconds). */
 export function sampleAudio(
   settings: LiveAssistantSettings,

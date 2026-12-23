@@ -80,6 +80,15 @@ function TooltipTrigger({
   );
 }
 
+const closedHints = new WeakSet<Event>();
+const OPEN_LAYER =
+  "[role=dialog], [role=alertdialog], [role=menu], [data-slot=popover], [data-slot=select-content], [data-overlay-panel]";
+
+/** This Escape had something to close. An explanation that shows is nothing they opened. */
+const closesSomething = (event: KeyboardEvent) =>
+  event.defaultPrevented &&
+  (!closedHints.has(event) || !!document.querySelector(OPEN_LAYER));
+
 function TooltipContent({
   children,
   className,
@@ -97,6 +106,7 @@ function TooltipContent({
         collisionPadding={collisionPadding}
         data-slot="tooltip-content"
         sideOffset={sideOffset}
+        onEscapeKeyDown={(event) => closedHints.add(event)}
         {...props}
       >
         {children}
@@ -161,4 +171,4 @@ function HintTip(props: {
   );
 }
 
-export { HintTip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };
+export { closesSomething, HintTip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };

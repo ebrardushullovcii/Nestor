@@ -3,12 +3,13 @@ import { questionParts } from "./question-parts";
 import { interviewFocus } from "../session/call-focus";
 import type { HistoryEntry } from "./call-history";
 import type { LiveAnswerMessage } from "@nestor/ai-providers";
+import type { LiveTurnTrigger } from "@nestor/contracts";
 import {
   LIVE_NO_ANSWER_MARKER,
   type LiveImageInput,
   type LiveSession,
   type LiveTranscriptLine,
-  type LiveTurnTrigger,
+  type LiveTurn,
 } from "@nestor/contracts";
 
 const BASE_INSTRUCTIONS = `You help the user live, during a call they are in.
@@ -87,7 +88,10 @@ function systemPrompt(input: AnswerPromptInput): string {
 /** Only when the answer it adds to is finished, so the model can see it. */
 function additionHint({ update, history, question }: AnswerPromptInput) {
   const last = history.at(-1)?.turn;
-  return update && last?.question && question.startsWith(last.question)
+  return update &&
+    last?.status === "done" &&
+    last.question &&
+    question.startsWith(last.question)
     ? [
         "They went on with the question you just answered. I still have that answer in front of me and may be saying it. Give only what the new words add or change, so it can be said right after it. If that answer no longer fits, give the whole answer again.",
       ]
@@ -125,16 +129,21 @@ function questionHints(input: AnswerPromptInput): string {
   return hints.length ? hints.join("\n") + "\n\n" : "";
 }
 
+/** `before`: the answer above it. */
 function transcriptBlock(
   lines: readonly LiveTranscriptLine[],
-  first: boolean,
+  before: LiveTurn | undefined,
 ): string {
+  const stopped =
+    before?.status === "cancelled"
+      ? "I stopped your last answer before it was finished. Don't assume I said it.\n\n"
+      : "";
   if (lines.length === 0)
-    return first ? "Transcript: (nothing yet)" : "Transcript: (nothing new)";
-  const heading = first
-    ? "Transcript, oldest first:"
-    : "Transcript since the previous answer:";
-  return `${heading}\n${lines.map((line) => `[${line.speakerName ? "them / " + line.speakerName : line.speaker}] ${line.text}`).join("\n")}`;
+    return `${stopped}Transcript: ${before ? "(nothing new)" : "(nothing yet)"}`;
+  const heading = before
+    ? "Transcript since the previous answer:"
+    : "Transcript, oldest first:";
+  return `${stopped}${heading}\n${lines.map((line) => `[${line.speakerName ? "them / " + line.speakerName : line.speaker}] ${line.text}`).join("\n")}`;
 }
 
 function askText(trigger: LiveTurnTrigger, question: string) {
@@ -152,7 +161,7 @@ function earlierMessages(
   return history.flatMap(({ lines, turn }, index) => [
     {
       role: "user" as const,
-      text: `${transcriptBlock(lines, index === 0)}\n\n${askText(turn.trigger, turn.question)}`,
+      text: `${transcriptBlock(lines, history[index - 1]?.turn)}\n\n${askText(turn.trigger, turn.question)}`,
     },
     { role: "assistant" as const, text: turn.answer },
   ]);
@@ -214,7 +223,7 @@ export function buildAnswerPrompt(input: AnswerPromptInput): {
       ...history,
       {
         role: "user",
-        text: `${first ? "" : prefix}${transcriptBlock(input.lines, !first)}\n\n${extras}${askText(input.trigger, input.question)}`,
+        text: `${first ? "" : prefix}${transcriptBlock(input.lines, input.history.at(-1)?.turn)}\n\n${extras}${askText(input.trigger, input.question)}`,
         images: input.images,
       },
     ],

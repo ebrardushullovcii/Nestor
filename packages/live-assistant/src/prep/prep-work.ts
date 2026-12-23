@@ -6,6 +6,7 @@ import type {
   LiveOpening,
 } from "@nestor/contracts";
 
+import { untilStopped } from "../answering/until-stopped";
 import { isoAt, type LiveServices } from "../live-services";
 
 export interface JobPreparation {
@@ -48,7 +49,7 @@ export function worker(publish: Publish, kind: "model" | "board") {
       const { signal } = pending;
       publish(start);
       try {
-        const result = await work(signal);
+        const result = await untilStopped(signal, work(signal));
         if (!signal.aborted) publish(result);
       } catch (reason) {
         const error = plainFailure(reason);

@@ -58,7 +58,7 @@ export interface LiveAssistant
   readonly saveFollowUp: LiveAssistantStore["interviews"]["saveFollowUp"];
   readonly progress: LiveAssistantStore["interviews"]["progress"];
   readonly reflect: LiveAssistantStore["interviews"]["reflect"];
-  readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn>;
+  readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn | null>;
   readonly suggestionPicture: (input: LiveSuggestionPictureInput) => void;
   readonly meetingChanged: () => void;
   readonly getState: () => LiveAssistantState;
@@ -80,19 +80,21 @@ export interface LiveAssistant
   readonly reportSound: (input: LiveSoundReport) => void;
   readonly retrySound: (speaker: LiveSpeaker) => void;
   readonly ask: (input: LiveAskInput) => Promise<LiveTurn>;
-  /** Null when nothing was left to ask by the time their words were read. */
+  /** Null when it was stopped, or nothing was left to ask by the time their words were read. */
   readonly answerNow: () => Promise<LiveTurn | null>;
   /** Sends one suggestion, or the newest when none is named. */
   readonly sendSuggestion: (
     input?: LiveSendSuggestionInput,
-  ) => Promise<LiveTurn>;
+  ) => Promise<LiveTurn | null>;
+  /** The newest answer on its way. A question nothing was written for waits on its card again. */
+  readonly stopAnswers: () => void;
   /** Dismisses one suggestion, or the newest when none is named. */
   readonly dismissSuggestion: (id?: string) => void;
   /** The window in front, the connected meeting, or once its full tab whatever the crop setting. */
   readonly screenshotAndAnswer: (
     question: string,
     from?: ScreenshotFrom,
-  ) => Promise<LiveTurn>;
+  ) => Promise<LiveTurn | null>;
   readonly turnImages: (turnId: string) => readonly LiveImageInput[];
   readonly shutdown: () => void;
 }
@@ -125,7 +127,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   let hotkeyConflicts: readonly LiveHotkeyConflict[] = [];
   const services = servicesFor(deps, listeners, () => settings);
   openStore(services);
-  const routes = createLiveRoutes(deps.routes, settings);
+  const routes = createLiveRoutes(deps.routes, settings, services.clock);
   let draft: LiveAnswerDraft | null = null;
   const { resolveJob } = deps;
   const prep = createInterviewPrep(services, routes, resolveJob);

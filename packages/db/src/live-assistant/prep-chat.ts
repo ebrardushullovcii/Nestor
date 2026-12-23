@@ -18,13 +18,13 @@ export const callPrep = (sessionId = ""): LiveJobLink => ({
 
 export function prepChat(database: DatabaseSync) {
   const list = database.prepare(
-    "SELECT question, answer FROM prep_turns WHERE job_key = ? ORDER BY id",
+    "SELECT question, answer, stopped FROM prep_turns WHERE job_key = ? ORDER BY id",
   );
   const recent = database.prepare(
-    "SELECT question, answer FROM prep_turns WHERE job_key = ? ORDER BY id DESC LIMIT 6",
+    "SELECT question, answer FROM prep_turns WHERE job_key = ? AND stopped IS NULL ORDER BY id DESC LIMIT 6",
   );
   const append = database.prepare(
-    "INSERT INTO prep_turns (job_key, question, answer) VALUES (?, ?, ?)",
+    "INSERT INTO prep_turns (job_key, question, answer, stopped) VALUES (?, ?, ?, ?)",
   );
   const clear = database.prepare("DELETE FROM prep_turns WHERE job_key = ?");
   const move = database.prepare(
@@ -35,15 +35,25 @@ export function prepChat(database: DatabaseSync) {
     /** The next call has started, so its prep is now that call's. */
     keep: (sessionId: string) =>
       void move.run(key(callPrep(sessionId)), key(callPrep())),
+    /** What was answered. One that was stopped is no answer. */
     recent: (job: LiveJobLink) =>
       recent.all(key(job)).reverse().map(toExchange),
     list: (job: LiveJobLink) => list.all(key(job)).map(toExchange),
     append: (job: LiveJobLink, turn: LivePrepTurn) =>
-      void append.run(key(job), turn.question, turn.answer),
+      void append.run(
+        key(job),
+        turn.question,
+        turn.answer,
+        turn.stopped ? 1 : null,
+      ),
     clear: (job: LiveJobLink) => void clear.run(key(job)),
   };
 }
 
 function toExchange(row: Record<string, unknown>): LivePrepTurn {
-  return { question: String(row.question), answer: String(row.answer) };
+  return {
+    question: String(row.question),
+    answer: String(row.answer),
+    ...(row.stopped ? { stopped: true } : {}),
+  };
 }

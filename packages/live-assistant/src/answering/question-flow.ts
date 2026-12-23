@@ -1,4 +1,8 @@
-import type { LiveAssistantSettings, LiveSession } from "@nestor/contracts";
+import type {
+  LiveAssistantSettings,
+  LiveSession,
+  LiveTurn,
+} from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
 import type { OwnPhrase, OwnSpeech } from "../transcription/own-speech";
@@ -10,9 +14,10 @@ import { currentQuestion } from "./current-question";
 import { openPhrase, type OpenPhrase } from "./open-phrase";
 import type { SendDeps } from "./pressed-question";
 import { questionSender } from "./send-question";
-import type { Suggestions } from "./suggestions";
+import { ANSWERED_WORDS, type Suggestions } from "./suggestions";
 import { visualQuestion } from "./visual-question";
 import { questionThread } from "./question-thread";
+import { stopAnswer } from "./stop-answers";
 
 interface FlowDeps {
   readonly answers: AnswerPipeline;
@@ -53,6 +58,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   const thread = questionThread(services, {
     image,
     own: deps.own,
+    press: () => sender,
     model: () => deps.routes.model("compaction"),
     sessionId,
     awake,
@@ -68,16 +74,13 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     repeats: (now) => sender.repeats(now),
     last: () => lastHeard(phrase, suggestions),
   });
+  const parts = { answers, suggestions, coming, image, thread, phrase };
   const sender = questionSender({
-    answers,
-    suggestions,
-    image,
-    thread,
-    phrase,
+    ...parts,
     read: current.read,
     caughtUp: deps.unread,
-    coming,
     sessionId,
+    awake,
   });
   return {
     speaking: thread.speaking,
@@ -86,16 +89,9 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     ...automation(services, { image, thread, current }, deps),
     ...sender,
     currentQuestion: current.snapshot,
-    refresh: current.refresh,
     coming,
-    interrupt: () => image.interrupt(),
-    dismiss: dismissing({ suggestions, image, thread, phrase }),
-    /** What they asked stays: an answer nobody has seen becomes a card. */
-    changeMode(mode: LiveAssistantSettings["questions"]["mode"]) {
-      if (mode === "manual") thread.toManual();
-      image.auto.dropEarly();
-      image.auto.giveUp();
-    },
+    stop: () => stopAnswer(parts),
+    dismiss: dismissing(parts),
     reset: () => {
       image.composing(false);
       image.auto.stop();
@@ -184,9 +180,25 @@ function automation(
   }: Pick<SendDeps, "image" | "thread"> & {
     current: Pick<ReturnType<typeof currentQuestion>, "refresh">;
   },
-  { own, suggestions }: FlowDeps,
+  { own, suggestions, answers }: FlowDeps,
 ) {
   return {
+    /** What they asked stays: an answer nobody has seen becomes a card. */
+    changeMode(mode: LiveAssistantSettings["questions"]["mode"]) {
+      answers.stayOffline();
+      if (mode === "manual") thread.toManual();
+      image.auto.dropEarly();
+      image.auto.giveUp();
+    },
+    /** They asked nothing after this answer began, and nobody answered it. */
+    isCurrent({ createdAt }: LiveTurn) {
+      const waiting = thread.waiting()?.speech;
+      const asked = [...suggestions.waiting(), image.auto.unseen(), waiting];
+      return (
+        !asked.some((one) => one && one.heardAt > createdAt) &&
+        own.words(createdAt) < ANSWERED_WORDS
+      );
+    },
     /** The person talks themselves, maybe answering what still waits. */
     answering: (line: OwnPhrase) => {
       own.hear(line);
@@ -194,6 +206,8 @@ function automation(
       // A question on no card is over by that too.
       current.refresh();
     },
+    refresh: current.refresh,
+    interrupt: () => image.interrupt(),
     /** The meeting came back, was replaced or is gone. */
     sourceChanged() {
       if (!services.meeting?.selected()) image.sourceGone();

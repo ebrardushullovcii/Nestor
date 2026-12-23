@@ -44,8 +44,14 @@ export interface LiveHotkeyConflict {
   readonly alternative?: string;
 }
 
+/** The speech model's download, the same in every window. */
+export type LiveSpeechDownload =
+  | { readonly state: "idle" }
+  | { readonly state: "running"; readonly percent: number }
+  | { readonly state: "failed"; readonly message: string };
+
 export interface LiveDiagnosticBridge {
-  /** Downloads and verifies the local English speech model once. */
+  /** Downloads and verifies the local English speech model once. `speechDownload` in the state says how far it is. */
   installSpeechModel(): Promise<void>;
   testModel(
     task: LiveModelTask,

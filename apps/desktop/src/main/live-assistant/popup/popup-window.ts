@@ -23,6 +23,10 @@ export interface PopupWindow {
   /** There are pinned notes. */
   readonly pinned: () => boolean;
   readonly show: () => void;
+  /** Hidden with "–", it is there again as it was. Never opens one, and "Hide everything" stays. */
+  readonly comeBack: () => void;
+  /** The answers beside the controls, where only those are on screen. */
+  readonly reveal: () => void;
   readonly toggle: () => void;
   readonly apply: (settings: PopupSettings) => void;
   readonly pin: (snapshot: LivePin) => void;
@@ -94,6 +98,17 @@ function closeWindows({ entries }: Registry, closePins: boolean) {
 const openChat = ({ open }: Registry, saved: Rectangle | null) =>
   open(liveBounds(saved), "chat", saved ?? undefined);
 
+const pinsBeside = (
+  registry: Registry,
+  popup: () => { live: BrowserWindow | null; saved: Rectangle | null },
+) =>
+  createPinWindows((grouped) => {
+    const { live, saved } = popup();
+    const pinned = registry.entries.size - Number(!!live);
+    const beside = live?.getBounds() ?? liveBounds(saved);
+    return registry.open(pinBounds(beside, pinned, grouped), "pinned");
+  });
+
 export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   let live: BrowserWindow | null = null;
@@ -104,13 +119,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   const registry = createRegistry({ ...deps, changed });
   const toolbar = new PopupToolbar(registry, () => live);
   let flushBounds: (() => void) | undefined;
-  const pins = createPinWindows((grouped) => {
-    const bounds = live?.getBounds() ?? liveBounds(settings.bounds);
-    return registry.open(
-      pinBounds(bounds, registry.entries.size - Number(!!live), grouped),
-      "pinned",
-    );
-  });
+  const pins = pinsBeside(registry, () => ({ live, saved: settings.bounds }));
   function show() {
     if (registry.hidden()) return;
     registry.want(true);
@@ -139,6 +148,10 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       show();
       toolbar.reveal();
     },
+    comeBack() {
+      if (live) registry.want(true);
+    },
+    reveal: () => toolbar.reveal(),
     toggle() {
       if (registry.hidden()) return;
       if (registry.wanted()) {

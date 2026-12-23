@@ -15,7 +15,11 @@ import {
 import { useRef, useState } from "react";
 import { SpeechContext } from "./speech-options";
 import { AnswerSettings } from "./answer-settings";
-import { PROVIDER_NOTE, ProviderList } from "../models/provider-list";
+import {
+  PROVIDER_NOTE,
+  PROVIDER_QUESTION,
+  ProviderList,
+} from "../models/provider-list";
 import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
 import { PopupSettings } from "./popup-settings";
@@ -80,10 +84,10 @@ function SettingsGroup({
     case "model":
       return (
         <>
-          <AnswerSettings settings={settings} status={status} save={save} />
-          <SettingsSection title="AI providers" detail={PROVIDER_NOTE}>
+          <SettingsSection title={PROVIDER_QUESTION} detail={PROVIDER_NOTE}>
             <ProviderList />
           </SettingsSection>
+          <AnswerSettings settings={settings} status={status} save={save} />
           <SpeechContext settings={settings} save={save} />
         </>
       );

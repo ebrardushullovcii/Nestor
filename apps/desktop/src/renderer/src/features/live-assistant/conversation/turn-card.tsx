@@ -5,9 +5,11 @@ import {
   type LiveTranscriptLine,
   type LiveTurn,
 } from "@nestor/contracts";
-import { ANSWER_TEXT, ChatReply, ReplyFooter } from "./chat-parts";
+import { ANSWER_TEXT, ChatReply, ReplyFooter, Stopped } from "./chat-parts";
 import { askedBy, heardLabel } from "./asked-by";
 import { CopyMessage } from "./copy-message";
+import { OneLine } from "./cut-text";
+import { useTurnFailure } from "./turn-failure";
 import { TurnQuestion } from "./turn-question";
 import { PinButton } from "./pin-button";
 
@@ -40,13 +42,14 @@ const endingOf = (turn: LiveTurn) => {
 /** Why there is no whole answer; below what there is, so the text stays put. */
 function StoppedNote(props: TurnProps) {
   const { turn } = props;
+  const failure = useTurnFailure(turn);
   if (wentQuiet(turn))
     return (
       <p role="status" className="text-sm text-muted-foreground">
         The model stopped here.
       </p>
     );
-  if (turn.status === "failed")
+  if (failure)
     return (
       <p
         role="alert"
@@ -57,14 +60,14 @@ function StoppedNote(props: TurnProps) {
             : "text-destructive")
         }
       >
-        {turn.error ?? "The answer failed."}
+        {failure}
       </p>
     );
   if (turn.status === "cancelled")
     return (
-      <p className="text-xs text-muted-foreground">
-        Stopped for a newer answer.
-      </p>
+      <Stopped>
+        {props.replaced ? "Stopped for a newer answer." : undefined}
+      </Stopped>
     );
   return null;
 }
@@ -76,10 +79,10 @@ function SkippedTurn(props: { turn: LiveTurn }) {
     <div className="group/message flex min-w-0 items-center gap-1">
       <HintTip content={props.turn.question}>
         <p
-          className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground"
+          className="flex min-w-0 flex-1 px-1 text-xs text-muted-foreground"
           data-turn-status="skipped"
         >
-          {`No answer needed${why} · “${props.turn.question}”`}
+          <OneLine text={`No answer needed${why} · “${props.turn.question}”`} />
         </p>
       </HintTip>
       <CopyMessage text={props.turn.question} kind="question" reveal />
@@ -99,6 +102,8 @@ interface TurnProps {
   asked?: boolean;
   /** Steps back a little, because a newer answer is below it. */
   older?: boolean;
+  /** The same was asked again since, so this one stopped. */
+  replaced?: boolean;
   /** Their next question waits: a failure before it is no longer the news. */
   waiting?: boolean;
 }
@@ -132,9 +137,8 @@ function TurnPin({
 }
 
 /** The model can be asked again: the answer is over, or went quiet. */
-const askable = ({ turn, review }: TurnProps) =>
-  !review &&
-  (turn.status === "done" || turn.status === "failed" || wentQuiet(turn));
+const askable = ({ turn, review, replaced }: TurnProps) =>
+  !review && !replaced && (turn.status !== "streaming" || wentQuiet(turn));
 
 function NoAnswer(props: TurnProps) {
   const { turn } = props;

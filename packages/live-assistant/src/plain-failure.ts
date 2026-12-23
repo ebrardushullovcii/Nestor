@@ -1,3 +1,5 @@
+import { LIVE_KEY_REFUSED, LIVE_NO_AI } from "@nestor/contracts";
+
 const OURS = "That didn’t work. Try again.";
 const NAMES = [
   "TypeError",
@@ -24,21 +26,30 @@ function bareStatus(message: string) {
   );
   if (!status) return null;
   if (status === 401 || status === 403)
-    return "Your AI provider refused the key. Check it under AI model in settings.";
+    return "Your AI provider " + LIVE_KEY_REFUSED;
   if (status === 429)
     return "Your AI provider is limiting requests. Wait a moment, then try again.";
   return "Your AI provider isn’t answering. Try again, or choose another model.";
 }
 
-const offline = (error: Error) => /^fetch failed$/iu.test(error.message);
+const noNetwork = (error: Error) => /^fetch failed$/iu.test(error.message);
+
+/** The AI couldn’t be reached at all. */
+export const isOffline = (error: unknown) =>
+  error instanceof Error &&
+  (noNetwork(error) || ("kind" in error && error.kind === "offline"));
 
 /** Why something failed, for the person. Codes and our own mistakes go to the error log instead. */
 export function plainFailure(reason: unknown): string {
   const error = reason instanceof Error ? reason : new Error(String(reason));
-  const status = offline(error)
+  const status = noNetwork(error)
     ? "Couldn’t reach your AI provider. Check your internet connection."
     : bareStatus(error.message);
   if (!status && !technical(error)) return error.message || OURS;
   console.error("[Live Assistant]", error);
   return status ?? OURS;
 }
+
+/** The cause is a missing or refused key, so another key or company ends it. */
+export const isKeyFailure = (text: string | null | undefined) =>
+  !!text && (text === LIVE_NO_AI || text.endsWith(LIVE_KEY_REFUSED));

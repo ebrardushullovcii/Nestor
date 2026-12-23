@@ -102,5 +102,7 @@ export function callStatus(view: LiveViewState): string {
   const problem = hearingProblem(view.sound);
   if (problem) return problem.status;
   if (!systemAudio) return "Mic only";
+  // Nobody knows yet whether the right sound was chosen.
+  if (!view.sound?.them.heard) return HEARD_BUT.silent;
   return microphone ? "Listening" : "Call audio only";
 }

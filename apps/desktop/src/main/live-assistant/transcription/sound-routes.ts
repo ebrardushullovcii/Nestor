@@ -14,11 +14,10 @@ import {
   startApplication,
   stopApplication,
 } from "./application-audio";
-import { openPrivacy, privacyAccess } from "./privacy-access";
 
 type Host = Pick<
   LiveAssistantHost,
-  "core" | "meeting" | "audioTest" | "broadcast"
+  "core" | "meeting" | "audioTest" | "broadcast" | "access"
 >;
 
 /** The call's sound: testing it, recording it, and saying when it stops. */
@@ -48,9 +47,8 @@ export const soundRoutes = {
     core.reportSound(LiveSoundReportSchema.parse(input)),
   retrySound: ({ core }: Host, input: unknown) =>
     core.retrySound(LiveSpeakerSchema.parse(input)),
-  readAccess: () => privacyAccess(),
-  openPrivacy: (_host: Host, input: unknown) =>
-    openPrivacy(LivePrivacyPageSchema.parse(input)),
+  openPrivacy: ({ access }: Host, input: unknown) =>
+    access.open(LivePrivacyPageSchema.parse(input)),
   finishCapture: (
     { broadcast }: Host,
     input: unknown,

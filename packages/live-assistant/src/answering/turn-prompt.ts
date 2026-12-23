@@ -20,10 +20,10 @@ export interface AnswerAsk {
   /** They see it already, and its answer keeps that id. */
   readonly id?: string | undefined;
   /** About the answer with this place in the call. Newer ones are left alone. */
-  readonly about?: number;
+  readonly about?: number | undefined;
   readonly revision?: LiveAnswerAction;
   readonly reference?: string;
-  readonly windowImage?: boolean;
+  readonly windowImage?: boolean | undefined;
   /** They asked about the screen and no picture could be taken: why not. */
   readonly missingPicture?: LiveSightProblem;
   /** The model may ask for a picture of their screen instead of guessing. */
@@ -67,11 +67,9 @@ function promptFor(
   const read = services.store.readTail(run.turn.sessionId, {
     ...scope,
     ...READ_LIMIT,
-    completedOnly: true,
+    answered: true,
   });
-  const turns = read.turns.filter(
-    (turn) => turn.answer.length > 0 && turn.id !== run.turn.id,
-  );
+  const turns = answersBefore(run, read.turns);
   const limits = LIVE_ANSWER_WINDOW.forModel(
     (run.model.contextWindowTokens ?? 128_000) * deps.share,
   );
@@ -117,6 +115,17 @@ function promptFor(
     mayDecline: run.ask.mayDecline,
     images: run.ask.images,
   });
+}
+
+/** One that was stopped counts too, unless its question was asked again since. */
+function answersBefore({ turn, ask }: TurnRun, turns: readonly LiveTurn[]) {
+  const before = turns.filter(
+    ({ id, answer }) => answer.length > 0 && id !== turn.id,
+  );
+  const again = ({ question, seq }: LiveTurn) =>
+    ask.question.includes(question) ||
+    before.some((next) => next.seq > seq && next.question.includes(question));
+  return before.filter((one) => one.status === "done" || !again(one));
 }
 
 type AnswerRequest = Parameters<LiveAnswerModel["answer"]>[0];

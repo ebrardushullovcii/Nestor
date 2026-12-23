@@ -58,12 +58,15 @@ export function answered(turn: LiveTurn, answer: string): LiveTurn {
   return { ...turn, answer, status: "done" };
 }
 
-/** A turn that ended without an answer: cancelled keeps its partial text. */
+/** A turn that ended without an answer: cancelled keeps its partial text, but never half a marker. */
 export function settled(
   turn: LiveTurn,
   error: unknown,
   cancelled: boolean,
 ): LiveTurn {
-  if (cancelled) return { ...turn, status: "cancelled" };
+  if (cancelled) {
+    const answer = readVerdict(turn.answer) === "answer" ? turn.answer : "";
+    return { ...turn, answer, status: "cancelled" };
+  }
   return { ...turn, status: "failed", error: plainFailure(error) };
 }

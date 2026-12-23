@@ -124,7 +124,9 @@ function ProviderSettings({ settings, status, save }: AnswerProps) {
         {task !== "chat" ? (
           <ToggleSetting
             label="Use chat model"
-            hint={modelLabel(chat.model, choices)}
+            hint={
+              status.answer.ready ? modelLabel(chat.model, choices) : undefined
+            }
             checked={!override}
             onChange={(inherit) =>
               save({ answer: { [task]: inherit ? null : chat } })
@@ -132,7 +134,12 @@ function ProviderSettings({ settings, status, save }: AnswerProps) {
           />
         ) : null}
         {task === "chat" || override ? (
-          <ModelPicker key={task} model={selected} save={update}>
+          <ModelPicker
+            key={task}
+            model={selected}
+            connected={route.ready}
+            save={update}
+          >
             {check}
           </ModelPicker>
         ) : (

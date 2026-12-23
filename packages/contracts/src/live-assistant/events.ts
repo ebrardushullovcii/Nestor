@@ -3,7 +3,7 @@ import type { LiveHotkeyConflict } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
 import type { LiveAnswerDraft, LiveImageInput } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
-import type { LiveSound } from "./sound";
+import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
 import type { LiveSuggestion } from "./suggestion";
 import type {
   LiveAssistantSettings,
@@ -34,6 +34,8 @@ export interface LiveAssistantStatus {
   readonly overrides?: Partial<
     Record<Exclude<LiveModelTask, "chat">, LiveAssistantStatus["answer"]>
   >;
+  /** When a company or key that answers last changed. A key failure from before is over. */
+  readonly aiChangedAt?: string;
   readonly hotkeyConflicts: readonly LiveHotkeyConflict[];
 }
 
@@ -145,6 +147,8 @@ export interface LiveCurrentQuestion {
   readonly card?: string;
   /** Answer was pressed, and its answer is not on screen yet. */
   readonly pressed?: boolean;
+  /** Said behind a question that was pressed for, too late to go with it. */
+  readonly adds?: boolean;
 }
 
 /** A question that is going out, until its answer is on screen. */
@@ -158,7 +162,7 @@ export interface LiveComingAnswer {
 }
 
 /** What a window reads once before it applies events. */
-export interface LiveAssistantState {
+export interface LiveAssistantState extends LiveHearing {
   readonly meetingOptions?: LiveMeetingOptions;
   readonly meeting?: LiveMeetingState | null;
   readonly answerContext?: LiveAnswerContext | null;
@@ -235,6 +239,7 @@ export type LiveAssistantEvent =
       readonly pinned: boolean;
     }
   | { readonly type: "ending"; readonly ending: boolean }
+  | LiveHearingEvent
   | {
       readonly type: "toolbar";
       readonly layout: NonNullable<LiveAssistantState["toolbar"]>;

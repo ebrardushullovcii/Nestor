@@ -1,17 +1,27 @@
-import { useState } from "react";
+import { isKeyFailure } from "@nestor/live-assistant";
+import { useCallback, useState } from "react";
+import { useLiveValue } from "../state/live-store";
+import { failureText } from "./failure-text";
 
-const DIDNT_WORK = "That didn’t work. Try again.";
+export { failureText };
 
-/** Why a request failed, in words; a mistake of ours says nothing useful. */
-export function failureText(reason: unknown, fallback = DIDNT_WORK) {
-  if (reason instanceof TypeError || !(reason instanceof Error))
-    return fallback;
-  return reason.message || fallback;
+/** Why something failed, until that is over: a missing or refused key, once there is another. */
+export function useFailure() {
+  const changedAt = useLiveValue((view) => view.status.aiChangedAt);
+  const [failure, setFailure] = useState({ text: "", at: changedAt });
+  const over = failure.at !== changedAt && isKeyFailure(failure.text);
+  return {
+    failure: over ? "" : failure.text,
+    setFailure: useCallback(
+      (text: string) => setFailure({ text, at: changedAt }),
+      [changedAt],
+    ),
+  };
 }
 
 /** Runs what a button asked for. `problem` is why it didn’t happen, to show beside it. */
 export function useAttempt() {
-  const [problem, setProblem] = useState("");
+  const { failure: problem, setFailure: setProblem } = useFailure();
   const attempt = async (action: () => Promise<unknown>) => {
     setProblem("");
     try {

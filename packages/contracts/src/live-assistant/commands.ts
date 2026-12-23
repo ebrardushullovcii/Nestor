@@ -231,6 +231,8 @@ export interface DesktopLiveAssistantBridge
   ask(input: LiveAskInput): Promise<void>;
   sendSuggestion(input: LiveSendSuggestionInput): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;
+  /** All that are written or on their way. */
+  stopAnswers(): Promise<void>;
   listSessions(query?: LiveHistoryQuery): Promise<readonly LiveSession[]>;
   getSession(sessionId: string): Promise<LiveSessionRecord | null>;
   addNote(input: LiveAddNoteInput): Promise<void>;

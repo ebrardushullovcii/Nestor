@@ -132,11 +132,12 @@ export function soundHealth(
   function snapshot(): LiveSound {
     const on = active() && call.ready();
     const problems = on ? problemsOf(services.settings(), ears, unread) : null;
-    return {
-      captions,
-      me: { attempt: attempts.me, problem: problems?.me || null },
-      them: { attempt: attempts.them, problem: problems?.them || null },
-    };
+    const side = (speaker: LiveSpeaker) => ({
+      attempt: attempts[speaker],
+      heard: ears[speaker].heard,
+      problem: problems?.[speaker] || null,
+    });
+    return { captions, me: side("me"), them: side("them") };
   }
   function publish() {
     const next = snapshot();
@@ -178,9 +179,9 @@ export function soundHealth(
     },
     hear(chunk: LiveAudioChunkInput) {
       if (chunk.sessionId !== call.session()?.id) return;
-      const { problem } = current[chunk.speaker];
+      const { problem, heard } = current[chunk.speaker];
       arrived(ears[chunk.speaker], chunk, problem?.state === "muted");
-      if (problem) publish();
+      if (problem || !heard) publish();
     },
     report(input: LiveSoundReport) {
       const { sessionId, speaker, problem } =

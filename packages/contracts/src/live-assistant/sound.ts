@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { IsoDateTimeSchema, NonEmptyStringSchema } from "../base";
+import type { LiveSpeechDownload } from "./diagnostics";
 import { LiveSpeakerSchema, type LiveSpeaker } from "./session";
 
 const BytesSchema = z.custom<Uint8Array>(
@@ -58,6 +59,8 @@ export type LiveSound = {
     {
       /** Goes up when the person asks to try again; the recorder reopens. */
       readonly attempt: number;
+      /** Any sound came from it since the call or this source began. */
+      readonly heard: boolean;
       readonly problem: LiveSoundProblem | null;
     }
   >
@@ -78,9 +81,19 @@ export type LiveSoundReport = z.infer<typeof LiveSoundReportSchema>;
 export const LivePrivacyPageSchema = z.enum(["microphone", "screen"]);
 export type LivePrivacyPage = z.infer<typeof LivePrivacyPageSchema>;
 
+/** "granted", or what the computer says instead; "not-determined" until it was asked. */
+export type LivePrivacyAccess = Readonly<Record<LivePrivacyPage, string>>;
+
+/** What this computer still needs before Nestor can hear a call. */
+export interface LiveHearing {
+  readonly speechDownload?: LiveSpeechDownload;
+  readonly access?: LivePrivacyAccess;
+}
+export type LiveHearingEvent =
+  | { readonly type: "speech-model"; readonly download: LiveSpeechDownload }
+  | { readonly type: "access"; readonly access: LivePrivacyAccess };
+
 export interface LiveSoundBridge {
-  /** "granted", or what the computer says instead. */
-  readAccess(): Promise<Record<LivePrivacyPage, string>>;
   openPrivacy(page: LivePrivacyPage): Promise<void>;
   sendAudio(input: LiveAudioChunkInput): Promise<void>;
   reportSound(input: LiveSoundReport): Promise<void>;

@@ -14,6 +14,12 @@ const NEAR = 24;
 /** Room for about three lines of an answer. */
 const ANSWER = 72;
 
+const askedHeight = (item: Element) =>
+  item.querySelector<HTMLElement>("[data-asked-by]")?.offsetHeight ?? 0;
+
+/** What an answer needs to stay under its question at the top of the pane. */
+export const readingRoom = (item: Element) => askedHeight(item) + ANSWER;
+
 /**
  * Where the pane rests: the newest question at the top. Its message is made at
  * least as tall as the pane, so it can be there before the answer has any length.
@@ -28,10 +34,9 @@ function restingPlace(pane: HTMLElement, id: string | undefined) {
   }
   const offset =
     item.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-  const question = item.querySelector<HTMLElement>("[data-asked-by]");
-  const asked = question?.offsetHeight ?? 0;
   // Too small for both: the answer is what they need to see.
-  const start = asked + ANSWER > pane.clientHeight ? asked + MARGIN : 0;
+  const start =
+    readingRoom(item) > pane.clientHeight ? askedHeight(item) + MARGIN : 0;
   pane.style.setProperty(
     "--rest",
     pane.clientHeight + start - 2 * MARGIN + "px",

@@ -74,11 +74,13 @@ export function ModelTest({
           {busy ? "Testing…" : result || (route.ready ? "Configured" : null)}
         </span>
       </div>
-      <p className="text-xs text-muted-foreground">
-        Tests <strong>{model}</strong> with{" "}
-        {vision ? "a generated color chart" : "a short prompt"}. Your provider
-        may charge for this request.
-      </p>
+      {route.ready ? (
+        <p className="text-xs text-muted-foreground">
+          Tests <strong>{model}</strong> with{" "}
+          {vision ? "a generated color chart" : "a short prompt"}. Your provider
+          may charge for this request.
+        </p>
+      ) : null}
       <TestNotice
         problem={problem}
         missing={result ? null : route.detail}

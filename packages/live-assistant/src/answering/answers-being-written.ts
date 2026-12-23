@@ -1,8 +1,9 @@
 import type { LiveTurn } from "@nestor/contracts";
+import { says } from "./asked-words";
 import type { AnswerRun } from "./answer-run";
 import type { AnswerAsk } from "./turn-prompt";
 
-interface Writing {
+export interface Writing {
   readonly run: AnswerRun;
   readonly turn: LiveTurn;
   readonly ask: AnswerAsk;
@@ -42,6 +43,11 @@ export function answersBeingWritten() {
       const { question } = run.read();
       return { ask: { ...ask, question, id: undefined, about }, version };
     },
+    /** What it was asked with, while it has no word yet. */
+    waiting(turnId: string) {
+      const one = all.get(turnId);
+      return one && !one.run.read().answer ? one : null;
+    },
     /** A new answer to the same thing takes its place. Others go on. */
     replace: ({ about, question }: Pick<AnswerAsk, "question" | "about">) =>
       stop(
@@ -50,6 +56,11 @@ export function answersBeingWritten() {
             (turn.seq === about || ask.about === about)) ||
           (!!ask.question && question.includes(ask.question)),
       ),
+    asks: (questions: readonly string[]) =>
+      [...all.values()].some(({ run }) =>
+        questions.some((one) => says(run.read().question, one)),
+      ),
+    get: (turnId: string | undefined) => all.get(turnId ?? ""),
     stop() {
       stop(() => true);
       failed = [];
