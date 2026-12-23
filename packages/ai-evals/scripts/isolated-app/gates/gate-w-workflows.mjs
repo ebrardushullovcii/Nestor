@@ -13,6 +13,42 @@ import {
   runW8ArchiveEverythingAndRestore,
 } from "./gate-w-status-rule.mjs";
 
+/** The Needs you tab whose number the header badge must agree with. */
+export const WORKBENCH_TAB = {
+  selector: 'main [role="radio"], main [role="tab"], main button',
+  label: "workbench",
+};
+
+/**
+ * Waits until a count is on screen as a number. A tab or chip shows "–" until
+ * its first read returns, and a check that looks in that instant finds no
+ * number to compare. One that never comes is still reported as missing.
+ */
+export async function waitForShownCount(
+  page,
+  { selector, label = "" },
+  { maxMs = 3_000 } = {},
+) {
+  return page
+    .waitForFunction(
+      (wanted) => {
+        const shown = [...document.querySelectorAll(wanted.selector)].filter(
+          (el) =>
+            !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+            (el.checkVisibility?.() ?? el.offsetParent !== null) &&
+            (el.textContent || "").trim().toLowerCase().startsWith(wanted.label),
+        );
+        return (
+          shown.length > 0 && shown.every((el) => /\d/.test(el.textContent || ""))
+        );
+      },
+      { selector, label },
+      { timeout: maxMs, polling: "raf" },
+    )
+    .then(() => true)
+    .catch(() => false);
+}
+
 /**
  * Reads an integer count from a DOM element preferring explicit `data-count` /
  * `[data-count]` / `[data-count-figure]` attributes, with graceful text fallback.
@@ -1575,6 +1611,7 @@ async function runW6TruthEquationSweep({
   if (inScope("needs-you") || !areas) {
     await navTo(page, "Needs you").catch(() => {});
     await waitForUiSettled(page, { frames: 2 });
+    await waitForShownCount(page, WORKBENCH_TAB);
     needsYouVisited = true;
     needsYouWorkbenchCount = await page
       .evaluate(() => {
@@ -1613,6 +1650,8 @@ async function runW6TruthEquationSweep({
     await navTo(page, "Applications").catch(() => {});
     await waitForUiSettled(page, { frames: 2 });
     await ensureApplicationsAllFilter(page).catch(() => {});
+    // The chips read their numbers together; a stage with none has no chip.
+    await waitForShownCount(page, { selector: "main [data-stage-count]" });
     applicationsVisited = true;
     applicationsReadyDomCount = await page
       .evaluate(() => {

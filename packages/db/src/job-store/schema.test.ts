@@ -412,6 +412,8 @@ describe("job store schema", () => {
   it("keeps existing Needs you IDs, drafts, search and counts when adding site steps", () => {
     withFile((file) => {
       const old = new DatabaseSync(file);
+      // One transaction, so a slow disk syncs once and not per statement.
+      old.exec("BEGIN");
       for (const ddl of JOB_STORE_SCHEMA)
         old.exec(
           ddl
@@ -419,6 +421,7 @@ describe("job store schema", () => {
             .replace("'mfa', 'other'", "'mfa'")
             .replace("('other',0),", ""),
         );
+      old.exec("COMMIT");
       old.exec(`
         PRAGMA user_version = 6;
         INSERT INTO needs_you(id,kind,answer_key,country,site_origin,prompt,input,options_json,opened_at)

@@ -42,7 +42,11 @@ import {
   evaluateTruthEquations,
   readSqlTruthSnapshot,
 } from "./evaluators/truth-equations.mjs";
-import { runGateW_HumanWorkflows as runGateW_HumanWorkflowsImpl } from "./gates/gate-w-workflows.mjs";
+import {
+  runGateW_HumanWorkflows as runGateW_HumanWorkflowsImpl,
+  waitForShownCount,
+  WORKBENCH_TAB,
+} from "./gates/gate-w-workflows.mjs";
 import {
   p95,
   processTreeMemory,
@@ -18053,6 +18057,7 @@ export async function runGateC_GeometryVisual({
       if (screensToCrawl.includes("Needs you")) {
         await navTo(page, "Needs you").catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
+        await waitForShownCount(page, WORKBENCH_TAB);
         const nyProbe = await page
           .evaluate(() => {
             const tab = [
