@@ -14,6 +14,7 @@ import {
   sameApplyPosting,
   samePostingCandidates,
   savedPostingFacts,
+  requisitionConflicts,
   savedRequisitionsConflict,
   sendRevealsPosting,
 } from "./found-jobs";
@@ -431,9 +432,10 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     // A shared form may have several independent groups of duplicates.
     const anchors: typeof ordered = [];
     for (const [otherId, otherInfo] of ordered) {
+      const conflict = requisitionConflicts(sql);
       const anchor = anchors.find(
         ([id, info]) =>
-          !savedRequisitionsConflict(sql, resolve(id), resolve(otherId)) &&
+          !conflict(resolve(id), resolve(otherId)) &&
           ((info.viaListingUrl && otherInfo.viaListingUrl) ||
             sameApplyPosting(
               jobsById.get(resolve(id))!,
