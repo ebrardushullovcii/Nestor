@@ -1,6 +1,10 @@
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { AnswerActions } from "./answer-actions";
-import { LIVE_NO_ANSWER_MARKER, type LiveTurn } from "@nestor/contracts";
+import {
+  LIVE_NO_ANSWER_MARKER,
+  type LiveTranscriptLine,
+  type LiveTurn,
+} from "@nestor/contracts";
 import { ANSWER_TEXT, ChatReply, ReplyFooter } from "./chat-parts";
 import { askedBy, heardLabel } from "./asked-by";
 import { CopyMessage } from "./copy-message";
@@ -85,8 +89,8 @@ function SkippedTurn(props: { turn: LiveTurn }) {
 
 interface TurnProps {
   turn: LiveTurn;
-  /** The speaker's name, when the transcript has it. */
-  name?: string | undefined;
+  /** What they said, when the transcript has it: who, and when. */
+  line?: LiveTranscriptLine | undefined;
   /** This call has an interviewer, rather than just other people. */
   interviewer: boolean;
   /** Saved call: shows timing, and no actions that ask the model again. */
@@ -109,7 +113,7 @@ export function TurnCard(props: TurnProps) {
 function TurnPin({
   turn,
   answer,
-  name,
+  line,
   interviewer,
 }: TurnProps & { answer: string }) {
   const heard = askedBy(turn) === "heard";
@@ -118,7 +122,7 @@ function TurnPin({
       label={turn.status === "streaming" ? "Pin partial answer" : "Pin answer"}
       snapshot={() => ({
         kind: "answer",
-        asked: heard ? heardLabel(name, interviewer) : "You asked",
+        asked: heard ? heardLabel(line, interviewer) : "You asked",
         title: turn.question || turn.heard || "Screenshot",
         answer,
         unfinished: turn.status !== "done",

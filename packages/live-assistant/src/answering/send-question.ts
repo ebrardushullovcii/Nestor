@@ -9,6 +9,7 @@ import type { AnswerAsk } from "./answer-pipeline";
 import type { CurrentQuestion } from "./current-question";
 import type { Press } from "./coming-answers";
 import { pressing, type SendDeps } from "./pressed-question";
+import type { Question } from "./topic-list";
 import { OVERTAKEN, sendOut } from "./send-out";
 
 export class NothingHeard extends Error {
@@ -27,6 +28,14 @@ async function onItsWay(
   if (!ready?.turn && call !== sessionId()) throw new Error("The call ended.");
   return ready;
 }
+
+/** With what they added since the press. */
+const grownTo = (now: CurrentQuestion, speech: Question): CurrentQuestion => ({
+  ...now,
+  speech,
+  visual: speech.visual,
+  scope: speech.scope,
+});
 
 /** The question they see, as it goes to the AI. */
 function askOf({ speech, card, grown }: CurrentQuestion): AnswerAsk {
@@ -80,22 +89,22 @@ function answering(deps: SendDeps, pressed: ReturnType<typeof pressing>) {
     if (before) return before;
     if (!now) return onScreen();
     const ready = await onItsWay(deps, now);
-    // They can have added to it meanwhile.
-    const speech = ready?.question ?? now.speech;
     if (ready?.turn) {
       press.shown();
       return ready.turn;
     }
-    // Meanwhile it was asked some other way.
-    if (ready === undefined)
-      return last && speech.heardAt <= last.asked.heardAt
-        ? last.turn
-        : Promise.reject(new Error(OVERTAKEN));
+    // They can have added to it meanwhile.
+    const all = ready ? grownTo(now, ready.question) : now;
+    const { speech } = all;
+    // Meanwhile it was asked by another press, or some other way.
+    if (ready !== null && last?.asked.text.includes(speech.text))
+      return last.turn;
+    if (ready === undefined) throw new Error(OVERTAKEN);
     const shown = () => {
       mine.out = true;
       press.shown();
     };
-    const turn = out({ ...now, speech }, { ...press, shown });
+    const turn = out(all, { ...press, shown });
     const mine = { asked: speech, turn, out: false };
     last = mine;
     return turn.finally(() => (mine.out = true));

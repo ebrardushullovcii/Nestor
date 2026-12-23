@@ -64,12 +64,7 @@ function Words(props: {
   );
 }
 
-/**
- * A question from the call: a tinted box on the left, across the full width, so
- * it is neither the person's own bubble nor the answer below it. Quiet once it
- * is answered; while it waits, the first thing to see.
- */
-export function HeardQuestion(props: {
+type Question = {
   label: string;
   /** Said after the label: when it was heard, or what to check. */
   at?: string | undefined;
@@ -77,66 +72,124 @@ export function HeardQuestion(props: {
   text: string;
   /** Not answered yet. */
   waiting?: boolean;
+  /** One line until it is opened. What is `group-data-brief/heard:hidden` waits too. */
+  brief?: boolean;
   /** Buttons at the end of the label's row. */
   aside?: ReactNode;
   children?: ReactNode;
+};
+
+const about = ({ label, note, at }: Question) =>
+  [label, note, formatTime(at)].filter(Boolean).join(" · ");
+
+/** The question in one line, by its end like above. Pressed, it opens. */
+function Line({ question, open }: { question: Question; open: () => void }) {
+  return (
+    <HintTip content={"Show the whole question · " + about(question)}>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        aria-expanded={false}
+        className="-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 font-semibold text-foreground"
+        onClick={open}
+      >
+        <span dir="rtl" className="min-w-0 truncate">
+          <bdi dir="ltr">{question.text}</bdi>
+        </span>
+        <ChevronDown className="size-3.5 popup-small:hidden" />
+      </Button>
+    </HintTip>
+  );
+}
+
+/** Who asked, when, and the buttons beside it. */
+function LabelRow(props: {
+  question: Question;
+  /** There is more to read than fits, or all of it is shown. */
+  long: boolean;
+  open: boolean;
+  setOpen: (open: boolean) => void;
 }) {
-  const words = useRef<HTMLSpanElement>(null);
-  const clipped = useClipped(words, props.text);
-  const [open, setOpen] = useState(false);
-  const time = formatTime(props.at);
+  const { question, open } = props;
+  const time = formatTime(question.at);
   const Icon = open ? ChevronUp : ChevronDown;
+  const does = open ? "Show less" : "Show the whole question";
+  return (
+    <div
+      className={cn(
+        "flex min-h-6 min-w-0 items-center gap-1",
+        // Being edited: a short popup needs the room for the words.
+        !question.text && "popup-short:hidden",
+      )}
+    >
+      <HintTip content={about(question)}>
+        <p className="min-w-0 flex-1 truncate text-xs">
+          <span className={question.waiting ? undefined : "font-semibold"}>
+            {question.label}
+          </span>
+          {question.note ? " · " + question.note : null}
+          {time ? (
+            <time dateTime={question.at} className="tabular-nums">
+              {" · " + time}
+            </time>
+          ) : null}
+        </p>
+      </HintTip>
+      {question.aside}
+      {props.long ? (
+        <HintTip content={does}>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-expanded={open}
+            aria-label={does}
+            onClick={() => props.setOpen(!open)}
+          >
+            <Icon />
+          </Button>
+        </HintTip>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A question from the call: a tinted box on the left, across the full width, so
+ * it is neither the person's own bubble nor the answer below it. Quiet once it
+ * is answered; while it waits, the first thing to see.
+ */
+export function HeardQuestion(props: Question) {
+  const words = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const line = !!props.brief && !open;
+  const text = line ? "" : props.text;
+  const clipped = useClipped(words, text);
   return (
     <Message data-asked-by="heard">
       <Bubble
         variant={props.waiting ? "accent" : "muted"}
         className="w-full max-w-full"
       >
-        <BubbleContent className="grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft popup-short:py-0.5">
-          <div
-            className={cn(
-              "flex min-h-6 min-w-0 items-center gap-1",
-              // Being edited: a short popup needs the room for the words.
-              !props.text && "popup-short:hidden",
-            )}
-          >
-            <HintTip
-              content={[props.label, props.note, time]
-                .filter(Boolean)
-                .join(" · ")}
-            >
-              <p className="min-w-0 flex-1 truncate text-xs">
-                <span className={props.waiting ? undefined : "font-semibold"}>
-                  {props.label}
-                </span>
-                {props.note ? " · " + props.note : null}
-                {time ? (
-                  <time dateTime={props.at} className="tabular-nums">
-                    {" · " + time}
-                  </time>
-                ) : null}
-              </p>
-            </HintTip>
-            {props.aside}
-            {clipped || open ? (
-              <HintTip content={open ? "Show less" : "Show the whole question"}>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-expanded={open}
-                  aria-label={open ? "Show less" : "Show the whole question"}
-                  onClick={() => setOpen(!open)}
-                >
-                  <Icon />
-                </Button>
-              </HintTip>
-            ) : null}
-          </div>
-          {props.text ? (
+        <BubbleContent
+          data-brief={line || undefined}
+          className="group/heard grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft data-brief:flex data-brief:items-center data-brief:gap-2 popup-short:py-0.5"
+        >
+          {line ? (
+            <Line question={props} open={() => setOpen(true)} />
+          ) : (
+            <LabelRow
+              question={props}
+              long={clipped || open}
+              open={open}
+              setOpen={setOpen}
+            />
+          )}
+          {text ? (
             <Words
               inner={words}
-              text={props.text}
+              text={text}
               open={open}
               clipped={clipped}
               waiting={props.waiting}

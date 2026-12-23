@@ -1,6 +1,4 @@
-import { ArrowDown } from "lucide-react";
-import { memo, useMemo, useRef, type ReactNode } from "react";
-import { Button } from "@renderer/components/ui/button";
+import { memo, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import {
   MessageScroller,
   MessageScrollerContent,
@@ -11,17 +9,15 @@ import {
 import type {
   LiveComingAnswer,
   LiveSuggestion,
-  LiveTranscriptLine,
   LiveTurn,
 } from "@nestor/contracts";
-import { MeetingBar } from "../meeting/meeting-bar";
 import { callStatus } from "../session/hearing";
-import { SetupNeeded } from "../settings/setup-needed";
-import { HearingNotice, useHearingProblem } from "../session/hearing-notice";
 import { answerRoute } from "../settings/answer-route";
 import { activeShortcut } from "../settings/shortcut-labels";
 import { CurrentQuestion } from "./current-question";
-import { hasInterviewer } from "./asked-by";
+import { hasInterviewer, heardLine } from "./asked-by";
+import { useAnswerNeedsRoom } from "./answer-room";
+import { BelowSign } from "./below-sign";
 import { useLiveValue } from "../state/live-store";
 import { AskBox } from "./ask-box";
 import { PassedQuestion, withPassed } from "./passed-question";
@@ -30,22 +26,17 @@ import { TurnCard } from "./turn-card";
 import { useFollowNewest } from "./follow-newest";
 import { useShownTurns } from "./shown-turns";
 import { QuestionRail } from "./question-rail";
-import { ShortcutNotice } from "../popup/shortcut-notice";
+import { CallNotices } from "./call-notices";
 
 const Message = memo(TurnCard);
 const Suggestions = memo(SuggestionList);
 const Composer = memo(AskBox);
 
-/** The name the transcript has for the speech this turn answers. */
-const speakerOf = (turn: LiveTurn, lines: readonly LiveTranscriptLine[]) =>
-  turn.utteranceId
-    ? lines.findLast((line) => line.utteranceId === turn.utteranceId)
-        ?.speakerName
-    : undefined;
-
 /** Questions and answers, resting on the newest one. */
 function AnswerList(props: {
+  list: RefObject<HTMLDivElement | null>;
   turns: readonly LiveTurn[];
+  newest: LiveTurn | undefined;
   onTheirWay: readonly LiveComingAnswer[];
   passed: readonly LiveSuggestion[];
   /** A question waits below. */
@@ -53,14 +44,12 @@ function AnswerList(props: {
   /** In place of the first question. */
   empty: ReactNode;
 }) {
-  const { turns, passed, onTheirWay } = props;
+  const { list, turns, newest, passed, onTheirWay } = props;
   const entries = useMemo(() => withPassed(turns, passed), [turns, passed]);
-  const list = useRef<HTMLDivElement>(null);
   const lines = useLiveValue((view) => view.lines) ?? [];
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
-  const newest = turns.findLast((turn) => turn.status !== "skipped");
   const unsure = onTheirWay.some((entry) => entry.turn === newest && entry.unsure);
-  const { behind, catchUp } = useFollowNewest(list, newest, unsure);
+  const below = useFollowNewest(list, newest, unsure);
   return (
     <MessageScrollerProvider>
       <MessageScroller>
@@ -68,7 +57,7 @@ function AnswerList(props: {
           ref={list}
           aria-label="Questions and answers"
           // Lines leaving the pane fade instead of being sliced.
-          className="[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--fade-bottom,0px)),transparent)]"
+          className="[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--sign,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--sign,0px)))]"
         >
           <MessageScrollerContent
             // A log, but never read aloud on its own: the other side of the call could hear it.
@@ -89,7 +78,7 @@ function AnswerList(props: {
                 >
                   <Message
                     turn={entry.turn}
-                    name={speakerOf(entry.turn, lines)}
+                    line={heardLine(entry.turn, lines)}
                     interviewer={interviewer}
                     older={entry.turn !== newest}
                     waiting={props.waiting}
@@ -101,17 +90,7 @@ function AnswerList(props: {
             )}
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        {behind ? (
-          <Button
-            type="button"
-            size="xs"
-            className="absolute bottom-1 left-1/2 -translate-x-1/2 shadow-sm"
-            onClick={catchUp}
-          >
-            <ArrowDown />
-            {newest?.answer ? "New answer" : "New question"}
-          </Button>
-        ) : null}
+        <BelowSign list={list} newest={newest} {...below} />
       </MessageScroller>
       <QuestionRail turns={turns} list={list} />
     </MessageScrollerProvider>
@@ -126,48 +105,18 @@ const EMPTY = {
   manual: "Press Answer now, or type a question below.",
 } as const;
 
-/** An empty chat: what will appear, or in its place what has to be set up first. */
+/** An empty chat: what will appear. What has to be set up first stands above it. */
 function EmptyChat() {
   const mode = useLiveValue((view) => view.settings.questions.mode);
   const deaf = useLiveValue(callStatus) === "Audio off";
   const ready = useLiveValue(
     (view) => answerRoute(view.status, view.session?.interview).ready,
   );
+  if (!mode || !ready) return null;
   return (
-    <div className="grid gap-2">
-      <SetupNeeded />
-      {mode && ready ? (
-        <p className="text-sm text-muted-foreground">
-          {deaf ? NOT_HEARING : EMPTY[mode]}
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-/** What is wrong with the sound, the meeting, or the shortcuts. */
-function CallNotices(props: {
-  waiting: boolean;
-  told: string | undefined;
-}) {
-  const { waiting, told } = props;
-  const unheard = useHearingProblem();
-  const soundProblem = !!unheard && unheard.state !== "quiet";
-  return (
-    <>
-      <HearingNotice />
-      {/* A muted microphone must not hide the meeting. Only a short popup has no room for both. */}
-      <div
-        className={
-          waiting || soundProblem
-            ? "contents popup-short:hidden popup-short:popup-picking:contents"
-            : "contents"
-        }
-      >
-        <MeetingBar told={told} />
-        {soundProblem ? null : <ShortcutNotice />}
-      </div>
-    </>
+    <p className="text-sm text-muted-foreground">
+      {deaf ? NOT_HEARING : EMPTY[mode]}
+    </p>
   );
 }
 
@@ -193,19 +142,24 @@ export function AnswerChat(props: {
     activeShortcut(view, "dismiss_suggestion"),
   );
   const ending = !!useLiveValue((view) => view.ending);
+  const list = useRef<HTMLDivElement>(null);
+  const waiting = useRef<HTMLDivElement>(null);
+  const newest = shown?.turns.findLast((turn) => turn.status !== "skipped");
+  const brief = useAnswerNeedsRoom(list, waiting, newest);
   if (!shown || !mode) return null;
   const { turns, onTheirWay } = shown;
   const empty = !turns.length && !shown.suggestions.length;
   return (
     <>
       {ending ? null : <CallNotices waiting={current.length > 0} told={props.told} />}
-      {empty || ending ? null : <SetupNeeded />}
       {/* Once the call ends there is nothing left to answer. */}
       <fieldset disabled={ending} className="contents">
       {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}
       <section aria-label="Answer chat" className="relative -mr-2 min-h-12 flex-1 popup-short:popup-picking:min-h-6">
         <AnswerList
+          list={list}
           turns={turns}
+          newest={newest}
           onTheirWay={onTheirWay}
           passed={passed}
           waiting={current.length > 0}
@@ -213,14 +167,16 @@ export function AnswerChat(props: {
         />
       </section>
       <div
+        ref={waiting}
         className="-mr-2 grid min-w-0 max-h-[min(14rem,34dvh)] min-h-11 gap-2 overflow-y-auto overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-tight:shrink-0 popup-short:max-h-32 popup-short:gap-0 popup-short:[overflow-anchor:none] popup-picking:hidden"
       >
         {/* What "Answer" would answer, while no card shows it: in Manual, or above an older question. */}
-        {mode === "manual" || current.length ? <CurrentQuestion /> : null}
+        {mode === "manual" || current.length ? <CurrentQuestion brief={brief} /> : null}
         {ending ? null : (
           <Suggestions
             suggestions={current}
             inUse={inUse}
+            brief={brief}
             sendShortcut={sendShortcut}
             dismissShortcut={dismissShortcut}
           />

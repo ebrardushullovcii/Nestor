@@ -1,0 +1,48 @@
+import type { LiveTurn } from "@nestor/contracts";
+import { ArrowDown } from "lucide-react";
+import type { ComponentProps, RefObject } from "react";
+import { Button } from "@renderer/components/ui/button";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { Writing } from "./chat-parts";
+import { readOn, type useFollowNewest } from "./follow-newest";
+
+type Below = ReturnType<typeof useFollowNewest>;
+
+const Sign = (props: ComponentProps<typeof Button>) => (
+  <Button
+    type="button"
+    size="xs"
+    className="absolute bottom-1 left-1/2 -translate-x-1/2 shadow-sm"
+    {...props}
+  />
+);
+
+/**
+ * What is out of view below, and the way there: a newer question, or the rest
+ * of the answer they read. Half an answer must never look like all of it.
+ */
+export function BelowSign(
+  props: Below & {
+    list: RefObject<HTMLDivElement | null>;
+    newest: LiveTurn | undefined;
+  },
+) {
+  const { newest } = props;
+  if (props.behind)
+    return (
+      <Sign onClick={props.catchUp}>
+        <ArrowDown />
+        {newest?.answer ? "New answer" : "New question"}
+      </Sign>
+    );
+  if (!props.more) return null;
+  const writing = newest?.status === "streaming" && !newest.quiet;
+  return (
+    <HintTip content="Read on">
+      <Sign variant="secondary" onClick={() => readOn(props.list.current)}>
+        {writing ? <Writing /> : "More"}
+        <ArrowDown />
+      </Sign>
+    </HintTip>
+  );
+}

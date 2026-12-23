@@ -4,10 +4,10 @@ import {
   getSystemPrefersDark,
   readStoredAppearanceTheme,
 } from "./lib/theme";
-import { installResizeHandles } from "./features/live-assistant/popup/resize-handles";
+import { installEdges } from "./features/live-assistant/popup/resize-handles";
 import "./styles/globals.css";
 
-installResizeHandles();
+installEdges();
 
 // Static notes need the shared theme and Markdown, without the app router or stores.
 applyAppearancePreference(

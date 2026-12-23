@@ -175,13 +175,18 @@ export function callActions(
           throw new Error("The meeting isn’t connected any more.");
         return deps.captureScreen();
       },
-      answered(question) {
-        const card = suggestions.list().find((s) => s.text === question);
-        if (card) flow.dismiss(card.id);
-      },
       caughtUp: () => audio.unread(),
       coming: flow.coming,
-      reserve: (given) => flow.reserve(given),
+      reserve(given) {
+        const request = flow.reserve(given);
+        if (!given) return request;
+        /** A question that is on a card as well is answered with this. */
+        function settle() {
+          const card = suggestions.list().find((s) => s.text === given);
+          if (card) flow.dismiss(card.id);
+        }
+        return { ...request, settle };
+      },
     }),
   } satisfies Partial<LiveAssistant>;
 }

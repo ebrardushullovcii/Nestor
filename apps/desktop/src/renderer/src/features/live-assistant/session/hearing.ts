@@ -52,6 +52,12 @@ function captionProblem(delay: LiveCaptionDelay | null | undefined) {
     : null;
 }
 
+/** Nothing to do but wait, so that is all it says. */
+const RECONNECTING = {
+  them: "Reconnecting to the call’s sound…",
+  me: "Reconnecting to your microphone…",
+} as const;
+
 /** What stops Nestor from hearing the call, the other side first. */
 export function hearingProblem(sound: LiveViewState["sound"]) {
   const speakers = ["them", "me"] as const;
@@ -60,7 +66,9 @@ export function hearingProblem(sound: LiveViewState["sound"]) {
     ["lost", "reconnecting"].includes(at(who)?.state ?? ""),
   );
   const [first] = deaf;
-  if (first)
+  if (first) {
+    const { state, message } = at(first)!;
+    const trying = state === "reconnecting";
     return {
       speaker: first,
       status:
@@ -69,9 +77,12 @@ export function hearingProblem(sound: LiveViewState["sound"]) {
           : first === "me"
             ? "Can’t hear you"
             : "Can’t hear the call",
-      message: at(first)!.message,
-      state: at(first)!.state,
+      message: trying ? RECONNECTING[first] : message,
+      /** The computer's reason, while Nestor puts it right by itself. */
+      reason: trying ? message : undefined,
+      state,
     };
+  }
   const late = captionProblem(sound?.captions);
   if (late) return late;
   for (const [state, status] of Object.entries(HEARD_BUT)) {

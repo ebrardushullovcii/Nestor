@@ -48,7 +48,7 @@ export function answerRun(
   let decide: (verdict: Verdict) => void;
   const verdict = new Promise<Verdict>((resolve) => (decide = resolve));
   const update = (turn: LiveTurn) => (current = asShown(turn, run, deps));
-  const quiet = quietModel(() => {
+  const quiet = quietModel(started - (run.since ?? started), () => {
     update({ ...current, quiet: true });
     if (visible) services.emit({ type: "turn", turn: current });
   });

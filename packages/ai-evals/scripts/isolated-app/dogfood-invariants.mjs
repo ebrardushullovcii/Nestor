@@ -1419,6 +1419,7 @@ const HEARD = [
 ];
 const QUESTION = "How would you make sure each order is counted only once?";
 const NEXT_QUESTION = "What would you do if the shop sends the same delivery with another number?";
+const LAST_QUESTION = "Which of these would you build first?";
 const WRITTEN = [
   "**Give every order one key and store it once.** ",
   "Each delivery carries the order number, so a repeat updates the same row instead of adding one.\n\n",
@@ -1501,6 +1502,16 @@ async function openCallPopup(app, page) {
     )
     .catch(() => {});
   return popup;
+}
+
+async function waitForWindow(app, url) {
+  const deadline = Date.now() + 4_000;
+  for (;;) {
+    const found = app.windows().find((view) => url.test(view.url()));
+    if (found) return found;
+    if (Date.now() > deadline) throw new Error(`no window ${url}`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
 }
 
 async function sizePopup(app, width, height) {
@@ -21292,16 +21303,16 @@ export async function captureFullVisualEvidence({
         await step("popup", async () => {
           const popup = await openCallPopup(app, page);
           await waitForUiSettled(popup, { frames: 2 });
-          const shotPopup = async (slug, state) => {
+          const shotPopup = async (slug, state, view = popup) => {
             for (const theme of ["light", "dark"]) {
-              await popup.evaluate((t) => {
+              await view.evaluate((t) => {
                 document.documentElement.dataset.theme = t;
                 document.documentElement.style.colorScheme = t;
               }, theme);
-              await waitForAnimationsSettled(popup);
+              await waitForAnimationsSettled(view);
               const fileName = `evidence-live-assistant-popup${slug}${theme === "dark" ? "-dark" : ""}.png`;
               const absPath = path.join(screenshotsDir, fileName);
-              const popupBuf = await captureWindowPngBuffer(app, popup, {
+              const popupBuf = await captureWindowPngBuffer(app, view, {
                 keepHover: true,
                 timeoutMs: 3_000,
                 skipPlaywrightFallback: true,
@@ -21310,7 +21321,7 @@ export async function captureFullVisualEvidence({
                 preferCdp: false,
               });
               pendingPngWrites.push(writeFileAsync(absPath, popupBuf));
-              const size = await popup.evaluate(() => `${innerWidth}x${innerHeight}`);
+              const size = await view.evaluate(() => `${innerWidth}x${innerHeight}`);
               records.push({
                 id: `live-assistant-popup${slug}-${theme}`,
                 area: "live-assistant",
@@ -21417,6 +21428,38 @@ export async function captureFullVisualEvidence({
               await shoot("call-answered", "answer-finished");
               await narrow("call-answered", "Live Assistant › Live call", "answer-finished");
               await tabs("Call view", "call", "Live Assistant › Live call", ["Brief", "Company", "Other roles"]);
+              const mode = (mode) =>
+                page.evaluate((mode) => window.nestor.liveAssistant.updateSettings({ questions: { mode } }), mode);
+              await step("automatic mode", async () => {
+                await mode("automatic");
+                await say(app, page, "them", NEXT_QUESTION);
+                const asked = popup.locator("article[data-turn-status=done]").filter({ hasText: NEXT_QUESTION });
+                await asked.last().waitFor({ state: "attached", timeout: 10_000 });
+                await shoot("call-automatic", "answered-by-itself");
+              });
+              await step("manual mode", async () => {
+                await mode("manual");
+                await say(app, page, "them", LAST_QUESTION);
+                await popup.getByText(LAST_QUESTION).first().waitFor({ state: "visible", timeout: 6_000 });
+                await shoot("call-manual", "heard-in-manual-mode");
+              });
+              await mode("suggest");
+            });
+            await step("paused call", async () => {
+              const pause = () => page.evaluate(() => window.nestor.liveAssistant.runAction("toggle_pause"));
+              await pause();
+              await popup.getByText("Paused", { exact: true }).first().waitFor({ state: "visible", timeout: 4_000 });
+              await shoot("call-paused", "paused-call");
+              await pause();
+            });
+            await step("slim strip", async () => {
+              const only = (toolbar) =>
+                popup.evaluate((toolbar) => window.nestor.liveAssistant.setPopupView({ toolbar }), toolbar);
+              await only("collapse");
+              const strip = await waitForWindow(app, /popup\/toolbar/);
+              await strip.getByRole("button", { name: "More popup actions" }).waitFor({ state: "visible", timeout: 4_000 });
+              await shotPopup("-strip", "slim-strip", strip);
+              await only("expand");
             });
           });
         });

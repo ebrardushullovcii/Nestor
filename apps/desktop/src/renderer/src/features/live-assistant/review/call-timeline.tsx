@@ -78,7 +78,7 @@ function Theirs(props: {
     );
   return (
     <HeardQuestion
-      label={heardLabel(name, hasInterviewer(session))}
+      label={heardLabel({ speakerName: name }, hasInterviewer(session))}
       at={first.startedAt}
       text={text}
       aside={<CopyMessage text={text} kind="question" reveal />}

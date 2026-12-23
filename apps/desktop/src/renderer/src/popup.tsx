@@ -6,10 +6,10 @@ import {
   readStoredAppearanceTheme,
 } from "./lib/theme";
 import { TooltipProvider } from "./components/ui/tooltip";
-import { installResizeHandles } from "./features/live-assistant/popup/resize-handles";
+import { installEdges } from "./features/live-assistant/popup/resize-handles";
 import "./styles/globals.css";
 
-installResizeHandles();
+installEdges();
 
 applyAppearancePreference(
   readStoredAppearanceTheme() ?? "system",

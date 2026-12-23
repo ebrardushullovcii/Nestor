@@ -34,11 +34,14 @@ export async function sendOut(
         ? image.forNow(ask, look, request.signal)
         : ask);
     if (!request.current()) throw new Error(OVERTAKEN);
-    return answers.ask(whole, () => {
-      out = true;
-      hide();
-      press.shown();
-      accepted();
+    return answers.ask(whole, {
+      at: press.at,
+      accepted() {
+        out = true;
+        hide();
+        press.shown();
+        accepted();
+      },
     });
   } finally {
     hide();

@@ -8,7 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@renderer/components/ui/select";
-import { hasInterviewer } from "../conversation/asked-by";
+import { hasInterviewer, heardLine } from "../conversation/asked-by";
 import { TranscriptList } from "../session/transcript-list";
 import { TurnCard } from "../conversation/turn-card";
 import { CallTimeline } from "./call-timeline";
@@ -19,7 +19,12 @@ function Answers({ record }: { record: LiveSessionRecord }) {
     <ol aria-label="Answers" className="grid gap-6">
       {record.turns.map((turn) => (
         <li key={turn.id} className="min-w-0 scroll-mt-14">
-          <TurnCard review turn={turn} interviewer={interviewer} />
+          <TurnCard
+            review
+            turn={turn}
+            line={heardLine(turn, record.lines)}
+            interviewer={interviewer}
+          />
         </li>
       ))}
     </ol>

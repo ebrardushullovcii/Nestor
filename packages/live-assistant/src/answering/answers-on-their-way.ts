@@ -7,12 +7,11 @@ import type { Question } from "./topic-list";
 /** The question as it was by then, with its whole answer once that is on screen. */
 export interface Outcome {
   readonly question: Question;
-  /** None when the AI had no answer for it as it was. */
+  /** None when the press has to send it: the AI had no answer for it as it was, or they added to it. */
   readonly turn?: Promise<LiveTurn>;
 }
 interface Going {
-  /** With all they added to it. */
-  item: Prepared;
+  readonly item: Prepared;
   readonly outcome: Promise<Outcome | undefined>;
   readonly tell: (outcome: Outcome | undefined) => void;
   /** The person pressed Answer for it. */
@@ -36,21 +35,15 @@ function goingAnswers() {
       return one;
     },
     newest: () => going.at(-1),
-    /** It is over. False when it was before, or goes out with more words by now. */
-    over: (one: Going, item: Prepared) =>
-      one.item === item && remove((next) => next === one).length > 0,
-    /** Not this way any more. */
-    stop: (which: (one: Going) => boolean) =>
+    /** False when it was over before. */
+    over: (one: Going) => remove((next) => next === one).length > 0,
+    /** Not this way any more. What was pressed for goes on with `next`. */
+    stop: (which: (one: Going) => boolean, next?: Question) =>
       remove(which).map(({ item, tell }) => {
         item.drop();
-        tell(undefined);
+        tell(next && { question: next });
         return item.question;
       }),
-    /** The one they pressed Answer for, which this has more words of. */
-    grows: ({ text }: Question) =>
-      going.findLast(
-        ({ item, pressed }) => pressed && text.startsWith(item.question.text),
-      ),
   };
 }
 
@@ -79,36 +72,34 @@ export function answersOnTheirWay(on: {
     const { item } = one;
     const run = await item.run;
     const verdict = await item.verdict;
-    if (!going.over(one, item)) return;
+    if (!going.over(one)) return;
     if (run && (verdict === "answer" || verdict === "late")) {
       if (one.pressed) on.answers.replace({ question: item.question.text });
       return one.tell(onScreen(item, run));
     }
     item.drop();
+    const visual = item.question.visual || verdict === "look";
+    const question = { ...item.question, visual };
     // A press goes on some other way. Otherwise the person decides.
-    if (!one.pressed && verdict !== "ignore")
-      on.toCard({
-        ...item.question,
-        visual: item.question.visual || verdict === "look",
-      });
-    one.tell({ question: item.question });
+    if (!one.pressed && verdict !== "ignore") on.toCard(question);
+    one.tell({ question });
   }
   const add = (item: Prepared, pressed: boolean) =>
     void show(going.add(item, pressed));
   return {
     onScreen,
     newest: () => going.newest()?.item,
-    grows: (question: Question) => going.grows(question)?.item,
-    /** It goes out as a whole, for the same press. False when none was pressed. */
-    grow(next: Prepared) {
-      const one = going.grows(next.question);
-      if (!one) return false;
-      one.item.drop();
-      one.item = next;
-      next.appear(true);
-      void show(one);
-      return true;
-    },
+    /**
+     * They added to what the person pressed Answer for. That press sends the
+     * whole question now. What comes after counts as added to an answer, so a
+     * press never starts over twice. False when none was pressed.
+     */
+    grew: (next: Question) =>
+      going.stop(
+        ({ item, pressed }) =>
+          pressed && next.text.startsWith(item.question.text),
+        next,
+      ).length > 0,
     /** They asked something else, so nothing is added to it any more. */
     leave: (item: Prepared) => add(item, false),
     /**

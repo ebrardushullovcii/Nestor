@@ -71,11 +71,11 @@ function makeGrip(edge: LiveResizeEdge) {
   return grip;
 }
 
-// Windows places frameless resize borders outside the visible window, and a
-// frameless macOS panel shows no resize cursor. Keep a grip inside on both,
-// reachable even against the edge of a display. A press that macOS takes for
+// On Windows these windows have no frame to resize, and a frameless macOS panel
+// shows no resize cursor. Keep a grip inside on both, reachable even against
+// the edge of a display. A press that macOS takes for
 // its own resize never reaches the page, so the two can't move one window.
-export function installResizeHandles() {
+function installResizeHandles() {
   if (!/^(?:Mac|Win32)/.test(navigator.platform)) return;
   // The floating controls and settings have one size.
   if (/\/(?:toolbar|settings)$/.test(location.hash)) return;
@@ -113,4 +113,11 @@ export function installResizeHandles() {
     },
     { capture: true, passive: true },
   );
+}
+
+/** The edges of a popup window: how it is resized, and on Windows its line too. */
+export function installEdges() {
+  if (/^Win32/.test(navigator.platform))
+    document.documentElement.dataset.ownEdge = "";
+  installResizeHandles();
 }

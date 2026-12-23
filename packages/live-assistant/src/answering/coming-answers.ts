@@ -15,6 +15,8 @@ export interface Place {
 export interface Press {
   /** What it asks gets this id, and so does its answer. */
   readonly id: string;
+  /** From then on the person waits. */
+  readonly at: number;
   /** Its answer is on screen. */
   readonly shown: () => void;
 }
@@ -75,7 +77,7 @@ export function comingAnswers(
       const shown = () => {
         if (presses.delete(press)) on.changed();
       };
-      const press = { id: services.newId(), shown };
+      const press = { id: services.newId(), at: services.clock(), shown };
       presses.add(press);
       on.changed();
       try {

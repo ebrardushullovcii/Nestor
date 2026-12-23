@@ -24,7 +24,7 @@ export interface AnswerPipeline {
   /** The answer as it will begin, or null when it can't be asked. */
   readonly preview: (ask: AnswerAsk) => LiveTurn | null;
   /** Starts a turn; resolves when it finishes. */
-  readonly ask: (ask: AnswerAsk, accepted?: () => void) => Promise<LiveTurn>;
+  readonly ask: (ask: AnswerAsk, press?: Sent) => Promise<LiveTurn>;
   /** A stored turn with the words it has by now. */
   readonly read: (turn: LiveTurn) => LiveTurn;
   /** The newest answer that is still being written. */
@@ -41,6 +41,14 @@ export interface AnswerPipeline {
   readonly cancel: () => void;
   /** What live answers send; also asked for a summary by hand. */
   readonly history: CallHistory;
+}
+
+/** The press it goes out for. */
+interface Sent {
+  /** From then on the person waits. */
+  readonly at: number;
+  /** Its answer has its place on screen. */
+  readonly accepted: () => void;
 }
 
 interface PipelineDeps {
@@ -96,7 +104,7 @@ export function createAnswerPipeline(
   const images = turnImages();
   const written = answersBeingWritten();
 
-  function draft(ask: AnswerAsk): AnswerRun {
+  function draft(ask: AnswerAsk, since?: number): AnswerRun {
     const open = session.current();
     if (!open) throw new Error("Start a call first.");
     const task = answerTask(ask, open);
@@ -107,7 +115,7 @@ export function createAnswerPipeline(
     const version = retry.generation();
     const run = answerRun(
       services,
-      { turn, ask, model, session: open },
+      { turn, ask, model, session: open, since },
       {
         session,
         history,
@@ -128,12 +136,12 @@ export function createAnswerPipeline(
     );
     return run;
   }
-  async function ask(next: AnswerAsk, accepted?: () => void) {
-    const run = draft(next);
+  async function ask(next: AnswerAsk, press?: Sent) {
+    const run = draft(next, press?.at);
     written.replace(next);
     retry.forget();
     run.show();
-    accepted?.();
+    press?.accepted();
     return run.done;
   }
 

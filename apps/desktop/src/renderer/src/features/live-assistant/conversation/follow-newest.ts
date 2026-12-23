@@ -41,13 +41,38 @@ function restingPlace(pane: HTMLElement, id: string | undefined) {
   return { end, target: Math.max(0, target), offset, resting: true };
 }
 
+/** Its answer goes on below the pane, for who has it in front of them. */
+function goesOn(pane: HTMLElement, id: string | undefined) {
+  const turn =
+    id && pane.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(id)}"]`);
+  if (!turn) return false;
+  // Once it is written, only its buttons may be out of view.
+  const spare =
+    turn.dataset.turnStatus === "streaming" ? MARGIN : MARGIN + NEAR;
+  const { top, height, bottom } = pane.getBoundingClientRect();
+  const own = turn.getBoundingClientRect();
+  return own.top < top + height / 2 && own.bottom > bottom + spare;
+}
+
+/** Its next part. The last lines stay, so the eye finds its place. */
+export const readOn = (pane: HTMLElement | null) =>
+  pane?.scrollBy({ top: Math.max(pane.clientHeight - ANSWER, ANSWER) });
+
 /** Lines cut by an edge fade out; a question resting at the top keeps its box sharp. */
-function paintEdges(pane: HTMLElement, place: ReturnType<typeof restingPlace>) {
+function paintEdges(
+  pane: HTMLElement,
+  place: ReturnType<typeof restingPlace>,
+  id: string | undefined,
+) {
+  const more = goesOn(pane, id);
   const at = pane.scrollTop;
   const resting = place.resting && Math.abs(at - place.target) < 2;
   const fade = (cut: boolean) => (cut ? "20px" : "0px");
   pane.style.setProperty("--fade-top", fade(at > MARGIN && !resting));
   pane.style.setProperty("--fade-bottom", fade(place.end - at > MARGIN));
+  // The sign that there is more never stands on words.
+  pane.style.setProperty("--sign", more ? "28px" : "0px");
+  return more;
 }
 
 /**
@@ -55,7 +80,8 @@ function paintEdges(pane: HTMLElement, place: ReturnType<typeof restingPlace>) {
  * while text streams in, so the reader never chases moving words. Someone who
  * scrolled away to read is left alone, and `behind` says there is a new answer.
  * So is an answer they may be reading out when more words came by themselves,
- * or something came that may need no answer.
+ * or something came that may need no answer. `more`: the answer in front of
+ * them goes on below the pane.
  */
 export function useFollowNewest(
   list: Pane,
@@ -63,6 +89,7 @@ export function useFollowNewest(
   unsure: boolean,
 ) {
   const [behind, setBehind] = useState(false);
+  const [more, setMore] = useState(false);
   const view = useRef({
     following: true,
     /** Not moving for this one: they may be saying the answer before it. */
@@ -72,7 +99,8 @@ export function useFollowNewest(
     seen: "",
   });
   const id = newest?.id;
-  const mine = newest?.trigger === "typed" || newest?.trigger === "screenshot";
+  // They asked for it, so they want to see it.
+  const mine = !!newest && newest.trigger !== "detected_question";
   const waits =
     unsure || (!!newest?.update && newest.trigger === "detected_question");
 
@@ -87,10 +115,10 @@ export function useFollowNewest(
       state.placed = pane.scrollTop;
       state.seen = id ?? "";
       state.atEnd = place.end - pane.scrollTop < NEAR;
-      paintEdges(pane, place);
+      setMore(paintEdges(pane, place, id));
       return setBehind(false);
     }
-    paintEdges(pane, place);
+    setMore(paintEdges(pane, place, id));
     const below = place.offset > pane.clientHeight - NEAR * 2;
     if (!below) state.seen = id ?? "";
     setBehind(below && state.seen !== id);
@@ -140,5 +168,5 @@ export function useFollowNewest(
     view.current.held = false;
     settle();
   }, [settle]);
-  return { behind, catchUp };
+  return { behind, catchUp, more };
 }

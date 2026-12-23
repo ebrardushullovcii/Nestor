@@ -104,7 +104,12 @@ export function JobRounds({
       <MoreCalls history={history} />
       {rows.map((item) =>
         "call" in item ? (
-          <SavedCall key={item.call.id} call={item.call} nav={nav} />
+          <SavedCall
+            key={item.call.id}
+            call={item.call}
+            nav={nav}
+            among={history.sessions ?? []}
+          />
         ) : (
           <ScheduledRound
             key={entryKey(item.item)}

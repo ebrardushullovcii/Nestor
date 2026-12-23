@@ -90,7 +90,7 @@ function LivePopup({ session }: { session: LiveSession }) {
   if (!settings || !status) return null;
   const alone = route === "settings";
   return (
-    <main className="relative flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) text-foreground">
+    <main className="relative flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) own-edge:h-[calc(100vh-1px)] own-edge:w-[calc(100vw-1px)] own-edge:border-(--control-border) bg-(--surface-panel) text-foreground">
       {alone ? (
         <SettingsPanel settings={settings} close={closeSettings} />
       ) : null}

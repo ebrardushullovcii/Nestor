@@ -6,7 +6,7 @@ import {
   ItemDescription,
   ItemTitle,
 } from "@renderer/components/ui/item";
-import { formatDate } from "@renderer/lib/format-date";
+import { callDay } from "../review/call-day";
 import type { JobNavigation } from "../sidebar/job-list";
 
 const NEEDS: Record<LiveCallNeed, string> = {
@@ -21,6 +21,7 @@ export function CallAttention(props: {
   nav: JobNavigation;
 }) {
   if (!props.calls.length) return null;
+  const calls = props.calls.map(({ call }) => call);
   return (
     <section aria-labelledby="calls-to-finish" className="grid min-w-0 gap-2">
       <h2 id="calls-to-finish" className="text-sm leading-5 font-semibold">
@@ -46,7 +47,7 @@ export function CallAttention(props: {
                   {call.title}
                 </ItemTitle>
                 <ItemDescription>
-                  {formatDate(call.startedAt) + " · " + NEEDS[need]}
+                  {callDay(call, calls) + " · " + NEEDS[need]}
                 </ItemDescription>
               </ItemContent>
               <span className="shrink-0 text-(length:--text-small) font-medium text-primary">

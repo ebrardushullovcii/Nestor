@@ -48,6 +48,8 @@ export interface TurnRun {
   readonly ask: AnswerAsk;
   readonly model: LiveAnswerModel;
   readonly session: LiveSession;
+  /** When the person began to wait for it, if that was before it was asked. */
+  readonly since?: number | undefined;
 }
 
 /**

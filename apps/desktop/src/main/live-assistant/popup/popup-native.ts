@@ -88,6 +88,15 @@ export function keepPage(
 }
 
 /**
+ * Windows 11 draws a line and round corners of its own around a frame, a few
+ * pixels off the page's at 125 and 150 %. So there the window has none, and the
+ * page draws its edge alone (`own-edge`). Without that frame Windows can't snap
+ * or fill the screen with it either; the page has its own grips to resize it.
+ */
+const EDGE =
+  process.platform === "win32" ? { transparent: true, thickFrame: false } : {};
+
+/**
  * `onTop` popups on macOS are panels: a normal window stays on its own desktop
  * and never appears over a full-screen meeting. Panels can't be turned back
  * into windows, so the setting applies to popups opened after it changes.
@@ -111,9 +120,9 @@ export function createWindow(
     frame: false,
     resizable: sizedByHand(kind),
     fullscreenable: false,
-    // On Windows, dragging it to the top or a side of the screen would fill that.
     maximizable: false,
     skipTaskbar: true,
+    ...EDGE,
     ...(onTop && process.platform === "darwin" ? { type: "panel" } : {}),
     webPreferences: {
       preload: path.join(currentDir, "../preload", page + ".cjs"),

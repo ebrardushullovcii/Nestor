@@ -21,7 +21,6 @@ export function screenshotAction(
     caughtUp,
     coming,
     reserve,
-    answered,
   }: {
     answers: AnswerPipeline;
     capture: (from: ScreenshotFrom) => Promise<LiveImageInput>;
@@ -32,12 +31,11 @@ export function screenshotAction(
     reserve: (given: string) => {
       readonly question: string;
       readonly card: string | undefined;
+      /** It went out, so its card is over. */
       settle(): void;
       current(): boolean;
       release(): void;
     };
-    /** A picture for a question that was sent before answers its card. */
-    answered: (question: string) => void;
   },
 ): LiveAssistant["screenshotAndAnswer"] {
   const take = (from: ScreenshotFrom) =>
@@ -57,7 +55,7 @@ export function screenshotAction(
   async function run(
     question: string,
     from: ScreenshotFrom,
-    { id, shown }: Press,
+    { id, at, shown }: Press,
   ) {
     if (!session.current()) throw new Error("Start a call first.");
     services.emit({ type: "problem", message: null });
@@ -68,6 +66,11 @@ export function screenshotAction(
     const prompt = given || request.question;
     const ask = { id, trigger: "screenshot", question: prompt } as const;
     const hide = coming.add({ ...ask, images: [] }, { card: request.card });
+    function accepted() {
+      hide();
+      shown();
+      request.settle();
+    }
     const failed = (error: unknown): never => {
       if (epoch === session.epoch())
         reportCapture(services, sightProblem(error), prompt);
@@ -80,12 +83,7 @@ export function screenshotAction(
       if (!request.current())
         throw new Error("Request changed. No image sent.");
       return answers
-        .ask({ ...ask, images: [image] }, () => {
-          hide();
-          shown();
-          if (given) answered(given);
-          else request.settle();
-        })
+        .ask({ ...ask, images: [image] }, { at, accepted })
         .catch(failed);
     } catch (error) {
       return failed(error);

@@ -13,19 +13,16 @@ export function inside(bounds: Rectangle, area: Rectangle): Rectangle {
   };
 }
 
+/** Any part of it is on this screen. */
+const touches = (it: Rectangle, { bounds: b }: Electron.Display) =>
+  it.x < b.x + b.width &&
+  it.x + it.width > b.x &&
+  it.y < b.y + b.height &&
+  it.y + it.height > b.y;
+
+/** Where it was, all of it in view again. Top right when that screen is gone. */
 export function liveBounds(saved: Rectangle | null): Rectangle {
-  if (
-    saved &&
-    screen
-      .getAllDisplays()
-      .some(
-        ({ workArea: a }) =>
-          saved.x + saved.width > a.x + 60 &&
-          saved.x < a.x + a.width - 60 &&
-          saved.y >= a.y &&
-          saved.y < a.y + a.height - 40,
-      )
-  )
+  if (saved && screen.getAllDisplays().some((one) => touches(saved, one)))
     return inside(saved, screen.getDisplayMatching(saved).workArea);
   const area = screen.getPrimaryDisplay().workArea;
   const { width, height } = saved ?? { width: 420, height: 560 };

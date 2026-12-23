@@ -30,7 +30,9 @@ export interface Asked {
 /** The newest question on its way, until its press is over. */
 function onItsWay() {
   let newest: { text: string; asked: Asked | undefined } | undefined;
+  /** Pressed once more: this press has it now, and the one before gives nothing back. */
   function follow(text: string, asked: Asked): Asked {
+    if (newest?.text === text) newest.asked = undefined;
     const mine: typeof newest = { text, asked };
     newest = mine;
     const over = () => {
@@ -43,12 +45,10 @@ function onItsWay() {
       failed: () => over()?.failed(),
     };
   }
-  /** Pressed once more: this press has it now, and the one before gives nothing back. */
+  /** For a press with nothing new in it. */
   function takeOver(text: string) {
-    if (newest?.text !== text || !newest.asked) return undefined;
-    const { asked } = newest;
-    newest.asked = undefined;
-    return follow(text, asked);
+    const asked = newest?.text === text ? newest.asked : undefined;
+    return asked && follow(text, asked);
   }
   return { follow, takeOver };
 }

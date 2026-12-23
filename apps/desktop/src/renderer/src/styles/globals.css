@@ -82,6 +82,9 @@
   }
 }
 
+/* A popup window without a frame, on Windows: its page draws the only edge.
+   One pixel short of the window, which at 125 % can end within its last one. */
+@custom-variant own-edge (html[data-own-edge] &);
 /* The Live Assistant popup as it gets smaller: `popup-compact` first, then
    `popup-small`; `popup-short` is a short window only. `popup-tight` is
    that, or a middle-sized one with more to show than the answers: then

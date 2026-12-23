@@ -1,7 +1,7 @@
-import type { LiveTurn } from "@nestor/contracts";
+import type { LiveTranscriptLine, LiveTurn } from "@nestor/contracts";
 import { ChatQuestion } from "./chat-parts";
 import { CopyMessage } from "./copy-message";
-import { ADDED, askedBy, heardLabel } from "./asked-by";
+import { ADDED, askedAt, askedBy, heardLabel } from "./asked-by";
 import { HeardQuestion } from "./heard-question";
 import { TurnImages } from "./turn-images";
 import { SightFix } from "../meeting/sight-fix";
@@ -56,7 +56,7 @@ function MissingPicture({ turn, review }: { turn: LiveTurn; review: boolean }) {
 /** The question above an answer: the person's bubble, or what was heard. */
 export function TurnQuestion(props: {
   turn: LiveTurn;
-  name?: string | undefined;
+  line?: LiveTranscriptLine | undefined;
   interviewer: boolean;
   review?: boolean;
 }) {
@@ -77,11 +77,11 @@ export function TurnQuestion(props: {
     <HeardQuestion
       label={
         by === "heard"
-          ? heardLabel(props.name, props.interviewer)
+          ? heardLabel(props.line, props.interviewer)
           : "Question in this call"
       }
       note={note}
-      at={turn.createdAt}
+      at={askedAt(turn, props.line)}
       text={text}
       aside={<CopyMessage text={text} kind="question" reveal />}
     >

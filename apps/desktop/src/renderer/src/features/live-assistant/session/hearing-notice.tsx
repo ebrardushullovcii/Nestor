@@ -94,20 +94,22 @@ export function HearingNotice() {
   const { attempt, problem: failed } = useAttempt();
   if (!problem) return null;
   const { speaker, message, state } = problem;
+  const reason = "reason" in problem ? problem.reason : undefined;
   if (["silent", "quiet", "behind", "starting"].includes(state))
     return <Silence problem={problem} />;
   const Icon = speaker === "me" ? MicOff : VolumeX;
-  const text = (state === "reconnecting" ? "Reconnecting… " : "") + message;
   return (
     <section
       aria-label="Sound problem"
       data-popup-area="sound-problem"
-      className="grid shrink-0 gap-1.5 text-xs text-(--warning-text) popup-short:gap-1"
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-(--warning-text) popup-short:gap-y-1"
     >
-      <div role="alert" className="flex items-start gap-1.5">
-        <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-        <p className="min-w-0 text-xs">{text}</p>
-      </div>
+      <HintTip content={reason}>
+        <div role="alert" className="flex min-w-0 items-start gap-1.5">
+          <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <p className="min-w-0 text-xs">{message}</p>
+        </div>
+      </HintTip>
       <Fixes problem={problem} attempt={attempt} />
       <Problem text={failed} />
     </section>

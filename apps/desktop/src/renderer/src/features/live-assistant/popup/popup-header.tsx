@@ -23,7 +23,8 @@ export function PopupHeader({ title }: { title: string }) {
           <HintTip content={title}>
             <h1
               style={dragRegion}
-              className="min-w-0 flex-1 truncate py-1 text-(length:--text-small) font-semibold"
+              // Up to the window's edge, so there is nothing to miss above it.
+              className="-mt-2.5 min-w-0 flex-1 truncate pt-3.5 pb-1 text-(length:--text-small) font-semibold popup-short:-mt-1.5 popup-short:pt-2.5"
             >
               {title}
             </h1>

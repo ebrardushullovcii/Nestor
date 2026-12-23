@@ -118,16 +118,19 @@ function followBorder(window: BrowserWindow) {
 
 /** The system moves its windows first. */
 const SETTLED_MS = 500;
+/** Also a new one: a drag onto it is the person's, once the screens are known. */
 function followScreens(window: BrowserWindow) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
     clearTimeout(timer);
     timer = setTimeout(() => refit(window), SETTLED_MS);
   };
+  screen.on("display-added", changed);
   screen.on("display-metrics-changed", changed);
   screen.on("display-removed", changed);
   window.once("closed", () => {
     clearTimeout(timer);
+    screen.off("display-added", changed);
     screen.off("display-metrics-changed", changed);
     screen.off("display-removed", changed);
   });

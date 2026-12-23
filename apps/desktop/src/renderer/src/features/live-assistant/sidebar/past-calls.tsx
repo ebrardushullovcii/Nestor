@@ -3,7 +3,8 @@ import type { LiveJobLink, LiveSession } from "@nestor/contracts";
 import { LIVE_INTERVIEWS } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
-import { formatDate, formatDateTime } from "@renderer/lib/format-date";
+import { formatDateTime } from "@renderer/lib/format-date";
+import { callDay } from "../review/call-day";
 import type { JobNavigation } from "./job-list";
 import {
   NAV_ROW_DETAIL,
@@ -17,9 +18,12 @@ import { LoadingNote } from "../shell/loading-note";
 export function SavedCall({
   call,
   nav,
+  among,
 }: {
   call: LiveSession;
   nav: JobNavigation;
+  /** The calls of the same list. */
+  among: readonly LiveSession[];
 }) {
   const selected = call.id === nav.reviewId;
   const label = [
@@ -39,7 +43,7 @@ export function SavedCall({
         <Check className="mt-0.5 size-3.5 shrink-0" />
         <span className="line-clamp-2 min-w-0 flex-1">{call.title}</span>
         <span className="shrink-0 text-muted-foreground">
-          {formatDate(call.startedAt)}
+          {callDay(call, among)}
         </span>
       </span>
     </button>
@@ -103,7 +107,7 @@ export function SavedCalls({
         </LoadingNote>
       ) : null}
       {rows?.map((call) => (
-        <SavedCall key={call.id} call={call} nav={nav} />
+        <SavedCall key={call.id} call={call} nav={nav} among={rows} />
       ))}
       <MoreCalls history={history} />
     </div>
@@ -180,7 +184,7 @@ export function PastGroups({
           </summary>
           <div className="grid min-w-0 ml-3 border-l border-(--border-subtle) pl-1.5">
             {calls.map((call) => (
-              <SavedCall key={call.id} call={call} nav={nav} />
+              <SavedCall key={call.id} call={call} nav={nav} among={calls} />
             ))}
             <Button
               variant="ghost"
@@ -195,7 +199,7 @@ export function PastGroups({
       ))}
       {unlinked.length ? <GroupLabel>Unlinked calls</GroupLabel> : null}
       {unlinked.map((call) => (
-        <SavedCall key={call.id} call={call} nav={nav} />
+        <SavedCall key={call.id} call={call} nav={nav} among={unlinked} />
       ))}
       <MoreCalls history={history} />
     </div>

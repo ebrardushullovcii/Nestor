@@ -58,7 +58,7 @@ function heldAnswer(
     return item;
   }
   function hold(next: Prepared) {
-    if (others.grow(next)) return;
+    if (others.grew(next.question)) return next.drop();
     const item: Held = { ...next, since: services.clock() };
     const before = held;
     held = item;
@@ -139,19 +139,17 @@ export function autoAnswer(services: LiveServices, options: Options) {
     prepare,
     options,
   );
+  /** The question it goes on with, while nobody has seen an answer to that. */
   function heldFor({ text }: Question) {
     const held = current();
     return held && text.startsWith(held.question.text) ? held : undefined;
   }
-  /** The question it goes on with, while nobody has seen an answer to that. */
-  const grows = (question: Question) =>
-    heldFor(question) ?? others.grows(question);
   /** Joined to such a question, it adds to nothing. */
   const whole = (question: Question, before: Prepared | undefined) =>
     before ? { ...question, update: before.question.update } : question;
   /** What they see as one question stays one while it grows. */
   function ask(question: Question) {
-    const before = grows(question);
+    const before = heldFor(question);
     return prepare(whole(question, before), { id: before?.id });
   }
   const newest = () => current() ?? others.newest();
@@ -176,7 +174,7 @@ export function autoAnswer(services: LiveServices, options: Options) {
     prepare: (question: Question) => {
       dropEarly();
       if (options.answers.textProblem()) return;
-      early = { ...ask(question), joins: grows(question)?.id };
+      early = { ...ask(question), joins: heldFor(question)?.id };
     },
     /** They finished it, so they see that it is on its way. */
     expect: () => early?.appear(),
@@ -188,7 +186,7 @@ export function autoAnswer(services: LiveServices, options: Options) {
         ready?.question.text === question.text &&
         ready.question.visual === question.visual &&
         // An answer that came on screen meanwhile keeps its place.
-        ready.joins === grows(question)?.id;
+        ready.joins === heldFor(question)?.id;
       if (ready && same) return hold(ready);
       ready?.drop();
       hold(ask(question));

@@ -1,8 +1,9 @@
 import type { LiveSuggestion } from "@nestor/contracts";
-import { Pencil, Sparkles, X } from "lucide-react";
+import { Image, ImageOff, Pencil, Sparkles, X } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/utils";
 import { shortcutHint } from "../settings/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
 import { Problem, useAttempt } from "../shell/attempt";
@@ -32,6 +33,26 @@ const inUseProps = (hold: (on: boolean) => void) => ({
   onBlur: () => hold(false),
 });
 
+/** Not in a question of one line, until that is opened. */
+const WHEN_OPEN = "group-data-brief/heard:hidden";
+
+/** In one line, that a picture goes with it, or couldn't be taken. */
+function PictureSign({ picture }: { picture: LiveSuggestion["picture"] }) {
+  if (!picture || picture.state === "taking") return null;
+  const ready = picture.state === "ready";
+  const Icon = ready ? Image : ImageOff;
+  const says = ready ? "With a picture of the meeting screen" : picture.message;
+  return (
+    <HintTip content={says}>
+      <Icon
+        role="img"
+        aria-label={says}
+        className="hidden size-4 shrink-0 group-data-brief/heard:block"
+      />
+    </HintTip>
+  );
+}
+
 type SuggestionKeys = {
   sendShortcut?: string | null | undefined;
   dismissShortcut?: string | null | undefined;
@@ -45,12 +66,13 @@ function CardButtons({
 }: { id: string; attempt: Attempt; edit: () => void } & SuggestionKeys) {
   return (
     // A hurried miss beside Answer must not throw the question away.
-    <div className="-ml-2 flex min-w-0 grow items-center gap-1 pt-1.5 popup-short:pt-0">
+    <div className="-ml-2 flex min-w-0 grow items-center gap-1 pt-1.5 group-data-brief/heard:ml-0 group-data-brief/heard:pt-0 popup-short:pt-0">
       <HintTip content={shortcutHint("Dismiss", dismissShortcut)}>
         <Button
           size="icon-sm"
           variant="ghost"
           aria-label="Dismiss question"
+          className={WHEN_OPEN}
           onClick={() => void attempt(() => bridge().dismissSuggestion(id))}
         >
           <X />
@@ -61,6 +83,7 @@ function CardButtons({
           size="icon-sm"
           variant="ghost"
           aria-label="Edit question"
+          className={WHEN_OPEN}
           onClick={edit}
         >
           <Pencil />
@@ -73,7 +96,7 @@ function CardButtons({
           aria-label="Answer this question"
           onClick={() => void attempt(() => bridge().sendSuggestion({ id }))}
         >
-          <Sparkles />
+          <Sparkles className="popup-small:group-data-brief/heard:hidden" />
           Answer
         </Button>
       </HintTip>
@@ -85,6 +108,7 @@ function SuggestionItem({
   suggestion,
   editing,
   setEditing,
+  brief,
   more,
   sendShortcut,
   dismissShortcut,
@@ -92,6 +116,8 @@ function SuggestionItem({
   suggestion: LiveSuggestion;
   editing: boolean;
   setEditing: (editing: boolean) => void;
+  /** In one line: the answer above needs the room. */
+  brief: boolean;
   /** Opens the questions behind this one, beside the label. */
   more?: ReactNode;
 } & SuggestionKeys) {
@@ -105,16 +131,21 @@ function SuggestionItem({
       label={
         suggestion.closing
           ? "Questions to ask them"
-          : heardLabel(suggestion.speakerName, interviewer)
+          : heardLabel(suggestion, interviewer)
       }
       note={suggestionNote(suggestion)}
       at={suggestion.heardAt}
       text={editing ? "" : text}
       aside={editing ? null : more}
+      // A reason it couldn't go out has to be read.
+      brief={brief && !editing && !problem}
     >
       <Problem text={problem} />
-      <div className="grid min-w-0 popup-tight:flex popup-tight:flex-wrap popup-tight:items-center popup-tight:gap-1">
-        <SuggestionPicture suggestion={suggestion} attempt={attempt} />
+      <div className="grid min-w-0 group-data-brief/heard:flex group-data-brief/heard:shrink-0 group-data-brief/heard:items-center group-data-brief/heard:gap-2 popup-tight:flex popup-tight:flex-wrap popup-tight:items-center popup-tight:gap-1">
+        <PictureSign picture={suggestion.picture} />
+        <div className={cn("contents", WHEN_OPEN)}>
+          <SuggestionPicture suggestion={suggestion} attempt={attempt} />
+        </div>
         {editing ? (
           <EditSuggestion
             suggestion={{ id, text }}
@@ -156,10 +187,16 @@ export function SuggestionList(
   props: SuggestionKeys & {
     suggestions: readonly LiveSuggestion[];
     inUse: InUse;
+    /** The answer above needs their room. */
+    brief: boolean;
   },
 ) {
   const [all, showAll] = useState(false);
-  const { editing, setEditing, hold } = props.inUse;
+  const { editing, setEditing, held, hold } = props.inUse;
+  // Pointed at, it keeps its size: a press must not land on something else.
+  const [brief, setBrief] = useState(props.brief);
+  const pointed = props.suggestions.some(({ id }) => id === held);
+  if (brief !== props.brief && !pointed) setBrief(props.brief);
   const waiting = props.suggestions.length;
   if (waiting === 0) return null;
   const tip = all ? "Show only the newest" : "Read or answer the earlier ones";
@@ -181,18 +218,20 @@ export function SuggestionList(
     <ul
       aria-label="Questions waiting"
       data-popup-area="waiting"
-      className="grid gap-1.5"
+      className="grid min-w-0 gap-1.5"
     >
       {props.suggestions.map((suggestion, index) =>
         all || index === 0 || suggestion.id === editing ? (
           <li
             key={suggestion.id}
+            className="min-w-0"
             {...inUseProps((on) => hold(on ? suggestion.id : undefined))}
           >
             <SuggestionItem
               suggestion={suggestion}
               editing={suggestion.id === editing}
               setEditing={(on) => setEditing(on ? suggestion.id : undefined)}
+              brief={brief}
               more={index === 0 ? more : null}
               sendShortcut={index === 0 ? props.sendShortcut : null}
               dismissShortcut={index === 0 ? props.dismissShortcut : null}
