@@ -13,12 +13,43 @@ const LABEL: Record<LiveScreenshotFix, string> = {
   "whole-tab": "Use the whole tab",
 };
 
+/** What the button does, and whether that failed. */
+function useFix(
+  fix: LiveSightProblem["fix"],
+  way: {
+    choose: () => void;
+    wholeTab: (() => Promise<void>) | undefined;
+    fixed: (() => void) | undefined;
+  },
+) {
+  const [busy, setBusy] = useState(false);
+  const { attempt, problem: failed } = useAttempt();
+  const run = async (action: () => Promise<void>, then?: () => void) => {
+    setBusy(true);
+    if (await attempt(action)) then?.();
+    setBusy(false);
+  };
+  const act = () => {
+    if (fix === "choose-source") way.choose();
+    else if (fix === "allow-access")
+      void run(() => window.nestor.liveAssistant.openPrivacy("screen"));
+    else if (fix === "reconnect")
+      void run(
+        () => window.nestor.liveAssistant.meetingTab("connect"),
+        way.fixed,
+      );
+    else if (way.wholeTab) void run(way.wholeTab);
+  };
+  return { busy, failed, act };
+}
+
 /** Why there is no picture, and the one button that helps, right beside it. */
 export function SightFix({
   problem,
   wholeTab,
   fixed,
   brief,
+  choosing: told,
 }: {
   problem: LiveSightProblem;
   /** Sends the whole tab once, where "Send only the shared screen" found no edges. */
@@ -27,24 +58,20 @@ export function SightFix({
   fixed?: () => void;
   /** Shares a line with other buttons in a tight popup; the reason is its tooltip. */
   brief?: boolean;
+  /** The list of meetings opens or closes in its place. */
+  choosing?: (open: boolean) => void;
 }) {
-  const [choosing, choose] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const { attempt, problem: failed } = useAttempt();
+  const [choosing, setChoosing] = useState(false);
+  const choose = (open: boolean) => {
+    setChoosing(open);
+    told?.(open);
+  };
   const { message, fix } = problem;
-  const run = async (action: () => Promise<void>, then?: () => void) => {
-    setBusy(true);
-    if (await attempt(action)) then?.();
-    setBusy(false);
-  };
-  const act = () => {
-    if (fix === "choose-source") choose(true);
-    else if (fix === "allow-access")
-      void run(() => window.nestor.liveAssistant.openPrivacy("screen"));
-    else if (fix === "reconnect")
-      void run(() => window.nestor.liveAssistant.meetingTab("connect"), fixed);
-    else if (wholeTab) void run(wholeTab);
-  };
+  const { busy, failed, act } = useFix(fix, {
+    choose: () => choose(true),
+    wholeTab,
+    fixed,
+  });
   if (choosing)
     return (
       <WindowList

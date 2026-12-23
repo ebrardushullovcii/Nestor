@@ -1,15 +1,27 @@
-import { screen, type BrowserWindow, type Rectangle } from "electron";
+import {
+  screen,
+  type BrowserWindow,
+  type Point,
+  type Rectangle,
+} from "electron";
+import { inside } from "./popup-bounds";
 
 interface Place {
   /** What the person chose. On a smaller screen the window can't have all of it. */
   readonly chosen: Rectangle;
   /** Where it was put, by the app or by the person. */
   readonly asked: Rectangle;
-  /** What the window made of that: at 125 or 150 % it reads a few pixels more. */
-  readonly got: Rectangle;
-  readonly scale: number;
+  /** Where the window said it is after that. */
+  readonly got: Point;
+  /** The screens at that time. */
+  readonly screens: string;
 }
 const places = new WeakMap<BrowserWindow, Place>();
+
+const screensNow = () =>
+  JSON.stringify(
+    screen.getAllDisplays().map(({ id, workArea }) => [id, workArea]),
+  );
 
 type Side = keyof Rectangle;
 const SIDES: readonly Side[] = ["x", "y", "width", "height"];
@@ -22,50 +34,115 @@ function note(
   { chosen, asked }: Pick<Place, "chosen" | "asked">,
 ) {
   const got = window.getBounds();
-  const { scaleFactor: scale } = screen.getDisplayMatching(got);
-  const place = { chosen, asked, got, scale };
+  const place = { chosen, asked, got, screens: screensNow() };
   places.set(window, place);
   return place;
 }
 
-/** A side that measures differently than before was changed by the person. */
+/** The sides that differ are what the person wants from now on. */
+function change(window: BrowserWindow, next: Rectangle) {
+  const { chosen, asked } = read(window);
+  const sides = SIDES.filter((side) => next[side] !== asked[side]);
+  note(window, { chosen: taking(chosen, next, sides), asked: next });
+}
+
+/**
+ * The person drags a window without telling us, so its position is read back.
+ * Its size never is: at 125 or 150 % a window measures a few pixels more than
+ * it was asked to be, and again another pixel after a move.
+ */
 function read(window: BrowserWindow): Place {
   const now = window.getBounds();
   const last = places.get(window) ?? note(window, { chosen: now, asked: now });
-  const { scaleFactor } = screen.getDisplayMatching(now);
-  // Another scale measures the same size differently.
-  const sides = scaleFactor === last.scale ? SIDES : (["x", "y"] as const);
-  const moved = sides.filter((side) => now[side] !== last.got[side]);
+  // It fills the screen for now. That is no place to come back to.
+  if (window.isMaximized()) return last;
+  const moved = (["x", "y"] as const).filter(
+    (side) => now[side] !== last.got[side],
+  );
   return note(window, {
-    chosen: taking(last.chosen, now, moved),
+    // With other screens than before, the system moved it.
+    chosen:
+      last.screens === screensNow()
+        ? taking(last.chosen, now, moved)
+        : last.chosen,
     asked: taking(last.asked, now, moved),
   });
 }
 
-/**
- * Where a popup window is. Anything that changes it starts from this.
- * `getBounds()` is what the window measures, so putting that back makes it
- * grow a little every time.
- */
+/** Where a popup window is. Anything that changes it starts from this. */
 export const placeOf = (window: BrowserWindow) => read(window).asked;
 
 /** The place to save, also when this screen had no room for all of it. */
 export const chosenFor = (window: BrowserWindow) => read(window).chosen;
 
 export function putAt(window: BrowserWindow, next: Rectangle) {
-  const { chosen, asked } = read(window);
-  const sides = SIDES.filter((side) => next[side] !== asked[side]);
-  if (!sides.length) return;
+  const now = placeOf(window);
+  if (SIDES.every((side) => next[side] === now[side])) return;
   window.setBounds(next);
-  note(window, { chosen: taking(chosen, next, sides), asked: next });
+  change(window, next);
 }
 
-/** It was opened here. Showing it the first time can still change its measure. */
+/** The screens changed: the whole window is on one again. What was chosen stays. */
+function refit(window: BrowserWindow) {
+  const { chosen, asked } = read(window);
+  const next = inside(asked, screen.getDisplayMatching(asked).workArea);
+  if (SIDES.every((side) => next[side] === asked[side])) return;
+  window.setBounds(next);
+  note(window, { chosen, asked: next });
+}
+
+/** At its own border the system resizes it. What it grew by there counts. */
+function followBorder(window: BrowserWindow) {
+  let start: { asked: Rectangle; measured: Rectangle } | undefined;
+  function grown() {
+    // With other screens, it was the system.
+    if (!start || places.get(window)?.screens !== screensNow()) return;
+    const { asked, measured } = start;
+    const now = window.getBounds();
+    change(window, {
+      ...placeOf(window),
+      width: asked.width + now.width - measured.width,
+      height: asked.height + now.height - measured.height,
+    });
+  }
+  // Only sent when the person does it.
+  window.on("will-resize", () => {
+    start ??= { asked: placeOf(window), measured: window.getBounds() };
+  });
+  window.on("resize", grown);
+  window.on("resized", () => {
+    grown();
+    start = undefined;
+  });
+}
+
+/** The system moves its windows first. */
+const SETTLED_MS = 500;
+function followScreens(window: BrowserWindow) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const changed = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => refit(window), SETTLED_MS);
+  };
+  screen.on("display-metrics-changed", changed);
+  screen.on("display-removed", changed);
+  window.once("closed", () => {
+    clearTimeout(timer);
+    screen.off("display-metrics-changed", changed);
+    screen.off("display-removed", changed);
+  });
+}
+
+/** It was opened here. The system can still correct that when it is first shown. */
 export function openedAt(
   window: BrowserWindow,
   asked: Rectangle,
   chosen: Rectangle,
 ) {
   const place = note(window, { chosen, asked });
-  window.once("show", () => note(window, places.get(window) ?? place));
+  window.once("show", () => {
+    note(window, places.get(window) ?? place);
+    followBorder(window);
+  });
+  followScreens(window);
 }

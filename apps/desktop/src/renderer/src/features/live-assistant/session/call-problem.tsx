@@ -7,7 +7,7 @@ import type { CallNotice } from "./use-call-problem";
 
 /** A failed button, shortcut or screenshot, with the way out when there is one. */
 export function CallProblem(props: { notice: CallNotice; className?: string }) {
-  const { problem, question, dismiss } = props.notice;
+  const { problem, question, choosing, dismiss } = props.notice;
   if (!problem.message) return null;
   return (
     <div
@@ -20,6 +20,7 @@ export function CallProblem(props: { notice: CallNotice; className?: string }) {
       <div className="min-w-0 flex-1 py-1 [overflow-wrap:anywhere]">
         <SightFix
           problem={problem}
+          choosing={choosing}
           wholeTab={() =>
             window.nestor.liveAssistant.screenshotWholeTab(question)
           }

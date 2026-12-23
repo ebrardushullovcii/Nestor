@@ -111,6 +111,8 @@ export function createWindow(
     frame: false,
     resizable: sizedByHand(kind),
     fullscreenable: false,
+    // On Windows, dragging it to the top or a side of the screen would fill that.
+    maximizable: false,
     skipTaskbar: true,
     ...(onTop && process.platform === "darwin" ? { type: "panel" } : {}),
     webPreferences: {

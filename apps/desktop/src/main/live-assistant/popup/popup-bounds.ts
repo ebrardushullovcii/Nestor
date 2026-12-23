@@ -2,7 +2,7 @@ import type { LiveResizeEdge } from "@nestor/contracts";
 import { screen, type Rectangle, type Size } from "electron";
 
 /** The whole of it on this screen, smaller where that has no room. */
-function inside(bounds: Rectangle, area: Rectangle): Rectangle {
+export function inside(bounds: Rectangle, area: Rectangle): Rectangle {
   const width = Math.min(bounds.width, area.width);
   const height = Math.min(bounds.height, area.height);
   return {

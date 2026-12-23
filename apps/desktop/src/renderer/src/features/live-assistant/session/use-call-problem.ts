@@ -16,7 +16,9 @@ export function wayOut(
     ? { ...problem, fix: "choose-source" }
     : problem;
 }
-const ofMeeting = ({ fix }: LiveSightProblem) => fix && fix !== "whole-tab";
+/** The way out is the meeting's own. Access is for every picture. */
+const ofMeeting = ({ fix }: LiveSightProblem) =>
+  fix === "reconnect" || fix === "choose-source";
 
 /**
  * The notice for a failed button, shortcut or picture. It is always on screen
@@ -34,13 +36,19 @@ export function useCallProblem(own?: OwnProblem) {
   const reason =
     now.find(({ message }) => message === shown.message) ??
     (ofMeeting(shown) ? now[0] : undefined);
-  return {
+  const current = {
     problem: reason
       ? { ...reason, message: "No picture was sent. " + reason.message }
       : shown,
     question: problem?.question ?? "",
     /** The meeting's reason that stands in it. */
     told: reason?.message,
+  };
+  const [kept, keep] = useState<typeof current>();
+  return {
+    ...(kept ?? current),
+    /** While they choose a meeting in it, the notice stays as it is. */
+    choosing: (open: boolean) => keep(open ? current : undefined),
     dismiss: () => {
       dismiss(problem);
       own?.dismiss();
