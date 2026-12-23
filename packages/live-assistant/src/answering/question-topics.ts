@@ -5,7 +5,6 @@ import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 import { asksBefore, leftOpen } from "../transcription/phrase-end";
 import type { Intent } from "./question-intent";
 import { combine, cutOff } from "./joined-words";
-import { samePhrase } from "./asked-phrases";
 import { ANSWERED_WORDS, OLD_MS, onceOlder } from "./suggestions";
 import { topicList, sourcesOf, type Question, type Topic } from "./topic-list";
 import { askedTopics } from "./asked-topics";
@@ -159,9 +158,11 @@ function answered(
   return {
     /** The question on this card. */
     on: (card: string | undefined) => on(card)?.speech,
-    /** The rest of its phrase, too little to be asked again. */
-    completed: (speech: Utterance, text: string) => {
-      const topic = topics.all().find((t) => samePhrase(t.speech, speech));
+    /** The question that went out in these words, as it is by now. */
+    sentAs: (words: string | null) => topics.sent(words),
+    /** The end of a sentence that went out in these words. */
+    completed: (words: string, text: string) => {
+      const topic = topics.sent(words);
       if (topic) topic.speech = { ...topic.speech, text };
     },
     /** Its answer became this card. */

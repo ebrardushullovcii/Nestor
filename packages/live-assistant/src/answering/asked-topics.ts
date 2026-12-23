@@ -22,13 +22,15 @@ export function askedTopics(
 ) {
   /** Stopped before it was known what the phrase means. */
   let undecided: { id: string; words: string }[] = [];
-  const wordsOf = ({ rest, text }: Utterance) => joinWords(rest?.asked, text);
+  /** With the question they add to. */
+  const wordsOf = ({ rest, text }: Utterance, joined: Topic | null) =>
+    joinWords(rest?.asked ?? joined?.speech.text, text);
   return {
     /** On its way out. It keeps its card until it is. */
     asked(speech: Question, card: string | undefined) {
       const within = topics
         .all()
-        .filter((topic) => speech.text.includes(topic.speech.text));
+        .filter((topic) => says(speech.text, topic.speech.text));
       const sources = sourcesOf(speech, within);
       undecided = undecided.filter(({ id }) => !sources.phrases.includes(id));
       const first = within.findLast(({ since }) => since);
@@ -61,7 +63,7 @@ export function askedTopics(
       !!joined?.stopped ||
       undecided.some(
         ({ id, words }) =>
-          id === speech.utteranceId && says(wordsOf(speech), words),
+          id === speech.utteranceId && says(wordsOf(speech, joined), words),
       ),
     /** The person stopped its answer. Returns it as it is by now, while it is known. */
     stopped: ({ utteranceId: id, heard: words }: LiveTurn) => {

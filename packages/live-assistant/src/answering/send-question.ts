@@ -3,7 +3,6 @@ import type {
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
-import { holds } from "./asked-words";
 import type { AnswerAsk } from "./answer-pipeline";
 import type { CurrentQuestion } from "./current-question";
 import type { Press } from "./coming-answers";
@@ -131,7 +130,7 @@ async function onceRead(
 
 /** Every way a person sends what was asked. */
 export function questionSender(deps: SendDeps) {
-  const { suggestions, image, phrase, read, coming } = deps;
+  const { suggestions, image, phrase, thread, read, coming } = deps;
   const pressed = pressing(deps);
   const answer = answering(deps, pressed);
   /** One card, as it is shown. The newest goes out with what is being added to it. */
@@ -164,13 +163,13 @@ export function questionSender(deps: SendDeps) {
     answerNow: () =>
       coming.press((press) => onceRead(deps, press, () => answer(press))),
     /** Try again: with what was added to that question by now. Null when it goes as it was: another one is asked now, the person wrote it, or it had a picture, which was of that question. */
-    again: ({ seq, utteranceId, question, ...turn }: LiveTurn) => {
+    again: ({ seq, question, heard, ...turn }: LiveTurn) => {
       const asItWas = turn.sentAs === "edited" || turn.attachments.length > 0;
       const now = asItWas ? undefined : read()?.speech;
       const same =
         now &&
         (now.text.includes(question) ||
-          (now.utteranceId === utteranceId && holds(now.text, question)));
+          now.text.includes(thread.sentAs(heard)?.speech.text ?? question));
       return same
         ? coming.press((press) => answer(press, { one: true, about: seq }))
         : null;

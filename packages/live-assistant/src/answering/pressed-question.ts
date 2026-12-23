@@ -7,6 +7,7 @@ import type { CurrentQuestion } from "./current-question";
 import type { OpenPhrase } from "./open-phrase";
 import type { questionThread } from "./question-thread";
 import type { Suggestions } from "./suggestions";
+import type { Topic } from "./topic-list";
 import type { visualQuestion } from "./visual-question";
 
 export interface SendDeps {
@@ -28,6 +29,8 @@ export interface SendDeps {
 export interface Asked {
   readonly accepted: () => void;
   readonly failed: () => void;
+  /** The question it is, whatever words that has by then. */
+  readonly topic: Topic | undefined;
 }
 
 type Words = Pick<Utterance, "text" | "heardAt">;
@@ -36,6 +39,7 @@ interface Pressed {
   readonly press: Press;
   readonly words: Words;
   asked: Asked | undefined;
+  readonly topic: Topic | undefined;
 }
 
 /** The newest question that a press sent: the only place that remembers it. */
@@ -44,7 +48,7 @@ function onItsWay({ answers }: Pick<SendDeps, "answers">) {
   /** Pressed once more: this press has it now, and the one before gives nothing back. */
   function follow(press: Press, words: Words, asked: Asked): Asked {
     if (newest?.words.text === words.text) newest.asked = undefined;
-    const mine: Pressed = { press, words, asked };
+    const mine: Pressed = { press, words, asked, topic: asked.topic };
     newest = mine;
     const over = () => {
       const { asked } = mine;
@@ -52,6 +56,7 @@ function onItsWay({ answers }: Pick<SendDeps, "answers">) {
       return asked;
     };
     return {
+      topic: asked.topic,
       accepted: () => over()?.accepted(),
       failed: () => over()?.failed(),
     };
@@ -70,19 +75,19 @@ function onItsWay({ answers }: Pick<SendDeps, "answers">) {
       (one ? words.text.includes(now.text) : now.heardAt <= words.heardAt);
     return same ? press : undefined;
   }
-  /** The answer to this question was pressed for: has it begun? */
-  function pressedFor(text: string) {
-    if (!newest?.words.text.includes(text)) return undefined;
-    return answers.waiting(newest.press.id) ? "waiting" : "begun";
+  /** The answer to this question was pressed for: does it still wait, so that it takes what they add, or has it begun? */
+  function pressedFor(topic: Topic) {
+    if (newest?.topic !== topic) return undefined;
+    const { id, grown } = newest.press;
+    return !grown && answers.waiting(id) ? "waiting" : "begun";
   }
   /** The press that takes these words too: its answer has not begun, and it never began anew. */
-  function growing({ text }: Words) {
-    if (!newest || newest.press.grown) return undefined;
+  function growing(topic: Topic) {
+    if (newest?.topic !== topic || newest.press.grown) return undefined;
     const { press, words } = newest;
     const ask = answers.waiting(press.id);
     // An edited question is no longer what they said.
-    const same = ask?.question === words.text && text.startsWith(words.text);
-    return same ? { ask, at: press.at } : undefined;
+    return ask?.question === words.text ? { ask, at: press.at } : undefined;
   }
   /** For a press that has to wait: what another one sent of it meanwhile. */
   function meanwhile() {
@@ -106,6 +111,7 @@ export function pressing(deps: SendDeps) {
     const asked = thread.asked(id);
     phrase.used({ ...card, utteranceId }, within);
     return {
+      topic: asked.topic,
       accepted() {
         asked.accepted();
         suggestions.answered(card, asked.followed() ? undefined : id);
@@ -127,12 +133,14 @@ export function pressing(deps: SendDeps) {
       continued: false,
       // Their earlier words went out already.
       update: !!speech.rest?.asked || !!(card ?? held)?.update,
+      ...(speech.rest ? { behind: speech.rest.after } : {}),
     };
     if (card) suggestions.add({ ...card, ...speech }, {}, card.id);
     thread.takeOut(now);
     const asked = thread.asked(card?.id, question);
     phrase.used(speech, within);
     return {
+      topic: asked.topic,
       accepted() {
         asked.accepted();
         suggestions.answered(speech, asked.followed() ? undefined : card?.id);

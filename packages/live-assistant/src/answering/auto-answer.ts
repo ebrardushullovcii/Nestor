@@ -151,7 +151,9 @@ export function autoAnswer(services: LiveServices, options: Options) {
     return prepare(whole(question, before), { id: before?.id });
   }
   const newest = () => current() ?? others.newest();
-  function dropEarly() {
+  /** `of`: only when it was prepared for these words. */
+  function dropEarly(of?: Pick<Question, "utteranceId">) {
+    if (of && of.utteranceId !== early?.question.utteranceId) return;
     early?.drop();
     early = undefined;
   }

@@ -1,7 +1,7 @@
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import { leftOpen } from "../transcription/phrase-end";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
-import { fallbackIntent, type Intent } from "./question-intent";
+import type { Intent } from "./question-intent";
 
 const meanings = {
   asks: "new",
@@ -14,11 +14,11 @@ const meanings = {
 const adds = `adds: true if they only make sense with the previous sentence: they finish it, correct it, narrow it down, give it a condition, or ask what its scenario was leading to. false if they stand on their own, also right after it.
 `;
 /**
- * They speak while the person is already answering: mostly reactions, rarely a
+ * They speak while the person already has an answer: mostly reactions, rarely a
  * changed task. A kind of its own here, because asked beside the kind a small
  * model overlooks corrections.
  */
-const addsWhileAnswering = `The person is already answering the previous question aloud. What was asked has changed only if a good answer to it must now be different.
+const addsWhileAnswering = `The person already has an answer to the previous question, or is giving it aloud. What was asked has changed only if a good answer to it must now be different.
 adds: they change the previous question itself: correct what they meant, swap one of its terms, or set a requirement, limit or assumption the answer must now follow. "Actually, I meant reads, not writes." "Assume you can't change the schema." "Let's say it is only one server."
 A fact or a reaction still tells, also when it is about the same subject: how things are at their company, what they tried, what they like or agree with. "We have about ten of those." "We had the same trouble last year." "That's close to what we do."
 `;
@@ -77,15 +77,15 @@ export async function classify(
     sessionId: string;
     timeoutMs: number;
     incomplete: boolean;
-    /** The person had begun to answer the previous question aloud. */
+    /** The previous question has an answer, or the person had begun to give one aloud. */
     answering: boolean;
     sharing: boolean;
+    /** What the words say by themselves, for when no model can tell. */
+    fallback: () => Intent;
   },
   signal: AbortSignal,
 ) {
-  const { previous, speech, answering } = input;
-  const fallback = () =>
-    fallbackIntent(answering ? null : previous, speech, input);
+  const { previous, speech, answering, fallback } = input;
   // It can be over in the same moment, as when the person switches to Manual.
   await Promise.resolve();
   if (!model || input.timeoutMs <= 0 || signal.aborted) return fallback();

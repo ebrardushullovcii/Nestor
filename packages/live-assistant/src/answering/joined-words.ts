@@ -9,7 +9,7 @@ import type { Intent } from "./question-intent";
 import type { Question, Topic } from "./topic-list";
 
 /** Said in the same breath as the question before it, whatever it is. */
-export const SAME_BREATH_MS = 3000;
+const SAME_BREATH_MS = 3000;
 /** A sentence cut off this soon after a question is still about it. */
 const CUT_OFF_MS = 8000;
 
@@ -43,7 +43,7 @@ export function combine(
   if (!topic)
     return asked
       ? { ...next, ...joined(asked, next.text), update: true }
-      : next;
+      : { ...next, ...(rest ? { behind: rest.after } : {}) };
   const { speech: before, sent } = topic;
   return {
     ...next,

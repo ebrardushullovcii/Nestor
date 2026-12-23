@@ -1,5 +1,7 @@
 import { LIVE_KEY_REFUSED, LIVE_NO_AI, LIVE_NO_MODEL } from "@nestor/contracts";
 
+const UNREACHED =
+  "Couldn’t reach your AI provider. Check your internet connection.";
 const OURS = "That didn’t work. Try again.";
 const NAMES = [
   "TypeError",
@@ -34,6 +36,8 @@ function bareStatus(message: string) {
 
 const noNetwork = (error: Error) => /^fetch failed$/iu.test(error.message);
 
+export const offline = () =>
+  Object.assign(new Error(UNREACHED), { kind: "offline" });
 /** The AI couldn’t be reached at all. */
 export const isOffline = (error: unknown) =>
   error instanceof Error &&
@@ -42,9 +46,7 @@ export const isOffline = (error: unknown) =>
 /** Why something failed, for the person. Codes and our own mistakes go to the error log instead. */
 export function plainFailure(reason: unknown): string {
   const error = reason instanceof Error ? reason : new Error(String(reason));
-  const status = noNetwork(error)
-    ? "Couldn’t reach your AI provider. Check your internet connection."
-    : bareStatus(error.message);
+  const status = noNetwork(error) ? UNREACHED : bareStatus(error.message);
   if (!status && !technical(error)) return error.message || OURS;
   console.error("[Live Assistant]", error);
   return status ?? OURS;
