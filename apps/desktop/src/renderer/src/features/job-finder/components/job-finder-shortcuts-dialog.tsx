@@ -93,8 +93,8 @@ export function JobFinderShortcutsDialog(props: {
           className="text-(length:--text-small) leading-5 text-foreground-soft"
           id={descriptionId}
         >
-          These work while you are using Job Finder. None of them changes your
-          profile, your resume, or an application.
+          These work while you are using Job Finder. Only the ones that say
+          “Approve” change your profile, a resume, or an application.
         </p>
         <ShortcutList
           // Room under the last row and a soft fade at the region's bottom

@@ -90,6 +90,7 @@ import { linkedJobOrder } from "../job-lists/linked-job-order";
 import { readListView, useListContinuity } from "../job-lists/use-list-continuity";
 import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { savedJobHref } from "../job-finder/lib/job-finder-route-hrefs";
+import { hasOpenJobFinderOverlays } from "../job-finder/lib/job-finder-overlay-ownership";
 import { useEffectWhileKeptRouteShown } from "../job-finder/lib/kept-route-visibility";
 import { applyFailureLine } from "../applications/apply-failure";
 import { aiAccessStep } from "../applications/ai-access-wait";
@@ -1566,6 +1567,8 @@ export function ShortlistedScreen() {
             target.dataset.resumeEditorTarget === undefined))
       )
         return;
+      // A menu or dialog that is open has the keys to itself.
+      if (hasOpenJobFinderOverlays()) return;
       if (document.querySelector('[aria-modal="true"]')) return;
       // Only for a resume in view: a narrow window can show the list alone.
       if (

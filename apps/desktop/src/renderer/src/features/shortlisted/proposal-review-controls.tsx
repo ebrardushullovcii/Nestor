@@ -112,6 +112,10 @@ export function ProposalCardActions(props: {
       }
     });
   };
+  const cancel = () => {
+    setPrompt("");
+    setRevising(false);
+  };
   return (
     <>
       {/* Right-aligned beside the item's fields; a wrapped row keeps them at
@@ -178,7 +182,7 @@ export function ProposalCardActions(props: {
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                setRevising(false);
+                cancel();
               }
             }}
             placeholder={`e.g. "mostly fine, just don't mention C++"`}
@@ -194,7 +198,7 @@ export function ProposalCardActions(props: {
             {props.regenerating ? "Regenerating…" : "Regenerate"}
           </Button>
           <Button
-            onClick={() => setRevising(false)}
+            onClick={cancel}
             size="toolbar"
             type="button"
             variant="ghost"
