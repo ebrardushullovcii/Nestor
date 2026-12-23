@@ -1,10 +1,16 @@
 import type { LiveSuggestion } from "@nestor/contracts";
+import type { LiveServices } from "../live-services";
 import type { OwnSpeech } from "../transcription/own-speech";
 import { speechGapMs, type Utterance } from "../transcription/their-phrases";
 import { samePhrase } from "./asked-phrases";
 import { holds } from "./asked-words";
 import type { Intent } from "./question-intent";
-import { ANSWERED_WORDS, MAX_WAITING_QUESTIONS, OLD_MS } from "./suggestions";
+import {
+  ANSWERED_WORDS,
+  MAX_WAITING_QUESTIONS,
+  OLD_MS,
+  onceOlder,
+} from "./suggestions";
 
 export interface Question extends Utterance {
   visual: boolean;
@@ -40,6 +46,8 @@ const ANSWERING_MS = 180_000;
 const RECENT_MS = 20_000;
 /** How long a set-up or cut-off sentence waits for the rest. */
 const UNFINISHED_MS = 60_000;
+
+const waitsFor = (incomplete: boolean) => (incomplete ? UNFINISHED_MS : OLD_MS);
 
 /** The questions so far, newest first, and whose they are. */
 function topicList() {
@@ -107,7 +115,12 @@ const sourcesOf = (speech: Utterance, within: readonly (Topic | null)[]) => ({
 });
 
 /** How long what they said can still be added to. */
-export function questionTopics(own: OwnSpeech) {
+export function questionTopics(
+  services: LiveServices,
+  own: OwnSpeech,
+  /** One that waited is too old now. */
+  lapsed: () => void,
+) {
   const topics = topicList();
   /** The person had begun answering it aloud when these words came. */
   const answering = ({ incomplete, speech }: Topic, next: Utterance) =>
@@ -138,9 +151,7 @@ export function questionTopics(own: OwnSpeech) {
       const { incomplete, speech } = topic;
       const age = now - Date.parse(speech.heardAt);
       const answered = own.words(speech.heardAt) >= ANSWERED_WORDS;
-      return answered || age > (incomplete ? UNFINISHED_MS : OLD_MS)
-        ? undefined
-        : topic;
+      return answered || age > waitsFor(incomplete) ? undefined : topic;
     },
     remember(
       speech: Question,
@@ -149,6 +160,7 @@ export function questionTopics(own: OwnSpeech) {
     ) {
       const sources = sourcesOf(speech, [joined]);
       topics.add({ speech, ...sources, card, sent, incomplete }, [joined]);
+      onceOlder(services, { ...speech, than: waitsFor(incomplete) }, lapsed);
     },
     ...answered(topics),
   };

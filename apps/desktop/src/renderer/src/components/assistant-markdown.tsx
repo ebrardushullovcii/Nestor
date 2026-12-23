@@ -1,25 +1,32 @@
 import { createElement, memo, type ReactElement } from "react";
-import { markdownContent, markdownLayout } from "./markdown-content";
+import {
+  markdownContent,
+  markdownLayout,
+  type MarkdownEnding,
+} from "./markdown-content";
 
 // Parsing is the cost. Skip it whenever a parent re-renders with the same text.
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   content,
-  unfinished,
+  ending,
 }: {
   content: string;
   /** Being written, or cut off: what is still open looks finished already. */
-  unfinished?: boolean;
+  ending?: MarkdownEnding | undefined;
 }) {
   let key = 0;
   const blocks = markdownContent<ReactElement>(
     content,
-    (tag, className, children) =>
+    (tag, look, children) =>
       createElement(
         tag,
-        { key: key++, className },
+        {
+          key: key++,
+          ...(typeof look === "string" ? { className: look } : look),
+        },
         children.length ? children : undefined,
       ),
-    unfinished,
+    ending,
   );
   return (
     <div className={markdownLayout} data-assistant-markdown="true">

@@ -2,6 +2,7 @@ import type { LivePin, LivePinnedNote, LivePinChange } from "@nestor/contracts";
 import {
   markdownContent,
   markdownLayout,
+  type ElementLook,
 } from "@renderer/components/markdown-content";
 import { installTips } from "./pin-tips";
 import { watchPopupView } from "./popup-view";
@@ -15,11 +16,11 @@ const labels = {
 };
 function element(
   tag: keyof HTMLElementTagNameMap,
-  className: string,
+  look: ElementLook,
   children: (string | HTMLElement)[],
 ) {
   const node = document.createElement(tag);
-  node.className = className;
+  Object.assign(node, typeof look === "string" ? { className: look } : look);
   for (const child of children) node.append(child);
   return node;
 }
@@ -56,7 +57,7 @@ function renderPin(section: HTMLElement, pin: LivePin) {
       "div",
       markdownLayout +
         " text-base leading-6 [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit]",
-      markdownContent(pin.answer, element, pin.unfinished),
+      markdownContent(pin.answer, element, pin.unfinished ? "cut" : undefined),
     );
     answer.dataset.assistantMarkdown = "true";
     section.append(answer);

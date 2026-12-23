@@ -2,7 +2,7 @@ import type { LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/their-phrases";
 import { askedPhrases, joinWords, samePhrase } from "./asked-phrases";
 import { isSmallTalk } from "./question-intent";
-import { OLD_MS } from "./suggestions";
+import { OLD_MS, onceOlder } from "./suggestions";
 
 /** A picture taken this soon after an answer is still about that question. */
 const JUST_ASKED_MS = 20_000;
@@ -68,7 +68,7 @@ export function openPhrase(
       if (!next) phrase = open = undefined;
       if (!isSmallTalk(speech.text)) {
         last = { ...speech, text: joinWords(speech.rest?.asked, speech.text) };
-        setTimeout(changed, OLD_MS + 50);
+        onceOlder({ clock }, { ...last, than: OLD_MS }, changed);
       }
       changed();
     },

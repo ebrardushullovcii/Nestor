@@ -101,7 +101,8 @@ export function createAnswerPipeline(
     const model = deps.model(task);
     if (!model) throw new Error(deps.unavailable(task));
     const turn = newTurn(services, open, { ask, model });
-    let version = retry.generation();
+    // Switching pictures off later also counts for one asked before it.
+    const version = retry.generation();
     const run = answerRun(
       services,
       { turn, ask, model, session: open },
@@ -110,7 +111,6 @@ export function createAnswerPipeline(
         history,
         inFull: deps.inFull,
         shown(shown) {
-          version = retry.generation();
           services.store.insertTurn(shown);
           images.keep(shown.id, ask.images);
           written.add({ run, turn: shown, ask, version });

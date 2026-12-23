@@ -27,6 +27,12 @@ function visibleAnswer(turn: LiveTurn): string {
 const wentQuiet = ({ status, quiet }: LiveTurn) =>
   status === "streaming" && !!quiet;
 
+/** How its text ends, unless it is whole. */
+const endingOf = (turn: LiveTurn) => {
+  if (turn.status === "done") return undefined;
+  return turn.status === "streaming" && !wentQuiet(turn) ? "writing" : "cut";
+};
+
 /** Why there is no whole answer; below what there is, so the text stays put. */
 function StoppedNote(props: TurnProps) {
   const { turn } = props;
@@ -158,7 +164,7 @@ function Reply(props: TurnProps & { answer: string }) {
           : "min-h-19"
       }
     >
-      <ChatReply answer={answer} unfinished={turn.status !== "done"}>
+      <ChatReply answer={answer} ending={endingOf(turn)}>
         <StoppedNote {...props} />
         {askable(props) ? (
           <AnswerActions turn={turn} answer={answer}>

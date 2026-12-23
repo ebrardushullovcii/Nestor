@@ -83,7 +83,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     speaking: thread.speaking,
     ...listening(thread, phrase, answers),
     inFull: phrase.inFull,
-    ...automation(services, { image, thread }, deps),
+    ...automation(services, { image, thread, current }, deps),
     ...sender,
     currentQuestion: current.snapshot,
     refresh: current.refresh,
@@ -177,7 +177,13 @@ function listening(
 }
 function automation(
   services: LiveServices,
-  { image, thread }: Pick<SendDeps, "image" | "thread">,
+  {
+    image,
+    thread,
+    current,
+  }: Pick<SendDeps, "image" | "thread"> & {
+    current: Pick<ReturnType<typeof currentQuestion>, "refresh">;
+  },
   { own, suggestions }: FlowDeps,
 ) {
   return {
@@ -185,6 +191,8 @@ function automation(
     answering: (line: OwnPhrase) => {
       own.hear(line);
       suggestions.answering(thread.early()?.card);
+      // A question on no card is over by that too.
+      current.refresh();
     },
     /** The meeting came back, was replaced or is gone. */
     sourceChanged() {

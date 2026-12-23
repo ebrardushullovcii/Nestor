@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
+import type { MarkdownEnding } from "@renderer/components/markdown-content";
 import { Bubble, BubbleContent } from "@renderer/components/ui/bubble";
 import {
   Message,
@@ -35,19 +36,18 @@ export const ANSWER_TEXT =
 /** An answer: plain text under its question. `children` go below it, usually a `ReplyFooter`. */
 export function ChatReply({
   answer,
-  unfinished,
+  ending,
   children,
 }: {
   answer: string;
-  /** Being written, or cut off. */
-  unfinished?: boolean;
+  ending?: MarkdownEnding | undefined;
   children?: ReactNode;
 }) {
   return (
     <Message className="call-reply">
       <MessageContent className="gap-1">
         <div className={ANSWER_TEXT}>
-          <AssistantMarkdown content={answer} unfinished={!!unfinished} />
+          <AssistantMarkdown content={answer} ending={ending} />
         </div>
         {children}
       </MessageContent>

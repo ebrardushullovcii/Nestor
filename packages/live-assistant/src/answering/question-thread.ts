@@ -20,7 +20,7 @@ interface Meanings {
 export function questionThread(services: LiveServices, options: ThreadOptions) {
   const { image } = options;
   const { auto } = image;
-  const topics = questionTopics(options.own);
+  const topics = questionTopics(services, options.own, options.changed);
   const words = questionMeaning(services, auto, topics);
   const cards = questionCards(services, options, { topics, words });
   const { automatic, manual, early } = cards;

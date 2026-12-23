@@ -2,10 +2,13 @@ type MarkdownBlock =
   | { type: "paragraph"; content: string }
   | { type: "heading"; content: string; level: number }
   | { type: "unordered-list"; items: string[] }
-  | { type: "ordered-list"; items: string[] }
+  | { type: "ordered-list"; items: string[]; start: number }
   | { type: "blockquote"; content: string }
   | { type: "code"; content: string; language: string | null }
   | { type: "divider" };
+
+/** How a text ends that isn't whole: more is coming, or it was cut off there. */
+export type MarkdownEnding = "writing" | "cut";
 
 const blockStarterPatterns = [
   /^\s*```/,
@@ -20,25 +23,41 @@ function isBlockStarter(line: string): boolean {
   return blockStarterPatterns.some((pattern) => pattern.test(line));
 }
 
-function parseMarkdownBlocks(content: string): MarkdownBlock[] {
+/**
+ * A last line that is only the start of a mark. It says nothing yet, so it is
+ * left out until its first letter is there.
+ */
+const bareMark = /^\s*(?:[-+]|--|\*{1,3}|#{1,4}|>|`{1,2}|```[^`]*)\s*$/;
+
+function parseMarkdownBlocks(
+  content: string,
+  ending?: MarkdownEnding,
+): MarkdownBlock[] {
   const lines = content.replace(/\r\n?/g, "\n").split("\n");
   const blocks: MarkdownBlock[] = [];
   let index = 0;
+  const writing = () => ending === "writing" && index === lines.length - 1;
 
   while (index < lines.length) {
     const line = lines[index] ?? "";
+
+    if (writing() && bareMark.test(line)) break;
 
     if (line.trim().length === 0) {
       index += 1;
       continue;
     }
 
-    const codeFenceMatch = line.match(/^\s*```([\w-]+)?\s*$/);
+    const codeFenceMatch = line.match(/^\s*(`{3,})\s*([^\s`]*)[^`]*$/);
     if (codeFenceMatch) {
       index += 1;
       const codeLines: string[] = [];
+      const fence = codeFenceMatch[1] ?? "";
+      const closes = (codeLine: string) =>
+        /^\s*`{3,}\s*$/.test(codeLine) &&
+        codeLine.trim().length >= fence.length;
 
-      while (index < lines.length && !/^\s*```\s*$/.test(lines[index] ?? "")) {
+      while (index < lines.length && !closes(lines[index] ?? "")) {
         codeLines.push(lines[index] ?? "");
         index += 1;
       }
@@ -50,7 +69,7 @@ function parseMarkdownBlocks(content: string): MarkdownBlock[] {
       blocks.push({
         type: "code",
         content: codeLines.join("\n"),
-        language: codeFenceMatch[1] ?? null,
+        language: codeFenceMatch[2] || null,
       });
       continue;
     }
@@ -93,24 +112,34 @@ function parseMarkdownBlocks(content: string): MarkdownBlock[] {
       continue;
     }
 
-    const orderedListMatch = line.match(/^\s*\d+\.\s+(.+?)\s*$/);
-    if (orderedListMatch) {
-      const items: string[] = [orderedListMatch[1] ?? ""];
+    // While it is written, a number and its dot are a list already.
+    const orderedItem = () => {
+      const text = lines[index] ?? "";
+      const [, number, item] =
+        (text.match(/^\s*(\d+)\.\s+(.+?)\s*$/) ??
+          (writing() && text.match(/^\s*(\d+)\.\s*$/))) ||
+        [];
+      return number ? { number: Number(number), item: item ?? "" } : null;
+    };
+    const first = orderedItem();
+    if (first) {
+      const items = [first.item];
+      let last = first.number;
       index += 1;
 
       while (index < lines.length) {
-        const nextLineMatch = (lines[index] ?? "").match(
-          /^\s*\d+\.\s+(.+?)\s*$/,
-        );
-        if (!nextLineMatch) {
-          break;
-        }
-
-        items.push(nextLineMatch[1] ?? "");
+        const next = orderedItem();
+        // The numbers count up from the first; "1." each time does too.
+        if (next && [last, last + 1].includes(next.number)) {
+          items.push(next.item);
+          last = next.number;
+        } else if (writing() && lines[index]?.trim() === String(last + 1)) {
+          items.push("");
+        } else break;
         index += 1;
       }
 
-      blocks.push({ type: "ordered-list", items });
+      blocks.push({ type: "ordered-list", items, start: first.number });
       continue;
     }
 
@@ -138,7 +167,11 @@ function parseMarkdownBlocks(content: string): MarkdownBlock[] {
 
     while (index < lines.length) {
       const nextLine = lines[index] ?? "";
-      if (nextLine.trim().length === 0 || isBlockStarter(nextLine)) {
+      if (
+        nextLine.trim().length === 0 ||
+        isBlockStarter(nextLine) ||
+        (writing() && bareMark.test(nextLine))
+      ) {
         break;
       }
 
@@ -149,64 +182,85 @@ function parseMarkdownBlocks(content: string): MarkdownBlock[] {
     blocks.push({ type: "paragraph", content: paragraphLines.join("\n") });
   }
 
-  return blocks.length > 0 ? blocks : [{ type: "paragraph", content }];
+  return blocks.length > 0 || ending
+    ? blocks
+    : [{ type: "paragraph", content }];
 }
+
+/** Its class, or with it the first number of a list. */
+export type ElementLook = string | { className: string; start: number };
 
 // The live chat builds React elements. Each standalone pin builds DOM nodes
 // once. Both keep model output in text nodes, never HTML or attributes.
 type ElementBuilder<T> = (
   tag: keyof HTMLElementTagNameMap,
-  className: string,
+  look: ElementLook,
   children: (T | string)[],
 ) => T;
 
-/** Links, code, bold, italic and line breaks, each with its own named part. */
-const tokens = (end: string) =>
-  new RegExp(
+/** The words in a mark. Code in them is stepped over: its stars are its own. */
+const words = (others: string) =>
+  String.raw`(?:\x60[^\x60\n]+\x60|\x60(?![^\x60\n]+\x60)|[^\x60\n*_]|${others})+?`;
+/** Not after a word, a bracket or a path: there a star is a sum or a file name. */
+const before = String.raw`(?<![\w)\]}/.*\\])`;
+const after = String.raw`(?![\w*(/]|[.:]\w)`;
+
+/**
+ * Links, code, bold, italic and line breaks, each with its own named part.
+ * Anything that could be a real character of the text stays as it is. In a text
+ * that isn't whole, its end closes what surely is a mark.
+ */
+const tokens = (ending?: MarkdownEnding) => {
+  const end = ending ? "|$" : "";
+  // Not in a bracket that is still open: it may be a call like f(**options).
+  const boldEnd = ending
+    ? String.raw`|${ending === "writing" ? String.raw`\*?` : ""}$(?<!\((?:[^()\n*]|\*(?!\*))*\*\*[^\n]*)`
+    : "";
+  return new RegExp(
     [
-      String.raw`\[(?<label>[^\]]+)\]\((?<url>https?:\/\/[^\s)]+)(?:\)${end})`,
+      String.raw`\[(?<label>[^\[\]\n]+)\]\((?<url>https?:\/\/[^\s)]+)(?:\)${end})`,
       String.raw`\x60(?<code>[^\x60\n]+)(?:\x60${end})`,
-      String.raw`\*\*(?<stars>[^\n]+?)(?:\*\*(?!\*)${end})`,
-      String.raw`__(?<lines>[^\n]+?)(?:__(?!_)${end})`,
-      String.raw`(?<![\w*])\*(?<star>[^\s*](?:[^*\n]*?[^\s*])??)(?:\*(?![\w*])${end})`,
-      String.raw`(?<!\w)_(?<line>[^\s_](?:[^\n]*?\S)??)(?:_(?!\w)${end})`,
-      ...(end
-        ? [String.raw`(?<!\w)\[(?<name>[^\]\n]+)(?:\](?:\([^\s)]*)?)?$`]
+      String.raw`${before}\*\*(?=[^\s*/,.;:)]|\*[\p{L}\p{N}]|\.\w)(?<!["']\*\*(?=["']))` +
+        String.raw`(?<stars>${words(String.raw`_|\*(?!\*)|\*(?=\*\*(?!\*))`)})` +
+        String.raw`(?:(?<!\s)\*\*(?![\d*(/]|\.\w)${boldEnd})`,
+      String.raw`(?<![\w\\])__(?<lines>(?:(?!__)\S)+[ \t](?:(?!__)[^\n])*)(?<!\s)__(?!\w)`,
+      String.raw`${before}\*(?=[\p{L}\p{N}$\x60])(?<star>${words("_")})(?<!\s)\*${after}`,
+      String.raw`${before}_(?=[\p{L}\p{N}\x60])(?<line>${words(String.raw`\*|(?<=\w)_(?=\w)`)})(?<!\s)_${after}`,
+      ...(ending === "writing"
+        ? [
+            // Plain words so far: with more in it, it may be a name like *args.
+            String.raw`${before}\*(?<lean>[\p{L}\p{N}][\p{L}\p{N} '’-]*)$`,
+            String.raw`(?<!\w)\[(?<name>[^\[\]\n]+)\]\((?:h|ht|htt|https?:?\/{0,2})?$`,
+            String.raw`(?<bare>${before}(?:\*{1,3}|\x60)$)`,
+          ]
         : []),
       String.raw`\n`,
     ].join("|"),
-    "g",
+    "gu",
   );
-const closed = tokens("");
-/** In an unfinished text, its end closes what is still open. */
-const open = tokens("|$");
-
-/**
- * The start of a mark says nothing yet, so it is left out until its first
- * letter is there: stars, a list's dash or number, a heading's or a code fence.
- */
-const withoutBareMarks = (content: string) =>
-  content
-    .replace(/[*_`[]+$/, "")
-    .replace(/(^|\n)[ \t]*(?:[-+*]|--|\d+\.?|#{1,4}|>|```[\w-]*)[ \t]*$/, "$1");
+};
+const patterns = {
+  whole: tokens(),
+  cut: tokens("cut"),
+  writing: tokens("writing"),
+};
 
 function inline<T>(
   text: string,
   element: ElementBuilder<T>,
-  unfinished: boolean,
+  ending?: MarkdownEnding,
 ): (T | string)[] {
   const nodes: (T | string)[] = [];
   let offset = 0;
-  for (const match of text.matchAll(unfinished ? open : closed)) {
+  for (const match of text.matchAll(patterns[ending ?? "whole"])) {
     if (match.index > offset) nodes.push(text.slice(offset, match.index));
     const [token] = match;
-    const { label, name, url, code, stars, lines, star, line } = match.groups!;
+    const { label, name, url, code, stars, lines, star, line, lean, bare } =
+      match.groups!;
     const end = match.index + token.length;
-    const inside = (part: string) =>
-      inline(part, element, unfinished && end === text.length);
     const title = label ?? name;
     const bold = stars ?? lines;
-    const italic = star ?? line;
+    const italic = star ?? line ?? lean;
     if (title) {
       const parts = [element("span", "font-medium text-foreground", [title])];
       if (url)
@@ -224,11 +278,20 @@ function inline<T>(
       );
     } else if (bold) {
       nodes.push(
-        element("strong", "font-semibold text-foreground", inside(bold)),
+        element(
+          "strong",
+          "font-semibold text-foreground",
+          // Closed, it has both its marks, and nothing in it is open.
+          inline(
+            bold,
+            element,
+            token.length < bold.length + 4 ? ending : undefined,
+          ),
+        ),
       );
     } else if (italic) {
-      nodes.push(element("em", "italic", inside(italic)));
-    } else {
+      nodes.push(element("em", "italic", inline(italic, element)));
+    } else if (!bare) {
       nodes.push(element("br", "", []));
     }
     offset = end;
@@ -240,7 +303,7 @@ function inline<T>(
 function renderBlock<T>(
   block: MarkdownBlock,
   element: ElementBuilder<T>,
-  unfinished: boolean,
+  ending?: MarkdownEnding,
 ): T {
   switch (block.type) {
     case "heading":
@@ -249,15 +312,17 @@ function renderBlock<T>(
         block.level <= 2
           ? "font-display text-sm font-semibold text-foreground"
           : "text-sm font-semibold text-foreground",
-        inline(block.content, element, unfinished),
+        inline(block.content, element, ending),
       );
     case "unordered-list":
-    case "ordered-list": {
-      const ordered = block.type === "ordered-list";
+    case "ordered-list":
       return element(
-        ordered ? "ol" : "ul",
-        ordered
-          ? "grid list-decimal gap-1 pl-5 text-foreground"
+        block.type === "ordered-list" ? "ol" : "ul",
+        block.type === "ordered-list"
+          ? {
+              className: "grid list-decimal gap-1 pl-5 text-foreground",
+              start: block.start,
+            }
           : "grid list-disc gap-1 pl-5 text-foreground",
         block.items.map((item, index) =>
           element(
@@ -266,17 +331,16 @@ function renderBlock<T>(
             inline(
               item,
               element,
-              unfinished && index === block.items.length - 1,
+              index === block.items.length - 1 ? ending : undefined,
             ),
           ),
         ),
       );
-    }
     case "blockquote":
       return element(
         "blockquote",
         "border-l-2 border-border/40 pl-3 text-foreground-soft",
-        inline(block.content, element, unfinished),
+        inline(block.content, element, ending),
       );
     case "code": {
       const children: T[] = [];
@@ -303,7 +367,7 @@ function renderBlock<T>(
       return element(
         "p",
         "whitespace-pre-wrap break-words text-foreground",
-        inline(block.content, element, unfinished),
+        inline(block.content, element, ending),
       );
   }
 }
@@ -314,12 +378,15 @@ export const markdownLayout =
 export function markdownContent<T>(
   content: string,
   element: ElementBuilder<T>,
-  /** Being written, or cut off: what is still open looks finished already. */
-  unfinished = false,
+  /** For a text that isn't whole: what is still open looks finished already. */
+  ending?: MarkdownEnding,
 ): T[] {
-  const text = unfinished ? withoutBareMarks(content) : content;
-  const blocks = parseMarkdownBlocks(text);
+  const blocks = parseMarkdownBlocks(content, ending);
   return blocks.map((block, index) =>
-    renderBlock(block, element, unfinished && index === blocks.length - 1),
+    renderBlock(
+      block,
+      element,
+      index === blocks.length - 1 ? ending : undefined,
+    ),
   );
 }

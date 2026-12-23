@@ -24,6 +24,15 @@ export const isLate = (
   { heardAt }: Pick<Utterance, "heardAt">,
   than = LATE_MS,
 ) => services.clock() - Date.parse(heardAt) > than;
+/** Calls `then` once this was heard longer ago `than` that: `isLate` says yes by then. */
+export const onceOlder = (
+  { clock }: Pick<LiveServices, "clock">,
+  { heardAt, than }: Pick<Utterance, "heardAt"> & { than: number },
+  then: () => void,
+) => {
+  const age = clock() - Date.parse(heardAt);
+  setTimeout(then, Math.max(0, than - age) + 2);
+};
 
 const lateness = (services: LiveServices, utterance: Utterance) => ({
   ...(isLate(services, utterance) ? { late: true } : {}),
@@ -94,7 +103,7 @@ export function createSuggestions(
           place >= MAX_WAITING_QUESTIONS ||
           (place > 0 && speechGapMs(entry, utterance) > NEWER_MS),
       );
-      setTimeout(() => pass(old), OLD_MS + 50);
+      onceOlder(services, { ...next, than: OLD_MS }, () => pass(old));
       return id;
     },
     picture(id: string, picture?: LiveSuggestionPicture) {

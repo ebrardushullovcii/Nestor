@@ -166,7 +166,7 @@ function PrepResults({ brief }: { brief: LiveInterviewBrief }) {
           <ChatQuestion text={pendingChat.question} />
           {pendingChat.answer ? (
             <div className="max-w-[75ch]">
-              <ChatReply answer={pendingChat.answer} unfinished>
+              <ChatReply answer={pendingChat.answer} ending="writing">
                 <Writing />
               </ChatReply>
             </div>
