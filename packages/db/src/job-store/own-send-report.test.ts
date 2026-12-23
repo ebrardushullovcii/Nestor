@@ -20,6 +20,7 @@ import {
   type JobStore,
 } from "./job-store";
 import { OWN_SEND_REPORT_UNDONE_SUMMARY } from "./own-send-report";
+import { invalidateProfileResumes } from "./profile-effects";
 import { createResumeStore } from "./resumes";
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -1095,24 +1096,34 @@ it("gives a draft that still waited to be rewritten its wait back", () => {
 
   // One written since the report is current, and stands.
   applications.reportSendByPerson(app.id, ownSend(app));
-  store.sql("UPDATE resumes SET updated_at = 99 WHERE job_id = ?").run(jobId);
+  store
+    .sql(
+      `UPDATE resumes SET draft_json = '{"rewritten":true}', updated_at = 99 WHERE job_id = ?`,
+    )
+    .run(jobId);
   expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
   expect(resume()).toMatchObject({ state: "ready", updated_at: 99 });
 });
 
 /** A job whose application failed, with a written draft of its own. */
-function failedWithDraft(draft: object, cells: string) {
+function failedWithDraft(cells: string) {
   const run = running();
   couldNotApply(run);
   const { store, applications, app, jobId } = run;
   store
     .sql(
-      `UPDATE resumes SET level = 'tailored', draft_json = ?, ${cells} WHERE job_id = ?`,
+      `UPDATE resumes SET level = 'tailored', draft_json = '{}', ${cells} WHERE job_id = ?`,
     )
-    .run(JSON.stringify(draft), jobId);
+    .run(jobId);
   return {
     ...run,
     report: () => applications.reportSendByPerson(app.id, ownSend(app)),
+    become: (state: string) =>
+      store
+        .sql(
+          "UPDATE applications SET state = ?, submitted_at = NULL WHERE id = ?",
+        )
+        .run(state, app.id),
     resume: () =>
       store
         .sql("SELECT state, approved_at FROM resumes WHERE job_id = ?")
@@ -1121,43 +1132,66 @@ function failedWithDraft(draft: object, cells: string) {
   };
 }
 
-it("never leaves an outdated draft ready when the send turns out not to have gone", () => {
-  const { store, app, report, resume, applyTakes } = failedWithDraft(
-    { status: "stale", staleReason: "Profile details changed." },
+it("has a resume that waited to be rewritten wait again once nothing was sent, not while that is open", () => {
+  // Waiting for any reason: a changed level, an edited Profile, a rewrite.
+  const { report, become, resume, applyTakes } = failedWithDraft(
     "state = 'queued', approved_at = NULL",
   );
   report();
   expect(resume()).toMatchObject({ state: "ready" });
-  // Reopened for checking, then found not sent.
-  store
-    .sql(
-      "UPDATE applications SET state = 'uncertain', submitted_at = NULL WHERE id = ?",
-    )
-    .run(app.id);
-  expect(resume()).toMatchObject({ state: "queued" });
-  store.sql("UPDATE applications SET state = 'stopped' WHERE id = ?").run(app.id);
+  // Reopened for checking: it may well have been sent, so nothing is written.
+  become("uncertain");
+  expect(resume()).toMatchObject({ state: "ready" });
+  become("stopped");
   expect(resume()).toMatchObject({ state: "queued" });
   expect(applyTakes()).toEqual([]);
 });
 
-it.each([
-  { edited: true, state: "queued", approvedAt: null },
-  { edited: false, state: "ready", approvedAt: 50 },
-])(
-  "asks for a fresh review after Undo only when the Profile changed meanwhile ($edited)",
-  ({ edited, state, approvedAt }) => {
-    const { store, applications, app, report, resume } = failedWithDraft(
-      { status: "approved" },
-      "state = 'ready', approved_at = 50",
-    );
+it("keeps what was written while a reopened send was checked", () => {
+  const { store, jobId, report, become, resume } = failedWithDraft(
+    "state = 'queued', approved_at = NULL",
+  );
+  report();
+  become("uncertain");
+  store
+    .sql(
+      `UPDATE resumes SET draft_json = '{"rewritten":true}', approved_at = 60 WHERE job_id = ?`,
+    )
+    .run(jobId);
+  become("stopped");
+  expect(resume()).toMatchObject({ state: "ready", approved_at: 60 });
+});
+
+it.each(["Undo", "reopened, then not sent"])(
+  "has an approved resume reviewed again when an edit passed it by while it counted as sent (%s)",
+  (way) => {
+    const run = failedWithDraft("state = 'ready', approved_at = 50");
+    const { store, applications, app, report, become, resume } = run;
     report();
-    if (edited)
-      store.sql("UPDATE profile_revision SET version = version + 1").run();
+    invalidateProfileResumes(store);
+    // As it went out, for as long as it counts as sent.
     expect(resume()).toMatchObject({ state: "ready", approved_at: 50 });
-    expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
-    expect(resume()).toMatchObject({ state, approved_at: approvedAt });
+    if (way === "Undo")
+      expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
+    else {
+      become("uncertain");
+      become("stopped");
+    }
+    expect(resume()).toMatchObject({ state: "queued", approved_at: null });
+    expect(run.applyTakes()).toEqual([]);
   },
 );
+
+it("keeps an approval through Undo when no edit touched the resume", () => {
+  const { store, applications, app, report, resume } = failedWithDraft(
+    "state = 'ready', approved_at = 50",
+  );
+  report();
+  // An edit no resume shows, like a backup phone, still moves the revision.
+  store.sql("UPDATE profile_revision SET version = version + 1").run();
+  expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
+  expect(resume()).toMatchObject({ state: "ready", approved_at: 50 });
+});
 
 it("stands aside once the row has moved on from the report", () => {
   const { store, applications, app } = running();

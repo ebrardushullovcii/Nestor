@@ -145,6 +145,15 @@ function retryGroup(row: ShortlistedRow): RetryGroup | null {
     : "failures";
 }
 
+/**
+ * Whether the pane still shows the job selected before. Approving or applying
+ * in that moment would act on one the person has not seen.
+ */
+const showsAnotherJob = (now: {
+  activeId: number | null;
+  displayedJobId: number | null;
+}) => now.displayedJobId !== null && now.displayedJobId !== now.activeId;
+
 const FILTER_ID = "shortlisted-filter";
 
 /**
@@ -688,6 +697,7 @@ export function ShortlistedScreen() {
     tabs,
     list,
     activeId,
+    displayedJobId,
     view,
     selection,
     tab,
@@ -696,7 +706,7 @@ export function ShortlistedScreen() {
     sort,
     busy,
   });
-  latest.current = { tabs, list, activeId, view, selection, tab, text, filter, sort, busy };
+  latest.current = { tabs, list, activeId, displayedJobId, view, selection, tab, text, filter, sort, busy };
   useAssistantContextSource("shortlisted", () => {
     const { list, activeId, view, selection, tab, text } = latest.current;
     return {
@@ -789,6 +799,7 @@ export function ShortlistedScreen() {
         latest.current;
       if (busy !== null || approvalPending.current) return;
       const ticked = !!options.selected;
+      if (!ticked && showsAnotherJob(latest.current)) return;
       if (!ticked && (activeId === null || view.resume?.state !== "ready"))
         return;
       const existing = !ticked
@@ -1221,6 +1232,7 @@ export function ShortlistedScreen() {
     ) => {
       const { activeId, view, tab } = latest.current;
       if (latest.current.busy !== null) return;
+      if (scope === "open" && showsAnotherJob(latest.current)) return;
       const input: JobSelectionInput | null =
         scope === "all"
           ? options.namedJobId !== undefined

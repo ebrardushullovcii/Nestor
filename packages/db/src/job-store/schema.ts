@@ -266,6 +266,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
   // NULL for legacy rows, JSON null for a new failure without a posting verdict.
   { table: "resumes", column: "posting_result_json", definition: "TEXT" },
+  // 1 when a send overtook a resume that waited to be written again, or an edit passed it by because its job was sent.
+  {
+    table: "resumes",
+    column: "rewrite_if_unsent",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
   // Snapshot of the previous terminal verdict/reason preserved when applyJobs or retryPreparation reuses the applications row.
   {
     table: "applications",
@@ -794,6 +800,8 @@ CREATE TABLE IF NOT EXISTS resumes (
   error TEXT,
   recoverable_read INTEGER NOT NULL DEFAULT 0,
   posting_result_json TEXT,
+  -- 1 on a sent job's resume that would have been written again: see resumes_once_unsent.
+  rewrite_if_unsent INTEGER NOT NULL DEFAULT 0,
   draft_json TEXT,
   -- What the last level change replaced, for its Undo: {level, draft, approvedAt, pdfPath}
   previous_json TEXT,

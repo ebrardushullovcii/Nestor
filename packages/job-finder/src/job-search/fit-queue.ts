@@ -345,9 +345,7 @@ export function createFitQueue(
 
   const judge = async (batch: FitBatch, prefixWasWarm: boolean) => {
     const jobs = batch.entries.map(({ job }) => job);
-    const forcedAtDispatch = new Set(
-      jobs.filter((job) => job.fitForceRescore).map((job) => job.id),
-    );
+    let forcedAtDispatch = new Set<number>();
     let release!: () => void;
     const flight = new Promise<void>((resolve) => {
       release = resolve;
@@ -388,10 +386,16 @@ export function createFitQueue(
       }
       // Drop any job that was shortlisted, moved, or queued for Apply while
       // liveContext() was awaiting so we never dispatch wasted fit_batch calls.
-      const stillEligibleJobs = jobs.filter((job) =>
-        eligible(deps.store.getJobForFit(job.id)),
-      );
+      const stillEligibleJobs = jobs.flatMap(({ id }) => {
+        const job = deps.store.getJobForFit(id);
+        return eligible(job) ? [job] : [];
+      });
       if (!stillEligibleJobs.length) return;
+      forcedAtDispatch = new Set(
+        stillEligibleJobs
+          .filter((job) => job.fitForceRescore)
+          .map((job) => job.id),
+      );
       const contextKey = fitContextFingerprint(current, settings?.note);
       const prefixKey = `${revision}:${listingFitPrefixFingerprint(fitWireContext(current))}`;
       lastPrefix = { revision, key: prefixKey };
