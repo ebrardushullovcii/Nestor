@@ -243,10 +243,6 @@ export type LiveAssistantEvent =
       readonly type: "current-question";
       readonly question: LiveCurrentQuestion | null;
     }
-  | {
-      readonly type: "coming";
-      readonly coming: readonly LiveComingAnswer[];
-    }
   | { readonly type: "draft"; readonly draft: LiveAnswerDraft }
   | {
       readonly type: "prep-text";
@@ -274,5 +270,8 @@ export type LiveAssistantEvent =
   | {
       readonly type: "suggestions";
       readonly suggestions: readonly LiveSuggestion[];
+      /** Told together: a question moves from one of these to the next. */
+      readonly question: LiveCurrentQuestion | null;
+      readonly coming: readonly LiveComingAnswer[];
     }
   | { readonly type: "history" };

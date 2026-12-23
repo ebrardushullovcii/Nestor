@@ -32,6 +32,8 @@ export const LivePinSchema = z
     asked: z.string().max(200).optional(),
     detail: z.string().max(64000).optional(),
     answer: z.string().max(256000).optional(),
+    /** The answer was still being written, or was cut off. */
+    unfinished: z.boolean().optional(),
   })
   .strict();
 export type LivePin = z.infer<typeof LivePinSchema>;

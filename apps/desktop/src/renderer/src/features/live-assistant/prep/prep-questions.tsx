@@ -164,10 +164,15 @@ function PrepResults({ brief }: { brief: LiveInterviewBrief }) {
       {pendingChat ? (
         <div className="grid gap-2" aria-busy="true">
           <ChatQuestion text={pendingChat.question} />
-          <p className={ANSWER_TEXT + " max-w-[75ch] whitespace-pre-wrap"}>
-            {pendingChat.answer || "Thinking…"}
-          </p>
-          {pendingChat.answer ? <Writing /> : null}
+          {pendingChat.answer ? (
+            <div className="max-w-[75ch]">
+              <ChatReply answer={pendingChat.answer} unfinished>
+                <Writing />
+              </ChatReply>
+            </div>
+          ) : (
+            <p className={ANSWER_TEXT}>Thinking…</p>
+          )}
         </div>
       ) : null}
     </div>

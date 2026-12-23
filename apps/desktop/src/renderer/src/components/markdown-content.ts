@@ -160,20 +160,59 @@ type ElementBuilder<T> = (
   children: (T | string)[],
 ) => T;
 
-function inline<T>(text: string, element: ElementBuilder<T>): (T | string)[] {
+/** Links, code, bold, italic and line breaks, each with its own named part. */
+const tokens = (end: string) =>
+  new RegExp(
+    [
+      String.raw`\[(?<label>[^\]]+)\]\((?<url>https?:\/\/[^\s)]+)(?:\)${end})`,
+      String.raw`\x60(?<code>[^\x60\n]+)(?:\x60${end})`,
+      String.raw`\*\*(?<stars>[^\n]+?)(?:\*\*(?!\*)${end})`,
+      String.raw`__(?<lines>[^\n]+?)(?:__(?!_)${end})`,
+      String.raw`(?<![\w*])\*(?<star>[^\s*](?:[^*\n]*?[^\s*])??)(?:\*(?![\w*])${end})`,
+      String.raw`(?<!\w)_(?<line>[^\s_](?:[^\n]*?\S)??)(?:_(?!\w)${end})`,
+      ...(end
+        ? [String.raw`(?<!\w)\[(?<name>[^\]\n]+)(?:\](?:\([^\s)]*)?)?$`]
+        : []),
+      String.raw`\n`,
+    ].join("|"),
+    "g",
+  );
+const closed = tokens("");
+/** In an unfinished text, its end closes what is still open. */
+const open = tokens("|$");
+
+/**
+ * The start of a mark says nothing yet, so it is left out until its first
+ * letter is there: stars, a list's dash or number, a heading's or a code fence.
+ */
+const withoutBareMarks = (content: string) =>
+  content
+    .replace(/[*_`[]+$/, "")
+    .replace(/(^|\n)[ \t]*(?:[-+*]|--|\d+\.?|#{1,4}|>|```[\w-]*)[ \t]*$/, "$1");
+
+function inline<T>(
+  text: string,
+  element: ElementBuilder<T>,
+  unfinished: boolean,
+): (T | string)[] {
   const nodes: (T | string)[] = [];
-  const tokens =
-    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|`([^`\n]+)`|\*\*([^\n]+?)\*\*|__([^\n]+?)__|\n/g;
   let offset = 0;
-  for (const match of text.matchAll(tokens)) {
+  for (const match of text.matchAll(unfinished ? open : closed)) {
     if (match.index > offset) nodes.push(text.slice(offset, match.index));
-    const [token, label, url, code, bold, strong] = match;
-    if (label) {
+    const [token] = match;
+    const { label, name, url, code, stars, lines, star, line } = match.groups!;
+    const end = match.index + token.length;
+    const inside = (part: string) =>
+      inline(part, element, unfinished && end === text.length);
+    const title = label ?? name;
+    const bold = stars ?? lines;
+    const italic = star ?? line;
+    if (title) {
+      const parts = [element("span", "font-medium text-foreground", [title])];
+      if (url)
+        parts.push(element("span", "text-muted-foreground", ["(" + url + ")"]));
       nodes.push(
-        element("span", "inline-flex flex-wrap items-baseline gap-1", [
-          element("span", "font-medium text-foreground", [label]),
-          element("span", "text-muted-foreground", ["(" + url + ")"]),
-        ]),
+        element("span", "inline-flex flex-wrap items-baseline gap-1", parts),
       );
     } else if (code) {
       nodes.push(
@@ -183,24 +222,26 @@ function inline<T>(text: string, element: ElementBuilder<T>): (T | string)[] {
           [code],
         ),
       );
-    } else if (bold || strong) {
+    } else if (bold) {
       nodes.push(
-        element(
-          "strong",
-          "font-semibold text-foreground",
-          inline(bold ?? strong!, element),
-        ),
+        element("strong", "font-semibold text-foreground", inside(bold)),
       );
+    } else if (italic) {
+      nodes.push(element("em", "italic", inside(italic)));
     } else {
       nodes.push(element("br", "", []));
     }
-    offset = match.index + token.length;
+    offset = end;
   }
   if (offset < text.length) nodes.push(text.slice(offset));
   return nodes;
 }
 
-function renderBlock<T>(block: MarkdownBlock, element: ElementBuilder<T>): T {
+function renderBlock<T>(
+  block: MarkdownBlock,
+  element: ElementBuilder<T>,
+  unfinished: boolean,
+): T {
   switch (block.type) {
     case "heading":
       return element(
@@ -208,7 +249,7 @@ function renderBlock<T>(block: MarkdownBlock, element: ElementBuilder<T>): T {
         block.level <= 2
           ? "font-display text-sm font-semibold text-foreground"
           : "text-sm font-semibold text-foreground",
-        inline(block.content, element),
+        inline(block.content, element, unfinished),
       );
     case "unordered-list":
     case "ordered-list": {
@@ -218,14 +259,24 @@ function renderBlock<T>(block: MarkdownBlock, element: ElementBuilder<T>): T {
         ordered
           ? "grid list-decimal gap-1 pl-5 text-foreground"
           : "grid list-disc gap-1 pl-5 text-foreground",
-        block.items.map((item) => element("li", "pl-1", inline(item, element))),
+        block.items.map((item, index) =>
+          element(
+            "li",
+            "pl-1",
+            inline(
+              item,
+              element,
+              unfinished && index === block.items.length - 1,
+            ),
+          ),
+        ),
       );
     }
     case "blockquote":
       return element(
         "blockquote",
         "border-l-2 border-border/40 pl-3 text-foreground-soft",
-        inline(block.content, element),
+        inline(block.content, element, unfinished),
       );
     case "code": {
       const children: T[] = [];
@@ -252,7 +303,7 @@ function renderBlock<T>(block: MarkdownBlock, element: ElementBuilder<T>): T {
       return element(
         "p",
         "whitespace-pre-wrap break-words text-foreground",
-        inline(block.content, element),
+        inline(block.content, element, unfinished),
       );
   }
 }
@@ -263,8 +314,12 @@ export const markdownLayout =
 export function markdownContent<T>(
   content: string,
   element: ElementBuilder<T>,
+  /** Being written, or cut off: what is still open looks finished already. */
+  unfinished = false,
 ): T[] {
-  return parseMarkdownBlocks(content).map((block) =>
-    renderBlock(block, element),
+  const text = unfinished ? withoutBareMarks(content) : content;
+  const blocks = parseMarkdownBlocks(text);
+  return blocks.map((block, index) =>
+    renderBlock(block, element, unfinished && index === blocks.length - 1),
   );
 }

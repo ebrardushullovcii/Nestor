@@ -45,7 +45,7 @@ function CardButtons({
 }: { id: string; attempt: Attempt; edit: () => void } & SuggestionKeys) {
   return (
     // A hurried miss beside Answer must not throw the question away.
-    <div className="-ml-2 flex min-w-0 grow items-center gap-1 pt-0.5 popup-tight:pt-0">
+    <div className="-ml-2 flex min-w-0 grow items-center gap-1 pt-1.5 popup-short:pt-0">
       <HintTip content={shortcutHint("Dismiss", dismissShortcut)}>
         <Button
           size="icon-sm"

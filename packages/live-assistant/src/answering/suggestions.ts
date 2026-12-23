@@ -53,7 +53,6 @@ export function createSuggestions(
   let entries: readonly LiveSuggestion[] = [];
   const publish = (next: readonly LiveSuggestion[]) => {
     entries = next;
-    services.emit({ type: "suggestions", suggestions: entries });
     changed();
   };
   const waiting = () => entries.filter((entry) => !entry.passed);

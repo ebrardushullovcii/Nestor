@@ -33,7 +33,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   const awake = () => session()?.status === "active" && !deps.ending();
   const coming = comingAnswers(services, {
     preview: answers.preview,
-    pressed: () => current.refresh(),
+    changed: () => current.refresh(),
   });
   const phrase = openPhrase(services, {
     changed: () => current.refresh(),
@@ -60,7 +60,9 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   });
   const current = currentQuestion(services, {
     ...thread,
+    cards: suggestions.list,
     card: () => suggestions.find(),
+    coming: coming.list,
     pressed: coming.pressed,
     repeats: (now) => sender.repeats(now),
     open: phrase.open,

@@ -56,7 +56,7 @@ function renderPin(section: HTMLElement, pin: LivePin) {
       "div",
       markdownLayout +
         " text-base leading-6 [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit]",
-      markdownContent(pin.answer, element),
+      markdownContent(pin.answer, element, pin.unfinished),
     );
     answer.dataset.assistantMarkdown = "true";
     section.append(answer);

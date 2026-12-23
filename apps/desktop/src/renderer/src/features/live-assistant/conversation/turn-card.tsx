@@ -115,6 +115,7 @@ function TurnPin({
         asked: heard ? heardLabel(name, interviewer) : "You asked",
         title: turn.question || turn.heard || "Screenshot",
         answer,
+        unfinished: turn.status !== "done",
       })}
     />
   );
@@ -157,7 +158,7 @@ function Reply(props: TurnProps & { answer: string }) {
           : "min-h-19"
       }
     >
-      <ChatReply answer={answer}>
+      <ChatReply answer={answer} unfinished={turn.status !== "done"}>
         <StoppedNote {...props} />
         {askable(props) ? (
           <AnswerActions turn={turn} answer={answer}>

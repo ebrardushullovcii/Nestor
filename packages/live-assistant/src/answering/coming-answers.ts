@@ -29,21 +29,14 @@ export function comingAnswers(
     /** The answer as it will begin, or null when it can't be asked. */
     readonly preview: (ask: Ask) => LiveTurn | null;
     /** An answer was asked for, or came. */
-    readonly pressed: () => void;
+    readonly changed: () => void;
   },
 ) {
   let list: readonly LiveComingAnswer[] = [];
   const presses = new Set<Press>();
-  let waits = false;
-  /** Told once everything that changes together has changed. */
   function publish(next: typeof list) {
     list = next;
-    if (!waits) queueMicrotask(tell);
-    waits = true;
-  }
-  function tell() {
-    waits = false;
-    services.emit({ type: "coming", coming: list });
+    on.changed();
   }
   return {
     list: () => list,
@@ -79,11 +72,11 @@ export function comingAnswers(
     /** They see that it was pressed until its answer is on screen, or it failed. */
     press: async <T>(way: (press: Press) => Promise<T>) => {
       const shown = () => {
-        if (presses.delete(press)) on.pressed();
+        if (presses.delete(press)) on.changed();
       };
       const press = { id: services.newId(), shown };
       presses.add(press);
-      on.pressed();
+      on.changed();
       try {
         return await way(press);
       } finally {

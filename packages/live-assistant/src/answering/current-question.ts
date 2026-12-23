@@ -1,4 +1,8 @@
-import type { LiveCurrentQuestion, LiveSuggestion } from "@nestor/contracts";
+import type {
+  LiveComingAnswer,
+  LiveCurrentQuestion,
+  LiveSuggestion,
+} from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/their-phrases";
 import { joinWords, samePhrase } from "./asked-phrases";
@@ -23,6 +27,10 @@ export interface CurrentQuestion {
 }
 
 interface Sources {
+  /** Every question on a card. */
+  readonly cards: () => readonly LiveSuggestion[];
+  /** Every question that is going out. */
+  readonly coming: () => readonly LiveComingAnswer[];
   /** The newest question waiting on a card. */
   readonly card: () => LiveSuggestion | undefined;
   /** The automatic answer nobody sees yet. */
@@ -155,11 +163,15 @@ const pointsAt = (question?: Question) => ({
 });
 
 /**
- * The only place that decides what they are asking now. The card shows it, and
- * every way of answering sends it.
+ * The only place that decides what they are asking now, and that tells the
+ * windows. The card shows it, and every way of answering sends it.
  */
 export function currentQuestion(services: LiveServices, from: Sources) {
   let told = "null";
+  let shown = lists();
+  function lists() {
+    return { suggestions: from.cards(), coming: from.coming() };
+  }
   let waits = false;
   function snapshot(): LiveCurrentQuestion | null {
     const pressed = from.pressed();
@@ -176,9 +188,13 @@ export function currentQuestion(services: LiveServices, from: Sources) {
     waits = false;
     const question = snapshot();
     const next = JSON.stringify(question);
-    if (next === told) return;
+    const now = lists();
+    if (now.suggestions !== shown.suggestions || now.coming !== shown.coming)
+      services.emit({ type: "suggestions", ...now, question });
+    else if (next !== told)
+      services.emit({ type: "current-question", question });
     told = next;
-    services.emit({ type: "current-question", question });
+    shown = now;
   }
   /** Told once everything that changes together has changed. */
   function refresh() {

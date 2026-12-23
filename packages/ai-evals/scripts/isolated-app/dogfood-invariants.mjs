@@ -15,6 +15,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -1322,9 +1323,12 @@ export function settleAndProbeEvidenceInPage(opts = {}) {
  * the check's own, so no real AI is asked. The settings of before come back.
  */
 async function withAnswersFrom(page, reply, work) {
-  const server = http.createServer((request, response) => {
-    request.resume();
-    reply(response);
+  const server = http.createServer(async (request, response) => {
+    let body = "";
+    for await (const part of request) body += part;
+    // The app also asks what a sentence means. It goes on without an answer to that.
+    if (body.includes("You read what the other side")) refuse(response);
+    else reply(response, body);
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const before = await page.evaluate(async (port) => {
@@ -1408,17 +1412,24 @@ export async function sendPictureThatFails(page, popup, shown = async () => {}) 
 }
 
 const HEARD = [
-  ["them", "Thanks for joining. Shall we start with the pipeline you built last year?"],
+  ["them", "Thanks for joining. Let's start with the pipeline you built last year."],
   ["me", "Sure. It took orders from three shops and kept one clean table for the reports."],
   ["them", "Good. We have something similar here, and it sometimes counts an order twice."],
   ["me", "We had that too, whenever a delivery was sent again."],
-  ["them", "How would you make sure each order is counted only once?"],
 ];
+const QUESTION = "How would you make sure each order is counted only once?";
+const NEXT_QUESTION = "What would you do if the shop sends the same delivery with another number?";
 const WRITTEN = [
   "**Give every order one key and store it once.** ",
   "Each delivery carries the order number, so a repeat updates the same row instead of adding one.\n\n",
   "- Write with an upsert on the order number\n- Keep the time of the last change, and ignore older ones\n",
   "- Count from that table, never from the raw deliveries\n\nWe checked it by sending one day twice: the totals stayed the same.",
+];
+const WRITTEN_NEXT = [
+  "**Compare what is inside, not only the number.** ",
+  "Shop, customer, items and amount make a *second* key:\n\n",
+  "1. Hash those fields when a delivery comes in\n2. Look for the same `hash` in the last day\n",
+  "3. Hold a match back until a person has looked at it\n\nThat caught the few doubles the first key missed.",
 ];
 
 /**
@@ -1522,67 +1533,131 @@ async function endSampleCall(app, page) {
 }
 
 /**
- * What a call looks like once it is heard. The test copy has no speech model
- * and no sound, so its windows are told of made-up lines, and of a waiting
- * question, the way main tells them. The lines are also kept with the call, so
- * it can be read again afterwards. `again` puts the hearing back after a real
- * change of settings has said otherwise; the question is heard, and waits, from
- * the first `again(true)` on.
+ * Puts an empty speech model in the test profile. The app then
+ * listens, and speech-stand-in.cjs reads its sound as the words the check says.
+ * Returns what takes it away again.
  */
-async function showHeardCall(page, app, dataDir) {
-  const { session } = await page.evaluate(() => window.nestor.liveAssistant.getState());
-  const tell = (events) =>
-    app.evaluate(({ BrowserWindow }, all) => {
-      for (const window of BrowserWindow.getAllWindows())
-        for (const event of all) window.webContents.send("live-assistant:event", event);
-    }, events);
-  let heardUpTo = 0;
-  const hear = async (upTo) => {
-    const at = new Date().toISOString();
-    const lines = HEARD.slice(heardUpTo, upTo).map(([speaker, text], index) => ({
-      id: `${session.id}-dogfood-${heardUpTo + index}`,
-      sessionId: session.id,
-      seq: heardUpTo + index,
-      speaker,
-      text,
-      startedAt: at,
-      endedAt: at,
-      engine: "dogfood",
-      engineMs: 0,
-    }));
-    heardUpTo = Math.max(heardUpTo, upTo);
-    if (dataDir && lines.length) {
-      const db = new DatabaseSync(path.join(dataDir, "live-assistant.sqlite"));
-      try {
-        db.exec("PRAGMA busy_timeout = 3000");
-        const keep = db.prepare(
-          "INSERT INTO transcript_lines (id, session_id, seq, speaker, text, started_at, ended_at, engine, engine_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        );
-        for (const line of lines) keep.run(...Object.values(line));
-      } finally {
-        db.close();
-      }
-    }
-    await tell(lines.map((line) => ({ type: "line", line })));
+async function speechStandIn(app, page, dataDir) {
+  const speech = path.join(dataDir, "speech");
+  const own = `${speech}-own`;
+  if (existsSync(speech)) renameSync(speech, own);
+  const folder = path.join(speech, "parakeet-unified-en-q5km-v1");
+  mkdirSync(folder, { recursive: true });
+  for (const name of ["LICENSE", "NOTICE", "model.gguf", "silero.gguf"])
+    writeFileSync(path.join(folder, name), "");
+  // Saving a setting makes the app look for the model again.
+  const lookAgain = (questions) =>
+    page.evaluate((next) => window.nestor.liveAssistant.updateSettings({ questions: next }), questions);
+  const { questions } = await page.evaluate(() =>
+    window.nestor.liveAssistant.getState().then((state) => state.settings),
+  );
+  await lookAgain({ mode: "suggest" });
+  return async () => {
+    await hearing(app, false);
+    rmSync(speech, { recursive: true, force: true });
+    if (existsSync(own)) renameSync(own, speech);
+    await lookAgain({ mode: questions.mode });
   };
-  const again = async (waiting) => {
-    if (waiting) await hear(HEARD.length);
-    const { status } = await page.evaluate(() => window.nestor.liveAssistant.getState());
+}
+
+/**
+ * Both sides count as heard while `on`: the test copy has no sound of its own,
+ * so every window would otherwise say that it can't hear the call.
+ */
+const hearing = (app, on) =>
+  app.evaluate(({ BrowserWindow }, on) => {
+    const windows = BrowserWindow.getAllWindows();
+    const contents = Object.getPrototypeOf(windows[0].webContents);
     const heard = { attempt: 0, problem: null };
-    await tell([
-      { type: "status", status: { ...status, transcription: { ...status.transcription, ready: true, detail: null } } },
-      { type: "sound", sound: { captions: null, me: heard, them: heard } },
-      {
-        type: "suggestions",
-        suggestions: waiting
-          ? [{ id: "dogfood-question", text: HEARD.at(-1)[1], heardAt: new Date().toISOString() }]
-          : [],
-      },
-    ]);
+    const sound = { captions: null, me: heard, them: heard };
+    globalThis.__nestorSend ??= contents.send;
+    const send = globalThis.__nestorSend;
+    contents.send = on
+      ? function (channel, event, ...rest) {
+          const told = event?.type === "sound" ? { type: "sound", sound } : event;
+          return send.call(this, channel, told, ...rest);
+        }
+      : send;
+    if (!on) return;
+    for (const window of windows)
+      window.webContents.send("live-assistant:event", { type: "sound", sound });
+  }, on);
+
+/** One side says something: a draft, the pause after it, then the whole phrase. */
+async function say(app, page, speaker, text) {
+  for (const phase of ["draft", "settled", undefined]) {
+    await app.evaluate((_, words) => globalThis.__nestorSay(...words), [speaker, text, phase]);
+    await page.evaluate(async (who) => {
+      const { liveAssistant } = window.nestor;
+      const { session } = await liveAssistant.getState();
+      const now = Date.now();
+      await liveAssistant.sendAudio({
+        sessionId: session.id,
+        speaker: who,
+        mimeType: "audio/pcm",
+        // The size of the packets the app records.
+        bytes: new Uint8Array(3072),
+        startedAt: new Date(now - 96).toISOString(),
+        endedAt: new Date(now).toISOString(),
+      });
+    }, speaker);
+    await page.waitForTimeout(150);
+  }
+}
+
+const cardOf = (view, text) => view.getByLabel("Questions waiting").getByText(text);
+
+/** They ask, and its card waits in the window. */
+async function hearQuestion(app, page, popup, text) {
+  await say(app, page, "them", text);
+  await cardOf(popup, text).waitFor({ state: "visible", timeout: 6_000 });
+}
+
+/** What went wrong while answers were written, for gate F's Live Assistant check. */
+const answerFaults = [];
+
+/**
+ * Looks at every frame of a window while questions come in and are answered.
+ * What it returns stops that, and notes
+ * when a mark showed raw, when a question had its card and its answer at once
+ * or waited twice, or when the typing box moved.
+ */
+async function watchAnswers(view, questions) {
+  await view.evaluate((questions) => {
+    const faults = new Set();
+    const boxTop = () =>
+      document.querySelector('[aria-label="Question"]')?.getBoundingClientRect().top;
+    const top = boxTop();
+    const area = () => document.querySelector('[aria-label="Questions waiting"]')?.parentElement;
+    const waitingTwice = (question) => (area()?.innerText ?? "").split(question).length > 2;
+    const look = () => {
+      const [turn] = [...document.querySelectorAll("article[data-turn-id]")].slice(-1);
+      const words = turn?.querySelector("[data-assistant-markdown]");
+      const plain = words?.innerText ?? "";
+      const raw = /\*\*|\*\w|`|^\s*(?:[-*#]|\d+\.)\s/m.exec(plain);
+      if (raw) faults.add(`a raw mark showed: ${plain.slice(raw.index, raw.index + 24)}`);
+      const asked = turn?.innerText ?? "";
+      const waiting = document.querySelector('[aria-label="Questions waiting"]')?.innerText ?? "";
+      if (questions.some((question) => asked.includes(question) && waiting.includes(question)))
+        faults.add("the card of a question stayed beside its answer");
+      if (questions.some((question) => waitingTwice(question)))
+        faults.add("a question waited twice");
+      const now = boxTop();
+      if (top !== undefined && now !== undefined && Math.abs(now - top) > 1)
+        faults.add(`the typing box moved by ${Math.round(now - top)} px`);
+      window.__answerWatch = requestAnimationFrame(look);
+    };
+    look();
+    window.__answerFaults = faults;
+  }, questions);
+  return async () => {
+    const faults = await view.evaluate(() => {
+      cancelAnimationFrame(window.__answerWatch);
+      return [...window.__answerFaults];
+    });
+    answerFaults.push(...faults);
+    if (faults.length) throw new Error(faults.join("; "));
   };
-  await hear(HEARD.length - 1);
-  await again(false);
-  return again;
 }
 
 /** An answer the way a provider streams it: `parts` in turn, each once it is due. */
@@ -1597,13 +1672,13 @@ const streamed = (parts) => async (response) => {
   response.end("data: [DONE]\n\n");
 };
 
-/** Asks the waiting question from the popup's own box. */
-async function askWaiting(popup) {
-  const box = popup.getByLabel("Question", { exact: true });
-  await box.fill(HEARD.at(-1)[1]);
-  await box.press("Enter");
-  return popup.getByLabel("Questions and answers");
-}
+/** Presses Answer on the waiting question's card. */
+const pressAnswer = (view) =>
+  view
+    .getByLabel("Questions waiting")
+    .getByRole("button", { name: "Answer this question" })
+    .first()
+    .click({ timeout: 4_000 });
 
 /** Every frame a window paints, with its time, until `stop`. */
 async function recordFrames(target, dir) {
@@ -1637,9 +1712,10 @@ async function recordFrames(target, dir) {
 }
 
 /**
- * The clip above shows Job Finder scrolling. This one shows a call: their
- * question comes in, its answer is written, and it is scrolled, in the main
- * window and the popup side by side. Returns the clip for the manifest.
+ * The clip above shows Job Finder scrolling. This one shows a call: a question
+ * is answered, another comes in meanwhile and is answered in dark mode, in the
+ * main window and the popup side by side. Returns the clip for the manifest,
+ * or throws when a frame was wrong (`watchAnswers`).
  */
 export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) {
   const ffmpeg = resolveFfmpegPath();
@@ -1649,31 +1725,49 @@ export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) 
   await setDogfoodHealthPhase(app, "gate_d:live_assistant_clip");
   await setWindowContentSize(app, page, 1280, 720);
   await switchModuleViaTopBar(page, "live-assistant");
+  let takeAway;
   try {
+    takeAway = await speechStandIn(app, page, dataDir);
     await startSampleCall(page);
     const popup = await openCallPopup(app, page);
     await sizePopup(app, 420, 560);
-    const words = async function* () {
-      for (const word of WRITTEN.join("").split(/(?<=\s)/)) {
-        yield word;
-        await new Promise((done) => setTimeout(done, 70));
-      }
-    };
-    return await withAnswersFrom(page, streamed(words), async () => {
-      const again = await showHeardCall(page, app, dataDir);
+    const write = (response, body) =>
+      streamed(async function* () {
+        const parts = body.includes(NEXT_QUESTION) ? WRITTEN_NEXT : WRITTEN;
+        for (const word of parts.join("").split(/(?<=\s)/)) {
+          yield word;
+          await new Promise((done) => setTimeout(done, 70));
+        }
+      })(response);
+    return await withAnswersFrom(page, write, async () => {
+      await hearing(app, true);
+      for (const [speaker, text] of HEARD) await say(app, page, speaker, text);
       await waitForUiSettled(popup, { frames: 2 });
+      const views = [page, popup];
       const stops = [
         await recordFrames(page, path.join(framesDir, "main")),
         await recordFrames(popup, path.join(framesDir, "popup")),
       ];
+      const watched = [];
+      for (const view of views) watched.push(await watchAnswers(view, [QUESTION, NEXT_QUESTION]));
+      const chat = popup.getByLabel("Questions and answers");
+      const written = (words) =>
+        chat.getByText(words).last().waitFor({ state: "attached", timeout: 15_000 });
       await page.waitForTimeout(800);
-      await again(true);
-      await page.waitForTimeout(1_500);
-      const chat = await askWaiting(popup);
-      await chat.getByText("Give every order one key").last().waitFor({ state: "attached", timeout: 10_000 });
-      await again(false);
-      await chat.getByText("the totals stayed the same").last().waitFor({ state: "attached", timeout: 15_000 });
+      await hearQuestion(app, page, popup, QUESTION);
+      await page.waitForTimeout(1_200);
+      await pressAnswer(popup);
+      await written("a repeat updates the same row");
+      // They go on while the answer is still being written.
+      await hearQuestion(app, page, popup, NEXT_QUESTION);
+      await written("the totals stayed the same");
       await page.waitForTimeout(800);
+      for (const view of views) await setEvidenceTheme(app, view, "dark");
+      await page.waitForTimeout(800);
+      await pressAnswer(page);
+      await written("the first key missed");
+      for (const stop of watched) await stop();
+      await page.waitForTimeout(500);
       for (const [target, x, y] of [[popup, 180, 260], [page, 900, 400]]) {
         await target.mouse.move(x, y);
         for (const step of [-1, 1])
@@ -1698,7 +1792,7 @@ export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) 
       return {
         id: "live-assistant-call",
         description:
-          "A made-up call in the main window and the popup, side by side: a question comes in, its answer is written, both are scrolled",
+          "A made-up call in the main window and the popup, side by side: a question comes in, Answer is pressed, the next question comes while the answer is written, and is answered in dark mode",
         mp4RelativePath: `clips/${path.basename(mp4)}`,
         mp4AbsolutePath: mp4,
         encodedMp4: true,
@@ -1707,8 +1801,13 @@ export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) 
         wallDurationMs: main.wallDurationMs,
       };
     });
+  } catch (error) {
+    answerFaults.push(`the sample call: ${String(error).split("\n")[0]}`);
+    throw error;
   } finally {
     await endSampleCall(app, page).catch(() => {});
+    await setEvidenceTheme(app, page, "restore");
+    await takeAway?.();
     rmSync(framesDir, { recursive: true, force: true });
     await switchModuleViaTopBar(page, "job-finder").catch(() => {});
   }
@@ -21185,6 +21284,7 @@ export async function captureFullVisualEvidence({
         await page.keyboard.press("Escape");
         await waitForUiSettled(page, { frames: 2 });
       });
+      const takeAway = await speechStandIn(app, page, dataDir);
       await step("call", async () => {
         await startSampleCall(page);
         await waitForUiSettled(page, { frames: 2 });
@@ -21279,16 +21379,16 @@ export async function captureFullVisualEvidence({
             await popup.mouse.move(8, 160);
           });
           await step("heard call", async () => {
-            const again = await showHeardCall(page, app, dataDir);
+            await hearing(app, true);
+            for (const [speaker, text] of HEARD) await say(app, page, speaker, text);
             const shoot = async (slug, state) => {
               await waitForUiSettled(page, { frames: 2 });
               await both(slug, "Live Assistant › Live call", state);
               await shotPopup(`-${slug}`, state);
             };
-            await sendPictureThatFails(page, popup, async () => {
-              await again(false);
-              await shoot("call-failed-picture", "failed-answer-with-sent-picture");
-            });
+            await sendPictureThatFails(page, popup, () =>
+              shoot("call-failed-picture", "failed-answer-with-sent-picture"),
+            );
             let finish;
             const finished = new Promise((done) => (finish = done));
             const write = streamed(async function* () {
@@ -21298,7 +21398,8 @@ export async function captureFullVisualEvidence({
               yield* rest;
             });
             await withAnswersFrom(page, write, async () => {
-              await again(true);
+              const watched = await watchAnswers(popup, [QUESTION]);
+              await hearQuestion(app, page, popup, QUESTION);
               await shoot("call-question", "question-waiting");
               await step("quick settings", async () => {
                 await page.getByRole("button", { name: "Quick settings" }).first().click({ timeout: 4_000 });
@@ -21306,13 +21407,13 @@ export async function captureFullVisualEvidence({
                 await both("call-quick-settings", "Live Assistant › Live call › Quick settings", "quick-settings-open");
                 await page.keyboard.press("Escape");
               });
-              const chat = await askWaiting(popup);
+              const chat = popup.getByLabel("Questions and answers");
+              await pressAnswer(popup);
               await chat.getByText("a repeat updates the same row").last().waitFor({ state: "attached", timeout: 10_000 });
-              await again(false);
               await shoot("call-answering", "answer-being-written");
               finish();
               await chat.getByText("the totals stayed the same").last().waitFor({ state: "attached", timeout: 10_000 });
-              await again(false);
+              await step("answer being written", watched);
               await shoot("call-answered", "answer-finished");
               await narrow("call-answered", "Live Assistant › Live call", "answer-finished");
               await tabs("Call view", "call", "Live Assistant › Live call", ["Brief", "Company", "Other roles"]);
@@ -21325,6 +21426,7 @@ export async function captureFullVisualEvidence({
         await narrow("review", "Live Assistant › Review", "after-call-review");
         await tabs("Review sections", "review", "Live Assistant › Review", ["Conversation", "Notes"]);
       });
+      await takeAway();
     };
 
     // 9) Live Assistant shell at 1280x720 Light & Dark
@@ -24190,6 +24292,7 @@ export async function runGateF_ShellAndCompanion({
     const atInterview = jobsAtInterview(dataDir);
     const liveOk =
       (liveStateCheck.listed > 0 || atInterview === 0) &&
+      answerFaults.length === 0 &&
       Boolean(liveStateCheck.hasApi) &&
       Boolean(liveStateCheck.ok) &&
       Boolean(liveStateCheck.hasShell) &&
@@ -24204,12 +24307,13 @@ export async function runGateF_ShellAndCompanion({
         metric: {
           ...liveStateCheck,
           atInterview,
+          answerFaults: [...new Set(answerFaults)],
           newPageErrors,
           returnedToJobFinder,
         },
         threshold:
-          "Job Finder -> Live Assistant loads cleanly with 0 pageErrors, 0 horizontal overflow at 1280x720, lists the interviews the profile has, and returns cleanly to Job Finder",
-        detail: `liveStateOk=${Boolean(liveStateCheck.ok)}, hasShell=${Boolean(liveStateCheck.hasShell)}, overflowX=${liveStateCheck.overflowX ?? "n/a"}px, interviewsListed=${liveStateCheck.listed ?? "n/a"} (jobs at Interview: ${atInterview}), newPageErrors=${newPageErrors}, returnedToJobFinder=${returnedToJobFinder}`,
+          "Job Finder -> Live Assistant loads cleanly with 0 pageErrors, 0 horizontal overflow at 1280x720, lists the interviews the profile has, writes answers without a raw mark, a second card or a moving typing box, and returns cleanly to Job Finder",
+        detail: `liveStateOk=${Boolean(liveStateCheck.ok)}, hasShell=${Boolean(liveStateCheck.hasShell)}, overflowX=${liveStateCheck.overflowX ?? "n/a"}px, interviewsListed=${liveStateCheck.listed ?? "n/a"} (jobs at Interview: ${atInterview}), answers=${answerFaults.length ? [...new Set(answerFaults)].join("; ") : "ok"}, newPageErrors=${newPageErrors}, returnedToJobFinder=${returnedToJobFinder}`,
       }),
     );
   } catch (error) {

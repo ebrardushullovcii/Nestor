@@ -2,6 +2,7 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
+  type LiveCurrentQuestion,
   type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
@@ -77,6 +78,15 @@ function draftSpeaker(state: LiveViewState, meeting: LiveViewState["meeting"]) {
   return prior ?? (meeting.speaker || undefined);
 }
 
+const asking = (
+  state: LiveViewState,
+  question: LiveCurrentQuestion | null,
+): LiveViewState => ({
+  ...state,
+  currentQuestion: question,
+  problem: question && state.problem?.untilHeard ? null : state.problem,
+});
+
 export const captionSpeaker = (view: LiveViewState) =>
   view.captions.them ? view.captionSpeaker : view.meeting?.speaker;
 
@@ -115,12 +125,7 @@ const HANDLERS: Handlers = {
     pinned,
   }),
   toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
-  "current-question": (state, event) => ({
-    ...state,
-    currentQuestion: event.question,
-    problem: event.question && state.problem?.untilHeard ? null : state.problem,
-  }),
-  coming: (state, event) => ({ ...state, coming: event.coming }),
+  "current-question": (state, { question }) => asking(state, question),
   draft: (state, event) =>
     inCall(state, event.draft.sessionId)
       ? { ...state, draft: event.draft }
@@ -208,7 +213,11 @@ const HANDLERS: Handlers = {
     turns: appendDelta(state.turns, event.turnId, event.text),
   }),
   sound: (state, event) => ({ ...state, sound: event.sound }),
-  suggestions: (state, { suggestions }) => ({ ...state, suggestions }),
+  suggestions: (state, { suggestions, question, coming }) => ({
+    ...asking(state, question),
+    suggestions,
+    coming,
+  }),
   history: (state) => ({ ...state, historyVersion: state.historyVersion + 1 }),
 };
 

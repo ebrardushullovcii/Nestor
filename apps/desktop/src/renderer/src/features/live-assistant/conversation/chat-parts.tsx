@@ -35,16 +35,19 @@ export const ANSWER_TEXT =
 /** An answer: plain text under its question. `children` go below it, usually a `ReplyFooter`. */
 export function ChatReply({
   answer,
+  unfinished,
   children,
 }: {
   answer: string;
+  /** Being written, or cut off. */
+  unfinished?: boolean;
   children?: ReactNode;
 }) {
   return (
     <Message className="call-reply">
       <MessageContent className="gap-1">
         <div className={ANSWER_TEXT}>
-          <AssistantMarkdown content={answer} />
+          <AssistantMarkdown content={answer} unfinished={!!unfinished} />
         </div>
         {children}
       </MessageContent>
