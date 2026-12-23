@@ -12,9 +12,9 @@ import type {
   LiveTurn,
 } from "@nestor/contracts";
 import { callStatus } from "../session/hearing";
-import { answerRoute } from "../settings/answer-route";
+import { canAnswer } from "../settings/answer-route";
 import { activeShortcut } from "../settings/shortcut-labels";
-import { CurrentQuestion, standsAlone } from "./current-question";
+import { CurrentQuestion, showsAlone, standsAlone } from "./current-question";
 import { hasInterviewer, heardLine } from "./asked-by";
 import { halved, useQuestionRoom, type QuestionRoom } from "./answer-room";
 import { BelowSign } from "./below-sign";
@@ -103,19 +103,18 @@ function AnswerList(props: {
 
 const NOT_HEARING =
   "Nestor isn’t listening. You can still type a question or add a screenshot.";
+const ASKS = "Their questions appear here, each with an Answer button.";
 const EMPTY = {
   automatic: "Answers appear here by themselves when they ask something.",
-  suggest: "Their questions appear here. Press Answer to get one.",
-  manual: "Press Answer now, or type a question below.",
+  suggest: ASKS,
+  manual: ASKS,
 } as const;
 
 /** An empty chat: what will appear. What has to be set up first stands above it. */
 function EmptyChat() {
   const mode = useLiveValue((view) => view.settings.questions.mode);
   const deaf = useLiveValue(callStatus) === "Audio off";
-  const ready = useLiveValue(
-    (view) => answerRoute(view.status, view.session?.interview).ready,
-  );
+  const ready = useLiveValue(canAnswer);
   if (!mode || !ready) return null;
   return (
     <p className="text-sm text-muted-foreground">
@@ -139,13 +138,9 @@ function Waiting(props: {
     activeShortcut(view, "dismiss_suggestion"),
   );
   const ending = !!useLiveValue((view) => view.ending);
-  // What "Answer" would answer, while no card shows it: in Manual, above an older question, or added too late to an answer.
+  // What they say after a question that waits stands above it.
   const saying = useLiveValue(
-    (view) =>
-      standsAlone(view) &&
-      (view.settings.questions.mode === "manual" ||
-        !!waits.length ||
-        !!view.currentQuestion?.adds),
+    (view) => showsAlone(view) || (standsAlone(view) && !!waits.length),
   );
   const both = !!saying && waits.length > 0;
   const each = useMemo(() => (both ? halved(room) : room), [both, room]);
@@ -153,9 +148,9 @@ function Waiting(props: {
     <div
       ref={props.box}
       style={{ maxHeight: room.opened }}
-      className="-mr-2 flex min-w-0 min-h-11 flex-col gap-2 overflow-y-auto *:shrink-0 overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:gap-0 popup-short:after:mt-0 popup-short:[overflow-anchor:none] popup-picking:hidden"
+      className="-mr-2 flex min-w-0 min-h-11 flex-col gap-2 overflow-y-auto *:shrink-0 overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:gap-1 popup-short:after:-mt-1 popup-short:[overflow-anchor:none] popup-picking:hidden"
     >
-      {saying ? <CurrentQuestion room={each} /> : null}
+      {saying ? <CurrentQuestion room={each} second={both} /> : null}
       {ending ? null : (
         <Suggestions
           suggestions={waits}

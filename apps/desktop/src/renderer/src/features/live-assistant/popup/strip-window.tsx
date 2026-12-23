@@ -2,7 +2,8 @@ import { GripHorizontal, MousePointerClick } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 import type { LiveAssistantState } from "@nestor/contracts";
 import { CallDot } from "../session/call-dot";
-import { callStatus } from "../session/hearing";
+import { isAsked } from "../conversation/shown-turns";
+import { callLook, callStatus } from "../session/hearing";
 import { useLiveValue } from "../state/live-store";
 import { cn } from "@renderer/lib/utils";
 import {
@@ -29,16 +30,28 @@ function ToolbarGrip() {
 const UPWARDS =
   "rotate-180 whitespace-nowrap [text-orientation:sideways] [writing-mode:vertical-rl]";
 
-/** Whether Nestor is listening, while the answers that say so are hidden. */
+/**
+ * What the hidden answers would say: that a question waits, or else whether
+ * Nestor is listening. A problem with the sound comes first.
+ */
 function StripStatus() {
   const status = useLiveValue(callStatus);
+  const asked = useLiveValue(isAsked) && callLook(status) !== "warning";
   return (
     <p
       role="status"
-      className="flex shrink-0 flex-col items-center gap-1.5 py-1 text-xs text-foreground-soft"
+      // Always as tall as its longest words, so no button moves under the pointer.
+      className="flex min-h-36 shrink-0 flex-col justify-end text-xs text-foreground-soft"
     >
-      <span className={UPWARDS}>{status}</span>
-      <CallDot status={status} />
+      <span
+        className={cn(
+          "flex flex-col items-center gap-1.5 rounded-(--radius-button) px-1 py-1.5",
+          asked && "bg-primary/15 font-semibold text-foreground",
+        )}
+      >
+        <span className={UPWARDS}>{asked ? "Question waiting" : status}</span>
+        <CallDot status={status} />
+      </span>
     </p>
   );
 }

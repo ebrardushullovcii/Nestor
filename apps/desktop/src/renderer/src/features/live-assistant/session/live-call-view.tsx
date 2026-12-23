@@ -89,7 +89,7 @@ function CallView(props: {
                 empty={
                   silent
                     ? "Nestor isn’t listening, so there is no transcript."
-                    : (hearingProblem(view.sound)?.message ??
+                    : (hearingProblem(view)?.message ??
                       "Waiting for someone to speak…")
                 }
               />

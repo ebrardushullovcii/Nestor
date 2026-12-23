@@ -1,5 +1,6 @@
 import type { LiveSpeaker } from "@nestor/contracts";
 import { packetize } from "../../../../../shared/pcm-packets";
+import { KEPT_OUT } from "../session/hearing";
 import {
   openMicrophone,
   openSystemAudio,
@@ -17,11 +18,6 @@ interface SourcePlan {
   heartbeat?: () => void;
   report: (speaker: LiveSpeaker, detail: string, denied?: boolean) => void;
 }
-
-const DENIED: Record<LiveSpeaker, string> = {
-  me: "Allow the microphone for Nestor in privacy settings.",
-  them: "Allow sound recording for Nestor in privacy settings.",
-};
 
 /** The browser's own words mean nothing to a person. Nestor's do. */
 function plainReason(speaker: LiveSpeaker, error: unknown) {
@@ -46,7 +42,7 @@ export function captureSource(plan: SourcePlan) {
       ["NotAllowedError", "SecurityError"].includes(error.name);
     plan.report(
       plan.speaker,
-      denied ? DENIED[plan.speaker] : plainReason(plan.speaker, error),
+      denied ? KEPT_OUT[plan.speaker] : plainReason(plan.speaker, error),
       denied,
     );
   };

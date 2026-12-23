@@ -9,7 +9,9 @@ import {
   ToggleSetting,
   type SaveSettings,
 } from "../settings/setting-fields";
+import { hearsMicrophone, soundAccess } from "../settings/privacy-access";
 import { SpeechModel } from "../settings/speech-model";
+import { useLiveValue } from "../state/live-store";
 
 export interface SetupProps {
   settings: LiveAssistantSettings;
@@ -17,13 +19,17 @@ export interface SetupProps {
 }
 
 /** What the call will hear, in one phrase, and whether that needs a look. */
-export function audioLabel({ settings }: Pick<SetupProps, "settings">) {
-  const { microphone, systemAudio, application } = settings.capture;
-  const call = systemAudio ? (application?.label ?? "all call audio") : null;
-  const sources = [microphone && "your microphone", call].filter(Boolean);
-  return sources.length
-    ? { text: "Hears " + sources.join(" and "), warning: false }
-    : { text: "Audio is off", warning: true };
+export function useAudioLabel({ capture }: LiveAssistantSettings) {
+  const { microphone, systemAudio, application } = capture;
+  const kept = !!useLiveValue(soundAccess);
+  const mine = useLiveValue(hearsMicrophone);
+  if (!microphone && !systemAudio)
+    return { text: "Audio is off", warning: true };
+  const call = systemAudio && !kept && (application?.label ?? "all call audio");
+  const sources = [mine && "your microphone", call].filter(Boolean);
+  if (!sources.length) return { text: "Hears nothing yet", warning: true };
+  const only = microphone && systemAudio && sources.length === 1 ? "only " : "";
+  return { text: "Hears " + only + sources.join(" and "), warning: false };
 }
 
 export function SetupAudio({
@@ -44,7 +50,7 @@ export function SetupAudio({
       {ready ? (
         <AudioSources settings={settings} save={save} canTest />
       ) : (
-        <SpeechModel ready={false} />
+        <SpeechModel ready={false} short />
       )}
     </SettingsSection>
   );

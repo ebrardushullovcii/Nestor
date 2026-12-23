@@ -2,6 +2,8 @@ import type { LiveSuggestion } from "@nestor/contracts";
 import { Sparkles } from "lucide-react";
 import { useState, type KeyboardEvent } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { canAnswer } from "../settings/answer-route";
+import { useLiveValue } from "../state/live-store";
 import { Textarea } from "@renderer/components/ui/textarea";
 
 /** A waiting question being reworded before it is answered. */
@@ -12,8 +14,9 @@ export function EditSuggestion(props: {
   const [original, setOriginal] = useState(props.suggestion.text);
   const [draft, setDraft] = useState(props.suggestion.text);
   const [problem, setProblem] = useState("");
+  const able = useLiveValue(canAnswer);
   const send = () => {
-    if (!draft.trim()) return;
+    if (!draft.trim() || !able) return;
     setProblem("");
     void window.nestor.liveAssistant
       .sendSuggestion({
@@ -71,7 +74,12 @@ export function EditSuggestion(props: {
         <Button type="button" size="sm" variant="ghost" onClick={props.onDone}>
           Cancel
         </Button>
-        <Button type="button" size="sm" disabled={!draft.trim()} onClick={send}>
+        <Button
+          type="button"
+          size="sm"
+          disabled={!draft.trim() || !able}
+          onClick={send}
+        >
           <Sparkles />
           Answer
         </Button>

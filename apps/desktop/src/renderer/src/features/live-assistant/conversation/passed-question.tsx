@@ -2,6 +2,7 @@ import type { LiveSuggestion, LiveTurn } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Problem, useAttempt } from "../shell/attempt";
+import { useAddedWords } from "./current-question";
 import { OneLine } from "./cut-text";
 
 type Entry = { turn: LiveTurn } | { passed: LiveSuggestion };
@@ -25,12 +26,13 @@ export function withPassed(
 export function PassedQuestion({ question }: { question: LiveSuggestion }) {
   const { attempt, problem } = useAttempt();
   const { id, text } = question;
+  const added = useAddedWords(question, question.heardAt);
   return (
     <div className="min-w-0" data-asked-by="passed">
       <div className="flex min-w-0 items-center gap-1">
         <HintTip content={text}>
           <p className="flex min-w-0 flex-1 px-1 text-xs text-muted-foreground">
-            <OneLine text={`Not answered · “${text}”`} />
+            <OneLine text={`Not answered · “${added ? "… " + added : text}”`} />
           </p>
         </HintTip>
         <Button

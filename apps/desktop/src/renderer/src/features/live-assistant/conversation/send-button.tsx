@@ -40,7 +40,11 @@ export function SendButton(props: {
       <InputGroupButton
         type={stops ? "button" : "submit"}
         variant={stops ? "outline" : "primary"}
-        size="icon-sm"
+        size="sm"
+        // The word only where there is room for it.
+        className={
+          stops ? "in-[.call-popup]:w-8 in-[.call-popup]:px-0!" : "w-8 px-0!"
+        }
         aria-label={stops ? "Stop" : "Ask"}
         disabled={!stops && props.disabled}
         // The second click of a double click on Send is not meant for its answer.
@@ -48,7 +52,14 @@ export function SendButton(props: {
           if (stops && detail < 2) stop();
         }}
       >
-        {stops ? <Square className="fill-current" /> : <SendHorizontal />}
+        {stops ? (
+          <>
+            <Square className="fill-current" />
+            <span className="in-[.call-popup]:hidden">Stop</span>
+          </>
+        ) : (
+          <SendHorizontal />
+        )}
       </InputGroupButton>
     </HintTip>
   );

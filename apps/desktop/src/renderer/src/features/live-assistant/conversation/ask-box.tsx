@@ -7,7 +7,7 @@ import {
 } from "./image-attachments";
 import { useAnswerDraft } from "./use-answer-draft";
 import { AnswerContext } from "./answer-context";
-import { answerRoute } from "../settings/answer-route";
+import { canAnswer } from "../settings/answer-route";
 import { useLiveValue } from "../state/live-store";
 import { SendButton } from "./send-button";
 import { isAnswering } from "./shown-turns";
@@ -43,9 +43,7 @@ function useQuestion() {
   const { failure, setFailure } = useFailure();
   const empty = reading || (!question.trim() && images.length === 0);
   // What is missing stands above the answers; the words stay until it is there.
-  const ready = useLiveValue(
-    (view) => answerRoute(view.status, view.session?.interview).ready,
-  );
+  const ready = useLiveValue(canAnswer);
 
   const run = (action: () => Promise<void>) => {
     setFailure("");
@@ -143,7 +141,7 @@ export function AskBox() {
       </InputGroup>
       <div className="@container flex min-w-0 items-center gap-1">
         <AttachedSummary images={images} onRemove={remove} />
-        <ModelSwitch />
+        <ModelSwitch main />
         <AnswerContext />
       </div>
     </form>

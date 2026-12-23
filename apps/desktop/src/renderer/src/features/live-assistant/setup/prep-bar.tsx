@@ -6,7 +6,7 @@ import { MicrophoneRefused } from "../settings/privacy-access";
 import { SetupNeeded } from "../settings/setup-needed";
 import { askForSound } from "../transcription/audio-sample";
 import { CallType } from "./call-details";
-import { audioLabel } from "./call-setup";
+import { useAudioLabel } from "./call-setup";
 import type { FormProps } from "./use-call-setup";
 
 /** When and where, what the call will hear, and what to set or check before it. */
@@ -15,7 +15,7 @@ export function PrepBar(
 ) {
   const { workspace, settings, status, setup, showSetup } = props;
   const { draft, change, entry, nav } = workspace;
-  const audio = audioLabel(props);
+  const audio = useAudioLabel(settings);
   return (
     <div className="grid shrink-0 gap-2 border-b border-(--border-subtle) px-4 py-3">
       {entry ? <RoundFacts entry={entry} title={draft.job?.title} /> : null}

@@ -76,11 +76,14 @@ export type LiveTurnStatus =
  */
 export const LIVE_NO_ANSWER_MARKER = "NO_ANSWER:";
 
+/** Where to put a key right. Not said beside a button that goes there. */
+export const LIVE_KEY_PLACE = " Check it under AI model in settings.";
 /** How a failure ends when the company refused the key. */
-export const LIVE_KEY_REFUSED =
-  "refused the key. Check it under AI model in settings.";
-/** Why nothing was asked: no company with a key is chosen. */
+export const LIVE_KEY_REFUSED = "refused the key." + LIVE_KEY_PLACE;
+/** Why nothing was asked: no company has a key. */
 export const LIVE_NO_AI = "No AI is set up for this yet.";
+/** Or one has, but the model chosen is another company's. */
+export const LIVE_NO_MODEL = "Choose a model to get answers.";
 
 export const LIVE_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 

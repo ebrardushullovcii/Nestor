@@ -15,7 +15,6 @@ import {
   getAiProviderControlState,
   saveAiProviderApiKey,
 } from "../../services/ai-provider-control";
-import { modelCatalog } from "../../services/model-catalog";
 import type { LiveAssistant } from "@nestor/live-assistant";
 import { chooseProxyModel } from "./cli-proxy-route";
 import { liveModelChoices } from "./model-choices";
@@ -25,7 +24,6 @@ const LISTED = AI_PROVIDER_PRESETS.filter((preset) => preset.id !== "custom");
 
 function liveProviders(): LiveProviderStatus[] {
   const { keys } = getAiProviderControlState();
-  const catalog = modelCatalog();
   return LISTED.map((preset) => {
     const key = keys.find((item) => item.providerId === preset.id);
     return {
@@ -34,10 +32,6 @@ function liveProviders(): LiveProviderStatus[] {
       connected: Boolean(key && key.source !== "none"),
       maskedKey: key?.maskedKey ?? null,
       fromEnvironment: key?.source === "env",
-      models:
-        catalog.providers[preset.id]?.filter(
-          (model) => model.status !== "deprecated",
-        ).length ?? 0,
     };
   });
 }

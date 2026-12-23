@@ -25,6 +25,7 @@ const LATE = "in a call, captions are behind";
 const NO_SOUND = "in a call, no sound from it";
 const SOUND: Record<TrayCall["sound"], string> = {
   heard: "in a call",
+  refused: DEAF,
   lost: DEAF,
   reconnecting: DEAF,
   stopped: "in a call, captions stopped",

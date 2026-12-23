@@ -71,9 +71,14 @@ export function CutText(props: {
 }
 
 /** One line of it. The whole text has to be a tooltip or a press away. */
-export function OneLine({ text }: { text: string }) {
+export function OneLine(props: { text: string; className?: string }) {
+  const { text } = props;
   const cut = useCut(text);
   return (
-    <CutText {...cut} text={text} className="max-h-[1lh] overflow-hidden" />
+    <CutText
+      {...cut}
+      text={text}
+      className={cn("max-h-[1lh] overflow-hidden", props.className)}
+    />
   );
 }

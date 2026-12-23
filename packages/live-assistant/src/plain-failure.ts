@@ -1,4 +1,4 @@
-import { LIVE_KEY_REFUSED, LIVE_NO_AI } from "@nestor/contracts";
+import { LIVE_KEY_REFUSED, LIVE_NO_AI, LIVE_NO_MODEL } from "@nestor/contracts";
 
 const OURS = "That didn’t work. Try again.";
 const NAMES = [
@@ -50,6 +50,9 @@ export function plainFailure(reason: unknown): string {
   return status ?? OURS;
 }
 
-/** The cause is a missing or refused key, so another key or company ends it. */
+/** The cause is a missing or refused key, so another key, company or model ends it. */
 export const isKeyFailure = (text: string | null | undefined) =>
-  !!text && (text === LIVE_NO_AI || text.endsWith(LIVE_KEY_REFUSED));
+  !!text &&
+  (text === LIVE_NO_AI ||
+    text === LIVE_NO_MODEL ||
+    text.endsWith(LIVE_KEY_REFUSED));

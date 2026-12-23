@@ -20,8 +20,8 @@ import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { AnswerIcon } from "../conversation/answer-icon";
-import { questionWaits } from "../conversation/shown-turns";
-import { answerRoute } from "../settings/answer-route";
+import { answerNowLeads } from "../conversation/shown-turns";
+import { canAnswer } from "../settings/answer-route";
 import { useOpenSettings } from "../settings/open-settings";
 import {
   ANSWER_NOW,
@@ -170,9 +170,9 @@ export function CallControls(props: {
       >
         <ControlButton
           icon={AnswerIcon}
-          variant={questionWaits(view) ? "outline" : "primary"}
+          variant={answerNowLeads(view) ? "primary" : "outline"}
           hint={hint(ANSWER_NOW, "answer_now")}
-          disabled={!answerRoute(view.status, session?.interview).ready}
+          disabled={!canAnswer(view)}
           onClick={() => act("answer_now")}
         >
           Answer now

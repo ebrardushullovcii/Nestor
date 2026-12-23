@@ -54,6 +54,8 @@ type Question = {
   at?: string | undefined;
   note?: string | undefined;
   text: string;
+  /** Only this of it is new. The rest was answered above, and shows once it is opened. */
+  added?: string | undefined;
   /** Not answered yet. */
   waiting?: boolean;
   /**
@@ -66,10 +68,14 @@ type Question = {
   children?: ReactNode;
 };
 
+/** All of it once it is opened. */
+const wordsOf = ({ added, text }: Question, open?: boolean) =>
+  added && !open ? "… " + added : text;
+
 const about = ({ label, note, at }: Question) =>
   [label, note, formatTime(at)].filter(Boolean).join(" · ");
 
-/** The question in one line. Pressed, it opens. */
+/** The question in one line, in a small popup two. Pressed, it opens. */
 function Line({ question, open }: { question: Question; open: () => void }) {
   return (
     <HintTip content={"Show the whole question · " + about(question)}>
@@ -78,11 +84,14 @@ function Line({ question, open }: { question: Question; open: () => void }) {
         size="sm"
         variant="ghost"
         aria-expanded={false}
-        className="-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 font-semibold text-foreground hover:bg-primary/10 active:bg-primary/10"
+        className="-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 font-semibold text-foreground popup-small:h-auto popup-small:px-1.5 popup-small:py-0.5 hover:bg-primary/10 active:bg-primary/10"
         onClick={open}
       >
-        <OneLine text={question.text} />
-        <ChevronDown className="size-3.5 popup-small:hidden" />
+        <OneLine
+          text={wordsOf(question)}
+          className="popup-small:max-h-[2lh] popup-small:leading-4.5"
+        />
+        <ChevronDown className="size-3.5" />
       </Button>
     </HintTip>
   );
@@ -149,7 +158,7 @@ export function HeardQuestion(props: Question) {
   const [open, setOpen] = useState(false);
   const { room } = props;
   const line = !!room?.brief && !open;
-  const text = line ? "" : props.text;
+  const text = line ? "" : wordsOf(props, open);
   const cut = useCut(text, room && (open ? room.opened : room.tall));
   return (
     <Message data-asked-by="heard">
@@ -159,14 +168,14 @@ export function HeardQuestion(props: Question) {
       >
         <BubbleContent
           data-brief={line || undefined}
-          className="group/heard grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft data-brief:flex data-brief:items-center data-brief:gap-2 popup-short:py-0.5"
+          className="group/heard grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft data-brief:flex data-brief:items-center data-brief:gap-2 popup-short:pt-0.5"
         >
           {line ? (
             <Line question={props} open={() => setOpen(true)} />
           ) : (
             <LabelRow
               question={props}
-              long={cut.end !== null || open}
+              long={cut.end !== null || open || text !== props.text}
               open={open}
               setOpen={setOpen}
             />

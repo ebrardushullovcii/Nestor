@@ -88,17 +88,22 @@ const byMaker = (choices: LiveModelChoice[]) =>
       rank(a) - rank(b) || (b.released ?? "").localeCompare(a.released ?? ""),
   );
 
-/** Every model the saved keys reach, grouped by maker and newest first within each. */
-export async function liveModelChoices(): Promise<LiveModelChoice[]> {
-  if (proxyActive()) return byMaker(await proxyChoices(process.env));
-  const catalog = modelCatalog();
-  const keyed = AI_PROVIDER_PRESETS.filter(
+/** The companies with a key. */
+export const connectedCompanies = () =>
+  AI_PROVIDER_PRESETS.filter(
     (preset) =>
       preset.id !== "custom" &&
       resolveAiProviderCredential(preset.id, null).apiKey,
   );
+
+/** Every model the saved keys reach, grouped by maker and newest first within each. */
+export async function liveModelChoices(): Promise<LiveModelChoice[]> {
+  if (proxyActive()) return byMaker(await proxyChoices(process.env));
+  const catalog = modelCatalog();
   const choices = [
-    ...keyed.flatMap((preset) => catalogChoices(catalog, preset)),
+    ...connectedCompanies().flatMap((preset) =>
+      catalogChoices(catalog, preset),
+    ),
     ...(await customChoices(catalog)),
   ];
   return byMaker(choices);

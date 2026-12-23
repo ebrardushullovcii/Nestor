@@ -1,4 +1,5 @@
 import { cliProxyRoute } from "./cli-proxy-route";
+import { connectedCompanies } from "./model-choices";
 import { modelConnection } from "./model-connection";
 import {
   createLiveAnswerModel,
@@ -8,6 +9,7 @@ import {
 import {
   getAiProviderPreset,
   LIVE_NO_AI,
+  LIVE_NO_MODEL,
   type LiveModelSettings,
 } from "@nestor/contracts";
 import type { LiveRoute } from "@nestor/live-assistant";
@@ -38,7 +40,7 @@ export function buildAnswerRoute(
       ok: false,
       label,
       // Without a key no company counts as chosen, so none is named.
-      detail: LIVE_NO_AI,
+      detail: connectedCompanies().length ? LIVE_NO_MODEL : LIVE_NO_AI,
     };
   return {
     ok: true,

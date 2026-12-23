@@ -89,12 +89,12 @@ export function AnswerActions({
       picture={turn.attachments.length > 0}
       retry={() => void run("retry")}
     >
-      {failure ? (
+      {failure && !failure.over ? (
         <Button
           variant="link"
           size="xs"
           onClick={() =>
-            isKeyFailure(failure) ? openKeyWindow() : openSettings("model")
+            isKeyFailure(turn.error) ? openKeyWindow() : openSettings("model")
           }
         >
           AI model settings

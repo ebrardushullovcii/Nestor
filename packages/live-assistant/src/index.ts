@@ -3,6 +3,8 @@ export {
   waitingSuggestion,
   waitingSuggestions,
 } from "./session/waiting-suggestion";
+export { addedWords } from "./session/added-words";
+export { soundsLikeRequest } from "./transcription/phrase-end";
 export { createLiveAssistant, type LiveAssistant } from "./live-assistant";
 export type {
   LiveRoute,

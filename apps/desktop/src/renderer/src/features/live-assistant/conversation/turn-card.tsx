@@ -55,12 +55,12 @@ function StoppedNote(props: TurnProps) {
         role="alert"
         className={
           "text-sm " +
-          (props.older || props.waiting
+          (failure.over || props.older || props.waiting
             ? "text-muted-foreground"
             : "text-destructive")
         }
       >
-        {failure}
+        {failure.text}
       </p>
     );
   if (turn.status === "cancelled")

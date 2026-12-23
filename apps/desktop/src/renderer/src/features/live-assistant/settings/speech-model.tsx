@@ -1,5 +1,8 @@
+import { Popover } from "radix-ui";
 import { Button } from "@renderer/components/ui/button";
+import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { Progress } from "@renderer/components/ui/progress";
+import { cn } from "@renderer/lib/utils";
 import { Problem } from "../shell/attempt";
 import { useLiveValue } from "../state/live-store";
 
@@ -42,8 +45,8 @@ export function SpeechDownload({ lead = false }: { lead?: boolean }) {
   );
 }
 
-/** Has to stand wherever the download can be started. */
-export function SpeechLicence() {
+/** Has to be there, or one press away, wherever the download can be started. */
+function SpeechLicence() {
   return (
     <p className="text-xs text-muted-foreground">
       Parakeet Unified English · NVIDIA Open Model License · compressed build by
@@ -52,8 +55,37 @@ export function SpeechLicence() {
   );
 }
 
+/** The same behind one word, where people only want to get going. */
+export function LicenceWord() {
+  return (
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <Button type="button" size="xs" variant="link">
+          Licence
+        </Button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          aria-label="Speech model licence"
+          align="start"
+          sideOffset={4}
+          collisionPadding={8}
+          className={cn(POPOVER_SURFACE_CLASS, "static w-64 p-3")}
+        >
+          <SpeechLicence />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
 /** The one local speech model, downloaded and verified once. */
-export function SpeechModel({ ready }: { ready: boolean }) {
+export function SpeechModel(props: {
+  ready: boolean;
+  /** Only the word for the licence. */
+  short?: boolean;
+}) {
+  const { ready, short } = props;
   return (
     <div className="grid gap-2 pb-3 last:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -64,9 +96,10 @@ export function SpeechModel({ ready }: { ready: boolean }) {
               ? "Installed"
               : "Needed to hear calls. Downloaded once and checked before use. Audio stays on this computer."}
           </p>
-          <SpeechLicence />
+          {short ? null : <SpeechLicence />}
         </div>
         {ready ? null : <SpeechDownload />}
+        {short ? <LicenceWord /> : null}
       </div>
     </div>
   );

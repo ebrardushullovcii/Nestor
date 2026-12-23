@@ -31,6 +31,8 @@ export type LiveAudioChunkInput = z.infer<typeof LiveAudioChunkInputSchema>;
 export interface LiveSoundProblem {
   readonly state:
     | "reconnecting"
+    /** This computer doesn't let Nestor hear it: only the person can allow it. */
+    | "refused"
     | "lost"
     | "unread"
     | "muted"
@@ -71,7 +73,7 @@ export const LiveSoundReportSchema = z.object({
   sessionId: z.string().min(1),
   speaker: LiveSpeakerSchema,
   problem: z.object({
-    state: z.enum(["reconnecting", "lost"]),
+    state: z.enum(["reconnecting", "refused"]),
     message: z.string().min(1).max(500),
   }),
 });

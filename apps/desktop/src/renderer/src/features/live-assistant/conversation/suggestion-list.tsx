@@ -1,5 +1,5 @@
 import type { LiveSuggestion } from "@nestor/contracts";
-import { Image, ImageOff, Pencil, Sparkles, X } from "lucide-react";
+import { Image, ImageOff, Pencil, X } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
@@ -7,9 +7,10 @@ import { cn } from "@renderer/lib/utils";
 import { shortcutHint } from "../settings/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
 import { Problem, useAttempt } from "../shell/attempt";
+import { AnswerButton } from "./answer-button";
 import type { QuestionRoom } from "./answer-room";
 import { ADDED, hasInterviewer, heardLabel } from "./asked-by";
-import { useCardText } from "./current-question";
+import { useCardWords } from "./current-question";
 import { EditSuggestion } from "./edit-suggestion";
 import { HeardQuestion } from "./heard-question";
 import { SuggestionPicture } from "./suggestion-picture";
@@ -91,17 +92,10 @@ function CardButtons({
           <Pencil />
         </Button>
       </HintTip>
-      <HintTip content={shortcutHint("Answer this question", sendShortcut)}>
-        <Button
-          size="sm"
-          className="ml-auto"
-          aria-label="Answer this question"
-          onClick={() => void attempt(() => bridge().sendSuggestion({ id }))}
-        >
-          <Sparkles className="popup-small:group-data-brief/heard:hidden" />
-          Answer
-        </Button>
-      </HintTip>
+      <AnswerButton
+        shortcut={sendShortcut}
+        onClick={() => void attempt(() => bridge().sendSuggestion({ id }))}
+      />
     </div>
   );
 }
@@ -124,7 +118,7 @@ function SuggestionItem({
 } & SuggestionKeys) {
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
   const { id } = suggestion;
-  const text = useCardText(suggestion);
+  const words = useCardWords(suggestion);
   const { attempt, problem } = useAttempt();
   return (
     <HeardQuestion
@@ -136,7 +130,7 @@ function SuggestionItem({
       }
       note={suggestionNote(suggestion)}
       at={suggestion.heardAt}
-      text={editing ? "" : text}
+      {...(editing ? { text: "" } : words)}
       aside={editing ? null : more}
       // A reason it couldn't go out has to be read.
       room={editing || problem ? { ...room, brief: false } : room}
@@ -149,7 +143,7 @@ function SuggestionItem({
         </div>
         {editing ? (
           <EditSuggestion
-            suggestion={{ id, text }}
+            suggestion={{ id, text: words.text }}
             onDone={() => setEditing(false)}
           />
         ) : (

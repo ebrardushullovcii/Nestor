@@ -1,5 +1,4 @@
 import { LIVE_CONTEXT_LIMIT } from "@nestor/contracts";
-import { AudioLines } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
@@ -35,7 +34,6 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
             onClick={call.start}
             pending={call.pending}
           >
-            <AudioLines />
             {startLabel(needed)}
           </Button>
         ) : null}

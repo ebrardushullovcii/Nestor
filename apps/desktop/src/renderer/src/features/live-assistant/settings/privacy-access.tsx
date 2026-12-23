@@ -2,25 +2,16 @@ import {
   LIVE_TAB_AUDIO,
   type LiveAssistantSettings,
   type LivePrivacyPage,
-  type LiveSpeaker,
 } from "@nestor/contracts";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
+import { isRefused, KEPT_OUT, PRIVACY_NAMES } from "../session/hearing";
 import { Problem, useAttempt } from "../shell/attempt";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
-
-/** What macOS calls it, so it can be found in its settings. */
-const NAMES: Record<LivePrivacyPage, string> = {
-  microphone: "Microphone",
-  screen: "Screen & System Audio Recording",
-};
-
-const refused = (access: string | undefined) =>
-  access === "denied" || access === "restricted";
 
 /**
  * What a Mac still needs before a call's sound can be heard: to be asked, or,
@@ -32,28 +23,12 @@ export function soundAccess(view: LiveViewState): "ask" | "refused" | null {
     return null;
   const access = view.access?.screen;
   if (access === "not-determined") return "ask";
-  return refused(access) ? "refused" : null;
+  return isRefused(access) ? "refused" : null;
 }
 
-/** macOS gives the permission only to an app that is opened again. */
-export const SOUND_REFUSED = `This Mac doesn’t let Nestor record the call’s sound yet. Turn Nestor on under ${NAMES.screen}, then quit Nestor and open it again.`;
-
-/** Why a side of the running call can't be heard, when this computer refuses it. */
-const KEPT_OUT: Record<LivePrivacyPage, string> = {
-  microphone: "This computer doesn’t let Nestor use your microphone.",
-  screen:
-    "This Mac doesn’t let Nestor hear the call. Allow it. If this stays, quit Nestor and open it again.",
-};
-export function useKeptOut(speaker: LiveSpeaker) {
-  const page: LivePrivacyPage = speaker === "me" ? "microphone" : "screen";
-  const out = useLiveValue(
-    ({ access, settings }) =>
-      refused(access?.[page]) &&
-      (speaker === "me" ||
-        settings.capture.application?.id !== LIVE_TAB_AUDIO.id),
-  );
-  return out ? { page, message: KEPT_OUT[page] } : null;
-}
+/** The microphone is one of the call's sources, and the computer lets it in. */
+export const hearsMicrophone = (view: LiveViewState) =>
+  view.settings.capture.microphone && !isRefused(view.access?.microphone);
 
 export function OpenPrivacy(props: {
   page: LivePrivacyPage;
@@ -98,11 +73,11 @@ export function AllowSound(props: {
 /** Said before a call when the computer refuses the microphone it would use. */
 export function MicrophoneRefused(props: { settings: LiveAssistantSettings }) {
   const access = useLiveValue((view) => view.access?.microphone);
-  if (!props.settings.capture.microphone || !refused(access)) return null;
+  if (!props.settings.capture.microphone || !isRefused(access)) return null;
   return (
     <Alert variant="warning" size="compact" className="w-auto">
       <AlertDescription>
-        {KEPT_OUT.microphone}
+        {KEPT_OUT.me}
         <OpenPrivacy page="microphone" variant="link" />
       </AlertDescription>
     </Alert>
@@ -125,7 +100,7 @@ export function PrivacyAccess({ page }: { page: LivePrivacyPage }) {
         className="h-auto font-normal whitespace-normal"
       >
         <Icon aria-hidden />
-        {NAMES[page]}:{" "}
+        {PRIVACY_NAMES[page]}:{" "}
         {allowed ? "allowed" : unasked ? "not asked yet" : "not allowed"}
       </Badge>
       {allowed || unasked ? null : <OpenPrivacy page={page} size="xs" />}

@@ -8,7 +8,7 @@ import type {
 } from "@nestor/contracts";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
-import { answerRoute } from "../settings/answer-route";
+import { canAnswer } from "../settings/answer-route";
 import {
   ANSWER_NOW,
   activeShortcut,
@@ -17,7 +17,10 @@ import {
 import type { LiveViewState } from "../state/apply-live-event";
 import { MoreMenu } from "./more-menu";
 import { AnswerIcon } from "../conversation/answer-icon";
-import { questionWaits } from "../conversation/shown-turns";
+import {
+  answerNowLeads,
+  answerNowLeadsAlone,
+} from "../conversation/shown-turns";
 import { useLiveValue } from "../state/live-store";
 import { RestoreToolbar, StripColumn } from "./strip-window";
 import { StripButton } from "./strip-button";
@@ -55,9 +58,8 @@ type Shown = {
 function CallButtons(props: Pick<Props, "view" | "layout"> & Shown) {
   const { strip, names, view } = props;
   const paused = view.session?.status === "paused";
-  const waits = !!useLiveValue(questionWaits);
-  // Its card has the filled button. With only the controls there is no card, so this one tells.
   const alone = !!props.layout?.collapsed;
+  const leads = useLiveValue(alone ? answerNowLeadsAlone : answerNowLeads);
   const both = strip.keys("screenshot_and_answer");
   return (
     <>
@@ -69,13 +71,13 @@ function CallButtons(props: Pick<Props, "view" | "layout"> & Shown) {
         onClick={strip.addScreenshot}
       />
       <StripButton
-        look={waits === alone ? "main" : "second"}
+        look={leads ? "main" : "second"}
         icon={AnswerIcon}
         label="Answer now"
         tip={ANSWER_NOW}
         shortcut={strip.keys("answer_now")}
         names={names}
-        disabled={!answerRoute(view.status, view.session?.interview).ready}
+        disabled={!canAnswer(view)}
         onClick={() => {
           // An answer nobody sees is no use.
           if (alone) popupCommand("expand");

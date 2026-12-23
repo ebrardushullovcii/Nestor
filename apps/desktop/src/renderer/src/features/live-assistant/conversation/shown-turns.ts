@@ -4,9 +4,12 @@ import type {
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
-import { waitingSuggestion } from "@nestor/live-assistant";
+import { soundsLikeRequest, waitingSuggestion } from "@nestor/live-assistant";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
+import { canAnswer } from "../settings/answer-route";
+import { showsAlone, standsAlone } from "./current-question";
+import { keyFails } from "./turn-failure";
 
 const NONE: readonly LiveComingAnswer[] = [];
 
@@ -38,8 +41,31 @@ export const isAnswering = ({
 const smallTalk = (turn: LiveTurn) =>
   turn.status === "skipped" && turn.trigger === "detected_question";
 
-/** A card waits: its own Answer is then the one filled button. */
-export const questionWaits = (view: LiveViewState) => !!waitingSuggestion(view);
+/** A card waits. */
+const questionWaits = (view: LiveViewState) => !!waitingSuggestion(view);
+
+/** They asked something, on a card or, in Manual, only heard. */
+export const isAsked = (view: LiveViewState) =>
+  questionWaits(view) ||
+  (view.settings.questions.mode === "manual" &&
+    standsAlone(view) &&
+    soundsLikeRequest(view.currentQuestion?.text ?? ""));
+
+/** Pressing Answer now would help: not while an answer is written, while paused, with nothing to answer, or when no answer can come. */
+const helpsNow = (view: LiveViewState) =>
+  !!view.currentQuestion?.text &&
+  canAnswer(view) &&
+  view.session?.status !== "paused" &&
+  !isAnswering(view) &&
+  !keyFails(view);
+
+/** Answer now is the one filled button: no question has its own. */
+export const answerNowLeads = (view: LiveViewState) =>
+  helpsNow(view) && !questionWaits(view) && !showsAlone(view);
+
+/** With only the controls there is no card, so it leads when they asked something. */
+export const answerNowLeadsAlone = (view: LiveViewState) =>
+  helpsNow(view) && isAsked(view);
 
 /**
  * The questions of the chat, those still on their way included. One on its way

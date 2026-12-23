@@ -105,8 +105,6 @@ export interface LiveProviderStatus {
   readonly maskedKey: string | null;
   /** Set by an environment variable, so it cannot be removed here. */
   readonly fromEnvironment: boolean;
-  /** Models the catalog lists for it. */
-  readonly models: number;
 }
 
 export const LiveConnectProviderSchema = z.object({

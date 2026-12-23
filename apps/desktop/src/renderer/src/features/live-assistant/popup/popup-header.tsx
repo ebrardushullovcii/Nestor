@@ -6,7 +6,8 @@ import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { CallDot } from "../session/call-dot";
-import { callStatus } from "../session/hearing";
+import { callStatus, saidByStatus } from "../session/hearing";
+import { useHearingProblem } from "../session/hearing-notice";
 import { useLiveValue } from "../state/live-store";
 import { dragRegion } from "./popup-view";
 import { RecentTranscript } from "./recent-transcript";
@@ -14,6 +15,12 @@ import { RecentTranscript } from "./recent-transcript";
 /** The call's name, and whether Nestor is listening: press that to read the last lines. */
 export function PopupHeader({ title }: { title: string }) {
   const status = useLiveValue(callStatus);
+  const problem = useHearingProblem();
+  /** What the status has no room for, and nothing else says. */
+  const more =
+    problem && saidByStatus(problem)
+      ? (("reason" in problem && problem.reason) || problem.message) + " · "
+      : "";
   const [open, setOpen] = useState(false);
   const Chevron = open ? ChevronUp : ChevronDown;
   return (
@@ -30,7 +37,9 @@ export function PopupHeader({ title }: { title: string }) {
             </h1>
           </HintTip>
           <HintTip
-            content={open ? "Hide the transcript" : "Read the latest lines"}
+            content={
+              open ? "Hide the transcript" : more + "Read the latest lines"
+            }
             align="end"
           >
             <Popover.Trigger asChild>

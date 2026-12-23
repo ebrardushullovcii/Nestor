@@ -1,7 +1,9 @@
 import type { LiveTranscriptLine, LiveTurn } from "@nestor/contracts";
+import type { ReactNode } from "react";
 import { ChatQuestion } from "./chat-parts";
 import { CopyMessage } from "./copy-message";
 import { ADDED, askedAt, askedBy, heardLabel } from "./asked-by";
+import { useAddedWords } from "./current-question";
 import { HeardQuestion } from "./heard-question";
 import { TurnImages } from "./turn-images";
 import { SightFix } from "../meeting/sight-fix";
@@ -53,43 +55,61 @@ function MissingPicture({ turn, review }: { turn: LiveTurn; review: boolean }) {
   );
 }
 
-/** The question above an answer: the person's bubble, or what was heard. */
-export function TurnQuestion(props: {
+interface QuestionProps {
   turn: LiveTurn;
   line?: LiveTranscriptLine | undefined;
   interviewer: boolean;
   review?: boolean;
-}) {
+}
+
+/** What was heard, or what the person made of it. */
+function HeardTurn(
+  props: QuestionProps & { text: string; children: ReactNode },
+) {
+  const { turn, text, review = false } = props;
+  const edited = turn.sentAs === "edited";
+  const adds = turn.update && !edited;
+  const added = useAddedWords(
+    { text, update: adds && !review },
+    turn.createdAt,
+  );
+  return (
+    <HeardQuestion
+      label={
+        askedBy(turn) === "heard"
+          ? heardLabel(props.line, props.interviewer)
+          : "Question in this call"
+      }
+      note={edited ? "edited" : adds ? ADDED : undefined}
+      at={askedAt(turn, props.line)}
+      text={text}
+      added={added}
+      aside={<CopyMessage text={text} kind="question" reveal />}
+    >
+      {review && edited && turn.heard ? (
+        <p className="text-xs">They said: {turn.heard}</p>
+      ) : null}
+      {props.children}
+      <MissingPicture turn={turn} review={review} />
+    </HeardQuestion>
+  );
+}
+
+/** The question above an answer: the person's bubble, or what was heard. */
+export function TurnQuestion(props: QuestionProps) {
   const { turn, review = false } = props;
   const text = turn.question || turn.heard || "";
-  const by = askedBy(turn);
   const pictures = <Pictures turn={turn} review={review} />;
-  if (by === "you")
+  if (askedBy(turn) === "you")
     return (
       <div className="grid gap-1.5">
         {text ? <ChatQuestion text={text} /> : null}
         {pictures}
       </div>
     );
-  const edited = turn.sentAs === "edited";
-  const note = edited ? "edited" : turn.update ? ADDED : undefined;
   return (
-    <HeardQuestion
-      label={
-        by === "heard"
-          ? heardLabel(props.line, props.interviewer)
-          : "Question in this call"
-      }
-      note={note}
-      at={askedAt(turn, props.line)}
-      text={text}
-      aside={<CopyMessage text={text} kind="question" reveal />}
-    >
-      {review && edited && turn.heard ? (
-        <p className="text-xs">They said: {turn.heard}</p>
-      ) : null}
+    <HeardTurn {...props} text={text}>
       {pictures}
-      <MissingPicture turn={turn} review={review} />
-    </HeardQuestion>
+    </HeardTurn>
   );
 }

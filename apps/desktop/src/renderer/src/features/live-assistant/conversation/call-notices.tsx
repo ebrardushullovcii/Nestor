@@ -1,5 +1,6 @@
 import { MeetingBar } from "../meeting/meeting-bar";
 import { ShortcutNotice } from "../popup/shortcut-notice";
+import { saidByStatus } from "../session/hearing";
 import { HearingNotice, useHearingProblem } from "../session/hearing-notice";
 import { SetupNeeded, useSetupNeeded } from "../settings/setup-needed";
 
@@ -14,8 +15,9 @@ export function CallNotices(props: {
 }) {
   const { waiting, told } = props;
   const unheard = useHearingProblem();
-  const soundProblem = !!unheard && unheard.state !== "quiet";
-  const setup = !!useSetupNeeded() && unheard?.state !== "lost";
+  const soundProblem = !!unheard && !saidByStatus(unheard);
+  const lost = unheard?.state === "refused" || unheard?.state === "lost";
+  const setup = !!useSetupNeeded() && !lost;
   return (
     <>
       {setup ? <SetupNeeded /> : <HearingNotice />}

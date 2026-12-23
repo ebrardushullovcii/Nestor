@@ -16,6 +16,8 @@ export interface QuestionRoom {
 
 /** A question of a few lines: its label, three lines and its buttons. */
 const QUESTION = 148;
+/** The least of one that isn't brief: its label, a line and its buttons. */
+const SHORTEST = 96;
 /** The least there always is of the answers. */
 const ANSWERS = 48;
 
@@ -35,9 +37,9 @@ function share(both: number, answer?: HTMLElement | null): QuestionRoom {
 const same = (a: QuestionRoom, b: QuestionRoom) =>
   a.brief === b.brief && a.tall === b.tall && a.opened === b.opened;
 
-/** Two questions wait: each gets half. */
+/** Two questions wait: each gets half, or a line when that is too little. */
 export const halved = (room: QuestionRoom): QuestionRoom => ({
-  brief: room.brief,
+  brief: room.brief || room.opened / 2 < SHORTEST,
   tall: room.tall / 2,
   opened: room.opened / 2,
 });

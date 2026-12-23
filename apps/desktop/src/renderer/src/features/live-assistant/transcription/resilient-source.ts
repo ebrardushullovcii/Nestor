@@ -22,7 +22,7 @@ export function resilientSource(plan: Plan) {
     current = undefined;
     if (denied) retries = 0;
     if (finishing) return;
-    const state = denied ? "lost" : "reconnecting";
+    const state = denied ? "refused" : "reconnecting";
     plan.failed({ state, message: reason.slice(0, 500) });
     if (denied) return;
     // A closed app or an unplugged headset may be back at any moment, and

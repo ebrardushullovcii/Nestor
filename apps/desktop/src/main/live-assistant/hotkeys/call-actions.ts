@@ -58,7 +58,8 @@ const ACTIONS: Record<
 };
 
 const WORST_FIRST: readonly LiveSoundState[] = [
-  ...(["lost", "reconnecting", "stopped", "unread", "muted"] as const),
+  ...(["refused", "lost", "reconnecting", "stopped"] as const),
+  ...(["unread", "muted"] as const),
   ...(["behind", "starting", "silent", "quiet"] as const),
 ];
 /** The worst of both sides and the captions. */

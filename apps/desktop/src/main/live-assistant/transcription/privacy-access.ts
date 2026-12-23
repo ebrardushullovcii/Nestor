@@ -17,7 +17,10 @@ const LOOKS = 600;
 
 /** What this computer lets Nestor hear and see, the same in every window. */
 export function createPrivacyAccess(
-  core: Pick<LiveAssistant, "getState" | "updateSettings" | "retrySound">,
+  core: Pick<
+    LiveAssistant,
+    "getState" | "updateSettings" | "retrySound" | "subscribe"
+  >,
   tell: (access: LivePrivacyAccess) => void,
 ) {
   const screen = () => {
@@ -43,12 +46,18 @@ export function createPrivacyAccess(
     for (const page of ["microphone", "screen"] as const) {
       const allowed = last[page] === "granted" && before[page] !== "granted";
       const speaker = HEARS[page];
-      if (allowed && sound?.[speaker].problem?.state === "lost")
+      const { state } = sound?.[speaker].problem ?? {};
+      if (allowed && (state === "refused" || state === "lost"))
         core.retrySound(speaker);
     }
   };
   // The person comes back from the computer's question or its settings.
   app.on("browser-window-focus", check);
+  // It can be taken away during a call, which nothing but the missing sound tells.
+  const unsubscribe = core.subscribe((event) => {
+    if (event.type !== "sound") return;
+    if (event.sound.me.problem ?? event.sound.them.problem) check();
+  });
   return {
     read,
     check,
@@ -70,6 +79,7 @@ export function createPrivacyAccess(
     },
     close() {
       clearInterval(looking);
+      unsubscribe();
       app.off("browser-window-focus", check);
     },
   };

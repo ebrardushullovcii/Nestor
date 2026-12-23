@@ -29,11 +29,10 @@ export const PROVIDER_NOTE =
 const KNOWN = ["openai", "anthropic", "google"];
 
 function statusLine(item: LiveProviderStatus, inUse: boolean) {
-  const models = item.models ? ` · ${item.models} models` : "";
-  if (!item.connected) return `Not connected${models}`;
+  if (!item.connected) return "Not connected";
   if (item.fromEnvironment)
-    return `${inUse ? "In use · key" : "Key"} from environment${models}`;
-  return `${inUse ? "In use" : "Connected"} · ${item.maskedKey ?? "key saved"}${models}`;
+    return `${inUse ? "In use · key" : "Key"} from environment`;
+  return `${inUse ? "In use" : "Connected"} · ${item.maskedKey ?? "key saved"}`;
 }
 
 /** Paste a key; the provider checks it before it is saved. */
@@ -153,11 +152,11 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
       {/* In the popup the buttons go below before they squeeze the name. */}
       <ItemContent className="min-w-32">
         <ItemTitle>{item.label}</ItemTitle>
-        <ItemDescription>
+        <ItemDescription className="line-clamp-none">
           {statusLine(item, item.providerId === state.inUse)}
         </ItemDescription>
       </ItemContent>
-      <ItemActions className="ms-auto">
+      <ItemActions className="ms-auto flex-wrap justify-end">
         <KeyActions
           item={item}
           state={state}
