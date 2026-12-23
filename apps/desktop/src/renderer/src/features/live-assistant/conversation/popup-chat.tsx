@@ -6,6 +6,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@renderer/components/ui/message-scroller";
+import { cn } from "@renderer/lib/utils";
 import type {
   LiveComingAnswer,
   LiveSuggestion,
@@ -164,12 +165,8 @@ function Waiting(props: {
   );
 }
 
-export function AnswerChat(props: {
-  /** The meeting's reason that the notice above has. */
-  told: string | undefined;
-}) {
-  const mode = useLiveValue((view) => view.settings.questions.mode);
-  const shown = useShownTurns();
+/** What waits below the answers, and what of it went by among them. */
+function useWaiting(shown: ReturnType<typeof useShownTurns>) {
   const suggestions = shown?.suggestions;
   const inUse = useQuestionInUse();
   const { editing, held } = inUse;
@@ -179,14 +176,33 @@ export function AnswerChat(props: {
     const list = suggestions ?? [];
     return [list.filter(stays), list.filter((entry) => !stays(entry))];
   }, [suggestions, editing, held]);
+  // Heard only, without a card.
+  const heard = !!useLiveValue(showsAlone);
+  const above = !!shown?.turns.length || passed.length > 0;
+  const asked = heard || waits.length > 0;
+  return {
+    inUse,
+    waits,
+    passed,
+    empty: !above && !asked,
+    alone: !above && asked,
+  };
+}
+
+export function AnswerChat(props: {
+  /** The meeting's reason that the notice above has. */
+  told: string | undefined;
+}) {
+  const mode = useLiveValue((view) => view.settings.questions.mode);
+  const shown = useShownTurns();
+  const { inUse, waits, passed, empty, alone } = useWaiting(shown);
   const ending = !!useLiveValue((view) => view.ending);
   const list = useRef<HTMLDivElement>(null);
   const waiting = useRef<HTMLDivElement>(null);
   const newest = shown?.turns.findLast((turn) => turn.status !== "skipped");
-  const room = useQuestionRoom(list, waiting, newest);
+  const room = useQuestionRoom({ list, waiting, newest, alone });
   if (!shown || !mode) return null;
   const { turns, onTheirWay, replaced } = shown;
-  const empty = !turns.length && !shown.suggestions.length;
   return (
     <>
       {ending ? null : (
@@ -197,7 +213,10 @@ export function AnswerChat(props: {
         {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}
         <section
           aria-label="Answer chat"
-          className="relative -mr-2 min-h-12 flex-1 popup-short:popup-picking:min-h-6"
+          className={cn(
+            "relative -mr-2 flex-1 popup-short:popup-picking:min-h-6",
+            alone ? "min-h-0" : "min-h-12",
+          )}
         >
           <AnswerList
             list={list}

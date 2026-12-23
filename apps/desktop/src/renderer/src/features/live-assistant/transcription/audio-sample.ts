@@ -6,6 +6,8 @@ export type AudioTestProgress = {
   level?: number;
   done?: boolean;
   error?: boolean;
+  /** Why no sound came: the source was refused, or it only stayed silent. */
+  unheard?: "refused" | "silent";
 };
 
 function inputLevel(frame: Int16Array) {
@@ -67,18 +69,23 @@ export function sampleAudio(
   let stopped = false;
   let processing = false;
   const timer = setTimeout(
-    () => fail("No audio received. Check permission and the selected source."),
+    () =>
+      fail(
+        "No audio received. Check permission and the selected source.",
+        "silent",
+      ),
     12000,
   );
-  function fail(message: string) {
+  function fail(message: string, unheard?: AudioTestProgress["unheard"]) {
     if (stopped) return;
     stop();
-    update({ message, error: true, done: true });
+    update({ message, error: true, done: true, ...(unheard && { unheard }) });
   }
   async function recognize() {
     // A live device can deliver pure digital silence when hardware-muted.
     // Skip a potentially expensive cold model start only for an all-zero test.
-    if (!samples.some((sample) => sample !== 0)) return fail(noSignal(speaker));
+    if (!samples.some((sample) => sample !== 0))
+      return fail(noSignal(speaker), "silent");
     release();
     clearTimeout(timer);
     processing = true;
@@ -96,7 +103,8 @@ export function sampleAudio(
     sessionId: null,
     microphoneId: capture.microphoneId,
     applicationId: capture.application?.id ?? null,
-    report: (_speaker, message) => fail(message),
+    report: (_speaker, message, denied) =>
+      fail(message, denied ? "refused" : undefined),
     async send(chunk) {
       if (stopped || size >= samples.length) return;
       const frame = new Int16Array(

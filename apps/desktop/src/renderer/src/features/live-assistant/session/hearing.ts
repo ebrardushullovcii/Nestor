@@ -101,14 +101,18 @@ type Hearing = Pick<LiveViewState, "settings"> & {
   [K in "sound" | "access"]?: LiveViewState[K] | undefined;
 };
 
+/** The computer's settings refuse this side. A browser tab doesn't need them. */
+export function isKeptOut(view: Hearing, speaker: LiveSpeaker) {
+  const { application } = view.settings.capture;
+  const fromTab = speaker === "them" && application?.id === LIVE_TAB_AUDIO.id;
+  return !fromTab && isRefused(view.access?.[PRIVACY_PAGE[speaker]]);
+}
+
 /** The source can say it was refused, or only stay silent while the computer's settings say so. */
 function problemOf(view: Hearing, speaker: LiveSpeaker) {
   const problem = view.sound?.[speaker].problem;
   if (!problem || problem.state === "unread") return problem;
-  const { application } = view.settings.capture;
-  const fromTab = speaker === "them" && application?.id === LIVE_TAB_AUDIO.id;
-  const keptOut = !fromTab && isRefused(view.access?.[PRIVACY_PAGE[speaker]]);
-  return keptOut || problem.state === "refused"
+  return isKeptOut(view, speaker) || problem.state === "refused"
     ? ({ state: "refused", message: KEPT_OUT[speaker] } as const)
     : problem;
 }
