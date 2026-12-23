@@ -18,6 +18,7 @@ import {
   type JobStore,
 } from "./job-store";
 import { OWN_SEND_REPORT_UNDONE_SUMMARY } from "./own-send-report";
+import { createResumeStore } from "./resumes";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -1061,6 +1062,37 @@ it("is not offered once the mailbox check found the employer's receipt", () => {
     reason: "employer_replied",
   });
   expect(applications.getApplication(app.id)?.state).toBe("submitted");
+});
+
+it("gives a draft that still waited to be rewritten its wait back", () => {
+  const run = running();
+  const { store, applications, app, jobId } = run;
+  couldNotApply(run);
+  // The person changed their profile, so this draft is out of date and
+  // queued to be written again.
+  store
+    .sql(
+      "UPDATE resumes SET level = 'tailored', state = 'queued', draft_json = '{}', updated_at = 77 WHERE job_id = ?",
+    )
+    .run(jobId);
+  const resume = () =>
+    store.sql("SELECT state, updated_at FROM resumes WHERE job_id = ?").get(jobId);
+  const applyTakes = () =>
+    [...createResumeStore(store).applyReadyIds([jobId])];
+  expect(applyTakes()).toEqual([]);
+
+  applications.reportSendByPerson(app.id, ownSend(app));
+  // A sent job needs no rewrite.
+  expect(resume()).toMatchObject({ state: "ready" });
+  expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
+  expect(resume()).toMatchObject({ state: "queued", updated_at: 77 });
+  expect(applyTakes()).toEqual([]);
+
+  // One written since the report is current, and stands.
+  applications.reportSendByPerson(app.id, ownSend(app));
+  store.sql("UPDATE resumes SET updated_at = 99 WHERE job_id = ?").run(jobId);
+  expect(applications.undoOwnSendReport(app.id)).toEqual({ undone: true });
+  expect(resume()).toMatchObject({ state: "ready", updated_at: 99 });
 });
 
 it("stands aside once the row has moved on from the report", () => {

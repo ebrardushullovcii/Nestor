@@ -105,6 +105,8 @@ interface Case {
   trackerStatus?: string;
   archived?: boolean;
   sitePaused?: boolean;
+  /** Its form has answers in it, as a run that got that far leaves it. */
+  filledForm?: boolean;
   lane: ApplicationLane;
   reason: ApplicationReason;
 }
@@ -202,6 +204,7 @@ const CASES: Case[] = [
   { name: "paused by a site limit before starting", state: "stopped", sitePaused: true, error: 'Paused by site application quota on jobs.example: "Weekly limit" (reset time unknown).', lane: "not_sent", reason: "paused_by_site_limit" },
   { name: "the model declined", state: "stopped", error: "Declined: the posting requires on-site work.", lane: "not_sent", reason: "stopped" },
   { name: "archived after stopping", state: "stopped", error: "Declined.", archived: true, lane: "not_sent", reason: "stopped" },
+  { name: "declined before the state was saved, with a line break before the sentence", state: "ready", filledForm: true, error: "\n\tThe model finished without sending: it asks for a licence.\r\n", lane: "not_sent", reason: "declined" },
 ];
 
 const at = (minute: number) =>
@@ -394,6 +397,11 @@ function seed(store: JobStore, cases: readonly Case[]) {
       sql(
         `INSERT INTO application_details (application_id, attempt, resume_artifact_json, profile_digest, access_recheck)
          VALUES (?, 1, '{}', '', 2)`,
+      ).run(jobId);
+    if (entry.filledForm)
+      sql(
+        `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+         VALUES (?, 1, '{}', '{}', '{"answers":[{}]}', '')`,
       ).run(jobId);
     if (entry.receiptCheck)
       sql(
@@ -896,6 +904,7 @@ it("offers Send only for a filled form waiting to be sent", () => {
     "the listing closed under a filled form: closed",
     // The decline is what ended it, so it still reads as declined.
     "a legacy ready row that declined, its listing closed since: declined",
+    "declined before the state was saved, with a line break before the sentence: declined",
   ]);
   // The lists of forms to send hold the one form, and nothing else.
   expect(jobIdsInLanes(store.sql, ["ready"])).toEqual([
@@ -1087,8 +1096,9 @@ it("names an ended application on its Shortlisted row exactly when the list file
 });
 
 it("keeps an archived application out of Shortlisted and Home", () => {
-  // Two approved jobs. Apply could not finish one; the other's posting was
-  // found closed. Each shows on Shortlisted until the person archives it.
+  // Two jobs. Apply could not finish one, and its failure shows on
+  // Shortlisted until the person archives it. The other's posting was found
+  // closed, which stays true of the job after its application is archived.
   const store = open([
     { name: "could not apply", stage: "resume", state: "failed", error: "The page did not load.", resume: { level: "tailored", state: "ready", approved: true }, lane: "not_sent", reason: "failed" },
     { name: "posting closed", stage: "shortlisted", state: "stopped", closed: true, lane: "not_sent", reason: "closed" },
@@ -1125,13 +1135,14 @@ it("keeps an archived application out of Shortlisted and Home", () => {
   ).toEqual([{ job_id: 1 }, { job_id: 2 }]);
   const archived = read();
   expect(archived.approvedCounts.apply_failed).toBeUndefined();
-  // Each job reads by its resume again: approved, and to review.
+  // The failed one reads by its resume again.
   expect(archived.approvedCounts).toMatchObject({ approved_ready: 1 });
   expect(archived).toMatchObject({
     failedFilter: 0,
-    rows: [],
+    // Still closed, so its pane offers no new application there.
+    rows: [[2, "closed"]],
     homeFailures: 0,
-    toReview: 1,
+    toReview: 0,
     // Archiving an application never moves its job.
     stages: before.stages,
   });

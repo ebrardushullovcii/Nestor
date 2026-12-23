@@ -610,7 +610,9 @@ function readUnlistedPage(
   const body = readListingHtml(page.html, "");
   // The placeholder is often a sibling of the list's own section, so the
   // whole page is read for it, not only the part that holds the list.
-  const shown = cleanTextForRead(page);
+  // What a browser rendered is the answer even when it is nothing: the
+  // markup can still hold words that are not shown.
+  const shown = page.visibleText ?? readCleanPageText(page.html);
   const settled =
     Boolean(body.text) &&
     (lane === "browser" || !body.renderSuggested) &&

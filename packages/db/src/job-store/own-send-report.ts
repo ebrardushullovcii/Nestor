@@ -34,6 +34,12 @@ interface Before {
   application: Cells;
   details: Cells | null;
   resumeArchive: Cells[];
+  /**
+   * The job's resume when the report was made. A confirmed send calls a
+   * draft that still waits to be rewritten ready, since it is not needed
+   * any more. Absent on a report kept by an earlier build.
+   */
+  resume?: Cells | null;
   job: Cells;
   tracker: Cells | null;
   /** The newest tracker event when the report was made. */
@@ -227,6 +233,10 @@ export function beginOwnSendReport(
     resumeArchive: sql(
       "SELECT * FROM application_resume_archive WHERE application_id = ? ORDER BY attempt",
     ).all(id) as Cells[],
+    resume:
+      (sql(
+        "SELECT state, error, updated_at FROM resumes WHERE job_id = ?",
+      ).get(jobId) as Cells | undefined) ?? null,
     job,
     tracker:
       (sql("SELECT * FROM tracker WHERE job_id = ?").get(jobId) as
@@ -381,6 +391,7 @@ export function undoOwnSendReport(
     // (a send taken back returns its job to Shortlisted; a moved job ends
     // Daily's ownership). Write both until both hold what was saved.
     const restoreJob = job.stage === "applied";
+    let resumeWaits = false;
     const settled = () =>
       (!restoreJob || holds(store, "jobs", "id", jobId, before.job)) &&
       holds(store, "applications", "id", id, before.application);
@@ -432,6 +443,18 @@ export function undoOwnSendReport(
         before.tracker,
         TRACKER_COLUMNS,
       );
+    // The report called a draft that was still to be rewritten ready. It
+    // waits for that again, or Apply could take the outdated one. One
+    // written or changed since stands.
+    const { resume } = before;
+    if (resume && (resume.state === "queued" || resume.state === "writing"))
+      resumeWaits =
+        sql(`UPDATE resumes SET state = 'queued', error = ?
+          WHERE job_id = ? AND state = 'ready' AND updated_at = ?`).run(
+          resume.error ?? null,
+          jobId,
+          resume.updated_at ?? 0,
+        ).changes > 0;
     // Last, once the row and its job stand as they did: a row that waits
     // again has its unanswered items open again, whichever report or other
     // change closed them, and Needs you decides which open item each joins.
@@ -479,6 +502,13 @@ export function undoOwnSendReport(
       store.notify({
         cause: "stage",
         stages: [job.stage, restored.stage],
+        ids: [jobId],
+        searchId: null,
+      });
+    if (resumeWaits)
+      store.notify({
+        cause: "resume",
+        stages: [restored.stage],
         ids: [jobId],
         searchId: null,
       });

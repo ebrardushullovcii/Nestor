@@ -102,18 +102,25 @@ export function useApplicationWork(jobId: number | null) {
   latest.current = jobId;
   const dirtyWhileHidden = useRef(false);
   const onShownChange = useRef<(() => void) | null>(null);
+  // Reads can overlap and finish out of order. Each is numbered, and one that
+  // lands after a newer one is dropped.
+  const asked = useRef(0);
+  const shown = useRef(0);
 
   const load = useCallback(async () => {
     const id = latest.current;
     dirtyWhileHidden.current = false;
     if (id === null) return;
+    const read = ++asked.current;
     const [row] = await window.nestor.jobFinder.applicationsForJobs({
       jobIds: [id],
     });
     const next = row
       ? await window.nestor.jobFinder.getApplicationDetails({ id: row.id })
       : null;
-    if (latest.current === id) setDetails(next);
+    if (latest.current !== id || read < shown.current) return;
+    shown.current = read;
+    setDetails(next);
   }, []);
 
   useEffect(() => {

@@ -147,9 +147,11 @@ function shortlistStatusOfApplication(reason: ApplicationReason): string | null 
  * No application of this job is in play: it has none, or the person
  * archived it. An archived application shows in the Archived view and
  * nowhere else, so Shortlisted reads the job by its resume. The job stays
- * where it is.
+ * where it is. A posting Apply found closed is the exception: archiving the
+ * application does not reopen it, so the job still says so.
  */
-const NO_APPLICATION_IN_PLAY = "(t.job_id IS NULL OR t.archived_at IS NOT NULL)";
+const NO_APPLICATION_IN_PLAY =
+  "(t.job_id IS NULL OR (t.archived_at IS NOT NULL AND a.posting_closed IS NOT 1))";
 
 /** What the application says, from its `reason` (an SQL expression; null when none is in play). */
 const applicationHalf = (reason: string) => `CASE ${reason}

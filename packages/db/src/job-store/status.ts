@@ -127,8 +127,15 @@ export const APPLICATION_AWAITS_AI = `(a.state = 'failed' AND a.disposition IS N
  * matching lives here and nowhere else. A stored reason code replaces it later.
  */
 
+/**
+ * A recorded sentence without the white space around it, line breaks
+ * included. SQLite's own trim takes off spaces only.
+ */
+const sentence = (expr: string) =>
+  `trim(coalesce(${expr}, ''), char(9, 10, 11, 12, 13, 32, 160))`;
+
 const DECLINED_TEXT_SQL = (expr: string) =>
-  `(lower(trim(coalesce(${expr}, ''))) LIKE 'did not apply%' OR lower(trim(coalesce(${expr}, ''))) LIKE 'the model finished without sending%')`;
+  `(lower(${sentence(expr)}) LIKE 'did not apply%' OR lower(${sentence(expr)}) LIKE 'the model finished without sending%')`;
 
 const HAS_FILLED_REVIEW_SQL = `(
   d.execution_json IS NOT NULL
@@ -158,7 +165,7 @@ const UNFILLED_DECLINED_READY = `(
         WHERE d.application_id = a.id AND ${HAS_FILLED_REVIEW_SQL}
       )
       AND (
-        trim(coalesce(a.error, '')) <> ''
+        ${sentence("a.error")} <> ''
         OR EXISTS (
           SELECT 1 FROM application_details d
           WHERE d.application_id = a.id
@@ -210,7 +217,7 @@ const SENT = [
  * (`CAN_QUEUE_BULK_APPLICATION`), so a status never differs from the action
  * beside it over a trailing space.
  */
-const RECORDED_SENTENCE = "trim(a.error)";
+const RECORDED_SENTENCE = sentence("a.error");
 
 /** Why a stopped application (alias `a`) stopped. */
 const STOPPED_REASON = `CASE
@@ -363,12 +370,17 @@ const LIVE_REASONS = reasonsOfLanes(LIVE_LANES);
 
 /**
  * A status row (alias given) that is live in one of these lanes, or whose
- * posting Apply found closed. An archived application is neither: it is in
- * the Archived view and nowhere else. The reason is asked for once, so the
- * rule is worked out once for the row however many reasons it is held to.
+ * posting Apply found closed. An archived application is not live. A closed
+ * posting stays closed though: that is about the job, and archiving its
+ * application must not offer to apply there again. The reason is asked for
+ * once, so the rule is worked out once for the row however many reasons it
+ * is held to.
  */
 const openOrClosed = (alias: string, lanes: readonly ApplicationLane[]) =>
-  `(${alias}.archived = 0 AND ${alias}.reason IN ('closed', ${reasonsOfLanes(lanes)}))`;
+  `CASE ${alias}.reason WHEN 'closed' THEN 1 ${applicationReasonValues
+    .filter((reason) => lanes.includes(laneOfReason(reason)))
+    .map((reason) => `WHEN ${quote(reason)} THEN ${alias}.archived = 0`)
+    .join(" ")} ELSE 0 END`;
 
 /**
  * `application_status`: one row per job that has an application.

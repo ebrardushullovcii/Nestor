@@ -935,7 +935,8 @@ export function createResumeStore(store: JobStore): ResumeStore {
         `WITH page AS MATERIALIZED (
            SELECT a.id AS id, s.reason AS reason
            FROM applications a JOIN ${APPLICATION_STATUS_VIEW} s ON s.job_id = a.job_id
-           WHERE a.job_id IN (SELECT value FROM json_each(?)) AND s.archived = 0
+           WHERE a.job_id IN (SELECT value FROM json_each(?))
+             AND (s.archived = 0 OR a.posting_closed = 1)
          )
          SELECT a.job_id, a.id, page.reason, a.error, a.updated_at,
            (j.stage_at > a.updated_at OR COALESCE(r.approved_at, 0) > a.updated_at) AS superseded,
