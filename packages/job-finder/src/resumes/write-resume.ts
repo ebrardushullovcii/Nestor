@@ -407,7 +407,11 @@ async function writeJobResume(
   // language. Whole-document translation would change unrelated wording.
   if (
     !written.revision &&
-    hasUntranslatedResumeSourceProse(finalDraft, profile)
+    hasUntranslatedResumeSourceProse(
+      finalDraft,
+      profile,
+      written.languagePresentation?.savedLanguage,
+    )
   ) {
     localized = await writeResumeLanguage({
       aiClient: deps.aiClient,

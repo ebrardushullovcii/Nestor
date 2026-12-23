@@ -19,6 +19,8 @@ import type {
   DraftJobCoverLetterResult,
   OpenApplicationResult,
   ReportApplicationSendInput,
+  OwnSendReport,
+  UndoOwnSendReportResult,
   ResolveUncertainSendInput,
   ReopenConfirmedSendInput,
   ReopenConfirmedSendResult,
@@ -167,6 +169,12 @@ declare global {
         reportApplicationSend: (
           input: ReportApplicationSendInput,
         ) => Promise<boolean>;
+        /** Whether the person's own "sent" report can still be taken back. */
+        ownSendReport: (input: ApplicationTarget) => Promise<OwnSendReport>;
+        /** Takes that report back; the application returns to where it was. */
+        undoOwnSendReport: (
+          input: ApplicationTarget,
+        ) => Promise<UndoOwnSendReportResult>;
         stopApplication: (input: ApplicationTarget) => Promise<boolean>;
         resolveUncertainSend: (
           input: ResolveUncertainSendInput,

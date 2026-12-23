@@ -4,6 +4,9 @@ import {
   ApplyJobsQueueResultSchema,
   ApplicationTargetSchema,
   DEFAULT_APPLICATION_APPLY_MODE,
+  applicationSendNeedsSettling,
+  describeApplicationStatus,
+  nestorIsSettlingSend,
   type ApplicationCommandOutputs,
   type ApplicationAutomationMode,
   type ApplyJobsResult,
@@ -56,12 +59,19 @@ export function assistantApplicationCommands() {
           : "The application had already moved on; nothing was stopped.",
         data: { stopped },
       }),
-      get_application_details: (value) => ({
-        summary: value
-          ? `${value.application.title}: ${value.application.state}.`
-          : "That application no longer exists.",
-        data: value,
-      }),
+      // Where it stands, in the words every screen uses: the stored state
+      // alone would call a legacy declined application "ready".
+      get_application_details: (value) => {
+        if (!value)
+          return { summary: "That application no longer exists.", data: value };
+        const { label, hint } = describeApplicationStatus(
+          value.application.status,
+        );
+        return {
+          summary: `${value.application.title}: ${label}. ${hint}`,
+          data: value,
+        };
+      },
     },
   }).map((tool) => {
     if (tool.name === "apply_to_jobs")
@@ -141,10 +151,8 @@ export function assistantApplicationCommands() {
                 { jobIds: picked.slice(offset, offset + 200) },
               );
               for (const row of rows) {
-                if (
-                  ["queued", "running", "submitting"].includes(row.state) ||
-                  (row.state === "uncertain" && row.receiptCheckPending)
-                ) {
+                // Apply has it: the same lane every screen calls working.
+                if (row.status.lane === "working") {
                   activeRows.push(row);
                   activeJobIds.add(row.jobId);
                 }
@@ -290,13 +298,17 @@ export function assistantApplicationCommands() {
             "get_application_details",
             target,
           );
+          // What happened, read from where the application now stands.
+          const status = details?.application.status;
           return {
             summary: sent
               ? "The site confirmed the application was sent."
-              : details?.application.state === "submitted"
-                ? "The site already confirmed this application. It was not sent again."
-                : details?.application.state === "uncertain"
-                  ? "Sending was not confirmed. Check the application details before doing anything else."
+              : status?.lane === "sent"
+                ? "This application is already recorded as sent. It was not sent again."
+                : status &&
+                    (applicationSendNeedsSettling(status) ||
+                      nestorIsSettlingSend(status))
+                  ? `Sending was not confirmed. ${describeApplicationStatus(status).hint}`
                   : details?.application.error
                     ? `Not sent: ${details.application.error}`
                     : "The application was not sent. Check its current work state before trying again.",

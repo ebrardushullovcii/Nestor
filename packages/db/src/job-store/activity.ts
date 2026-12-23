@@ -4,7 +4,7 @@ import type {
   ActivityMove,
   ActivityResume,
   ActivitySearch,
-  ApplicationWorkState,
+  ApplicationReason,
   JobStage,
   ResumeLevel,
   ResumeState,
@@ -17,12 +17,17 @@ import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { STILL_FROM_MOVE } from "./job-moves";
 import { resumeStatusDetail } from "./resumes";
-import {
-  APPLICATION_AWAITS_AI,
-  APPLICATION_AWAITS_APPROVAL,
-} from "./shortlist-status";
-import { RECEIPT_CHECK_AT, RECEIPT_CHECK_PENDING } from "./application-schema";
+import { RECEIPT_CHECK_AT } from "./application-schema";
 import { modelWaitFor } from "./application-model-waits";
+import { fixedPlan } from "./statements";
+import {
+  APPLICATION_MAY_BE_WORKING,
+  APPLICATION_STATUS_VIEW,
+  APPLY_WORK_REASONS,
+  UNSENT_UNARCHIVED_STATUS,
+  applicationStatusFrom,
+  reasonsOfLanes,
+} from "./status";
 
 /** Finished work stays in Activity this long. */
 const FINISHED_FOR_MS = 86_400_000;
@@ -31,11 +36,24 @@ const stores = new WeakMap<JobStore, ActivityStore>();
 
 // A pending check survives shutdown. Only the live operation can tell us
 // whether a worker is checking it now, including during an access retry.
-const CHECK_RUNNING = `(${RECEIPT_CHECK_PENDING} AND a.id IN (SELECT value FROM json_each(?1)))`;
-// Refusals keep a failed attempt in the store until access recovers. They
-// still belong to the queue, even beyond the last day of finished work.
-const APPLY_WAITING = `((a.state = 'queued' AND NOT (${APPLICATION_AWAITS_APPROVAL}))
-  OR ${RECEIPT_CHECK_PENDING} OR ${APPLICATION_AWAITS_AI})`;
+const CHECK_RUNNING = `(c.reason = 'checking_send' AND c.id IN (SELECT value FROM json_each(?1)))`;
+// Every application Apply may be working on, each with its status read
+// once: the rows are set down first, so counting, filtering and sorting by
+// the reason below never work the rule out again.
+const APPLY_CANDIDATES = `SELECT a.id, s.reason
+  FROM applications a JOIN ${APPLICATION_STATUS_VIEW} s ON s.application_id = a.id
+  WHERE ${APPLICATION_MAY_BE_WORKING} AND ${UNSENT_UNARCHIVED_STATUS}`;
+// Apply's work: what it fills in or sends now, what waits for its turn, a
+// send it is settling and an attempt waiting for AI access or a restart,
+// even beyond the last day of finished work. An application held by Needs
+// you, a resume approval, a failed resume or a resume still being written
+// is not Apply's work, so it is never counted or listed as such.
+const APPLY_WORK = `c.reason IN (${APPLY_WORK_REASONS})`;
+// A worker has it right now.
+const APPLY_ACTIVE = `c.reason IN ('filling', 'sending')`;
+// What finished or came to rest: sent, ready to send, a send to check, or
+// ended without sending, and a page handed to the person's own browser.
+const APPLY_SETTLED = `(c.reason IN (${reasonsOfLanes(["sent", "ready", "unconfirmed", "not_sent"])}) OR c.reason = 'own_browser')`;
 const RESUME_WAITING = `(j.stage = 'shortlisted' AND (r.state = 'queued' OR (r.state = 'failed' AND r.recoverable_read = 0
   AND CASE WHEN json_valid(r.posting_result_json)
     THEN json_extract(r.posting_result_json, '$.failure.kind') IS 'ai_access' ELSE 0 END)))`;
@@ -132,14 +150,16 @@ function openActivityStore(store: JobStore) {
       // Keep every active worker ahead of the bounded queue preview. A large
       // new selection must never push the job already in progress out of view.
       const activity = sql(
-        `WITH work AS (
+        fixedPlan(`WITH candidates AS MATERIALIZED (${APPLY_CANDIDATES}),
+        work AS (
           SELECT 'resume' AS kind, r.state = 'writing' AS active, r.error, 0 AS checking
           FROM resumes r JOIN jobs j ON j.id = r.job_id
           WHERE r.state = 'writing' OR ${RESUME_WAITING}
           UNION ALL
-          SELECT 'application', a.state IN ('running', 'submitting'), a.error, ${CHECK_RUNNING}
-          FROM applications a JOIN jobs j ON j.id=a.job_id
-          WHERE a.state IN ('running', 'submitting') OR ${APPLY_WAITING}
+          SELECT 'application', ${APPLY_ACTIVE},
+            CASE WHEN c.reason = 'waiting_for_restart' THEN ?2 END, ${CHECK_RUNNING}
+          FROM candidates c
+          WHERE ${APPLY_WORK}
         )
         SELECT COUNT(*) FILTER (WHERE kind = 'resume' AND active) AS writing,
                COUNT(*) FILTER (WHERE kind = 'resume' AND NOT active) AS queued_resumes,
@@ -147,7 +167,7 @@ function openActivityStore(store: JobStore) {
                COUNT(*) FILTER (WHERE kind = 'application' AND NOT active AND NOT checking) AS queued_applications,
                COUNT(*) FILTER (WHERE checking) AS checking,
                COUNT(*) FILTER (WHERE error = ?2) AS parked
-        FROM work`,
+        FROM work`),
       ).get(checkIds, NESTOR_REQUEST_REJECTED_MESSAGE) as {
         writing: number;
         queued_resumes: number;
@@ -201,52 +221,65 @@ function openActivityStore(store: JobStore) {
           ...(row.level === "original" ? { original: true } : {}),
         };
       });
+      // Apply's work first, whenever it began; then what finished or came to
+      // rest within the last day. Applications waiting on the person are
+      // left to Needs you, apart from a page handed to their own browser.
       const applications = (
         sql(
-          `SELECT a.id, a.attempt, a.job_id, j.title, j.company, CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END AS state, a.updated_at, a.error,
-            ${RECEIPT_CHECK_PENDING} AS receipt_check_pending, ${RECEIPT_CHECK_AT} AS receipt_check_at, ${CHECK_RUNNING} AS checking
-           FROM applications a JOIN jobs j ON j.id = a.job_id
-           WHERE a.state IN ('running', 'submitting') OR ${APPLY_WAITING}
-              OR ((a.state IN ('ready', 'submitted', 'stopped', 'failed', 'uncertain') OR a.disposition='blocked')
-                  AND a.updated_at >= ?2)
-           ORDER BY (a.state IN ('running', 'submitting') OR ${CHECK_RUNNING}) DESC,
-                    receipt_check_pending DESC, (a.state = 'queued' OR ${APPLICATION_AWAITS_AI}) DESC, a.updated_at DESC
-           LIMIT ?3`,
+          // Each arm on its own index: Apply's possible work from the
+          // application states it can be in, then the day's updates.
+          fixedPlan(`WITH candidates AS MATERIALIZED (
+             ${APPLY_CANDIDATES}
+             UNION
+             SELECT recent.id, s.reason
+             FROM applications recent JOIN ${APPLICATION_STATUS_VIEW} s ON s.application_id = recent.id
+             WHERE recent.updated_at >= ?2 AND s.archived = 0
+           )
+           SELECT a.id, a.attempt, a.job_id, j.title, j.company, c.reason, a.updated_at, a.error,
+             ${RECEIPT_CHECK_AT} AS receipt_check_at, ${CHECK_RUNNING} AS checking
+           FROM candidates c JOIN applications a ON a.id = c.id
+           JOIN jobs j ON j.id = a.job_id
+           WHERE ${APPLY_WORK} OR (a.updated_at >= ?2 AND ${APPLY_SETTLED})
+           ORDER BY (${APPLY_ACTIVE} OR ${CHECK_RUNNING}) DESC,
+                    (c.reason = 'checking_send') DESC, (${APPLY_WORK}) DESC, a.updated_at DESC
+           LIMIT ?3`),
         ).all(checkIds, since, LIMIT + activity.applying) as {
           id: number;
           attempt: number;
           job_id: number;
           title: string;
           company: string;
-          state: ApplicationWorkState;
-          receipt_check_pending: number;
+          reason: ApplicationReason;
           receipt_check_at: number | null;
           checking: number;
           updated_at: number;
           error: string | null;
         }[]
-      ).map(
-        (row): ActivityApplication => ({
+      ).map((row): ActivityApplication => {
+        const { lane, reason } = applicationStatusFrom(row.reason, false);
+        return {
           id: row.id,
           ...(row.checking ? { receiptCheckRunning: true } : {}),
-          ...(row.receipt_check_pending ? { receiptCheckPending: true } : {}),
-          ...(row.receipt_check_pending && row.receipt_check_at !== null
+          ...(reason === "checking_send" && row.receipt_check_at !== null
             ? { receiptCheckAt: toIso(row.receipt_check_at) }
             : {}),
-          ...modelWaitFor(store, {
-            id: row.id,
-            state: row.state,
-            attempt: row.attempt,
-            receiptCheckPending: row.receipt_check_pending,
-          }),
+          // Only while Apply fills in the form: sending and checks keep their own words.
+          ...(reason === "filling"
+            ? modelWaitFor(store, {
+                id: row.id,
+                state: "running",
+                attempt: row.attempt,
+              })
+            : {}),
           jobId: row.job_id,
           title: row.title,
           company: row.company,
-          state: row.state,
+          lane,
+          reason,
           at: toIso(row.updated_at),
           error: row.error,
-        }),
-      );
+        };
+      });
       const moves = (
         sql(
           `SELECT m.id, m.at, m.to_stage,

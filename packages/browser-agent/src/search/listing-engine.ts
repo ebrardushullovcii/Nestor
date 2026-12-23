@@ -590,22 +590,66 @@ export async function selectRelevantDirectories(
   }
 }
 
+/** How a board words an empty inventory, as a sentence or as a zero count. */
+const NO_OPENINGS_TEXT =
+  /\b(?:no (?:current |open |available )?(?:jobs|positions|vacancies)|(?:0|zero) (?:open )?(?:jobs|positions|vacancies))\b/iu;
+/** A placeholder the page shows while its own script is still filling it in. */
+const STILL_LOADING_TEXT = /\b(?:loading|please wait|wird geladen)\b/iu;
+
+/**
+ * What a page with no readable cards says about itself. A page ships the
+ * markup for every state it can be in: the "no open positions" line, a zero
+ * counter and the loading placeholder are all there before its script has
+ * fetched the list. Its words only count once nothing is left to load or
+ * operate, and only when they are actually shown.
+ */
+function readUnlistedPage(
+  page: { html: string; visibleText?: string },
+  lane: "http" | "browser" | undefined,
+) {
+  const body = readListingHtml(page.html, "");
+  // The placeholder is often a sibling of the list's own section, so the
+  // whole page is read for it, not only the part that holds the list.
+  // What a browser rendered is the answer even when it is nothing: the
+  // markup can still hold words that are not shown.
+  const shown = page.visibleText ?? readCleanPageText(page.html);
+  const settled =
+    Boolean(body.text) &&
+    Boolean(shown.trim()) &&
+    (lane === "browser" || !body.renderSuggested) &&
+    !STILL_LOADING_TEXT.test(body.text) &&
+    !STILL_LOADING_TEXT.test(shown) &&
+    !body.hasInteractiveContent;
+  return {
+    settled,
+    reportsNoOpenings:
+      settled &&
+      NO_OPENINGS_TEXT.test(body.text) &&
+      NO_OPENINGS_TEXT.test(shown),
+  };
+}
+
 /** Wait for actual inventory semantics, including script-rendered plain lists. */
 export function listingInventoryReady(html: string, url: string): boolean {
   // A passive check may redirect on its own. Let the browser's bounded wait
   // observe the destination before deciding that the site needs the person.
   if (blockedByCheck(html)) return false;
   const inventory = readInventoryHtml(html, url, { id: "ready", label: "" });
-  return (
+  if (
     listingSignInRequired(html) ||
     inventory.cards.length > 0 ||
     inventory.portals.length > 0 ||
     /<input\b[^>]*(?:type\s*=\s*["']search["']|(?:placeholder|aria-label)\s*=\s*["'][^"']*(?:jobs|keywords|roles))/iu.test(
       html,
-    ) ||
-    /\bno (?:current |open |available )?(?:jobs|positions|vacancies)\b/iu.test(
-      listingPageText(html),
     )
+  )
+    return true;
+  // The empty-state line can sit in the page beside its loading placeholder.
+  const text = listingPageText(html);
+  return (
+    /\bno (?:current |open |available )?(?:jobs|positions|vacancies)\b/iu.test(
+      text,
+    ) && !STILL_LOADING_TEXT.test(text)
   );
 }
 
@@ -803,6 +847,13 @@ async function collectSourceObserved(
         });
       }
   };
+  /**
+   * Pages that showed no listing and did not say they have none. Such a page
+   * is finished only when the rest of the source was read without it. When
+   * it was not, the browser has to read this very page, and a page in the log
+   * is never read again.
+   */
+  const bare: Array<() => void> = [];
   /** A page finished earlier in this search: its cards are accepted. */
   let resumed = false;
   const logged = (url: string, streamKey: string): boolean => {
@@ -954,6 +1005,14 @@ async function collectSourceObserved(
             `${parsed.unlinked} published vacancies at ${page.finalUrl} have no address of their own; browser navigation can read them from the page.`,
           );
         }
+        // Cards the reader could see but not read may be the listings.
+        // Whatever else it read here does not make the page covered.
+        if (parsed.unread) {
+          unfinished();
+          notes.push(
+            `${parsed.unread} linked ${parsed.unread === 1 ? "card" : "cards"} at ${page.finalUrl} could not be read from the page markup; browser navigation can read them from the page.`,
+          );
+        }
         // Category and directory sections are indexes: their postings are
         // collected from their own pages, never read as one vacancy.
         follow(selectedDirectories, streamKey, true);
@@ -983,12 +1042,10 @@ async function collectSourceObserved(
           done([], selectedDirectories);
           return;
         }
-        if (
-          !pageCards.length &&
-          /\b(?:no (?:current |open |available )?(?:jobs|positions|vacancies)|(?:0|zero) (?:open )?(?:jobs|positions|vacancies))\b/iu.test(
-            listingPageText(page.html),
-          )
-        ) {
+        const unlisted = pageCards.length
+          ? null
+          : readUnlistedPage(page, input.lane);
+        if (unlisted?.reportsNoOpenings) {
           recognized = true;
           emptyConfirmed = true;
           notes.push("The site explicitly reports no open positions.");
@@ -1098,16 +1155,10 @@ async function collectSourceObserved(
           return;
         }
         if (!pageCards.length) {
-          const body = readListingHtml(page.html, "");
-          if (
-            body.text &&
-            (input.lane === "browser" || !body.renderSuggested) &&
-            !/\b(?:loading|please wait|wird geladen)\b/iu.test(body.text) &&
-            !body.hasInteractiveContent
-          ) {
+          if (unlisted?.settled) {
             recognized = true;
             notes.push(`No listings found at ${page.finalUrl}.`);
-            done([], selectedDirectories);
+            bare.push(() => done([], selectedDirectories));
           } else {
             unfinished();
             notes.push(
@@ -1253,6 +1304,7 @@ async function collectSourceObserved(
       emptyConfirmed ||
       alreadyRead > 0 ||
       outsideWindowCount > 0);
+  if (covered) for (const record of bare) record();
   if (!covered && input.navigateFallback) {
     const fallback = await input.navigateFallback([...visited].at(-1));
     let accessRead: SourceInventory | undefined;
@@ -1375,7 +1427,11 @@ type ScreenedCard = ListingCard & {
   };
 };
 
-function cleanTextForRead(page: NonNullable<ListingCard["listingPage"]>): string {
+/**
+ * The text a page shows: what the browser rendered, or from the markup alone
+ * its text without the parts the markup itself marks as hidden.
+ */
+function cleanTextForRead(page: { html: string; visibleText?: string }): string {
   return page.visibleText?.trim()
     ? page.visibleText
     : readCleanPageText(page.html);

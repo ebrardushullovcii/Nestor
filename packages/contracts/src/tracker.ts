@@ -3,6 +3,16 @@ import { z } from "zod";
 import type { AppCommandDefinition } from "./app-commands";
 
 import {
+  APPLICATION_LANE_WORDS,
+  ApplicationLaneSchema,
+  ApplicationReasonSchema,
+  type ApplicationLane,
+} from "./application-lanes";
+import {
+  ApplicationOutcomesInputSchema,
+  type ApplicationOutcomes,
+} from "./application-send-record";
+import {
   ApplicationModelWaitSchema,
   ApplicationWorkStateSchema,
 } from "./applications";
@@ -37,16 +47,20 @@ export const CLOSED_TRACKER_STATUSES: readonly TrackerStatus[] = [
 ];
 
 /**
- * What a list can filter and count by: every persisted tracker status plus the
- * split of `applying` into active work (`applying`), filled forms waiting for
- * the person's click (`ready`), and applications waiting on the person
- * (`needs_you`: questions, sign-ins, blocked handoffs, or uncertain checks).
- * Together these form an exact partition of all non-archived tracker rows.
+ * What a list can filter and count by. An application that is not sent yet is
+ * named by its lane, one filter per lane: `applying` (Nestor is working on
+ * it), `ready`, `needs_you`, `unconfirmed`, `awaiting_approval`, `parked`
+ * and `not_sent`. A sent one is named by its hiring stage. Together these
+ * form an exact partition of all non-archived tracker rows, so every count
+ * opens exactly the rows it counted.
  */
 export const trackerFilterStatusValues = [
   "applying",
   "ready",
   "needs_you",
+  "unconfirmed",
+  "awaiting_approval",
+  "parked",
   "not_sent",
   "applied",
   "replied",
@@ -62,6 +76,20 @@ export type TrackerFilterStatus = z.infer<typeof TrackerFilterStatusSchema>;
 
 export type TrackerStatusCounts = Record<TrackerFilterStatus, number>;
 
+/** The filter each unsent lane is listed under. A sent application is listed by its stage. */
+export const TRACKER_FILTER_OF_LANE: Record<
+  Exclude<ApplicationLane, "sent">,
+  TrackerFilterStatus
+> = {
+  working: "applying",
+  ready: "ready",
+  needs_you: "needs_you",
+  unconfirmed: "unconfirmed",
+  awaiting_approval: "awaiting_approval",
+  parked: "parked",
+  not_sent: "not_sent",
+};
+
 export const TRACKER_STATUS_LABEL: Record<TrackerStatus, string> = {
   applying: "Applying",
   not_sent: "Not sent",
@@ -73,6 +101,21 @@ export const TRACKER_STATUS_LABEL: Record<TrackerStatus, string> = {
   rejected: "Rejected",
   withdrawn: "Withdrawn",
   no_reply: "No reply",
+};
+
+/**
+ * Each filter's own name: a lane's for an application not yet sent, the
+ * hiring stage's once it is. Summaries name counts by these.
+ */
+export const TRACKER_FILTER_LABEL: Record<TrackerFilterStatus, string> = {
+  ...TRACKER_STATUS_LABEL,
+  applying: APPLICATION_LANE_WORDS.working.label,
+  ready: APPLICATION_LANE_WORDS.ready.label,
+  needs_you: APPLICATION_LANE_WORDS.needs_you.label,
+  unconfirmed: APPLICATION_LANE_WORDS.unconfirmed.label,
+  awaiting_approval: APPLICATION_LANE_WORDS.awaiting_approval.label,
+  parked: APPLICATION_LANE_WORDS.parked.label,
+  not_sent: APPLICATION_LANE_WORDS.not_sent.label,
 };
 
 /**
@@ -101,7 +144,11 @@ export const TrackerFilterSchema = z
     text: z.string().max(200).default(""),
     /** Only applications with a reminder or interview due by now. */
     due: z.boolean().default(false),
-    /** Unresolved sends (including scheduled checks), or replies in the last seven days. */
+    /**
+     * `unconfirmed`: sends only the person can settle, the same rows as the
+     * `unconfirmed` status and as Home's "Check N unconfirmed sends".
+     * `recent_replies`: replies in the last seven days.
+     */
     activity: z.enum(["unconfirmed", "recent_replies"]).nullable().optional(),
     /** Only `applied` ones with no news for this many days and no interview or reminder still open. */
     quietForDays: z.number().int().min(1).max(365).nullable().default(null),
@@ -200,7 +247,16 @@ export const TrackerRowSchema = z.object({
   title: z.string(),
   company: z.string(),
   location: z.string(),
+  /**
+   * The hiring stage once sent. Before that it follows the lane: `not_sent`
+   * for an application that ended without sending, `applying` otherwise.
+   */
   status: TrackerStatusSchema,
+  /** Where the application stands, as every screen names it. */
+  lane: ApplicationLaneSchema,
+  reason: ApplicationReasonSchema,
+  /** Not archived, not sent, and still going somewhere. */
+  live: z.boolean(),
   /** Latest assessment/interview event status for the row's current stage, when set. */
   stageEventStatus: TrackerEventStatusSchema.nullable().optional(),
   statusAt: z.string(),
@@ -213,17 +269,18 @@ export const TrackerRowSchema = z.object({
   statusSource: TrackerStatusSourceSchema.optional(),
   /** The original send time can predate a later correction or status change. */
   attemptedAt: z.string().optional(),
-  receiptCheckPending: z.boolean().optional(),
-  /** The receipt check on this attempt found the application was not sent. */
-  checkedNotSent: z.boolean().optional(),
   /** When the pending receipt check is scheduled to run (ISO-8601), if delayed for an observed release window. */
   receiptCheckAt: z.string().optional(),
   /** Only while Apply fills in the form: what the AI request is waiting on. */
   modelWait: ApplicationModelWaitSchema.optional(),
-  /** Apply's step while `applying` or `not_sent`; null once sent or when added by hand. */
+  /**
+   * Apply's stored step until sent; null once sent or when added by hand.
+   * It says what an action may do next, never what the status is: read
+   * `lane` and `reason` for that.
+   */
   work: ApplicationWorkStateSchema.nullable(),
+  /** The sentence the run recorded, shown as detail. Never read to decide a status. */
   workError: z.string().nullable(),
-  resumeApprovalRequired: z.boolean().optional(),
   appliedAt: z.string().nullable(),
   /** The next interview or reminder still open, if any. */
   nextAt: z.string().nullable(),
@@ -240,7 +297,14 @@ export interface TrackerPage {
   /** Rows matching the full filter across all pages. */
   total: number;
   totalCapped: boolean;
+  /** Every unarchived application by status, whatever this query searches for. */
   counts: TrackerStatusCounts;
+  /**
+   * The same counts among the applications that match this query's company,
+   * tag and text: what each stage opens while those stay set. Equal to
+   * `counts` when none of the three is set.
+   */
+  matchingCounts?: TrackerStatusCounts;
   /** Total archived applications (receipts, history and artifacts preserved). */
   archivedCount?: number;
 }
@@ -563,6 +627,18 @@ export const ReplyCheckAgentResultSchema = z
   .strict();
 export type ReplyCheckAgentResult = z.infer<typeof ReplyCheckAgentResultSchema>;
 
+/**
+ * What the model reports: the receipt emails it found, and the sent dates whose
+ * mail it read to the end. Only an application sent on one of those dates can
+ * be recorded as having no receipt.
+ */
+export const ReplyCheckReportSchema = ReplyCheckAgentResultSchema.extend({
+  receipts: z.array(ReplyCheckReceiptSchema.omit({ result: true })).default([]),
+  receiptDatesRead: z
+    .array(z.object({ from: z.string().date(), to: z.string().date() }).strict())
+    .default([]),
+}).strict();
+
 export const replyCheckAvailabilityValues = [
   "available",
   "signed_out",
@@ -730,6 +806,12 @@ export const TRACKER_COMMANDS = {
       "One application with its listing, stage and full event history.",
     input: z.object({ jobId: JobIdSchema }).strict(),
   },
+  get_application_outcomes: {
+    effect: "read",
+    description:
+      "How sent applications turned out, by what was recorded at send. Counts the furthest step each reached, so a later rejection never hides an invite. Without by: totals and each invited application; by groups them.",
+    input: ApplicationOutcomesInputSchema,
+  },
   set_status: {
     effect: "local_write",
     description:
@@ -843,6 +925,7 @@ export interface TrackerCommandOutputs {
   resolve_possible_match: { resolved: boolean; update: ReplyCheckUpdateSummary | null } & TrackerChange;
   list_applications: TrackerPage;
   get_application: TrackedApplication | null;
+  get_application_outcomes: ApplicationOutcomes;
   set_status: { changed: number } & TrackerChange;
   set_archived: { changed: number } & TrackerChange;
   undo_tracker_change: { changed: number; skipped: number };

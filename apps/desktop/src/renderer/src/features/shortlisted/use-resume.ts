@@ -846,6 +846,8 @@ export function useResume(jobId: number | null) {
     )?.jobFinder;
     if (!jobFinder?.onApplicationsChange) return undefined;
     return jobFinder.onApplicationsChange((change) => {
+      // Heard above already, so the open resume is read once, not twice.
+      if (affectsShortlistedResumes(change)) return;
       invalidateResumeCache(change.ids);
       const id = latest.current.jobId;
       if (id !== null && (change.ids === null || change.ids.includes(id))) {

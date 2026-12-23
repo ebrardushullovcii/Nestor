@@ -85,8 +85,6 @@ export function useTriage(progressOnly = false) {
       "saved_answers",
       "profile",
       "sites",
-      "stage",
-      "move",
     ]);
     void refresh();
     return () => {

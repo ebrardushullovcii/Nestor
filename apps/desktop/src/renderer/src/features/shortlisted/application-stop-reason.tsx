@@ -1,4 +1,7 @@
-import type { ShortlistedApplication } from "@nestor/contracts";
+import type {
+  ApplicationLaneStatus,
+  ShortlistedApplication,
+} from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { applyFailureLine } from "../applications/apply-failure";
 import { CompactNote } from "./compact-note";
@@ -12,10 +15,14 @@ export const STOP_LABEL: Record<StopState, string> = {
   skipped: "Apply skipped",
 };
 
-function stopState(state: string): StopState | null {
-  return state === "stopped" || state === "skipped" || state === "failed"
-    ? state
-    : null;
+/** How an application that ended without sending is headed here; null while it is still in play. */
+function stopState({
+  lane,
+  reason,
+}: Pick<ApplicationLaneStatus, "lane" | "reason">): StopState | null {
+  if (lane !== "not_sent" || reason === "closed") return null;
+  if (reason === "failed" || reason === "checked_not_sent") return "failed";
+  return reason === "skipped" ? "skipped" : "stopped";
 }
 
 /** The shortlist projection carries failures. Deliberate stops live in application history. */
@@ -24,13 +31,13 @@ async function readStopReason(
   failure: ShortlistedApplication | null,
 ): Promise<StopReason | null> {
   const api = window.nestor.jobFinder;
-  if (!api) return failure ? { state: "failed", text: applyFailureLine(failure.reason) } : null;
+  if (!api) return failure ? { state: "failed", text: applyFailureLine(failure.detail) } : null;
   let id = failure?.id;
-  let reason = failure?.reason;
+  let reason = failure?.detail;
   let state: StopState = "failed";
   if (!id) {
     const [row] = await api.applicationsForJobs({ jobIds: [jobId] });
-    const rowState = row ? stopState(row.state) : null;
+    const rowState = row ? stopState(row.status) : null;
     if (!row || !rowState) return null;
     id = row.id;
     reason = row.error;
@@ -39,7 +46,7 @@ async function readStopReason(
   try {
     const record = await api.getApplicationDetails({ id });
     if (record) {
-      const recordState = stopState(record.application.state);
+      const recordState = stopState(record.application.status);
       if (!recordState) return null;
       return {
         state: recordState,
@@ -63,7 +70,7 @@ export function useApplicationStopReason(
 ): StopReason | null {
   const fallback: StopReason | null =
     enabled && failure
-      ? { state: "failed", text: applyFailureLine(failure.reason) }
+      ? { state: "failed", text: applyFailureLine(failure.detail) }
       : null;
   const [loaded, setLoaded] = useState<{
     jobId: number | null;
@@ -71,10 +78,10 @@ export function useApplicationStopReason(
     reason: StopReason | null;
   }>(() => ({
     jobId,
-    failureKey: `${failure?.id ?? ""}:${failure?.triedAt ?? ""}:${failure?.reason ?? ""}`,
+    failureKey: `${failure?.id ?? ""}:${failure?.triedAt ?? ""}:${failure?.detail ?? ""}`,
     reason: fallback,
   }));
-  const failureKey = `${failure?.id ?? ""}:${failure?.triedAt ?? ""}:${failure?.reason ?? ""}`;
+  const failureKey = `${failure?.id ?? ""}:${failure?.triedAt ?? ""}:${failure?.detail ?? ""}`;
   useEffect(() => {
     if (!enabled || jobId === null) return undefined;
     const targetJobId = jobId;

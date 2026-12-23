@@ -10,6 +10,7 @@ import { REPLY_SCHEDULE_SCHEMA } from "./reply-schedule";
 import { ACTIVITY_CONTROL_SCHEMA } from "./activity-control";
 import { SEND_GUARDS_SCHEMA } from "./send-guards";
 import { SENT_POSTING_INDEX_SCHEMA } from "./sent-postings";
+import { SEND_REVIEW_REVISION_SCHEMA } from "./application-send-review";
 import { PREPARED_FORMS_SCHEMA } from "./prepared-forms";
 /**
  * The Job Finder store: one SQLite file, one row per job.
@@ -57,6 +58,7 @@ import {
   APPLICATION_SCHEMA,
   STOPPED_WITHOUT_RECORDED_REASON,
 } from "./application-schema";
+import { OWN_SEND_REPORT_SCHEMA } from "./own-send-report-schema";
 import { SEEN_CARDS_SCHEMA } from "./seen-cards";
 import { LISTING_CARD_EVIDENCE_SCHEMA } from "./listing-card-evidence";
 import { RESUME_SOURCE_REFS_SCHEMA } from "./resume-source-refs";
@@ -66,6 +68,7 @@ import { AI_USAGE_SCHEMA } from "./ai-usage";
 import { FIT_HISTORY_SCHEMA } from "./fit-history";
 import { ACTIVE_OR_OPEN_APPLICATION, ALWAYS_TERMINAL_FIT_OUTCOME } from "./fit";
 import { AI_PROVIDER_SETTINGS_SCHEMA } from "./ai-provider-settings";
+import { SEND_RECORDS_SCHEMA } from "./send-records";
 
 /**
  * The layout the store keeps from. A file from before it (an earlier
@@ -263,6 +266,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
   // NULL for legacy rows, JSON null for a new failure without a posting verdict.
   { table: "resumes", column: "posting_result_json", definition: "TEXT" },
+  // 1 when a send overtook a resume that waited to be written again, or an edit passed it by because its job was sent.
+  {
+    table: "resumes",
+    column: "rewrite_if_unsent",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
   // Snapshot of the previous terminal verdict/reason preserved when applyJobs or retryPreparation reuses the applications row.
   {
     table: "applications",
@@ -577,6 +586,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "keep_current_status",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // Which send of the application a mailbox result was looked up for.
+  {
+    table: "application_mailbox_receipts",
+    column: "send_no",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS_TABLE = `
@@ -785,6 +800,8 @@ CREATE TABLE IF NOT EXISTS resumes (
   error TEXT,
   recoverable_read INTEGER NOT NULL DEFAULT 0,
   posting_result_json TEXT,
+  -- 1 on a sent job's resume that would have been written again: see resumes_once_unsent.
+  rewrite_if_unsent INTEGER NOT NULL DEFAULT 0,
   draft_json TEXT,
   -- What the last level change replaced, for its Undo: {level, draft, approvedAt, pdfPath}
   previous_json TEXT,
@@ -2060,6 +2077,8 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   SEARCHES,
   RESUMES,
   APPLICATION_SCHEMA,
+  SEND_RECORDS_SCHEMA,
+  OWN_SEND_REPORT_SCHEMA,
   SEEN_CARDS_SCHEMA,
   LISTING_CARD_EVIDENCE_SCHEMA,
   TRACKER_SCHEMA,
@@ -2086,5 +2105,6 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   LEGACY_WORKSPACE_SCHEMA,
   JOB_STORE_DEDUPE_TRIGGERS,
   SENT_POSTING_INDEX_SCHEMA,
+  SEND_REVIEW_REVISION_SCHEMA,
   POSTING_FACTS_INDEX_SCHEMA,
 ];

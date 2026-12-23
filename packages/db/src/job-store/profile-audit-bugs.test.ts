@@ -424,13 +424,15 @@ describe("profile-audit persistence & integrity fixes", () => {
     expect(needsYou.counts().applicationActions).toBe(1);
     const readyPage = applications.listApplications({ state: "ready" });
     expect(readyPage.rows.map((r) => r.jobId)).toEqual([1]);
-    expect(readyPage.rows[0]?.unfilledReady).toBeUndefined();
+    expect(readyPage.rows[0]?.status).toMatchObject({ lane: "ready", live: true });
     expect(home.summary({ utcOffsetMinutes: 0 })).toMatchObject({
-      applyWaiting: { ready: 1 }, applyWorking: 1,
+      applications: { lanes: { ready: 1, working: 0, not_sent: 1 } },
     });
     expect(createTrackerStore(store).counts().ready).toBe(1);
-    expect(store.searchPalette("Declined")[0]?.applicationState).toBeNull();
-    expect(store.searchPalette("Archived")[0]?.applicationState).toBeNull();
+    // A legacy declined row reads as what it is, never as "Ready to send" or
+    // its resume's "Approved"; an archived one is named only in Archived.
+    expect(store.searchPalette("Declined")[0]?.applicationReason).toBe("declined");
+    expect(store.searchPalette("Archived")[0]?.applicationReason).toBeNull();
   });
 
   it("refreshes application mode on explicit manual retryPreparation while preserving mode on automatic retries", () => {
@@ -703,7 +705,7 @@ describe("profile-audit persistence & integrity fixes", () => {
       VALUES (1,'other','q','','','Open in browser','text','[]',1,'https://example.test/1')`).run();
     store.sql("INSERT INTO application_needs_you(application_id,attempt,field_key,task_id) VALUES(1,1,'q',1)").run();
     expect(home.summary({ utcOffsetMinutes: 0 })).toMatchObject({
-      applyWorking: 1, applyWaiting: { needsYou: 1 }, needsYou: { applicationHandoffs: 1 },
+      applications: { lanes: { needs_you: 1, parked: 0, working: 0 } }, needsYou: { applicationHandoffs: 1 },
     });
     expect(apps.applyJobs({ selection: { ids: [2] }, skipEmployersWithOpenNeedsYou: true }).skipped)
       .toMatchObject([{ jobId: 2, reason: "application_exists", applicationState: "uncertain" }]);
@@ -711,7 +713,7 @@ describe("profile-audit persistence & integrity fixes", () => {
     expect(createTrackerStore(store).getRow(3)?.archivedAt).toBeTruthy();
     store.sql("UPDATE needs_you SET parked_at=4 WHERE id=1").run();
     expect(home.summary({ utcOffsetMinutes: 0 })).toMatchObject({
-      applyWorking: 1, applyWaiting: { needsYou: 1, parked: 1 }, needsYou: { applicationHandoffs: 0 },
+      applications: { lanes: { needs_you: 0, parked: 1, working: 0 } }, needsYou: { applicationHandoffs: 0 },
     });
   });
 
@@ -740,7 +742,7 @@ describe("profile-audit persistence & integrity fixes", () => {
     expect(needs.triage().total).toBe(1);
     expect(needs.details(1)?.applications.map((row) => row.id)).toEqual([2]);
     expect(createHomeStore(store).summary({ utcOffsetMinutes: 0 })).toMatchObject({
-      applyWorking: 1, applyWaiting: { needsYou: 1 },
+      applications: { lanes: { needs_you: 1, working: 0 } },
     });
     store.sql("DELETE FROM application_needs_you WHERE task_id=2").run();
     expect(needs.answer({ id: 1, answer: "Yes", remember: false }).queued).toBe(1);
@@ -890,11 +892,12 @@ describe("profile-audit persistence & integrity fixes", () => {
     expect(result.skipped.map((s) => [s.jobId, s.reason, s.applicationState])).toEqual([
       [1,"employer_pacing_limit",null], [4,"application_exists","closed"], [5,"employer_pacing_limit",null],
     ]);
-    expect(Object.fromEntries(store.searchPalette("Engineer").map((r) => [r.id,r.applicationState]))).toEqual({
-      1: null, 2: "submitting", 3: "checking_receipt", 4: "closed", 5: "stopped", 6: "uncertain",
+    // 6 stopped after an uncertain press: the press is history, not work.
+    expect(Object.fromEntries(store.searchPalette("Engineer").map((r) => [r.id,r.applicationReason]))).toEqual({
+      1: null, 2: "sending", 3: "checking_send", 4: "closed", 5: "skipped", 6: "stopped",
     });
     store.sql("UPDATE jobs SET stage=CASE id WHEN 4 THEN 'found' ELSE 'hidden' END WHERE id IN (4,5)").run();
-    expect(store.searchPalette("Engineer").filter((row) => [4,5].includes(row.id)).map((row) => row.applicationState))
+    expect(store.searchPalette("Engineer").filter((row) => [4,5].includes(row.id)).map((row) => row.applicationReason))
       .toEqual([null, null]);
   });
 
@@ -955,7 +958,7 @@ describe("profile-audit persistence & integrity fixes", () => {
         (3,'resume',100,'Staff Engineer','Acme Corp','Remote',1,1,'Board','https://example.test/3'),
         (4,'resume',100,'Frontend Engineer','Beta Labs','Remote',1,1,'Board','https://example.test/4')`).run();
     store.sql(`INSERT INTO tracker(job_id,status,applied_at,status_at)
-      VALUES (1,'applied',100,100),(2,'applying',NULL,100)`).run();
+      VALUES (1,'applying',NULL,100),(2,'applying',NULL,100)`).run();
     store.sql(`INSERT INTO resumes(job_id,level,state,updated_at,approved_at,draft_json)
       VALUES (3,'tailored','ready',100,100,'{}'),(4,'tailored','ready',100,100,'{}')`).run();
     store.sql(`INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at,submission_outcome_json)
@@ -969,14 +972,14 @@ describe("profile-audit persistence & integrity fixes", () => {
 
     // Pending automatic receipt check must stay out of BOTH Needs you and Home unconfirmed.
     expect(needsYou.counts().applicationActions ?? 0).toBe(0);
-    expect(home.summary({ utcOffsetMinutes: 0 }).unconfirmed).toBe(0);
+    expect(home.summary({ utcOffsetMinutes: 0 }).applications.lanes.unconfirmed).toBe(0);
     // Job 3 (Acme Corp) is blocked behind sibling job 2's open Needs you task; only job 4 is readyToApply.
     expect(home.summary({ utcOffsetMinutes: 0 }).readyToApply).toBe(1);
 
     // Once the automatic check is interrupted, both Needs you and Home unconfirmed flip to 1 together.
     store.sql("UPDATE application_receipt_checks SET interruption='failed' WHERE application_id=1").run();
     expect(needsYou.counts().applicationActions).toBe(1);
-    expect(home.summary({ utcOffsetMinutes: 0 }).unconfirmed).toBe(1);
+    expect(home.summary({ utcOffsetMinutes: 0 }).applications.lanes.unconfirmed).toBe(1);
 
     // Archiving sibling job 2 unblocks job 3 in Home readyToApply.
     store.sql("UPDATE tracker SET archived_at=200 WHERE job_id=2").run();

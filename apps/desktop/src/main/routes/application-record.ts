@@ -16,6 +16,7 @@ import {
   type ApplicationReviewCard,
   type SentResume,
   type SubmissionOutcomeRecord,
+  isOwnSendReportKey,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { applicationIdentity } from "@nestor/job-finder/application-identity";
@@ -544,11 +545,13 @@ export async function readApplicationRecord(
     return sendSnapshot?.eligibilityInstruction;
   })();
   // Reporting a send settles the outcome, but cannot establish what an
-  // external browser submitted. Only a snapshot of this send can do that.
+  // external browser submitted. Only a snapshot of this send can do that,
+  // whoever has confirmed the report since.
   const reportedWithoutSnapshot =
     sent &&
     !sendReview &&
-    receipt?.evidence.some(({ kind }) => kind === "operator_confirmation");
+    (isOwnSendReportKey(receipt?.idempotencyKey) ||
+      receipt?.evidence.some(({ kind }) => kind === "operator_confirmation"));
   const reviewCard =
     sendReview ??
     (reportedWithoutSnapshot || ((sent || receipt) && work?.attempt !== attempt)

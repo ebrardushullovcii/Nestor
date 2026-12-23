@@ -1,10 +1,11 @@
-import type {
-  EmployerNeedsYouSummary,
-  JobDetail,
-  ResumeDraft,
-  ResumeLevel,
-  ShortlistedApplication,
-  StoredResume,
+import {
+  APPLICATION_STATUS_WORDS,
+  type EmployerNeedsYouSummary,
+  type JobDetail,
+  type ResumeDraft,
+  type ResumeLevel,
+  type ShortlistedApplication,
+  type StoredResume,
 } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
@@ -36,7 +37,8 @@ export interface BuildResumeNoticeItemsInput {
   needsAggressiveApproval: boolean;
   waitingForApproval: boolean;
   failedApply: ShortlistedApplication | null;
-  waitingForAi: { cause: string; recovery: string } | null;
+  /** Apply is waiting for AI access; the application's status says why. */
+  waitingForAi: boolean;
   stopReason: StopReason | null;
   application: ShortlistedApplication | null;
   applyHasTakenOver: boolean;
@@ -123,7 +125,7 @@ export function buildResumeNoticeItems(
         : "Check the assumptions and edit or remove anything inaccurate. Approval covers only this version; edits and rewrites clear it."
     }${
       waitingForApproval
-        ? application?.status === "needs_you"
+        ? application?.lane === "needs_you" || application?.lane === "parked"
           ? " Your application will keep its place in Needs you."
           : " Apply will continue with this file once you approve it."
         : ""
@@ -156,12 +158,12 @@ export function buildResumeNoticeItems(
     });
   }
 
-  if (waitingForAi) {
+  if (waitingForAi && application) {
     items.push({
       id: `ai:${job.id}`,
       label: "Apply paused",
       subject: "why Apply is waiting",
-      text: `${waitingForAi.cause} ${waitingForAi.recovery}`,
+      text: APPLICATION_STATUS_WORDS[application.reason].hint,
       tone: "neutral",
       role: "status",
     });

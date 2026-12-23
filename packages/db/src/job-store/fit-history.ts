@@ -25,6 +25,8 @@ function judgment(fit: JobFit) {
     scoredAt: undefined,
     inputFingerprint: undefined,
     contextFingerprint: undefined,
+    // Naming the rubric that made a saved judgment does not change it.
+    scorerVersion: undefined,
   };
 }
 

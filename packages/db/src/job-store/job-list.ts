@@ -17,20 +17,18 @@ import {
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 
-import { ACTIONABLE_READY_APPLICATION } from "./application-send-review";
-import { RECEIPT_CHECK_PENDING } from "./application-schema";
-import type { Statements } from "./statements";
+import { fixedPlan, type Statements } from "./statements";
 import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
 import { readEmployerPacingUsageMap } from "./pacing-and-quota";
 import { PREVIOUS_FIT_SCORE } from "./fit-history";
 import { rolePrefix, roleRangeEnd } from "./found-jobs";
 import { postingNumberLinks } from "./posting-numbers";
 import { prepareReview, reviewConditions } from "./saved-job-review";
+import { REAPPROVED_AFTER_STOP, shortlistCondition } from "./shortlist-status";
 import {
-  APPLICATION_HANDLING_SHORTLISTED_JOB,
-  REAPPROVED_AFTER_STOP,
-  shortlistCondition,
-} from "./shortlist-status";
+  APPLICATION_STATUS_VIEW,
+  STATUS_IS_WITH_APPLY,
+} from "./status";
 
 const WORK_MODE_BITS: Record<WorkMode, number> = {
   remote: 1,
@@ -170,6 +168,14 @@ export function jobTextFilterSql(text: string): {
   }
   return { clauses, params };
 }
+
+/**
+ * A Shortlisted status filter puts the application status rule in the
+ * statement, which makes it long: such a statement is written so SQLite
+ * compiles it once (`fixedPlan`). Every other list keeps its own text.
+ */
+const ruleSql = (filter: Pick<JobFilter, "shortlistStatus">, text: string) =>
+  filter.shortlistStatus ? fixedPlan(text) : text;
 
 export interface FilterSql {
   where: string;
@@ -464,12 +470,12 @@ export function readStageCounts(sql: Statements): JobStageCounts {
     counts[row.stage] = row.n;
   }
   if (counts.shortlisted > 0) {
+    // Joined, not asked per job: a shortlisted job with no application
+    // costs one failed lookup, and the rule is read only for the rest.
     const { n: handledByApply } = sql(
-      `SELECT COUNT(*) AS n
-       FROM jobs j
-       JOIN applications a ON a.job_id = j.id
-       WHERE j.stage = 'shortlisted'
-         AND (${APPLICATION_HANDLING_SHORTLISTED_JOB})`,
+      `SELECT COUNT(*) AS n FROM jobs j
+       JOIN ${APPLICATION_STATUS_VIEW} s ON s.job_id = j.id
+       WHERE j.stage = 'shortlisted' AND ${STATUS_IS_WITH_APPLY}`,
     ).get() as { n: number };
     const toReview = Math.max(0, counts.shortlisted - handledByApply);
     if (toReview !== counts.shortlisted) {
@@ -530,9 +536,12 @@ export function jobPageSql(
   const union = arms.map((arm) => arm.sql).join(" UNION ALL ");
   const order = `ORDER BY ${columns.map((c) => `${c} DESC`).join(", ")} LIMIT ?`;
   return {
-    sql: sortMatches
-      ? `WITH matches AS MATERIALIZED (${union}) SELECT * FROM matches ${order}`
-      : `${union} ${order}`,
+    sql: ruleSql(
+      query,
+      sortMatches
+        ? `WITH matches AS MATERIALIZED (${union}) SELECT * FROM matches ${order}`
+        : `${union} ${order}`,
+    ),
     params: [...arms.flatMap((arm) => arm.params), query.limit + 1],
   };
 }
@@ -548,9 +557,12 @@ export function jobCountSql(
 ): Sql {
   const ranges = toFilterRanges(filter, additionalStages);
   return {
-    sql: `SELECT count(*) AS n FROM (${ranges
-      .map((range) => `SELECT 1 FROM jobs j WHERE ${range.where}`)
-      .join(" UNION ALL ")}${exact ? "" : ` LIMIT ${JOB_TOTAL_CAP + 1}`})`,
+    sql: ruleSql(
+      filter,
+      `SELECT count(*) AS n FROM (${ranges
+        .map((range) => `SELECT 1 FROM jobs j WHERE ${range.where}`)
+        .join(" UNION ALL ")}${exact ? "" : ` LIMIT ${JOB_TOTAL_CAP + 1}`})`,
+    ),
     params: ranges.flatMap((range) => range.params),
   };
 }
@@ -566,12 +578,15 @@ export function belowFloorSql(
   if (filter.minFit === null) return null;
   const ranges = toFilterRanges({ ...filter, minFit: null }, additionalStages);
   return {
-    sql: `SELECT count(*) AS n FROM (${ranges
-      .map(
-        (range) =>
-          `SELECT 1 FROM jobs j WHERE ${range.where} AND j.fit_score >= 0 AND j.fit_score < ?`,
-      )
-      .join(" UNION ALL ")} LIMIT ${JOB_TOTAL_CAP + 1})`,
+    sql: ruleSql(
+      filter,
+      `SELECT count(*) AS n FROM (${ranges
+        .map(
+          (range) =>
+            `SELECT 1 FROM jobs j WHERE ${range.where} AND j.fit_score >= 0 AND j.fit_score < ?`,
+        )
+        .join(" UNION ALL ")} LIMIT ${JOB_TOTAL_CAP + 1})`,
+    ),
     params: ranges.flatMap((range) => [...range.params, filter.minFit]),
   };
 }
@@ -621,9 +636,12 @@ export function listJobs(
     const fresh = columns.includes("fresh_at") ? `, ${FRESH_AT} AS fresh_at` : "";
     const score = columns.includes("current_score") ? `, ${CURRENT_SCORE} AS current_score` : "";
     const linked = sql(
-      `SELECT ${ROW_COLUMNS}${history}${fresh}${score} FROM jobs j WHERE j.id = ? AND (${filters
-        .map(({ where }) => `(${where})`)
-        .join(" OR ")})`,
+      ruleSql(
+        query,
+        `SELECT ${ROW_COLUMNS}${history}${fresh}${score} FROM jobs j WHERE j.id = ? AND (${filters
+          .map(({ where }) => `(${where})`)
+          .join(" OR ")})`,
+      ),
     ).get(query.firstJobId, ...filters.flatMap(({ params }) => params)) as RowRecord | undefined;
     if (linked) records.unshift(linked);
   }
@@ -845,7 +863,7 @@ type PaletteCandidateRow = {
   title: string;
   company: string;
   location: string;
-  app_state?: PaletteJobMatch["applicationState"];
+  app_state?: PaletteJobMatch["applicationReason"];
 };
 
 function isAsciiString(value: string): boolean {
@@ -988,32 +1006,35 @@ function searchPaletteStagesByLiteral(
   return byStage;
 }
 
-const paletteApplicationState = () => `CASE
+/**
+ * The application status search shows beside a job `j` (its application `a`):
+ * the one rule's reason, for a job past Find jobs. A job the person approved
+ * again after a stop reads by its resume, and an archived application is
+ * named only in the Archived view.
+ */
+const PALETTE_APPLICATION_REASON = `CASE
   WHEN j.stage NOT IN ('shortlisted','resume','applied') THEN NULL
   WHEN j.stage = 'resume' AND ${REAPPROVED_AFTER_STOP} THEN NULL
-  WHEN a.posting_closed = 1 THEN 'closed'
-  WHEN ${RECEIPT_CHECK_PENDING} THEN 'checking_receipt'
-  WHEN json_extract(a.submission_outcome_json, '$.outcome') = 'outcome_uncertain' THEN 'uncertain'
-  WHEN ${ACTIONABLE_READY_APPLICATION} THEN 'ready'
-  WHEN a.state IN ('queued','running','needs_you','submitting','uncertain','stopped','failed') THEN a.state
+  ELSE (SELECT s.reason FROM ${APPLICATION_STATUS_VIEW} s
+    WHERE s.job_id = j.id AND s.archived = 0)
 END`;
 
-function attachPaletteApplicationStates(
+function attachPaletteApplicationReasons(
   sql: Statements,
   candidateRows: readonly PaletteCandidateRow[],
-): Map<number, PaletteJobMatch["applicationState"]> {
-  const states = new Map<number, PaletteJobMatch["applicationState"]>();
-  if (candidateRows.length === 0) return states;
+): Map<number, PaletteJobMatch["applicationReason"]> {
+  const reasons = new Map<number, PaletteJobMatch["applicationReason"]>();
+  if (candidateRows.length === 0) return reasons;
   const found = sql(
-    `SELECT a.job_id, ${paletteApplicationState()} AS state FROM applications a
+    `SELECT a.job_id, ${PALETTE_APPLICATION_REASON} AS reason FROM applications a
      JOIN jobs j ON j.id = a.job_id
      WHERE a.job_id IN (SELECT value FROM json_each(?))`,
   ).all(JSON.stringify(candidateRows.map((row) => row.id))) as {
     job_id: number;
-    state: PaletteJobMatch["applicationState"];
+    reason: PaletteJobMatch["applicationReason"];
   }[];
-  for (const row of found) states.set(row.job_id, row.state);
-  return states;
+  for (const row of found) reasons.set(row.job_id, row.reason);
+  return reasons;
 }
 
 /**
@@ -1045,7 +1066,7 @@ export function searchPaletteJobs(
       PALETTE_STAGES,
       limit,
     );
-    const appStates = attachPaletteApplicationStates(
+    const appStates = attachPaletteApplicationReasons(
       sql,
       [...byStage.values()].flat(),
     );
@@ -1056,7 +1077,7 @@ export function searchPaletteJobs(
         title: row.title,
         company: row.company,
         location: row.location,
-        applicationState: appStates.get(row.id) ?? null,
+        applicationReason: appStates.get(row.id) ?? null,
       })),
     );
   }
@@ -1070,17 +1091,17 @@ export function searchPaletteJobs(
     const literalClause =
       literalParam !== null ? ` AND ${LITERAL_JOB_TEXT_CLAUSE}` : "";
     const rows = sql(
-      `SELECT j.id, j.stage, j.title, j.company, j.location,
-              ${paletteApplicationState()} AS app_state
+      fixedPlan(`SELECT j.id, j.stage, j.title, j.company, j.location,
+              ${PALETTE_APPLICATION_REASON} AS app_state
        FROM jobs j
        LEFT JOIN applications a ON a.job_id = j.id
        WHERE j.id IN (SELECT value FROM json_each(?))${literalClause}
-       ORDER BY j.fit_score DESC, ${FRESH_AT} DESC, j.found_at DESC, j.id DESC`,
+       ORDER BY j.fit_score DESC, ${FRESH_AT} DESC, j.found_at DESC, j.id DESC`),
     ).all(
       JSON.stringify(probe.map((hit) => hit.id)),
       ...(literalParam !== null ? [literalParam] : []),
     ) as (PaletteCandidateRow & {
-      app_state: PaletteJobMatch["applicationState"];
+      app_state: PaletteJobMatch["applicationReason"];
     })[];
     const byStage = new Map<JobStage, PaletteJobMatch[]>();
     for (const stage of PALETTE_STAGES) byStage.set(stage, []);
@@ -1093,7 +1114,7 @@ export function searchPaletteJobs(
         title: row.title,
         company: row.company,
         location: row.location,
-        applicationState: row.app_state,
+        applicationReason: row.app_state,
       });
     }
     return PALETTE_STAGES.flatMap((stage) => byStage.get(stage) ?? []);
@@ -1157,7 +1178,7 @@ export function searchPaletteJobs(
     }
   }
 
-  const appStates = attachPaletteApplicationStates(
+  const appStates = attachPaletteApplicationReasons(
     sql,
     [...byStage.values()].flat(),
   );
@@ -1168,7 +1189,7 @@ export function searchPaletteJobs(
       title: row.title,
       company: row.company,
       location: row.location,
-      applicationState: appStates.get(row.id) ?? null,
+      applicationReason: appStates.get(row.id) ?? null,
     })),
   );
 }

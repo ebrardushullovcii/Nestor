@@ -419,6 +419,8 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "get_reply_check_status",
       "list_applications",
       "get_application",
+      // No screen of its own: what the export's send columns add up to.
+      "get_application_outcomes",
       "set_status",
       "set_archived",
       "add_event",

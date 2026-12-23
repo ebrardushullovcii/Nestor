@@ -63,6 +63,30 @@ afterEach(() => {
   for (const store of stores.splice(0)) store.close();
 });
 
+let heldQuestions = 0;
+/**
+ * Gives a job's application an open question on its current attempt, as
+ * Apply does when it stops to ask. Returns the question's id.
+ */
+function holdOnQuestion(store: JobStore, jobId: number): number {
+  const application = store
+    .sql("SELECT id, attempt FROM applications WHERE job_id = ?")
+    .get(jobId) as { id: number; attempt: number };
+  heldQuestions += 1;
+  const { id } = store
+    .sql(
+      `INSERT INTO needs_you (kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+       VALUES ('question', ?, '', '', 'A question', 'text', '[]', 1) RETURNING id`,
+    )
+    .get(`held_${heldQuestions}`) as { id: number };
+  store
+    .sql(
+      "INSERT INTO application_needs_you (application_id, attempt, field_key, task_id) VALUES (?, ?, ?, ?)",
+    )
+    .run(application.id, application.attempt, `held_${heldQuestions}`, id);
+  return id;
+}
+
 describe("job store", () => {
   it("keeps shortlist status totals, paging and actions on the same jobs, including previous posting checks", () => {
     const store = open();
@@ -87,6 +111,8 @@ describe("job store", () => {
     );
     for (const [i, state] of ["needs_you","ready","uncertain","failed","stopped"].entries())
       addApplication.run(7 + i, state, appAt, appAt);
+    // The one held in Needs you waits on a question.
+    holdOnQuestion(store, 7);
     const query = {stage: "shortlisted", shortlistStatus: "place"} as const;
     const first = store.listJobs({...query,limit:1});
     expect(first.total).toBe(2);
@@ -1385,7 +1411,8 @@ it("searchPalette matches FTS5 listJobs exactly across selective, broad ASCII, u
   const resumeMatch = store
     .searchPalette("Engineer", 50)
     .find((row) => row.id === resumeId);
-  expect(resumeMatch?.applicationState).toBe("needs_you");
+  // It says it waits on the person, and no question is open on it.
+  expect(resumeMatch?.applicationReason).toBe("nothing_open");
 });
 
 it("excludes shortlisted jobs already handled by Apply from shortlistedToReview while keeping valid review work", () => {
@@ -1436,16 +1463,9 @@ it("excludes shortlisted jobs already handled by Apply from shortlistedToReview 
     applied: 0,
   });
 
-  // Held in Needs you, Ready to send, Uncertain (with and without receipt check),
-  // AI access wait, and legacy blocked rows stay out of shortlistedToReview.
-  for (const update of [
-    ["needs_you", null, null, 0],
-    ["ready", null, null, 0],
-    ["uncertain", null, null, 0],
-    ["failed", null, AI_ACCESS_MESSAGES.authentication, 0],
-    ["failed", "blocked", "Security check", 0],
-    ["stopped", null, null, 1],
-  ] as const) {
+  const setApplication = (
+    update: readonly [string, string | null, string | null, number],
+  ) =>
     store
       .sql(
         `UPDATE applications
@@ -1453,11 +1473,42 @@ it("excludes shortlisted jobs already handled by Apply from shortlistedToReview 
          WHERE job_id = ?`,
       )
       .run(update[0], update[1], update[2], update[3], now + 1, directId!);
+
+  // Held in Needs you, Ready to send, Uncertain (with and without receipt check),
+  // AI access wait, and a closed posting stay out of shortlistedToReview.
+  setApplication(["needs_you", null, null, 0]);
+  const question = holdOnQuestion(store, directId!);
+  expect(store.stageCounts()).toMatchObject({
+    shortlisted: 3,
+    shortlistedToReview: 2,
+  });
+  // With its question gone and nothing else open, it waits on nobody and
+  // nothing carries it forward: the job is back with the ones to review.
+  store.sql("UPDATE needs_you SET resolved_at = 2 WHERE id = ?").run(question);
+  expect(store.stageCounts().shortlistedToReview).toBeUndefined();
+  for (const update of [
+    ["ready", null, null, 0],
+    ["uncertain", null, null, 0],
+    ["failed", null, AI_ACCESS_MESSAGES.authentication, 0],
+    ["stopped", null, null, 1],
+  ] as const) {
+    setApplication(update);
     expect(store.stageCounts()).toMatchObject({
       shortlisted: 3,
       shortlistedToReview: 2,
     });
   }
+
+  // A blocked attempt with no step left in Needs you has ended: nothing
+  // carries it forward, so the job is back with the ones to review.
+  setApplication(["failed", "blocked", "Security check", 0]);
+  expect(store.stageCounts()).toEqual({
+    found: 0,
+    hidden: 0,
+    shortlisted: 3,
+    resume: 0,
+    applied: 0,
+  });
 
   // Pending automatic receipt check on directId is also excluded.
   store
@@ -1482,14 +1533,23 @@ it("excludes shortlisted jobs already handled by Apply from shortlistedToReview 
     shortlistedToReview: 2,
   });
 
-  // An Aggressive resume held in queued or needs_you specifically for approval
-  // remains valid review work.
+  // An application waiting on the person in Needs you is with Apply, whatever
+  // its resume. Once nothing else holds it, an unapproved Aggressive resume
+  // is the person's to review again.
   store
     .sql(
       `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
        VALUES (?, 'autonomous_submit', 'needs_you', ?, ?)`,
     )
     .run(aggressiveId!, now, now);
+  holdOnQuestion(store, aggressiveId!);
+  expect(store.stageCounts()).toMatchObject({
+    shortlisted: 3,
+    shortlistedToReview: 1,
+  });
+  store
+    .sql("UPDATE applications SET state = 'queued' WHERE job_id = ?")
+    .run(aggressiveId!);
   expect(store.stageCounts()).toMatchObject({
     shortlisted: 3,
     shortlistedToReview: 2,
@@ -1514,6 +1574,7 @@ it("excludes shortlisted jobs already handled by Apply from shortlistedToReview 
   store
     .sql(`UPDATE applications SET state = 'needs_you', error = NULL WHERE job_id = ?`)
     .run(directId!);
+  holdOnQuestion(store, directId!);
   expect(store.stageCounts()).toEqual({
     found: 2,
     hidden: 0,

@@ -42,6 +42,40 @@ const NO_WAITING_APPLICATION = `NOT EXISTS (
     AND a.state IN ('queued', 'running', 'needs_you', 'failed')
 )`;
 
+/**
+ * A column of the employer's first mail about the send on row `a`, or NULL
+ * without one. Their reply shows the application arrived even when no separate
+ * receipt was seen. Mail dated by day only is stored at midday, so half a day
+ * around it is that same day; a mailbox that shows only minutes can date an
+ * instant reply just before the send.
+ */
+export const employerMailAfterSend = (column: string) => `(
+  SELECT ${column} FROM tracker_events e
+  WHERE e.job_id = a.job_id AND e.kind <> 'status' AND e.source = 'mailbox'
+    AND COALESCE(e.reply_source, 'mailbox') = 'mailbox'
+    AND e.at >= a.submitted_at
+      - CASE WHEN e.at_precision = 'day' THEN 43200000 ELSE 60000 END
+  ORDER BY e.at, e.id LIMIT 1)`;
+
+/**
+ * Checks once recorded "no receipt" for every application they had not matched,
+ * including ones whose mail they never read. Those go back to waiting, once per
+ * database, so the next check looks for them.
+ */
+export function reopenUnreadReceiptMisses(db: DatabaseSync): void {
+  const key = "mailbox_receipt_dates_read";
+  if (
+    db.prepare("SELECT 1 FROM job_store_maintenance_meta WHERE key = ?").get(key)
+  )
+    return;
+  db.exec(
+    "DELETE FROM application_mailbox_receipts WHERE result = 'no_receipt_observed'",
+  );
+  db.prepare(
+    "INSERT INTO job_store_maintenance_meta (key, value) VALUES (?, '1')",
+  ).run(key);
+}
+
 /** Widen the released kind constraint, retaining row IDs for links, drafts and FTS. */
 export function migrateNeedsYouKinds(db: DatabaseSync): void {
   const table = db
@@ -151,6 +185,22 @@ export function migrateSiteQuotaCooldowns(db: DatabaseSync): void {
   `);
 }
 
+/**
+ * The version of the send reviews (application-send-review.ts) as one SQL
+ * value: its revision table, plus what another connection committed. Kept in
+ * this leaf file so the reviews and the status rule, which import each
+ * other's neighbours, read the very same expression.
+ */
+export const SEND_REVIEW_VERSION_SQL = `(SELECT revision || ':' || data_version
+  FROM temp.send_review_revision, pragma_data_version)`;
+
+/**
+ * The states whose sends the ledger reviews (application-send-review.ts): an
+ * application that stopped, failed or was left unsure of a send. Kept here
+ * for the same reason as the version above.
+ */
+export const SEND_REVIEW_STATES_SQL = "('stopped','failed','uncertain')";
+
 /** The send remains uncertain in the ledger until its receipt is resolved. */
 export const RECEIPT_CHECK_PENDING = `(a.state = 'uncertain' AND a.id IN (
   SELECT application_id FROM application_receipt_checks WHERE interruption IS NULL
@@ -238,14 +288,16 @@ BEGIN
 END;
 
 -- What the scheduled mailbox check found for a sent application's own receipt
--- email, for the attempt that sent it. Structured result only, never mail
--- text. A later attempt that sends again is looked for anew.
+-- email, for the send it was looked up for (send_no, application_sends).
+-- Structured result only, never mail text. Another send of the application
+-- (a later attempt, a report taken back and made again) is looked for anew.
 CREATE TABLE IF NOT EXISTS application_mailbox_receipts (
   application_id INTEGER PRIMARY KEY REFERENCES applications(id) ON DELETE CASCADE,
   attempt INTEGER NOT NULL,
   result TEXT NOT NULL CHECK (result IN ('receipt_observed','no_receipt_observed')),
   received_at INTEGER,
-  checked_at INTEGER NOT NULL
+  checked_at INTEGER NOT NULL,
+  send_no INTEGER
 );
 
 -- Persist the latest edit so a restart during the quiet period keeps the work.

@@ -9,7 +9,11 @@ import {
   normalizeUrl,
   sameFormEmployer,
 } from "./found-jobs";
+import type { DatabaseSync } from "node:sqlite";
+
 import type { JobStore } from "./job-store";
+import type { Statements } from "./statements";
+import { liveApplicationWaitsOnItem } from "./status";
 
 const UNSTATED_EMPLOYER_LABELS = new Set([
   "company not stated",
@@ -344,55 +348,29 @@ function compactPrompt(prompt: string): string {
   return `${clean.slice(0, MAX_SAMPLE_PROMPT_CHARS - 1).trimEnd()}…`;
 }
 
-/**
- * Reads all currently unresolved application-linked `Needs you` items together
- * with the waiting application and job employer metadata. Items the person
- * parked never hold up the employer, so they are left out unless asked for.
- */
-export function readOpenEmployerNeedsYouRows(
-  store: Pick<JobStore, "sql">,
-  options: { includeParked?: boolean } = {},
-): OpenEmployerNeedsYouRow[] {
-  const rows = store
-    .sql(
-      `SELECT DISTINCT
-         t.id AS task_id,
-         t.kind,
-         COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
-         COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS site_origin,
-         t.opened_at,
-         t.parked_at,
-         a.id AS application_id,
-         a.job_id,
-         j.company
-       FROM needs_you t
-       JOIN application_needs_you n ON n.task_id = t.id
-       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
-       JOIN jobs j ON j.id = a.job_id
-       LEFT JOIN tracker tr ON tr.job_id = a.job_id
-       WHERE t.resolved_at IS NULL AND tr.archived_at IS NULL
-         AND (? = 1 OR t.parked_at IS NULL)
-         AND a.posting_closed = 0
-         AND (a.disposition IS NULL OR a.disposition = 'blocked')
-         AND a.submitted_at IS NULL
-         AND (
-           a.state IN ('needs_you', 'failed')
-           OR (t.kind <> 'question' AND a.state IN ('queued', 'running'))
-         )
-       ORDER BY t.id, a.id`,
-    )
-    .all(options.includeParked ? 1 : 0) as Array<{
-    task_id: number;
-    kind: NeedsYouTask["kind"];
-    prompt: string;
-    site_origin: string | null;
-    opened_at: number;
-    parked_at: number | null;
-    application_id: number;
-    job_id: number;
-    company: string;
-  }>;
+const EMPLOYER_ROW_COLUMNS = `t.id AS task_id,
+  t.kind,
+  COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
+  COALESCE(json_extract(n.question_context_json, '$.siteOrigin'), t.site_origin) AS site_origin,
+  t.opened_at,
+  t.parked_at,
+  a.id AS application_id,
+  a.job_id,
+  j.company`;
 
+type EmployerRowRecord = {
+  task_id: number;
+  kind: NeedsYouTask["kind"];
+  prompt: string;
+  site_origin: string | null;
+  opened_at: number;
+  parked_at: number | null;
+  application_id: number;
+  job_id: number;
+  company: string;
+};
+
+function toEmployerRows(rows: EmployerRowRecord[]): OpenEmployerNeedsYouRow[] {
   const result: OpenEmployerNeedsYouRow[] = [];
   for (const row of rows) {
     const employerKey = normalizeEmployerKey(row.company);
@@ -411,6 +389,71 @@ export function readOpenEmployerNeedsYouRows(
     });
   }
   return result;
+}
+
+/**
+ * The open Needs you items a live application waits on, with its employer:
+ * what Needs you lists and searches by employer. Items the person parked are
+ * left out unless asked for. "Waits on" and "live" are the status rule's
+ * (status.ts), the same as every other Needs you list.
+ */
+export function readOpenEmployerNeedsYouRows(
+  store: Pick<JobStore, "sql">,
+  options: { includeParked?: boolean } = {},
+): OpenEmployerNeedsYouRow[] {
+  return toEmployerRows(
+    store
+      .sql(
+        `SELECT DISTINCT ${EMPLOYER_ROW_COLUMNS}
+       FROM needs_you t
+       JOIN application_needs_you n ON n.task_id = t.id
+       JOIN applications a ON a.id = n.application_id
+       JOIN jobs j ON j.id = a.job_id
+       WHERE (+? = 1 OR t.parked_at IS NULL)
+         AND ${liveApplicationWaitsOnItem("t")}
+       ORDER BY t.id, a.id`,
+      )
+      .all(options.includeParked ? 1 : 0) as EmployerRowRecord[],
+  );
+}
+
+/**
+ * The open items that make bulk Apply skip an employer ("skip employers
+ * that need you"), and that Shortlisted and Home subtract from what Apply
+ * would take.
+ *
+ * This decides what Apply queues, so it is Apply's own test and is kept
+ * exactly as it was. It is not the status rule and must not follow it: where
+ * the two differ (an application on a listing since hidden as closed still
+ * holds its employer back here), a screen may show less than this counts.
+ * Changing what Apply picks up is its own decision, never a side effect of
+ * what screens say.
+ */
+export function readEmployerRowsHoldingApply(
+  store: Pick<JobStore, "sql">,
+): OpenEmployerNeedsYouRow[] {
+  return toEmployerRows(
+    store
+      .sql(
+        `SELECT DISTINCT ${EMPLOYER_ROW_COLUMNS}
+       FROM needs_you t
+       JOIN application_needs_you n ON n.task_id = t.id
+       JOIN applications a ON a.id = n.application_id AND a.attempt = n.attempt
+       JOIN jobs j ON j.id = a.job_id
+       LEFT JOIN tracker tr ON tr.job_id = a.job_id
+       WHERE t.resolved_at IS NULL AND tr.archived_at IS NULL
+         AND t.parked_at IS NULL
+         AND a.posting_closed = 0
+         AND (a.disposition IS NULL OR a.disposition = 'blocked')
+         AND a.submitted_at IS NULL
+         AND (
+           a.state IN ('needs_you', 'failed')
+           OR (t.kind <> 'question' AND a.state IN ('queued', 'running'))
+         )
+       ORDER BY t.id, a.id`,
+      )
+      .all() as EmployerRowRecord[],
+  );
 }
 
 /**
@@ -538,6 +581,46 @@ export function buildEmployerNeedsYouSummaryForJob(
   );
   if (relevant.length === 0) return null;
   return summarizeEmployerNeedsYouRows(relevant)[0] ?? null;
+}
+
+/**
+ * Whether an open item at this job's employer holds bulk Apply back: the
+ * test `buildEmployerNeedsYouSummaryForJob` makes, without its summary.
+ */
+export function employerHoldsApply(
+  rows: readonly OpenEmployerNeedsYouRow[],
+  jobId: number,
+  company: string,
+): boolean {
+  if (rows.length === 0) return false;
+  const employerKey = normalizeEmployerKey(company);
+  return (
+    Boolean(employerKey) &&
+    rows.some((row) => row.employerKey === employerKey && row.jobId !== jobId)
+  );
+}
+
+/**
+ * `_employer_holds_apply(job id, company, version)`: Apply's own employer
+ * test, for a query that lists or counts what a press on "Apply to all"
+ * takes (`APPLY_TAKES_NOW` in shortlist-status.ts). The rows that hold an
+ * employer back are read once for each `version` the query hands over, so
+ * a list of many jobs reads them once.
+ */
+export function registerEmployerHold(db: DatabaseSync, sql: Statements) {
+  let held: { version: unknown; rows: OpenEmployerNeedsYouRow[] } | null = null;
+  db.function(
+    "_employer_holds_apply",
+    { deterministic: false },
+    (jobId, company, version) => {
+      if (!held || held.version !== version)
+        held = { version, rows: readEmployerRowsHoldingApply({ sql }) };
+      return typeof company === "string" &&
+        employerHoldsApply(held.rows, Number(jobId), company)
+        ? 1
+        : 0;
+    },
+  );
 }
 
 export function formatEmployerNeedsYouSkipDetail(

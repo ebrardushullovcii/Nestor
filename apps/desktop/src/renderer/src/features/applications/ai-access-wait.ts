@@ -1,28 +1,41 @@
 import {
+  AI_ACCESS_CAUSE,
   aiProviderAccessReasonFromMessage,
   isAiProviderAccessMessage,
+  type ApplicationReason,
 } from "@nestor/contracts";
 
-/** An access failure can resume on its own. Use the same recorded errors as Apply. */
-export function aiAccessWait(error: string | null | undefined) {
-  if (!isAiProviderAccessMessage(error)) return null;
-  const reason = aiProviderAccessReasonFromMessage(error);
-  const cause = reason
-    ? {
-        funding: "Your AI account has reached its credit or usage limit.",
-        authentication: "The AI service didn’t accept your API key.",
-        permission: "Your AI account can’t use the selected model.",
-        route: "The selected AI model is unavailable or hasn’t been set up.",
-      }[reason]
-    : "AI service is temporarily unavailable.";
-  const account = Boolean(reason && reason !== "route");
-  return {
-    label: "Waiting for AI access",
-    cause,
-    account,
-    needsAction: Boolean(reason),
-    next: account ? "Check AI account" : reason ? "Open AI settings" : "Waiting for AI",
-    recovery:
-      "Apply will retry automatically when AI access returns. Stop Apply first if you want to apply by hand.",
-  };
+/**
+ * What an application waiting for AI access needs from the person, by its
+ * status: a step on their AI account (Needs you has it), or the model
+ * setting. Null when the application is not waiting for AI access.
+ */
+export function aiAccessStep(
+  reason: ApplicationReason,
+): { account: boolean } | null {
+  switch (reason) {
+    case "ai_funding":
+    case "ai_authentication":
+    case "ai_permission":
+      return { account: true };
+    case "ai_route":
+    case "ai_unavailable":
+      return { account: false };
+    default:
+      return null;
+  }
+}
+
+/**
+ * The cause behind an AI access failure a command reported in its own
+ * message (a draft that could not be written), or null for any other
+ * failure. An application's own wait is read from its status, never here.
+ */
+export function aiAccessFailureCause(
+  message: string | null | undefined,
+): string | null {
+  if (!isAiProviderAccessMessage(message)) return null;
+  return AI_ACCESS_CAUSE[
+    aiProviderAccessReasonFromMessage(message) ?? "unavailable"
+  ];
 }

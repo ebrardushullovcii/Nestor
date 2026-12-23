@@ -86,6 +86,8 @@ export function DateTimeFields(props: {
 }
 
 const PICKER_LIMIT = 8;
+// Every application still in play: the open hiring stages, then each lane
+// of one not sent yet.
 const ACTIVE_PICKER_STATUSES = [
   "interview",
   "assessment",
@@ -95,6 +97,9 @@ const ACTIVE_PICKER_STATUSES = [
   "applying",
   "ready",
   "needs_you",
+  "unconfirmed",
+  "awaiting_approval",
+  "parked",
 ] as const;
 
 /** Finds the application an entry belongs to, by company or role. */

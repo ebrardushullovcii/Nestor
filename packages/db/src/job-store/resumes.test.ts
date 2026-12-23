@@ -704,7 +704,7 @@ it("guards finishWriting and requeue with write leases, emits notify on requeue,
   expect(events).toEqual([{ cause: "resume", ids: [1] }]);
 });
 
-it("reports a settled uncertain send as uncertain, not as applying", () => {
+it("reports an uncertain send as unconfirmed, not as applying", () => {
   const store = openJobStore(":memory:");
   stores.push(store);
   const resumes = createResumeStore(store);
@@ -725,10 +725,16 @@ it("reports a settled uncertain send as uncertain, not as applying", () => {
     .sql(`UPDATE applications SET state='uncertain', updated_at=200 WHERE id=11`)
     .run();
 
-  const open = resumes.openApplications([1, 2]);
+  const open = resumes.shortlistApplications([1, 2]);
 
-  expect(open.get(1)).toEqual({ id: 10, status: "applying" });
-  expect(open.get(2)).toEqual({ id: 11, status: "uncertain" });
+  expect(open.get(1)).toEqual({
+    application: { id: 10, lane: "working", reason: "filling" },
+    endedApplication: null,
+  });
+  expect(open.get(2)).toEqual({
+    application: { id: 11, lane: "unconfirmed", reason: "check_send" },
+    endedApplication: null,
+  });
 });
 
 it("caches pdfPathsInUse cleanly across repeated reads and invalidates when any referenced resume or artifact path changes", () => {

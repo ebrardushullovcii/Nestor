@@ -50,7 +50,9 @@ import {
 import { readFitHistory, recordFitChange } from "./fit-history";
 import { selectedFitIds } from "./selected-fit";
 import { registerReviewCache, releaseReviewCache } from "./saved-job-review";
+import { registerEmployerHold } from "./employer-needs-you";
 import { registerShortlistReads } from "./shortlist-status";
+import { countSentInAll, registerApplicationStatus } from "./status";
 import {
   CHANGE_ID_LIMIT,
   writeMove,
@@ -73,6 +75,7 @@ import { createSearches, type JobSearches } from "./searches";
 import {
   migrateNeedsYouKinds,
   migrateSiteQuotaCooldowns,
+  reopenUnreadReceiptMisses,
 } from "./application-schema";
 import { createStatements, type Statements } from "./statements";
 import { lookupSeenCards, rememberSeenCards } from "./seen-cards";
@@ -118,6 +121,8 @@ import {
   mergeSamePostings,
   type SamePostingMergeReport,
 } from "./same-postings";
+import { bindMailboxReceiptsToSends } from "./send-identity";
+import { ensureSendRecords } from "./send-records";
 
 export { isSpecificApplyUrl };
 export { createProfileStore, type ProfileStore } from "./profile-store";
@@ -136,6 +141,7 @@ export {
 } from "./search-sources";
 export { readInterviews } from "./interviews";
 export { createTrackerStore, type TrackerStore } from "./tracker";
+export { createSendRecordStore } from "./send-outcomes";
 export {
   computeReplyFingerprint,
   mailboxRootUrl,
@@ -441,6 +447,7 @@ export function openJobStore(
     migrateTrackerReplyTablesForAssessmentCompleted(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (!found.empty) reconcileLegacyJobStore(db);
+    reopenUnreadReceiptMisses(db);
     if (
       addedColumns.some(
         (entry) =>
@@ -488,6 +495,8 @@ export function openJobStore(
     registerReviewCache(statements, db);
     registerFitCountsCache(statements, db);
     registerShortlistReads(db);
+    registerEmployerHold(db, statements);
+    registerApplicationStatus(db, statements);
     migrateHideOwners(statements);
     return statements;
   });
@@ -1016,7 +1025,15 @@ export function openJobStore(
       countJobs(sql, JobFilterSchema.parse(filter), stages),
     getJob: (id) => getJob(sql, id),
     getJobForFit: (id) => getJob(sql, id, true),
-    stageCounts: () => readStageCounts(sql),
+    // The shell's counts: each stage, plus the status rule's own "sent in
+    // all" when it differs from the applied stage, so the sidebar shows the
+    // number Home does. Left out of a list page's counts, which are read
+    // far more often.
+    stageCounts: () => {
+      const counts = readStageCounts(sql);
+      const sentInAll = countSentInAll(sql);
+      return sentInAll === counts.applied ? counts : { ...counts, sentInAll };
+    },
 
     moveJobs({ selection, to }) {
       return transaction(() =>
@@ -1084,6 +1101,18 @@ export function openJobStore(
         inMemory ? undefined : filePath,
       );
     if (!inMemory && !found.empty) rebaseStoredDocumentPaths(store);
+    // After the import, so the sends it brought are recorded too, and then
+    // the mailbox results from before they named their send. Never the
+    // reason a store fails to open: the next read of them tries again.
+    try {
+      ensureSendRecords(store);
+      bindMailboxReceiptsToSends(store);
+    } catch (error) {
+      console.error(
+        "[send records] sent applications were not recorded",
+        error,
+      );
+    }
     return store;
   } catch (error) {
     store.close();
@@ -1093,6 +1122,10 @@ export function openJobStore(
 export type { JobSearches } from "./searches";
 
 export { resetJobStore } from "./reset";
+export {
+  readApplicationStatusCounts,
+  readApplicationStatuses,
+} from "./status";
 export {
   boardCheckTargets,
   type BoardCheckTarget,
@@ -1124,6 +1157,8 @@ export { readProfileWithRevision } from "./profile-workspace";
 export { createJobFinderRepository } from "./repository";
 export {
   buildEmployerNeedsYouSummaryForJob,
+  employerHoldsApply,
+  readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
   summarizeEmployerNeedsYouRows,
 } from "./employer-needs-you";

@@ -1145,11 +1145,11 @@ it("projects operator not_submitted to stopped with APPLICATION_NOT_SENT_BY_PERS
   expect(tracker.getRow(undelivered.row.jobId)).toMatchObject({
     status: "not_sent",
     work: "failed",
-    checkedNotSent: true,
+    reason: "checked_not_sent",
     attemptedAt: undelivered.receipt.attemptedAt,
   });
-  expect(tracker.getRow(op.row.jobId)?.checkedNotSent).toBeUndefined();
-  expect(tracker.getRow(inconclusive.row.jobId)?.checkedNotSent).toBeUndefined();
+  expect(tracker.getRow(op.row.jobId)?.reason).toBe("reported_not_sent");
+  expect(tracker.getRow(inconclusive.row.jobId)?.reason).toBe("check_send");
 
   expect(restartedApps.getApplication(inconclusive.row.id)).toMatchObject({
     state: "uncertain",

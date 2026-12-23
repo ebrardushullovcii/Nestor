@@ -123,6 +123,7 @@ import {
   type SiteQuotaCooldown,
   type SourceInstructionArtifact,
   type SubmissionOutcomeRecord,
+  ownSendReportKey,
 } from "@nestor/contracts";
 import {
   readFitCompanyApplicationHistory,
@@ -905,7 +906,15 @@ async function priorSiteSendFacts(
       } else {
         if (!sameOriginMatch || summaries.length === 0) return null;
       }
-      if (app) matchedApplicationIds.add(app.id);
+      // A refused press does not stand for a send made another way: the
+      // application's own receipt is added below unless this record is it.
+      if (
+        app &&
+        (outcome !== "not_submitted" ||
+          !app.submissionOutcome ||
+          app.submissionOutcome.idempotencyKey === idempotencyKey)
+      )
+        matchedApplicationIds.add(app.id);
       const postingUrl = app
         ? pickAuthoritativePostingUrl(
             app,
@@ -926,9 +935,14 @@ async function priorSiteSendFacts(
               applicationId: app.id,
               company: app.company,
               title: app.title,
+              // The time of the send that went out, never beside a refusal.
               submittedAt:
-                app.submittedAt ??
-                (outcome === "submitted" ? (verifiedAt ?? attemptedAt) : null),
+                outcome === "not_submitted"
+                  ? null
+                  : (app.submittedAt ??
+                    (outcome === "submitted"
+                      ? (verifiedAt ?? attemptedAt)
+                      : null)),
               ...(postingUrl ? { postingUrl } : {}),
               state: app.state,
             }
@@ -6038,19 +6052,25 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     ) {
       return false;
     }
-    const key = `person_${identity.resultId}_checked`;
+    // Sent, reopened and sent again is another send, so each report has an id
+    // of its own.
+    const key = ownSendReportKey(identity.resultId, randomUUID());
+    // Their "sent" is not about a press the site refused. It is a send of
+    // their own, so that press's form is never shown as what went out.
+    const settles =
+      sent && previous?.outcome === "not_submitted" ? null : previous;
     const receipt =
       settled.primaryOutcome ??
       SubmissionOutcomeRecordSchema.parse({
         id: key,
-        preflightId: previous?.preflightId ?? key,
-        idempotencyKey: previous?.idempotencyKey ?? key,
-        authorityEnvelopeId: previous?.authorityEnvelopeId ?? key,
-        authorityRevision: previous?.authorityRevision ?? 1,
+        preflightId: settles?.preflightId ?? key,
+        idempotencyKey: settles?.idempotencyKey ?? key,
+        authorityEnvelopeId: settles?.authorityEnvelopeId ?? key,
+        authorityRevision: settles?.authorityRevision ?? 1,
         ...identity,
         jobId: String(row.jobId),
         outcome: sent ? "submitted" : "not_submitted",
-        attemptedAt: previous?.attemptedAt ?? at,
+        attemptedAt: settles?.attemptedAt ?? at,
         verifiedAt: sent ? at : null,
         evidence: [
           {

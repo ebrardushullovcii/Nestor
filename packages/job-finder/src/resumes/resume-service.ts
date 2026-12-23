@@ -1481,6 +1481,8 @@ export function createResumeService(deps: ResumeServiceDeps) {
         }
         if (change.cause === "application") {
           wakeStageGates();
+          // A send found not to have gone can leave its resume to write again.
+          if (change.deliveryChanged) pump();
           return;
         }
         if (change.cause === "profile") {

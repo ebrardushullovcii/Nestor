@@ -1,13 +1,12 @@
 import type {
+  ActivityApplication,
   ActivityFeed,
   ActivityMove,
-  ApplicationWorkState,
 } from "@nestor/contracts";
 import {
-  APPLICATION_NOT_SENT_BY_PERSON,
   NESTOR_REQUEST_REJECTED_MESSAGE,
+  describeApplicationStatus,
 } from "@nestor/contracts";
-import { aiAccessWait } from "@renderer/features/applications/ai-access-wait";
 import {
   formatWhen,
   MODEL_WAIT_WORDS,
@@ -23,8 +22,6 @@ import {
   JOB_FINDER_ROUTE_PATHS,
   savedJobHref,
 } from "../../lib/job-finder-route-hrefs";
-import { APPLICATION_WORK_TONE } from "../../lib/application-status-tone";
-import { effectiveApplicationWorkState } from "../../lib/application-work-state";
 import {
   describeFailure,
   plainBrowserFailureText,
@@ -63,59 +60,11 @@ type ApplicationWords = Pick<ActivityItem, "status" | "badge" | "detail"> & {
   tone?: BadgeTone;
 };
 
-const APPLICATION_WORDS: Record<
-  Exclude<ApplicationWorkState, "needs_you">,
-  ApplicationWords
-> = {
-  queued: {
-    status: "waiting",
-    badge: "Queued",
-    detail: "Waiting for a turn to apply automatically",
-  },
-  running: {
-    status: "running",
-    badge: "In progress",
-    detail: "Filling in the form",
-  },
-  submitting: { status: "running", badge: "Sending", detail: "Sending it" },
-  ready: {
-    status: "done",
-    badge: "Ready to send",
-    detail: "Filled in, waiting for you to send",
-  },
-  // One word for a sent application everywhere: "Applied".
-  submitted: { status: "done", badge: "Applied", detail: "Applied" },
-  stopped: {
-    status: "stopped",
-    badge: "Stopped",
-    detail: "Stopped before sending",
-  },
-  skipped: {
-    status: "stopped",
-    badge: "Skipped",
-    detail: "Skipped this job",
-  },
-  blocked: {
-    status: "stopped",
-    badge: "Blocked",
-    detail: "The site refused this browser; open the job in your browser",
-  },
-  // The words every other screen uses for it: "Could not apply".
-  failed: {
-    status: "failed",
-    badge: "Could not apply",
-    detail: "Nothing was sent; try again or apply by hand",
-  },
-  closed: {
-    status: "stopped",
-    badge: "Posting closed",
-    detail: "The employer is no longer accepting applications",
-  },
-  uncertain: {
-    status: "failed",
-    badge: "Unclear",
-    detail: "Sent? Check the site",
-  },
+/** Apply's turn has not come yet: the words while nothing else holds it. */
+const WAITING_FOR_A_TURN: ApplicationWords = {
+  status: "waiting",
+  badge: describeApplicationStatus({ reason: "queued" }).label,
+  detail: "Waiting for a turn to apply automatically",
 };
 
 function queuedWork(
@@ -170,7 +119,50 @@ function queuedWork(
           badge: "Receipt check queued",
           detail: "Will check delivery automatically without sending again",
         }
-    : APPLICATION_WORDS.queued;
+    : WAITING_FOR_A_TURN;
+}
+
+/**
+ * Where an application's row goes and what it says, from its status. The
+ * badge is the one every screen shows; the panel only adds what is true of
+ * waiting work right now (offline, Apply paused, a check under way).
+ */
+function applicationWords(
+  feed: ActivityFeed,
+  application: ActivityApplication,
+  offline: boolean,
+): ApplicationWords {
+  const { lane, reason } = application;
+  const named = describeApplicationStatus(application);
+  const say = (status: ActivityStatus, detail = named.hint): ApplicationWords => ({
+    status,
+    badge: named.label,
+    tone: named.tone,
+    detail,
+  });
+  if (lane === "working") {
+    if (reason === "checking_send")
+      return application.receiptCheckRunning && !offline
+        ? say("running", "Checking delivery without sending again")
+        : queuedWork(feed, offline, true, application.receiptCheckAt);
+    if (reason === "filling")
+      return say(
+        "running",
+        application.modelWait
+          ? MODEL_WAIT_WORDS[application.modelWait].detail
+          : "Filling in the form",
+      );
+    if (reason === "sending") return say("running", "Sending it");
+    if (reason === "queued") return queuedWork(feed, offline, false);
+    // Waiting on AI access or a restart, or entering an emailed code.
+    return say("waiting");
+  }
+  if (lane === "sent") return say("done", named.label);
+  if (lane === "ready") return say("done", "Filled in, waiting for you to send");
+  if (lane === "unconfirmed") return say("failed", "Check the site, then say what you found");
+  if (reason === "failed" || reason === "checked_not_sent")
+    return say("failed", "Nothing was sent; try again or apply by hand");
+  return say("stopped");
 }
 
 function tone(status: ActivityStatus): BadgeTone {
@@ -368,73 +360,15 @@ export function toActivityItems(
     });
   }
   for (const application of feed.applications) {
-    // Waiting on the person belongs to Needs you; the store leaves it out.
-    if (application.state === "needs_you") continue;
-    const effectiveState =
-      effectiveApplicationWorkState({
-        state: application.state,
-        error: application.error,
-      }) === "stopped"
-        ? "stopped"
-        : application.state;
-    const accessWait =
-      effectiveState === "failed" && aiAccessWait(application.error);
-    const markedNotSent =
-      (effectiveState === "failed" || effectiveState === "stopped") &&
-      application.error === APPLICATION_NOT_SENT_BY_PERSON;
-    const parked =
-      effectiveState === "queued" &&
-      application.error === NESTOR_REQUEST_REJECTED_MESSAGE;
-    let words = APPLICATION_WORDS[effectiveState];
-    if (application.receiptCheckPending) {
-      words =
-        application.receiptCheckRunning && !offline
-          ? {
-              status: "running",
-              badge: "Receipt check",
-              tone: "active",
-              detail: "Checking delivery without sending again",
-            }
-          : queuedWork(feed, offline, true, application.receiptCheckAt);
-    } else if (markedNotSent) {
-      words = {
-        ...APPLICATION_WORDS.stopped,
-        badge: "Not sent",
-        tone: "neutral",
-      };
-    } else if (accessWait) {
-      words = {
-        status: "waiting",
-        badge: "AI access paused",
-        tone: "warning",
-        detail: "Will retry automatically when AI access returns",
-      };
-    } else if (parked) {
-      words = {
-        status: "waiting",
-        badge: "Paused",
-        detail: "Will retry when Nestor restarts",
-      };
-    } else if (effectiveState === "queued") {
-      words = queuedWork(feed, offline, false);
-    } else if (effectiveState === "running" && application.modelWait) {
-      words = {
-        ...APPLICATION_WORDS.running,
-        detail: MODEL_WAIT_WORDS[application.modelWait].detail,
-      };
-    }
+    const words = applicationWords(feed, application, offline);
     items.push({
-      id: `application:${application.id}:${application.state}:${application.at}`,
+      id: `application:${application.id}:${application.reason}:${application.at}`,
       kind: "application",
       status: words.status,
       title: application.title,
       detail: `${application.company} · ${words.status === "stopped" ? plainDetail(application.error, words.detail) : words.detail}`,
       badge: words.badge,
-      tone:
-        words.tone ??
-        (words.status === "waiting"
-          ? "muted"
-          : APPLICATION_WORK_TONE[effectiveState]),
+      tone: words.tone ?? (words.status === "waiting" ? "muted" : tone(words.status)),
       href: `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${application.jobId}`,
       at: application.at,
     });

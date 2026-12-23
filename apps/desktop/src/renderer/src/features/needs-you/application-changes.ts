@@ -1,6 +1,12 @@
-import type { JobChange } from "@nestor/contracts";
+import { changesApplicationStatus, type JobChange } from "@nestor/contracts";
 
-/** Batch a burst of writes without postponing reads during continuous work. */
+/**
+ * Reads again after any write that can change an application's status, on
+ * the one policy every such screen shares (archive and restore, a stage
+ * move, a resume approval and their Undo included), so no list keeps a row
+ * another screen already moved. Batches a burst of writes without
+ * postponing reads during continuous work.
+ */
 export function onApplicationChanges(
   refresh: () => void | Promise<void>,
   invalidate: () => void,
@@ -10,7 +16,7 @@ export function onApplicationChanges(
   let pending: ReturnType<typeof setTimeout> | undefined;
   const unsubscribe = window.nestor.jobs.onChange((change) => {
     if (
-      change.cause !== "application" &&
+      !changesApplicationStatus(change) &&
       !alsoRefreshFor.includes(change.cause)
     )
       return;

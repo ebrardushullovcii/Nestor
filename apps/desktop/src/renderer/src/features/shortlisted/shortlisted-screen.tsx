@@ -1,6 +1,5 @@
 import { cn } from "@renderer/lib/cn";
 import {
-  APPLICATION_NOT_SENT_BY_PERSON,
   ShortlistStatusSchema,
   normalizeEmployerKey,
   type ApplyEmployerNeedsYouNotice,
@@ -35,6 +34,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import { useAssistantContextSource } from "@renderer/features/job-finder/assistant/assistant-provider";
+import { ASSISTANT_PANEL } from "@renderer/lib/shortcut-events";
 import {
   describeEmployerPacing,
   describeFit,
@@ -59,10 +59,11 @@ import {
 } from "@renderer/features/job-lists";
 
 import {
-  applicationBadge,
+  applyFailed,
+  endedLabelOf,
   canApplyToJob,
   selectedApplyTitle,
-  describeResume,
+  shortlistedBadge,
   LEVEL_HINT,
   LEVEL_LABEL,
   POSTING_LABEL,
@@ -88,8 +89,7 @@ import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { savedJobHref } from "../job-finder/lib/job-finder-route-hrefs";
 import { useEffectWhileKeptRouteShown } from "../job-finder/lib/kept-route-visibility";
 import { applyFailureLine } from "../applications/apply-failure";
-import { aiAccessWait } from "../applications/ai-access-wait";
-import { onApplicationChanges } from "../needs-you/application-changes";
+import { aiAccessStep } from "../applications/ai-access-wait";
 import { useStoredSettings } from "../profile-store/use-stored-settings";
 
 type RetryGroup = "failures" | "postings";
@@ -121,7 +121,7 @@ function isUnverifiedPostingRetry(row: ShortlistedRow): boolean {
   return (
     row.resume?.state === "failed" &&
     Boolean(row.resume.recoverableRead) &&
-    !(row.application && row.application.status !== "failed")
+    !(row.application && !applyFailed(row.application))
   );
 }
 
@@ -138,13 +138,22 @@ function retryGroup(row: ShortlistedRow): RetryGroup | null {
   if (
     row.resume.recoverableRead &&
     row.application &&
-    row.application.status !== "failed"
+    !applyFailed(row.application)
   )
     return null;
   return row.resume.postingResult || row.resume.recoverableRead
     ? "postings"
     : "failures";
 }
+
+/**
+ * Whether the pane still shows the job selected before. Approving or applying
+ * in that moment would act on one the person has not seen.
+ */
+const showsAnotherJob = (now: {
+  activeId: number | null;
+  displayedJobId: number | null;
+}) => now.displayedJobId !== null && now.displayedJobId !== now.activeId;
 
 const FILTER_ID = "shortlisted-filter";
 
@@ -689,6 +698,7 @@ export function ShortlistedScreen() {
     tabs,
     list,
     activeId,
+    displayedJobId,
     view,
     selection,
     tab,
@@ -697,7 +707,7 @@ export function ShortlistedScreen() {
     sort,
     busy,
   });
-  latest.current = { tabs, list, activeId, view, selection, tab, text, filter, sort, busy };
+  latest.current = { tabs, list, activeId, displayedJobId, view, selection, tab, text, filter, sort, busy };
   useAssistantContextSource("shortlisted", () => {
     const { list, activeId, view, selection, tab, text } = latest.current;
     return {
@@ -790,12 +800,22 @@ export function ShortlistedScreen() {
         latest.current;
       if (busy !== null || approvalPending.current) return;
       const ticked = !!options.selected;
+      if (!ticked && showsAnotherJob(latest.current)) return;
       if (!ticked && (activeId === null || view.resume?.state !== "ready"))
         return;
       const existing = !ticked
         ? latest.current.list.rows.find((row) => row.id === activeId)?.application
         : null;
-      const continuing = existing?.status === "needs_you" || existing?.status === "applying";
+      // Its own application carries on with the approved file: nothing new to queue.
+      const waitingOnThePerson =
+        existing?.lane === "needs_you" || existing?.lane === "parked";
+      const continuing =
+        waitingOnThePerson ||
+        existing?.lane === "working" ||
+        existing?.lane === "awaiting_approval";
+      // The keys do what the pane's buttons do: on an application that ended
+      // another way (its posting closed, skipped, sent) it offers no Apply.
+      if (existing && !continuing && !applyFailed(existing)) return;
       const queueApply = options.queueApply && !continuing;
       approvalPending.current = true;
       setBusy(queueApply ? "approve_apply" : "approve");
@@ -1002,7 +1022,7 @@ export function ShortlistedScreen() {
             showToast({
               id: "shortlisted-approve",
               title: `Approved ${view.job?.title ?? "the resume"}`,
-              description: existing.status === "needs_you"
+              description: waitingOnThePerson
                 ? "Your application is still in Needs you. Finish the remaining steps there."
                 : "Your application can continue with the approved file.",
               tone: "success",
@@ -1125,11 +1145,18 @@ export function ShortlistedScreen() {
           const before = applyWatch.current.size;
           let waitEnded = false;
           for (const row of rows) {
-            const waiting = row.state === "failed" && aiAccessWait(row.error);
+            const { lane, reason } = row.status;
+            const waiting = aiAccessStep(reason) !== null;
             if (waiting && announced.has(row.jobId)) continue;
             if (announced.delete(row.jobId)) waitEnded = true;
-            if (!waiting && !["queued", "running"].includes(row.state))
-              applyWatch.current.delete(row.jobId);
+            // Still Apply's to pick up or carry on: waiting for its turn, its
+            // resume or AI access, or being filled in.
+            const resumable =
+              lane === "working" &&
+              reason !== "sending" &&
+              reason !== "checking_send" &&
+              reason !== "email_code";
+            if (!resumable) applyWatch.current.delete(row.jobId);
           }
           // A lost reply after Send needs a check, never an automatic retry.
           // Retire the old notice as soon as work leaves the resumable queue.
@@ -1147,12 +1174,17 @@ export function ShortlistedScreen() {
             applyNotice.current = null;
             dismissToast("shortlisted-apply");
           }
-          const failed = rows.filter(
-            (row) => row.state === "failed" && !announced.has(row.jobId),
+          const news = rows.filter((row) => !announced.has(row.jobId));
+          const paused = news.filter(
+            (row) => aiAccessStep(row.status.reason) !== null,
           );
-          const first = failed[0];
-          if (!first) return;
-          const paused = failed.filter((row) => aiAccessWait(row.error));
+          const couldNotApply = news.filter(
+            ({ status }) =>
+              status.reason === "failed" || status.reason === "checked_not_sent",
+          );
+          const failed = [...paused, ...couldNotApply];
+          const first = couldNotApply[0];
+          if (!failed.length) return;
           if (paused.length) {
             for (const row of paused) announced.add(row.jobId);
             applyNotice.current = "ai_access";
@@ -1167,6 +1199,7 @@ export function ShortlistedScreen() {
             });
             return;
           }
+          if (!first) return;
           applyNotice.current = null;
           showToast({
             id: "shortlisted-apply",
@@ -1200,6 +1233,7 @@ export function ShortlistedScreen() {
     ) => {
       const { activeId, view, tab } = latest.current;
       if (latest.current.busy !== null) return;
+      if (scope === "open" && showsAnotherJob(latest.current)) return;
       const input: JobSelectionInput | null =
         scope === "all"
           ? options.namedJobId !== undefined
@@ -1473,7 +1507,7 @@ export function ShortlistedScreen() {
       if (latest.current.tab !== "shortlisted") return;
       if (
         event.target instanceof Element &&
-        (event.target.closest("[data-assistant-sidebar]") ||
+        (event.target.closest(ASSISTANT_PANEL) ||
           event.target.closest("[data-rewrite-note-form]") ||
           event.target.closest("[data-inline-diff-editor]"))
       )
@@ -1513,50 +1547,6 @@ export function ShortlistedScreen() {
   );
   const { toReview, withApply } = shortlistTabCounts(list.counts);
   const approved = list.counts.resume;
-  // ShortlistedRow carries open applications and failures only. Read the
-  // same application history as the detail in batches for the loaded jobs.
-  const [stops, setStops] = useState(() => new WeakMap<ShortlistedRow, string>());
-  // Re-approved jobs with an earlier stop count as resume_ready.
-  const checkHistory = tab === "resume" && Boolean(
-    list.statusCounts?.stopped || list.statusCounts?.not_sent || list.statusCounts?.resume_ready,
-  );
-  useEffectWhileKeptRouteShown(() => {
-    if (!checkHistory || !window.nestor.jobFinder?.applicationsForJobs) return;
-    const candidates = new Map(list.rows
-      .filter((row) => !row.application && row.resume?.approvedAt)
-      .map((row) => [row.id, row]));
-    if (!candidates.size) return;
-    const ids = [...candidates.keys()];
-    let revision = 0;
-    const read = async () => {
-      const own = ++revision;
-      // Key by the loaded row so a new approval never inherits an old badge.
-      const next = new WeakMap<ShortlistedRow, string>();
-      try {
-        for (let start = 0; start < ids.length; start += 200) {
-          const batch = await window.nestor.jobFinder.applicationsForJobs({
-            jobIds: ids.slice(start, start + 200),
-          });
-          if (own !== revision) return;
-          for (const record of batch) {
-            if (record.state !== "skipped" && record.state !== "stopped") continue;
-            const row = candidates.get(record.jobId);
-            if (!row?.resume?.approvedAt) continue;
-            const previous = row.stageChangedAt > record.updatedAt || row.resume.approvedAt > record.updatedAt;
-            const label = record.state === "skipped" ? "Skipped"
-              : record.error === APPLICATION_NOT_SENT_BY_PERSON ? "Not sent" : "Stopped";
-            next.set(row, previous ? `Previously ${label.toLowerCase()}` : label);
-          }
-        }
-        setStops(next);
-      } catch {
-        if (own === revision) setStops(new WeakMap());
-      }
-    };
-    const unsubscribe = onApplicationChanges(read, () => revision++, [], new Set(ids));
-    void read();
-    return () => { revision++; unsubscribe(); };
-  }, [checkHistory, list.rows]);
   const findJobs = {
     label: "Find jobs",
     onClick: () => void navigate("/job-finder/discovery"),
@@ -1619,8 +1609,7 @@ export function ShortlistedScreen() {
     status: "applying" | "checking_receipt" | "ready" | "needs_you" | "uncertain" | "stopped" | "not_sent",
   ) => {
     if (shortlistStatus && shortlistStatus !== status) return 0;
-    if (list.statusCounts) return list.statusCounts[status] ?? 0;
-    return list.rows.filter((row) => row.application?.status === status).length;
+    return list.statusCounts?.[status] ?? 0;
   };
   const applyingLabel = (() => {
     const parts = [
@@ -2104,6 +2093,7 @@ export function ShortlistedScreen() {
             <div className="min-h-0 flex-1">
               <ResumePane
                 application={displayedRow?.application ?? null}
+                endedLabel={displayedRow ? endedLabelOf(displayedRow) : undefined}
                 sendsAutomatically={sendsAutomatically}
                 canApply={displayedRow ? canApplyToJob(displayedRow) : undefined}
                 employerNeedsYou={displayedRow?.employerNeedsYou ?? null}
@@ -2325,7 +2315,6 @@ export function ShortlistedScreen() {
                 {...state}
                 approvedSettled={settledHere?.row.id === row.id}
                 pinnedLink={pinnedLink && row.id === linkedId}
-                stopLabel={checkHistory ? stops.get(row) : undefined}
                 onActivate={openRow}
                 onDemand={Boolean(list.statusCounts?.on_demand)}
                 onToggle={toggle}
@@ -2742,22 +2731,21 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
     /** Just approved with Approve (A): settled in place until the person moves on. */
     approvedSettled?: boolean;
     pinnedLink?: boolean;
-    stopLabel?: string | undefined;
     onActivate: (id: number) => void;
     onToggle: (id: number, shiftKey: boolean) => void;
   },
 ) {
   const { row } = props;
-  const needsApproval =
-    row.resume?.level === "aggressive" &&
-    row.resume.state === "ready" &&
-    !row.resume.approvedAt &&
-    (row.application?.status === "applying" || row.application?.status === "needs_you");
-  const status = row.application && !needsApproval
-    ? applicationBadge(row.application)
-    : props.stopLabel && row.resume?.approvedAt
-      ? { label: props.stopLabel, tone: "neutral" as const }
-      : describeResume(row.resume, canApplyToJob(row), props.onDemand);
+  // The same badge the job's pane shows.
+  const status = shortlistedBadge(
+    {
+      application: row.application,
+      resume: row.resume,
+      endedLabel: endedLabelOf(row),
+    },
+    canApplyToJob(row),
+    props.onDemand,
+  );
   const showStatus = !TAB_NAMES.has(status.label);
   const employerBlockerLabel = row.employerNeedsYou
     ? row.employerNeedsYou.openTaskCount === 1
@@ -2871,7 +2859,12 @@ const ShortlistedListRow = memo(function ShortlistedListRow(
       }
       title={row.title}
       trailing={
-        <span className="inline-flex min-w-0 items-center gap-1.5">
+        <span
+          className="inline-flex min-w-0 items-center gap-1.5"
+          // The row's status, also when it goes unsaid because it is the
+          // tab's own name: checks hold it against the job's pane.
+          data-shortlist-row-status={status.label}
+        >
           {props.approvedSettled ? (
             <ApprovedSettledStatus />
           ) : showStatus ? (

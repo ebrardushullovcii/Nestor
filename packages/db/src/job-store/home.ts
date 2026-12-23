@@ -17,28 +17,23 @@ import {
 
 import type { JobStore } from "./job-store";
 import {
-  ACTIONABLE_READY_APPLICATION,
-  IN_SEND_REVIEW,
-  reviewQueue,
-} from "./application-send-review";
-import {
-  buildEmployerNeedsYouSummaryForJob,
-  readOpenEmployerNeedsYouRows,
-} from "./employer-needs-you";
-import {
   SCHEDULE_NOT_PASSED_SQL,
+  readStageCounts,
   scheduleNotPassedParams,
   toIso,
 } from "./job-list";
-import { readNeedsYouWorkload, VISIBLE_NEEDS_YOU_TASK } from "./needs-you-bulk";
-import { readSiteProfileSteps } from "./job-sites";
+import { readNeedsYouWorkload } from "./needs-you-bulk";
 import { createResumeStore } from "./resumes";
-import { APPLICATION_AWAITS_APPROVAL, CAN_QUEUE_BULK_APPLICATION, SHORTLIST_STATUS } from "./shortlist-status";
 import {
-  createTrackerStore,
-  HELD_UP_BY_NEEDS_YOU,
-  SCHEDULE_NEEDS_A_DATE,
-} from "./tracker";
+  APPLY_TAKES_NOW,
+  SHORTLIST_STATUS,
+  shortlistStatusJoins,
+} from "./shortlist-status";
+import {
+  NEEDS_YOU_ITEM_IS_OPEN_WORK,
+  readApplicationStatusCounts,
+} from "./status";
+import { createTrackerStore, SCHEDULE_NEEDS_A_DATE } from "./tracker";
 
 const DAY_MS = 86_400_000;
 /** Interviews and reminders this far ahead show on Home. */
@@ -119,7 +114,7 @@ export function createHomeStore(store: JobStore) {
       }[])
         recent[row.status] = row.n;
 
-      const jobs = store.stageCounts();
+      const jobs = readStageCounts(sql);
       const statusCounts =
         jobs.shortlisted > 0 ? resumeStore.statusCounts(shortlistedFilter) : {};
       const approvedStatusCounts =
@@ -135,8 +130,7 @@ export function createHomeStore(store: JobStore) {
         for (const row of sql(
           `SELECT json_extract(r.posting_result_json, '$.exclusionKind') AS kind, COUNT(*) AS n
            FROM jobs j
-           JOIN resumes r ON r.job_id = j.id
-           LEFT JOIN applications a ON a.job_id = j.id
+           ${shortlistStatusJoins("j")}
            WHERE j.stage = 'shortlisted'
              AND (${SHORTLIST_STATUS}) = 'person_exclusion'
              AND json_extract(r.posting_result_json, '$.exclusionKind') IN ('duplicate', 'cooldown', 'language')
@@ -162,50 +156,20 @@ export function createHomeStore(store: JobStore) {
 
       const count = (query: string, ...params: (number | string)[]) =>
         (sql(query).get(...params) as { n: number }).n;
-      // Partition work once so a queued access handoff is never counted twice.
-      const { active, waitingOnYou, ready, resumeApproval } = sql(
-        `WITH work AS MATERIALIZED (
-           SELECT CASE
-             WHEN a.state = 'needs_you' OR a.id IN (${HELD_UP_BY_NEEDS_YOU}) THEN 'waiting'
-             WHEN a.state = 'queued' AND ${APPLICATION_AWAITS_APPROVAL} THEN 'approval'
-             WHEN ${ACTIONABLE_READY_APPLICATION} THEN 'ready'
-             WHEN a.state IN ('queued','running','submitting') THEN 'active'
-           END AS bucket
-           FROM applications a JOIN jobs j ON j.id = a.job_id
-           LEFT JOIN tracker t ON t.job_id = a.job_id
-           WHERE t.archived_at IS NULL AND a.posting_closed = 0
-             AND (a.disposition IS NULL OR a.disposition = 'blocked')
-             AND a.submitted_at IS NULL AND j.hide_owner IS NOT 'closed_listing'
-             AND a.state IN ('queued','running','submitting','needs_you','ready','failed')
-         )
-         SELECT COUNT(*) FILTER (WHERE bucket = 'active') AS active,
-                COUNT(*) FILTER (WHERE bucket = 'waiting') AS waitingOnYou,
-                COUNT(*) FILTER (WHERE bucket = 'ready') AS ready,
-                COUNT(*) FILTER (WHERE bucket = 'approval') AS resumeApproval
-         FROM work`,
-      ).get() as { active: number; waitingOnYou: number; ready: number; resumeApproval: number };
-      const parked = count(
-        `SELECT COUNT(*) AS n FROM (
-           SELECT a.id FROM applications a
-           JOIN application_needs_you link ON link.application_id=a.id
-           JOIN needs_you t ON t.id=link.task_id
-           LEFT JOIN tracker tr ON tr.job_id = a.job_id
-           WHERE a.state='needs_you' AND t.resolved_at IS NULL AND tr.archived_at IS NULL
-             AND link.attempt = a.attempt AND a.posting_closed = 0
-             AND (a.disposition IS NULL OR a.disposition = 'blocked')
-           GROUP BY a.id HAVING COUNT(t.parked_at) = COUNT(*)
-         )`,
-      );
+      // Every application number on Home is one of these named counts: the
+      // same lanes Applications lists and Needs you waits on.
+      const applications = readApplicationStatusCounts(sql);
+      const workload = readNeedsYouWorkload(store, applications.lanes);
       // Own-browser application handoffs retain the kind of the original
       // blocker, but the action is now to finish the posting in a browser.
       const open = sql(
         `SELECT kind, COUNT(*) - COUNT(blocked_url) AS tasks,
                 COUNT(blocked_url) AS handoffs FROM needs_you t
-         WHERE resolved_at IS NULL AND parked_at IS NULL AND ${VISIBLE_NEEDS_YOU_TASK} GROUP BY kind`,
+         WHERE resolved_at IS NULL AND parked_at IS NULL AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK} GROUP BY kind`,
       ).all() as { kind: string; tasks: number; handoffs: number }[];
       const withoutHandoffs = (kind: string) =>
         open.find((row) => row.kind === kind)?.tasks ?? 0;
-      const siteProfiles = readSiteProfileSteps(store).length;
+      const siteProfiles = workload.siteSetupSteps;
       // Open sign-ins by job site, as Needs you lists them: a search
       // sign-in is named by its job site's address, an application's by the
       // page's origin, and one host (without "www.") is one site however
@@ -217,7 +181,7 @@ export function createHomeStore(store: JobStore) {
            FROM needs_you t LEFT JOIN source_needs_you n ON n.task_id = t.id
            LEFT JOIN job_sites s ON s.id = n.source_id
            WHERE t.kind = 'sign_in' AND t.resolved_at IS NULL AND t.parked_at IS NULL
-             AND t.blocked_url IS NULL AND ${VISIBLE_NEEDS_YOU_TASK}`,
+             AND t.blocked_url IS NULL AND ${NEEDS_YOU_ITEM_IS_OPEN_WORK}`,
         ).all() as { url: string }[])
           hosts.add(siteHost(url));
         return hosts;
@@ -284,44 +248,28 @@ export function createHomeStore(store: JobStore) {
         `SELECT COUNT(*) AS n FROM tracker t WHERE ${SCHEDULE_NEEDS_A_DATE}`,
       );
 
-      // Match Shortlisted > Approved's default bulk-apply count by excluding
-      // approved jobs at employers with open non-archived Needs you tasks.
-      const openEmployerRows = readOpenEmployerNeedsYouRows(store);
-      const bulkReadyCandidates = sql(
-        `SELECT j.id, j.company FROM jobs j JOIN resumes r ON r.job_id = j.id
-         WHERE j.stage = 'resume' AND r.state = 'ready' AND r.approved_at IS NOT NULL
-           AND ${CAN_QUEUE_BULK_APPLICATION}`,
-      ).all() as Array<{ id: number; company: string }>;
-      const readyToApply =
-        openEmployerRows.length === 0
-          ? bulkReadyCandidates.length
-          : bulkReadyCandidates.filter(
-              (candidate) =>
-                !buildEmployerNeedsYouSummaryForJob(
-                  openEmployerRows,
-                  candidate.id,
-                  candidate.company,
-                ),
-            ).length;
+      // What a press on "Apply to all" in Shortlisted > Approved takes now.
+      // Counted by the filter Home's step opens, so the step lists exactly
+      // the jobs it counted: the ones Apply can take, without those at an
+      // employer an open Needs you item holds back.
+      const readyToApply = count(
+        `SELECT COUNT(*) AS n FROM jobs j WHERE j.stage = 'resume' AND ${APPLY_TAKES_NOW}`,
+      );
 
       return {
         jobs,
-        tracker: tracker.counts(),
+        tracker: tracker.counts(applications),
+        applications,
         resumes,
         shortlisted,
         readyToApply,
-        applyWorking: active + waitingOnYou + ready + resumeApproval,
-        applyWaiting: {
-          ...(resumeApproval ? { resumeApproval } : {}),
-          ...(parked ? { parked } : {}),
-          // Parked applications are in it; Home names them apart.
-          needsYou: waitingOnYou,
-          ready,
-        },
         needsYou: {
+          // The header badge's own number, read here so Home's first frame
+          // shows it before the badge has loaded.
+          total: workload.total,
           // As the Workbench shows them: one per answer card, so a
           // question that several forms ask is one to answer.
-          questions: readNeedsYouWorkload(store).questionCards,
+          questions: workload.questionCards,
           ...(siteProfiles ? { siteProfiles } : {}),
           signIns: withoutHandoffs("sign_in"),
           signInSites: signInHostSet.size,
@@ -343,14 +291,6 @@ export function createHomeStore(store: JobStore) {
           now + UPCOMING_MS,
         ),
         ...(undatedScheduleCount ? { undatedScheduleCount } : {}),
-        // Only unconfirmed sends currently actionable in Needs you (matching
-        // reviewQueue(sql)), so pending automatic receipt checks never cause a
-        // cold-boot mismatch between Home and the Needs you badge.
-        unconfirmed: count(
-          `SELECT COUNT(*) AS n FROM applications a
-           WHERE ${IN_SEND_REVIEW}`,
-          reviewQueue(sql),
-        ),
         recentChanges: tracker.replyChanges(3),
         followUpsDue: count(
           `SELECT COUNT(*) AS n FROM tracker
@@ -362,9 +302,6 @@ export function createHomeStore(store: JobStore) {
            WHERE status = 'applied' AND status_at <= ? AND next_at IS NULL
              AND archived_at IS NULL`,
           now - TRACKER_QUIET_DAYS * DAY_MS,
-        ),
-        sentTotal: count(
-          `SELECT COUNT(*) AS n FROM tracker WHERE applied_at IS NOT NULL`,
         ),
         upcomingTotal: count(
           `SELECT COUNT(*) AS n ${openDue}`,

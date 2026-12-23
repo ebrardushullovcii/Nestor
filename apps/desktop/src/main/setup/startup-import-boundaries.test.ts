@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { compilerOptions } from "../../../../../tsconfig.base.json";
 import {
   aiAccessNeedsYouBlocks,
@@ -284,6 +284,17 @@ describe("Job Finder main-process startup and first-navigation import boundaries
 });
 
 describe("Job Finder subpath exports", () => {
+  // Reading these sources takes seconds on a cold run and is no part of what
+  // a test times.
+  beforeAll(
+    () =>
+      Promise.all([
+        import("@nestor/ai-providers"),
+        import("@nestor/job-finder/applications"),
+      ]),
+    60_000,
+  );
+
   it("shares singleton usage sink and AI access state between subpaths and @nestor/ai-providers", async () => {
     const barrel = await import("@nestor/ai-providers");
 

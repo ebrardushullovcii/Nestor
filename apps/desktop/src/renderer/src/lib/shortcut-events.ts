@@ -38,6 +38,14 @@ export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   return contenteditable !== null && contenteditable !== "false";
 }
 
+/**
+ * The Assistant's panel, for keys pressed inside it. `<html>` carries
+ * data-assistant-sidebar too (docked, narrow or closed, for styling), so the
+ * bare attribute matches every element on the page and would treat the whole
+ * page as the panel.
+ */
+export const ASSISTANT_PANEL = "aside[data-assistant-sidebar]";
+
 const INTERACTIVE_SHORTCUT_TARGET_SELECTOR =
   "button, a, select, summary, [role='button'], [role='combobox'], [role='menuitem'], [role='option'], [role='tab']";
 

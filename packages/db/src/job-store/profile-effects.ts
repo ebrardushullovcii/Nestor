@@ -161,6 +161,21 @@ export function projectResumeRecordCollection(
     .filter((projected) => projected !== null);
 }
 
+/**
+ * The rules below pass a sent job by: its resume stays as it went out. If the
+ * send turns out not to have gone, that resume is as out of date as any
+ * other, so it is marked to be written again then (`resumes_once_unsent`).
+ */
+function markSentResumes(store: JobStore, which: string): void {
+  store
+    .sql(
+      `UPDATE resumes SET rewrite_if_unsent = 1
+       WHERE rewrite_if_unsent = 0 AND (${which})
+         AND EXISTS (SELECT 1 FROM applications a WHERE a.job_id = resumes.job_id AND a.state = 'submitted')`,
+    )
+    .run();
+}
+
 /** Runs inside the fact write, so no Apply reader can observe new facts with old approval. */
 export function invalidateProfileResumes(
   store: JobStore,
@@ -168,6 +183,8 @@ export function invalidateProfileResumes(
   changedIds?: readonly number[],
 ): void {
   if (changedIds?.length === 0) return;
+  if (changedIds === undefined)
+    markSentResumes(store, "approved_at IS NOT NULL OR draft_json IS NOT NULL");
   const rows = store
     .sql(
       `SELECT r.job_id FROM resumes r JOIN jobs j ON j.id=r.job_id
@@ -206,6 +223,10 @@ export function invalidateProfileResumes(
 
 /** Unreviewed drafts still refresh from new facts, including in-flight writing. */
 export function invalidateUnapprovedProfileResumes(store: JobStore): void {
+  markSentResumes(
+    store,
+    "level <> 'original' AND approved_at IS NULL AND draft_json IS NOT NULL",
+  );
   const rows = store
     .sql(
       `SELECT r.job_id FROM resumes r JOIN jobs j ON j.id=r.job_id
@@ -226,6 +247,8 @@ export function invalidateChangedProfileResumes(
   after: ResumeRenderProfile,
 ): void {
   if (JSON.stringify(before) === JSON.stringify(after)) return;
+  if (resumeRenderHeaderChanged(before, after))
+    markSentResumes(store, "level <> 'original' AND approved_at IS NOT NULL");
   const rows = store
     .sql(
       `SELECT r.job_id,json_extract(r.draft_json,'$.identity') AS identity_json FROM resumes r JOIN jobs j ON j.id=r.job_id

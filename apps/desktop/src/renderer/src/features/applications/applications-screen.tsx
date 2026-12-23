@@ -4,6 +4,7 @@ import {
   TRACKER_STATUS_LABEL,
   matchesAssistantListView,
   trackerFilterStatusValues,
+  trackerStatusValues,
   type TrackerFilter,
   type TrackerReplySource,
   type TrackerRow,
@@ -119,6 +120,7 @@ import { useReplyCheckNoticeRows } from "./reply-check-notice";
 import { useReplyCheck } from "./use-reply-check";
 import { savedFileToast } from "@renderer/features/job-finder/lib/saved-file-toast";
 import { useLockedFrameUnscrolled } from "./use-locked-frame-unscrolled";
+import { useRowEndRoom } from "./use-row-end-room";
 
 type Layout = "list" | "board";
 type Density = "compact" | "comfortable";
@@ -224,7 +226,11 @@ export function ApplicationsScreen() {
   const list = useStoreList<
     TrackerRow,
     TrackerStatusCounts,
-    { filter: FilterState; archivedCount?: number }
+    {
+      filter: FilterState;
+      archivedCount?: number;
+      matchingCounts?: TrackerStatusCounts;
+    }
   >({
     key: JSON.stringify(query),
     refreshOn: affectsTracker,
@@ -591,18 +597,23 @@ export function ApplicationsScreen() {
   };
 
   const counts = list.counts;
+  // A stage chip keeps the search, the company and the tag, so its number is
+  // counted within them: it opens exactly the rows it counted.
+  const stageCounts = list.matchingCounts ?? counts;
   // Every application once: the tracker's statuses (Applying counts only
   // those in flight) plus the ones Apply could not finish.
   const total = trackerFilterStatusValues.reduce(
     (sum, s) => sum + (counts[s] ?? 0),
     0,
   );
-  const sentTrackedCount =
-    total -
-    (counts.applying ?? 0) -
-    (counts.ready ?? 0) -
-    (counts.needs_you ?? 0) -
-    (counts.not_sent ?? 0);
+  // Sent applications, by hiring stage: every status that is not a lane's.
+  const sentTrackedCount = trackerStatusValues.reduce(
+    (sum, status) =>
+      status === "applying" || status === "not_sent"
+        ? sum
+        : sum + (counts[status] ?? 0),
+    0,
+  );
   const hasSentApplications = sentTrackedCount > 0 || archivedCount > 0;
   const replyCheck = useReplyCheck(hasSentApplications);
   const [replyTracking, setReplyTracking] = useState<"settings" | TrackerReplySource | null>(null);
@@ -636,7 +647,7 @@ export function ApplicationsScreen() {
   // through Awaiting reply, then Heard back, Assessment, Interview, Offer and
   // Closed. The row wraps on a narrow window instead of folding the hiring
   // stages into a menu.
-  const visibleGroups = shownGroups(counts);
+  const visibleGroups = shownGroups(stageCounts);
   const showQuickNoReply =
     filter.quietForDays !== null && !filter.archived && !selecting;
   const showBulkArchive =
@@ -738,29 +749,13 @@ export function ApplicationsScreen() {
       value={filter.text}
     />
   );
-  // Below 62rem the stage chips only fit one row without Unconfirmed, so it
-  // moves into the Filters menu beside Recent replies, the other filter that
-  // narrows by activity rather than stage. A hidden kept route measures 0 and
-  // keeps the last answer, so coming back never shifts the row a frame late.
-  // A callback ref, because the row first mounts after the list loads.
-  const [filtersNarrow, setFiltersNarrow] = useState(false);
-  const filtersObserver = useRef<ResizeObserver | null>(null);
-  const filtersRef = useCallback((el: HTMLDivElement | null) => {
-    filtersObserver.current?.disconnect();
-    filtersObserver.current = null;
-    if (!el) return;
-    const measure = () => {
-      const width = el.clientWidth;
-      if (width === 0) return;
-      const rem =
-        parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      setFiltersNarrow(width < 62 * rem);
-    };
-    measure();
-    filtersObserver.current = new ResizeObserver(measure);
-    filtersObserver.current.observe(el);
-  }, []);
-  const unconfirmedInMenu = filtersNarrow && prefs.layout !== "board";
+  // Unconfirmed ends the stage row while the row has room for it. When it has
+  // not, it moves into the Filters menu beside Recent replies, the other
+  // filter that narrows by activity rather than stage. Room is measured, not
+  // assumed from the window width: which stages show depends on which hold
+  // applications, so a fixed width hid the chip from a row with space to spare.
+  const unconfirmedRoom = useRowEndRoom(activityCounts?.unconfirmed ?? "");
+  const unconfirmedInMenu = !unconfirmedRoom.fits && prefs.layout !== "board";
   // Saved views can select a single Closed outcome or span several stages.
   const rejectedOnly = !filter.archived && filter.statuses.length === 1 && filter.statuses[0] === "rejected";
   const customStages =
@@ -835,15 +830,12 @@ export function ApplicationsScreen() {
               }
             : {})}
           label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
+          // Like the other quick filters, turning it on opens the list its
+          // count is of: every application, whatever was being searched.
           onClick={() =>
-            setFilter((f) => ({
-              ...f,
-              archived: false,
-              activity: null,
-              due: false,
-              statuses: [],
-              quietForDays: f.quietForDays === null ? QUIET_DAYS : null,
-            }))
+            filter.quietForDays === null
+              ? quickView({ quietForDays: QUIET_DAYS })
+              : setFilter((f) => ({ ...f, quietForDays: null }))
           }
         />
         {archivedCount > 0 || filter.archived ? (
@@ -983,7 +975,6 @@ export function ApplicationsScreen() {
         prefs.layout === "board" ? "gap-2" : "gap-1",
       )}
       data-application-filters
-      ref={filtersRef}
     >
       <div className="contents" role="group" aria-label="Quick filters">
         <FilterChip
@@ -1036,7 +1027,7 @@ export function ApplicationsScreen() {
           {visibleGroups.map((group) => (
             <option key={group.id} value={group.id}>
               {group.label} (
-              {countText(countGroup(counts, group.statuses), list.countsKnown)})
+              {countText(countGroup(stageCounts, group.statuses), list.countsKnown)})
             </option>
           ))}
         </select>
@@ -1057,7 +1048,7 @@ export function ApplicationsScreen() {
           ) : null}
           {visibleGroups
             .filter((group) => {
-              const groupCount = countGroup(counts, group.statuses);
+              const groupCount = countGroup(stageCounts, group.statuses);
               return (
                 !list.countsKnown ||
                 group.id === "applied" ||
@@ -1072,7 +1063,7 @@ export function ApplicationsScreen() {
                 {group.id === "applied" && index > 0 ? stageDivider : null}
                 <FilterChip
                   active={!filter.archived && groupId === group.id}
-                  count={countGroup(counts, group.statuses)}
+                  count={countGroup(stageCounts, group.statuses)}
                   countKnown={list.countsKnown}
                   label={group.label}
                   stageCount={group.id}
@@ -1098,13 +1089,24 @@ export function ApplicationsScreen() {
               </span>
             ))}
           {/* Unconfirmed is a subset of Waiting, separate from additive
-              stages. In a narrow row it lives in the Filters menu instead. */}
-          {unconfirmedInMenu ? null : (
-            <span className="inline-flex shrink-0 items-center gap-1">
-              {stageDivider}
-              {unconfirmedChip}
-            </span>
-          )}
+              stages. Without room here it lives in the Filters menu. */}
+          <span
+            // Whatever the last line of the row has left over. The negative
+            // margin cancels the row gap, so this never starts its own line.
+            className="-ml-1 flex h-6 min-w-0 flex-1 items-center overflow-x-clip"
+            data-unconfirmed-slot
+            ref={unconfirmedRoom.slotRef}
+          >
+            {unconfirmedInMenu ? null : (
+              <span
+                className="inline-flex shrink-0 items-center gap-1 pl-1"
+                ref={unconfirmedRoom.itemRef}
+              >
+                {stageDivider}
+                {unconfirmedChip}
+              </span>
+            )}
+          </span>
         </div>
       ) : (
         unconfirmedChip
