@@ -6039,18 +6039,22 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       return false;
     }
     const key = `person_${identity.resultId}_checked`;
+    // Their "sent" is not about a press the site refused. It is a send of
+    // their own, so that press's form is never shown as what went out.
+    const settles =
+      sent && previous?.outcome === "not_submitted" ? null : previous;
     const receipt =
       settled.primaryOutcome ??
       SubmissionOutcomeRecordSchema.parse({
         id: key,
-        preflightId: previous?.preflightId ?? key,
-        idempotencyKey: previous?.idempotencyKey ?? key,
-        authorityEnvelopeId: previous?.authorityEnvelopeId ?? key,
-        authorityRevision: previous?.authorityRevision ?? 1,
+        preflightId: settles?.preflightId ?? key,
+        idempotencyKey: settles?.idempotencyKey ?? key,
+        authorityEnvelopeId: settles?.authorityEnvelopeId ?? key,
+        authorityRevision: settles?.authorityRevision ?? 1,
         ...identity,
         jobId: String(row.jobId),
         outcome: sent ? "submitted" : "not_submitted",
-        attemptedAt: previous?.attemptedAt ?? at,
+        attemptedAt: settles?.attemptedAt ?? at,
         verifiedAt: sent ? at : null,
         evidence: [
           {

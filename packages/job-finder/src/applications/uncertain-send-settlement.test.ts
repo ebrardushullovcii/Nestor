@@ -873,6 +873,13 @@ it("the person's own send on a Blocked row, reported through the service, is tak
   // Their word on the row only: the refused send keeps its key and record.
   expect(reported.keys).toEqual(before.keys);
   expect(reported.outcomes).toEqual(before.outcomes);
+  // And a send of its own: the details never show the refused press's form,
+  // which is kept under that press's key, as what the person sent.
+  const own = env.applications.getSubmissionReceipt(row.id)!;
+  expect(own).toMatchObject({ outcome: "submitted" });
+  expect(own.idempotencyKey).not.toBe(refused.idempotencyKey);
+  expect(own.preflightId).not.toBe(refused.preflightId);
+  expect(own.attemptedAt).not.toBe(refused.attemptedAt);
   expect(env.applications.ownSendReport(row.id)).toEqual({ undoable: true });
 
   expect(env.applications.undoOwnSendReport(row.id)).toEqual({ undone: true });
