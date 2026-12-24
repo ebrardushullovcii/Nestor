@@ -29,6 +29,7 @@ import { createLiveRoutes } from "./live-routes";
 import {
   isoAt,
   servicesFor,
+  subscribeTo,
   type LiveAssistantDeps,
   type LiveServices,
 } from "./live-services";
@@ -112,6 +113,11 @@ function openStore({ store, emit, clock }: LiveServices) {
     // Review shows what was missing.
     if (!lasts) emit({ type: "history" });
   });
+}
+
+function closeStore({ store, pictures }: LiveServices) {
+  pictures?.close();
+  store.close();
 }
 
 function readTail(
@@ -203,7 +209,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       coach.cancel();
       summaries.shutdown();
       listeners.clear();
-      deps.store.close();
+      closeStore(services);
     },
   };
 }
@@ -230,13 +236,4 @@ function endCall(
 
 function affectsContext(patch: LiveAssistantSettingsPatch) {
   return patch.answer || patch.ownSpeech !== undefined;
-}
-
-function subscribeTo(
-  listeners: Set<(event: LiveAssistantEvent) => void>,
-): LiveAssistant["subscribe"] {
-  return (listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  };
 }

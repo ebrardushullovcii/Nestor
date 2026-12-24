@@ -70,7 +70,7 @@ export function ReviewActions(props: {
     <div className="flex flex-wrap gap-2">
       <DeleteButton
         title="Delete this call?"
-        description="This deletes its transcript, answers and notes for good."
+        description="This deletes its transcript, answers, notes and pictures for good."
         sure="Delete call"
         act={() =>
           run(() =>

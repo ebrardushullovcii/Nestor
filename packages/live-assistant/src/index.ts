@@ -20,6 +20,7 @@ export { buildAnswerPrompt } from "./answering/answer-prompt";
 export { questionParts, closingInvitation } from "./answering/question-parts";
 export { speechEngine } from "./transcription/speech-engine";
 export { phraseEndMs } from "./transcription/phrase-end";
+export type { PictureFile, PictureFiles } from "./review/saved-pictures";
 export { interviewTimeline } from "./review/call-timeline";
 export { NothingHeard } from "./answering/send-question";
 export { CaptureProblem, sightProblem } from "./answering/capture-problem";

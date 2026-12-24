@@ -54,6 +54,7 @@ function BeforeCall({ settings, call }: FormProps & { call: Call }) {
   ) : (
     <FirstCall
       ownSpeech={ownSpeech}
+      keepPictures={settings.keepPictures}
       close={close}
       agree={() => call.run({ acknowledgedAt: new Date().toISOString() })}
     />

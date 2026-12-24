@@ -168,6 +168,7 @@ export function createSessionController(
       context.clear();
       epoch += 1;
       services.emit({ type: "session", session: null });
+      services.pictures?.clean();
       services.emit({ type: "history" });
       return ended;
     },

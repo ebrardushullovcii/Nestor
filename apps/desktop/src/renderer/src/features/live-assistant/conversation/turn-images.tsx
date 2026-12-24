@@ -8,8 +8,8 @@ const SIZE = "size-11 popup-short:size-8";
 const WITHOUT = "Send without the picture";
 
 /**
- * What the model was, or will be, shown with a question. Main holds the
- * pictures only during the call; history keeps just the count.
+ * What the model was, or will be, shown with a question of the running call.
+ * A saved call shows what was kept of them (`review/call-picture.tsx`).
  */
 export function TurnImages({
   id,

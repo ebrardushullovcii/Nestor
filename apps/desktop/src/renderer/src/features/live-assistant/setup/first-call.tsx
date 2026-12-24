@@ -1,10 +1,18 @@
+import type { LiveKeepPictures } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
+
+const PICTURES: Record<LiveKeepPictures, string> = {
+  never: "Pictures sent to the AI aren’t kept after the call.",
+  week: "Pictures sent to the AI stay on this computer for 7 days after the call.",
+  call: "Pictures sent to the AI stay on this computer until you delete the call.",
+};
 
 /** Asked once, before the first call starts. */
 export function FirstCall(props: {
   /** Send what I say. */
   ownSpeech: boolean;
+  keepPictures: LiveKeepPictures;
   close: () => void;
   agree: () => void;
 }) {
@@ -39,6 +47,9 @@ export function FirstCall(props: {
           gets those sentences by itself and decides, except in Manual mode.
         </li>
         <li>Calls stay on this computer until you delete them.</li>
+        <li>
+          {PICTURES[props.keepPictures]} Settings → Automation changes that.
+        </li>
       </ul>
     </Dialog>
   );

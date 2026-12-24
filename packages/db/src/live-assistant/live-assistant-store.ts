@@ -160,7 +160,7 @@ export function createLiveAssistantStore(
   const getSession = lookupSession(q.getSession);
   const prep = prepChat(database);
   const reviews = callReviews(database);
-  const pictures = callPictures(database);
+  const pictures = callPictures(database, writes.write);
   return {
     interviews,
     reviews,

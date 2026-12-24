@@ -2,7 +2,7 @@ import type { LiveCallPicture } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 import type { Row } from "./rows";
 
-export type NewCallPicture = Omit<LiveCallPicture, "kept" | "shows" | "gone">;
+type NewCallPicture = Omit<LiveCallPicture, "kept" | "shows" | "gone">;
 
 const toPicture = (row: Row): LiveCallPicture => ({
   id: String(row.id),
@@ -18,7 +18,11 @@ const toPicture = (row: Row): LiveCallPicture => ({
 });
 
 /** What is known about each saved picture. The pictures themselves are files. */
-export function callPictures(db: DatabaseSync) {
+export function callPictures(
+  db: DatabaseSync,
+  /** A picture is saved during a call, when the file can be in use. */
+  write: (operation: () => void) => void,
+) {
   const add = db.prepare(`INSERT INTO call_pictures
     (id,session_id,turn_id,name,mime_type,byte_size,created_at)
     SELECT ?,id,?,?,?,?,? FROM sessions WHERE id=?`);
@@ -41,14 +45,16 @@ export function callPictures(db: DatabaseSync) {
   const list = (rows: unknown[]) => (rows as Row[]).map(toPicture);
   return {
     add: (p: NewCallPicture) =>
-      void add.run(
-        p.id,
-        p.turnId,
-        p.name,
-        p.mimeType,
-        p.byteSize,
-        p.createdAt,
-        p.sessionId,
+      write(() =>
+        add.run(
+          p.id,
+          p.turnId,
+          p.name,
+          p.mimeType,
+          p.byteSize,
+          p.createdAt,
+          p.sessionId,
+        ),
       ),
     get(id: string) {
       const row = one.get(id);

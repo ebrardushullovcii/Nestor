@@ -14,10 +14,12 @@ import {
 } from "@nestor/contracts";
 import { isoAt, type LiveServices } from "../live-services";
 import type { createMeetingSummaries } from "./meeting-summaries";
+import type { SavedPictures } from "./saved-pictures";
 import { exportSession } from "./session-export";
 
 /** Past calls: list, read, annotate, export and delete. */
 export interface SessionReview {
+  readonly pictures?: SavedPictures | undefined;
   readonly linkJob: (input: LiveLinkJob) => void;
   readonly summarize: (sessionId: string) => void;
   readonly reviewAnswers: (sessionId: string) => void;
@@ -51,6 +53,7 @@ export function createSessionReview(
     return found;
   };
   return {
+    pictures: services.pictures,
     completedRounds: () => services.store.completedRounds(),
     overview() {
       const now = services.clock();
@@ -93,6 +96,7 @@ export function createSessionReview(
         throw new Error("End the call before deleting it.");
       summaries.cancel(sessionId);
       services.store.deleteSession(sessionId);
+      services.pictures?.removeCall(sessionId);
       services.emit({ type: "history" });
     },
   };

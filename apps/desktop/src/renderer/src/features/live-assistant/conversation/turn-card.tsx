@@ -9,6 +9,7 @@ import { ANSWER_TEXT, ChatReply, ReplyFooter, Stopped } from "./chat-parts";
 import { askedBy, heardLabel, titleOf } from "./asked-by";
 import { CopyMessage } from "./copy-message";
 import { OneLine } from "./cut-text";
+import type { ReactNode } from "react";
 import { useTurnFailure } from "./turn-failure";
 import { TurnQuestion } from "./turn-question";
 import { PinButton } from "./pin-button";
@@ -98,6 +99,8 @@ interface TurnProps {
   interviewer: boolean;
   /** Saved call: shows timing, and no actions that ask the model again. */
   review?: boolean;
+  /** In a saved call: the pictures kept with this question. */
+  saved?: ReactNode;
   /** What was asked is already shown above, as part of the conversation. */
   asked?: boolean;
   /** Steps back a little, because a newer answer is below it. */
@@ -199,7 +202,7 @@ function ChatTurn(props: TurnProps & { answer: string }) {
       data-turn-status={turn.status}
       className="group/turn grid min-w-0 scroll-mt-2 gap-2"
     >
-      {props.asked ? null : <TurnQuestion {...props} />}
+      {props.asked ? props.saved : <TurnQuestion {...props} />}
       {props.answer ? <Reply {...props} /> : <NoAnswer {...props} />}
     </article>
   );

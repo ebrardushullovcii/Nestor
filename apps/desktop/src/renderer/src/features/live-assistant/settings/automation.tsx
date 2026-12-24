@@ -1,4 +1,5 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
+import { PictureSettings } from "./picture-settings";
 import {
   AI_REQUESTS,
   SettingsSection,
@@ -40,6 +41,7 @@ export function AutomationSettings(props: {
         checked={autoRoles || autoCompare}
         onChange={(value) => save({ autoRoles: value, autoCompare: value })}
       />
+      <PictureSettings keep={settings.keepPictures} save={save} />
     </SettingsSection>
   );
 }
