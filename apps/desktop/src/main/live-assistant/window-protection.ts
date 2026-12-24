@@ -41,6 +41,11 @@ function showForChange(window: BrowserWindow, on: boolean) {
   apply(window);
 }
 
+/** A call began: what was in view for a change isn't any more. */
+export function hideChanges() {
+  mainWindows.forEach((window) => showForChange(window, false));
+}
+
 /** The main window is hidden only while it shows Live Assistant, from the moment it opens that page. */
 export function followWorkspace(window: BrowserWindow, inCall: () => boolean) {
   const follow = () => followPage(window);
