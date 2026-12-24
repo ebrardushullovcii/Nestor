@@ -7,7 +7,13 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import type { Draft } from "../setup/call-details";
 import { callType } from "../setup/call-type";
-import { entryKey, resolveRound, type RoundEntry } from "../schedule/schedule";
+import {
+  entryKey,
+  isOpen,
+  nearRound,
+  resolveRound,
+  type RoundEntry,
+} from "../schedule/schedule";
 import { onScreen, selectedJob } from "./on-screen";
 import { useInterviews, type Interviews } from "./use-interviews";
 import { useNavigation } from "./use-navigation";
@@ -89,6 +95,19 @@ function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
   return { key, draft, entry, choose, update, another, adopt };
 }
 
+/** The round about now of a job that was just linked, like for one linked during its call. */
+const roundNow = (
+  { entries, now }: Interviews,
+  before: LiveJobLink | null,
+  job: LiveJobLink | null | undefined,
+) =>
+  job && job.id !== before?.id
+    ? nearRound(
+        entries.filter((row) => isOpen(row) && row.job.id === job.id),
+        now,
+      )
+    : undefined;
+
 export function useCallWorkspace(
   session: LiveSession | null,
   status = session?.status === "paused" ? "Paused" : "Listening",
@@ -131,6 +150,8 @@ export function useCallWorkspace(
     showDrawer: navigation.showDrawer,
   };
   const change = (patch: Partial<Draft>) => {
+    const round = active ? undefined : roundNow(schedule, draft.job, patch.job);
+    if (round) return isRound(round);
     // A scheduled round keeps its job. With another one, or none, it is a new call.
     if (key && patch.job !== undefined && patch.job?.id !== draft.job?.id) {
       if (patch.job) another(patch.job, patch);

@@ -144,8 +144,8 @@ export function SentApplication({ jobId }: { jobId: number }) {
   if (!sent)
     return (
       <p className="max-w-[75ch] text-sm leading-6 text-foreground-soft">
-        Nothing sent for this job yet. Once Job Finder sends the application,
-        you can read here what they got. Until then answers use your base CV.
+        Job Finder hasn’t sent an application for this job. When it does, you
+        can read here what they got. Until then answers use your base CV.
       </p>
     );
   return (

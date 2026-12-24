@@ -1,10 +1,11 @@
 import { callLook } from "../session/hearing";
-import { AudioLines, CirclePause, CalendarDays, Plus } from "lucide-react";
+import { AudioLines, CirclePause, CalendarDays } from "lucide-react";
 import type { LiveInterviewEntry, LiveSession } from "@nestor/contracts";
 import { cva } from "class-variance-authority";
 import { cn } from "@renderer/lib/cn";
 import { formatDateTime } from "@renderer/lib/format-date";
 import type { JobNavigation } from "./job-list";
+import { AddRound, ROUNDS } from "./add-round";
 import { SavedCall, MoreCalls } from "./past-calls";
 import { useHistory } from "../review/use-history";
 import { entryKey, rowTime } from "../schedule/schedule";
@@ -58,7 +59,6 @@ export function ActiveRound({ nav }: { nav: JobNavigation }) {
     </button>
   );
 }
-const row = "flex items-center gap-1.5";
 
 type Row =
   | { item: LiveInterviewEntry; at: number }
@@ -99,10 +99,7 @@ export function JobRounds({
     !!history.sessions || history.failed,
   );
   return (
-    <div
-      ref={list}
-      className="grid min-w-0 ml-3 gap-0.5 border-l border-(--surface-panel-border) pl-2"
-    >
+    <div ref={list} className={ROUNDS}>
       <MoreCalls history={history} />
       {rows.map((item) =>
         "call" in item ? (
@@ -120,14 +117,7 @@ export function JobRounds({
           />
         ),
       )}
-      <button
-        type="button"
-        className={cn(navRowVariants(), row, "text-primary")}
-        onClick={() => nav.add(entry.job)}
-      >
-        <Plus className="size-3.5" />
-        Add round
-      </button>
+      <AddRound job={entry.job} add={nav.add} />
     </div>
   );
 }

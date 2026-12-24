@@ -1,7 +1,7 @@
 import type { LiveJobLink } from "@nestor/contracts";
 import { BriefcaseBusiness } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Button } from "@renderer/components/ui/button";
 import {
   Command,
@@ -126,25 +126,21 @@ function JobResults(props: {
 
 /** A button, and the jobs to pick from right under it. */
 function PickJob(props: {
+  button: RefObject<HTMLButtonElement | null>;
   job: LiveJobLink | null;
   select: (job: LiveJobLink) => void;
 }) {
   const [open, show] = useState(false);
-  const { job } = props;
+  const { button, job } = props;
   return (
     <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger asChild>
         {job ? (
-          <Button type="button" size="xs" variant="ghost">
+          <Button ref={button} type="button" size="xs" variant="ghost">
             Change
           </Button>
         ) : (
-          <Button
-            type="button"
-            size="sm"
-            variant="soft"
-            className="justify-self-start"
-          >
+          <Button ref={button} type="button" size="sm" variant="soft">
             <BriefcaseBusiness />
             Link a job
           </Button>
@@ -181,24 +177,39 @@ export function JobPicker(props: {
   job: LiveJobLink | null;
   select: (job: LiveJobLink | null) => void;
 }) {
-  const { job, select, actions } = props;
-  if (!job) return <PickJob job={null} select={select} />;
+  const { job, actions } = props;
+  // The same button before and after, so the keyboard stays on it.
+  const button = useRef<HTMLButtonElement>(null);
+  function select(next: LiveJobLink | null) {
+    props.select(next);
+    // A new call gets another page with the job, or without it.
+    requestAnimationFrame(() => {
+      if (!button.current) document.querySelector("main")?.focus();
+    });
+  }
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-(length:--text-small) leading-5">
-      <p className="min-w-0 [overflow-wrap:anywhere] text-foreground-soft">
-        <span className="font-medium text-foreground">{job.company}</span> ·{" "}
-        {job.title}
-      </p>
+      {job ? (
+        <p className="min-w-0 [overflow-wrap:anywhere] text-foreground-soft">
+          <span className="font-medium text-foreground">{job.company}</span> ·{" "}
+          {job.title}
+        </p>
+      ) : null}
       <div className="flex shrink-0 items-center">
-        <PickJob job={job} select={select} />
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          onClick={() => select(null)}
-        >
-          Remove
-        </Button>
+        <PickJob button={button} job={job} select={select} />
+        {job ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              button.current?.focus();
+              select(null);
+            }}
+          >
+            Remove
+          </Button>
+        ) : null}
       </div>
       {actions}
     </div>

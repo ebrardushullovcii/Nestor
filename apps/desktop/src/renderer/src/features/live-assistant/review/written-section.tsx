@@ -2,6 +2,7 @@ import { RotateCcw } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Panel } from "@renderer/components/ui/panel";
+import { Spinner } from "@renderer/components/ui/spinner";
 import { Problem, useAttempt } from "../shell/attempt";
 import { LoadingNote } from "../shell/loading-note";
 
@@ -34,16 +35,19 @@ function WrittenAction(props: {
   redo: string;
   again: (() => void) | undefined;
 }) {
-  if (props.pending)
-    return (
-      <LoadingNote className="text-(length:--text-small) text-foreground-soft">
-        {props.writing}
-      </LoadingNote>
-    );
-  if (!props.again) return null;
+  const { pending } = props;
+  if (!pending && !props.again) return null;
   return (
-    <Button size="sm" variant="ghost" onClick={props.again}>
-      <RotateCcw /> {props.redo}
+    // One button for both, so the keyboard stays on it.
+    <Button
+      size="sm"
+      variant="ghost"
+      pending={pending}
+      className="aria-busy:text-foreground-soft"
+      onClick={props.again}
+    >
+      {pending ? <Spinner aria-hidden /> : <RotateCcw />}
+      {pending ? props.writing : props.redo}
     </Button>
   );
 }

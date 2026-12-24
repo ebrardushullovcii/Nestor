@@ -1,5 +1,5 @@
 import { Pencil, Plus } from "lucide-react";
-import { useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { HintTip } from "@renderer/components/ui/tooltip";
@@ -13,10 +13,18 @@ type ChipProps = ComponentProps<typeof SourceChips>;
 /** Adds the first example, or opens the ones there are. */
 function Examples({ count, use }: { count: number; use: () => void }) {
   const [open, show] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const opened = useRef(false);
+  // The first example puts another button in place of the one that was pressed.
+  useEffect(() => {
+    if (opened.current && !open) button.current?.focus();
+    opened.current = open;
+  }, [open]);
   return (
     <>
       {count ? (
         <QuietButton
+          ref={button}
           icon={Pencil}
           className="-ml-1"
           aria-label="Edit my examples"
@@ -25,6 +33,7 @@ function Examples({ count, use }: { count: number; use: () => void }) {
       ) : (
         <HintTip content="Stories from your work that answers can use.">
           <Button
+            ref={button}
             type="button"
             size="sm"
             variant="ghost"
@@ -37,7 +46,7 @@ function Examples({ count, use }: { count: number; use: () => void }) {
       )}
       {open ? (
         <Dialog open title="My examples" size="md" onClose={() => show(false)}>
-          <StoryLibrary added={use} />
+          <StoryLibrary added={use} close={() => show(false)} />
         </Dialog>
       ) : null}
     </>

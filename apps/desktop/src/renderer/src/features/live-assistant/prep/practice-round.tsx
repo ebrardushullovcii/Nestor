@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
@@ -71,18 +71,19 @@ function PracticeIntro({
   history: LivePractice["history"];
 }) {
   const { job, posting, resume, context } = draft;
-  const sees = [
-    job && posting && "the posting",
-    resume && "your CV",
-    context.trim() && "your notes",
-  ].filter(Boolean);
+  const sees = new Intl.ListFormat("en-GB").format(
+    [
+      job && posting && "the posting",
+      resume && "your CV",
+      context.trim() && "your notes",
+    ].flatMap((part) => part || []),
+  );
   return (
     <>
       <p className="text-muted-foreground">
         Your AI asks interview questions for {job?.title ?? "this call"} and
         gives feedback on what you type.
-        {sees.length ? ` It sees ${sees.join(", ")}.` : ""} Nothing is kept when
-        you close this.
+        {sees ? ` It sees ${sees}.` : ""} Nothing is kept when you close this.
       </p>
       {history.length ? (
         <details>
@@ -102,6 +103,21 @@ function PracticeIntro({
     </>
   );
 }
+/** Where the person goes on when the AI is done: the answer to write, or what there is to read. */
+function useNextPlace(busy: boolean, review: string) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const feedback = useRef<HTMLDivElement>(null);
+  const first = useRef<HTMLButtonElement>(null);
+  const before = useRef({ busy, review });
+  useEffect(() => {
+    const { current: was } = before;
+    before.current = { busy, review };
+    if (busy || (!was.busy && was.review === review)) return;
+    const place = feedback.current ?? field.current ?? first.current;
+    place?.focus({ preventScroll: true });
+  }, [busy, review]);
+  return { field, feedback, first };
+}
 export function PracticeRound({
   draft,
   first = "",
@@ -112,6 +128,7 @@ export function PracticeRound({
 }) {
   const { history, prompt, answer, write, review, busy, error, send, restart } =
     usePractice(draft, first);
+  const place = useNextPlace(busy, review);
   return (
     <div className="grid gap-3 text-sm">
       <PracticeIntro draft={draft} history={history} />{" "}
@@ -119,6 +136,7 @@ export function PracticeRound({
         <>
           <AssistantMarkdown content={prompt} />
           <Textarea
+            ref={place.field}
             maxLength={4000}
             className="min-h-32"
             disabled={busy}
@@ -136,7 +154,9 @@ export function PracticeRound({
       ) : null}
       {review ? (
         <>
-          <AssistantMarkdown content={review} />
+          <div ref={place.feedback} tabIndex={-1} className="outline-none">
+            <AssistantMarkdown content={review} />
+          </div>
           <Button
             size="sm"
             variant="soft"
@@ -149,6 +169,7 @@ export function PracticeRound({
       ) : (
         <div className="flex flex-wrap gap-2">
           <Button
+            ref={place.first}
             pending={busy}
             size="sm"
             disabled={!!prompt && !answer.trim()}

@@ -130,7 +130,10 @@ function SessionPrep({
         interview,
         browse,
       })
-      .catch(() => setFailed(true));
+      .then(
+        () => setFailed(false),
+        () => setFailed(true),
+      );
   }, [own, id, job, interview, browse]);
   return (
     <section
@@ -146,7 +149,12 @@ function SessionPrep({
           {context}
         </p>
       ) : null}
-      {failed ? <p role="alert">Couldn’t load the linked posting.</p> : null}
+      {failed ? (
+        <p role="alert" className="px-4 py-3 text-sm leading-6">
+          Couldn’t open this job. If it was deleted, link another one or remove
+          the link.
+        </p>
+      ) : null}
       {brief && matchesRound(brief, current) ? (
         <PrepArea linked={!!job}>
           <InterviewBrief
