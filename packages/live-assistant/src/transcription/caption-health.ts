@@ -1,22 +1,19 @@
 import type { LiveAudioChunkInput, LiveSpeaker } from "@nestor/contracts";
-import type { LiveServices } from "../live-services";
 
 // Silence is normal. Warn only after sustained input with no partial or
 // final text. Never restart recognition solely on a volume estimate.
-export function captionHealth(services: Pick<LiveServices, "emit">) {
+export function captionHealth(
+  unread: (speaker: LiveSpeaker, unread: boolean) => void,
+) {
   const levels = () => ({ active: 0, silent: 0, warned: false });
   const sources = { me: levels(), them: levels() };
   function reset(speaker: LiveSpeaker) {
-    if (sources[speaker].warned)
-      services.emit({
-        type: "lane",
-        lane: { speaker, state: "idle", pending: 0, detail: null },
-      });
+    if (sources[speaker].warned) unread(speaker, false);
     sources[speaker] = levels();
   }
   return {
     reset,
-    observe({ bytes, speaker }: LiveAudioChunkInput) {
+    observe: ({ bytes, speaker }: LiveAudioChunkInput) => {
       const source = sources[speaker];
       if (source.warned) return;
       const data = new DataView(
@@ -34,16 +31,7 @@ export function captionHealth(services: Pick<LiveServices, "emit">) {
       source.silent = 0;
       if (++source.active < 210) return;
       source.warned = true;
-      services.emit({
-        type: "lane",
-        lane: {
-          speaker,
-          state: "error",
-          pending: 0,
-          detail:
-            "Sound detected without captions. Check the input and language, or pause and resume.",
-        },
-      });
+      unread(speaker, true);
     },
   };
 }

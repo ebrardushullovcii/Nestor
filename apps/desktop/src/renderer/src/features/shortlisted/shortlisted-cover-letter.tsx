@@ -7,7 +7,7 @@ import { Textarea } from "@renderer/components/ui/textarea";
 import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
-import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import { formatDateTime } from "@renderer/lib/format-date";
 
 import { aiAccessFailureCause } from "../applications/ai-access-wait";
 import { buildCoverLetterPdfBytes } from "../applications/sent-review";

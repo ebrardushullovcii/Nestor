@@ -167,7 +167,13 @@ export function createHandshake(options: HandshakeOptions) {
     return refuse(`unexpected ${typeof message.type === "string" ? message.type : "frame"} during handshake`)
   }
 
-  return { start, receive, get mode() { return credential.kind } }
+  return {
+    start,
+    receive,
+    get mode() { return credential.kind },
+    /** The connection it proves; a code has none yet. */
+    browserId: credential.kind === "token" ? credential.browserId : undefined,
+  }
 }
 
 export type Handshake = ReturnType<typeof createHandshake>

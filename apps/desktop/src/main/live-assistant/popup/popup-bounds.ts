@@ -1,27 +1,33 @@
 import type { LiveResizeEdge } from "@nestor/contracts";
 import { screen, type Rectangle, type Size } from "electron";
 
-export function liveBounds(saved: Rectangle | null): Rectangle {
-  if (
-    saved &&
-    screen
-      .getAllDisplays()
-      .some(
-        ({ workArea: a }) =>
-          saved.x + saved.width > a.x + 60 &&
-          saved.x < a.x + a.width - 60 &&
-          saved.y >= a.y &&
-          saved.y < a.y + a.height - 40,
-      )
-  )
-    return saved;
-  const area = screen.getPrimaryDisplay().workArea;
+/** The whole of it on this screen, smaller where that has no room. */
+export function inside(bounds: Rectangle, area: Rectangle): Rectangle {
+  const width = Math.min(bounds.width, area.width);
+  const height = Math.min(bounds.height, area.height);
   return {
-    width: 420,
-    height: 560,
-    x: area.x + area.width - 444,
-    y: area.y + 24,
+    width,
+    height,
+    x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)),
   };
+}
+
+/** Any part of it is on this screen. */
+const touches = (it: Rectangle, { bounds: b }: Electron.Display) =>
+  it.x < b.x + b.width &&
+  it.x + it.width > b.x &&
+  it.y < b.y + b.height &&
+  it.y + it.height > b.y;
+
+/** Where it was, all of it in view again. Top right when that screen is gone. */
+export function liveBounds(saved: Rectangle | null): Rectangle {
+  if (saved && screen.getAllDisplays().some((one) => touches(saved, one)))
+    return inside(saved, screen.getDisplayMatching(saved).workArea);
+  const area = screen.getPrimaryDisplay().workArea;
+  const { width, height } = saved ?? { width: 420, height: 560 };
+  const x = area.x + area.width - width - 24;
+  return inside({ width, height, x, y: area.y + 24 }, area);
 }
 
 /** Place new references beside the answer window, cascading on smaller displays. */
@@ -71,5 +77,35 @@ export function resizedBounds(
     y: bounds.y + (north ? bounds.height - height : 0),
     width,
     height,
+  };
+}
+
+const GAP = 8;
+/**
+ * A window of this width next to another, on the side that has room. The far
+ * side is taken by the detached strip when there is one, so `clear` is what
+ * both sides must stay off.
+ */
+export function besideBounds(
+  anchor: Rectangle,
+  { width, height }: Size,
+  clear: Rectangle = anchor,
+): Rectangle | null {
+  const area = screen.getDisplayMatching(anchor).workArea;
+  const right = Math.max(anchor.x + anchor.width, clear.x + clear.width) + GAP;
+  const left = Math.min(anchor.x, clear.x) - GAP - width;
+  const x =
+    right + width <= area.x + area.width
+      ? right
+      : left >= area.x
+        ? left
+        : undefined;
+  if (x === undefined) return null;
+  const tall = Math.min(height, area.height);
+  return {
+    x,
+    width,
+    height: tall,
+    y: Math.max(area.y, Math.min(anchor.y, area.y + area.height - tall)),
   };
 }

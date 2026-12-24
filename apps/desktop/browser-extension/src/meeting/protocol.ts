@@ -29,28 +29,49 @@ export function provider(
   if (/(?:^|\.)zoom\.(?:us|com)$/.test(domain)) return "Zoom";
 }
 
+/** What the address calls the meeting. Teams can leave it out. */
+const names: Record<MeetingApp, RegExp> = {
+  Meet: /^\/([a-z]{3}-[a-z]{4}-[a-z]{3})\/?$/i,
+  Teams: /\/(?:meet|meetup-join)\/([^/]+)/i,
+  Zoom: /^\/(?:wc|j|meeting)\/(?:join\/)?(\d+)(?:\/|$)/i,
+};
+
+/** Tells whether two pages are the same meeting, without saying which one. */
+export async function fingerprint(
+  url: string | undefined,
+): Promise<string | undefined> {
+  const app = provider(url);
+  const name = app && names[app].exec(new URL(url!).pathname)?.[1];
+  if (!name) return;
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(app + ":" + name.toLowerCase()),
+  );
+  return Array.from(new Uint8Array(bytes), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 type RequiredKey<T> = {
   [K in keyof T]-?: object extends Pick<T, K> ? never : K;
 }[keyof T];
 type OptionalKey<T> = Exclude<keyof T, RequiredKey<T>>;
 
 const optional = [
-  "participantAudio",
   "meetingChat",
-  "participants",
   "cropPresentation",
 ] as const satisfies readonly OptionalKey<LiveTabSettings>[];
 const flags = [
   "paused",
   "speakerNames",
-  "captionNames",
-  "visualSpeaker",
   "detectSharing",
 ] as const satisfies readonly RequiredKey<LiveTabSettings>[];
+/** Sent for Companion 0.3.0 only. */
+type Old = "captionNames" | "visualSpeaker";
 // A setting the desktop sends but this parser drops is a type error here.
 type Unread = Exclude<
   keyof LiveTabSettings,
-  (typeof flags)[number] | (typeof optional)[number]
+  (typeof flags)[number] | (typeof optional)[number] | Old
 >;
 type NoneUnread<Keys extends never> = Keys;
 export type EverySettingRead = NoneUnread<Unread>;
@@ -88,5 +109,7 @@ export function parseCommand(
       ...(value.sample === true && uuid(value.since)
         ? { since: value.since }
         : {}),
+      ...(value.whole === true ? { whole: true } : {}),
+      ...(value.reasons === true ? { reasons: true } : {}),
     };
 }

@@ -1,163 +1,115 @@
-import { AnswerContext } from "../answering/answer-context";
-import { AudioLines, X } from "lucide-react";
-import { useEffect, useState, type CSSProperties } from "react";
-import { Button } from "@renderer/components/ui/button";
-import { cn } from "@renderer/lib/utils";
-import { CallReference } from "../session/call-reference";
-import { callStatus } from "../session/call-status";
-import { TranscriptList } from "../session/transcript-list";
-import { captionSpeaker } from "../state/apply-live-event";
+import { useCallback, useEffect, useState } from "react";
+import type {
+  LiveAssistantSettings,
+  LiveAssistantState,
+  LiveSession,
+} from "@nestor/contracts";
+import { CallProblem } from "../session/call-problem";
+import { useCallProblem, type OwnProblem } from "../session/use-call-problem";
+import { EndSession } from "../session/end-session";
+import { ENDING_NOTE } from "../session/hearing";
+import { useFailure } from "../shell/attempt";
+import { LoadingNote } from "../shell/loading-note";
 import { useLiveValue } from "../state/live-store";
-import type { LiveSession } from "@nestor/contracts";
-import { AnswerChat } from "./popup-chat";
-import { PopupSettings } from "./popup-settings";
+import { JobNotes } from "./job-notes";
+import { AnswerChat } from "../conversation/popup-chat";
+import { PopupHeader } from "./popup-header";
 import { PopupToolbar } from "./popup-toolbar";
+import { popupCommand, watchPopupProblem } from "./popup-view";
+import { SettingsPanel } from "./settings-panel";
 import { usePopupView } from "./use-popup-view";
 
-const drag = { WebkitAppRegion: "drag" } as CSSProperties;
+type Layout = NonNullable<LiveAssistantState["toolbar"]>;
 
-function RecentTranscript() {
-  const speakerName = useLiveValue(captionSpeaker);
-  const captions = useLiveValue((view) => view.captions);
-  const lines = useLiveValue((view) => view.lines);
-  return (
-    <TranscriptList
-      speakerName={speakerName}
-      captions={captions}
-      lines={lines?.slice(-4) ?? []}
-      empty="No speech yet."
-    />
+/** What the strip asked to show in here. The notes stay until closed; other panels go with the next command. */
+function usePanel(layout: Layout | undefined) {
+  const [open, setOpen] = useState<Layout["panel"]>();
+  useEffect(
+    () =>
+      setOpen((now) => layout?.panel ?? (now === "notes" ? now : undefined)),
+    [layout],
   );
+  const close = useCallback(() => setOpen(undefined), []);
+  return { open, close };
 }
 
-function ChatHeader({ title }: { title: string }) {
-  const status = useLiveValue(callStatus);
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <>
-      <header className="flex shrink-0 items-center gap-2">
-        <div
-          style={drag}
-          className="flex min-w-0 flex-1 items-center gap-2 py-1 text-xs"
-        >
-          <span className="truncate text-(length:--text-small) font-semibold">
-            {title}
-          </span>
-          <span aria-hidden className="text-muted-foreground">
-            /
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-            <span
-              aria-hidden
-              className={cn(
-                "size-2 rounded-full",
-                status === "Listening" ? "bg-primary" : "bg-current",
-              )}
-            />
-            {status}
-          </span>
-        </div>
-        <AnswerContext compact />
-        <Button
-          size="icon-xs"
-          variant={expanded ? "secondary" : "ghost"}
-          aria-label="Recent transcript"
-          title="Recent transcript"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          <AudioLines />
-        </Button>
-      </header>
-      {expanded ? (
-        <section
-          aria-label="Recent transcript"
-          className="max-h-[clamp(2.5rem,calc(50dvh-9rem),22dvh)] shrink-0 overflow-y-auto border-b border-(--surface-panel-border) pb-2 [overflow-wrap:anywhere] popup-short:max-h-10.5 popup-short:pb-0.5 popup-short:[scrollbar-width:none]"
-        >
-          <RecentTranscript />
-        </section>
-      ) : null}
-    </>
-  );
-}
+const closeSettings = () => popupCommand("settings");
 
-function ChatReference({ context }: { context: string }) {
-  const brief = useLiveValue((view) => view.brief);
-  const ready = useLiveValue((view) => view.status.answer.ready);
-  const activity = useLiveValue((view) => view.suggestions.length);
-  const screenshotId = useLiveValue((view) => {
-    const last = view.turns.at(-1);
-    return last?.trigger === "screenshot" ? last.id : undefined;
-  });
+/** The call: its name and status, the conversation, and whatever was opened over it. */
+function CallPane(props: {
+  session: LiveSession;
+  settings: LiveAssistantSettings;
+  layout: Layout | undefined;
+  ending: boolean;
+  problem: OwnProblem;
+}) {
+  const { session, settings } = props;
+  const { open, close } = usePanel(props.layout);
+  const notes = open === "notes";
+  const notice = useCallProblem(props.problem);
   return (
-    <CallReference
-      popup
-      brief={brief}
-      context={context}
-      ready={!!ready}
-      activity={activity ?? 0}
-      screenshotId={screenshotId}
+    <div
+      data-scroll-gutter="none"
+      className="call-popup flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 pr-5 [@media(width<384px),(max-height:460px)]:pr-2.5 [@media(max-height:460px)]:gap-1 [@media(max-height:460px)]:py-1.5"
     >
-      <AnswerChat compact />
-    </CallReference>
+      <PopupHeader
+        title={[session.job?.company, session.title]
+          .filter(Boolean)
+          .join(" · ")}
+      />
+      {props.ending ? (
+        <LoadingNote className="shrink-0 text-xs text-foreground-soft">
+          {ENDING_NOTE}
+        </LoadingNote>
+      ) : null}
+      <CallProblem notice={notice} />
+      {notes ? <JobNotes session={session} close={close} /> : null}
+      {/* Kept mounted, so a typed question and the reading place survive. */}
+      <div className={notes ? "hidden" : "contents"}>
+        <AnswerChat told={notice.told} />
+      </div>
+      {open === "settings" ? (
+        <SettingsPanel inside settings={settings} close={close} />
+      ) : null}
+      {open === "end" && !props.ending ? (
+        <EndSession session={session} close={close} />
+      ) : null}
+    </div>
   );
 }
 
 function LivePopup({ session }: { session: LiveSession }) {
-  const toolOnly = location.hash.endsWith("/toolbar");
+  const route = location.hash.split("/").at(-1);
+  const floating = route === "toolbar";
   const layout = useLiveValue((view) => view.toolbar);
   const settings = useLiveValue((view) => view.settings);
   const status = useLiveValue((view) => view.status);
-  const layerHidden = useLiveValue((view) => !!view.layerHidden);
-  const screenshotError = useLiveValue((view) => view.screenshotError);
-  const { view: appearance, focus, outline } = usePopupView();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    setError(screenshotError ?? "");
-  }, [screenshotError]);
+  const ending = !!useLiveValue((view) => view.ending);
+  const appearance = usePopupView();
+  const { failure: error, setFailure } = useFailure();
+  useEffect(() => watchPopupProblem(setFailure), [setFailure]);
   if (!settings || !status) return null;
-  const controls = { session, status, settings, layerHidden: !!layerHidden };
+  const alone = route === "settings";
   return (
-    <main
-      onPointerDown={focus}
-      className={cn(
-        "flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) text-foreground",
-        outline,
-      )}
-    >
-      {!toolOnly ? (
-        <div
-          data-scroll-gutter="none"
-          className="call-popup flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 [@media(max-height:460px)]:gap-1 [@media(max-height:460px)]:py-1.5"
-        >
-          <ChatHeader title={session.title} />
-          {layout?.detached ? <PopupSettings view={controls} detached /> : null}
-          {error ? (
-            <div
-              role="alert"
-              className="flex max-h-16 items-start gap-1 overflow-auto text-xs text-destructive"
-            >
-              <span className="flex-1 [overflow-wrap:anywhere]">{error}</span>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Dismiss error"
-                onClick={() => setError("")}
-              >
-                <X />
-              </Button>
-            </div>
-          ) : null}
-          <ChatReference context={session.context} />
-        </div>
+    <main className="relative flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) own-edge:h-[calc(100vh-1px)] own-edge:w-[calc(100vw-1px)] own-edge:border-(--control-border) bg-(--surface-panel) text-foreground">
+      {alone ? (
+        <SettingsPanel settings={settings} close={closeSettings} />
       ) : null}
-      {toolOnly || !layout?.detached ? (
+      {alone || floating ? null : (
+        <CallPane
+          session={session}
+          settings={settings}
+          layout={layout}
+          ending={ending}
+          problem={{ text: error, dismiss: () => setFailure("") }}
+        />
+      )}
+      {floating || (!alone && !layout?.detached) ? (
         <PopupToolbar
-          toolOnly={toolOnly}
-          collapsed={!!layout?.collapsed}
-          view={controls}
+          floating={floating}
+          layout={layout}
+          view={{ session, status, settings, ending }}
           appearance={appearance}
-          error={setError}
         />
       ) : null}
     </main>

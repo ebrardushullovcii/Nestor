@@ -47,11 +47,47 @@ function Tooltip({
   );
 }
 
+/**
+ * True while the person moves focus with the keyboard. Escape, Enter or a
+ * click that closes a dialog hands focus back too, but nobody asked for a hint
+ * then, and it would cover what they came back to.
+ */
+let tabbing = false;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "keydown",
+    ({ key }) => {
+      tabbing = key === "Tab" || key.startsWith("Arrow");
+    },
+    true,
+  );
+  window.addEventListener("pointerdown", () => (tabbing = false), true);
+}
+
 function TooltipTrigger({
+  onFocus,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
+  return (
+    <TooltipPrimitive.Trigger
+      data-slot="tooltip-trigger"
+      onFocus={(event) => {
+        onFocus?.(event);
+        if (!tabbing || !event.relatedTarget) event.preventDefault();
+      }}
+      {...props}
+    />
+  );
 }
+
+const closedHints = new WeakSet<Event>();
+const OPEN_LAYER =
+  "[role=dialog], [role=alertdialog], [role=menu], [data-slot=popover], [data-slot=select-content], [data-overlay-panel]";
+
+/** This Escape had something to close. An explanation that shows is nothing they opened. */
+const closesSomething = (event: KeyboardEvent) =>
+  event.defaultPrevented &&
+  (!closedHints.has(event) || !!document.querySelector(OPEN_LAYER));
 
 function TooltipContent({
   children,
@@ -64,12 +100,13 @@ function TooltipContent({
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Content
         className={cn(
-          "z-[70] w-fit max-w-72 origin-(--radix-tooltip-content-transform-origin) rounded-(--radius-field) border border-(--control-border) bg-popover px-3 py-2 text-(length:--text-small) leading-5 text-popover-foreground shadow-(--select-shadow) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
+          "z-[70] w-fit max-w-[min(18rem,var(--radix-tooltip-content-available-width))] origin-(--radix-tooltip-content-transform-origin) rounded-(--radius-field) border border-(--control-border) bg-popover px-3 py-2 text-(length:--text-small) leading-5 [overflow-wrap:anywhere] text-popover-foreground shadow-(--select-shadow) data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
           className,
         )}
         collisionPadding={collisionPadding}
         data-slot="tooltip-content"
         sideOffset={sideOffset}
+        onEscapeKeyDown={(event) => closedHints.add(event)}
         {...props}
       >
         {children}
@@ -134,4 +171,4 @@ function HintTip(props: {
   );
 }
 
-export { HintTip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };
+export { closesSomething, HintTip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };

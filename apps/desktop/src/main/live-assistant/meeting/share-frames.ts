@@ -5,8 +5,15 @@ import { nativeImage } from "electron";
 const width = 160;
 const height = 96;
 const lifetime = 30_000;
+const freshness = 5000;
 const bytesLimit = 6 * 1024 * 1024;
-type View = { image: LiveImageInput; sample: Uint8Array; time: number };
+type View = {
+  image: LiveImageInput;
+  sample: Uint8Array;
+  time: number;
+  /** When this view was first on screen. */
+  since?: number;
+};
 
 function decode(image: LiveImageInput) {
   const { bytes } = image;
@@ -15,15 +22,6 @@ function decode(image: LiveImageInput) {
   );
   if (decoded.isEmpty()) throw new Error("Unreadable meeting image.");
   return decoded;
-}
-export function preview(image: LiveImageInput): LiveImageInput {
-  const source = decode(image);
-  const size = source.getSize();
-  if (Math.max(size.width, size.height) <= 640) return image;
-  const dimension =
-    size.width >= size.height ? { width: 640 } : { height: 640 };
-  const bytes = source.resize({ ...dimension, quality: "good" }).toJPEG(76);
-  return { ...image, bytes };
 }
 
 // Compare only the interior. Meeting controls, the pointer and a small
@@ -87,13 +85,19 @@ function same(a: Uint8Array, b: Uint8Array) {
   return true;
 }
 
+const named = (views: readonly View[]) =>
+  views.map(({ image }, index) => ({
+    ...image,
+    name: "shared-view-" + (index + 1) + ".jpg",
+  }));
+
 /** Bounded compressed frames. Only a tiny luminance sample survives decoding. */
 export class ShareFrames {
   private views: View[] = [];
   private candidate: Uint8Array | undefined;
+  private newest: View | undefined;
   private repeats = 0;
   private lastChange = 0;
-  revision = 0;
   ready = false;
   get count() {
     return this.views.length;
@@ -102,10 +106,29 @@ export class ShareFrames {
     return this.views.reduce((sum, v) => sum + v.image.bytes.byteLength, 0);
   }
   images() {
-    return this.views.map(({ image }, index) => ({
-      ...image,
-      name: "shared-view-" + (index + 1) + ".jpg",
-    }));
+    return named(this.views);
+  }
+  /** What the share shows now, still or not, after the views already kept. */
+  latest(now: number) {
+    this.prune(now);
+    const { newest, views } = this;
+    if (!newest || now - newest.time > freshness) return [];
+    const last = views.at(-1);
+    return named(
+      last && same(last.sample, newest.sample)
+        ? views
+        : [...views.slice(-5), newest],
+    );
+  }
+  /** The view on screen at that moment. Without one from then, the newest. */
+  at(moment: number, now: number): LiveImageInput | undefined {
+    this.prune(now);
+    const then = this.views.findLast(
+      ({ since, time }) =>
+        (since ?? time) <= moment && moment - time < freshness,
+    );
+    const newest = this.ready ? this.views.at(-1) : undefined;
+    return (then ?? newest)?.image;
   }
   miss() {
     this.ready = false;
@@ -123,6 +146,7 @@ export class ShareFrames {
       this.miss();
       return 750;
     }
+    this.newest = view;
     if (!this.candidate || !same(this.candidate, sample)) {
       this.miss();
       this.lastChange = time;
@@ -131,9 +155,14 @@ export class ShareFrames {
     }
     this.ready = true;
     const index = this.views.findIndex((prev) => same(prev.sample, sample));
-    if (index < 0 || index !== this.views.length - 1) this.revision++;
+    // Still the same view as last time, so it has been there since then.
+    const last = this.views[index];
+    const since =
+      last && index === this.views.length - 1
+        ? (last.since ?? last.time)
+        : this.lastChange;
     if (index >= 0) this.views.splice(index, 1);
-    this.views.push(view);
+    this.views.push({ ...view, since });
     while (this.views.length > 6 || this.size > bytesLimit) this.views.shift();
     return Math.min(1800, 500 + this.repeats++ * 300);
   }

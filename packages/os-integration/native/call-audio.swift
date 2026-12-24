@@ -9,7 +9,7 @@ private func fail(_ error: Error) -> Never {
     let denied = failure.domain == SCStreamErrorDomain &&
         (failure.code == SCStreamError.Code.userDeclined.rawValue ||
          failure.code == SCStreamError.Code.missingEntitlements.rawValue)
-    fail(error.localizedDescription, denied: denied)
+    fail("Can’t hear the chosen app.\n\(failure.domain) \(failure.code) \(failure.localizedDescription)", denied: denied)
 }
 
 private func fail(_ message: String, denied: Bool = false) -> Never {
@@ -34,7 +34,7 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate {
               let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
               format.mSampleRate == 16000, format.mChannelsPerFrame == 1,
               format.mBitsPerChannel == 32, format.mFormatFlags & kAudioFormatFlagIsFloat != 0
-        else { fail("The selected app returned an unsupported audio format.") }
+        else { fail("Can’t hear the chosen app.\nUnsupported audio format") }
         do {
             try sample.withAudioBufferList { buffers, _ in
                 guard let first = buffers.first, let data = first.mData else { return }
@@ -60,7 +60,7 @@ struct CallAudio {
             return
         }
         guard let selected = apps.first(where: { $0.bundleIdentifier == id }) else {
-            fail("The selected application is not running.")
+            fail("The chosen app isn’t open.")
         }
         FileHandle.standardInput.readabilityHandler = { handle in
             if handle.availableData.isEmpty { exit(0) }
@@ -69,7 +69,7 @@ struct CallAudio {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             let matches = content.applications.filter { $0.processID == selected.processIdentifier }
             guard !matches.isEmpty, let display = content.displays.first else {
-                fail("Cannot access the selected application. Check Screen & System Audio Recording permission.")
+                fail("The chosen app has no open window.")
             }
             let filter = SCContentFilter(display: display, including: matches, exceptingWindows: [])
             let config = SCStreamConfiguration()
@@ -84,10 +84,10 @@ struct CallAudio {
             try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "nestor.audio"))
             try await stream.startCapture()
             while !selected.isTerminated {
-                try await Task.sleep(nanoseconds: 500_000_000)
+                try await Task.sleep(nanoseconds: 200_000_000)
             }
             try await stream.stopCapture()
-            fail("The selected application closed. Reopen it and resume transcription.")
+            fail("The chosen app was closed.")
         } catch { fail(error) }
     }
 }

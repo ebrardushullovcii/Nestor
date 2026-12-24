@@ -8,24 +8,80 @@ export interface MeetingTarget {
   /** Matches the audio selector, including disambiguated Windows processes. */
   readonly appId?: string;
   readonly appName?: string;
+  /** Windows only: stays above other windows, like picture-in-picture. */
+  readonly floating?: boolean;
 }
 
-function invoke(binary: string, target?: MeetingTarget, passive = false) {
+/** Why the helper can't use the window. The native sides use the same words and exit codes. */
+export type MeetingProblem =
+  | "access"
+  | "hidden"
+  /** macOS only: other windows hide all of a browser window, so it stops drawing. */
+  | "covered"
+  | "changed"
+  | "closed"
+  | "ambiguous"
+  /** macOS Screen Recording is not allowed. */
+  | "permission"
+  /** The helper hung and was stopped. */
+  | "slow"
+  | "unavailable";
+const exitProblem: Record<number, MeetingProblem> = {
+  3: "hidden",
+  4: "changed",
+  5: "closed",
+  6: "permission",
+  7: "covered",
+};
+const problems: readonly string[] = [
+  "access",
+  "ambiguous",
+  ...Object.values(exitProblem),
+];
+const isProblem = (value: string): value is MeetingProblem =>
+  problems.includes(value);
+
+/** A failed window list or capture, with a reason the app can explain. */
+export class MeetingUnavailable extends Error {
+  constructor(readonly problem: MeetingProblem) {
+    super("Meeting window " + problem);
+  }
+}
+
+/** Milliseconds each command may take. A picture takes 200 to 400. */
+const limits = {
+  capture: 3000,
+  "looked-at": 3000,
+  display: 3000,
+  list: 8000,
+  passive: 8000,
+  shortcuts: 8000,
+};
+
+function invoke(
+  binary: string,
+  command: keyof typeof limits,
+  { target, args = [] }: { target?: MeetingTarget; args?: string[] } = {},
+) {
   return new Promise<Buffer>((resolve, reject) => {
     const child = execFile(
       binary,
-      [target ? "capture" : passive ? "passive" : "list", String(process.pid)],
+      [command, String(process.pid), ...args],
       {
         windowsHide: true,
-        timeout: 8000,
+        timeout: limits[command],
+        // One that hangs may not listen to anything milder.
+        killSignal: "SIGKILL",
         maxBuffer: 12 * 1024 * 1024,
         encoding: "buffer",
       },
       (error, data) =>
         error
           ? reject(
-              new Error(
-                "Meeting window unavailable. Check permissions and select it again.",
+              new MeetingUnavailable(
+                error.killed
+                  ? "slow"
+                  : (exitProblem[Number(error.code)] ?? "unavailable"),
               ),
             )
           : resolve(data),
@@ -53,11 +109,11 @@ function isTarget(value: unknown): value is MeetingTarget {
 /** Background suggestions must never trigger the screen recording prompt. */
 export async function meetingWindows(binary: string, passive = false) {
   const data: unknown = JSON.parse(
-    (await invoke(binary, undefined, passive)).toString(),
+    (await invoke(binary, passive ? "passive" : "list")).toString(),
   );
   if (!Array.isArray(data)) throw new Error("Unable to list windows.");
   return data.filter(isTarget).map(
-    ({ id, pid, title, appId, appName }): MeetingTarget => ({
+    ({ id, pid, title, appId, appName, floating }): MeetingTarget => ({
       id,
       pid,
       title,
@@ -68,36 +124,84 @@ export async function meetingWindows(binary: string, passive = false) {
       ...(typeof appName === "string" && appName.trim() && appName.length <= 255
         ? { appName }
         : {}),
+      ...(floating === true ? { floating } : {}),
     }),
   );
 }
 
 export async function meetingImage(binary: string, target: MeetingTarget) {
-  const data = await invoke(binary, target);
+  return jpeg(await invoke(binary, "capture", { target }));
+}
+
+/**
+ * The front window on a display (`area`: its x, y, width and height as the
+ * system counts them), or the focused window without one. Never one of
+ * Nestor's own. "hidden" when there is none.
+ */
+export async function lookedAtImage(binary: string, area?: readonly number[]) {
+  const data = await invoke(binary, "looked-at", on(area));
+  const end = data.indexOf(10);
+  const shown: unknown = JSON.parse(data.subarray(0, end).toString());
+  const app =
+    shown &&
+    typeof shown === "object" &&
+    "app" in shown &&
+    typeof shown.app === "string"
+      ? shown.app
+      : null;
+  return { app, bytes: jpeg(data.subarray(end + 1)) };
+}
+
+/** All of that display, or of the one with the pointer, without Nestor. */
+export const displayImage = async (binary: string, area?: readonly number[]) =>
+  jpeg(await invoke(binary, "display", on(area)));
+
+const on = (area?: readonly number[]) =>
+  area ? { args: [area.map(Math.round).join(",")] } : {};
+
+function jpeg(data: Buffer) {
   if (
     data[0] !== 255 ||
     data[1] !== 216 ||
     data.at(-2) !== 255 ||
     data.at(-1) !== 217
   )
-    throw new Error("No meeting image available.");
+    throw new MeetingUnavailable("unavailable");
   return data.byteLength === data.buffer.byteLength
     ? new Uint8Array(data.buffer)
     : new Uint8Array(data);
 }
 
+const keyPairs = (data: unknown) =>
+  Array.isArray(data)
+    ? data.filter(
+        (item): item is [number, number] =>
+          Array.isArray(item) &&
+          item.length === 2 &&
+          item.every((value) => Number.isSafeInteger(value)),
+      )
+    : [];
+
+/**
+ * macOS only, as [key code, Carbon modifiers]: the shortcuts it keeps for
+ * itself, and which of the asked "code:modifiers" another app holds alone.
+ */
+export async function takenShortcuts(binary: string, asked: string[]) {
+  const data = JSON.parse(
+    (await invoke(binary, "shortcuts", { args: asked })).toString(),
+  ) as { system?: unknown; held?: unknown };
+  return { system: keyPairs(data.system), held: keyPairs(data.held) };
+}
+
 export interface MeetingLabels {
   labels?: string[];
-  error?: string;
+  error?: MeetingProblem;
   captionName?: string;
-  borderName?: string;
   mixed?: boolean;
-  activePair?: readonly string[];
 }
 
 interface SpeakerOptions {
-  captionNames: boolean;
-  visualSpeaker: boolean;
+  speakerNames: boolean;
 }
 
 function validName(value: unknown): value is string {
@@ -110,7 +214,7 @@ function validName(value: unknown): value is string {
   );
 }
 
-/** The native side never serializes caption text or tile pixels. */
+/** The native side never serializes caption text. */
 function readLabels(
   line: string,
   options: SpeakerOptions,
@@ -118,7 +222,7 @@ function readLabels(
   const data: unknown = JSON.parse(line);
   if (!data || typeof data !== "object") return null;
   if ("error" in data && typeof data.error === "string")
-    return { error: data.error };
+    return { error: isProblem(data.error) ? data.error : "unavailable" };
   if (
     !("labels" in data) ||
     !Array.isArray(data.labels) ||
@@ -126,47 +230,65 @@ function readLabels(
   )
     return null;
   const labels: string[] = data.labels;
-  if (
-    (options.captionNames || options.visualSpeaker) &&
-    "mixed" in data &&
-    data.mixed === true
-  ) {
-    if (
-      options.visualSpeaker &&
-      "activePair" in data &&
-      Array.isArray(data.activePair) &&
-      data.activePair.length === 2 &&
-      data.activePair.every(validName) &&
-      data.activePair[0] !== data.activePair[1]
-    )
-      return { labels, mixed: true, activePair: data.activePair };
-    return { labels, mixed: true };
-  }
-  if (
-    options.captionNames &&
-    "captionName" in data &&
-    validName(data.captionName)
-  )
+  if (!options.speakerNames) return { labels };
+  if ("mixed" in data && data.mixed === true) return { labels, mixed: true };
+  if ("captionName" in data && validName(data.captionName))
     return { labels, captionName: data.captionName };
-  if (
-    options.visualSpeaker &&
-    "borderName" in data &&
-    validName(data.borderName)
-  )
-    return { labels, borderName: data.borderName };
   return { labels };
 }
 
-/** One helper for the selection. Wait for each reply before asking for the next sample. */
+/**
+ * Keeps one helper on the selection. A hidden or renamed window can return, so
+ * only a closed one ends the watch. A helper that dies is started again.
+ */
 export function watchMeeting(
   binary: string,
   target: MeetingTarget,
   receive: (data: MeetingLabels) => void,
-  options: SpeakerOptions = { captionNames: false, visualSpeaker: false },
+  options: SpeakerOptions = { speakerNames: false },
+) {
+  let stopHelper: () => void = () => undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
+  const died = () => {
+    failures++;
+    timer = setTimeout(start, Math.min(30_000, 2000 * failures));
+    receive({ error: "unavailable" });
+  };
+  const start = () => {
+    try {
+      stopHelper = runHelper(
+        { binary, target, options },
+        (data) => {
+          if (!data.error) failures = 0;
+          receive(data);
+        },
+        died,
+      );
+    } catch {
+      // The computer has no room for another process right now.
+      died();
+    }
+  };
+  start();
+  return () => {
+    clearTimeout(timer);
+    stopHelper();
+  };
+}
+
+/** Wait for each reply before asking for the next sample. */
+function runHelper(
+  {
+    binary,
+    target,
+    options,
+  }: { binary: string; target: MeetingTarget; options: SpeakerOptions },
+  receive: (data: MeetingLabels) => void,
+  died: () => void,
 ) {
   const args = ["watch"];
-  if (options.captionNames) args.push("--caption-names");
-  if (options.visualSpeaker) args.push("--visual-speaker");
+  if (options.speakerNames) args.push("--caption-names");
   const child = spawn(binary, args, { windowsHide: true, stdio: "pipe" });
   let closed = false;
   let timer: ReturnType<typeof setTimeout>;
@@ -180,7 +302,7 @@ export function watchMeeting(
   const failed = () => {
     if (closed) return;
     stop();
-    receive({ error: "closed" });
+    died();
   };
   const tick = () => {
     if (closed) return;
@@ -197,9 +319,10 @@ export function watchMeeting(
     try {
       const data = readLabels(line, options);
       if (!data) return failed();
-      if (data.error) stop();
+      if (data.error === "closed") stop();
       receive(data);
-      if (!closed) timer = setTimeout(tick, 850);
+      // Look less often while there is nothing to read.
+      if (!closed) timer = setTimeout(tick, data.error ? 2000 : 850);
     } catch {
       failed();
     }

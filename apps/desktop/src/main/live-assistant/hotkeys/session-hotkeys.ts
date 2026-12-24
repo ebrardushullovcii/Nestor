@@ -1,43 +1,88 @@
-import type { LiveHotkeyAction, LiveHotkeyConflict } from "@nestor/contracts";
+import type { LiveHotkeyAction } from "@nestor/contracts";
 import type { HotkeyBinding } from "@nestor/live-assistant";
 import { globalShortcut } from "electron";
 
+const TEST_MS = 10_000;
+
 /** Global hotkeys that exist only while a call runs; released one by one, never all. */
 export interface SessionHotkeys {
-  /** Replaces the registered set; returns the ones the OS refused. */
-  readonly register: (
-    bindings: readonly HotkeyBinding[],
-  ) => LiveHotkeyConflict[];
+  /** Replaces the registered set. */
+  readonly register: (bindings: readonly HotkeyBinding[]) => void;
+  /** The ones this computer won't give us, asked by taking each for an instant. */
+  readonly refused: (accelerators: readonly string[]) => Set<string>;
   readonly release: () => void;
+  /** Waits for one press without running it: the action that arrived, or null. */
+  readonly test: (
+    bindings: readonly HotkeyBinding[],
+  ) => Promise<LiveHotkeyAction | null>;
+}
+
+function take(accelerator: string, pressed: () => void) {
+  try {
+    return (
+      !globalShortcut.isRegistered(accelerator) &&
+      globalShortcut.register(accelerator, pressed)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function createSessionHotkeys(
   run: (action: LiveHotkeyAction) => void,
 ): SessionHotkeys {
   let registered: string[] = [];
-  const release = () => {
+  let inCall = false;
+  let heard: ((action: LiveHotkeyAction | null) => void) | undefined;
+  const clear = () => {
     for (const accelerator of registered)
       globalShortcut.unregister(accelerator);
     registered = [];
   };
+  function bind(bindings: readonly HotkeyBinding[]) {
+    clear();
+    for (const { action, accelerator } of bindings)
+      if (take(accelerator, () => (heard ? heard(action) : run(action))))
+        registered.push(accelerator);
+  }
+  function release() {
+    inCall = false;
+    heard?.(null);
+    clear();
+  }
   return {
     register(bindings) {
-      release();
-      const refused: LiveHotkeyConflict[] = [];
-      for (const { action, accelerator } of bindings) {
-        let ok = false;
-        try {
-          ok =
-            !globalShortcut.isRegistered(accelerator) &&
-            globalShortcut.register(accelerator, () => run(action));
-        } catch {
-          ok = false;
-        }
-        if (ok) registered.push(accelerator);
-        else refused.push({ action, accelerator, reason: "in_use" });
-      }
-      return refused;
+      inCall = true;
+      bind(bindings);
     },
+    refused: (accelerators) =>
+      new Set(
+        accelerators.filter((accelerator) => {
+          if (registered.includes(accelerator)) return false;
+          const free = take(accelerator, () => undefined);
+          if (free) globalShortcut.unregister(accelerator);
+          return !free;
+        }),
+      ),
     release,
+    async test(bindings) {
+      heard?.(null);
+      if (!inCall) bind(bindings);
+      let mine: typeof heard;
+      const action = await new Promise<LiveHotkeyAction | null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), TEST_MS);
+        mine = (pressed) => {
+          clearTimeout(timer);
+          resolve(pressed);
+        };
+        heard = mine;
+      });
+      // A second test took over and still needs the shortcuts.
+      if (heard === mine) {
+        heard = undefined;
+        if (!inCall) clear();
+      }
+      return action;
+    },
   };
 }

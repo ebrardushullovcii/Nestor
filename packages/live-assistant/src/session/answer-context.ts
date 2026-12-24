@@ -1,17 +1,39 @@
 import type {
   LiveAnswerContext,
+  LiveSession,
   LiveStartSessionInputSchema,
 } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
 import { CallCompaction } from "./call-compaction";
 import type { ResolveJob } from "./session-controller";
+import { sendsOwnSpeech } from "../settings/speech-consent";
 
 function memory(label: string, values: readonly object[]) {
   return values.length
     ? label + " (reference material):\n" + JSON.stringify(values)
     : "";
 }
+
+type Job = ReturnType<ResolveJob> | undefined;
+type Includes = Pick<
+  typeof LiveStartSessionInputSchema._output,
+  "includePosting" | "includeResume" | "includePrep" | "includeSummaries"
+>;
+/** What answers get of a job unless the person chooses otherwise. */
+const POSTING: Includes = {
+  includePosting: true,
+  includeResume: false,
+  includePrep: false,
+  includeSummaries: false,
+};
+/** Prep for this very call always counts; prep for a job is a choice. */
+const included = (job: Job, input: Includes, ownPrep: boolean) => ({
+  posting: !!job && input.includePosting,
+  resume: !!job && input.includeResume,
+  prep: job ? input.includePrep : ownPrep,
+  summaries: !!job && input.includeSummaries,
+});
 
 /** Re-read optional history on each ask so deletions apply immediately. Only
  * selections and counts leave main. The saved call never contains this snapshot. */
@@ -23,8 +45,13 @@ export function createAnswerContext(
   let snapshot: LiveAnswerContext | null = null;
   let interview = false;
   const includeSpeech = () =>
-    services.settings().speechContext[interview ? "interviews" : "general"];
-  let linked: ReturnType<ResolveJob> | undefined;
+    sendsOwnSpeech(services.settings().ownSpeech, interview);
+  let linked: Source | undefined;
+  function use(sessionId: string, job: Job, input: Includes) {
+    const { prepChat } = services.store;
+    linked = job ?? { job: prepChat.ofCall(sessionId) };
+    return included(job, input, prepChat.recent(linked.job).length > 0);
+  }
   function publish(context: LiveAnswerContext) {
     snapshot = context;
     services.emit({ type: "answer-context", context });
@@ -43,9 +70,8 @@ export function createAnswerContext(
     start(
       sessionId: string,
       input: typeof LiveStartSessionInputSchema._output,
-      job?: ReturnType<ResolveJob>,
+      job?: Job,
     ) {
-      linked = job;
       interview = !!job || input.interview !== "general";
       compaction = new CallCompaction(
         sessionId,
@@ -58,12 +84,16 @@ export function createAnswerContext(
       publish({
         sessionId,
         includeMySpeech: includeSpeech(),
-        posting: !!job && input.includePosting,
-        resume: !!job && input.includeResume,
-        prep: !!job && input.includePrep,
-        summaries: !!job && input.includeSummaries,
+        ...use(sessionId, job, input),
       });
       compaction.configure(!includeSpeech());
+    },
+    /** The running call got another job, or none. */
+    link(session: LiveSession, job: Job) {
+      if (!snapshot) return;
+      interview = !!job || session.interview !== "general";
+      publish({ ...snapshot, ...use(session.id, job, POSTING) });
+      this.configure(session.turnCount);
     },
     configure(nextTurn: number) {
       if (!snapshot || !compaction) return;
@@ -89,6 +119,7 @@ export function createAnswerContext(
 }
 
 type Store = LiveServices["store"];
+type Source = Pick<ReturnType<ResolveJob>, "job"> & { context?: string };
 function combinedContext({
   posting,
   prep,
@@ -122,7 +153,7 @@ type Request = Omit<
 >;
 function jobMemory(
   store: Store,
-  linked: ReturnType<ResolveJob> | undefined,
+  linked: Source | undefined,
   snapshot: LiveAnswerContext,
 ) {
   const prep = linked && snapshot.prep ? store.prepChat.recent(linked.job) : [];

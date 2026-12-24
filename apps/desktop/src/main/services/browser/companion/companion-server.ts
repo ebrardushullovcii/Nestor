@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  NESTOR_COMPANION_ISOLATED_PORT_RANGE,
   NESTOR_COMPANION_PORT_RANGE,
   NESTOR_COMPANION_PROTOCOL_VERSION as protocolVersion,
 } from "@nestor/contracts";
@@ -29,6 +30,7 @@ function bind(server: Server, port: number) {
 export async function serveCompanion(
   waiting: () => boolean,
   accept: (socket: WebSocket, endpoint: string) => void,
+  personal = false,
 ) {
   const ws = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   const server = createServer((req, res) => {
@@ -55,11 +57,11 @@ export async function serveCompanion(
     );
   });
   server.on("upgrade", (req, socket, head) => {
-    const origin = req.headers.origin;
     if (
       req.url !== "/extension" ||
       req.headers.host !== host + ":" + req.socket.localPort ||
-      (origin !== undefined && !/^chrome-extension:\/\/[a-p]{32}$/.test(origin))
+      // Browsers always say who is asking, so a page can't pass for an extension.
+      !/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin ?? "")
     ) {
       socket.destroy();
       return;
@@ -68,7 +70,12 @@ export async function serveCompanion(
       accept(client, req.headers.host + "/extension"),
     );
   });
-  for (const port of NESTOR_COMPANION_PORT_RANGE) {
+  // An extension from before 0.3.3 forgets its pairing for good when a Nestor
+  // that doesn't know it answers, so only the person's own Nestor goes there.
+  const ports = personal
+    ? NESTOR_COMPANION_PORT_RANGE
+    : NESTOR_COMPANION_ISOLATED_PORT_RANGE;
+  for (const port of ports) {
     if (await bind(server, port))
       return {
         port,

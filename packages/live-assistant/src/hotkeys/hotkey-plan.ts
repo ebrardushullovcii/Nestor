@@ -53,6 +53,10 @@ function isValidAccelerator(accelerator: string): boolean {
 const normalize = (accelerator: string) =>
   accelerator.toLowerCase().split("+").sort().join("+");
 
+/** The same two modifiers with every other letter: free ones replace a clash. */
+export const otherShortcuts = () =>
+  [..."KLJMGBNUYOIRTEWQCXZF"].map((key) => "Alt+Shift+" + key);
+
 /** Which hotkeys to register, and which settings can't be used as written. */
 export function planHotkeys(hotkeys: LiveAssistantSettings["hotkeys"]): {
   bindings: HotkeyBinding[];

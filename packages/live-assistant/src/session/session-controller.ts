@@ -19,15 +19,22 @@ export interface SessionController {
     input: typeof LiveStartSessionInputSchema._output,
   ) => LiveSession;
   readonly context: ReturnType<typeof createAnswerContext>;
+  /** Links the running call to a job, or to none, as if it had started so. */
+  readonly link: (jobId: number | null) => void;
   readonly setPaused: (paused: boolean) => LiveSession;
   readonly end: (status: "ended" | "interrupted") => LiveSession | null;
   readonly nextLineSeq: () => number;
   readonly nextTurnSeq: () => number;
 }
 
-function defaultTitle(ms: number): string {
-  return `Call ${isoAt(ms).slice(0, 16).replace("T", " ")}`;
-}
+const defaultTitle = (ms: number) =>
+  "Call, " +
+  new Date(ms).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
 function newSession(
   services: LiveServices,
@@ -54,22 +61,41 @@ function newSession(
   };
 }
 
+type Resolved = { job: LiveJobLink; context: string; prep?: JobPreparation };
 export type ResolveJob = (
   id: number,
   resume: boolean,
   includePosting?: boolean,
-) => { job: LiveJobLink; context: string; prep?: JobPreparation };
+) => Resolved;
+
+interface JobDeps {
+  resolveJob: ResolveJob | undefined;
+  prep: ReturnType<typeof createInterviewPrep>;
+}
+function findJob(
+  { resolveJob }: JobDeps,
+  id: number,
+  input?: Parameters<SessionController["start"]>[0],
+): Resolved {
+  const job = resolveJob?.(id, !!input?.includeResume, input?.includePosting);
+  if (!job) throw new Error("Job Finder is unavailable.");
+  return job;
+}
+
+/** The same call with another job, or without one. */
+function relinked(open: LiveSession, job: LiveJobLink | undefined) {
+  const next = { ...open };
+  delete next.job;
+  delete next.roundKey;
+  return job ? { ...next, job } : next;
+}
+
 export function createSessionController(
   services: LiveServices,
   routes: LiveRoutes,
-  {
-    resolveJob,
-    prep,
-  }: {
-    resolveJob: ResolveJob | undefined;
-    prep: ReturnType<typeof createInterviewPrep>;
-  },
+  deps: JobDeps,
 ): SessionController {
+  const { prep } = deps;
   let session: LiveSession | null = null;
   const context = createAnswerContext(services, routes);
   let epoch = 0;
@@ -86,6 +112,13 @@ export function createSessionController(
     return session;
   }
 
+  /** The number of the next line or turn. */
+  function count(what: "lineCount" | "turnCount"): number {
+    const open = requireOpen();
+    session = { ...open, [what]: open[what] + 1 };
+    return open[what];
+  }
+
   return {
     current: () => session,
     context,
@@ -93,17 +126,28 @@ export function createSessionController(
     start(input) {
       if (session) throw new Error("A call is already running. End it first.");
       const linked = input.jobId
-        ? resolveJob?.(input.jobId, input.includeResume, input.includePosting)
+        ? findJob(deps, input.jobId, input)
         : undefined;
-      if (input.jobId && !linked) throw new Error("Job Finder is unavailable.");
       const next = newSession(services, input, linked);
       services.store.insertSession(next);
-      prep.bind(linked?.prep, input.interview);
+      if (!linked) prep.adopt(next.id);
+      prep.link(next, linked?.prep);
       services.emit({ type: "history" });
       replace(next);
       context.start(next.id, input, linked);
       prep.start(input.context);
       return next;
+    },
+    link(jobId) {
+      const linked = jobId ? findJob(deps, jobId) : undefined;
+      // The same call goes on, so nothing that is running becomes stale.
+      session = relinked(requireOpen(), linked?.job);
+      services.store.linkJob(session.id, linked?.job);
+      prep.link(session, linked?.prep);
+      context.link(session, linked);
+      services.emit({ type: "session", session });
+      services.emit({ type: "history" });
+      prep.start(session.context);
     },
     setPaused(paused) {
       const open = requireOpen();
@@ -127,15 +171,7 @@ export function createSessionController(
       services.emit({ type: "history" });
       return ended;
     },
-    nextLineSeq() {
-      const open = requireOpen();
-      session = { ...open, lineCount: open.lineCount + 1 };
-      return open.lineCount;
-    },
-    nextTurnSeq() {
-      const open = requireOpen();
-      session = { ...open, turnCount: open.turnCount + 1 };
-      return open.turnCount;
-    },
+    nextLineSeq: () => count("lineCount"),
+    nextTurnSeq: () => count("turnCount"),
   };
 }

@@ -1,0 +1,230 @@
+import type { LiveServices } from "../live-services";
+import type { Verdict } from "./answer-verdict";
+import { answersOnTheirWay } from "./answers-on-their-way";
+import {
+  preparing,
+  type Prepare,
+  type Prepared,
+  type PrepareDeps,
+} from "./prepared-answer";
+import type { Question } from "./topic-list";
+import { hasQuestion } from "./same-question";
+
+/** They went on talking: an answer waits this long to see if it still fits. */
+const HOLD_MS = 4000;
+/** From their pause on, however fast the AI is: many go on after a second. */
+const SURE_MS = 1100;
+/** Unfinished words that nothing followed are answered as they are. */
+const UNFINISHED_MS = 2500;
+
+interface Held extends Prepared {
+  readonly since: number;
+  known?: Verdict;
+}
+
+interface Options extends Omit<PrepareDeps, "services"> {
+  /** Something may be asked without the person now. */
+  readonly automatic: () => boolean;
+  /** It can't be answered on its own right now; let the person send it. */
+  readonly toCard: (question: Question) => void;
+  readonly shown: (question: Question) => void;
+}
+
+/** Milliseconds until this verdict may be acted on. */
+function remaining(item: Held, now: number, talking: number) {
+  const { since, known, askedAt } = item;
+  const heard = now - Math.max(since, talking);
+  if (talking && heard < HOLD_MS) return HOLD_MS - heard;
+  return known === "wait"
+    ? since + UNFINISHED_MS - now
+    : askedAt + SURE_MS - now;
+}
+
+/** The one reply that is written but not on screen yet. */
+function heldAnswer(
+  services: LiveServices,
+  prepare: Prepare,
+  on: Omit<Options, "pictures">,
+) {
+  let held: Held | undefined;
+  const others = answersOnTheirWay(on);
+  /** When they started, or 0 while they are quiet. */
+  let talking = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function release() {
+    const item = held;
+    held = undefined;
+    item?.drop();
+    return item;
+  }
+  function hold(next: Prepared) {
+    if (others.grew(next.question)) return next.drop();
+    const item: Held = { ...next, since: services.clock() };
+    const before = held;
+    held = item;
+    item.appear();
+    // A question of its own leaves the one before to its own answer.
+    if (before && !hasQuestion(next.question.text, before.question.text))
+      others.leave(before);
+    else before?.drop();
+    void next.verdict.then((verdict) => {
+      if (held !== item) return;
+      if (!verdict) return toCard();
+      item.known = verdict === "late" ? "answer" : verdict;
+      // Which decides if what they say now goes with it.
+      on.coming.changed();
+      advance();
+    });
+  }
+  function toCard() {
+    const item = release();
+    if (item) on.toCard(item.question);
+  }
+  function advance() {
+    clearTimeout(timer);
+    const item = held;
+    if (!item?.known) return;
+    const { id, question, known: verdict } = item;
+    const again =
+      verdict === "wait" || (verdict === "look" && !question.visual);
+    if (again && !on.automatic()) return toCard();
+    if (verdict === "look" && !question.visual)
+      return hold(prepare({ ...question, visual: true }, { id }));
+    const ms = remaining(item, services.clock(), talking);
+    if (ms > 0) timer = setTimeout(advance, ms + 20);
+    else if (verdict === "ignore") release();
+    else if (verdict === "wait")
+      hold(prepare(question, { id, trigger: "suggestion" }));
+    else
+      void item.run.then((run) => {
+        if (held !== item || !run) return;
+        held = undefined;
+        others.onScreen(item, run);
+      });
+  }
+  return {
+    current: () => held,
+    hold,
+    giveUp: () => {
+      others.giveUp();
+      toCard();
+    },
+    toCard,
+    release,
+    talking: (active: boolean) => {
+      talking = active ? talking || services.clock() : 0;
+      if (!active) advance();
+    },
+    others,
+    /** No more waiting to see if they go on. */
+    now: () => {
+      const item = held;
+      held = undefined;
+      return others.press(item);
+    },
+  };
+}
+
+/**
+ * Automatic answers. The question goes to the model as soon as they pause and
+ * its reply stays hidden until it is clear that they are done, so the wait is
+ * one request long. If they go on before that, it is asked again as a whole. An
+ * answer on screen stays: more words get one of their own, below it.
+ */
+export function autoAnswer(services: LiveServices, options: Options) {
+  const prepare = preparing({ ...options, services });
+  /** `joins`: the place of the question it was added to. */
+  let early: (Prepared & { joins: string | undefined }) | undefined;
+  const { current, others, hold, giveUp, toCard, release, talking, now } =
+    heldAnswer(services, prepare, options);
+  /** The question it goes on with, while nobody has seen an answer to that. */
+  function heldFor({ text }: Question) {
+    const held = current();
+    return held && hasQuestion(text, held.question.text) ? held : undefined;
+  }
+  /** Joined to such a question, it adds to nothing. */
+  const whole = (question: Question, before: Prepared | undefined) =>
+    before ? { ...question, update: before.question.update } : question;
+  /** What they see as one question stays one while it grows. */
+  function ask(question: Question) {
+    const before = heldFor(question);
+    return prepare(whole(question, before), { id: before?.id });
+  }
+  const newest = () => current() ?? others.newest();
+  /** `of`: only when it was prepared for these words. */
+  function dropEarly(of?: Pick<Question, "utteranceId">) {
+    if (of && of.utteranceId !== early?.question.utteranceId) return;
+    early?.drop();
+    early = undefined;
+  }
+  const clear = () => {
+    dropEarly();
+    release();
+  };
+  return {
+    /** Not shown yet, so whatever follows can still join it. */
+    waiting: () => current()?.question,
+    /** The same, or one that waits only for its first words. */
+    unseen: () => newest()?.question,
+    /** The AI has it, so its answer is on its way. */
+    asked: () => newest()?.asked() ?? false,
+    /** The model says the sentence is not finished. */
+    unfinished: () => current()?.known === "wait",
+    /** They may still go on; work already starts on what they said. */
+    prepare: (question: Question) => {
+      dropEarly();
+      if (options.answers.textProblem()) return;
+      early = { ...ask(question), joins: heldFor(question)?.id };
+    },
+    /** They finished it, so they see that it is on its way. */
+    expect: () => early?.appear(),
+    /** It needs an answer. */
+    accept: (question: Question) => {
+      const ready = early;
+      early = undefined;
+      const same =
+        ready?.question.text === question.text &&
+        ready.question.visual === question.visual &&
+        // An answer that came on screen meanwhile keeps its place.
+        ready.joins === heldFor(question)?.id;
+      if (ready && same) return hold(ready);
+      ready?.drop();
+      hold(ask(question));
+    },
+    /** They went on, and the person sees to it: no answer comes for its beginning. */
+    instead: (question: Question) => {
+      const before = heldFor(question);
+      dropEarly();
+      return {
+        next: whole(question, before),
+        over: before && release()?.question,
+      };
+    },
+    dropEarly,
+    talking,
+    wentOut: others.wentOut,
+    pressed: others.pressed,
+    now,
+    giveUp,
+    clear,
+    /** It goes out some other way. One they asked since is still on its way. */
+    taken: (question: Question) => {
+      dropEarly();
+      if (current()?.question === question) release();
+    },
+    /** The person stopped what they saw coming. */
+    halt(stopped: (one: Prepared) => boolean) {
+      if (early && stopped(early)) dropEarly();
+      const held = current();
+      if (held && stopped(held)) toCard();
+      others.stopped(stopped).forEach(options.toCard);
+    },
+    /** Also the one the person asked for. */
+    stop: () => {
+      clear();
+      others.drop();
+    },
+  };
+}
+export type AutoAnswer = ReturnType<typeof autoAnswer>;

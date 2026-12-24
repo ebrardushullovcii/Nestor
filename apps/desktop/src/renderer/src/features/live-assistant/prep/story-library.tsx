@@ -1,8 +1,12 @@
 import { useState } from "react";
+import { DeleteButton } from "../shell/delete-button";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
-import type { LiveAssistantSettings } from "@nestor/contracts";
+import {
+  LIVE_CONTEXT_LIMIT,
+  type LiveAssistantSettings,
+} from "@nestor/contracts";
 import type { Draft } from "../setup/call-details";
 
 type Stories = LiveAssistantSettings["interviewTools"]["stories"];
@@ -41,10 +45,8 @@ function useLibrary({
     const context = [draft.context.trim(), example]
       .filter(Boolean)
       .join("\n\n");
-    if (context.length > 4000)
-      return report(
-        "Shorten the example or call context to fit 4,000 characters.",
-      );
+    if (context.length > LIVE_CONTEXT_LIMIT)
+      return report("Your notes for this call are full. Shorten them first.");
     change({ context });
     report("Added to About this call. Edit or remove it there.");
   }
@@ -106,12 +108,18 @@ function StoryEditor({
           Cancel
         </Button>
         {editing.id ? (
-          <Remove
+          <DeleteButton
+            className="ml-auto"
             disabled={busy}
-            remove={() =>
+            title="Remove this example?"
+            description="This deletes it from your examples."
+            sure="Remove example"
+            act={() =>
               void save(stories.filter((item) => item.id !== editing.id))
             }
-          />
+          >
+            Remove
+          </DeleteButton>
         ) : null}
       </div>
       <p role="status">{message}</p>
@@ -126,8 +134,8 @@ export function StoryLibrary(props: Parameters<typeof useLibrary>[0]) {
   return (
     <div className="grid gap-3 text-sm">
       <p className="text-muted-foreground">
-        Saved on this device. Only examples you add to the call context go to
-        AI. Editing the library leaves existing copies unchanged.
+        Stories from your work, saved on this device. Your AI only sees the ones
+        you add to a call.
       </p>
       <Button
         size="sm"
@@ -168,26 +176,5 @@ export function StoryLibrary(props: Parameters<typeof useLibrary>[0]) {
         </div>
       ))}
     </div>
-  );
-}
-
-function Remove({
-  remove,
-  disabled,
-}: {
-  remove: () => void;
-  disabled: boolean;
-}) {
-  const [confirm, set] = useState(false);
-  return (
-    <Button
-      size="sm"
-      className="ml-auto"
-      variant="ghost"
-      disabled={disabled}
-      onClick={() => (confirm ? remove() : set(true))}
-    >
-      {confirm ? "Confirm removal" : "Remove"}
-    </Button>
   );
 }

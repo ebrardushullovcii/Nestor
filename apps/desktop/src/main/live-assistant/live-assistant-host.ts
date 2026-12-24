@@ -1,36 +1,41 @@
-import type {
-  LiveAssistantEvent,
-  LiveAssistantSettings,
-  LiveHotkeyAction,
-} from "@nestor/contracts";
+import type { LiveHotkeyAction } from "@nestor/contracts";
 import { createLiveAssistantStore } from "@nestor/db";
 import {
   createLiveAssistant,
+  plainFailure,
   planHotkeys,
   type LiveAssistant,
   type LiveRouteFactories,
 } from "@nestor/live-assistant";
-import { app } from "electron";
+import { app, net } from "electron";
 import path from "node:path";
 import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
-import { finishApplication } from "./transcription/application-audio";
-import { runAction } from "./hotkeys/call-actions";
+import { followCore, followMeeting, type HostParts } from "./follow-core";
+import { runAction, runningCall, runShortcut } from "./hotkeys/call-actions";
 import { createAudioTest } from "./transcription/test-audio";
 import { buildAnswerRoute } from "./answering/answer-route";
 import { onAiProviderKeysChange } from "../services/ai-provider-control";
 import { onModelCatalogChange } from "../services/model-catalog";
 import { createEventBroadcast, type EventBroadcast } from "./event-broadcast";
+import { hideWorkspace } from "./window-protection";
 import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
+import { openWorkspace } from "./round-reminders";
 import { MeetingWindow } from "./meeting/meeting-window";
-import { captureScreen } from "./meeting/screen-capture";
+import { captureWindow } from "./meeting/screen-capture";
+import { hotkeyArming } from "./hotkeys/arm-hotkeys";
 import {
   createSessionHotkeys,
   type SessionHotkeys,
 } from "./hotkeys/session-hotkeys";
 import {
-  installSpeechModel,
-  speechModelFolder,
-} from "./transcription/speech-model";
+  createSpeechDownload,
+  type SpeechDownload,
+} from "./transcription/speech-download";
+import { speechModelFolder } from "./transcription/speech-model";
+import {
+  createPrivacyAccess,
+  type PrivacyAccess,
+} from "./transcription/privacy-access";
 import {
   streamingRoute,
   waitForSpeechWorkers,
@@ -44,25 +49,24 @@ export interface LiveAssistantHost {
   readonly audioTest: ReturnType<typeof createAudioTest>;
   readonly popup: PopupWindow;
   readonly endSession: (sessionId: string, closePins: boolean) => Promise<void>;
-  readonly installOverlap: () => Promise<void>;
-  readonly installSpeechModel: () => Promise<void>;
+  /** End was pressed and the last words are being written down. */
+  readonly ending: () => boolean;
+  readonly speechDownload: SpeechDownload;
+  readonly access: PrivacyAccess;
   readonly broadcast: EventBroadcast;
   readonly runAction: (action: LiveHotkeyAction) => Promise<void>;
-}
-
-interface HostParts {
-  readonly broadcast: EventBroadcast;
-  readonly core: LiveAssistant;
-  readonly popup: PopupWindow;
+  readonly testHotkeys: () => Promise<LiveHotkeyAction | null>;
   readonly hotkeys: SessionHotkeys;
+  readonly armHotkeys: () => void;
 }
 
 let host: (LiveAssistantHost & HostParts) | null = null;
+let callChanged: () => void = () => undefined;
 
 function openCore(
   meeting: MeetingWindow,
   transcription: LiveRouteFactories["transcription"],
-  capture: () => ReturnType<typeof captureScreen>,
+  capture: () => ReturnType<typeof captureWindow>,
 ): LiveAssistant {
   const folder = resolveDesktopUserDataDirectory(app);
   const store = createLiveAssistantStore({
@@ -76,119 +80,65 @@ function openCore(
       transcription,
       answer: buildAnswerRoute,
     },
-    captureScreen: capture,
+    captureScreen: () => {
+      host?.access.asked();
+      return capture();
+    },
+    online: () => net.isOnline(),
     meeting,
   });
-}
-
-function followCore(parts: HostParts): LiveAssistantHost["endSession"] {
-  let ending: { closePins: boolean } | undefined;
-  let settings: LiveAssistantSettings = parts.core.getState().settings;
-  let inCall = false;
-  const armHotkeys = () => {
-    const plan = planHotkeys(settings.hotkeys);
-    const refused = inCall ? parts.hotkeys.register(plan.bindings) : [];
-    if (!inCall) parts.hotkeys.release();
-    parts.core.reportHotkeyConflicts([...plan.conflicts, ...refused]);
-  };
-  const applySettings = (next: LiveAssistantSettings) => {
-    const previous = settings;
-    settings = next;
-    parts.popup.apply(settings.popup);
-    if (
-      previous.popup.hideFromScreenShare !== settings.popup.hideFromScreenShare
-    )
-      parts.broadcast.protect(settings.popup.hideFromScreenShare);
-    if (JSON.stringify(previous.hotkeys) !== JSON.stringify(settings.hotkeys))
-      armHotkeys();
-  };
-  const react = (event: LiveAssistantEvent) => {
-    if (event.type === "settings") {
-      applySettings(event.settings);
-    } else if (
-      event.type === "turn" &&
-      event.turn.trigger === "screenshot" &&
-      event.turn.status === "streaming"
-    ) {
-      parts.popup.show();
-    } else if (
-      event.type === "session" &&
-      inCall !== (event.session !== null)
-    ) {
-      inCall = event.session !== null;
-      armHotkeys();
-      if (inCall && settings.popup.showOnStart) parts.popup.show();
-      if (!inCall) {
-        parts.popup.endCall(ending?.closePins);
-        parts.broadcast.send({ type: "layer", hidden: false });
-        parts.broadcast.minimize(false);
-      }
-    }
-  };
-  parts.core.subscribe((event) => {
-    parts.broadcast.send(event);
-    react(event);
-  });
-  armHotkeys();
-  return async (sessionId, closePins) => {
-    const { session } = parts.core.getState();
-    if (session?.id !== sessionId) throw new Error("The call changed.");
-    if (ending) return;
-    ending = { closePins };
-    try {
-      await parts.core.endSession(
-        session.status === "active"
-          ? () => {
-              finishApplication(sessionId);
-              return parts.broadcast.finishCapture(sessionId);
-            }
-          : undefined,
-      );
-    } finally {
-      ending = undefined;
-    }
-  };
 }
 
 export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   if (host) return host;
   const home = resolveDesktopUserDataDirectory(app);
-  const transcription: LiveRouteFactories["transcription"] = (settings) =>
-    streamingRoute(currentDir, {
-      folder: speechModelFolder(home),
-      pauseMs: settings.questions.waitForPauseMs,
-    });
-  const meeting = new MeetingWindow({ dir: currentDir, home });
-  const core = openCore(meeting, transcription, async () => {
-    const hidden = popup.hidden();
-    try {
-      return await captureScreen(popup);
-    } finally {
-      if (!hidden && popup.hidden()) broadcast.minimize(true);
-    }
-  });
-  const popupSettings = core.getState().settings.popup;
-  const broadcast = createEventBroadcast(popupSettings.hideFromScreenShare);
-  meeting.watch(
-    core.getState().settings,
-    (event) => broadcast.send(event),
-    () => core.meetingChanged(),
+  const transcription: LiveRouteFactories["transcription"] = () =>
+    streamingRoute(currentDir, { folder: speechModelFolder(home) });
+  const meeting = new MeetingWindow();
+  const core = openCore(meeting, transcription, () =>
+    captureWindow(popup.bounds()),
   );
-  core.subscribe((event) => meeting.event(event));
+  const popupSettings = core.getState().settings.popup;
+  const broadcast = createEventBroadcast();
+  hideWorkspace(popupSettings.hideFromScreenShare);
+  const tell = (message: string) =>
+    broadcast.send({ type: "problem", message });
+  followMeeting(core, meeting, broadcast);
+  core.subscribe((event) => {
+    if (event.type === "session" || event.type === "sound") callChanged();
+  });
   const popup = createPopupWindow({
     currentDir,
     settings: popupSettings,
     onBounds: (bounds) => core.updateSettings({ popup: { bounds } }),
+    onChanged: (now) => broadcast.send({ type: "popup", ...now }),
+    gaveUp: () =>
+      tell(
+        "The popup stopped working and was closed. Show popup opens it again.",
+      ),
+    openSettings: (settings) => openWorkspace({ settings }),
   });
+  const hotkeys = createSessionHotkeys((action) => void run(action));
   const parts: HostParts = {
     broadcast,
     core,
     popup,
-    hotkeys: createSessionHotkeys((action) => void run(action)),
+    hotkeys,
+    armHotkeys: hotkeyArming(core, hotkeys),
+  };
+  const calls = {
+    ...parts,
+    ...followCore(parts, (ending) => {
+      broadcast.send({ type: "ending", ending });
+      callChanged();
+    }),
   };
   const run = (action: LiveHotkeyAction) =>
-    runAction(parts, action).catch(() => undefined);
-  // Routes read model sizes and addresses when built; an empty update rebuilds them.
+    runShortcut(calls, action).catch((error: unknown) =>
+      // A shortcut that did nothing says why, like the button would.
+      tell(plainFailure(error)),
+    );
+  // Routes read model sizes, addresses and the speech folder when built; an empty update rebuilds them.
   const rebuild = () => {
     if (host?.core === core) core.updateSettings({});
   };
@@ -198,19 +148,44 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   host = {
     meeting,
     audioTest: createAudioTest(core, transcription),
-    endSession: followCore(parts),
-    ...parts,
-    installOverlap: () =>
-      installSpeechModel(speechModelFolder(home, "overlap"), "overlap"),
-    async installSpeechModel() {
-      await installSpeechModel(speechModelFolder(home));
-      // The route reads the folder when built; an empty update rebuilds it.
-      if (host?.core === core) core.updateSettings({});
-    },
-    runAction: (action) => runAction(parts, action),
+    ...calls,
+    speechDownload: createSpeechDownload(
+      speechModelFolder(home),
+      (download) => broadcast.send({ type: "speech-model", download }),
+      rebuild,
+    ),
+    access: createPrivacyAccess(core, (access) =>
+      broadcast.send({ type: "access", access }),
+    ),
+    runAction: (action) => runAction(calls, action),
+    testHotkeys: () =>
+      parts.hotkeys.test(
+        planHotkeys(core.getState().settings.hotkeys).bindings,
+      ),
   };
   return host;
 }
+
+/** Runs whenever a call starts, pauses, resumes, ends, or stops being heard. */
+export function onLiveAssistantCall(listener: () => void): void {
+  callChanged = listener;
+}
+
+/** Says something in the windows of the running call. False when there is none. */
+export function tellLiveAssistantCall(message: string): boolean {
+  if (!host?.core.getState().session) return false;
+  host.broadcast.send({ type: "problem", message });
+  return true;
+}
+
+/** The running call, for the menu bar and tray. */
+export function liveAssistantCall() {
+  if (!host) return null;
+  return runningCall(host, host.endSession);
+}
+
+/** What this computer allows, once Live Assistant has been opened. */
+export const liveAssistantAccess = () => host?.access;
 
 export function closeLiveAssistantPopup(): void {
   host?.popup.close();
@@ -226,6 +201,7 @@ export async function shutdownLiveAssistantHost(): Promise<void> {
   host.hotkeys.release();
   host.popup.close();
   host.audioTest.cancel();
+  host.access.close();
   host.meeting.event({ type: "session", session: null });
   host.core.shutdown();
   host = null;

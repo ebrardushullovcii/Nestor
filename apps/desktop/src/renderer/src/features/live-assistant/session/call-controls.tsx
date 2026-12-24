@@ -1,99 +1,218 @@
-import { activeShortcut, shortcutHint } from "../settings/shortcut-labels";
-import type { LiveHotkeyAction } from "@nestor/contracts";
-import { useState } from "react";
-import { Dialog } from "@renderer/components/ui/dialog";
+import type { LiveHotkeyAction, LiveSession } from "@nestor/contracts";
 import {
-  MoreHorizontal,
   Camera,
-  PictureInPicture2,
   CirclePause,
   CirclePlay,
+  CircleStop,
   Eye,
+  PictureInPicture2,
+  SlidersHorizontal,
 } from "lucide-react";
+import { Popover } from "radix-ui";
+import {
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { Button } from "@renderer/components/ui/button";
-
+import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/utils";
+import { AnswerIcon } from "../conversation/answer-icon";
+import { answerNowLeads } from "../conversation/shown-turns";
+import { canAnswer } from "../settings/answer-route";
+import { useOpenSettings } from "../settings/open-settings";
+import {
+  ANSWER_NOW,
+  activeShortcut,
+  shortcutHint,
+} from "../settings/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
-import { screenshotLabel } from "./screenshot-label";
+import { useAttempt } from "../shell/attempt";
+import { EndSession } from "./end-session";
 import { QuickSettings } from "./quick-settings";
 
-const act = (action: LiveHotkeyAction) =>
-  void window.nestor.liveAssistant.runAction(action).catch(() => undefined);
+function ControlButton({
+  icon: Icon,
+  hint,
+  children,
+  ...props
+}: {
+  icon: ComponentType<{ className?: string }>;
+  hint: string;
+} & ComponentProps<typeof Button>) {
+  return (
+    <HintTip content={hint}>
+      <Button type="button" size="sm" variant="ghost" {...props}>
+        <Icon />
+        {children}
+      </Button>
+    </HintTip>
+  );
+}
 
-/** The running call's buttons; the same actions as the hotkeys. */
-export function CallControls({ view }: { view: LiveViewState }) {
-  const [open, setOpen] = useState(false);
+/** A name that gives way to its icon in a narrow window, so the row stays one. */
+const Roomy = (props: { children: string }) => (
+  <span className="@max-4xl:sr-only">{props.children}</span>
+);
+
+/** Beside its button, so the answer stays in view while a setting changes. */
+function CallSettings({ view }: { view: LiveViewState }) {
+  const [open, show] = useState(false);
+  const openAll = useOpenSettings();
+  return (
+    <Popover.Root open={open} onOpenChange={show}>
+      <Popover.Trigger asChild>
+        <Button type="button" size="sm" variant="ghost">
+          <SlidersHorizontal />
+          <Roomy>Quick settings</Roomy>
+        </Button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          aria-label="Quick settings"
+          align="end"
+          sideOffset={6}
+          collisionPadding={8}
+          className={cn(
+            POPOVER_SURFACE_CLASS,
+            "static max-h-(--radix-popover-content-available-height) w-80 p-4",
+          )}
+        >
+          <QuickSettings
+            settings={view.settings}
+            openAll={() => {
+              show(false);
+              openAll("questions");
+            }}
+          />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function EndCall({ session }: { session: LiveSession }) {
+  const [ending, end] = useState(false);
+  return (
+    <>
+      <ControlButton
+        icon={CircleStop}
+        className="-mr-2.5 text-destructive hover:text-destructive"
+        hint="End the call and save it"
+        onClick={() => end(true)}
+      >
+        End call
+      </ControlButton>
+      {ending ? (
+        <EndSession session={session} close={() => end(false)} />
+      ) : null}
+    </>
+  );
+}
+
+/** Says what pressing it does: the popup may be hidden, or everything of Nestor's. */
+function PopupSwitch(props: {
+  view: LiveViewState;
+  act: (action: LiveHotkeyAction) => void;
+  hint: (label: string, action: LiveHotkeyAction) => string;
+}) {
+  const { view, act, hint } = props;
+  const [icon, name, tip, action] = view.layerHidden
+    ? ([Eye, "Show popups", "Show the popups again", "toggle_layer"] as const)
+    : view.popupShown
+      ? ([
+          PictureInPicture2,
+          "Hide popup",
+          "Hide the popup",
+          "toggle_popup",
+        ] as const)
+      : ([
+          PictureInPicture2,
+          "Show popup",
+          "Show the popup over your meeting",
+          "toggle_popup",
+        ] as const);
+  return (
+    <ControlButton
+      icon={icon}
+      // One width for every name, so nothing beside it moves.
+      className="min-w-32 justify-start"
+      hint={hint(tip, action)}
+      onClick={() => act(action)}
+    >
+      {name}
+    </ControlButton>
+  );
+}
+
+/** The running call's buttons; the same actions as the popup and the shortcuts. */
+export function CallControls(props: {
+  view: LiveViewState;
+  /** The status, in the free space between the two groups of buttons. */
+  children: ReactNode;
+}) {
+  const { view } = props;
+  const { session } = view;
+  const { attempt, problem } = useAttempt();
+  const act = (action: LiveHotkeyAction) =>
+    void attempt(() => window.nestor.liveAssistant.runAction(action));
   const hint = (label: string, action: LiveHotkeyAction) =>
     shortcutHint(label, activeShortcut(view, action));
-  const paused = view.session?.status === "paused";
+  const paused = session?.status === "paused";
   return (
-    <div
-      className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
-      role="toolbar"
-      aria-label="Call controls"
-    >
-      <Button
-        size="sm"
-        variant="outline"
-        className="px-2 text-xs"
-        title={hint(
-          paused ? "Resume transcription" : "Pause transcription",
-          "toggle_pause",
-        )}
-        onClick={() => act("toggle_pause")}
+    <div className="@container grid min-w-0 flex-1 gap-1">
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-1.5"
+        role="toolbar"
+        aria-label="Call controls"
       >
-        {paused ? <CirclePlay /> : <CirclePause />}{" "}
-        {paused ? "Resume" : "Pause"}
-      </Button>
-      {view.layerHidden ? (
-        <Button
-          size="sm"
-          variant="secondary"
-          title={hint("Restore all popups", "toggle_layer")}
-          onClick={() => act("toggle_layer")}
+        <ControlButton
+          icon={AnswerIcon}
+          variant={answerNowLeads(view) ? "primary" : "outline"}
+          hint={hint(ANSWER_NOW, "answer_now")}
+          disabled={!canAnswer(view)}
+          onClick={() => act("answer_now")}
         >
-          <Eye /> Restore popups
-        </Button>
-      ) : (
-        <Button
-          size="sm"
-          variant="outline"
-          className="px-2 text-xs"
-          title={hint("Show or hide the live popup", "toggle_popup")}
-          onClick={() => act("toggle_popup")}
+          Answer now
+        </ControlButton>
+        <ControlButton
+          icon={Camera}
+          hint={
+            "Adds a picture of your screen to the chat box. " +
+            hint("Answer it right away", "screenshot_and_answer")
+          }
+          onClick={() =>
+            void attempt(() => window.nestor.liveAssistant.addScreenshot())
+          }
         >
-          <PictureInPicture2 /> Live popup
-        </Button>
-      )}
-      <Button
-        size="icon-sm"
-        variant="outline"
-        title="More call actions"
-        aria-label="More call actions"
-        onClick={() => setOpen(true)}
-      >
-        <MoreHorizontal />
-      </Button>
-      {open ? (
-        <Dialog
-          title="More call actions"
-          open
-          size="sm"
-          onClose={() => setOpen(false)}
+          <Roomy>Screenshot</Roomy>
+        </ControlButton>
+        <ControlButton
+          icon={paused ? CirclePlay : CirclePause}
+          // One width for both names, so nothing beside it moves.
+          className="min-w-26 justify-start"
+          hint={hint(
+            paused ? "Resume listening" : "Pause listening",
+            "toggle_pause",
+          )}
+          onClick={() => act("toggle_pause")}
         >
-          <Button
-            variant="outline"
-            title={hint(screenshotLabel(view.meeting), "screenshot_and_answer")}
-            onClick={() => {
-              act("screenshot_and_answer");
-              setOpen(false);
-            }}
-          >
-            <Camera />
-            Screenshot and answer
-          </Button>
-        </Dialog>
+          {paused ? "Resume" : "Pause"}
+        </ControlButton>
+        <PopupSwitch view={view} act={act} hint={hint} />
+        <div className="ml-auto flex min-w-0 justify-end px-1">
+          {props.children}
+        </div>
+        <CallSettings view={view} />
+        {session ? <EndCall session={session} /> : null}
+      </div>
+      {problem ? (
+        <p role="alert" className="text-xs text-destructive">
+          {problem}
+        </p>
       ) : null}
-      <QuickSettings key={view.session?.id} view={view} />
     </div>
   );
 }

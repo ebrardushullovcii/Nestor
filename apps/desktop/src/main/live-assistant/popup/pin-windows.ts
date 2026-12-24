@@ -33,11 +33,12 @@ export function createPinWindows(open: (grouped: boolean) => BrowserWindow) {
     else group.window.destroy();
   }
   return {
-    add(pin: LivePin, grouped: boolean) {
+    /** Pins collect on one board. A single one can be taken off it. */
+    add(pin: LivePin) {
       const note = { id: ++sequence, pin };
-      const board = grouped && [...groups.values()].find((g) => g.grouped);
+      const board = [...groups.values()].find((g) => g.grouped);
       if (!board) {
-        create(note, grouped);
+        create(note, true);
         return;
       }
       board.notes.set(note.id, note);

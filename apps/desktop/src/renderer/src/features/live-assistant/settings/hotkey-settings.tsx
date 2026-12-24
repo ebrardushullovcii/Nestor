@@ -1,5 +1,6 @@
 import {
-  editableShortcut,
+  ANSWER_NOW,
+  shortcutText,
   shortcutConflict,
   shortcutInput,
 } from "./shortcut-labels";
@@ -8,16 +9,18 @@ import type {
   LiveHotkeyAction,
   LiveHotkeyConflict,
 } from "@nestor/contracts";
-import { TextSetting } from "./setting-fields";
+import { useEffect, useState } from "react";
+import { Button } from "@renderer/components/ui/button";
+import { SettingRow, TextSetting } from "./setting-fields";
 
 export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
-  answer_now: "Answer now",
+  answer_now: ANSWER_NOW,
   screenshot_and_answer: "Screenshot and answer",
   toggle_pause: "Pause or resume",
-  toggle_layer: "Hide or restore Live Assistant and all popups",
-  toggle_popup: "Show or hide the live popup",
-  send_suggestion: "Send the newest suggestion",
-  dismiss_suggestion: "Dismiss the newest suggestion",
+  toggle_layer: "Hide everything, or bring it back",
+  toggle_popup: "Show or hide only the popup",
+  send_suggestion: "Answer the waiting question",
+  dismiss_suggestion: "Dismiss the waiting question",
 };
 /** One field per action; empty turns the hotkey off. */
 export function HotkeySettings(props: {
@@ -25,8 +28,14 @@ export function HotkeySettings(props: {
   conflicts: readonly LiveHotkeyConflict[];
   onSave: (patch: Partial<LiveAssistantSettings["hotkeys"]>) => Promise<void>;
 }) {
+  // Another app may have taken one since the last look.
+  useEffect(() => {
+    void window.nestor.liveAssistant.checkHotkeys().catch(() => undefined);
+  }, []);
   return (
     <>
+      {/* First, so what it found is never under the fold. */}
+      <TestShortcuts />
       {(Object.keys(ACTION_LABEL) as LiveHotkeyAction[]).map((action) => {
         const conflict = props.conflicts.find(
           (entry) => entry.action === action,
@@ -37,8 +46,23 @@ export function HotkeySettings(props: {
             label={ACTION_LABEL[action]}
             hint={conflict ? shortcutConflict(conflict.reason) : undefined}
             invalid={Boolean(conflict)}
+            footer={
+              conflict?.alternative ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="justify-self-start"
+                  onClick={() =>
+                    void props.onSave({ [action]: conflict.alternative })
+                  }
+                >
+                  Use {shortcutText(conflict.alternative)}
+                </Button>
+              ) : null
+            }
             placeholder="Off"
-            value={editableShortcut(props.hotkeys[action] ?? "")}
+            value={shortcutText(props.hotkeys[action] ?? "")}
             onSave={(value) =>
               props.onSave({ [action]: shortcutInput(value) || null })
             }
@@ -46,5 +70,47 @@ export function HotkeySettings(props: {
         );
       })}
     </>
+  );
+}
+
+const HOW_TO_TEST =
+  "Press one within ten seconds. Its action doesn’t run. If another app reacts too, use a different one here.";
+
+/** Two Mac apps can both register one shortcut, so only a real press tells. */
+function TestShortcuts() {
+  const [waiting, setWaiting] = useState(false);
+  const [result, setResult] = useState("");
+  const test = async () => {
+    setWaiting(true);
+    setResult("");
+    try {
+      const action = await window.nestor.liveAssistant.testHotkeys();
+      setResult(
+        action
+          ? "Nestor received “" + ACTION_LABEL[action] + "”."
+          : "Nothing reached Nestor. If you pressed a shortcut from this list, another app or the system may be taking it.",
+      );
+    } catch {
+      setResult("Couldn’t test shortcuts. Try again.");
+    } finally {
+      setWaiting(false);
+    }
+  };
+  return (
+    <SettingRow
+      label="Test a shortcut"
+      // The answer takes the explanation's place, level with the button.
+      hint={<span role="status">{result || HOW_TO_TEST}</span>}
+    >
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={waiting}
+        onClick={() => void test()}
+      >
+        {waiting ? "Press a shortcut now…" : "Test"}
+      </Button>
+    </SettingRow>
   );
 }

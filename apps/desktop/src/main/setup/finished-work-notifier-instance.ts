@@ -43,7 +43,11 @@ export function getFinishedWorkNotifier(): FinishedWorkNotifier {
         isFocused: () => window.isFocused(),
         isMinimized: () => window.isMinimized(),
         restore: () => window.restore(),
-        focus: () => window.focus(),
+        // It may be closed to the menu bar or tray.
+        focus: () => {
+          window.show();
+          window.focus();
+        },
         setProgressBar: (progress, options) =>
           window.setProgressBar(progress, options),
         openRoute: (route) => {

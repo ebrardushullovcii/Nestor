@@ -1,0 +1,184 @@
+import { memo, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import {
+  MessageScroller,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@renderer/components/ui/message-scroller";
+import { cn } from "@renderer/lib/utils";
+import type {
+  LiveComingAnswer,
+  LiveSuggestion,
+  LiveTurn,
+} from "@nestor/contracts";
+import { callStatus, hearsThem, PAUSED_NOTE } from "../session/hearing";
+import { canAnswer } from "../settings/answer-route";
+import { hasInterviewer, heardLine } from "./asked-by";
+import { useQuestionRoom } from "./answer-room";
+import { BelowSign } from "./below-sign";
+import { useLiveValue } from "../state/live-store";
+import { AskBox } from "./ask-box";
+import { PassedQuestion, withPassed } from "./passed-question";
+import { TurnCard } from "./turn-card";
+import { useFollowNewest } from "./follow-newest";
+import { useShownTurns } from "./shown-turns";
+import { QuestionRail } from "./question-rail";
+import { CallNotices } from "./call-notices";
+import { useWaiting, WaitingQuestions } from "./waiting-questions";
+
+const Message = memo(TurnCard);
+const Composer = memo(AskBox);
+
+/** Questions and answers, resting on the newest one. */
+function AnswerList(props: {
+  list: RefObject<HTMLDivElement | null>;
+  turns: readonly LiveTurn[];
+  newest: LiveTurn | undefined;
+  replaced: ReadonlySet<LiveTurn>;
+  onTheirWay: readonly LiveComingAnswer[];
+  passed: readonly LiveSuggestion[];
+  /** A question waits below. */
+  waiting: boolean;
+  /** In place of the first question. */
+  empty: ReactNode;
+}) {
+  const { list, turns, newest, passed, onTheirWay } = props;
+  const entries = useMemo(() => withPassed(turns, passed), [turns, passed]);
+  const lines = useLiveValue((view) => view.lines) ?? [];
+  const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
+  const unsure = onTheirWay.some(
+    (entry) => entry.turn === newest && entry.unsure,
+  );
+  const below = useFollowNewest(list, newest, unsure);
+  return (
+    <MessageScrollerProvider>
+      <MessageScroller>
+        <MessageScrollerViewport
+          ref={list}
+          aria-label="Questions and answers"
+          // Lines leaving the pane fade instead of being sliced.
+          className="data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--sign,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--sign,0px)))]"
+        >
+          <MessageScrollerContent
+            // A log, but never read aloud on its own: the other side of the call could hear it.
+            aria-live="off"
+            className="gap-6 py-2"
+          >
+            {props.empty}
+            {entries.map((entry) =>
+              "turn" in entry ? (
+                <MessageScrollerItem
+                  key={entry.turn.id}
+                  messageId={entry.turn.id}
+                  className={
+                    entry.turn === newest
+                      ? "min-h-(--rest) content-start"
+                      : undefined
+                  }
+                >
+                  <Message
+                    turn={entry.turn}
+                    line={heardLine(entry.turn, lines)}
+                    interviewer={interviewer}
+                    older={entry.turn !== newest}
+                    replaced={props.replaced.has(entry.turn)}
+                    waiting={props.waiting}
+                  />
+                </MessageScrollerItem>
+              ) : (
+                <PassedQuestion key={entry.passed.id} question={entry.passed} />
+              ),
+            )}
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+        <BelowSign list={list} newest={newest} {...below} />
+      </MessageScroller>
+      <QuestionRail turns={turns} list={list} />
+    </MessageScrollerProvider>
+  );
+}
+
+const STILL = " You can still type a question or add a screenshot.";
+/** By status: nothing is heard, so nothing can appear by itself. */
+const NOT_HEARING: Readonly<Record<string, string>> = {
+  "Audio off": "Nestor isn’t listening." + STILL,
+  Paused: PAUSED_NOTE + STILL,
+};
+const MIC_ONLY =
+  "Only your microphone is on, so Nestor can’t hear their questions. You can type one.";
+const ASKS = "Their questions appear here, each with an Answer button.";
+const EMPTY = {
+  automatic: "Answers appear here by themselves when they ask something.",
+  suggest: ASKS,
+  manual: ASKS,
+} as const;
+
+/** An empty chat: what will appear. What has to be set up first stands above it. */
+function EmptyChat() {
+  const mode = useLiveValue((view) => view.settings.questions.mode);
+  const status = useLiveValue(callStatus) ?? "";
+  const { systemAudio } = useLiveValue((view) => view.settings.capture) ?? {};
+  const hears = useLiveValue(hearsThem);
+  const ready = useLiveValue(canAnswer);
+  if (!mode || !ready) return null;
+  const line =
+    NOT_HEARING[status] ??
+    (systemAudio
+      ? // What the notice above says is not heard can't appear here either.
+        hears && EMPTY[mode]
+      : MIC_ONLY);
+  return line ? <p className="text-sm text-muted-foreground">{line}</p> : null;
+}
+
+export function AnswerChat(props: {
+  /** The meeting's reason that the notice above has. */
+  told: string | undefined;
+}) {
+  const mode = useLiveValue((view) => view.settings.questions.mode);
+  const shown = useShownTurns();
+  const { inUse, waits, passed, empty, alone } = useWaiting(shown);
+  const ending = !!useLiveValue((view) => view.ending);
+  const list = useRef<HTMLDivElement>(null);
+  const waiting = useRef<HTMLDivElement>(null);
+  const newest = shown?.turns.findLast((turn) => turn.status !== "skipped");
+  const rooms = useQuestionRoom({ list, waiting, newest, alone });
+  if (!shown || !mode) return null;
+  const { turns, onTheirWay, replaced } = shown;
+  return (
+    <>
+      {ending ? null : (
+        <CallNotices waiting={waits.length > 0} told={props.told} />
+      )}
+      {/* Once the call ends there is nothing left to answer. */}
+      <fieldset disabled={ending} className="contents">
+        {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}
+        <section
+          aria-label="Answer chat"
+          className={cn(
+            "relative -mr-2 flex-1 popup-short:popup-picking:min-h-6",
+            alone ? "min-h-0" : "min-h-12",
+          )}
+        >
+          <AnswerList
+            list={list}
+            turns={turns}
+            newest={newest}
+            replaced={replaced}
+            onTheirWay={onTheirWay}
+            passed={passed}
+            waiting={waits.length > 0}
+            empty={empty ? <EmptyChat /> : null}
+          />
+        </section>
+        <WaitingQuestions
+          box={waiting}
+          rooms={rooms}
+          waits={waits}
+          inUse={inUse}
+        />
+        <Composer />
+      </fieldset>
+    </>
+  );
+}

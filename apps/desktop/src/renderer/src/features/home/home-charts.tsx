@@ -8,7 +8,7 @@ import {
 import { useState } from "react";
 
 import { cn } from "@renderer/lib/cn";
-import { formatDate } from "@renderer/features/job-finder/lib/format-date";
+import { formatDate } from "@renderer/lib/format-date";
 import { formatHomePercent } from "./home-percent";
 
 // A chart day ("2026-11-02") in the shared date wording, read at local noon

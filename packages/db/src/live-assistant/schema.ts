@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { dropOldBackup, keepBackup } from "./backup";
 
 /** Bump with a new step in MIGRATIONS; never edit a shipped step. */
 const MIGRATIONS: readonly string[] = [
@@ -59,34 +60,37 @@ const MIGRATIONS: readonly string[] = [
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     goal TEXT NOT NULL, result TEXT NOT NULL
   );`,
+  `CREATE TABLE follow_ups (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    body TEXT NOT NULL
+  );`,
+  `ALTER TABLE turns ADD COLUMN missing_picture TEXT;`,
+  `ALTER TABLE turns ADD COLUMN is_update INTEGER;`,
+  `ALTER TABLE prep_turns ADD COLUMN stopped INTEGER;`,
 ];
 
-function migrate(database: DatabaseSync): void {
+/** All steps or none: a stopped update leaves the file as it was. */
+function migrate(database: DatabaseSync, filePath: string): void {
   const row = database.prepare("PRAGMA user_version").get();
   const version = Number(row?.user_version ?? 0);
-  for (let step = version; step < MIGRATIONS.length; step += 1) {
-    database.exec("BEGIN IMMEDIATE");
-    try {
-      database.exec(MIGRATIONS[step] as string);
-      database.exec(`PRAGMA user_version = ${step + 1}`);
-      database.exec("COMMIT");
-    } catch (error) {
-      database.exec("ROLLBACK");
-      throw error;
-    }
-  }
+  if (version >= MIGRATIONS.length) return dropOldBackup(filePath);
+  if (version > 0) keepBackup(database, filePath);
+  inTransaction(database, () => {
+    for (const step of MIGRATIONS.slice(version)) database.exec(step);
+    database.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
+  });
 }
 
 /** Opens (and creates or migrates) the private Live Assistant database. */
 export function openLiveAssistantDatabase(filePath: string): DatabaseSync {
   mkdirSync(path.dirname(filePath), { recursive: true });
-  const database = new DatabaseSync(filePath);
+  const database = new DatabaseSync(filePath, { timeout: 5_000 });
   try {
     if (process.platform !== "win32") chmodSync(filePath, 0o600);
     database.exec(
       "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
     );
-    migrate(database);
+    migrate(database, filePath);
     return database;
   } catch (error) {
     database.close();
@@ -107,5 +111,15 @@ export function inTransaction<T>(
   } catch (error) {
     database.exec("ROLLBACK");
     throw error;
+  }
+}
+
+/** One state of the file for several reads, also while another program writes. */
+export function readTogether<T>(database: DatabaseSync, read: () => T): T {
+  database.exec("BEGIN");
+  try {
+    return read();
+  } finally {
+    database.exec("COMMIT");
   }
 }

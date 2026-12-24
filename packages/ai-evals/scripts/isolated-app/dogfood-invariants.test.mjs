@@ -253,6 +253,7 @@ function runInstancePatchWithFetch({
           loadProviderFixture: () => null,
           installProviderTransport() {},
         },
+        "./speech-stand-in.cjs": { speechStandIn: (own) => own },
       })[id],
     process: { env, platform: "darwin" },
     URL,

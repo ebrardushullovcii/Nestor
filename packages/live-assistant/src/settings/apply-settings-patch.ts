@@ -11,6 +11,9 @@ function defined<T extends object>(value: T | undefined): Partial<T> {
   ) as Partial<T>;
 }
 
+const isSection = (value: unknown): value is object =>
+  !!value && typeof value === "object";
+
 /** Merges each given section field by field; the result is validated whole. */
 export function applySettingsPatch(
   current: LiveAssistantSettings,
@@ -21,8 +24,9 @@ export function applySettingsPatch(
   const merged = Object.entries(current).map(([key, value]) => {
     const change = next[key];
     if (change === undefined) return [key, value];
-    if (value === null || typeof value !== "object") return [key, change];
-    return [key, { ...value, ...defined(change as object) }];
+    if (value === null || typeof value !== "object" || !isSection(change))
+      return [key, change];
+    return [key, { ...value, ...defined(change) }];
   });
   return LiveAssistantSettingsSchema.parse(Object.fromEntries(merged));
 }

@@ -8,7 +8,6 @@ import { Button } from "@renderer/components/ui/button";
 import { Link } from "react-router-dom";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
-import { Textarea } from "@renderer/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -18,6 +17,8 @@ import {
 } from "@renderer/components/ui/select";
 import { SettingsSection, ToggleSetting } from "../settings/setting-fields";
 import { JobPicker } from "../prep/job-picker";
+import { useHistory } from "../review/use-history";
+import { CallNotes } from "./call-notes";
 
 export interface Draft {
   interview: LiveInterview;
@@ -32,17 +33,23 @@ export interface Draft {
 type DetailProps = {
   entry: LiveInterviewEntry | undefined;
   history: (job: LiveJobLink) => void;
+  historyVersion: number;
   draft: Draft;
   change: (patch: Partial<Draft>) => void;
 };
-export function CallDetails({ draft, change, entry, history }: DetailProps) {
+export function CallDetails(props: DetailProps) {
+  const { draft, change, entry, history, historyVersion } = props;
   const { job, title, context } = draft;
+  const notes = (
+    <CallNotes
+      main={!job}
+      value={context}
+      change={(value) => change({ context: value })}
+    />
+  );
   return (
-    <SettingsSection
-      title="Call details"
-      detail="Add context or link a job to tailor answers to the role."
-    >
-      <div className="grid gap-3 lg:gap-4">
+    <SettingsSection title="Call details">
+      <div className="grid gap-4">
         <JobPicker
           job={job}
           select={(job) =>
@@ -61,9 +68,9 @@ export function CallDetails({ draft, change, entry, history }: DetailProps) {
             job={job}
             entry={entry?.job.id === job.id ? entry : undefined}
             history={history}
+            historyVersion={historyVersion}
           />
         ) : null}
-        {!entry ? <CallType draft={draft} change={change} /> : null}
         <Field>
           <FieldLabel htmlFor="call-name">Call name</FieldLabel>
           <Input
@@ -78,17 +85,7 @@ export function CallDetails({ draft, change, entry, history }: DetailProps) {
             onChange={(event) => change({ title: event.target.value })}
           />
         </Field>
-        <Field>
-          <FieldLabel htmlFor="call-context">About this call</FieldLabel>
-          <Textarea
-            id="call-context"
-            maxLength={4000}
-            className="min-h-16 lg:min-h-24"
-            value={context}
-            onChange={(event) => change({ context: event.target.value })}
-            placeholder="Who are you meeting and what will you discuss?"
-          />
-        </Field>
+        {notes}
       </div>
     </SettingsSection>
   );
@@ -98,72 +95,58 @@ function JobActions({
   entry,
   job,
   history,
+  historyVersion,
 }: {
   entry: LiveInterviewEntry | undefined;
   job: LiveJobLink;
   history: (job: LiveJobLink) => void;
+  historyVersion: number;
 }) {
+  const past = useHistory({ job, historyVersion }, "").sessions?.length;
+  if (!past && !entry) return null;
   return (
-    <div className="grid min-w-0 gap-1 text-sm">
-      {entry ? (
-        <p className="select-text [overflow-wrap:anywhere]">
-          {[
-            entry.dueAt
-              ? new Date(entry.dueAt).toLocaleString(undefined, {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })
-              : "Awaiting date",
-            entry.place,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
+      {past ? (
         <Button size="sm" variant="outline" onClick={() => history(job)}>
           Past calls
         </Button>
-        {entry ? (
-          <Button asChild size="sm" variant="ghost">
-            <Link to={"/job-finder/applications?jobId=" + job.id}>
-              View application
-            </Link>
-          </Button>
-        ) : null}
-      </div>
+      ) : null}
+      {entry ? (
+        <Button asChild size="sm" variant="outline">
+          <Link to={"/job-finder/applications?jobId=" + job.id}>
+            View application
+          </Link>
+        </Button>
+      ) : null}
     </div>
   );
 }
 
 export function CallType({
-  compact,
   draft,
   change,
-}: Pick<DetailProps, "draft" | "change"> & { compact?: boolean }) {
+}: Pick<DetailProps, "draft" | "change">) {
   return (
-    <Field className={compact ? "flex h-auto items-center gap-2" : ""}>
-      <FieldLabel htmlFor="interview-type">Call type</FieldLabel>
-      <Select
-        value={draft.interview}
-        onValueChange={(interview: LiveInterview) => change({ interview })}
+    <Select
+      value={draft.interview}
+      onValueChange={(interview: LiveInterview) => change({ interview })}
+    >
+      <SelectTrigger
+        aria-label="Call type"
+        title="Call type"
+        size="toolbar"
+        className="w-fit text-(length:--text-small) font-semibold"
       >
-        <SelectTrigger
-          id="interview-type"
-          size={compact ? "toolbar" : "default"}
-          className={compact ? "w-40 text-xs font-semibold" : "w-full"}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent position="popper">
-          {Object.entries(LIVE_INTERVIEWS).map(([value, label]) => (
-            <SelectItem key={value} value={value}>
-              {label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </Field>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent position="popper">
+        {Object.entries(LIVE_INTERVIEWS).map(([value, label]) => (
+          <SelectItem key={value} value={value}>
+            {label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -172,7 +155,7 @@ function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
   return (
     <details className="text-sm">
       <summary className="cursor-pointer font-medium">
-        Live answer context ·{" "}
+        Used in live answers ·{" "}
         {[
           draft.posting && "Job posting",
           resume && "Résumé",
@@ -182,9 +165,8 @@ function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
           .filter(Boolean)
           .join(", ") || "No job details"}
       </summary>
-      <p className="my-2 text-xs text-muted-foreground">
-        Your AI provider receives the selected material with live questions for
-        this call. Review keeps the role and company.
+      <p className="my-2 text-xs text-foreground-soft">
+        Sent to your AI provider with each question in this call.
       </p>
       <ToggleSetting
         label="Job posting"
@@ -199,13 +181,13 @@ function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
       />
       <ToggleSetting
         label="Prep chat"
-        hint="Last six exchanges"
+        hint="The last six questions and answers."
         checked={draft.prep}
         onChange={(prep) => change({ prep })}
       />
       <ToggleSetting
-        label="Previous interview summaries"
-        hint="Last three saved summaries"
+        label="Earlier interview summaries"
+        hint="The last three for this job."
         checked={draft.summaries}
         onChange={(summaries) => change({ summaries })}
       />

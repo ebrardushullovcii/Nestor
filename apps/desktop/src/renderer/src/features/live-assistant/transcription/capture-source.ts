@@ -1,5 +1,6 @@
 import type { LiveSpeaker } from "@nestor/contracts";
 import { packetize } from "../../../../../shared/pcm-packets";
+import { KEPT_OUT } from "../session/hearing";
 import {
   openMicrophone,
   openSystemAudio,
@@ -18,19 +19,32 @@ interface SourcePlan {
   report: (speaker: LiveSpeaker, detail: string, denied?: boolean) => void;
 }
 
+/** The browser's own words mean nothing to a person. Nestor's do. */
+function plainReason(speaker: LiveSpeaker, error: unknown) {
+  if (!(error instanceof Error)) return String(error);
+  if (!(error instanceof DOMException))
+    return error.message || "The sound stopped.";
+  if (speaker === "them") return "This computer didn’t share the call’s sound.";
+  if (["NotFoundError", "OverconstrainedError"].includes(error.name))
+    return "The microphone isn’t connected.";
+  return "The microphone is in use by another app, or not responding.";
+}
+
 /** Stop works even while the OS is still asking for permission. */
 export function captureSource(plan: SourcePlan) {
   let recorder: ReturnType<typeof recordChunks> | undefined;
   const pending = new Set<Promise<void>>();
   let cancelled = false;
   const onProblem = (error: unknown) => {
-    if (!cancelled)
-      plan.report(
-        plan.speaker,
-        error instanceof Error ? error.message : String(error),
-        error instanceof Error &&
-          ["NotAllowedError", "SecurityError"].includes(error.name),
-      );
+    if (cancelled) return;
+    const denied =
+      error instanceof Error &&
+      ["NotAllowedError", "SecurityError"].includes(error.name);
+    plan.report(
+      plan.speaker,
+      denied ? KEPT_OUT[plan.speaker] : plainReason(plan.speaker, error),
+      denied,
+    );
   };
   const send = (chunk: RecordedChunk) => {
     if (cancelled) return;

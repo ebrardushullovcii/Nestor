@@ -7,6 +7,7 @@ export function isObject(value: unknown): value is Params {
 export class CompanionConnection {
   readonly tabs = new Set<number>();
   private sequence = 0;
+  private leaving = false;
   private abandonedCreates = new Set<number>();
   private requests = new Map<
     number,
@@ -85,6 +86,13 @@ export class CompanionConnection {
       );
     } else pending.resolve(isObject(message.result) ? message.result : {});
   }
+  /** The person unpaired it here: say so, so it forgets its token. */
+  unpaired() {
+    this.leaving = true;
+    this.socket.send(JSON.stringify({ type: "error", code: "unpaired" }), () =>
+      this.socket.close(),
+    );
+  }
   disconnect() {
     for (const pending of this.requests.values()) {
       clearTimeout(pending.timer);
@@ -92,6 +100,7 @@ export class CompanionConnection {
     }
     this.requests.clear();
     this.abandonedCreates.clear();
-    this.socket.terminate();
+    if (this.leaving) setTimeout(() => this.socket.terminate(), 1000).unref();
+    else this.socket.terminate();
   }
 }

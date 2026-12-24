@@ -51,7 +51,7 @@ function preparation(posting: JobDetail) {
     location: [
       posting.location,
       ...posting.workModes.filter(
-        (mode) => mode.toLowerCase() !== posting.location.trim().toLowerCase(),
+        (mode) => !posting.location.toLowerCase().includes(mode.toLowerCase()),
       ),
     ]
       .filter(Boolean)

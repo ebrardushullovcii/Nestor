@@ -1606,8 +1606,8 @@ function postingFacts(
 function loadCachedPostingFacts(
   sql: Statements,
   id: number,
+  cache = syncPostingFactsCache(sql),
 ): CachedPostingFacts {
-  const cache = syncPostingFactsCache(sql);
   const hit = cache?.entries.get(id);
   if (hit) return hit;
 
@@ -1797,11 +1797,25 @@ export function savedRequisitionsConflict(
   left: number,
   right: number,
 ): boolean {
-  const a = loadCachedPostingFacts(sql, left).facts;
-  const b = loadCachedPostingFacts(sql, right).facts;
-  return (
-    sourceIdsConflict(a.sourceIds, b.sourceIds) || requisitionIdsConflict(a, b)
-  );
+  return requisitionConflicts(sql)(left, right);
+}
+
+/**
+ * The same for many pairs in a row. The saved facts are checked for changes
+ * once, here, so nothing may be written while the answer is in use.
+ */
+export function requisitionConflicts(
+  sql: Statements,
+): (left: number, right: number) => boolean {
+  const cache = syncPostingFactsCache(sql);
+  return (left, right) => {
+    const a = loadCachedPostingFacts(sql, left, cache).facts;
+    const b = loadCachedPostingFacts(sql, right, cache).facts;
+    return (
+      sourceIdsConflict(a.sourceIds, b.sourceIds) ||
+      requisitionIdsConflict(a, b)
+    );
+  };
 }
 
 // A board redirect alone cannot tie two different specific places to one

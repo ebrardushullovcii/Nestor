@@ -1,36 +1,44 @@
 import type {
   LiveAssistantSettings,
   LiveSession,
+  LiveSound,
   LiveSpeaker,
 } from "@nestor/contracts";
-import { useEffect, useRef, useState } from "react";
-import { resilientSource as captureSource } from "./resilient-source";
+import { useEffect, useRef } from "react";
+import { resilientSource } from "./resilient-source";
 
-export type CaptureProblems = Partial<Record<LiveSpeaker, string>>;
-
+/** Records the call's sources and tells main when one stops, for every window to show. */
 export function useCallCapture(
   session: LiveSession | null,
-  settings: LiveAssistantSettings,
-  ready: boolean,
-): CaptureProblems {
+  {
+    settings,
+    sound,
+    ready,
+  }: {
+    settings: LiveAssistantSettings;
+    sound: LiveSound | undefined;
+    ready: boolean;
+  },
+): void {
   const sessionId = session?.status === "active" && ready ? session.id : null;
-  const { microphone, systemAudio } = settings.capture;
-  const mic = useSource("me", microphone ? sessionId : null, settings);
-  const remote = useSource("them", systemAudio ? sessionId : null, settings);
-  const a = mic.handle,
-    b = remote.handle;
+  const { microphone, systemAudio, microphoneId, application } =
+    settings.capture;
+  const mic = useSource("me", microphone ? sessionId : null, {
+    sourceId: microphoneId,
+    attempt: sound?.me.attempt,
+  });
+  const remote = useSource("them", systemAudio ? sessionId : null, {
+    sourceId: application?.id ?? null,
+    attempt: sound?.them.attempt,
+  });
   useEffect(
     () =>
       window.nestor.liveAssistant.onFinishCapture(async (id) => {
         if (id === sessionId)
-          await Promise.all([a.current?.finish(), b.current?.finish()]);
+          await Promise.all([mic.current?.finish(), remote.current?.finish()]);
       }),
-    [sessionId, a, b],
+    [sessionId, mic, remote],
   );
-  return {
-    ...(mic.error ? { me: mic.error } : {}),
-    ...(remote.error ? { them: remote.error } : {}),
-  };
 }
 
 // Each source owns its recorder and reconnect timer. Changing the selected
@@ -38,33 +46,33 @@ export function useCallCapture(
 function useSource(
   speaker: LiveSpeaker,
   sessionId: string | null,
-  settings: LiveAssistantSettings,
+  {
+    sourceId,
+    attempt,
+  }: { sourceId: string | null; attempt: number | undefined },
 ) {
-  const [error, setError] = useState("");
-  const handle = useRef<ReturnType<typeof captureSource> | undefined>(
+  const handle = useRef<ReturnType<typeof resilientSource> | undefined>(
     undefined,
   );
-  const sourceId =
-    speaker === "me"
-      ? settings.capture.microphoneId
-      : (settings.capture.application?.id ?? null);
   useEffect(() => {
-    setError("");
     if (!sessionId) return;
-    const source = captureSource({
+    const live = window.nestor.liveAssistant;
+    const source = resilientSource({
       sessionId,
       speaker,
       microphoneId: speaker === "me" ? sourceId : null,
       applicationId: speaker === "them" ? sourceId : null,
-      send: (chunk) =>
-        window.nestor.liveAssistant.sendAudio({ sessionId, ...chunk }),
-      report: (_, detail) => setError(detail),
+      send: (chunk) => live.sendAudio({ sessionId, ...chunk }),
+      failed: (problem) =>
+        void live
+          .reportSound({ sessionId, speaker, problem })
+          .catch(() => undefined),
     });
     handle.current = source;
     return () => {
       handle.current = undefined;
       source.release();
     };
-  }, [sessionId, speaker, sourceId]);
-  return { handle, error };
+  }, [sessionId, speaker, sourceId, attempt]);
+  return handle;
 }

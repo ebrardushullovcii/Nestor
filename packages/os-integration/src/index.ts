@@ -9,12 +9,16 @@ export {
   listAudioApplications,
   captureApplicationAudio,
 } from "./call-audio";
-export { recoverOverlap } from "./overlap";
-export { createParakeetDecoder, transcribePair } from "./parakeet";
+export { createParakeetDecoder } from "./parakeet";
 export {
   meetingWindows,
+  MeetingUnavailable,
   meetingImage,
+  displayImage,
+  lookedAtImage,
+  takenShortcuts,
   watchMeeting,
   type MeetingLabels,
+  type MeetingProblem,
   type MeetingTarget,
 } from "./meeting-window";

@@ -1,4 +1,5 @@
-import type { LiveSessionRecord, LiveReviewPage } from "@nestor/contracts";
+import { plainFailure } from "../plain-failure";
+import type { LiveSessionRecord } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
 
@@ -32,8 +33,8 @@ export function createMeetingSummaries(
 ) {
   const running = new Map<string, AbortController>();
   const refresh = () => services.emit({ type: "history" });
-  function read(id: string, page?: LiveReviewPage) {
-    const record = services.store.readRecord(id, page);
+  function read(id: string) {
+    const record = services.store.readRecord(id);
     if (!record || !running.has(id)) return record;
     return {
       ...record,
@@ -65,7 +66,7 @@ export function createMeetingSummaries(
         services.store.saveSummary(
           id,
           record.summary?.text ?? "",
-          error instanceof Error ? error.message : String(error),
+          plainFailure(error),
         );
     } finally {
       if (!signal.aborted) {

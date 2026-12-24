@@ -1,8 +1,11 @@
 import { cva } from "class-variance-authority";
 
-/** A row in the jobs and rounds sidebar: a job, a round, a saved call or an action. */
+/**
+ * A row in the jobs and rounds sidebar: a job, a round, a saved call or an
+ * action. Its focus ring is inside, where the scroll pane can’t cut it.
+ */
 export const navRowVariants = cva(
-  "min-w-0 rounded-(--radius-button) text-left focus-ring hover:bg-accent",
+  "min-w-0 rounded-(--radius-button) text-left focus-ring focus-visible:-outline-offset-2 hover:bg-accent",
   {
     variants: {
       size: {
@@ -12,7 +15,8 @@ export const navRowVariants = cva(
         round: "px-2 py-1.5 text-xs",
       },
       selected: {
-        true: "bg-(--nav-active-surface) font-semibold text-primary",
+        // Scrolled to, it clears the shadow at the end of the list.
+        true: "scroll-mb-6 bg-(--nav-active-surface) font-semibold text-primary",
         false: "",
       },
     },

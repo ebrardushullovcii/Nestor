@@ -1,7 +1,7 @@
 import type { NeedsYouCounts } from "@nestor/contracts";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
-import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import { formatDateTime } from "@renderer/lib/format-date";
 
 export type SiteProfileStep = NonNullable<
   NeedsYouCounts["siteProfileSteps"]

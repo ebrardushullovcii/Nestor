@@ -1,8 +1,9 @@
 import {
   LIVE_ASSISTANT_CHANNELS as CHANNEL,
   LiveInterviewKey,
+  LiveMeetingPlace,
   type LiveInterviewEntry,
-  type LiveRoundTarget,
+  type LiveOpenTarget,
 } from "@nestor/contracts";
 import {
   getRegisteredMainWindow,
@@ -16,7 +17,7 @@ const CHECK_MS = 60_000;
 
 interface Reminder {
   entry: LiveInterviewEntry;
-  target: LiveRoundTarget;
+  target: LiveOpenTarget;
   key: string;
   minutes: number;
   title: string;
@@ -38,9 +39,9 @@ function dueReminders(
   sent: ReadonlySet<string>,
 ): Reminder[] {
   return rounds.flatMap((entry) => {
-    const { job, eventId, round, dueAt, place } = entry;
+    const { job, eventId, round, dueAt, place, done } = entry;
     const start = dueAt ? Date.parse(dueAt) : NaN;
-    if (eventId === null || !(start > now)) return [];
+    if (done || eventId === null || !(start > now)) return [];
     const minutes = Math.ceil((start - now) / 60_000);
     const lead = LEADS.find((value) => minutes <= value);
     const key = `${eventId}:${start}:${lead}`;
@@ -56,7 +57,12 @@ function dueReminders(
         key,
         minutes,
         title: `${job.company} interview in ${inWords(minutes)}`,
-        body: [round || "Interview", job.title, time, place]
+        body: [
+          round || "Interview",
+          job.title,
+          time,
+          LiveMeetingPlace(place)?.label,
+        ]
           .filter(Boolean)
           .join(" · "),
       },
@@ -64,7 +70,7 @@ function dueReminders(
   });
 }
 
-function openRound(target: LiveRoundTarget) {
+export function openWorkspace(target: LiveOpenTarget) {
   const window = getRegisteredMainWindow();
   if (!window || window.isDestroyed()) return;
   if (window.isMinimized()) window.restore();
@@ -91,7 +97,11 @@ function startReminderChecks(
       sent.add(reminder.key.replace(/:15$/, ":60"));
     }
     for (const reminder of await allowed(due))
-      showAppNotification(reminder, () => openRound(reminder.target), false);
+      showAppNotification(
+        reminder,
+        () => openWorkspace(reminder.target),
+        false,
+      );
   };
   const timer = setInterval(() => {
     // A busy or closing database skips one check; the next minute retries.

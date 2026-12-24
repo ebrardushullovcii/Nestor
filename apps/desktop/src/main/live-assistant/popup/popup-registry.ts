@@ -2,7 +2,12 @@ import type { LiveAssistantSettings } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle } from "electron";
 import { setRendererHidden } from "../event-broadcast";
 import { createPopupLayer } from "./popup-layer";
-import { applyTo, createWindow, load } from "./popup-native";
+import {
+  applyTo,
+  createWindow,
+  keepPage,
+  type PopupKind,
+} from "./popup-native";
 type PopupSettings = LiveAssistantSettings["popup"];
 interface Entry {
   window: BrowserWindow;
@@ -14,43 +19,51 @@ interface Entry {
 interface RegistryOptions {
   currentDir: string;
   settings: PopupSettings;
+  /** A window was opened, shown, hidden or closed. */
+  changed: () => void;
+  /** A window kept crashing, so it was closed. */
+  gaveUp: () => void;
 }
 
-/** Actual visibility also depends on loading, layer visibility and screenshot capture. */
+/** Actual visibility also depends on loading and on the layer being hidden. */
 export function createRegistry(deps: RegistryOptions) {
   const entries = new Map<number, Entry>();
   const layer = createPopupLayer(deps.settings);
   let settings = deps.settings;
   let hidden = false;
-  let capturing = false;
   let wanted = false;
 
   function sync({ window, pinned, ready, suppressed }: Entry) {
     if (!ready || window.isDestroyed()) return;
-    const show = !suppressed && !hidden && !capturing && (pinned || wanted);
+    const show = !suppressed && !hidden && (pinned || wanted);
     if (show === window.isVisible()) return;
     if (!pinned) setRendererHidden(window.webContents, !show);
     if (show) window.showInactive();
     else window.hide();
-    layer.visibility(window, show);
+    deps.changed();
   }
-  function open(bounds: Rectangle, kind: boolean | "toolbar") {
-    const pinned = kind === true;
+  /** `chosen`: what the person wants, where this screen has no room for it. */
+  function open(bounds: Rectangle, kind: PopupKind, chosen?: Rectangle) {
+    const pinned = kind === "pinned";
     const window = createWindow(deps.currentDir, bounds, {
       kind,
-      onTop: settings.alwaysOnTop,
+      chosen,
     });
     const id = window.webContents.id;
     const entry = { window, pinned, ready: false };
     entries.set(id, entry);
-    layer.track(window);
-    window.once("closed", () => entries.delete(id));
+    layer.track(window, kind === "settings");
+    window.once("closed", () => {
+      entries.delete(id);
+      deps.changed();
+    });
     applyTo(window, settings);
     window.once("ready-to-show", () => {
       entry.ready = true;
       sync(entry);
     });
-    load(window, deps.currentDir, kind);
+    keepPage(window, deps.currentDir, { kind, gaveUp: deps.gaveUp });
+    deps.changed();
     return window;
   }
   return {
@@ -69,7 +82,7 @@ export function createRegistry(deps: RegistryOptions) {
       entries.forEach(sync);
     },
     apply(next: PopupSettings) {
-      const changed = displayChanged(settings, next);
+      const changed = settings.hideFromScreenShare !== next.hideFromScreenShare;
       settings = next;
       layer.apply(next);
       if (!changed) return;
@@ -80,27 +93,5 @@ export function createRegistry(deps: RegistryOptions) {
       if (hidden) layer.reset();
       entries.forEach(sync);
     },
-    suspendForCapture() {
-      if (capturing) throw new Error("A screenshot is already in progress.");
-      capturing = true;
-      const restore = () => {
-        capturing = false;
-        entries.forEach(sync);
-      };
-      try {
-        entries.forEach(sync);
-        return restore;
-      } catch (error) {
-        restore();
-        throw error;
-      }
-    },
   };
-}
-
-function displayChanged(old: PopupSettings, next: PopupSettings) {
-  return (
-    old.alwaysOnTop !== next.alwaysOnTop ||
-    old.hideFromScreenShare !== next.hideFromScreenShare
-  );
 }

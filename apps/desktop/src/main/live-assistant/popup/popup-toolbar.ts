@@ -4,133 +4,158 @@ import {
   type LivePopupCommand,
 } from "@nestor/contracts";
 import { screen, type BrowserWindow } from "electron";
+import { besideBounds } from "./popup-bounds";
 import type { createRegistry } from "./popup-registry";
+import { createRecoveryControl } from "./recovery-control";
+import { createSettingsWindow } from "./settings-window";
+import { stripMenu, STRIP } from "./strip-menu";
+
+type Command = Extract<LivePopupCommand, { toolbar: string }>["toolbar"];
 
 function beside(window: BrowserWindow) {
   const b = window.getBounds();
+  const free = besideBounds(b, STRIP);
+  if (free) return free;
   const area = screen.getDisplayMatching(b).workArea;
-  const width = 52,
-    height = Math.min(400, area.height);
-  const right = b.x + b.width + 8;
-  const left = right + width <= area.x + area.width ? right : b.x - width - 8;
   return {
-    width,
-    height,
-    x: Math.max(area.x, Math.min(left, area.x + area.width - width)),
-    y: Math.max(area.y, Math.min(b.y, area.y + area.height - height)),
+    ...STRIP,
+    height: Math.min(STRIP.height, area.height),
+    x: area.x,
+    y: Math.max(area.y, Math.min(b.y, area.y + area.height - STRIP.height)),
   };
 }
 
-// The native window can appear before React has mounted its restore control.
-// Require both visibility and a subscribed renderer before releasing input.
-function createRecoveryControl(registry: ReturnType<typeof createRegistry>) {
-  const subscribed = new WeakSet<BrowserWindow>();
-  let pending: BrowserWindow | undefined;
-  function activate(window: BrowserWindow) {
-    if (window !== pending || !subscribed.has(window) || !window.isVisible())
-      return;
-    pending = undefined;
-    registry.layer.clickThrough(window);
-  }
-  return {
-    watch(window: BrowserWindow) {
-      window.once("ready-to-show", () => activate(window));
-      window.webContents.once("render-process-gone", () => {
-        if (!window.isDestroyed()) window.destroy();
-      });
-      window.once("closed", () => {
-        if (window === pending) pending = undefined;
-      });
-    },
-    read(window: BrowserWindow) {
-      subscribed.add(window);
-      activate(window);
-    },
-    request(window: BrowserWindow) {
-      pending = window;
-      activate(window);
-    },
-    cancel() {
-      pending = undefined;
-    },
-  };
-}
+type Registry = ReturnType<typeof createRegistry>;
 
 // Only the controls detach. Keep a single chat renderer and its local attachments.
-export function createToolbar(
-  registry: ReturnType<typeof createRegistry>,
-  chat: () => BrowserWindow | null,
-) {
-  let controls: BrowserWindow | null = null;
-  let collapsed = false;
-  let temporary = false;
-  const recovery = createRecoveryControl(registry);
-  function publish(panel?: "settings" | "end") {
-    const live = chat();
+export class PopupToolbar {
+  private controls: BrowserWindow | null = null;
+  private collapsed = false;
+  /** Taken out of the popup for as long as that is hidden or clicked through. */
+  private lent = false;
+  private readonly recovery: ReturnType<typeof createRecoveryControl>;
+  private readonly menu = stripMenu(() => this.controls);
+  private readonly settings: ReturnType<typeof createSettingsWindow>;
+  constructor(
+    private readonly registry: Registry,
+    private readonly chat: () => BrowserWindow | null,
+  ) {
+    this.recovery = createRecoveryControl(registry);
+    this.settings = createSettingsWindow(registry, {
+      anchor: () => this.window(),
+      clear: () => this.controls,
+      changed: () => this.publish(),
+    });
+  }
+  /**
+   * The strip stands in for the popup while that is collapsed. Asked while
+   * either closes, there is none: a closed window answers nothing.
+   */
+  window() {
+    const window = this.collapsed ? this.controls : this.chat();
+    return window?.isDestroyed() ? null : window;
+  }
+  private publish(panel?: "settings" | "end" | "notes") {
+    const live = this.chat();
     if (!live) return;
-    registry.suppress(live.webContents.id, collapsed);
+    this.registry.suppress(live.webContents.id, this.collapsed);
+    this.menu.fit(this.collapsed);
     const event: LiveAssistantEvent = {
       type: "toolbar",
-      layout: { detached: !!controls, collapsed, ...(panel ? { panel } : {}) },
+      layout: {
+        detached: !!this.controls,
+        collapsed: this.collapsed,
+        ...(this.settings.open() ? { settings: true } : {}),
+        ...this.menu.layout(),
+        ...(panel ? { panel } : {}),
+      },
     };
-    for (const target of [live, controls])
+    for (const target of [live, this.controls, this.settings.window()])
       target?.webContents.send(LIVE_ASSISTANT_CHANNELS.event, event);
   }
-  function detach(live: BrowserWindow) {
-    if (controls) return controls;
-    const window = registry.open(beside(live), "toolbar");
-    controls = window;
-    recovery.watch(window);
+  private detach(live: BrowserWindow) {
+    if (this.controls) return this.controls;
+    this.settings.close();
+    const window = this.registry.open(beside(live), "toolbar");
+    this.controls = window;
+    this.recovery.watch(window);
+    window.on("blur", () => {
+      if (this.menu.close()) this.publish();
+    });
     window.once("closed", () => {
-      if (controls !== window) return;
-      controls = null;
-      temporary = false;
-      collapsed = false;
-      publish();
+      if (this.controls !== window) return;
+      this.menu.forget();
+      this.controls = null;
+      this.lent = false;
+      this.collapsed = false;
+      this.publish();
     });
     return window;
   }
-  function owns(id: number) {
-    return chat()?.webContents.id === id || controls?.webContents.id === id;
+  owns(id: number) {
+    return [this.chat(), this.controls, this.settings.window()].some(
+      (window) => window?.webContents.id === id,
+    );
   }
-  function close() {
-    collapsed = false;
-    if (controls && !controls.isDestroyed()) controls.destroy();
+  private dock() {
+    this.collapsed = false;
+    if (this.controls && !this.controls.isDestroyed()) this.controls.destroy();
   }
-  return {
-    close,
-    restore() {
-      recovery.cancel();
-      if (temporary) close();
-    },
-    read(id: number) {
-      if (controls?.webContents.id === id) recovery.read(controls);
-      if (owns(id)) publish();
-    },
-    reveal() {
-      if (collapsed) {
-        collapsed = false;
-        publish();
-      }
-    },
-    command(
-      id: number,
-      action: Extract<LivePopupCommand, { toolbar: string }>["toolbar"],
-    ) {
-      const live = chat();
-      if (!live || !owns(id)) return;
-      if (action === "click-through") {
-        if (live.webContents.id !== id || !live.isVisible()) return;
-        if (!controls) temporary = true;
-        recovery.request(detach(live));
-      } else {
-        recovery.cancel();
-        temporary = false;
-      }
-      if (action === "dock") return close();
-      if (action === "detach" || action === "collapse") detach(live);
-      collapsed = action === "collapse";
-      publish(action === "settings" || action === "end" ? action : undefined);
-    },
-  };
+  close() {
+    this.settings.close();
+    this.dock();
+  }
+  closeSettings() {
+    this.settings.close();
+  }
+  restore() {
+    this.recovery.cancel();
+    if (this.lent && !this.collapsed) this.dock();
+  }
+  read(id: number) {
+    if (this.controls?.webContents.id === id) this.recovery.read(this.controls);
+    if (this.owns(id)) this.publish();
+  }
+  reveal() {
+    if (!this.collapsed) return;
+    if (this.lent) return this.dock();
+    this.collapsed = false;
+    this.publish();
+  }
+  private clickThrough(live: BrowserWindow) {
+    if (!live.isVisible()) return;
+    this.settings.close();
+    if (!this.controls) this.lent = true;
+    this.recovery.request(this.detach(live));
+    this.publish();
+  }
+  command(id: number, action: Command) {
+    const live = this.chat();
+    if (!live || !this.owns(id)) return;
+    if (action === "menu") {
+      this.menu.toggle();
+      return this.publish();
+    }
+    if (action === "names") {
+      this.menu.names(() => this.publish());
+      return this.publish();
+    }
+    this.menu.close();
+    if (action === "click-through") return this.clickThrough(live);
+    this.arrange(live, action);
+  }
+  private arrange(live: BrowserWindow, action: Command) {
+    this.recovery.cancel();
+    if (action === "dock") return this.dock();
+    if (action === "expand") return this.reveal();
+    // Inside the popup only when neither side has room for its own window.
+    if (action === "settings")
+      return this.publish(this.settings.toggle() ? undefined : action);
+    this.settings.close();
+    if (action === "detach") this.lent = false;
+    else if (action === "collapse" && !this.controls) this.lent = true;
+    if (action === "detach" || action === "collapse") this.detach(live);
+    this.collapsed = action === "collapse";
+    this.publish(action === "end" || action === "notes" ? action : undefined);
+  }
 }

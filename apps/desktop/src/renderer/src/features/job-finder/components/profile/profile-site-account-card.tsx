@@ -6,7 +6,7 @@ import type {
   JobSiteProfileState,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import { formatDateTime } from "@renderer/lib/format-date";
 import { JOB_FINDER_SETTINGS_AI_HREF } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 import { useAiConnectionState } from "../ai-connection-status";

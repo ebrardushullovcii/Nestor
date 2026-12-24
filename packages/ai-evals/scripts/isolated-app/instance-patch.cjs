@@ -14,6 +14,9 @@
 //    Electron/Playwright) or real user `--profile-directory=` profiles,
 //    returning a harmless NESTOR_EXTERNAL_BROWSER_BLOCKED error instead of
 //    spawning the owner's real browser or deadlocking `app.close()`.
+// 5. The real microphone, call sound and screen (block-capture.cjs).
+// 6. The speech model, where the check put an empty one (speech-stand-in.cjs).
+require("../../../../apps/desktop/scripts/agent-qa/block-capture.cjs");
 const Module = require("node:module");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -263,10 +266,14 @@ const quietPolicy = () =>
 app.on("will-finish-launching", quietPolicy);
 app.on("ready", quietPolicy);
 // `import { BrowserWindow } from "electron"` resolves through require; hand out the quiet class.
+const { speechStandIn } = require("./speech-stand-in.cjs");
+const utilityProcess = speechStandIn(electron.utilityProcess);
 const patched = new Proxy(electron, {
   get: (target, key) =>
     key === "BrowserWindow"
       ? QuietWindow
+      : key === "utilityProcess"
+        ? utilityProcess
       : key === "Notification"
         ? QuietNotification
         : key === "Tray"

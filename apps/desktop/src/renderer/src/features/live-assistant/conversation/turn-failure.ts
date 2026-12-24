@@ -1,0 +1,64 @@
+import {
+  LIVE_KEY_PLACE,
+  LIVE_KEY_REFUSED,
+  LIVE_UNREACHED,
+  type LiveTurn,
+} from "@nestor/contracts";
+import { isKeyFailure } from "@nestor/live-assistant";
+import type { LiveViewState } from "../state/apply-live-event";
+import { useLiveValue } from "../state/live-store";
+
+type Failed = Pick<LiveTurn, "status" | "error" | "createdAt">;
+
+/** It failed for a missing or refused key, and the key is another one since. */
+const isOver = ({ error, createdAt }: Failed, changedAt: string | undefined) =>
+  !!changedAt && createdAt < changedAt && isKeyFailure(error);
+
+/** The newest answer failed for its key, and so would the next one. */
+export const keyFails = ({ turns, status }: LiveViewState) => {
+  const newest = turns.at(-1);
+  return (
+    newest?.status === "failed" &&
+    isKeyFailure(newest.error) &&
+    !isOver(newest, status.aiChangedAt)
+  );
+};
+
+/** An AI at an address they typed, which can be wrong. */
+const atOwnAddress = ({ settings: { answer } }: LiveViewState) =>
+  [answer, answer.technical].some((route) => route?.providerId === "custom");
+
+/**
+ * Another key for a refused one, a first company, or the AI settings: they say
+ * where the key of an own address is, but don't bring the internet back.
+ */
+function remedy(error: string, ownAddress: boolean) {
+  if (error.endsWith(LIVE_KEY_REFUSED)) return ownAddress ? "settings" : "key";
+  if (isKeyFailure(error)) return "company";
+  return error !== LIVE_UNREACHED || ownAddress ? "settings" : null;
+}
+
+/**
+ * Why there is no answer, whether that is put right since, and what can put it
+ * right.
+ */
+export function useTurnFailure(turn: Failed) {
+  const changedAt = useLiveValue((view) => view.status.aiChangedAt);
+  const ownAddress = useLiveValue(atOwnAddress);
+  if (turn.status !== "failed") return null;
+  const error = turn.error ?? "The answer failed.";
+  if (isOver(turn, changedAt))
+    return {
+      text: error.endsWith(LIVE_KEY_REFUSED)
+        ? "This wasn’t answered. The old key was refused."
+        : "This wasn’t answered. No AI was set up.",
+      over: true,
+      fix: null,
+    };
+  // The button below goes there.
+  return {
+    text: error.replace(LIVE_KEY_PLACE, ""),
+    over: false,
+    fix: remedy(error, !!ownAddress),
+  };
+}

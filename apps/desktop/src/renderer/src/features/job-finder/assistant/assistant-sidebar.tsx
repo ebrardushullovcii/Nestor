@@ -67,7 +67,7 @@ import {
   AI_PROVIDER_STATE_CHANGED_EVENT,
   useAiConnectionState,
 } from "../components/ai-connection-status";
-import { formatDateTime } from "../lib/format-date";
+import { formatDateTime } from "@renderer/lib/format-date";
 
 /**
  * A transcript scrolled away from its start slides under an opaque top edge

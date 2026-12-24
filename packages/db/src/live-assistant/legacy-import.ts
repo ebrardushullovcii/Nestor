@@ -64,7 +64,7 @@ function insertSession(database: DatabaseSync, old: LegacySession): void {
   const lines = toLines(old);
   for (const entry of lines) line.run(...lineValues(entry));
   const turnRow = database.prepare(
-    "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   for (const entry of toTurns(old)) turnRow.run(...turnValues(entry));
   const note = database.prepare("INSERT INTO notes VALUES (?, ?, ?, ?, ?)");

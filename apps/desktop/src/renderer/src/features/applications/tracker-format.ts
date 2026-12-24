@@ -18,7 +18,7 @@ import {
   formatDate,
   formatDateTime,
   formatTime,
-} from "@renderer/features/job-finder/lib/format-date";
+} from "@renderer/lib/format-date";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 import type { DateTimeValue } from "@renderer/features/schedule/schedule-event-fields";
 import {

@@ -690,6 +690,11 @@ export function renderCouncilBriefMarkdown({
   } else {
     for (const clip of clipList) {
       lines.push(`- **${clip.id}**: \`${clip.mp4RelativePath ?? clip.metricsRelativePath}\``);
+      if (!clip.metricsRelativePath) {
+        // Shows a flow; nothing in it is measured.
+        lines.push(`  - ${clip.description}`);
+        continue;
+      }
       lines.push(
         `  - Metrics: \`${clip.metricsRelativePath}\` | frames=${clip.frames ?? 0}, wall=${clip.wallDurationMs ?? 0}ms, maxGap=${clip.maxGapMs ?? 0}ms (trailing=${clip.trailingGapMs ?? 0}ms${typeof clip.midScrollMaxGapMs === "number" ? `, midScrollMax=${clip.midScrollMaxGapMs}ms` : ""}${typeof clip.transitionMaxGapMs === "number" ? `, transitionMax=${clip.transitionMaxGapMs}ms` : ""}${typeof clip.routeSwitchMaxClickToPaintMs === "number" ? `, routeClickToPaintMax=${clip.routeSwitchMaxClickToPaintMs}ms` : ""}), stutter(>100ms)=${clip.stutterPct ?? 0}%${typeof clip.inputEventsCount === "number" ? `, inputEvents=${clip.inputEventsCount}` : ""}`,
       );

@@ -6,9 +6,13 @@ import { normalizePairingCode } from "./pairing"
 /** chrome.storage.local keys. All are namespaced so they never collide with another extension build's data. */
 export const STORAGE = {
   credential: "nestorCompanion.credential",
+  /** Connections to other Nestors on this computer, newest first. */
+  others: "nestorCompanion.otherCredentials",
   pendingCode: "nestorCompanion.pendingCode",
   settings: "nestorCompanion.settings",
   provenPort: "nestorCompanion.provenPort",
+  /** The build on disk this extension last reloaded for. */
+  reloadedFor: "nestorCompanion.reloadedFor",
 } as const
 
 /** chrome.storage.session keys: survive a worker restart, not a browser restart (tab ids don't either). */
@@ -80,6 +84,16 @@ export function decodeCredential(value: unknown): StoredCredential | undefined {
     browserName: typeof browserName === "string" ? browserName.slice(0, 160) : "",
     pairedAt: typeof pairedAt === "string" ? pairedAt : "",
   }
+}
+
+const MAX_OTHERS = 4;
+
+export function decodeOthers(value: unknown): StoredCredential[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(decodeCredential)
+    .filter((item) => item !== undefined)
+    .slice(0, MAX_OTHERS);
 }
 
 export function decodePendingCode(value: unknown): string | undefined {

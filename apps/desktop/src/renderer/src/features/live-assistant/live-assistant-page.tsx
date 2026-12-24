@@ -10,23 +10,21 @@ import { useEnterMotion } from "@renderer/lib/motion";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { ReactNode } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
-import { callStatus } from "./session/call-status";
-import { OpenAutomation } from "./settings/automation";
+import { callStatus } from "./session/hearing";
+import type { LiveSettingsSection } from "@nestor/contracts";
 import { OpenSettings } from "./settings/open-settings";
-import type { AutomationKey } from "./settings/automation-options";
 import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
 import { CallLeaveGuard } from "./session/call-leave-guard";
 
-import {
-  SettingsScreen,
-  type SettingsSectionId,
-} from "./settings/settings-screen";
+import { ProviderDialog } from "./models/provider-dialog";
+import { SettingsScreen } from "./settings/settings-screen";
 import { LiveAssistantHeader } from "./shell/live-assistant-header";
-import { WorkspaceNavigation } from "./shell/workspace-navigation";
+import { WorkspaceNavigation } from "./sidebar/workspace-navigation";
 import { ShortcutGuide } from "./shell/shortcut-guide";
 import type { LiveViewState } from "./state/apply-live-event";
-import { InterviewOverview } from "./schedule/schedule-overview";
+import { OverviewPage } from "./schedule/overview-page";
+import { SchedulePage } from "./schedule/schedule-page";
 import {
   useCallWorkspace,
   type CallWorkspace,
@@ -46,56 +44,47 @@ type WorkspaceProps = {
 function Workspace(props: WorkspaceProps) {
   const { view, workspace, rail, shortcuts, close } = props;
   const { nav, tab, select: setTab } = workspace;
-  const [section, setSection] = useState<SettingsSectionId>("audio");
-  const capture = useCallCapture(
-    view.session,
-    view.settings,
-    view.status.transcription.ready,
-  );
+  const [section, setSection] = useState<LiveSettingsSection>("audio");
+  useCallCapture(view.session, {
+    settings: view.settings,
+    sound: view.sound,
+    ready: view.status.transcription.ready,
+  });
   const active = !!view.session;
 
-  const [focus, setFocus] = useState<AutomationKey>();
-  useEffect(() => {
-    if (!workspace.settingsOpen) setFocus(undefined);
-  }, [workspace.settingsOpen]);
   useReviewAfterCall(view, workspace);
-  const settings = (id: SettingsSectionId, key?: AutomationKey) => {
-    setFocus(key);
-
-    close();
-    setSection(id);
-    setTab("settings");
-  };
+  const [asked, ask] = useState(0);
+  const settings = useCallback(
+    (id: LiveSettingsSection) => {
+      close();
+      setSection(id);
+      setTab("settings");
+      // Settings may already be open on another page, or on Job Finder's.
+      ask((count) => count + 1);
+    },
+    [close, setTab],
+  );
+  useOpenRound(workspace, settings);
   return (
     <>
       <div className="flex flex-1 min-h-0 flex-col">
         <OpenSettings.Provider value={settings}>
-          <OpenAutomation.Provider value={(key) => settings("automation", key)}>
-            <CallLeaveGuard view={view} />
-            {tab === "interviews" ? (
-              <InterviewOverview {...nav} rail={rail} />
-            ) : null}
-            <CallScreens
-              rail={rail}
-              view={view}
-              workspace={workspace}
-              settings={settings}
-              capture={capture}
-            />
-          </OpenAutomation.Provider>
+          <CallLeaveGuard view={view} />
+          {tab === "interviews" ? <OverviewPage {...nav} /> : null}
+          {tab === "schedule" ? <SchedulePage {...nav} rail={rail} /> : null}
+          <CallScreens rail={rail} view={view} workspace={workspace} />
         </OpenSettings.Provider>
       </div>
       {workspace.settingsOpen ? (
         <WorkspaceSettings
+          request={String(asked)}
           jobs={props.jobSettings}
           close={() => workspace.showSettings(false)}
           calls={
             <SettingsScreen
-              modal
               active={active}
               settings={view.settings}
               status={view.status}
-              focus={focus}
               section={section}
               select={setSection}
             />
@@ -109,6 +98,7 @@ function Workspace(props: WorkspaceProps) {
         conflicts={view.status.hotkeyConflicts}
         edit={() => settings("shortcuts")}
       />
+      <ProviderDialog />
     </>
   );
 }
@@ -122,7 +112,6 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
     snapshot.status === "ready" ? snapshot.view.historyVersion : 0,
   );
   const { tab, select, nav } = workspace;
-  useOpenRound(nav);
   const sidebar = useWorkspaceSidebar(
     "nestor.live-assistant.sidebar-collapsed",
     899,
@@ -131,6 +120,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   const [appearance] = useState(readStoredAppearanceTheme);
   const mainRef = useRef<HTMLElement>(null);
   const openShortcuts = useCallback(() => setShortcuts(true), []);
+  const closeShortcuts = useCallback(() => setShortcuts(false), []);
   useEnterMotion(mainRef, tab);
   return (
     <ThemeProvider preference={appearance ?? "system"}>
@@ -176,7 +166,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
                 rail={sidebar.rail}
                 view={snapshot.view}
                 shortcuts={shortcuts}
-                close={() => setShortcuts(false)}
+                close={closeShortcuts}
               />
             ) : null}
           </main>

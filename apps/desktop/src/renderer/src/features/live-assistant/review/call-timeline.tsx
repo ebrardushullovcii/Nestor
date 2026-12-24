@@ -1,166 +1,155 @@
 import { interviewTimeline } from "@nestor/live-assistant";
-import type { LiveSessionRecord, LiveTurn } from "@nestor/contracts";
-import { useEffect, useMemo, useState } from "react";
-import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
-import { Button } from "@renderer/components/ui/button";
-import { CopyMessage } from "../answering/copy-message";
-import { LoadingNote } from "../shell/loading-note";
+import type { LiveSessionRecord } from "@nestor/contracts";
+import { useMemo } from "react";
+import { cn } from "@renderer/lib/cn";
+import { formatTime } from "@renderer/lib/format-date";
+import { hasInterviewer, heardLabel, theySaid } from "../conversation/asked-by";
+import { CopyMessage } from "../conversation/copy-message";
+import { HeardQuestion } from "../conversation/heard-question";
+import { TurnCard } from "../conversation/turn-card";
 
 type Exchange = ReturnType<typeof interviewTimeline>[number];
-const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
-function Time({ at }: { at: string }) {
-  return (
-    <time
-      dateTime={at}
-      className="text-xs font-normal tabular-nums text-muted-foreground"
-    >
-      {clock.format(new Date(at))}
-    </time>
-  );
+type Session = LiveSessionRecord["session"];
+
+const answered = ({ ai }: Exchange) =>
+  ai.some((turn) => turn.status !== "skipped");
+
+/** One name only when everyone who spoke here has that name. */
+function speakerName({ them }: Exchange) {
+  const name = them[0]?.speakerName;
+  return them.every((line) => line.speakerName === name) ? name : undefined;
 }
 
-function promptText(turn: LiveTurn) {
-  return (
-    turn.question ||
-    turn.heard ||
-    (turn.trigger === "screenshot" ? "Screenshot" : "Attached image")
-  );
+function spokenText({ them }: Exchange, name: string | undefined) {
+  return them
+    .map((line) =>
+      !name && line.speakerName
+        ? line.speakerName + ": " + line.text
+        : line.text,
+    )
+    .join(" ");
 }
 
-function Response({ turn, paired }: { turn: LiveTurn; paired: boolean }) {
-  const skipped = turn.status === "skipped";
+/** What someone said: plain text, so the questions and answers stand out. */
+function Said(props: {
+  /** Left out while the same person goes on. */
+  label: string | null;
+  at: string;
+  text: string;
+  copy?: boolean;
+}) {
+  const { label, at, text } = props;
   return (
-    <div className="grid min-w-0 gap-1.5 rounded-lg bg-(--surface-muted) p-3">
-      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-        {skipped ? "AI skipped" : "AI suggestion"} <Time at={turn.createdAt} />
-        {turn.answer && !skipped ? (
-          <CopyMessage text={turn.answer} kind="reply" />
-        ) : null}
-      </div>
-      {!paired || turn.sentAs === "edited" ? (
-        <p className="text-foreground-soft">
-          <span className="font-medium">
-            {turn.sentAs === "edited" ? "Edited prompt" : "Prompt"}
-          </span>{" "}
-          · {promptText(turn)}
+    <div className="group/message grid gap-0.5 text-(length:--text-small) leading-5">
+      {label ? (
+        <p className="text-xs text-foreground-soft">
+          <span className="font-semibold">{label}</span>{" "}
+          <time dateTime={at} className="tabular-nums">
+            {"· " + formatTime(at)}
+          </time>
         </p>
       ) : null}
-      {turn.answer ? <AssistantMarkdown content={turn.answer} /> : null}
-      {turn.status === "failed" ? (
-        <p className="text-destructive">Answer failed</p>
-      ) : null}
-      {turn.status === "cancelled" ? <p>Stopped before completion</p> : null}
-      {skipped && !turn.answer ? <p>No answer needed</p> : null}
+      <div className="flex items-start gap-1">
+        <p className="min-w-0">{text}</p>
+        {props.copy ? <CopyMessage text={text} kind="question" reveal /> : null}
+      </div>
     </div>
   );
 }
 
-function ExchangeCard({ entry }: { entry: Exchange }) {
+function Theirs(props: {
+  entry: Exchange;
+  previous: Exchange | undefined;
+  session: Session;
+}) {
+  const { entry, previous, session } = props;
   const first = entry.them[0];
-  const reply = entry.me[0];
+  if (!first) return null;
+  const name = speakerName(entry);
+  const text = spokenText(entry, name);
+  if (!answered(entry))
+    return (
+      <Said
+        copy
+        label={
+          goesOn(entry, previous)
+            ? null
+            : theySaid(name, hasInterviewer(session))
+        }
+        at={first.startedAt}
+        text={text}
+      />
+    );
   return (
-    <li className="grid min-w-0 gap-3 border-b border-(--surface-panel-border) py-4 first:pt-1 last:border-0">
-      {first ? (
-        <div className="grid gap-1">
-          <h3 className="flex items-center gap-2 text-xs font-semibold text-primary">
-            {first.speakerName &&
-            entry.them.every((line) => line.speakerName === first.speakerName)
-              ? first.speakerName + " said"
-              : "They said"}{" "}
-            <Time at={first.startedAt} />
-          </h3>
-          <p className="font-medium">
-            {entry.them
-              .map((l) =>
-                l.speakerName &&
-                entry.them.some(
-                  (line) => line.speakerName !== first.speakerName,
-                )
-                  ? l.speakerName + " · " + l.text
-                  : l.text,
-              )
-              .join(" ")}
-          </p>
-        </div>
-      ) : null}
+    <HeardQuestion
+      label={heardLabel({ speakerName: name }, hasInterviewer(session))}
+      at={first.startedAt}
+      text={text}
+      aside={<CopyMessage text={text} kind="question" reveal />}
+    />
+  );
+}
+
+/** The same speaker's next words, with nothing in between. */
+function goesOn(entry: Exchange, previous: Exchange | undefined) {
+  return (
+    !!previous?.them.length &&
+    !previous.me.length &&
+    !previous.ai.length &&
+    speakerName(previous) === speakerName(entry)
+  );
+}
+
+function ExchangeRow(props: {
+  entry: Exchange;
+  previous: Exchange | undefined;
+  session: Session;
+}) {
+  const { entry, previous, session } = props;
+  const mine = entry.me[0];
+  return (
+    <li
+      className={cn(
+        "grid min-w-0 scroll-mt-14 gap-3",
+        answered(entry)
+          ? "py-3 first:pt-0"
+          : goesOn(entry, previous) && "-mt-2",
+      )}
+    >
+      <Theirs entry={entry} previous={previous} session={session} />
       {entry.ai.map((turn) => (
-        <Response key={turn.id} turn={turn} paired={!!first} />
+        <TurnCard
+          key={turn.id}
+          review
+          turn={turn}
+          asked={!!entry.them.length && turn.sentAs !== "edited"}
+          interviewer={hasInterviewer(session)}
+        />
       ))}
-      {reply ? (
-        <div className="grid gap-1">
-          <h3 className="flex items-center gap-2 text-xs font-semibold">
-            You said <Time at={reply.startedAt} />
-          </h3>
-          <p>{entry.me.map((l) => l.text).join(" ")}</p>
-        </div>
+      {mine ? (
+        <Said
+          label="You said"
+          at={mine.startedAt}
+          text={entry.me.map((line) => line.text).join(" ")}
+        />
       ) : null}
     </li>
   );
 }
 
-const pageSize = 20;
-/** Independently paged answers and transcript cannot be safely zipped.
- * Only fetch the complete record on explicit timeline access for long calls. */
-export function InterviewTimeline({ record }: { record: LiveSessionRecord }) {
-  const { id, lineCount, turnCount } = record.session;
-  const complete =
-    record.lines.length >= lineCount && record.turns.length >= turnCount;
-  const [full, setFull] = useState<LiveSessionRecord | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [limit, setLimit] = useState(pageSize);
-  useEffect(() => {
-    if (complete || failed) return;
-    let active = true;
-    void window.nestor.liveAssistant.getSession(id).then(
-      (result) => {
-        if (!active) return;
-        if (result) setFull(result);
-        else setFailed(true);
-      },
-      () => {
-        if (active) setFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [id, complete, failed]);
-  const data = complete ? record : full;
-  const entries = useMemo(() => (data ? interviewTimeline(data) : []), [data]);
-  if (!data)
-    return failed ? (
-      <Button variant="outline" onClick={() => setFailed(false)}>
-        Retry loading timeline
-      </Button>
-    ) : (
-      <LoadingNote>Loading timeline…</LoadingNote>
-    );
-  if (!entries.length)
-    return (
-      <p className="text-sm text-muted-foreground">
-        No speech or AI replies were saved for this call.
-      </p>
-    );
+/** The whole call in the order it happened. */
+export function CallTimeline({ record }: { record: LiveSessionRecord }) {
+  const entries = useMemo(() => interviewTimeline(record), [record]);
   return (
-    <section aria-label="Interview timeline" className="grid gap-3">
-      <p className="text-xs text-muted-foreground">
-        Each exchange shows what you said after the other person started
-        speaking.
-      </p>
-      <ol className="grid min-w-0 text-sm leading-relaxed">
-        {entries.slice(0, limit).map((entry) => (
-          <ExchangeCard key={entry.id} entry={entry} />
-        ))}
-      </ol>
-      {entries.length > limit ? (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => setLimit((n) => n + pageSize)}
-        >
-          Show more exchanges
-        </Button>
-      ) : null}
-    </section>
+    <ol aria-label="Everything" className="grid min-w-0 gap-4">
+      {entries.map((entry, index) => (
+        <ExchangeRow
+          key={entry.id}
+          entry={entry}
+          previous={entries[index - 1]}
+          session={record.session}
+        />
+      ))}
+    </ol>
   );
 }

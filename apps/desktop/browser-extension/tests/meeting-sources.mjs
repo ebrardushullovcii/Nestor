@@ -48,13 +48,17 @@ export async function checkSources({
     await host.goto(url);
     const page = app === "Zoom" ? await zoomClient(host) : host;
     await page.evaluate(
-      ({ tile, share, pane, body }) => {
+      ({ tile, share, pane, body, muteLabel }) => {
         document.body.innerHTML =
           '<main style="position:absolute;top:0;left:0;width:100%;height:100%;background:#883322">' +
           "<div " +
           tile +
           ' data-participant-name="Asha" data-speaking="true">Asha</div>' +
-          '<div data-participant-id="b" data-muted="true" data-participant-name="Ben" data-hand-raised="true">Ben</div>' +
+          '<div data-participant-id="b" ' +
+          (muteLabel ? "" : 'data-muted="true" ') +
+          'data-participant-name="Ben">Ben' +
+          (muteLabel ? `<button aria-label="${muteLabel}"></button>` : "") +
+          "</div>" +
           '<button aria-label="Ben is presenting">Share</button>' +
           "<section " +
           pane +
@@ -65,14 +69,32 @@ export async function checkSources({
           share +
           '><video style="position:fixed;left:25%;width:640px;height:360px;top:25%" muted autoplay></video></div></main>';
       },
-      { tile, share, pane, body },
+      {
+        tile,
+        share,
+        pane,
+        body,
+        // What the real Meet says on a muted person's tile.
+        muteLabel: url.includes("meet.google.com")
+          ? "You can't unmute someone else"
+          : "",
+      },
     );
     assert.deepEqual(await discover(), { counts: { [app]: 1 } });
+    if (app === "Meet") {
+      // The same meeting twice is one meeting; another code is another.
+      const extra = await page.context().newPage();
+      await extra.goto(url + "?authuser=1");
+      assert.deepEqual(await discover(), { counts: { Meet: 1 } });
+      await extra.goto("https://meet.google.com/abc-defg-hij");
+      assert.deepEqual(await discover(), { counts: { Meet: 2 } });
+      await extra.close();
+      await page.bringToFront();
+    }
     packets.length = 0;
     await connect(false, app);
     const latest = () => packets.findLast((p) => p.type === "signals");
     await waitFor(() => latest()?.loading, app + " missing loading state");
-    assert.equal(latest().people, undefined);
     assert.equal(latest().chat, undefined);
     assert.equal(latest().presenter, "Ben");
     assert.ok(latest().labels.includes("Active speaker: Asha"));
@@ -80,19 +102,12 @@ export async function checkSources({
       ...settings,
       cropPresentation: true,
       meetingChat: true,
-      participants: true,
     };
     request(config);
     await waitFor(
-      () => latest()?.people?.length === 2,
-      app + " missing people",
+      () => latest()?.chat?.[0].text === "Sample code 312",
+      app + " missing chat",
     );
-    assert.equal(latest().chat[0].text, "Sample code 312");
-    assert.deepEqual(latest().people[1], {
-      name: "Ben",
-      muted: true,
-      hand: true,
-    });
     await assert.rejects(capture());
     await page.evaluate(async () => {
       const canvas = document.createElement("canvas");
@@ -122,11 +137,12 @@ export async function checkSources({
       await sender.setRemoteDescription(receiver.localDescription);
       window.paint = setInterval(() => ctx.fillRect(0, 0, 640, 360), 100);
     });
-    await waitFor(
-      () => latest()?.resolution === "640×360",
-      app + " no WebRTC frames",
-      8500,
-    );
+    const seesShare = () =>
+      capture().then(
+        () => true,
+        () => false,
+      );
+    await waitFor(seesShare, app + " no WebRTC frames", 8500);
     const jpeg = await capture();
     const result = await page.evaluate(async (data) => {
       const img = new Image();
@@ -148,7 +164,7 @@ export async function checkSources({
       );
     }
     if (app === "Meet")
-      await checkMeetStage({ page, latest, capture, waitFor });
+      await checkMeetStage({ page, latest, capture, seesShare, waitFor });
     const previousShare = latest().shareId;
     const t = Date.now();
     await page.evaluate(() => {
@@ -156,19 +172,16 @@ export async function checkSources({
         .querySelector("[data-speaking]")
         .removeAttribute("data-speaking");
       document
-        .querySelector("button")
+        .querySelector('button[aria-label$="presenting"]')
         .setAttribute("aria-label", "Asha is presenting");
       document.querySelector("[data-participant-id=b]").remove();
     });
-    await waitFor(
-      () => latest().presenter === "Asha" && latest().people.length === 1,
-      app + " missed handoff",
-    );
+    await waitFor(() => latest().presenter === "Asha", app + " missed handoff");
     const latency = Date.now() - t;
     assert.equal(latest().shareId, previousShare + 1);
     await page.evaluate(() =>
       document
-        .querySelector("button")
+        .querySelector('button[aria-label$="presenting"]')
         .setAttribute("aria-label", "You are sharing your screen"),
     );
     await waitFor(
@@ -182,13 +195,12 @@ export async function checkSources({
         waitFor,
         latest,
         capture,
-        request,
-        config,
+        seesShare,
       });
     if (app === "Zoom") await checkZoomSelf({ page, latest, waitFor });
     request(settings);
     await waitFor(
-      () => !latest()?.chat && !latest()?.people,
+      () => !latest()?.chat,
       app + " did not clear private options",
     );
     await page.evaluate((app) => {
@@ -223,9 +235,12 @@ async function checkLightMeeting({
   waitFor,
   latest,
   capture,
-  request,
-  config,
+  seesShare,
 }) {
+  const talking = () =>
+    latest()
+      .labels.find((label) => label.startsWith("Active speaker: "))
+      ?.slice(16);
   await page.evaluate(() => {
     const video = document.querySelector("video");
     document.body.innerHTML = `<div data-tid="stage-layout">
@@ -244,16 +259,10 @@ async function checkLightMeeting({
     document.querySelector('[data-tid="calling-stream"]').append(video);
   });
   await waitFor(
-    () => latest()?.presenter === "Guest" && latest()?.resolution === "640×360",
+    async () => latest()?.presenter === "Guest" && (await seesShare()),
     "Teams light share missing",
   );
-  assert.deepEqual(latest().people, [{ name: "Guest" }, { name: "Second" }]);
-  assert.equal(latest().borderName, undefined);
-  request({ ...config, visualSpeaker: true });
-  await waitFor(
-    () => latest().borderName === "Guest",
-    "Teams voice ring missed",
-  );
+  await waitFor(() => talking() === "Guest", "Teams voice ring missed");
   // The light client moves self into the same grid and reorders remote
   // streams. Only a named stream with its own voice indicator qualifies.
   await page.evaluate(() => {
@@ -261,12 +270,8 @@ async function checkLightMeeting({
     grid.prepend(document.querySelector('[data-tid="Second"]'));
     grid.append(document.querySelector('[data-tid="My Name"]'));
   });
-  await waitFor(
-    () => latest().people?.[0]?.name === "Second",
-    "Teams reorder missed",
-  );
-  assert.deepEqual(latest().people, [{ name: "Second" }, { name: "Guest" }]);
-  assert.equal(latest().borderName, "Guest");
+  await sleep(400);
+  assert.equal(talking(), "Guest");
   await page.evaluate(() =>
     document.querySelector('[data-tid="Second"] span').classList.add("ring"),
   );
@@ -274,31 +279,20 @@ async function checkLightMeeting({
     () => latest().mixed,
     "Overlapping rings attributed to one speaker",
   );
-  assert.deepEqual([...latest().activePair].sort(), ["Guest", "Second"]);
-  assert.equal(latest().borderName, undefined);
+  assert.equal(talking(), undefined);
   await page.evaluate(() =>
     document.querySelector('[data-tid="Guest"] span').classList.remove("ring"),
   );
-  await waitFor(
-    () => latest().borderName === "Second",
-    "Teams voice handoff missed",
-  );
+  await waitFor(() => talking() === "Second", "Teams voice handoff missed");
   await page.evaluate(() =>
     document.querySelector('[data-tid="Guest"]').remove(),
   );
-  await waitFor(
-    () => latest().people?.length === 1,
-    "Stale guest after leaving",
-  );
-  assert.equal(latest().borderName, "Second");
+  await sleep(400);
+  assert.equal(talking(), "Second");
   await page.evaluate(() =>
     document.querySelector(".ring").classList.remove("ring"),
   );
-  await waitFor(
-    () => !latest().borderName,
-    "Teams speaker stuck after silence",
-  );
-  assert.ok(!latest().labels.some((x) => x.startsWith("Active speaker")));
+  await waitFor(() => !talking(), "Teams speaker stuck after silence");
   const browser = await page.context().newCDPSession(page);
   const { windowId, bounds } = await browser.send("Browser.getWindowForTarget");
   await browser.send("Browser.setWindowBounds", {
@@ -338,7 +332,7 @@ async function checkLightMeeting({
 
 // Meet's presentation control sits beside the video, outside its ancestors.
 // A participant camera can be visible at the same time, even for the presenter.
-async function checkMeetStage({ page, latest, capture, waitFor }) {
+async function checkMeetStage({ page, latest, capture, seesShare, waitFor }) {
   await page.evaluate(() => {
     const video = document.querySelector("video");
     const tile = video.parentElement;
@@ -353,28 +347,28 @@ async function checkMeetStage({ page, latest, capture, waitFor }) {
       '<canvas width="360" height="240" style="position:fixed;top:0;left:0"></canvas>';
     document.querySelector("main").append(camera);
   });
-  await waitFor(() => !latest().resolution, "Meet used an unlabeled tile");
-  await assert.rejects(capture());
+  await waitFor(
+    async () => !(await seesShare()),
+    "Meet used an unlabeled tile",
+  );
   await page.evaluate(() =>
     document
       .querySelector('[data-tile-media-id="slides"]')
       .insertAdjacentHTML(
         "beforeend",
-        `<button hidden aria-label="Don't watch Ben's presentation"></button>`,
+        `<button hidden aria-label="Unpin Ben's presentation from your main screen"></button>`,
       ),
   );
-  await waitFor(
-    () => latest().resolution === "640×360",
-    "Meet remote share not identified",
-  );
-  assert.ok((await capture()).startsWith("/9j/"));
+  await waitFor(seesShare, "Meet remote share not identified");
   await page.evaluate(() =>
     document
       .querySelector('[data-tile-media-id="slides"] button')
       .setAttribute("aria-label", "Don’t watch Asha’s presentation"),
   );
-  await waitFor(() => !latest().resolution, "Meet used a stale presenter");
-  await assert.rejects(capture());
+  await waitFor(
+    async () => !(await seesShare()),
+    "Meet used a stale presenter",
+  );
   await page.evaluate(() => {
     const video = document.querySelector("video");
     video.hidden = true;
@@ -398,7 +392,7 @@ async function checkMeetStage({ page, latest, capture, waitFor }) {
     ).dataset.isPresentation = "true";
   });
   await waitFor(
-    () => latest().presenter === "Ben" && latest().resolution === "640×360",
+    async () => latest().presenter === "Ben" && (await seesShare()),
     "Meet did not resume the video after reconnecting",
   );
   assert.equal(latest().shareId, 3);
@@ -432,10 +426,9 @@ async function checkZoomSelf({ page, latest, waitFor }) {
         <div class="video-avatar__avatar-title">Taylor</div></div>`;
   });
   await waitFor(
-    () => latest().people?.length === 0,
+    () => !latest().labels.length,
     "Zoom counted self in solo room",
   );
-  assert.deepEqual(latest().labels, []);
   await page.evaluate(() => {
     document
       .querySelector("button")
@@ -452,11 +445,9 @@ async function checkZoomSelf({ page, latest, waitFor }) {
     );
   });
   await waitFor(
-    () => latest().people?.[0]?.name === "Taylor",
+    () => latest().labels.join() === "Active speaker: Taylor",
     "Zoom roster marker did not update",
   );
-  assert.deepEqual(latest().labels, ["Active speaker: Taylor"]);
-  assert.equal(latest().people.length, 1);
   await page.evaluate(() => {
     document.querySelector(".participants-li").remove();
     document.querySelector(".video-avatar__avatar").dataset.speaking = "false";
@@ -465,5 +456,4 @@ async function checkZoomSelf({ page, latest, waitFor }) {
     () => !latest().labels.length,
     "Zoom lost self after roster closed",
   );
-  assert.deepEqual(latest().people, [{ name: "Taylor" }]);
 }

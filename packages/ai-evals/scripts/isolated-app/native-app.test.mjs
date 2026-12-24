@@ -341,6 +341,7 @@ function patchedGuard(mode, authorized, profileKind = "unknown") {
             loadProviderFixture: () => null,
             installProviderTransport() {},
           },
+          "./speech-stand-in.cjs": { speechStandIn: (own) => own },
         })[id],
       process: {
         env: {

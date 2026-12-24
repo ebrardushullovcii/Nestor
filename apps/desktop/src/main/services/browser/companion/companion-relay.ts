@@ -22,6 +22,7 @@ import {
   type ProfileDescriptor,
 } from "./companion-profiles";
 import { CompanionConnection, isObject, type Params } from "./companion-rpc";
+import type { CompanionOffer } from "./companion-offer";
 import { serveCompanion } from "./companion-server";
 import type { CompanionStore } from "./companion-store";
 
@@ -40,6 +41,8 @@ interface EnsureAttempt {
   failed: boolean;
 }
 interface RelayOptions {
+  /** The person's own Nestor, which their browser extension looks for. */
+  readonly personal?: boolean;
   store: CompanionStore;
   preference: () => ExternalBrowserPreference;
   savePreference: (preference: ExternalBrowserPreference) => void;
@@ -49,7 +52,21 @@ interface RelayOptions {
   ensureTimeoutMs?: number;
   extensionAvailable?: () => boolean;
   expectedBuildInfo?: () => CompanionBuildInfo | null;
-  revealExtensionFolder?: () => Promise<CompanionLaunchResult>;
+  revealExtensionFolder?: () => CompanionLaunchResult;
+  /** Hands the open pairing to the extension; null when it closes. */
+  placeOffer?: (offer: CompanionOffer | null) => void;
+}
+
+/** A fault in what listens to the browser is not a fault of the connection. */
+function heard(listener: () => void) {
+  try {
+    listener();
+  } catch (error) {
+    console.error(
+      "[Companion] Couldn’t use a message from the browser.",
+      error,
+    );
+  }
 }
 
 export class CompanionRelay {
@@ -67,20 +84,6 @@ export class CompanionRelay {
       }
     | undefined;
 
-  // A Live Assistant session may be the first use of the lazy relay.
-  // Give an already open browser time to reconnect without launching one.
-  async waitForMeetingBrowser(signal: AbortSignal) {
-    const { pinnedBrowserId, connected } = this.getPinnedState();
-    if (pinnedBrowserId && !connected)
-      await this.waitForPinnedBrowser(
-        pinnedBrowserId,
-        Date.now() + STARTUP_RECONNECT_MS,
-        signal,
-      );
-    if (this.getPinnedState().pinnedBrowserId !== pinnedBrowserId)
-      throw new Error("The selected browser changed.");
-  }
-
   openMeeting(id: string, receive: (value: unknown) => void) {
     const { pinnedBrowserId, browserName } = this.getPinnedState();
     const connection = pinnedBrowserId && this.connections.get(pinnedBrowserId);
@@ -94,13 +97,15 @@ export class CompanionRelay {
       if (this.connections.get(pinnedBrowserId) === connection)
         void request({ type: "stop" }).catch(() => undefined);
     };
+    const tell = (value: unknown) => heard(() => receive(value));
     this.meeting = {
       id,
       connection,
-      receive,
+      receive: tell,
       end: () => {
         close();
-        receive({ type: "closed" });
+        // The whole line is gone, so the call opens a new one.
+        tell(null);
       },
     };
     return {
@@ -136,12 +141,16 @@ export class CompanionRelay {
     this.launchCooldownMs =
       options.launchCooldownMs ?? DEFAULT_LAUNCH_COOLDOWN_MS;
     this.ensureTimeoutMs = options.ensureTimeoutMs ?? DEFAULT_ENSURE_TIMEOUT_MS;
-    this.auth = new CompanionAuth(this.store, () => this.notify());
+    this.auth = new CompanionAuth(this.store, () => {
+      options.placeOffer?.(this.auth.offer);
+      this.notify();
+    });
   }
   async start() {
     this.server = await serveCompanion(
       () => !!this.auth.pairing,
       (socket, endpoint) => this.accept(socket, endpoint),
+      this.options.personal,
     );
     this.reconcilePinnedBrowser();
     const browserId = this.options.preference().pinnedBrowserId;
@@ -390,6 +399,7 @@ export class CompanionRelay {
     this.store.remove(id);
     this.unsupportedMethods.delete(id);
     this.launchCooldownUntil.delete(id);
+    this.connections.get(id)?.unpaired();
     this.disconnect(id);
     this.notifyConnectionWaiters(id);
     this.notify();
@@ -723,12 +733,12 @@ export class CompanionRelay {
       };
     return this.launch(descriptor, { ...input, background: false });
   }
-  async revealExtensionFolder(): Promise<CompanionLaunchResult> {
-    return (
+  revealExtensionFolder(): Promise<CompanionLaunchResult> {
+    return Promise.resolve(
       this.options.revealExtensionFolder?.() ?? {
         launched: false,
         detail: "The extension is unavailable.",
-      }
+      },
     );
   }
   /** Open a personal handoff without attaching a debugger or replaying Apply. */
@@ -892,7 +902,7 @@ export class CompanionRelay {
       }
     }
     for (const listener of this.listeners.get(id) ?? [])
-      listener(event, params);
+      heard(() => listener(event, params));
   }
   onStatusChanged(listener: (status: CompanionStatus) => void) {
     this.changes.add(listener);

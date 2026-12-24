@@ -1,70 +1,136 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
-import { BrowserWindow, type Rectangle } from "electron";
+import { BrowserWindow, type Rectangle, type Size } from "electron";
 import path from "node:path";
+import { hideFromShare } from "../window-protection";
+import { chosenFor, openedAt } from "./popup-place";
 
-const POPUP_ROUTE = "/live-assistant/popup";
-export function load(
+export type PopupKind = "chat" | "toolbar" | "settings" | "pinned";
+
+/** What tells the four popup windows apart. */
+const KINDS: Record<
+  PopupKind,
+  { title: string; route: string; page: "pin" | "popup"; minimum: Size }
+> = {
+  chat: {
+    title: "Live answers",
+    route: "",
+    page: "popup",
+    minimum: { width: 320, height: 340 },
+  },
+  toolbar: {
+    title: "Call controls",
+    route: "/toolbar",
+    page: "popup",
+    minimum: { width: 46, height: 240 },
+  },
+  settings: {
+    title: "Popup settings",
+    route: "/settings",
+    page: "popup",
+    minimum: { width: 280, height: 240 },
+  },
+  pinned: {
+    title: "Pinned reference",
+    route: "/pinned",
+    page: "pin",
+    minimum: { width: 260, height: 150 },
+  },
+};
+const sizedByHand = (kind: PopupKind) => kind === "chat" || kind === "pinned";
+
+function load(
   window: BrowserWindow,
   currentDir: string,
-  kind: boolean | "toolbar",
-): void {
-  const pinned = kind === true;
+  kind: PopupKind,
+): Promise<void> {
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
-  const hash =
-    kind === "toolbar"
-      ? POPUP_ROUTE + "/toolbar"
-      : pinned
-        ? POPUP_ROUTE + "/pinned"
-        : POPUP_ROUTE;
-  const page = pinned ? "pin.html" : "popup.html";
-  const loaded = rendererUrl
-    ? window.loadURL(`${new URL(page, rendererUrl).href}#${hash}`)
-    : window.loadFile(path.join(currentDir, "../renderer", page), {
-        hash,
-      });
-  void loaded.catch(() => {
-    if (!window.isDestroyed()) window.destroy();
+  const { route, page } = KINDS[kind];
+  const hash = "/live-assistant/popup" + route;
+  const file = page + ".html";
+  return rendererUrl
+    ? window.loadURL(`${new URL(file, rendererUrl).href}#${hash}`)
+    : window.loadFile(path.join(currentDir, "../renderer", file), { hash });
+}
+
+/** Failing again this soon, it would only fail once more. */
+const FAILED_AGAIN_MS = 10_000;
+
+/**
+ * A page that crashes or doesn't load is loaded again in its own window, so it
+ * is back in the same place. The controls and the settings only close: the
+ * popup has them too.
+ */
+export function keepPage(
+  window: BrowserWindow,
+  currentDir: string,
+  { kind, gaveUp }: { kind: PopupKind; gaveUp: () => void },
+) {
+  let failedAt = 0;
+  let loading = 0;
+  function show() {
+    const mine = ++loading;
+    // A crash while loading ends that loading too, and counts once.
+    void load(window, currentDir, kind).catch(() => {
+      if (mine === loading) failed();
+    });
+  }
+  function failed() {
+    if (window.isDestroyed()) return;
+    const again = Date.now() - failedAt < FAILED_AGAIN_MS;
+    failedAt = Date.now();
+    if (sizedByHand(kind) && !again) return show();
+    window.destroy();
+    if (again) gaveUp();
+  }
+  window.webContents.on("render-process-gone", (_event, { reason }) => {
+    if (reason !== "clean-exit") failed();
   });
+  show();
 }
 
 /**
- * `onTop` popups on macOS are panels: a normal window stays on its own desktop
- * and never appears over a full-screen meeting. Panels can't be turned back
- * into windows, so the setting applies to popups opened after it changes.
+ * Windows 11 draws a line and round corners of its own around a frame, a few
+ * pixels off the page's at 125 and 150 %. So there the window has none, and the
+ * page draws its edge alone (`own-edge`). Without that frame Windows can't snap
+ * or fill the screen with it either; the page has its own grips to resize it.
+ */
+const EDGE =
+  process.platform === "win32" ? { transparent: true, thickFrame: false } : {};
+
+/**
+ * On macOS popups are panels: a normal window stays on its own desktop and
+ * never appears over a full-screen meeting.
  */
 export function createWindow(
   currentDir: string,
   bounds: Rectangle,
-  { kind, onTop }: { kind: boolean | "toolbar"; onTop: boolean },
+  {
+    kind,
+    chosen = bounds,
+  }: { kind: PopupKind; chosen?: Rectangle | undefined },
 ): BrowserWindow {
-  const pinned = kind === true;
-  const toolbar = kind === "toolbar";
+  const { title, page, minimum } = KINDS[kind];
   const window = new BrowserWindow({
     ...bounds,
-    title: toolbar
-      ? "Call controls"
-      : pinned
-        ? "Pinned reference"
-        : "Live answers",
-    minWidth: toolbar ? 52 : pinned ? 260 : 320,
-    minHeight: toolbar ? 340 : pinned ? 150 : 340,
+    title,
+    minWidth: minimum.width,
+    minHeight: minimum.height,
     show: false,
     frame: false,
-    resizable: !toolbar,
+    resizable: sizedByHand(kind),
     fullscreenable: false,
+    maximizable: false,
     skipTaskbar: true,
-    ...(onTop && process.platform === "darwin" ? { type: "panel" } : {}),
+    ...EDGE,
+    ...(process.platform === "darwin" ? { type: "panel" } : {}),
     webPreferences: {
-      preload: path.join(
-        currentDir,
-        "../preload",
-        pinned ? "pin.cjs" : "popup.cjs",
-      ),
+      preload: path.join(currentDir, "../preload", page + ".cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
+  openedAt(window, bounds, chosen);
   window.removeMenu();
   return window;
 }
@@ -78,7 +144,13 @@ export function rememberBounds(
     if (!timer) return;
     clearTimeout(timer);
     timer = undefined;
-    if (!window.isDestroyed()) onBounds(window.getBounds());
+    if (window.isDestroyed()) return;
+    try {
+      onBounds(chosenFor(window));
+    } catch (error) {
+      // Its place is not worth stopping a call, or the end of one.
+      console.error("[Popup] Couldn’t save where it is.", error);
+    }
   };
   const save = () => {
     clearTimeout(timer);
@@ -95,6 +167,10 @@ export function applyTo(
   settings: LiveAssistantSettings["popup"],
 ) {
   if (window.isDestroyed()) return;
-  window.setAlwaysOnTop(settings.alwaysOnTop, "screen-saver");
-  window.setContentProtection(settings.hideFromScreenShare);
+  // On a Mac, above a full-screen meeting but under menus, Nestor's own included.
+  window.setAlwaysOnTop(
+    true,
+    process.platform === "darwin" ? "status" : "screen-saver",
+  );
+  hideFromShare(window, settings.hideFromScreenShare);
 }

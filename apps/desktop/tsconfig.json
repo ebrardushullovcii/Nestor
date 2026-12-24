@@ -20,5 +20,6 @@
     },
     "types": ["node", "vite/client"]
   },
-  "include": ["electron.vite.config.ts", "src/**/*"]
+  "include": ["electron.vite.config.ts", "src/**/*"],
+  "exclude": ["src/preload/windows"]
 }

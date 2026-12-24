@@ -14,6 +14,7 @@ import {
   proofMatches,
   tokenChallenge,
 } from "./companion-crypto";
+import type { CompanionOffer } from "./companion-offer";
 import type { CompanionStore } from "./companion-store";
 
 type Message = Record<string, unknown>;
@@ -76,6 +77,16 @@ export class CompanionAuth {
 
   get pairing() {
     return this.pending?.session ?? null;
+  }
+
+  /** The open pairing as the extension reads it from its folder. */
+  get offer(): CompanionOffer | null {
+    if (!this.pending) return null;
+    const { session, profile } = this.pending;
+    return {
+      code: session.code,
+      ...(profile ? { browserFamily: profile.family } : {}),
+    };
   }
 
   async start(profile: DetectedExternalBrowserProfile | null) {

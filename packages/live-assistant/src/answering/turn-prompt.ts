@@ -4,6 +4,7 @@ import {
   type LiveAnswerAction,
   type LiveImageInput,
   type LiveSession,
+  type LiveSightProblem,
   type LiveTurn,
   type LiveTurnTrigger,
 } from "@nestor/contracts";
@@ -16,9 +17,21 @@ import type { createCallHistory } from "./call-history";
 export type CallHistory = ReturnType<typeof createCallHistory>;
 
 export interface AnswerAsk {
+  /** They see it already, and its answer keeps that id. */
+  readonly id?: string | undefined;
+  /** About the answer with this place in the call. Newer ones are left alone. */
+  readonly about?: number | undefined;
   readonly revision?: LiveAnswerAction;
   readonly reference?: string;
-  readonly windowImage?: boolean;
+  readonly windowImage?: boolean | undefined;
+  /** They asked about the screen and no picture could be taken: why not. */
+  readonly missingPicture?: LiveSightProblem;
+  /** The model may ask for a picture of their screen instead of guessing. */
+  readonly mayLook?: boolean;
+  /** Not plainly a question, so the model may still say it needs no answer. */
+  readonly mayDecline?: boolean;
+  /** They added to the question before it, which was answered already. */
+  readonly update?: boolean | undefined;
   readonly utteranceId?: string | undefined;
   readonly trigger: LiveTurnTrigger;
   readonly question: string;
@@ -35,6 +48,8 @@ export interface TurnRun {
   readonly ask: AnswerAsk;
   readonly model: LiveAnswerModel;
   readonly session: LiveSession;
+  /** When the person began to wait for it, if that was before it was asked. */
+  readonly since?: number | undefined;
 }
 
 /**
@@ -52,9 +67,9 @@ function promptFor(
   const read = services.store.readTail(run.turn.sessionId, {
     ...scope,
     ...READ_LIMIT,
-    completedOnly: true,
+    answered: true,
   });
-  const turns = read.turns.filter((turn) => turn.answer.length > 0);
+  const turns = answersBefore(run, read.turns);
   const limits = LIVE_ANSWER_WINDOW.forModel(
     (run.model.contextWindowTokens ?? 128_000) * deps.share,
   );
@@ -94,8 +109,23 @@ function promptFor(
     lines: sent.rest,
     trigger: run.ask.trigger,
     question: run.ask.question,
+    missingImage: !!run.ask.missingPicture,
+    update: run.ask.update,
+    mayLook: run.ask.mayLook,
+    mayDecline: run.ask.mayDecline,
     images: run.ask.images,
   });
+}
+
+/** One that was stopped counts too, unless its question was asked again since. */
+function answersBefore({ turn, ask }: TurnRun, turns: readonly LiveTurn[]) {
+  const before = turns.filter(
+    ({ id, answer }) => answer.length > 0 && id !== turn.id,
+  );
+  const again = ({ question, seq }: LiveTurn) =>
+    ask.question.includes(question) ||
+    before.some((next) => next.seq > seq && next.question.includes(question));
+  return before.filter((one) => one.status === "done" || !again(one));
 }
 
 type AnswerRequest = Parameters<LiveAnswerModel["answer"]>[0];
@@ -109,6 +139,7 @@ export function requestAnswer(
     history: CallHistory;
     signal: AbortSignal;
     onText: AnswerRequest["onText"];
+    again: () => boolean;
   },
 ) {
   return answerFitting(
@@ -118,7 +149,8 @@ export function requestAnswer(
         ...promptFor(services, run, { ...io, share }),
         signal: io.signal,
         onText: io.onText,
+        again: io.again,
       }),
-    io.signal,
+    io,
   );
 }

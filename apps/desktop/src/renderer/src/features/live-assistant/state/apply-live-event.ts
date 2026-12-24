@@ -2,24 +2,33 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
-  type LiveLaneState,
+  type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
 } from "@nestor/contracts";
+import {
+  asking,
+  problemAfter,
+  toProblem,
+  withStatus,
+  type CallProblem,
+} from "./call-problem";
+import { renameLines } from "./rename-lines";
 
-/** What a window shows: main's state plus each lane's latest report. */
+/** What a window shows: main's state and what only this window keeps. */
 export interface LiveViewState extends LiveAssistantState {
   readonly windowHidden?: boolean;
-  readonly screenshotError?: string | null;
+  readonly problem: CallProblem | null;
+  /** The last picture added to this window's chat box; a new object each time. */
+  readonly draftImage?: LiveImageInput;
   readonly captionSpeaker?: string | null | undefined;
   readonly captions: Partial<Record<LiveSpeaker, string>>;
-  readonly lanes: Readonly<Partial<Record<LiveSpeaker, LiveLaneState>>>;
   /** Bumps when the list of past calls changed. */
   readonly historyVersion: number;
 }
 
 export function initialViewState(state: LiveAssistantState): LiveViewState {
-  return { ...state, captions: {}, lanes: {}, historyVersion: 0 };
+  return { ...state, problem: null, captions: {}, historyVersion: 0 };
 }
 
 const keepLast = <T>(items: readonly T[], limit: number) =>
@@ -40,7 +49,9 @@ function appendDelta(
   text: string,
 ): readonly LiveTurn[] {
   return turns.map((turn) =>
-    turn.id === turnId ? { ...turn, answer: turn.answer + text } : turn,
+    turn.id === turnId
+      ? { ...turn, answer: turn.answer + text, quiet: false }
+      : turn,
   );
 }
 
@@ -54,9 +65,8 @@ type Handlers = {
 const inCall = (state: LiveViewState, sessionId: string) =>
   sessionId === state.session?.id;
 
-function unavailable(meeting: NonNullable<LiveViewState["meeting"]>) {
-  return meeting.disconnected || meeting.detail || meeting.mixed;
-}
+const unavailable = (meeting: NonNullable<LiveViewState["meeting"]>) =>
+  meeting.blocked || meeting.mixed;
 
 // Silence often precedes the final caption. A conflicting name or overlap
 // invalidates attribution for this draft, without changing the saved line.
@@ -81,10 +91,6 @@ const HANDLERS: Handlers = {
     inCall(state, event.sessionId)
       ? { ...state, checklists: event.checklists }
       : state,
-  "pending-question": (state, event) => ({
-    ...state,
-    pendingQuestion: event.text,
-  }),
   "meeting-options": (state, event) => ({
     ...state,
     meetingOptions: event.options,
@@ -92,6 +98,7 @@ const HANDLERS: Handlers = {
   meeting: (state, { meeting }) => ({
     ...state,
     meeting,
+    problem: problemAfter(state, { meeting }),
     captionSpeaker: state.captions.them
       ? draftSpeaker(state, meeting)
       : undefined,
@@ -104,16 +111,22 @@ const HANDLERS: Handlers = {
     ...state,
     windowHidden: event.hidden,
   }),
-  "screenshot-error": (state, event) => ({
-    ...state,
-    screenshotError: event.message,
-  }),
+  problem: (state, event) => ({ ...state, problem: toProblem(event) }),
+  "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
   layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
-  toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
-  "question-preview": (state, event) => ({
+  ending: (state, event) => ({ ...state, ending: event.ending }),
+  "speech-model": (state, event) => ({
     ...state,
-    questionPreview: event.text,
+    speechDownload: event.download,
   }),
+  access: (state, { access }) => ({ ...state, access }),
+  popup: (state, { shown, pinned }) => ({
+    ...state,
+    popupShown: shown,
+    pinned,
+  }),
+  toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
+  "current-question": (state, { question }) => asking(state, question),
   draft: (state, event) =>
     inCall(state, event.draft.sessionId)
       ? { ...state, draft: event.draft }
@@ -146,7 +159,7 @@ const HANDLERS: Handlers = {
         ? state.captionSpeaker
         : null,
   }),
-  status: (state, event) => ({ ...state, status: event.status }),
+  status: (state, event) => withStatus(state, event.status),
   session: (state, event) =>
     event.session !== null && inCall(state, event.session.id)
       ? {
@@ -154,22 +167,20 @@ const HANDLERS: Handlers = {
           session: event.session,
           captions: {},
           captionSpeaker: undefined,
-          lanes: {},
         }
       : {
           ...state,
           session: event.session,
           checklists: {},
-          screenshotError: null,
+          problem: null,
           meeting: null,
           answerContext: null,
           draft: null,
-          questionPreview: "",
-          pendingQuestion: "",
+          currentQuestion: null,
+          coming: [],
           lines: [],
           turns: [],
           suggestions: [],
-          lanes: {},
           captions: {},
           captionSpeaker: undefined,
         },
@@ -192,19 +203,21 @@ const HANDLERS: Handlers = {
       : state,
   turn: (state, event) =>
     inCall(state, event.turn.sessionId)
-      ? { ...state, turns: upsertTurn(state.turns, event.turn) }
+      ? {
+          ...state,
+          turns: upsertTurn(state.turns, event.turn),
+          problem: problemAfter(state, { turnId: event.turn.id }),
+        }
       : state,
   "turn-delta": (state, event) => ({
     ...state,
     turns: appendDelta(state.turns, event.turnId, event.text),
   }),
-  lane: (state, event) => ({
-    ...state,
-    lanes: { ...state.lanes, [event.lane.speaker]: event.lane },
-  }),
-  suggestions: (state, event) => ({
-    ...state,
-    suggestions: event.suggestions,
+  sound: (state, event) => ({ ...state, sound: event.sound }),
+  suggestions: (state, { suggestions, question, coming }) => ({
+    ...asking(state, question),
+    suggestions,
+    coming,
   }),
   history: (state) => ({ ...state, historyVersion: state.historyVersion + 1 }),
 };
@@ -219,18 +232,4 @@ export function applyLiveEvent(
     event: LiveAssistantEvent,
   ) => LiveViewState;
   return handle(state, event);
-}
-
-export function renameLines(
-  lines: LiveAssistantState["lines"],
-  id: string,
-  name: string,
-) {
-  return lines.map((line) => {
-    if (line.id !== id) return line;
-    const next = { ...line };
-    if (name) next.speakerName = name;
-    else delete next.speakerName;
-    return next;
-  });
 }

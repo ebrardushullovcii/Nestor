@@ -6,10 +6,14 @@ import {
   type CompanionLaunchResult,
 } from "@nestor/contracts";
 import { createPreferencesStore } from "@nestor/db/job-store";
-import { resolveDesktopUserDataDirectory } from "../../../setup/user-data-directory";
+import {
+  getConfiguredDesktopUserDataDirectory,
+  resolveDesktopUserDataDirectory,
+} from "../../../setup/user-data-directory";
 import { getJobStore } from "../../job-store";
 import { readCompanionBuildInfoFromCandidates } from "./companion-build-info";
 import { syncStableExtensionFolder } from "./companion-extension-sync";
+import { placeOffer } from "./companion-offer";
 import { CompanionRelay } from "./companion-relay";
 import { CompanionStore } from "./companion-store";
 import { detectBrowserProfiles } from "./companion-profiles";
@@ -43,15 +47,17 @@ function expectedExtensionBuildInfo() {
   );
 }
 
-export async function revealExtensionFolder(): Promise<CompanionLaunchResult> {
+export function revealExtensionFolder(): CompanionLaunchResult {
   if (!extensionAvailable())
     return {
       launched: false,
       detail: "The browser extension has not been built yet.",
     };
   try {
-    if (!(await shell.openPath(stableExtensionFolder())))
-      return { launched: true, detail: "Opened the Nestor Companion folder." };
+    // Highlighted in its parent, ready to be dragged onto the browser's
+    // Extensions page. The parent is in a folder macOS hides.
+    shell.showItemInFolder(stableExtensionFolder());
+    return { launched: true, detail: "Opened the Nestor Companion folder." };
   } catch {
     /* Shell errors can include local paths. */
   }
@@ -63,7 +69,12 @@ export async function revealExtensionFolder(): Promise<CompanionLaunchResult> {
 
 export async function startDesktopCompanion() {
   const userDataDir = resolveDesktopUserDataDirectory(app);
-  syncStableExtensionFolder(bundledExtensionFolder(), userDataDir);
+  const { directory, usedFallback } = syncStableExtensionFolder(
+    bundledExtensionFolder(),
+    userDataDir,
+  );
+  // One left by a Nestor that was closed while pairing no longer works.
+  if (!usedFallback) placeOffer(directory, null);
   const jobs = getJobStore();
   const { settings } = createPreferencesStore(jobs);
   const read = () =>
@@ -73,6 +84,8 @@ export async function startDesktopCompanion() {
   let current = read();
   const relay = await new CompanionRelay({
     store: new CompanionStore(userDataDir, safeStorage),
+    // A data folder of its own means a test or a copy, which no browser knows.
+    personal: !getConfiguredDesktopUserDataDirectory(),
     preference: () => current,
     savePreference: (pref) => {
       settings.patch({
@@ -91,6 +104,9 @@ export async function startDesktopCompanion() {
     extensionAvailable,
     expectedBuildInfo: expectedExtensionBuildInfo,
     revealExtensionFolder,
+    ...(usedFallback
+      ? {}
+      : { placeOffer: (offer) => placeOffer(directory, offer) }),
   }).start();
   const unsubscribe = jobs.onChange((change) => {
     if (change.cause !== "settings") return;

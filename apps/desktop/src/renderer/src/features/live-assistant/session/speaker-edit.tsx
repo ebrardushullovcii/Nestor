@@ -1,3 +1,4 @@
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { useState } from "react";
 import type { LiveTranscriptLine } from "@nestor/contracts";
 import { Input } from "@renderer/components/ui/input";
@@ -8,20 +9,26 @@ import { Pencil } from "lucide-react";
 /** A 24px target that keeps the speaker line at its 20px height. */
 function EditButton(props: { label: string; onClick: () => void }) {
   return (
-    <Button
-      size="icon-xs"
-      variant="ghost"
-      title="Correct speaker"
-      aria-label={props.label}
-      className="-my-0.5 text-muted-foreground"
-      onClick={props.onClick}
-    >
-      <Pencil />
-    </Button>
+    <HintTip content="Correct the speaker">
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={props.label}
+        className="-my-0.5 text-muted-foreground"
+        onClick={props.onClick}
+      >
+        <Pencil />
+      </Button>
+    </HintTip>
   );
 }
 
-export function SpeakerEdit({ line }: { line: LiveTranscriptLine }) {
+export function SpeakerEdit(props: {
+  line: LiveTranscriptLine;
+  /** What stands there without a name. */
+  other: string;
+}) {
+  const { line, other } = props;
   const [name, change] = useState<string>();
   const [error, fail] = useState(false);
   const [busy, pending] = useState(false);
@@ -72,12 +79,12 @@ export function SpeakerEdit({ line }: { line: LiveTranscriptLine }) {
               aria-label="Speaker name"
               maxLength={70}
               value={name}
-              placeholder="Them"
+              placeholder={other}
               onChange={(e) => change(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              Only this line changes. Clear the name to show Them. Regenerate
-              any earlier summary to update it.
+              Only this line changes. Clear the name to show “{other}”.
+              Regenerate any earlier summary to update it.
             </p>
             {error ? (
               <p role="alert">Couldn’t save the speaker. Try a shorter name.</p>

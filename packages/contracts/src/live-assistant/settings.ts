@@ -69,6 +69,13 @@ export const LiveModelSettingsSchema = z.object({
 });
 export type LiveModelSettings = z.infer<typeof LiveModelSettingsSchema>;
 
+/** Development only: the model and effort the local proxy override runs. */
+export const LiveLocalModelSchema = LiveModelSettingsSchema.pick({
+  model: true,
+  reasoningEffort: true,
+}).required();
+export type LiveLocalModel = z.infer<typeof LiveLocalModelSchema>;
+
 /** A model the person can switch answers to, from the models.dev catalog or their custom endpoint. */
 export interface LiveModelChoice {
   readonly providerId: LiveModelSettings["providerId"];
@@ -98,13 +105,12 @@ export interface LiveProviderStatus {
   readonly maskedKey: string | null;
   /** Set by an environment variable, so it cannot be removed here. */
   readonly fromEnvironment: boolean;
-  /** Models the catalog lists for it. */
-  readonly models: number;
 }
 
 export const LiveConnectProviderSchema = z.object({
   providerId: z.string().min(1).max(64),
-  apiKey: z.string().trim().min(1).max(4096),
+  /** Left out to use the key that is already saved. */
+  apiKey: z.string().trim().min(1).max(4096).optional(),
 });
 export type LiveConnectProvider = z.infer<typeof LiveConnectProviderSchema>;
 
@@ -117,37 +123,33 @@ const AnswerSettingsSchema = LiveModelSettingsSchema.extend({
   instructions: z.string().max(4_000).default(""),
 });
 
-export const LiveWindowChoiceSchema = z.object({
-  id: z.string().min(1),
-  include: z.boolean(),
-});
-export type LiveWindowChoice = z.infer<typeof LiveWindowChoiceSchema>;
-export const LIVE_DEFAULT_PAUSE_MS = 500;
-/** The pause is measured in captured audio, independently of transcription speed. */
 const QuestionSettingsSchema = z.object({
-  /** suggest: offer it to send, edit or dismiss; automatic: answer at once; manual: neither. */
+  /** One choice for spoken and on-screen questions. suggest: offer it to send, edit or dismiss; automatic: answer at once; manual: only when asked. */
   mode: z.enum(["suggest", "automatic", "manual"]).default("suggest"),
-  joinFollowUps: z.boolean().default(true),
-  smart: z.boolean().default(false),
-  visuals: z.enum(["manual", "suggest", "automatic"]).default("manual"),
-  followShare: z.boolean().default(false),
-  checkViews: z.boolean().default(false),
-  participants: z.boolean().default(false),
+  /** A picture of the connected meeting goes with questions about the screen. */
+  screenQuestions: z.boolean().default(true),
   meetingChat: z.boolean().default(false),
   cropPresentation: z.boolean().default(false),
-  discoverMeetings: z.boolean().default(false),
-  captionNames: z.boolean().default(false),
-  visualSpeaker: z.boolean().default(false),
   speakerNames: z.boolean().default(false),
-  recoverOverlap: z.boolean().default(false),
-  waitForPauseMs: z
-    .number()
-    .int()
-    .min(200)
-    .max(30_000)
-    .default(LIVE_DEFAULT_PAUSE_MS),
-  maxSuggestions: z.number().int().min(1).max(10).default(3),
 });
+
+/**
+ * Settings saved when on-screen questions had a mode of their own. Nobody
+ * starts sending more than they chose: pictures go only where they were as
+ * automatic as the one mode would now make them.
+ */
+function oneAnswerMode(saved: unknown): unknown {
+  if (!saved || typeof saved !== "object" || "screenQuestions" in saved)
+    return saved;
+  if (!("visuals" in saved)) return saved;
+  const spoken = "mode" in saved ? saved.mode : "suggest";
+  return {
+    ...saved,
+    screenQuestions:
+      saved.visuals === "automatic" ||
+      (saved.visuals === "suggest" && spoken !== "automatic"),
+  };
+}
 
 const HotkeySettingsSchema = z.object({
   answer_now: AcceleratorSchema.default("Alt+Shift+A"),
@@ -159,22 +161,27 @@ const HotkeySettingsSchema = z.object({
   dismiss_suggestion: AcceleratorSchema.default("Alt+Shift+D"),
 });
 
+/** The person decides how much they see. This only keeps the popup findable. */
+export const LIVE_MIN_OPACITY = 10;
 const PopupSettingsSchema = z.object({
-  dimOpacity: z.number().int().min(20).max(100).default(42),
-  autoDim: z.boolean().default(false),
-  groupPins: z.boolean().default(true),
-  keepPinsAfterCall: z.boolean().default(false),
+  /** Always applies, also to the window in use. */
+  opacity: z.number().int().min(LIVE_MIN_OPACITY).max(100).default(85),
   showOnStart: z.boolean().default(true),
-  alwaysOnTop: z.boolean().default(true),
   /** Best effort only. Some screen recorders ignore content protection. */
   hideFromScreenShare: z.boolean().default(true),
   bounds: BoundsSchema.nullable().default(null),
 });
 
-const SpeechContextSchema = z.object({
-  interviews: z.boolean().default(false),
-  general: z.boolean().default(true),
+/**
+ * What someone chose before one switch covered every call and unclear questions
+ * were always checked. It holds until they answered the question about that.
+ */
+const EarlierSpeechSchema = z.object({
+  interviews: z.boolean(),
+  general: z.boolean(),
+  checkUnclear: z.boolean(),
 });
+export type LiveEarlierSpeech = z.infer<typeof EarlierSpeechSchema>;
 
 const InterviewToolsSchema = z.object({
   vocabulary: z
@@ -202,7 +209,6 @@ const InterviewToolsSchema = z.object({
     .max(50)
     .default([]),
   closingQuestions: z.boolean().default(true),
-  trackParts: z.boolean().default(true),
   /** System notifications an hour and 15 minutes before a scheduled round. */
   reminders: z.boolean().default(true),
 });
@@ -210,17 +216,17 @@ const InterviewToolsSchema = z.object({
 export const LiveAssistantSettingsSchema = z.object({
   /** The one-time disclosure: audio transcribed here, text sent to the AI provider. */
   acknowledgedAt: IsoDateTimeSchema.nullable().default(null),
+  /** When this computer was first asked for the call's sound or a picture of it. A Mac doesn't tell "refused" from "never asked". */
+  soundAskedAt: IsoDateTimeSchema.nullable().default(null),
   autoSummary: z.boolean().default(false),
-  autoCompact: z.boolean().default(true),
   interviewTools: InterviewToolsSchema.default({}),
-  speechContext: SpeechContextSchema.default({}),
-  autoBrief: z.boolean().default(false),
-  autoCompany: z.boolean().default(false),
+  /** Live answers can also use what the person says themselves. */
+  ownSpeech: z.union([z.boolean(), EarlierSpeechSchema]).default(true),
   autoRoles: z.boolean().default(false),
   autoCompare: z.boolean().default(false),
   capture: CaptureSettingsSchema.default({}),
   answer: AnswerSettingsSchema.default({}),
-  questions: QuestionSettingsSchema.default({}),
+  questions: z.preprocess(oneAnswerMode, QuestionSettingsSchema).default({}),
   hotkeys: HotkeySettingsSchema.default({}),
   popup: PopupSettingsSchema.default({}),
 });
@@ -230,12 +236,10 @@ export type LiveAssistantSettings = z.infer<typeof LiveAssistantSettingsSchema>;
 export const LiveAssistantSettingsPatchSchema = z
   .object({
     acknowledgedAt: IsoDateTimeSchema.nullable(),
+    soundAskedAt: IsoDateTimeSchema.nullable(),
     autoSummary: z.boolean(),
-    autoCompact: z.boolean(),
     interviewTools: InterviewToolsSchema.partial(),
-    speechContext: SpeechContextSchema.partial(),
-    autoBrief: z.boolean(),
-    autoCompany: z.boolean(),
+    ownSpeech: z.boolean(),
     autoRoles: z.boolean(),
     autoCompare: z.boolean(),
     capture: CaptureSettingsSchema.partial(),

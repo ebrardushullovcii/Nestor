@@ -1,9 +1,12 @@
+import { plainFailure } from "../plain-failure";
 import type {
   LiveInterviewBrief,
   LiveJobFacts,
+  LiveJobLink,
   LiveOpening,
 } from "@nestor/contracts";
 
+import { untilStopped } from "../answering/until-stopped";
 import { isoAt, type LiveServices } from "../live-services";
 
 export interface JobPreparation {
@@ -12,6 +15,31 @@ export interface JobPreparation {
   openings: (
     signal: AbortSignal,
   ) => Promise<{ roles: LiveOpening[]; source: string; partial: boolean }>;
+}
+
+/** The same as long as neither the job nor its posting changed. */
+export const postingKey = ({ facts, posting }: JobPreparation) =>
+  JSON.stringify([facts.job, facts.url, posting]);
+
+/** A call without a linked job: the person's notes are all there is to go on. */
+export function withoutJob(chat: LiveJobLink): JobPreparation {
+  return {
+    facts: {
+      job: chat,
+      location: "",
+      pay: null,
+      url: null,
+      postedAt: null,
+      submittedAt: null,
+      team: "",
+      overview: "",
+      skills: [],
+      board: null,
+      source: "",
+    },
+    posting: "",
+    openings: () => Promise.reject(new Error("Link a job to find roles.")),
+  };
 }
 type Update = Partial<LiveInterviewBrief>;
 type Publish = (patch: Update) => void;
@@ -25,10 +53,10 @@ export function worker(publish: Publish, kind: "model" | "board") {
       const { signal } = pending;
       publish(start);
       try {
-        const result = await work(signal);
+        const result = await untilStopped(signal, work(signal));
         if (!signal.aborted) publish(result);
       } catch (reason) {
-        const error = reason instanceof Error ? reason.message : String(reason);
+        const error = plainFailure(reason);
         if (!signal.aborted)
           publish(
             kind === "model"

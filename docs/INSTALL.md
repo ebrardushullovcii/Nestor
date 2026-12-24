@@ -35,4 +35,4 @@ On startup and whenever you click **Open extension folder** in Nestor, the app a
 - **macOS:** `~/Library/Application Support/Nestor/browser-extension`
 - **Windows:** `%APPDATA%\Nestor\browser-extension`
 
-Point Chrome's **Load unpacked** dialog at that folder once. After upgrading or reinstalling Nestor, restart Nestor (which refreshes `<userData>/browser-extension` automatically when the build ID changes) and click **Reload** on the extension in `chrome://extensions`.
+Turn on Developer mode in `chrome://extensions` and drag that folder onto the page once, or point **Load unpacked** at it. Leave Developer mode on. After upgrading or reinstalling Nestor, restart Nestor (which refreshes `<userData>/browser-extension` automatically when the build ID changes). The extension loads the new files by itself. Versions before 0.3.3 need one click on **Reload** in `chrome://extensions`.

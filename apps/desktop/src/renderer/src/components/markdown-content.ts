@@ -1,11 +1,16 @@
+import { emphasis } from "./markdown-emphasis";
+
 type MarkdownBlock =
   | { type: "paragraph"; content: string }
   | { type: "heading"; content: string; level: number }
   | { type: "unordered-list"; items: string[] }
-  | { type: "ordered-list"; items: string[] }
+  | { type: "ordered-list"; items: string[]; start: number }
   | { type: "blockquote"; content: string }
   | { type: "code"; content: string; language: string | null }
   | { type: "divider" };
+
+/** How a text ends that isn't whole: more is coming, or it was cut off there. */
+export type MarkdownEnding = "writing" | "cut";
 
 const blockStarterPatterns = [
   /^\s*```/,
@@ -20,25 +25,41 @@ function isBlockStarter(line: string): boolean {
   return blockStarterPatterns.some((pattern) => pattern.test(line));
 }
 
-function parseMarkdownBlocks(content: string): MarkdownBlock[] {
+/**
+ * A last line that is only the start of a mark. It says nothing yet, so it is
+ * left out until its first letter is there.
+ */
+const bareMark = /^\s*(?:[-+]|--|\*{1,3}|#{1,4}|>|`{1,2}|```[^`]*)\s*$/;
+
+function parseMarkdownBlocks(
+  content: string,
+  ending?: MarkdownEnding,
+): MarkdownBlock[] {
   const lines = content.replace(/\r\n?/g, "\n").split("\n");
   const blocks: MarkdownBlock[] = [];
   let index = 0;
+  const writing = () => ending === "writing" && index === lines.length - 1;
 
   while (index < lines.length) {
     const line = lines[index] ?? "";
+
+    if (writing() && bareMark.test(line)) break;
 
     if (line.trim().length === 0) {
       index += 1;
       continue;
     }
 
-    const codeFenceMatch = line.match(/^\s*```([\w-]+)?\s*$/);
+    const codeFenceMatch = line.match(/^\s*(`{3,})([^`]*)$/);
     if (codeFenceMatch) {
       index += 1;
       const codeLines: string[] = [];
+      const fence = codeFenceMatch[1] ?? "";
+      const closes = (codeLine: string) =>
+        /^\s*`{3,}\s*$/.test(codeLine) &&
+        codeLine.trim().length >= fence.length;
 
-      while (index < lines.length && !/^\s*```\s*$/.test(lines[index] ?? "")) {
+      while (index < lines.length && !closes(lines[index] ?? "")) {
         codeLines.push(lines[index] ?? "");
         index += 1;
       }
@@ -50,7 +71,7 @@ function parseMarkdownBlocks(content: string): MarkdownBlock[] {
       blocks.push({
         type: "code",
         content: codeLines.join("\n"),
-        language: codeFenceMatch[1] ?? null,
+        language: codeFenceMatch[2]?.trim() || null,
       });
       continue;
     }
@@ -93,24 +114,34 @@ function parseMarkdownBlocks(content: string): MarkdownBlock[] {
       continue;
     }
 
-    const orderedListMatch = line.match(/^\s*\d+\.\s+(.+?)\s*$/);
-    if (orderedListMatch) {
-      const items: string[] = [orderedListMatch[1] ?? ""];
+    // While it is written, a number and its dot are a list already.
+    const orderedItem = () => {
+      const text = lines[index] ?? "";
+      const [, number, item] =
+        (text.match(/^\s*(\d+)\.\s+(.+?)\s*$/) ??
+          (writing() && text.match(/^\s*(\d+)\.\s*$/))) ||
+        [];
+      return number ? { number: Number(number), item: item ?? "" } : null;
+    };
+    const first = orderedItem();
+    if (first) {
+      const items = [first.item];
+      let last = first.number;
       index += 1;
 
       while (index < lines.length) {
-        const nextLineMatch = (lines[index] ?? "").match(
-          /^\s*\d+\.\s+(.+?)\s*$/,
-        );
-        if (!nextLineMatch) {
-          break;
-        }
-
-        items.push(nextLineMatch[1] ?? "");
+        const next = orderedItem();
+        // The numbers count up from the first; "1." each time does too.
+        if (next && [last, last + 1].includes(next.number)) {
+          items.push(next.item);
+          last = next.number;
+        } else if (writing() && lines[index]?.trim() === String(last + 1)) {
+          items.push("");
+        } else break;
         index += 1;
       }
 
-      blocks.push({ type: "ordered-list", items });
+      blocks.push({ type: "ordered-list", items, start: first.number });
       continue;
     }
 
@@ -138,7 +169,11 @@ function parseMarkdownBlocks(content: string): MarkdownBlock[] {
 
     while (index < lines.length) {
       const nextLine = lines[index] ?? "";
-      if (nextLine.trim().length === 0 || isBlockStarter(nextLine)) {
+      if (
+        nextLine.trim().length === 0 ||
+        isBlockStarter(nextLine) ||
+        (writing() && bareMark.test(nextLine))
+      ) {
         break;
       }
 
@@ -149,58 +184,148 @@ function parseMarkdownBlocks(content: string): MarkdownBlock[] {
     blocks.push({ type: "paragraph", content: paragraphLines.join("\n") });
   }
 
-  return blocks.length > 0 ? blocks : [{ type: "paragraph", content }];
+  return blocks.length > 0 || ending
+    ? blocks
+    : [{ type: "paragraph", content }];
 }
+
+/** Its class, or with it the first number of a list. */
+export type ElementLook = string | { className: string; start: number };
 
 // The live chat builds React elements. Each standalone pin builds DOM nodes
 // once. Both keep model output in text nodes, never HTML or attributes.
 type ElementBuilder<T> = (
   tag: keyof HTMLElementTagNameMap,
-  className: string,
+  look: ElementLook,
   children: (T | string)[],
 ) => T;
 
-function inline<T>(text: string, element: ElementBuilder<T>): (T | string)[] {
-  const nodes: (T | string)[] = [];
-  const tokens =
-    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|`([^`\n]+)`|\*\*([^\n]+?)\*\*|__([^\n]+?)__|\n/g;
-  let offset = 0;
-  for (const match of text.matchAll(tokens)) {
-    if (match.index > offset) nodes.push(text.slice(offset, match.index));
-    const [token, label, url, code, bold, strong] = match;
-    if (label) {
-      nodes.push(
-        element("span", "inline-flex flex-wrap items-baseline gap-1", [
-          element("span", "font-medium text-foreground", [label]),
-          element("span", "text-muted-foreground", ["(" + url + ")"]),
-        ]),
-      );
-    } else if (code) {
-      nodes.push(
-        element(
-          "code",
-          "rounded-(--radius-small) border border-border/35 bg-background/80 px-1.5 py-0.5 font-mono text-(length:--text-small) break-all text-foreground",
-          [code],
-        ),
-      );
-    } else if (bold || strong) {
-      nodes.push(
-        element(
-          "strong",
-          "font-semibold text-foreground",
-          inline(bold ?? strong!, element),
-        ),
-      );
-    } else {
-      nodes.push(element("br", "", []));
-    }
-    offset = match.index + token.length;
+/**
+ * Links, code and line breaks, each with its own named part, and what
+ * `emphasis` reads. In a text that isn't whole, its end closes what is open.
+ */
+const tokens = (ending?: MarkdownEnding) => {
+  const end = ending ? "|$" : "";
+  return new RegExp(
+    [
+      String.raw`\[(?<label>[^\[\]\n]+)\]\((?<url>https?:\/\/[^\s)]+)(?:\)${end})`,
+      String.raw`\x60(?<code>[^\x60\n]+)(?:\x60${end})`,
+      ...(ending === "writing"
+        ? [
+            String.raw`(?<!\w)\[(?<name>[^\[\]\n]+)\]\((?:h|ht|htt|https?:?\/{0,2})?$`,
+            String.raw`(?<bare>(?<![\w)\]}/.*\\])\x60$)`,
+          ]
+        : []),
+      String.raw`(?<mark>(?<!\\)(?:\*+|_+))`,
+      String.raw`(?<space>[ \t]+)`,
+      String.raw`[()\n]`,
+    ].join("|"),
+    "gu",
+  );
+};
+const patterns = {
+  whole: tokens(),
+  cut: tokens("cut"),
+  writing: tokens("writing"),
+};
+
+interface Piece<T> {
+  readonly node: T | string;
+  readonly bold: boolean;
+  readonly italic: boolean;
+}
+
+/** A link, code or a line break. */
+function atom<T>(
+  { label, name, url, code }: Record<string, string | undefined>,
+  element: ElementBuilder<T>,
+): T {
+  const title = label ?? name;
+  if (title) {
+    const parts = [element("span", "font-medium text-foreground", [title])];
+    if (url)
+      parts.push(element("span", "text-muted-foreground", ["(" + url + ")"]));
+    return element("span", "inline-flex flex-wrap items-baseline gap-1", parts);
   }
-  if (offset < text.length) nodes.push(text.slice(offset));
+  if (code)
+    return element(
+      "code",
+      "rounded-(--radius-small) border border-border/35 bg-background/80 px-1.5 py-0.5 font-mono text-(length:--text-small) break-words text-foreground",
+      [code],
+    );
+  return element("br", "", []);
+}
+
+/** The text in pieces of one look each, without its marks. */
+function pieces<T>(
+  text: string,
+  element: ElementBuilder<T>,
+  ending?: MarkdownEnding,
+): Piece<T>[] {
+  const matches = [...text.matchAll(patterns[ending ?? "whole"])];
+  const atoms = matches
+    .filter(({ 0: token, groups }) => {
+      const { label, name, code, bare } = groups ?? {};
+      return !!(label ?? name ?? code ?? bare) || token === "\n";
+    })
+    .map(({ index, 0: token, groups = {} }) => ({
+      from: index,
+      to: index + token.length,
+      ...(groups.bare ? {} : { node: atom(groups, element) }),
+    }));
+  const all: Piece<T>[] = [];
+  let offset = 0;
+  const open = { bold: 0, italic: 0 };
+  const add = (node: T | string) =>
+    all.push({ node, bold: open.bold > 0, italic: open.italic > 0 });
+  const cuts = [...atoms, ...emphasis(text, matches, ending)];
+  for (const cut of cuts.sort((a, b) => a.from - b.from)) {
+    if (cut.from > offset) add(text.slice(offset, cut.from));
+    if ("node" in cut) add(cut.node);
+    else if ("look" in cut && cut.look) open[cut.look] += cut.opens ? 1 : -1;
+    offset = cut.to;
+  }
+  if (offset < text.length) add(text.slice(offset));
+  return all;
+}
+
+/** Neighbours with this look go into one element. */
+function grouped<T>(
+  all: readonly Piece<T>[],
+  look: "bold" | "italic",
+  draw: (group: readonly Piece<T>[], has: boolean) => (T | string)[],
+): (T | string)[] {
+  const nodes: (T | string)[] = [];
+  for (let start = 0, end = 0; start < all.length; start = end) {
+    const has = all[start]![look];
+    while (end < all.length && all[end]![look] === has) end += 1;
+    for (const node of draw(all.slice(start, end), has)) nodes.push(node);
+  }
   return nodes;
 }
 
-function renderBlock<T>(block: MarkdownBlock, element: ElementBuilder<T>): T {
+function inline<T>(
+  text: string,
+  element: ElementBuilder<T>,
+  ending?: MarkdownEnding,
+): (T | string)[] {
+  const italics = (group: readonly Piece<T>[]) =>
+    grouped(group, "italic", (same, italic) => {
+      const nodes = same.map(({ node }) => node);
+      return italic ? [element("em", "italic", nodes)] : nodes;
+    });
+  return grouped(pieces(text, element, ending), "bold", (group, bold) =>
+    bold
+      ? [element("strong", "font-semibold text-foreground", italics(group))]
+      : italics(group),
+  );
+}
+
+function renderBlock<T>(
+  block: MarkdownBlock,
+  element: ElementBuilder<T>,
+  ending?: MarkdownEnding,
+): T {
   switch (block.type) {
     case "heading":
       return element(
@@ -208,24 +333,35 @@ function renderBlock<T>(block: MarkdownBlock, element: ElementBuilder<T>): T {
         block.level <= 2
           ? "font-display text-sm font-semibold text-foreground"
           : "text-sm font-semibold text-foreground",
-        inline(block.content, element),
+        inline(block.content, element, ending),
       );
     case "unordered-list":
-    case "ordered-list": {
-      const ordered = block.type === "ordered-list";
+    case "ordered-list":
       return element(
-        ordered ? "ol" : "ul",
-        ordered
-          ? "grid list-decimal gap-1 pl-5 text-foreground"
+        block.type === "ordered-list" ? "ol" : "ul",
+        block.type === "ordered-list"
+          ? {
+              className: "grid list-decimal gap-1 pl-5 text-foreground",
+              start: block.start,
+            }
           : "grid list-disc gap-1 pl-5 text-foreground",
-        block.items.map((item) => element("li", "pl-1", inline(item, element))),
+        block.items.map((item, index) =>
+          element(
+            "li",
+            "pl-1",
+            inline(
+              item,
+              element,
+              index === block.items.length - 1 ? ending : undefined,
+            ),
+          ),
+        ),
       );
-    }
     case "blockquote":
       return element(
         "blockquote",
         "border-l-2 border-border/40 pl-3 text-foreground-soft",
-        inline(block.content, element),
+        inline(block.content, element, ending),
       );
     case "code": {
       const children: T[] = [];
@@ -252,7 +388,7 @@ function renderBlock<T>(block: MarkdownBlock, element: ElementBuilder<T>): T {
       return element(
         "p",
         "whitespace-pre-wrap break-words text-foreground",
-        inline(block.content, element),
+        inline(block.content, element, ending),
       );
   }
 }
@@ -263,8 +399,15 @@ export const markdownLayout =
 export function markdownContent<T>(
   content: string,
   element: ElementBuilder<T>,
+  /** For a text that isn't whole: what is still open looks finished already. */
+  ending?: MarkdownEnding,
 ): T[] {
-  return parseMarkdownBlocks(content).map((block) =>
-    renderBlock(block, element),
+  const blocks = parseMarkdownBlocks(content, ending);
+  return blocks.map((block, index) =>
+    renderBlock(
+      block,
+      element,
+      index === blocks.length - 1 ? ending : undefined,
+    ),
   );
 }

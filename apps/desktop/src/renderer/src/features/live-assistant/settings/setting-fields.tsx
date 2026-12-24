@@ -11,9 +11,7 @@ import {
 import { Switch } from "@renderer/components/ui/switch";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { Badge } from "@renderer/components/ui/badge";
-import { Download, Link2, ShieldCheck, Sparkles } from "lucide-react";
-import { desktopPlatform } from "@renderer/components/workspace/platform";
-import { cn } from "@renderer/lib/cn";
+import { Link2, Sparkles } from "lucide-react";
 
 import {
   SettingsRow,
@@ -27,35 +25,19 @@ import {
 } from "@renderer/components/ui/card";
 
 /** What a setting costs or needs, shown beside its name. */
-export interface SettingTag {
-  kind: "ai" | "download" | "needs" | "permission";
+interface SettingTag {
+  kind: "ai" | "needs";
   label: string;
 }
 /** Sends extra requests to your AI provider, which may charge for them. */
 export const AI_REQUESTS: SettingTag = { kind: "ai", label: "AI requests" };
-export const download = (size: string): SettingTag => ({
-  kind: "download",
-  label: size + " download",
-});
 export const needs = (what: string): SettingTag => ({
   kind: "needs",
   label: "Needs " + what,
 });
-/** A system permission the operating system asks for once. */
-export const permission = (what: string): SettingTag => ({
-  kind: "permission",
-  label: what + " permission",
-});
-/** macOS asks once before Nestor can see windows or hear other apps. */
-export const screenPermission = (): SettingTag[] =>
-  desktopPlatform() === "darwin"
-    ? [permission("Screen & System Audio Recording")]
-    : [];
 const tagLook = {
   ai: { Icon: Sparkles, variant: "default" },
-  download: { Icon: Download, variant: "outline" },
   needs: { Icon: Link2, variant: "secondary" },
-  permission: { Icon: ShieldCheck, variant: "secondary" },
 } as const;
 
 function Tags({ tags }: { tags?: readonly SettingTag[] | undefined }) {
@@ -76,8 +58,10 @@ function Tags({ tags }: { tags?: readonly SettingTag[] | undefined }) {
 
 interface RowText {
   label: string;
-  hint?: string | undefined;
+  hint?: ReactNode;
   tags?: readonly SettingTag[] | undefined;
+  /** Something to press that belongs to this setting. */
+  footer?: ReactNode;
 }
 
 export function SettingRow(
@@ -85,13 +69,9 @@ export function SettingRow(
 ) {
   return (
     <SettingsRow
-      className={cn(
-        props.toggle
-          ? "grid-cols-[minmax(0,1fr)_auto] items-center md:grid-cols-[minmax(0,1fr)_auto]"
-          : "md:grid-cols-[minmax(0,1fr)_16rem]",
-        // A bare label sits level with its field, not at the field's top edge.
-        !props.hint && "md:items-center",
-      )}
+      layout={props.toggle ? "switch" : "field"}
+      // Beside a tall field the hint stays under its name.
+      className="[&>div>div:first-child]:content-start"
       label={
         <>
           {props.label}
@@ -99,6 +79,7 @@ export function SettingRow(
         </>
       }
       description={props.hint}
+      footer={props.footer}
       control={props.children}
     />
   );
@@ -146,7 +127,7 @@ export function TextSetting(
     onBlur: () => void save(),
   };
   return (
-    <SettingRow label={props.label} hint={props.hint} tags={props.tags}>
+    <SettingRow {...props}>
       {props.multiline ? (
         <Textarea
           {...shared}
@@ -167,23 +148,26 @@ export function TextSetting(
 
 export function ChoiceSetting<T extends string>(
   props: RowText & {
-    value: T;
+    /** Null when nothing is chosen: `placeholder` stands there. */
+    value: T | null;
+    placeholder?: string;
     onOpen?: () => void;
     options: ReadonlyArray<{ value: T; label: string }>;
     onChange: (value: T) => void;
   },
 ) {
   return (
-    <SettingRow label={props.label} hint={props.hint} tags={props.tags}>
+    <SettingRow {...props}>
       <Select
-        value={props.value}
+        value={props.value ?? ""}
+        disabled={!props.options.length}
         onOpenChange={(open) => {
           if (open) props.onOpen?.();
         }}
         onValueChange={(value) => props.onChange(value as T)}
       >
         <SelectTrigger aria-label={props.label} className="w-full">
-          <SelectValue />
+          <SelectValue placeholder={props.placeholder} />
         </SelectTrigger>
         <SelectContent position="popper" align="start">
           {props.options.map((option) => (
@@ -203,6 +187,8 @@ export type SaveSettings = (patch: LiveAssistantSettingsPatch) => Promise<void>;
 export function SettingsSection(props: {
   title: string;
   detail?: string | null;
+  /** Its content takes the card's whole height, as a chat does. */
+  fill?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -215,8 +201,14 @@ export function SettingsSection(props: {
           <CardDescription>{props.detail}</CardDescription>
         ) : null}
       </CardHeader>
-      <CardContent>
-        <div className={SETTINGS_MEASURE_CLASS}>{props.children}</div>
+      <CardContent
+        className={props.fill ? "flex min-h-0 flex-1 flex-col" : undefined}
+      >
+        {props.fill ? (
+          props.children
+        ) : (
+          <div className={SETTINGS_MEASURE_CLASS}>{props.children}</div>
+        )}
       </CardContent>
     </Card>
   );

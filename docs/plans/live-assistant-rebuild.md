@@ -202,9 +202,8 @@ person's own instructions from Settings, the session context typed at start
 last 60 eligible finalized transcript lines, the last three eligible completed
 exchanges, then the question and its images. The model's text is shown as it arrives and stored unchanged.
 
-Under AI model, separate switches control whether microphone speech enters
-live answers and compaction. Interviews and job-linked calls default to off.
-Unlinked general calls default to on. Enabling a switch includes earlier
+Under AI model, one switch controls whether microphone speech enters live
+answers and compaction, on for new people. Enabling it includes earlier
 microphone lines in the current call. Disabling it discards the rolling
 summary and removes earlier answers from future model requests because they
 may quote the microphone. It cannot retract previously sent requests.
@@ -212,14 +211,13 @@ Microphone speech never supplies an automatic question. Review and requested
 post-call feedback retain the full transcript. Explicitly selected prior
 summaries, typed prompts and images remain independent sources.
 
-Optional live compaction (`autoCompact`, off by default) runs separately
-from saved meeting summaries. It sends older eligible transcript lines and
+Live compaction runs separately from saved meeting summaries. It sends older eligible transcript lines and
 completed questions and drafts to the Compaction model, including in manual
 question mode. The first batch starts at 60 eligible lines or four completed answers.
 Later batches combine the previous summary with newly eligible text. A live
 request can use the last successful summary when history falls outside the
 recent window. It never waits for compaction. The summary stays in main until
-disabled or the call ends. Review retains the original transcript and turns.
+the call ends. Review retains the original transcript and turns.
 
 ## 7. Transcription engine interface
 
@@ -273,7 +271,7 @@ before the call ends. Disabling streaming restores the saved command settings.
   `waitForPauseMs` (default 500, 200–30,000), `maxSuggestions` (default 3,
   1–10).
 - `hotkeys`: action → accelerator.
-- `popup`: show on session start, always on top, request content protection for Live Assistant and its popups (on by default, best effort), saved live bounds, grouping new pins in one window (on by default), and the option to keep pins after a call (off by default).
+- `popup`: show on session start, request content protection for Live Assistant and its popups (on by default, best effort), saved live bounds, grouping new pins in one window (on by default), and the option to keep pins after a call (off by default).
 
 Live Assistant chooses its own model and effort. Main resolves the selected
 provider’s key from the app vault or the matching environment key. Custom

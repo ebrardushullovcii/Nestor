@@ -1,10 +1,13 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
-import type { LiveTabCounts, LiveTabResponse } from "./meeting";
-import type { LiveAnswerDraft } from "./commands";
+import type { LiveHotkeyConflict } from "./diagnostics";
+import type { LiveTabResponse } from "./meeting";
+import type { LiveAnswerDraft, LiveImageInput } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
+import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
+import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";
 import type {
   LiveAssistantSettings,
-  LiveHotkeyAction,
+  LiveLocalModel,
   LiveModelTask,
 } from "./settings";
 import type {
@@ -14,20 +17,6 @@ import type {
   LiveTurn,
 } from "./session";
 
-/** One transcription lane (per speaker): what it is doing right now. */
-export interface LiveLaneState {
-  readonly speaker: LiveSpeaker;
-  readonly state: "idle" | "busy" | "error";
-  readonly pending: number;
-  readonly detail: string | null;
-}
-
-export interface LiveHotkeyConflict {
-  readonly action: LiveHotkeyAction;
-  readonly accelerator: string;
-  readonly reason: "duplicate" | "invalid" | "in_use";
-}
-
 /** Whether each route can work, and why not. */
 export interface LiveAssistantStatus {
   readonly transcription: {
@@ -35,27 +24,19 @@ export interface LiveAssistantStatus {
     label: string;
     detail: string | null;
   };
-  readonly answer: { ready: boolean; label: string; detail: string | null };
+  readonly answer: {
+    ready: boolean;
+    label: string;
+    detail: string | null;
+    /** Development only: the local proxy's model answers instead of the saved one. */
+    local?: LiveLocalModel;
+  };
   readonly overrides?: Partial<
     Record<Exclude<LiveModelTask, "chat">, LiveAssistantStatus["answer"]>
   >;
+  /** When a company or key that answers last changed. A key failure from before is over. */
+  readonly aiChangedAt?: string;
   readonly hotkeyConflicts: readonly LiveHotkeyConflict[];
-}
-
-/** Something they finished saying, offered to the person to send, edit or dismiss. Never stored. */
-export interface LiveSuggestion {
-  readonly closing?: boolean;
-  readonly speakerName?: string;
-  readonly mixed?: boolean;
-  readonly visual?: boolean;
-  readonly includeWindow?: boolean;
-  readonly update?: boolean;
-  readonly continued?: boolean;
-  /** Identifies the same stretch of call audio across chunks, edits and replies. */
-  readonly utteranceId?: string;
-  readonly id: string;
-  readonly text: string;
-  readonly heardAt: string;
 }
 
 /**
@@ -114,43 +95,90 @@ export interface LiveAnswerContext {
   };
 }
 
-export interface LiveMeetingOptions {
-  readonly suggestions: readonly LiveMeetingWindow[];
-  readonly tabs?: LiveTabCounts;
-  readonly pairingUntil: number | null;
+/** A one-click way out when there is no picture. */
+export type LiveScreenshotFix =
+  | "allow-access"
+  | "choose-source"
+  | "reconnect"
+  | "whole-tab";
+/** Why Nestor can't take a picture of the meeting, and the button that helps. */
+export interface LiveSightProblem {
+  readonly message: string;
+  readonly fix?: LiveScreenshotFix;
 }
-export interface LiveMeetingWindow {
-  readonly token: string;
+
+export interface LiveMeetingOptions {
+  /** A meeting found during this call: "Use this meeting?" */
+  readonly offer: LiveMeetingOffer | null;
+  /** Looking for the meeting and taking a test picture. */
+  readonly connecting: boolean;
+  /** Why connecting didn't work, in words. */
+  readonly problem?: LiveSightProblem;
+  /** Call audio is set to the meeting tab, which needs a click in the browser. */
+  readonly soundHint?: string;
+}
+interface LiveMeetingOffer {
+  /** "Google Meet", never the page title, which can name people. */
   readonly title: string;
+  /** Not the meeting this call was connected to. */
+  readonly another?: boolean;
 }
 export type LiveMeetingDetails = Pick<
   Extract<LiveTabResponse, { type: "signals" }>,
-  "presenter" | "people" | "chat" | "resolution" | "loading" | "shareId"
+  "presenter" | "chat" | "loading" | "shareId"
 >;
 export interface LiveMeetingState extends LiveMeetingDetails {
   readonly mixed?: boolean;
-  readonly viewCount?: number | undefined;
   readonly kind?: "window" | "tab";
-  readonly disconnected?: boolean;
   readonly title: string;
   readonly sharing: boolean;
   readonly speaker: string | null;
-  readonly detail: string | null;
+  /** Can't be seen right now. The status, cards, chat box and sends all use this. */
+  readonly blocked?: LiveSightProblem;
+  /** No picture has worked yet, so it isn't called connected. */
+  readonly checking?: boolean;
+  /** What happened on the way, such as using the window instead of the tab. */
+  readonly note?: string;
+}
+
+/** A question that is going out, until its answer is on screen. */
+export interface LiveComingAnswer {
+  /** The answer as it will begin, under the id it will have. */
+  readonly turn: LiveTurn;
+  /** The card it was on, whose place it takes. */
+  readonly card?: string;
+  /** It may turn out to need no answer. */
+  readonly unsure?: boolean;
 }
 
 /** What a window reads once before it applies events. */
-export interface LiveAssistantState {
+export interface LiveAssistantState extends LiveHearing {
   readonly meetingOptions?: LiveMeetingOptions;
   readonly meeting?: LiveMeetingState | null;
   readonly answerContext?: LiveAnswerContext | null;
   readonly layerHidden?: boolean;
+  /** End was pressed somewhere; the last words are being written down. */
+  readonly ending?: boolean;
+  /** The popup, or its strip on its own, is on screen. */
+  readonly popupShown?: boolean;
+  /** There are pinned notes on screen. */
+  readonly pinned?: boolean;
   readonly toolbar?: {
     detached: boolean;
     collapsed: boolean;
-    panel?: "settings" | "end";
+    /** The settings window beside the popup is open. */
+    settings?: boolean;
+    /** The detached strip's menu is open, on this side of the strip. */
+    menu?: "left" | "right";
+    /** The detached strip is pointed at and shows its buttons’ names, on this side. */
+    names?: "left" | "right";
+    /** Shown inside the popup: settings without room beside it, ending the call, or the job notes. */
+    panel?: "settings" | "end" | "notes";
   };
-  readonly questionPreview?: string;
-  readonly pendingQuestion?: string;
+  readonly sound?: LiveSound;
+  readonly currentQuestion?: LiveCurrentQuestion | null;
+  /** Oldest first. */
+  readonly coming?: readonly LiveComingAnswer[];
   readonly checklists?: LiveChecklists;
   readonly draft?: LiveAnswerDraft | null;
   readonly browsing?: LiveInterviewBrief | null;
@@ -183,14 +211,33 @@ export type LiveAssistantEvent =
   | { readonly type: "meeting"; readonly meeting: LiveMeetingState | null }
   | { readonly type: "answer-context"; readonly context: LiveAnswerContext }
   | { readonly type: "window-visibility"; readonly hidden: boolean }
-  | { readonly type: "screenshot-error"; readonly message: string | null }
+  | {
+      readonly type: "problem";
+      readonly message: string | null;
+      readonly fix?: LiveScreenshotFix;
+      /** For a picture that failed: its question, so a fix can send it again. */
+      readonly question?: string;
+      /** There was nothing to answer. Over once they said something. */
+      readonly untilHeard?: boolean;
+    }
+  /** A screenshot for the chat box of the window that receives it. Not sent yet. */
+  | { readonly type: "draft-image"; readonly image: LiveImageInput }
   | { readonly type: "layer"; readonly hidden: boolean }
+  | {
+      readonly type: "popup";
+      readonly shown: boolean;
+      readonly pinned: boolean;
+    }
+  | { readonly type: "ending"; readonly ending: boolean }
+  | LiveHearingEvent
   | {
       readonly type: "toolbar";
       readonly layout: NonNullable<LiveAssistantState["toolbar"]>;
     }
-  | { readonly type: "pending-question"; readonly text: string }
-  | { readonly type: "question-preview"; readonly text: string }
+  | {
+      readonly type: "current-question";
+      readonly question: LiveCurrentQuestion | null;
+    }
   | { readonly type: "draft"; readonly draft: LiveAnswerDraft }
   | {
       readonly type: "prep-text";
@@ -214,9 +261,12 @@ export type LiveAssistantEvent =
       readonly turnId: string;
       readonly text: string;
     }
-  | { readonly type: "lane"; readonly lane: LiveLaneState }
+  | { readonly type: "sound"; readonly sound: LiveSound }
   | {
       readonly type: "suggestions";
       readonly suggestions: readonly LiveSuggestion[];
+      /** Told together: a question moves from one of these to the next. */
+      readonly question: LiveCurrentQuestion | null;
+      readonly coming: readonly LiveComingAnswer[];
     }
   | { readonly type: "history" };

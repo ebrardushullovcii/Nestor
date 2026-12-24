@@ -77,16 +77,25 @@ export function captureApplicationAudio(
   child.stderr.setEncoding("utf8").on("data", (text: string) => {
     reason = (reason + text).slice(-1000);
   });
-  child.once("error", (error: NodeJS.ErrnoException) =>
-    fail(error.message, error.code === "EACCES" || error.code === "EPERM"),
-  );
-  // Both native helpers use EX_NOPERM for explicit permission denials.
-  child.once("close", (code) =>
+  // Closing it can fail when the helper is already gone; "close" says why.
+  child.stdin.on("error", () => undefined);
+  child.on("error", (error: NodeJS.ErrnoException) => {
+    console.error("[Call audio]", error);
     fail(
-      reason.trim() ||
-        "Application audio stopped. Check recording permission and try again.",
+      "Can’t hear the chosen app.",
+      error.code === "EACCES" || error.code === "EPERM",
+    );
+  });
+  // Both native helpers use EX_NOPERM for explicit permission denials.
+  // The first line is for the person, whatever follows is for the log.
+  child.once("close", (code) => {
+    const [message, ...detail] = reason.trim().split(/\r?\n/u);
+    if (detail.length && !closed)
+      console.error("[Call audio]", message, detail.join(" "));
+    fail(
+      message || "The app’s sound stopped. Check recording permission.",
       code === 77,
-    ),
-  );
+    );
+  });
   return stop;
 }

@@ -1,7 +1,6 @@
+import { savedSettings, storedSettings } from "./stored-settings";
 import {
   type LiveHistoryQuery,
-  type LiveReviewPage,
-  LiveAssistantSettingsSchema,
   type LiveAssistantSettings,
   type LiveNote,
   type LiveSession,
@@ -10,7 +9,6 @@ import {
   type LiveTranscriptLine,
   type LiveTurn,
 } from "@nestor/contracts";
-import type { DatabaseSync } from "node:sqlite";
 import { importLegacyLiveAssistant } from "./legacy-import";
 import {
   lineValues,
@@ -21,11 +19,15 @@ import {
   turnValues,
   type Row,
 } from "./rows";
-import { historyQuery, pageBounds, previousSummaries } from "./history";
+import { historyQuery, previousSummaries } from "./history";
 import { contextBatch, tailQuery } from "./context-batch";
 import { interviewReview, lookupSession } from "./call-reflections";
-import { prepChat } from "./prep-chat";
-import { inTransaction, openLiveAssistantDatabase } from "./schema";
+import { callPrep, prepChat } from "./prep-chat";
+import { callOverview } from "./call-overview";
+import { forgetBackup } from "./backup";
+import { prepareStatements, SESSION_SELECT } from "./statements";
+import { openLiveAssistantDatabase, readTogether } from "./schema";
+import { waitingWrites } from "./waiting-writes";
 
 /**
  * Live Assistant's own SQLite file. Transcript lines and notes are only ever
@@ -37,6 +39,7 @@ export interface LiveAssistantStore {
   readonly previousSummaries: ReturnType<typeof previousSummaries>;
   readonly contextBatch: ReturnType<typeof contextBatch>;
   readonly prepChat: ReturnType<typeof prepChat>;
+  readonly overview: ReturnType<typeof callOverview>;
   readSettings(): LiveAssistantSettings;
   writeSettings(settings: LiveAssistantSettings): void;
   insertSession(session: LiveSession): void;
@@ -46,7 +49,7 @@ export interface LiveAssistantStore {
     endedAt: string | null,
   ): void;
   /** Marks every active or paused session interrupted (the app stopped mid-call). */
-  interruptOpenSessions(at: string): number;
+  interruptOpenSessions(at: string): void;
   appendLine(line: LiveTranscriptLine): void;
   insertTurn(turn: LiveTurn): void;
   finishTurn(turn: LiveTurn): void;
@@ -59,11 +62,10 @@ export interface LiveAssistantStore {
   listSessions(query?: LiveHistoryQuery): LiveSession[];
   /** The last `lines` lines and `turns` turns, oldest first. */
   readonly readTail: ReturnType<typeof tailQuery>;
-  readRecord(
-    sessionId: string,
-    page?: LiveReviewPage,
-  ): LiveSessionRecord | null;
+  readRecord(sessionId: string): LiveSessionRecord | null;
   deleteSession(sessionId: string): void;
+  /** Told when nothing could be saved for a while, and when it could again. */
+  readonly watchSaving: ReturnType<typeof waitingWrites>["watch"];
   close(): void;
 }
 
@@ -73,85 +75,72 @@ interface LiveAssistantStoreOptions {
   readonly legacyFilePath?: string | undefined;
 }
 
-const SESSION_SELECT = `SELECT s.*,
-  (SELECT COUNT(*) FROM transcript_lines l WHERE l.session_id = s.id) AS line_count,
-  (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id) AS turn_count
-  FROM sessions s`;
-
-function prepareStatements(database: DatabaseSync) {
-  const sql = (query: string) => database.prepare(query);
-  return {
-    readSettings: sql("SELECT value FROM settings WHERE id = 1"),
-    writeSettings: sql(
-      "INSERT INTO settings (id, value) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET value = excluded.value",
-    ),
-    insertSession: sql(
-      "INSERT INTO sessions (id, status, title, context, started_at, ended_at, job, interview, round_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ),
-    completed: sql(
-      "SELECT round_key FROM sessions WHERE status='ended' AND ended_at IS NOT NULL AND round_key IS NOT NULL",
-    ),
-    linkJob: sql("UPDATE sessions SET job=?, round_key=NULL WHERE id=?"),
-    setStatus: sql("UPDATE sessions SET status = ?, ended_at = ? WHERE id = ?"),
-    interrupt: sql(
-      "UPDATE sessions SET status = 'interrupted', ended_at = COALESCE(ended_at, ?) WHERE status IN ('active', 'paused')",
-    ),
-    appendLine: sql(
-      "INSERT INTO transcript_lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ),
-    insertTurn: sql(
-      "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ),
-    finishTurn: sql(
-      "UPDATE turns SET answer = ?, status = ?, error = ?, first_token_ms = ?, total_ms = ? WHERE id = ?",
-    ),
-    summary: sql("SELECT body,error FROM summaries WHERE session_id=?"),
-    saveSummary: sql(
-      "INSERT INTO summaries VALUES (?,?,?) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,error=excluded.error",
-    ),
-    appendNote: sql("INSERT INTO notes VALUES (?, ?, ?, ?, ?)"),
-    getSession: sql(`${SESSION_SELECT} WHERE s.id = ?`),
-
-    allLines: sql(
-      "SELECT * FROM transcript_lines WHERE session_id = ? ORDER BY seq LIMIT ? OFFSET ?",
-    ),
-    allTurns: sql(
-      "SELECT * FROM turns WHERE session_id = ? ORDER BY seq LIMIT ? OFFSET ?",
-    ),
-    allNotes: sql(
-      "SELECT * FROM notes WHERE session_id = ? ORDER BY created_at",
-    ),
-    deleteSession: sql("DELETE FROM sessions WHERE id = ?"),
-  };
-}
-
-function readSettings(row: Row | undefined): LiveAssistantSettings {
-  const raw = row ? (JSON.parse(String(row.value)) as unknown) : {};
-  const parsed = LiveAssistantSettingsSchema.safeParse(raw);
-  if (!parsed.success) return LiveAssistantSettingsSchema.parse({});
-  // Older installs shared the summary route. Keep an opted-in call on its
-  // existing provider. An explicit null always means inherit Chat.
-  const { autoCompact, answer } = parsed.data;
-  if (autoCompact && answer.summary && !hasCompactionSetting(raw))
-    answer.compaction = { ...answer.summary };
-  return parsed.data;
-}
-
-function hasCompactionSetting(raw: unknown) {
-  return (
-    !!raw &&
-    typeof raw === "object" &&
-    "answer" in raw &&
-    !!raw.answer &&
-    typeof raw.answer === "object" &&
-    "compaction" in raw.answer
-  );
-}
-
 const rows = (
   statement: { all(...args: Array<string | number>): unknown[] },
   ...args: Array<string | number>
 ) => statement.all(...args) as Row[];
+
+/** What a call writes while it runs. It never fails because the file is in use. */
+function writing(
+  q: ReturnType<typeof prepareStatements>,
+  { write }: ReturnType<typeof waitingWrites>,
+): Pick<
+  LiveAssistantStore,
+  | "writeSettings"
+  | "insertSession"
+  | "setSessionStatus"
+  | "interruptOpenSessions"
+  | "appendLine"
+  | "insertTurn"
+  | "finishTurn"
+  | "appendNote"
+  | "linkJob"
+  | "saveSummary"
+> {
+  return {
+    writeSettings: (settings) =>
+      write(() => q.writeSettings.run(savedSettings(settings))),
+    insertSession: (s) =>
+      write(() =>
+        q.insertSession.run(
+          s.id,
+          s.status,
+          s.title,
+          s.context,
+          s.startedAt,
+          s.endedAt,
+          s.job ? JSON.stringify(s.job) : null,
+          s.interview ?? null,
+          s.roundKey ?? null,
+        ),
+      ),
+    linkJob: (id, job) =>
+      write(() => q.linkJob.run(job ? JSON.stringify(job) : null, id)),
+    setSessionStatus: (id, status, endedAt) =>
+      write(() => q.setStatus.run(status, endedAt, id)),
+    interruptOpenSessions: (at) => write(() => q.interrupt.run(at)),
+    appendLine: (line) => write(() => q.appendLine.run(...lineValues(line))),
+    insertTurn: (turn) => write(() => q.insertTurn.run(...turnValues(turn))),
+    finishTurn: (t) =>
+      write(() =>
+        q.finishTurn.run(
+          t.question,
+          t.answer,
+          t.status,
+          t.error,
+          t.firstTokenMs,
+          t.totalMs,
+          t.id,
+        ),
+      ),
+    saveSummary: (id, text, error) =>
+      write(() => q.saveSummary.run(id, text, error)),
+    appendNote: (n) =>
+      write(() =>
+        q.appendNote.run(n.id, n.sessionId, n.lineId, n.body, n.createdAt),
+      ),
+  };
+}
 
 export function createLiveAssistantStore(
   options: LiveAssistantStoreOptions,
@@ -159,76 +148,53 @@ export function createLiveAssistantStore(
   const database = openLiveAssistantDatabase(options.filePath);
   if (options.legacyFilePath)
     importLegacyLiveAssistant(database, options.legacyFilePath);
+  // From here on nothing waits for another program that holds the file.
+  database.exec("PRAGMA busy_timeout = 0");
   const q = prepareStatements(database);
+  const writes = waitingWrites(database);
   const interviews = interviewReview(database);
   const getSession = lookupSession(q.getSession);
+  const prep = prepChat(database);
   return {
     interviews,
     previousSummaries: previousSummaries(database),
-    prepChat: prepChat(database),
+    prepChat: prep,
+    overview: callOverview(database, SESSION_SELECT),
     contextBatch: contextBatch(database),
-    readSettings: () => readSettings(q.readSettings.get() as Row | undefined),
-    writeSettings: (settings) =>
-      void q.writeSettings.run(JSON.stringify(settings)),
-    insertSession: (s) =>
-      void q.insertSession.run(
-        s.id,
-        s.status,
-        s.title,
-        s.context,
-        s.startedAt,
-        s.endedAt,
-        s.job ? JSON.stringify(s.job) : null,
-        s.interview ?? null,
-        s.roundKey ?? null,
-      ),
-    linkJob: (id, job) =>
-      void q.linkJob.run(job ? JSON.stringify(job) : null, id),
-    setSessionStatus: (id, status, endedAt) =>
-      void q.setStatus.run(status, endedAt, id),
-    interruptOpenSessions: (at) => Number(q.interrupt.run(at).changes),
-    appendLine: (line) => void q.appendLine.run(...lineValues(line)),
-    insertTurn: (turn) => void q.insertTurn.run(...turnValues(turn)),
-    finishTurn: (t) =>
-      void q.finishTurn.run(
-        t.answer,
-        t.status,
-        t.error,
-        t.firstTokenMs,
-        t.totalMs,
-        t.id,
-      ),
-    saveSummary: (id, text, error) => void q.saveSummary.run(id, text, error),
-    appendNote: (n) =>
-      void q.appendNote.run(n.id, n.sessionId, n.lineId, n.body, n.createdAt),
+    readSettings: () => {
+      const row = q.readSettings.get() as Row | undefined;
+      return storedSettings(row && String(row.value));
+    },
+    ...writing(q, writes),
     getSession,
     completedRounds: () =>
       new Set(rows(q.completed).map((row) => String(row.round_key))),
     listSessions: historyQuery(database, SESSION_SELECT),
     readTail: tailQuery(database),
-    readRecord: (id, page) => {
-      return inTransaction(database, () => {
+    readRecord: (id) => {
+      return readTogether(database, () => {
         const session = getSession(id);
         if (!session) return null;
-        const lines = rows(q.allLines, id, ...pageBounds(page, "lines")).map(
-          toLine,
-        );
-        const turns = rows(q.allTurns, id, ...pageBounds(page, "turns")).map(
-          toTurn,
-        );
-        const saved = q.summary.get(id);
-        const reflection = interviews.reflection(id);
         return {
-          ...readSummary(saved),
-          ...(reflection.goal || reflection.result ? { reflection } : {}),
+          ...readSummary(q.summary.get(id)),
+          ...interviews.afterwards(id),
           session,
-          lines,
-          turns,
+          lines: rows(q.allLines, id).map(toLine),
+          turns: rows(q.allTurns, id).map(toTurn),
           notes: rows(q.allNotes, id).map(toNote),
         };
       });
     },
-    deleteSession: (id) => void q.deleteSession.run(id),
-    close: () => database.close(),
+    deleteSession: (id) => {
+      // First: a call that can't go everywhere stays, and the person is told.
+      forgetBackup(options.filePath);
+      prep.clear(callPrep(id));
+      q.deleteSession.run(id);
+    },
+    watchSaving: writes.watch,
+    close: () => {
+      writes.close();
+      database.close();
+    },
   };
 }

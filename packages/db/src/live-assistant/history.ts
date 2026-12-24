@@ -1,9 +1,8 @@
 import {
-  LIVE_HISTORY_LIMITS,
+  LIVE_HISTORY_PAGE,
   LIVE_INTERVIEWS,
   type LiveJobLink,
   type LiveHistoryQuery,
-  type LiveReviewPage,
   type LiveInterview,
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
@@ -37,22 +36,11 @@ export function historyQuery(db: DatabaseSync, select: string) {
         $company: job?.company ?? null,
         $role: job?.title ?? null,
         $filter: filter.trim().toLowerCase(),
-        $limit: query ? LIVE_HISTORY_LIMITS.sessions + 1 : -1,
+        $limit: query ? LIVE_HISTORY_PAGE + 1 : -1,
         $offset: offset,
       })
       .map(toSession);
   };
-}
-
-export function pageBounds(
-  page: LiveReviewPage | undefined,
-  kind: "lines" | "turns",
-): [number, number] {
-  if (!page) return [-1, 0];
-  return [
-    page.only && page.only !== kind ? 0 : LIVE_HISTORY_LIMITS[kind],
-    page[kind],
-  ];
 }
 
 /** Only the latest completed summaries for this exact job, never another call's body. */

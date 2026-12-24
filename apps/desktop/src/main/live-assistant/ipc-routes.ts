@@ -1,3 +1,4 @@
+import { plainFailure } from "@nestor/live-assistant";
 import {
   LiveInterviewKey,
   DesktopBrowserCommandSchema,
@@ -8,20 +9,15 @@ import {
   LiveAnswerActionSchema,
   LivePracticeSchema,
   LiveReflectionSchema,
-  LiveAudioTestSchema,
-  LiveMeetingTabActionSchema,
+  LiveFollowUpSchema,
   LiveModelTaskSchema,
-  LiveWindowChoiceSchema,
-  LiveApplicationCaptureSchema,
   LiveAskInputSchema,
   LiveAnswerDraftSchema,
   LiveAssistantSettingsPatchSchema,
-  LiveAudioChunkInputSchema,
   LiveEndSessionSchema,
   LiveExportInputSchema,
   LiveHotkeyActionSchema,
   LiveHistoryQuerySchema,
-  LiveReviewRequestSchema,
   LiveJobSearchSchema,
   LiveLinkJobSchema,
   LivePrepareSchema,
@@ -38,17 +34,15 @@ import {
   type LiveAssistantHost,
 } from "./live-assistant-host";
 
-import {
-  audioApplications,
-  startApplication,
-  stopApplication,
-} from "./transcription/application-audio";
+import { togglePause } from "./hotkeys/call-actions";
+import { soundRoutes } from "./transcription/sound-routes";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
-import { isWorkspace } from "./event-broadcast";
-import { readiness } from "./readiness";
+import { explainInChat } from "./popup/popup-problem";
+import { meetingRoutes } from "./meeting/meeting-routes";
 import { testModel } from "./answering/test-model";
 import { providerRoutes } from "./answering/provider-keys";
 import { listInterviews, searchJobs } from "./job-context-port";
+import { openMeeting, readLink } from "./web-links";
 import { readSentApplication, refreshed } from "./sent-application";
 
 type Handler = (
@@ -59,13 +53,16 @@ type Handler = (
 
 type Routed = Exclude<keyof typeof CHANNEL, "event" | "openRound">;
 const HANDLERS: Record<Routed, Handler> = {
-  readiness: (host) => readiness(host.core),
   practice: async (host, input) => {
     const p = LivePracticeSchema.parse(input);
     return host.core.practice(await refreshed(p, p.resume && p.jobId));
   },
   draftEmail: (host, input) =>
     host.core.draftEmail(NonEmptyStringSchema.parse(input)),
+  saveFollowUp: (host, input) =>
+    host.core.saveFollowUp(LiveFollowUpSchema.parse(input)),
+  overview: (host) => host.core.overview(),
+  readLink: (_host, input) => readLink(input),
   markPart: (host, input) =>
     host.core.markPart(LiveMarkPartSchema.parse(input)),
   compactContext: (host) => host.core.compactContext(),
@@ -77,46 +74,26 @@ const HANDLERS: Record<Routed, Handler> = {
   answerAction: async (host, input) => {
     await host.core.answerAction(LiveAnswerActionSchema.parse(input));
   },
-  attachMeetingWindow: (host, input) => {
-    const { id, include } = LiveWindowChoiceSchema.parse(input);
-    host.core.attachMeetingWindow(id, include);
-  },
-  meetingTab: (host, input, event) => {
-    if (!isWorkspace(event.sender) && !host.popup.isLive(event.sender.id))
-      throw new Error("Not allowed.");
-    return host.meeting.tabAction(LiveMeetingTabActionSchema.parse(input));
-  },
-  listMeetingWindows: (host) => host.meeting.list(),
-  selectMeetingWindow: (host, input) => {
-    host.meeting.select(NonEmptyStringSchema.nullable().parse(input));
-  },
+  ...meetingRoutes,
   testModel: (host, input) =>
     testModel(
       LiveModelTaskSchema.parse(input),
       host.core.getState().settings.answer,
     ),
   ...providerRoutes,
-  cancelAudioTest: (host) => host.audioTest.cancel(),
-  testAudio: (host, input) =>
-    host.audioTest.run(LiveAudioTestSchema.parse(input)),
-  listAudioApplications: async (host, _input, event) =>
-    host.meeting.suggestAudio(await audioApplications(event.sender)),
-  captureApplication: (host, input, event) =>
-    startApplication(
-      host,
-      event.sender,
-      LiveApplicationCaptureSchema.parse(input),
-    ),
-  stopApplication: (_host, input, event) =>
-    stopApplication(event.sender, NonEmptyStringSchema.parse(input)),
+  testHotkeys: (host) => host.testHotkeys(),
+  checkHotkeys: (host) => host.armHotkeys(),
+  ...soundRoutes,
   popupView: (host, input, event) =>
-    host.popup.command(event.sender.id, LivePopupCommandSchema.parse(input)),
+    explainInChat(host.popup, event.sender, () =>
+      host.popup.command(event.sender.id, LivePopupCommandSchema.parse(input)),
+    ),
   pauseForSwitch: (host, input) => {
     const id = NonEmptyStringSchema.parse(input);
     const { session } = host.core.getState();
     if (!session) return;
     if (session.id !== id) throw new Error("The call changed.");
-    if (session.status === "active") host.core.togglePause();
+    if (session.status === "active") togglePause(host.core);
   },
   pin: (host, input) => host.popup.pin(LivePinSchema.parse(input)),
   readPins: (host, _input, event) => host.popup.readPins(event.sender.id),
@@ -135,17 +112,18 @@ const HANDLERS: Record<Routed, Handler> = {
     const command = DesktopBrowserCommandSchema.parse({ type: "open", url });
     await (await loadEmbeddedBrowser()).command(command);
   },
-  installSpeechModel: (host) => host.installSpeechModel(),
+  installSpeechModel: (host) => host.speechDownload.install(),
   linkJob: async (host, input) => {
     const link = LiveLinkJobSchema.parse(input);
     return host.core.linkJob(await refreshed(link, link.jobId));
   },
   listInterviews: (host) => {
     const completed = host.core.completedRounds();
-    return listInterviews().filter(
-      (entry) => !completed.has(LiveInterviewKey(entry)),
+    return listInterviews().map((entry) =>
+      completed.has(LiveInterviewKey(entry)) ? { ...entry, done: true } : entry,
     );
   },
+  openMeeting: (_host, input) => openMeeting(input),
   searchJobs: (_host, input) => searchJobs(LiveJobSearchSchema.parse(input)),
   sentApplication: (_host, input) =>
     readSentApplication(JobIdSchema.parse(input)),
@@ -156,48 +134,46 @@ const HANDLERS: Record<Routed, Handler> = {
     meeting: host.meeting.state(),
     meetingOptions: host.meeting.choices(),
     layerHidden: host.popup.hidden(),
+    popupShown: host.popup.visible(),
+    pinned: host.popup.pinned(),
+    ending: host.ending(),
+    speechDownload: host.speechDownload.state(),
+    access: host.access.read(),
   }),
   subscribe: (host, _input, event) => host.broadcast.add(event.sender),
-  updateSettings: async (host, input) => {
-    const patch = LiveAssistantSettingsPatchSchema.parse(input ?? {});
-    if (patch.questions?.recoverOverlap) await host.installOverlap();
-    return host.core.updateSettings(patch);
-  },
+  updateSettings: (host, input) =>
+    host.core.updateSettings(
+      LiveAssistantSettingsPatchSchema.parse(input ?? {}),
+    ),
   startSession: async (host, input) => {
     const start = LiveStartSessionInputSchema.parse(input ?? {});
     return host.core.startSession(
       await refreshed(start, start.includeResume && start.jobId),
     );
   },
-  finishCapture: (host, input, event) =>
-    host.broadcast.captureFinished(
-      event.sender,
-      NonEmptyStringSchema.parse(input),
-    ),
   endSession: (host, input) => {
     const { sessionId, closePins } = LiveEndSessionSchema.parse(input);
     return host.endSession(sessionId, closePins);
   },
-  runAction: (host, input) =>
-    host.runAction(LiveHotkeyActionSchema.parse(input)),
+  runAction: (host, input, { sender }) =>
+    explainInChat(host.popup, sender, () =>
+      host.runAction(LiveHotkeyActionSchema.parse(input)),
+    ),
   updateDraft: (host, input) =>
     host.core.updateDraft(LiveAnswerDraftSchema.parse(input)),
   ask: async (host, input) => {
     await host.core.ask(LiveAskInputSchema.parse(input));
   },
-  sendAudio: (host, input) =>
-    host.core.receiveAudio(LiveAudioChunkInputSchema.parse(input)),
   sendSuggestion: async (host, input) => {
     await host.core.sendSuggestion(LiveSendSuggestionInputSchema.parse(input));
   },
   dismissSuggestion: (host, input) =>
     host.core.dismissSuggestion(NonEmptyStringSchema.parse(input)),
+  stopAnswers: (host) => host.core.stopAnswers(),
   listSessions: (host, input) =>
     host.core.listSessions(LiveHistoryQuerySchema.optional().parse(input)),
-  getSession: (host, input) => {
-    const { sessionId, page } = LiveReviewRequestSchema.parse(input);
-    return host.core.getSession(sessionId, page);
-  },
+  getSession: (host, input) =>
+    host.core.getSession(NonEmptyStringSchema.parse(input)),
   addNote: (host, input) => {
     host.core.addNote(LiveAddNoteInputSchema.parse(input));
   },
@@ -215,10 +191,14 @@ export function registerLiveAssistantRoutes(
   for (const [name, handle] of Object.entries(HANDLERS)) {
     ipcMain.handle(
       CHANNEL[name as keyof typeof HANDLERS],
-      (event, input: unknown) => {
+      async (event, input: unknown) => {
         if (event.senderFrame !== event.sender.mainFrame)
           throw new Error("Not allowed.");
-        return handle(getLiveAssistantHost(currentDir), input, event);
+        try {
+          return await handle(getLiveAssistantHost(currentDir), input, event);
+        } catch (error) {
+          throw new Error(plainFailure(error), { cause: error });
+        }
       },
     );
   }

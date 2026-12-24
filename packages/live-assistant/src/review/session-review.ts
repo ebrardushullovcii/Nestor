@@ -5,8 +5,8 @@ import {
   type LiveExportInput,
   type LiveExportResult,
   type LiveNote,
+  type LiveOverview,
   type LiveHistoryQuery,
-  type LiveReviewPage,
   type LiveLinkJob,
   LiveLinkJobSchema,
   type LiveSession,
@@ -21,11 +21,9 @@ export interface SessionReview {
   readonly linkJob: (input: LiveLinkJob) => void;
   readonly summarize: (sessionId: string) => void;
   readonly completedRounds: () => Set<string>;
+  readonly overview: () => LiveOverview;
   readonly listSessions: (query?: LiveHistoryQuery) => LiveSession[];
-  readonly getSession: (
-    sessionId: string,
-    page?: LiveReviewPage,
-  ) => LiveSessionRecord | null;
+  readonly getSession: (sessionId: string) => LiveSessionRecord | null;
   readonly addNote: (input: LiveAddNoteInput) => LiveNote;
   readonly exportSession: (input: LiveExportInput) => LiveExportResult;
   readonly deleteSession: (sessionId: string) => void;
@@ -35,6 +33,8 @@ export function createSessionReview(
   services: LiveServices,
   deps: {
     openSessionId: () => string | null;
+    /** The running call changes what its answers know as well. */
+    linkOpen: (jobId: number | null) => void;
     resolveJob:
       | ((
           id: number,
@@ -51,13 +51,20 @@ export function createSessionReview(
   };
   return {
     completedRounds: () => services.store.completedRounds(),
+    overview() {
+      const now = services.clock();
+      const today = new Date(now);
+      const month = new Date(today.getFullYear(), today.getMonth(), 1);
+      return services.store.overview(month.toISOString(), now);
+    },
     listSessions: (query) => services.store.listSessions(query),
     getSession: summaries.read,
     summarize: summaries.start,
     linkJob(input) {
       const { sessionId, jobId } = LiveLinkJobSchema.parse(input);
       const session = services.store.getSession(sessionId);
-      if (!session?.endedAt) throw new Error("Select a finished call.");
+      if (sessionId === deps.openSessionId()) return deps.linkOpen(jobId);
+      if (!session) throw new Error("That call no longer exists.");
       const job = jobId ? deps.resolveJob?.(jobId, false).job : undefined;
       if (jobId && !job) throw new Error("Job Finder is unavailable.");
       services.store.linkJob(sessionId, job);

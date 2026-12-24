@@ -155,6 +155,8 @@ export function WorkspaceSidebar(props: {
   rail: boolean;
   narrow: boolean;
   group: string;
+  /** Stays in place above the list. */
+  top: ReactNode;
   children: ReactNode;
   settings: ReactNode;
   aboveFooter?: ReactNode;
@@ -188,17 +190,25 @@ export function WorkspaceSidebar(props: {
       >
         <nav
           aria-label={name + " sidebar destinations"}
-          data-scroll-gutter="none"
-          className="grid min-h-0 min-w-0 flex-1 content-start gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
-          {...{ [marker + "-scroll-region"]: "" }}
+          className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5"
         >
-          <section
-            aria-label={props.group}
-            className={cn("grid min-w-0 gap-0.5", isRail && "overflow-visible")}
-            role="group"
+          <div className="grid min-w-0 shrink-0 gap-0.5">{props.top}</div>
+          <div
+            data-scroll-gutter="none"
+            className="grid min-h-0 min-w-0 flex-1 content-start overflow-x-hidden overflow-y-auto overscroll-contain scroll-edge-shadow [--scroll-edge-inset:0px]"
+            {...{ [marker + "-scroll-region"]: "" }}
           >
-            {props.children}
-          </section>
+            <section
+              aria-label={props.group}
+              className={cn(
+                "grid min-w-0 gap-0.5",
+                isRail && "overflow-visible",
+              )}
+              role="group"
+            >
+              {props.children}
+            </section>
+          </div>
         </nav>
         {props.aboveFooter}
         <div

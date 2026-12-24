@@ -1,3 +1,4 @@
+import type { LiveSightProblem } from "./events";
 import type { LiveInterview } from "./interview";
 import { z } from "zod";
 import { NonEmptyStringSchema } from "../base";
@@ -36,6 +37,9 @@ export interface LiveSession {
 export const LiveSpeakerSchema = z.enum(["me", "them"]);
 export type LiveSpeaker = z.infer<typeof LiveSpeakerSchema>;
 
+/** The engine of a line that only says words are missing there. */
+export const LIVE_MISSING_SOUND = "Missing sound";
+
 export interface LiveTranscriptLine {
   readonly speakerName?: string;
   /** Identifies the same stretch of call audio across chunks, edits and replies. */
@@ -72,6 +76,18 @@ export type LiveTurnStatus =
  */
 export const LIVE_NO_ANSWER_MARKER = "NO_ANSWER:";
 
+/** Where to put a key right. Not said beside a button that goes there. */
+export const LIVE_KEY_PLACE = " Check it under AI model in settings.";
+/** How a failure ends when the company refused the key. */
+export const LIVE_KEY_REFUSED = "refused the key." + LIVE_KEY_PLACE;
+/** The AI couldn’t be reached at all. */
+export const LIVE_UNREACHED =
+  "Couldn’t reach your AI provider. Check your internet connection.";
+/** Why nothing was asked: no company has a key. */
+export const LIVE_NO_AI = "No AI is set up for this yet.";
+/** Or one has, but the model chosen is another company's. */
+export const LIVE_NO_MODEL = "Choose a model to get answers.";
+
 export const LIVE_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 
 /** What is kept about an image after its turn: never the bytes. */
@@ -97,8 +113,14 @@ export interface LiveTurn {
   /** For a sent suggestion: whether the person edited it first. */
   readonly sentAs: "as_is" | "edited" | null;
   readonly attachments: ReadonlyArray<z.infer<typeof LiveAttachmentSchema>>;
+  /** They asked about the screen and no picture went along: why not. */
+  readonly missingPicture?: LiveSightProblem;
+  /** They went on after the answer before this one: this one adds to it. */
+  readonly update?: boolean;
   readonly answer: string;
   readonly status: LiveTurnStatus;
+  /** Still being written, but the model has sent nothing for a while. */
+  readonly quiet?: boolean;
   readonly error: string | null;
   readonly model: string;
   readonly reasoningEffort: string;
@@ -118,6 +140,8 @@ export interface LiveNote {
 /** A whole session for review and export. */
 export interface LiveSessionRecord {
   readonly reflection?: { goal: string; result: string };
+  /** The follow-up email, as last edited. */
+  readonly followUp?: string;
   readonly summary?: { text: string; error: string | null; pending: boolean };
   readonly session: LiveSession;
   readonly lines: readonly LiveTranscriptLine[];

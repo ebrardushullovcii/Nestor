@@ -1,114 +1,113 @@
+import type { LiveSuggestion } from "@nestor/contracts";
 import { closingInvitation } from "./question-parts";
 import type { LiveServices } from "../live-services";
+import type { Utterance } from "../transcription/their-phrases";
 import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
-import type { Suggestions } from "./suggestions";
-import type { Question } from "./question-topics";
-
-import type { LiveAnswerModel } from "@nestor/ai-providers";
+import { autoAnswer } from "./auto-answer";
 import { capturePriority } from "./capture-priority";
-import { meetingCapture } from "./shared-context";
+import { cardPictures } from "./card-pictures";
+import type { ComingAnswers } from "./coming-answers";
+import { localIntent } from "./question-intent";
+import { questionPictures, withPictures } from "./question-pictures";
+import type { CurrentQuestion } from "./current-question";
+import type { Question } from "./topic-list";
+import type { Suggestions } from "./suggestions";
 
-function canCapture(
-  services: LiveServices,
-  priority: ReturnType<typeof capturePriority>,
-) {
-  const { meeting } = services;
-  if (
-    services.settings().questions.visuals !== "automatic" ||
-    !meeting ||
-    priority.capturing()
-  )
-    return false;
-  return (
-    meeting.sharing() ||
-    (services.settings().questions.followShare && meeting.selected())
-  );
-}
+/** Waiting in front, or among those the call left behind. */
+type Place = Pick<LiveSuggestion, "passed">;
 
+/** Spoken and on-screen questions follow one answer mode; only the picture differs. */
 export function visualQuestion(
   services: LiveServices,
   {
     answers,
     suggestions,
-    vision,
+    awake,
+    coming,
   }: {
     answers: AnswerPipeline;
     suggestions: Suggestions;
-    vision: () => LiveAnswerModel | null;
+    awake: () => boolean;
+    coming: ComingAnswers;
   },
-  thread: {
-    clear: (id?: string) => void;
-    restore(id: string): void;
+  on: {
+    /** The automatic answer became a card. */
+    readonly toCard: (question: Question, card: string) => void;
+    /** Its answer is on screen. */
+    readonly shown: (question: Question) => void;
   },
 ) {
   const priority = capturePriority();
-  const busy = () => priority.busy() || answers.streaming();
-  const withWindow = meetingCapture(services, vision);
-  async function capture(
-    ask: AnswerAsk,
-    card: () => string,
-    scope: Question["scope"],
-  ) {
-    const fallback = () => thread.restore(card());
-    const request = priority.start(fallback);
-    try {
-      const input = await withWindow(ask, {
-        ...request,
-        single: scope === "current",
-        unfolding: scope === "unfolding",
-      });
-      if (!request.current()) return;
-      if (answers.streaming() || !services.meeting?.sharing()) {
-        fallback();
-        return;
-      }
-      void answers.ask(input).catch(() => undefined);
-      // A missing vision route rejects before a stream is created.
-      if (!answers.streaming() && request.current()) fallback();
-    } catch {
-      if (request.current()) fallback();
-    } finally {
-      request.release();
-    }
-  }
-  function offer(q: Question, replace?: string, hold?: boolean) {
-    const { mode, visuals } = services.settings().questions;
-    const visual = q.visual && visuals !== "manual";
-    const card = () =>
-      suggestions.add(q, cardFlags(services, visual, q.text), replace);
-    if (mode !== "automatic" || q.update || replace || hold || busy())
-      return card();
-    if (visual ? !canCapture(services, priority) : answers.textProblem())
-      return card();
-    thread.clear(q.utteranceId);
-    const ask: AnswerAsk = {
-      trigger: "detected_question",
-      question: q.text,
-      heard: q.text,
-      utteranceId: q.utteranceId,
-      images: [],
+  const pictures = questionPictures(services, awake);
+  const mode = () => services.settings().questions.mode;
+  const cards = cardPictures(services, suggestions, pictures);
+  /** A waiting question, updated in place when they add to it. */
+  function card(q: Question, replace?: string, place: Place = {}) {
+    const flags = {
+      ...place,
+      ...cardFlags(services, q.text),
+      ...(mode() === "automatic" && priority.typing() ? { typing: true } : {}),
     };
-    if (visual) void capture(ask, card, q.scope);
-    else void answers.ask(ask).catch(() => undefined);
-    return;
+    const id = suggestions.add(q, flags, replace);
+    if (q.visual && pictures.enabled()) cards.add(id, q);
+    return id;
   }
-  const attach = (id: string, include: boolean) => {
-    suggestions.attach(id, include);
-    if (!include) priority.cancelCard(id);
-  };
+  /** Not while the person types or sends, so nothing else answers by itself. */
+  const automatic = () => mode() === "automatic" && awake() && !priority.busy();
+  const auto = autoAnswer(services, {
+    answers,
+    coming,
+    pictures,
+    awake,
+    automatic,
+    shown: on.shown,
+    toCard: (question) => on.toCard(question, card(question)),
+  });
   return {
     ...priority,
-    attach,
-    clear: thread.clear,
-    busy,
-    offer,
-    withWindow,
+    interrupt() {
+      priority.interrupt();
+      auto.giveUp();
+    },
+    /** Its picture can't be taken any more; the person decides. */
+    sourceGone() {
+      if (auto.waiting()?.visual) auto.giveUp();
+    },
+    auto,
+    card,
+    /** They went on, and it was no question after all. */
+    withdraw(id: string) {
+      priority.cancelCard(id);
+      suggestions.take(id);
+    },
+    cards,
+    canLook: pictures.available,
+    /** A picture for a question that is already waiting. */
+    attach(id: string, q: Question) {
+      const same = suggestions.find(id)?.text === q.text;
+      if (same && pictures.enabled()) cards.add(id, q);
+    },
+    automatic,
+    heard: (speech: Utterance) => pictures.heard(speech),
+    /** Never holds the question back: without a picture it goes out as text. */
+    async forCard(ask: AnswerAsk, id: string) {
+      return withPictures(ask, await cards.forSend(id));
+    },
+    /** Answer now, in every mode, sees the screen they are talking about. */
+    async forNow(ask: AnswerAsk, now: CurrentQuestion, signal: AbortSignal) {
+      const { speech, visual } = now;
+      const cue = localIntent(null, speech, !!services.meeting?.sharing());
+      if (!(visual || cue.visual) || !pictures.enabled()) return ask;
+      const scope = now.scope ?? cue.scope;
+      return withPictures(
+        ask,
+        await pictures.take({ ...speech, scope }, signal, "press"),
+      );
+    },
   };
 }
 
-function cardFlags(services: LiveServices, visual: boolean, text: string) {
-  return services.settings().interviewTools.closingQuestions &&
-    closingInvitation(text)
-    ? { visual, closing: true }
-    : { visual };
-}
+const cardFlags = (services: LiveServices, text: string) =>
+  services.settings().interviewTools.closingQuestions && closingInvitation(text)
+    ? { closing: true }
+    : {};

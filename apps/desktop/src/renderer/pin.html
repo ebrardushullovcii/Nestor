@@ -12,7 +12,7 @@
   <body>
     <main
       id="root"
-      class="flex h-screen min-w-0 flex-col bg-(--surface-panel) text-foreground"
+      class="flex h-screen min-w-0 flex-col bg-(--surface-panel) text-foreground own-edge:overflow-hidden own-edge:rounded-(--radius-panel) own-edge:border own-edge:h-[calc(100vh-1px)] own-edge:w-[calc(100vw-1px)] own-edge:border-(--control-border)"
     >
       <header
         class="flex shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3 py-2"
@@ -37,6 +37,7 @@
         </div>
         <button
           aria-label="Close pinned window"
+          data-tip="Close pinned window"
           type="button"
           class="focus-ring grid size-6 place-items-center rounded-(--radius-small) text-foreground-soft hover:bg-accent hover:text-foreground active:bg-pressed"
         >
@@ -61,14 +62,14 @@
           >
             <button
               type="button"
-              title="Drag to reorder or use the up and down arrow keys"
+              data-tip="Drag to reorder or use the up and down arrow keys"
               class="focus-ring flex flex-1 cursor-grab touch-none items-center gap-2 py-1.5 text-left active:cursor-grabbing"
             >
               <span aria-hidden="true">⠿</span><span></span>
             </button>
             <button
               type="button"
-              title="Open in separate window"
+              data-tip="Open in separate window"
               aria-label="Open in separate window"
               class="focus-ring rounded-md px-2 py-1 hover:bg-accent"
             >
@@ -76,7 +77,7 @@
             </button>
             <button
               type="button"
-              title="Close note"
+              data-tip="Close note"
               aria-label="Close note"
               class="focus-ring size-6 rounded-md text-base hover:bg-accent"
             >

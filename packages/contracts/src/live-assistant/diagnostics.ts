@@ -3,6 +3,8 @@ import { LiveSpeakerSchema } from "./session";
 import type {
   LiveAudioApplication,
   LiveConnectProvider,
+  LiveHotkeyAction,
+  LiveLocalModel,
   LiveModelChoice,
   LiveModelTask,
   LiveProviderStatus,
@@ -33,14 +35,35 @@ export type LiveApplicationPacket = { token: string } & (
   | { error: string; denied?: boolean }
 );
 
+export interface LiveHotkeyConflict {
+  readonly action: LiveHotkeyAction;
+  readonly accelerator: string;
+  /** `system`: macOS keeps this shortcut for itself. */
+  readonly reason: "duplicate" | "invalid" | "in_use" | "system";
+  /** A shortcut nothing here is known to use. */
+  readonly alternative?: string;
+}
+
+/** The speech model's download, the same in every window. */
+export type LiveSpeechDownload =
+  | { readonly state: "idle" }
+  | { readonly state: "running"; readonly percent: number }
+  | { readonly state: "failed"; readonly message: string };
+
 export interface LiveDiagnosticBridge {
-  /** Downloads and verifies the local English speech model once. */
+  /** Downloads and verifies the local English speech model once. `speechDownload` in the state says how far it is. */
   installSpeechModel(): Promise<void>;
   testModel(
     task: LiveModelTask,
   ): Promise<{ latencyMs: number; firstTextMs: number | null }>;
   /** Models from every provider with a saved key, suggested ones first. */
   listModels(): Promise<readonly LiveModelChoice[]>;
+  /** Development only: switches the local proxy's model for this run. */
+  chooseLocalModel(input: LiveLocalModel): Promise<void>;
+  /** Waits up to ten seconds for a shortcut: the action it reached, or null. */
+  testHotkeys(): Promise<LiveHotkeyAction | null>;
+  /** Looks for shortcut clashes again; the result arrives in the status. */
+  checkHotkeys(): Promise<void>;
   /** Every provider the app can call, and whether a key is saved for it. */
   listProviders(): Promise<readonly LiveProviderStatus[]>;
   /** Checks the key with the provider, then saves it encrypted; rejects a key the provider refuses. */

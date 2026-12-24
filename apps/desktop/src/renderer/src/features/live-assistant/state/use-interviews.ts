@@ -1,8 +1,28 @@
 import type { LiveInterviewEntry } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { dayKey, scheduleFor, type RoundEntry } from "../schedule/schedule";
+import {
+  countInMonth,
+  isOpen,
+  scheduleFor,
+  type RoundEntry,
+} from "../schedule/schedule";
 
 export type Interviews = ReturnType<typeof useInterviews>;
+
+/** The time to the minute, and at once when they come back to the window. */
+function useNow() {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = setInterval(tick, 60_000);
+    window.addEventListener("focus", tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", tick);
+    };
+  }, []);
+  return now;
+}
 
 export function useInterviews(historyVersion: number) {
   const [local, setLocal] = useState<RoundEntry[]>([]);
@@ -12,7 +32,7 @@ export function useInterviews(historyVersion: number) {
   );
   const [day, setDay] = useState<number | null>(null);
   const [query, setQuery] = useState("");
-  const [today, setToday] = useState(() => dayKey(new Date()));
+  const now = useNow();
   const version = useRef(0);
   const refresh = useCallback(() => {
     const request = ++version.current;
@@ -37,20 +57,11 @@ export function useInterviews(historyVersion: number) {
       unsubscribe();
     };
   }, [refresh, historyVersion]);
-  useEffect(() => {
-    const next = new Date(today);
-    next.setDate(next.getDate() + 1);
-    const reset = () => setToday(dayKey(new Date()));
-    const timer = setTimeout(reset, Math.max(0, next.getTime() - Date.now()));
-    window.addEventListener("focus", reset);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("focus", reset);
-    };
-  }, [today]);
   return useMemo(
     () => ({
-      entries,
+      /** Rounds still to be held. */
+      entries: entries.filter(isOpen),
+      thisMonth: countInMonth(entries, now),
       day,
       setDay,
       local,
@@ -59,8 +70,8 @@ export function useInterviews(historyVersion: number) {
       query,
       setQuery,
       refresh,
-      ...scheduleFor([...entries, ...local], query, today),
+      ...scheduleFor([...entries, ...local], query, now),
     }),
-    [entries, status, query, refresh, today, local, day],
+    [entries, status, query, refresh, now, local, day],
   );
 }

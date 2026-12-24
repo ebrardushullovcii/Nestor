@@ -1,8 +1,7 @@
 import { provider } from "./protocol";
-import type { Person, TabSettings } from "./types";
+import type { TabSettings } from "./types";
 
 /** A remote tile with its own audio, and the name shown on it. */
-export type AudioTile = [Element, string];
 
 // Only return a visible name from a dedicated participant field. Provider IDs
 // and tile identities live in this document and never travel to the desktop.
@@ -29,10 +28,12 @@ export const tileSelector = [
   ".video-avatar__video-container",
   ".video-avatar__avatar",
 ].join(",");
+// Meet has used this both for every tile's name and for the person's own tile.
+const selfName = "[data-self-name]";
 const nameSelector = [
   '[data-tid="participant-name"]',
   '[data-tid="display-name"]',
-  "[data-self-name]",
+  selfName,
   ".video-avatar__avatar-title",
   ".video-avatar__avatar-name",
 ].join(",");
@@ -71,13 +72,10 @@ export function local(node: Element): boolean {
 
 const voiceRing = '[data-tid="voice-level-stream-outline"]';
 
-function highlighted(tile: Element, ring: Element | null): boolean {
-  // Teams light paints the active ring on a pseudo-element, independently
-  // of focus or selection on the tile. Its idle border is transparent.
-  const style = ring
-    ? getComputedStyle(ring, "::before")
-    : getComputedStyle(tile);
-  if (ring && (!visible(ring) || style.opacity !== "1")) return false;
+/** Teams light paints it on a pseudo-element. Its idle border is transparent. */
+function lit(ring: Element): boolean {
+  const style = getComputedStyle(ring, "::before");
+  if (!visible(ring) || style.opacity !== "1") return false;
   const color =
     Number.parseFloat(style.outlineWidth) >= 2 && style.outlineStyle !== "none"
       ? style.outlineColor
@@ -88,6 +86,15 @@ function highlighted(tile: Element, ring: Element | null): boolean {
   const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color)?.slice(1).map(Number);
   return (
     !!rgb && Math.max(...rgb) - Math.min(...rgb) > 65 && Math.max(...rgb) > 130
+  );
+}
+
+/** Zoom's own count of the people in the call, beside its toolbar button. */
+function zoomCount(root: Document, people: 1 | 2) {
+  return visible(
+    root.querySelector(
+      `.footer-participants-button button[aria-label*="participants list pane,[${people}]"]`,
+    ),
   );
 }
 
@@ -113,47 +120,30 @@ function zoomSelf(root: Document, tiles: NodeListOf<HTMLElement>) {
     !only?.matches(".video-avatar__avatar,.video-avatar__video-container")
   )
     return;
-  const count = root.querySelector(
-    '.footer-participants-button button[aria-label*="participants list pane,[1]"]',
-  );
   const field = only.querySelector(nameSelector);
-  if (visible(count) && visible(field)) return nameOf(field!.textContent);
+  if (zoomCount(root, 1) && visible(field)) return nameOf(field!.textContent);
 }
 
-function personOf(tile: Element, name: string): Person {
-  const person: Person = { name };
-  if (
-    tile.matches('[data-muted="true"],[data-is-muted="true"]') ||
-    tile.querySelector('[aria-label="Microphone muted" i]')
-  )
-    person.muted = true;
-  if (
-    tile.matches('[data-hand-raised="true"]') ||
-    tile.querySelector('[aria-label="Hand raised" i]')
-  )
-    person.hand = true;
-  if (
-    tile.matches('[data-video-off="true"]') ||
-    tile.querySelector('[aria-label="Camera off" i]')
-  )
-    person.cameraOff = true;
-  return person;
-}
+const isMuted = (tile: Element) =>
+  tile.matches('[data-muted="true"],[data-is-muted="true"]') ||
+  // The second is Meet's, on the microphone mark of a muted person's tile.
+  !!tile.querySelector(
+    '[aria-label="Microphone muted" i],[aria-label*="unmute someone else" i]',
+  );
 
 export function participants(root: Document) {
   const zoom = provider(root.location.href) === "Zoom";
   let ownName: string | undefined;
   const known = new Map<string, { name: string; time: number }>();
-  return function read(settings: TabSettings) {
-    const people = new Map<string | Element, Person>(),
+  return function sample(settings: TabSettings) {
+    const read = new Set<string | Element>(),
       duplicate = new Set<string>(),
       names = new Set<string>(),
-      speakers = new Set<string>(),
-      borders = new Set<string>();
+      speakers = new Set<string>();
     const localNames = new Set<string>();
-    const audioTiles = new Map<Element, string>();
-    let hasVoiceRing = false;
     const tiles = root.querySelectorAll<HTMLElement>(tileSelector);
+    // On one tile alone it may name the person using Nestor.
+    const unsure = root.querySelectorAll(selfName).length < 2;
     if (zoom) {
       ownName = zoomSelf(root, tiles) ?? ownName;
       if (ownName) localNames.add(ownName);
@@ -175,6 +165,7 @@ export function participants(root: Document) {
         const id =
           tile.dataset.participantId || tile.dataset.requestedParticipantId;
         const field = tile.querySelector(nameSelector);
+        if (unsure && field?.matches(selfName) && !local(tile)) continue;
         const raw =
           (teams && streamName(tile)) ||
           tile.dataset.participantName ||
@@ -194,39 +185,30 @@ export function participants(root: Document) {
             known.delete(known.keys().next().value!);
           known.set(id, { name, time: now });
         }
-        if (settings.participantAudio && raw) audioTiles.set(tile, name);
         const key = id || tile;
-        if (people.has(key)) continue;
+        if (read.has(key)) continue;
+        read.add(key);
         if (names.has(name)) duplicate.add(name);
         names.add(name);
-        const person = personOf(tile, name);
-        people.set(key, person);
-        if (settings.speakerNames && !person.muted) {
-          if (
-            tile.matches(
-              '[data-is-speaking="true"],[data-speaking="true"],[data-active-speaker="true"]',
-            ) ||
-            tile.querySelector(
-              '[aria-label="Speaking" i],[data-tid="speaking-indicator"][data-active="true"]',
-            )
-          )
-            speakers.add(name);
-          if (settings.visualSpeaker && highlighted(tile, ring)) {
-            borders.add(name);
-            if (ring) hasVoiceRing = true;
-          }
-        }
+        if (!settings.speakerNames || isMuted(tile)) continue;
+        if (
+          tile.matches(
+            '[data-is-speaking="true"],[data-speaking="true"],[data-active-speaker="true"]',
+          ) ||
+          tile.querySelector(
+            '[aria-label="Speaking" i],[data-tid="speaking-indicator"][data-active="true"]',
+          ) ||
+          // Teams draws this ring from the person's voice.
+          (ring && lit(ring))
+        )
+          speakers.add(name);
       }
-    // A dedicated audio indicator also works in a one-to-one call. A
-    // generic colored border on the only tile could just be focus.
-    if (names.size < 2 && !hasVoiceRing) borders.clear();
+    // Nobody else can be talking when the call itself counts two people.
+    const [other] =
+      zoom && ownName && names.size === 1 && zoomCount(root, 2) ? names : [];
     return {
-      audioTiles: [...audioTiles].filter(
-        ([, name]) => !duplicate.has(name) && !localNames.has(name),
-      ) as AudioTile[],
-      people: [...people.values()].slice(0, 24),
+      other,
       speakers,
-      borders,
       duplicate,
       localNames,
     };

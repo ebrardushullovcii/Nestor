@@ -10,10 +10,15 @@ import { frameEvents } from "./popup-events";
 // A sandboxed preload cannot require shared chunks. Check channel names at
 // compile time so the popup doesn't have to load schemas or the desktop API.
 const channel = {
-  attachMeetingWindow: "live-assistant:attach-meeting-window",
+  suggestionPicture: "live-assistant:suggestion-picture",
+  addScreenshot: "live-assistant:add-screenshot",
   meetingTab: "live-assistant:meeting-tab",
   listMeetingWindows: "live-assistant:list-meeting-windows",
   selectMeetingWindow: "live-assistant:select-meeting-window",
+  screenshotWholeTab: "live-assistant:screenshot-whole-tab",
+  answerMeetingScreen: "live-assistant:answer-meeting-screen",
+  openPrivacy: "live-assistant:open-privacy",
+  readTurnImages: "live-assistant:read-turn-images",
   popupView: "live-assistant:popup-view",
   subscribe: "live-assistant:subscribe",
   event: "live-assistant:event",
@@ -23,6 +28,7 @@ const channel = {
   markPart: "live-assistant:mark-part",
   compactContext: "live-assistant:compact-context",
   listModels: "live-assistant:list-models",
+  chooseLocalModel: "live-assistant:choose-local-model",
   listProviders: "live-assistant:list-providers",
   connectProvider: "live-assistant:connect-provider",
   disconnectProvider: "live-assistant:disconnect-provider",
@@ -30,16 +36,22 @@ const channel = {
   editSpeaker: "live-assistant:edit-speaker",
   answerAction: "live-assistant:answer-action",
   prepare: "live-assistant:prepare",
+  searchJobs: "live-assistant:search-jobs",
+  linkJob: "live-assistant:link-job",
   openPosting: "live-assistant:open-posting",
   pin: "live-assistant:pin",
   sendSuggestion: "live-assistant:send-suggestion",
   dismissSuggestion: "live-assistant:dismiss-suggestion",
+  stopAnswers: "live-assistant:stop-answers",
   runAction: "live-assistant:run-action",
   updateSettings: "live-assistant:update-settings",
   endSession: "live-assistant:end-session",
+  retrySound: "live-assistant:retry-sound",
+  installSpeechModel: "live-assistant:install-speech-model",
 } satisfies Partial<typeof LIVE_ASSISTANT_CHANNELS>;
 
-type PopupBridge = Pick<
+/** All the popup can call; windows/popup holds its screens to it. */
+export type PopupBridge = Pick<
   DesktopLiveAssistantBridge,
   | Exclude<keyof typeof channel, "popupView" | "subscribe" | "event">
   | "onEvent"
@@ -47,37 +59,59 @@ type PopupBridge = Pick<
   | "setPopupView"
 >;
 
+// Electron prefixes every refusal with the channel; people see the reason.
+// Kept in step with live-assistant.ts, which this preload can't share.
+async function invoke<T>(name: string, ...input: unknown[]) {
+  try {
+    return (await ipcRenderer.invoke(name, ...input)) as T;
+  } catch (reason) {
+    throw new Error(
+      String(reason instanceof Error ? reason.message : reason).replace(
+        /^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u,
+        "",
+      ),
+    );
+  }
+}
+
 const liveAssistant: PopupBridge = {
-  attachMeetingWindow: (input) =>
-    ipcRenderer.invoke(channel.attachMeetingWindow, input),
-  meetingTab: (action) => ipcRenderer.invoke(channel.meetingTab, action),
-  listMeetingWindows: () => ipcRenderer.invoke(channel.listMeetingWindows),
-  selectMeetingWindow: (token) =>
-    ipcRenderer.invoke(channel.selectMeetingWindow, token),
-  getState: () => ipcRenderer.invoke(channel.getState),
-  updateDraft: (input) => ipcRenderer.invoke(channel.updateDraft, input),
-  ask: (input) => ipcRenderer.invoke(channel.ask, input),
-  markPart: (input) => ipcRenderer.invoke(channel.markPart, input),
-  compactContext: () => ipcRenderer.invoke(channel.compactContext),
-  listModels: () => ipcRenderer.invoke(channel.listModels),
-  listProviders: () => ipcRenderer.invoke(channel.listProviders),
-  connectProvider: (input) =>
-    ipcRenderer.invoke(channel.connectProvider, input),
-  disconnectProvider: (id) =>
-    ipcRenderer.invoke(channel.disconnectProvider, id),
-  openProviderKeyPage: (id) =>
-    ipcRenderer.invoke(channel.openProviderKeyPage, id),
-  editSpeaker: (input) => ipcRenderer.invoke(channel.editSpeaker, input),
-  answerAction: (input) => ipcRenderer.invoke(channel.answerAction, input),
-  prepare: (input) => ipcRenderer.invoke(channel.prepare, input),
-  openPosting: (url) => ipcRenderer.invoke(channel.openPosting, url),
-  pin: (input) => ipcRenderer.invoke(channel.pin, input),
-  sendSuggestion: (input) => ipcRenderer.invoke(channel.sendSuggestion, input),
-  dismissSuggestion: (id) => ipcRenderer.invoke(channel.dismissSuggestion, id),
-  runAction: (action) => ipcRenderer.invoke(channel.runAction, action),
-  updateSettings: (patch) => ipcRenderer.invoke(channel.updateSettings, patch),
-  endSession: (input) => ipcRenderer.invoke(channel.endSession, input),
-  setPopupView: (command) => ipcRenderer.invoke(channel.popupView, command),
+  suggestionPicture: (input) => invoke(channel.suggestionPicture, input),
+  addScreenshot: () => invoke(channel.addScreenshot),
+  meetingTab: (action) => invoke(channel.meetingTab, action),
+  listMeetingWindows: () => invoke(channel.listMeetingWindows),
+  selectMeetingWindow: (token) => invoke(channel.selectMeetingWindow, token),
+  screenshotWholeTab: (question) =>
+    invoke(channel.screenshotWholeTab, question),
+  answerMeetingScreen: () => invoke(channel.answerMeetingScreen),
+  openPrivacy: (page) => invoke(channel.openPrivacy, page),
+  readTurnImages: (turnId) => invoke(channel.readTurnImages, turnId),
+  getState: () => invoke(channel.getState),
+  updateDraft: (input) => invoke(channel.updateDraft, input),
+  ask: (input) => invoke(channel.ask, input),
+  markPart: (input) => invoke(channel.markPart, input),
+  compactContext: () => invoke(channel.compactContext),
+  listModels: () => invoke(channel.listModels),
+  chooseLocalModel: (input) => invoke(channel.chooseLocalModel, input),
+  listProviders: () => invoke(channel.listProviders),
+  connectProvider: (input) => invoke(channel.connectProvider, input),
+  disconnectProvider: (id) => invoke(channel.disconnectProvider, id),
+  openProviderKeyPage: (id) => invoke(channel.openProviderKeyPage, id),
+  editSpeaker: (input) => invoke(channel.editSpeaker, input),
+  answerAction: (input) => invoke(channel.answerAction, input),
+  prepare: (input) => invoke(channel.prepare, input),
+  searchJobs: (input) => invoke(channel.searchJobs, input),
+  linkJob: (input) => invoke(channel.linkJob, input),
+  openPosting: (url) => invoke(channel.openPosting, url),
+  pin: (input) => invoke(channel.pin, input),
+  sendSuggestion: (input) => invoke(channel.sendSuggestion, input),
+  dismissSuggestion: (id) => invoke(channel.dismissSuggestion, id),
+  stopAnswers: () => invoke(channel.stopAnswers),
+  runAction: (action) => invoke(channel.runAction, action),
+  updateSettings: (patch) => invoke(channel.updateSettings, patch),
+  endSession: (input) => invoke(channel.endSession, input),
+  retrySound: (speaker) => invoke(channel.retrySound, speaker),
+  installSpeechModel: () => invoke(channel.installSpeechModel),
+  setPopupView: (command) => invoke(channel.popupView, command),
   onPopupView(listener) {
     const receive = (_event: unknown, view: LivePopupView) => listener(view);
     ipcRenderer.on(channel.popupView, receive);
@@ -88,7 +122,7 @@ const liveAssistant: PopupBridge = {
     const receive = (_event: unknown, event: LiveAssistantEvent) =>
       events.push(event);
     ipcRenderer.on(channel.event, receive);
-    void ipcRenderer.invoke(channel.subscribe).catch(() => undefined);
+    void invoke(channel.subscribe).catch(() => undefined);
     return () => {
       ipcRenderer.removeListener(channel.event, receive);
       events.cancel();

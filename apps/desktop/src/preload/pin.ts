@@ -13,10 +13,16 @@ const channel = {
   popupView: "live-assistant:popup-view",
 } satisfies Pick<typeof LIVE_ASSISTANT_CHANNELS, "readPins" | "popupView">;
 
-const liveAssistant: Pick<
+/** All a pinned answer's window can call; see windows/pin. */
+export type PinBridge = Pick<
   DesktopLiveAssistantBridge,
   "readPins" | "onPinChange" | "setPopupView" | "onPopupView"
-> = {
+>;
+export interface PinControls {
+  close: () => Promise<{ ok: true }>;
+}
+
+const liveAssistant: PinBridge = {
   onPinChange(listener) {
     const receive = (_event: unknown, change: unknown) =>
       listener(change as LivePinChange);
@@ -32,7 +38,7 @@ const liveAssistant: Pick<
   },
 };
 
-const controls: Pick<Window["nestor"]["window"], "close"> = {
+const controls: PinControls = {
   close: () => ipcRenderer.invoke("window:close"),
 };
 contextBridge.exposeInMainWorld("nestor", { liveAssistant, window: controls });

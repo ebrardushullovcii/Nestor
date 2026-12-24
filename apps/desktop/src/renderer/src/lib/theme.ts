@@ -78,3 +78,12 @@ export function applyResolvedTheme(theme: ResolvedTheme) {
 export function applyAppearancePreference(preference: AppearanceTheme, prefersDark: boolean) {
   applyResolvedTheme(resolveAppearanceTheme(preference, prefersDark))
 }
+
+/** For a window without the app around it: has the look now, and changes with the main window. */
+export function followAppearance() {
+  const apply = () =>
+    applyAppearancePreference(readStoredAppearanceTheme() ?? 'system', getSystemPrefersDark())
+  apply()
+  window.addEventListener('storage', apply)
+  window.matchMedia(DARK_QUERY).addEventListener('change', apply)
+}

@@ -58,12 +58,14 @@ function meetPresentation(node: Element, remote: string) {
   const tile = node.closest(selector);
   if (!tile || tile.closest('[role="log"]') || local(tile)) return false;
   for (const control of tile.querySelectorAll(
-    'button[aria-label$=" presentation" i]',
+    'button[aria-label*=" presentation" i]',
   )) {
     if (control.closest(selector) !== tile) continue;
-    const match = /^don['’]t watch (.+?)['’]s presentation$/iu.exec(
-      control.getAttribute("aria-label")!,
-    );
+    // Which control the tile carries depends on its layout and on hover.
+    const match =
+      /^(?:don['’]t watch|(?:un)?pin|mute|more options for|more actions for|zoom in(?:to| on)?|expand|maximize|open) (.+?)['’]s presentation\b/iu.exec(
+        control.getAttribute("aria-label")!,
+      );
     if (match && nameOf(match[1]) === remote) return true;
   }
   return false;
@@ -74,10 +76,26 @@ function meetPresentation(node: Element, remote: string) {
 const isVideo = (node: Element): node is HTMLVideoElement =>
   node.tagName === "VIDEO";
 
+function samePlace({ box }: Crop, r: DOMRect) {
+  const middle = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2] as const;
+  return (
+    Math.abs(middle[0] - (r.left + r.right) / 2 / innerWidth) < 0.01 &&
+    Math.abs(middle[1] - (r.top + r.bottom) / 2 / innerHeight) < 0.01 &&
+    (box[2] - box[0]) * innerWidth <= r.width + 4 &&
+    (box[3] - box[1]) * innerHeight <= r.height + 4
+  );
+}
+
+export interface Presentation {
+  media?: Surface | undefined;
+  video?: HTMLVideoElement | undefined;
+}
+
 // A crop must be traceable to a single labelled media element. A participant
 // camera can also fill the screen, so never pick by area alone.
-export function surface(remote: string, root: Document): Surface | undefined {
+export function presentation(remote: string, root: Document): Presentation {
   let found: Crop | undefined;
+  let source: HTMLVideoElement | undefined;
   let detached = false;
   for (const node of root.querySelectorAll<
     HTMLVideoElement | HTMLCanvasElement
@@ -94,7 +112,11 @@ export function surface(remote: string, root: Document): Surface | undefined {
     }
     const r = node.getBoundingClientRect();
     if (r.width < 160 || r.height < 90) continue;
-    if (found) return;
+    if (found) {
+      // A canvas drawn over the video in the same place is one presentation.
+      if (samePlace(found, r)) continue;
+      return {};
+    }
     const video = isVideo(node) ? node : undefined;
     const width = video ? video.videoWidth : node.width;
     const height = video ? video.videoHeight : node.height;
@@ -110,7 +132,7 @@ export function surface(remote: string, root: Document): Surface | undefined {
           track?.muted ||
           track?.readyState === "ended"))
     )
-      return { loading: true };
+      return { media: { loading: true } };
     // A centered contain-fit video can fill the stage element with side
     // bars. Keep those bars out of the crop as the tile strip moves.
     const style = getComputedStyle(node);
@@ -131,6 +153,10 @@ export function surface(remote: string, root: Document): Surface | undefined {
       bottom / innerHeight,
     ];
     found = { box, width, height, aspect: innerWidth / innerHeight };
+    source = video;
   }
-  return found ?? (detached ? { detached: true } : undefined);
+  return {
+    media: found ?? (detached ? { detached: true } : undefined),
+    video: source,
+  };
 }

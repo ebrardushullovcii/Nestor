@@ -1,5 +1,5 @@
 import type { ApplicationDetails, ReceiptCheck } from "@nestor/contracts";
-import { formatDate } from "@renderer/features/job-finder/lib/format-date";
+import { formatDate } from "@renderer/lib/format-date";
 
 type Receipt = NonNullable<ApplicationDetails["receipt"]>;
 type Evidence = Receipt["evidence"][number];

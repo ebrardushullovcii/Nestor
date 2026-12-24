@@ -39,6 +39,7 @@ declare namespace chrome {
     function getManifest(): Manifest
     function getPlatformInfo(): Promise<{ os: string; arch: string }>
     function openOptionsPage(): Promise<void>
+    function reload(): void
     function sendMessage(message: unknown): Promise<unknown>
     function connect(info: { name: string }): Port
     const onInstalled: ChromeEvent<(details: InstalledDetails) => void>
@@ -80,6 +81,8 @@ declare namespace chrome {
       readonly discarded: boolean
       readonly status?: "unloaded" | "loading" | "complete"
       readonly openerTabId?: number
+      readonly audible?: boolean
+      readonly lastAccessed?: number
     }
     interface CreateProperties {
       url?: string
@@ -107,6 +110,7 @@ declare namespace chrome {
     }
     function create(properties: CreateProperties): Promise<Tab>
     function get(tabId: number): Promise<Tab>
+    function captureVisibleTab(windowId: number, options: { format: "jpeg"; quality: number }): Promise<string>
     function update(tabId: number, properties: UpdateProperties): Promise<Tab | undefined>
     function remove(tabIds: number | number[]): Promise<void>
     function query(info: { active?: boolean; windowId?: number; groupId?: number; currentWindow?: boolean; url?: string | string[] }): Promise<Tab[]>
@@ -116,6 +120,7 @@ declare namespace chrome {
     const onRemoved: ChromeEvent<(tabId: number, info: { windowId: number; isWindowClosing: boolean }) => void>
     const onUpdated: ChromeEvent<(tabId: number, change: ChangeInfo, tab: Tab) => void>
     const onActivated: ChromeEvent<(info: { tabId: number; windowId: number }) => void>
+    const onAttached: ChromeEvent<(tabId: number, info: { newWindowId: number }) => void>
     const onReplaced: ChromeEvent<(addedTabId: number, removedTabId: number) => void>
   }
 
@@ -264,9 +269,11 @@ declare namespace chrome {
       files: string[]
       injectImmediately?: boolean
     }): Promise<unknown[]>
-    function executeScript<Result>(injection: {
+    function executeScript<Result, Args extends unknown[] = []>(injection: {
       target: InjectionTarget
-      func: () => Result
+      args?: Args
+      func: (...args: Args) => Result
+      injectImmediately?: boolean
     }): Promise<InjectionResult<Awaited<Result>>[]>
   }
 

@@ -11,6 +11,15 @@ type Snapshot =
   | { status: "error"; message: string }
   | { status: "ready"; view: LiveViewState };
 
+const AT_ONCE: ReadonlySet<LiveAssistantEvent["type"]> = new Set([
+  "settings",
+  "session",
+  "status",
+  "layer",
+  "sound",
+  "ending",
+]);
+
 /**
  * One store per window: subscribes before reading so no event is lost,
  * buffers events until the first state arrives, then applies each in order.
@@ -47,8 +56,7 @@ function createLiveStore() {
     if (snapshot.status !== "ready") return;
     snapshot = { status: "ready", view: applyLiveEvent(snapshot.view, event) };
     dirty = true;
-    if (["settings", "session", "status", "layer"].includes(event.type))
-      return paint();
+    if (AT_ONCE.has(event.type)) return paint();
     if (event.type === "window-visibility") return visibilityChanged();
     if (document.hidden || snapshot.view.windowHidden) return;
     if (

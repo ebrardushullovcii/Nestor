@@ -3,6 +3,8 @@ import { audioChange } from "./settings/apply-settings-patch";
 import {
   LiveAskInputSchema,
   LiveSendSuggestionInputSchema,
+  LiveSuggestionPictureInputSchema,
+  type LiveAnswerAction,
   type LiveAssistantSettings,
   type LiveAssistantSettingsPatch,
 } from "@nestor/contracts";
@@ -11,23 +13,14 @@ import type { LiveAssistantDeps, LiveServices } from "./live-services";
 import type { SessionController } from "./session/session-controller";
 import type { createLiveRoutes } from "./live-routes";
 import { createCallAudio } from "./transcription/call-audio";
+import { ownSpeech } from "./transcription/own-speech";
+import { soundHealth } from "./transcription/sound-health";
+import { runAnswerAction } from "./answering/answer-actions";
 import { createAnswerPipeline } from "./answering/answer-pipeline";
 import { screenshotAction } from "./answering/screenshot-action";
 import { createQuestionFlow } from "./answering/question-flow";
 import { createSuggestions } from "./answering/suggestions";
-type Questions = LiveAssistantSettings["questions"];
-function groupingChanged(before: Questions, next: Questions) {
-  return (
-    before.smart !== next.smart || before.joinFollowUps !== next.joinFollowUps
-  );
-}
-function visualChangeFor(before: Questions, next: Questions) {
-  return (
-    before.visuals !== next.visuals ||
-    before.followShare !== next.followShare ||
-    before.checkViews !== next.checkViews
-  );
-}
+
 export function callPipelines(
   services: LiveServices,
   session: SessionController,
@@ -39,19 +32,38 @@ export function callPipelines(
     model: routes.model,
     unavailable: (task) =>
       routes.status(task).answer.detail ?? "Answers are not set up.",
+    changed: () => flow.refresh(),
+    inFull: (question) => flow.inFull(question),
+    current: (askedAt) => flow.isCurrent(askedAt),
+    again: ({ sessionId, id }) =>
+      act({ sessionId, turnId: id, action: "retry" }),
   });
-  const suggestions = createSuggestions(services);
+  const own = ownSpeech();
+  const suggestions = createSuggestions(services, own, () => flow.refresh());
   const flow = createQuestionFlow(services, {
     answers,
     suggestions,
     routes,
-    sessionId: () => session.current()?.id ?? "",
+    own,
+    session: session.current,
+    ending: () => audio.ending(),
+    unread: () => audio.unread(),
+  });
+  const act = (input: LiveAnswerAction) =>
+    runAnswerAction(input, session, { services, answers, again: flow.again });
+  const sound = soundHealth(services, {
+    session: session.current,
+    ready: () => !!routes.engine(),
   });
   const audio = createCallAudio(services, {
     session,
     routes,
-    onSpeech: flow.speechStarted,
-    onUtterance: (speech) => flow.finished(speech),
+    onSpeaking: flow.speaking,
+    onHearing: flow.hearing,
+    onSettled: flow.settled,
+    onUtterance: flow.finished,
+    onOwn: flow.answering,
+    sound,
   });
 
   function stop() {
@@ -59,59 +71,99 @@ export function callPipelines(
     audio.stop();
     answers.cancel();
     flow.reset();
+    own.clear();
   }
-  function updateAudio(
-    change: ReturnType<typeof audioChange>,
-    prior: Questions,
-    next: Questions,
-  ) {
-    if (change === "all") return audio.stop();
-    if (change === "microphone") audio.resetMicrophone();
-    if (prior.waitForPauseMs !== next.waitForPauseMs)
-      audio.setPause(next.waitForPauseMs);
-  }
-  function configure(
-    next: LiveAssistantSettings,
-    patch: LiveAssistantSettingsPatch,
-  ) {
-    const before = services.settings();
+  const snapshot = () => ({
+    checklists: parts.snapshot(),
+    sound: sound.current(),
+    currentQuestion: flow.currentQuestion(),
+    coming: flow.coming.list(),
+    suggestions: suggestions.list(),
+  });
+  return {
+    act,
+    answers,
+    suggestions,
+    flow,
+    audio,
+    sound,
+    configure: settingsChange(services, { answers, audio, flow }),
+    stop,
+    parts,
+    snapshot,
+  };
+}
+
+/** What a call under way does when its settings change. */
+function settingsChange(
+  services: LiveServices,
+  {
+    answers,
+    audio,
+    flow,
+  }: {
+    answers: ReturnType<typeof createAnswerPipeline>;
+    audio: ReturnType<typeof createCallAudio>;
+    flow: ReturnType<typeof createQuestionFlow>;
+  },
+) {
+  return (before: LiveAssistantSettings, patch: LiveAssistantSettingsPatch) => {
+    const next = services.settings();
     const change = audioChange(before, next);
-    const changed = change === "all";
     const prior = before.questions;
-    const { mode, visuals, maxSuggestions } = next.questions;
-    const visualChange = visualChangeFor(prior, next.questions);
-    clearDisabledOverlap(services, prior, next.questions);
+    const visualChange =
+      prior.screenQuestions !== next.questions.screenQuestions;
     expireRetry(answers, { changed: change !== "none", visualChange }, patch);
-    updateAudio(change, prior, next.questions);
-    if (prior.mode !== mode) audio.showPending(flow.changeMode(mode));
-    else if (changed || groupingChanged(prior, next.questions) || patch.answer)
-      flow.pause(!changed && mode === "manual");
-    else if (visualChange) flow.sourceChanged();
-    if (changed || visualChange) suggestions.detach(visuals === "manual");
-    if (maxSuggestions < prior.maxSuggestions)
-      suggestions.limit(maxSuggestions);
-  }
-  return { answers, suggestions, flow, audio, configure, stop, parts };
+    if (change === "all") audio.rest();
+    if (change === "microphone") audio.endMicrophone();
+    if (prior.mode !== next.questions.mode)
+      flow.changeMode(prior.mode, next.questions.mode);
+    if (visualChange && prior.screenQuestions) flow.picturesOff();
+    // What needs a check can depend on them.
+    flow.refresh();
+  };
 }
 
 export function callActions(
-  { answers, flow, audio, suggestions }: ReturnType<typeof callPipelines>,
-  session: SessionController,
+  {
+    answers,
+    flow,
+    audio,
+    sound,
+    suggestions,
+  }: ReturnType<typeof callPipelines>,
+  { services, session }: { services: LiveServices; session: SessionController },
   deps: LiveAssistantDeps,
 ) {
+  let connected = false;
   return {
-    attachMeetingWindow: flow.attach,
+    suggestionPicture: (input) =>
+      flow.changePicture(LiveSuggestionPictureInputSchema.parse(input)),
     meetingChanged: () => {
       flow.sourceChanged();
-      answers.retry.clear();
-      suggestions.detach();
+      const before = connected;
+      connected = !!services.meeting?.selected();
+      // Pictures of a meeting that was closed aren't sent any more.
+      if (before && !connected) answers.retry.clear();
     },
-    receiveAudio: audio.receive,
+    receiveAudio(chunk) {
+      sound.hear(chunk);
+      audio.receive(chunk);
+    },
+    reportSound: (input) => sound.report(input),
+    retrySound(speaker) {
+      // Also starts the speech model, when that is what stopped.
+      audio.retry();
+      if (speaker === "me") audio.endMicrophone();
+      sound.retry(speaker);
+    },
     togglePause() {
-      flow.pause();
-      answers.retry.clear();
-      audio.stop();
       session.setPaused(session.current()?.status === "active");
+      audio.rest();
+      answers.stayOffline();
+      answers.retry.clear();
+      flow.sourceChanged();
+      sound.restart();
     },
     ask: (input) => {
       flow.interrupt();
@@ -120,43 +172,37 @@ export function callActions(
         ...LiveAskInputSchema.parse(input),
       });
     },
-    answerNow() {
-      // Check before takeOpen marks an in-progress utterance as answered.
-      const problem = answers.textProblem();
-      if (
-        problem &&
-        (audio.preview() ||
-          flow.pendingQuestion() ||
-          !suggestions.find()?.includeWindow)
-      )
-        return Promise.reject(new Error(problem));
-      return flow.answerNow(audio.takeOpen());
-    },
+    answerNow: () => flow.answerNow(),
     sendSuggestion: (input) =>
-      flow.send(input ? LiveSendSuggestionInputSchema.parse(input) : {}),
+      flow.send(input && LiveSendSuggestionInputSchema.parse(input)),
     dismissSuggestion: (id) => flow.dismiss(id),
-    screenshotAndAnswer: screenshotAction(session, answers, {
-      capture: () =>
-        deps.meeting?.selected()
-          ? deps.meeting.capture()
-          : deps.captureScreen(),
-      spoken: () =>
-        audio.preview() || flow.pendingQuestion() || flow.recentQuestion(),
-      reserve: flow.reserve,
+    stopAnswers: () => flow.stop(),
+    turnImages: (id) => [...answers.images(id), ...flow.cardImages(id)],
+    screenshotAndAnswer: screenshotAction(services, session, {
+      answers,
+      capture(from) {
+        const { meeting } = deps;
+        if (from !== "screen" && meeting?.selected())
+          return meeting.capture(from === "whole-tab");
+        // Never the window in front when they asked for the meeting.
+        if (from === "meeting")
+          throw new Error("The meeting isn’t connected any more.");
+        return deps.captureScreen();
+      },
+      caughtUp: () => audio.unread(),
+      coming: flow.coming,
+      reserve(given, press) {
+        const request = flow.reserve(given, press);
+        if (!given) return request;
+        /** A question that is on a card as well is answered with this. */
+        function settle() {
+          const card = suggestions.list().find((s) => s.text === given);
+          if (card) flow.dismiss(card.id);
+        }
+        return { ...request, settle };
+      },
     }),
   } satisfies Partial<LiveAssistant>;
-}
-
-function clearDisabledOverlap(
-  services: LiveServices,
-  prior: Questions,
-  next: Questions,
-) {
-  if (
-    prior.recoverOverlap !== next.recoverOverlap ||
-    prior.speakerNames !== next.speakerNames
-  )
-    services.meeting?.overlap?.clear();
 }
 
 function expireRetry(
@@ -164,6 +210,7 @@ function expireRetry(
   { changed, visualChange }: { changed: boolean; visualChange: boolean },
   patch: LiveAssistantSettingsPatch,
 ) {
-  if (changed || visualChange || patch.speechContext || patch.answer)
+  // Another model is a way to try again, with the same picture.
+  if (changed || visualChange || patch.ownSpeech !== undefined)
     answers.retry.clear();
 }

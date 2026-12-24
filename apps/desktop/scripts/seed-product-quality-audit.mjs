@@ -25,7 +25,7 @@ async function seedProductQualityAudit() {
   await mkdir(userDataDirectory, { recursive: true })
 
   const app = await electron.launch({
-    args: ['.'],
+    args: ['-r', './scripts/agent-qa/block-capture.cjs', '.'],
     cwd: desktopDir,
     env: {
       ...process.env,

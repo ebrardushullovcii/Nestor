@@ -1,7 +1,8 @@
 import type { LiveSentApplication } from "@nestor/contracts";
-import { FileText, Send } from "lucide-react";
+import { FileText } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@renderer/components/ui/badge";
+import { formatDate } from "@renderer/lib/format-date";
 import { LoadingNote } from "../shell/loading-note";
 
 type Loaded =
@@ -43,16 +44,17 @@ function Label({ children }: { children: string }) {
 
 function SentResume({ resume }: { resume: LiveSentApplication["resume"] }) {
   if (!resume) return null;
+  const { fileName } = resume;
   const level = resume.level ? LEVELS[resume.level] : undefined;
   return (
     <div className="grid gap-1">
       <Label>Résumé</Label>
       <p className="flex min-w-0 items-center gap-2 font-medium">
         <FileText className="size-4 shrink-0 text-foreground-soft" />
-        <span className="min-w-0 truncate" title={resume.fileName ?? undefined}>
-          {resume.fileName ?? "Résumé"}
+        <span className="min-w-0 truncate" title={fileName ?? undefined}>
+          {fileName ?? level ?? "Its file name wasn’t recorded"}
         </span>
-        {level ? <Badge variant="status">{level}</Badge> : null}
+        {fileName && level ? <Badge variant="status">{level}</Badge> : null}
       </p>
       {resume.text ? (
         <details className="text-foreground-soft">
@@ -89,13 +91,7 @@ function Answers({ answers }: { answers: LiveSentApplication["answers"] }) {
 }
 
 function sentLine(sent: LiveSentApplication) {
-  const date = sent.sentAt
-    ? new Date(sent.sentAt).toLocaleDateString(undefined, {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      })
-    : null;
+  const date = formatDate(sent.sentAt);
   return [date ? "Sent " + date : "Sent", sent.site && "on " + sent.site]
     .filter(Boolean)
     .join(" ");
@@ -106,10 +102,6 @@ export function SentApplication({ jobId }: { jobId: number }) {
   const loaded = useSentApplication(jobId);
   return (
     <div className="grid gap-4 text-(length:--text-small) leading-5">
-      <h2 className="flex items-center gap-2 border-b border-(--border-subtle) pb-3 text-base font-semibold">
-        <Send className="size-4 shrink-0 text-foreground-soft" />
-        What you sent
-      </h2>
       {!loaded ? (
         <LoadingNote className="text-muted-foreground">
           Reading the application…
@@ -123,9 +115,9 @@ export function SentApplication({ jobId }: { jobId: number }) {
         </p>
       ) : (
         <>
-          <p className="text-xs text-muted-foreground">
+          <h2 className="min-h-6 text-sm leading-5 font-semibold">
             {sentLine(loaded.sent)}
-          </p>
+          </h2>
           <SentResume resume={loaded.sent.resume} />
           <Answers answers={loaded.sent.answers} />
           {loaded.sent.letter ? (

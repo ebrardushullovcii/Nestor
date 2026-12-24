@@ -1,4 +1,5 @@
 import { app, desktopCapturer, session, type WebContents } from "electron";
+import type { PrivacyAccess } from "./privacy-access";
 
 /**
  * Microphone and call-audio access for the app's own pages only. System
@@ -29,7 +30,9 @@ export function enableSystemAudioLoopback(): void {
   );
 }
 
-export function configureMediaPermissions(): void {
+export function configureMediaPermissions(
+  access: () => PrivacyAccess | undefined,
+): void {
   const { defaultSession } = session;
   defaultSession.setPermissionCheckHandler(
     (contents, permission, origin) =>
@@ -50,6 +53,7 @@ export function configureMediaPermissions(): void {
       callback({});
       return;
     }
+    access()?.asked();
     void desktopCapturer
       .getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } })
       .then(([screen]) =>
@@ -58,6 +62,7 @@ export function configureMediaPermissions(): void {
           ...(request.audioRequested ? { audio: "loopback" as const } : {}),
         }),
       )
-      .catch(() => callback({}));
+      .catch(() => callback({}))
+      .finally(() => access()?.check());
   });
 }

@@ -1,5 +1,8 @@
 import type { LiveAudioChunkInput } from "@nestor/contracts";
-import type { StreamingEngine, SpeechStream } from "../live-routes";
+import type { LiveCaptionDelay, LiveSpeaker } from "@nestor/contracts";
+import type { Heard, StreamingEngine } from "../live-routes";
+import { speechEngine, type SpeechStream } from "./speech-engine";
+import type { SoundSpan } from "./sound-backlog";
 import type { LiveServices } from "../live-services";
 import type { TranscribedChunk } from "./transcribed-chunk";
 import { captionHealth } from "./caption-health";
@@ -11,13 +14,19 @@ type CaptionServices = Pick<
   "emit" | "clock" | "settings" | "newId"
 >;
 
-function finalCaption(
+// The recognizer only knows English and writes other languages as nonsense
+// English words, with visibly lower certainty. On synthetic clips clear English
+// averaged 0.94-0.99, noisy English 0.90-0.99 and other languages mostly under
+// 0.9. It only decides whether a person reviews the question first.
+const CLEAR_SPEECH = 0.9;
+
+function readCaption(
   chunk: LiveAudioChunkInput,
-  text: string,
-  engine: { label: string; now: number; id: string | undefined },
+  { text, confidence = 1 }: Heard,
+  engine: { label: string; now: number },
 ) {
   return {
-    ...(engine.id ? { utteranceId: engine.id } : {}),
+    ...(confidence < CLEAR_SPEECH ? { unclear: true } : {}),
     chunk,
     text: cleanTranscript(text),
     engine: engine.label,
@@ -25,149 +34,121 @@ function finalCaption(
   };
 }
 
+interface CaptionEvents {
+  readonly append: (result: TranscribedChunk) => void;
+  /** Their phrase so far, read again during a short pause. */
+  readonly settled: (result: TranscribedChunk) => void;
+  /** Their words so far. */
+  readonly hearing: (chunk: LiveAudioChunkInput, text: string) => void;
+  /** Nothing more comes of the open phrase. */
+  readonly stopped: () => void;
+  readonly speaking: (active: boolean) => void;
+  readonly delay: (delay: LiveCaptionDelay | null) => void;
+  /** Sound arrives, but no words can be made out in it. */
+  readonly unread: (speaker: LiveSpeaker, unread: boolean) => void;
+  /** Their or the person's words that will never come. */
+  readonly missing: (span: SoundSpan) => void;
+}
+
 export function createLiveCaptions(
   services: CaptionServices,
-  append: (result: TranscribedChunk, skipQuestion: boolean) => void,
-  preview: (text: string) => void = () => undefined,
+  { append, settled, hearing, speaking, stopped, ...events }: CaptionEvents,
 ) {
   const spell = vocabulary();
-  let open = "";
-  let startedAt = "";
-  let heardAt = "";
-  let answeredId: string | undefined;
-  let finishing = false;
   function clear() {
-    preview("");
-    open = "";
-    answeredId = undefined;
+    stopped();
+    speaking(false);
     for (const speaker of ["me", "them"] as const)
       services.emit({ type: "caption", speaker, text: "" });
   }
-  const connection = captionConnection(
-    services,
+  const written = (chunk: LiveAudioChunkInput, text: string) =>
+    chunk.endOfUtterance
+      ? ""
+      : spell(
+          services.settings().interviewTools.vocabulary,
+          cleanTranscript(text) ?? "",
+        );
+  const connection = captionConnection(services, {
     clear,
-    (chunk, text, engine) => {
+    events,
+    accept(chunk, heard, engine) {
       const { speaker, endOfUtterance: final } = chunk;
-      const draft = final
-        ? ""
-        : spell(services.settings().interviewTools.vocabulary, text);
+      const them = speaker === "them";
+      if (heard.phase === "started") return them && speaking(true);
+      const draft = written(chunk, heard.text);
       services.emit({ type: "caption", speaker, text: draft });
-      if (speaker === "them") {
-        startedAt = chunk.startedAt;
-        heardAt = chunk.endedAt;
-        open = draft;
-        if (!final && !answeredId) preview(draft);
-      }
-      if (!final) return;
-      const id = speaker === "them" ? answeredId : undefined;
-      const result = finalCaption(chunk, text, {
+      if (them && !final && draft) hearing(chunk, draft);
+      const pause = them && heard.phase === "settled";
+      if (!final && !pause) return;
+      const result = readCaption(chunk, heard, {
         label: engine.label,
         now: services.clock(),
-        id,
       });
-      if (speaker === "them" && !result.text) preview("");
-      append(result, finishing || !!id);
-      if (speaker === "them") answeredId = undefined;
+      if (!final) return settled(result);
+      if (them) speaking(false);
+      append(result);
     },
-  );
+  });
   return {
-    resetMicrophone: () => connection.resetMicrophone(),
-    setPause: connection.setPause,
+    endMicrophone: connection.endMicrophone,
+    retry: connection.retry,
+    unread: connection.unread,
     push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
-      if (!finishing && chunk.bytes.byteLength === 3072)
-        connection.push(engine, chunk);
+      if (chunk.bytes.byteLength === 3072) connection.push(engine, chunk);
     },
-    takeOpen() {
-      if (!open || answeredId) return null;
-      answeredId = services.newId();
-      return {
-        utteranceId: answeredId,
-        text: open,
-        startedAt,
-        heardAt,
-      };
-    },
-    finish() {
-      finishing = true;
-      return connection.finish();
-    },
-    stop() {
-      connection.stop();
-      finishing = false;
-    },
+    finish: connection.finish,
+    rest: connection.rest,
+    stop: () => connection.stop(),
   };
+}
+
+interface Connection {
+  readonly clear: () => void;
+  readonly accept: (
+    chunk: LiveAudioChunkInput,
+    heard: Heard,
+    engine: StreamingEngine,
+  ) => void;
+  readonly events: Pick<CaptionEvents, "delay" | "missing" | "unread">;
 }
 
 function captionConnection(
   services: CaptionServices,
-  clear: () => void,
-  accept: (
-    chunk: LiveAudioChunkInput,
-    text: string,
-    engine: StreamingEngine,
-  ) => void,
+  { clear, accept, events }: Connection,
 ) {
-  const health = captionHealth(services);
-  let retryAt = 0,
-    failures = 0,
-    generation = 0;
+  const health = captionHealth(events.unread);
   let stream: SpeechStream | undefined;
-  function recovered(chunk: LiveAudioChunkInput) {
-    health.reset(chunk.speaker);
-    if (failures)
-      services.emit({
-        type: "lane",
-        lane: { speaker: "them", state: "idle", pending: 0, detail: null },
-      });
-    failures = 0;
-  }
-  function connect(engine: StreamingEngine) {
-    const current = ++generation;
-    return engine.open(
-      (chunk, text) => {
-        if (current !== generation) return;
-        if (text.trim()) recovered(chunk);
-        accept(chunk, text, engine);
+  /** The one of the present settings, also for sound that waited for it. */
+  let engine: StreamingEngine;
+  const connect = () =>
+    speechEngine((on) => engine.launch(on), {
+      ...events,
+      rested: clear,
+      clock: services.clock,
+      read: health.observe,
+      caption: ({ chunk, ...heard }) => {
+        if (heard.text.trim()) health.reset(chunk.speaker);
+        accept(chunk, heard, engine);
       },
-      (detail) => {
-        if (current !== generation) return;
-        generation++;
-        const failed = stream;
-        stream = undefined;
-        failed?.close();
-        retryAt =
-          ++failures > 2 ? Infinity : services.clock() + 1000 * failures;
-        clear();
-        services.emit({
-          type: "lane",
-          lane: { speaker: "them", state: "error", pending: 0, detail },
-        });
-      },
-    );
-  }
+    });
   return {
-    resetMicrophone() {
+    endMicrophone: () => {
       health.reset("me");
-      stream?.resetMicrophone?.();
-      services.emit({ type: "caption", speaker: "me", text: "" });
+      stream?.endMicrophone();
     },
-    setPause: (ms: number) => stream?.setPause?.(ms),
-    push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
-      if (services.clock() < retryAt) return;
-      health.observe(chunk);
-      if (!stream) {
-        const next = connect(engine);
-        if (services.clock() < retryAt) return next.close();
-        stream = next;
-      }
+    push(next: StreamingEngine, chunk: LiveAudioChunkInput) {
+      engine = next;
+      stream ??= connect();
       stream.write(chunk);
     },
+    rest: () => stream?.rest(),
+    retry: () => stream?.retry(),
+    unread: () => stream?.unread(),
     finish: () => stream?.finish(),
+    /** Words still on their way are marked as missing. */
     stop() {
-      generation++;
       health.reset("me");
       health.reset("them");
-      failures = retryAt = 0;
       stream?.close();
       if (stream) clear();
       stream = undefined;

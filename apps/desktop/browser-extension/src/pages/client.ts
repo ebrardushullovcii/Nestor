@@ -105,12 +105,12 @@ const STATE_TEXT: Record<ConnectionState, { title: string; detail: string; tone:
   searching: { title: "Looking for Nestor", detail: "Open the Nestor app on this computer.", tone: "off" },
   unpaired: {
     title: "Not connected yet",
-    detail: "In Nestor, open Settings → App & device and choose Connect selected browser to get a code.",
+    detail: "Start the setup in Nestor and this browser connects by itself.",
     tone: "wait",
   },
-  waiting_to_pair: { title: "Nestor is ready to connect", detail: "Type the connection code Nestor shows.", tone: "wait" },
+  waiting_to_pair: { title: "Nestor is ready to connect", detail: "It connects by itself in a moment. If it doesn’t, type the code Nestor shows.", tone: "wait" },
   connecting: { title: "Connecting to Nestor", detail: "This takes a moment.", tone: "wait" },
-  connected: { title: "Connected to Nestor", detail: "Nestor can open and work in tabs in this browser.", tone: "ok" },
+  connected: { title: "Connected to Nestor", detail: "Nestor can open tabs in this browser and see the meeting you choose.", tone: "ok" },
   incompatible: { title: "Update needed", detail: "Nestor and this companion speak different versions.", tone: "warn" },
 }
 

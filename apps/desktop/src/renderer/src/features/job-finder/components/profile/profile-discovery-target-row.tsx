@@ -1,8 +1,5 @@
 import { useMemo, useState } from "react";
-import {
-  formatDate,
-  formatDateTime,
-} from "@renderer/features/job-finder/lib/format-date";
+import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 import type {
   EditableSourceInstructionArtifact,

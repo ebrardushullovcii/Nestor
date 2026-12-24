@@ -1,4 +1,4 @@
-import { editableShortcut } from "./shortcut-labels";
+import { shortcutExample } from "./shortcut-labels";
 import type {
   LiveAssistantSettings,
   LiveAssistantSettingsPatch,
@@ -13,18 +13,22 @@ import {
   Check,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import { PageHeader } from "@renderer/components/page-header";
-import { SpeechContext } from "./speech-options";
+import { cn } from "@renderer/lib/cn";
+import { AnswerStyle } from "./answer-style";
 import { AnswerSettings } from "./answer-settings";
-import { PROVIDER_NOTE, ProviderList } from "../answering/provider-list";
+import {
+  PROVIDER_NOTE,
+  PROVIDER_QUESTION,
+  ProviderList,
+} from "../models/provider-list";
 import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
 import { PopupSettings } from "./popup-settings";
 import { QuestionSettings } from "./question-settings";
 import { AutomationSettings } from "./automation";
-import type { AutomationKey } from "./automation-options";
-import { Settings2 } from "lucide-react";
+import { Settings2, type LucideIcon } from "lucide-react";
 import { SettingsSection, type SaveSettings } from "./setting-fields";
+import type { LiveSettingsSection } from "@nestor/contracts";
 import { SettingsNavigation } from "./settings-navigation";
 
 const sections = [
@@ -34,7 +38,13 @@ const sections = [
   { value: "model", label: "AI model", Icon: Brain },
   { value: "shortcuts", label: "Shortcuts", Icon: Keyboard },
   { value: "popup", label: "Popup", Icon: PanelsTopLeft },
-] as const;
+] satisfies readonly {
+  value: LiveSettingsSection;
+  label: string;
+  Icon: LucideIcon;
+}[];
+/** These show a field to type in, which saves later than a switch. */
+const TYPED = new Set<LiveSettingsSection>(["model", "shortcuts"]);
 const groups = sections.map(({ value, label, Icon }) => ({
   value,
   label: (
@@ -44,15 +54,12 @@ const groups = sections.map(({ value, label, Icon }) => ({
     </>
   ),
 }));
-export type SettingsSectionId = (typeof groups)[number]["value"];
 interface SettingsProps {
-  modal?: boolean;
-  focus?: AutomationKey | undefined;
   active: boolean;
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
-  section: SettingsSectionId;
-  select: (section: SettingsSectionId) => void;
+  section: LiveSettingsSection;
+  select: (section: LiveSettingsSection) => void;
 }
 
 function SettingsGroup({
@@ -61,7 +68,6 @@ function SettingsGroup({
   section,
   active,
   save,
-  focus,
 }: SettingsProps & { save: SaveSettings }) {
   const { popup } = settings;
   switch (section) {
@@ -77,17 +83,18 @@ function SettingsGroup({
     case "questions":
       return <QuestionSettings settings={settings} save={save} />;
     case "automation":
-      return (
-        <AutomationSettings settings={settings} save={save} focus={focus} />
-      );
+      return <AutomationSettings settings={settings} save={save} />;
     case "model":
       return (
         <>
-          <SettingsSection title="AI providers" detail={PROVIDER_NOTE}>
+          <SettingsSection
+            title={status.answer.ready ? "Your AI" : PROVIDER_QUESTION}
+            detail={PROVIDER_NOTE}
+          >
             <ProviderList />
           </SettingsSection>
           <AnswerSettings settings={settings} status={status} save={save} />
-          <SpeechContext settings={settings} save={save} />
+          <AnswerStyle settings={settings} save={save} />
         </>
       );
     case "shortcuts":
@@ -95,9 +102,9 @@ function SettingsGroup({
         <SettingsSection
           title="Keyboard shortcuts"
           detail={
-            "Shortcuts work during calls. Type a combination like " +
-            editableShortcut("Alt+Shift+A") +
-            " or clear a field to turn it off."
+            "They work during calls. Type one, like " +
+            shortcutExample() +
+            ", or clear a field to turn it off."
           }
         >
           <HotkeySettings
@@ -116,6 +123,7 @@ export function SettingsScreen(props: SettingsProps) {
     "idle",
   );
   const latest = useRef(0);
+  const typed = TYPED.has(props.section);
   const save = async (patch: LiveAssistantSettingsPatch) => {
     const request = ++latest.current;
     setState("saving");
@@ -140,57 +148,42 @@ export function SettingsScreen(props: SettingsProps) {
         Saving…
       </span>
     ) : null;
-  const navigation = (
-    <SettingsNavigation
-      options={groups}
-      section={props.section}
-      select={props.select}
-      modal={props.modal}
-    />
-  );
-  const content = (
-    <>
-      {state === "error" ? (
-        <p role="alert" className="text-sm text-destructive">
-          Couldn’t save this setting. The previous value is still in use.
-        </p>
-      ) : null}
-      <SettingsGroup key={props.section} {...props} save={save} />
-    </>
-  );
-  const hint = "Choices save immediately. Text saves when you leave the field.";
-  if (props.modal)
-    return (
-      <div className={MODAL_LAYOUT}>
-        {navigation}
-        <div className="flex min-h-0 min-w-0 flex-col">
-          <div
-            // Job Finder's "more below" shadow over the footer while a section
-            // runs past it, so a row under the footer reads as continuing.
-            className="screen-scroll-area min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
-            data-scroll-gutter="none"
-            key={props.section}
-          >
-            {content}
-          </div>
-          <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-(--border) px-5 py-2 text-xs text-muted-foreground">
-            {hint}
-            {status}
-          </div>
-        </div>
-      </div>
-    );
   return (
-    <div className="screen-scroll-area min-h-0 flex-1 overflow-y-auto px-4 py-4">
-      <div className="mx-auto grid max-w-472 min-w-0 gap-3">
-        <PageHeader title="Settings" description={hint} actions={status} />
-        {navigation}
-        {content}
+    <div className={LAYOUT}>
+      <SettingsNavigation
+        options={groups}
+        section={props.section}
+        select={props.select}
+      />
+      <div className="flex min-h-0 min-w-0 flex-col">
+        <div
+          // Job Finder's "more below" shadow over the footer while a section
+          // runs past it, so a row under the footer reads as continuing.
+          className="screen-scroll-area min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
+          data-scroll-gutter="none"
+          key={props.section}
+        >
+          {state === "error" ? (
+            <p role="alert" className="px-5 pt-4 text-sm text-destructive">
+              Couldn’t save this setting. The previous value is still in use.
+            </p>
+          ) : null}
+          <SettingsGroup {...props} save={save} />
+        </div>
+        <div
+          className={cn(
+            "flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-transparent px-5 py-2 text-xs text-muted-foreground",
+            typed && "border-(--border)",
+          )}
+        >
+          <span>{typed ? "Text saves when you leave the field." : null}</span>
+          {status}
+        </div>
       </div>
     </div>
   );
 }
 
 /* In the settings dialog: sections on the left, one column below 740px. */
-const MODAL_LAYOUT =
+const LAYOUT =
   "grid h-full grid-cols-[10.5rem_minmax(0,1fr)] max-[740px]:grid-cols-[minmax(0,1fr)] max-[740px]:grid-rows-[auto_minmax(0,1fr)] [&_.screen-scroll-area>[data-slot=card]]:rounded-none [&_.screen-scroll-area>[data-slot=card]]:border-0 [&_[data-slot=card-header]]:border-b-0 [&_[data-slot=card-header]]:pb-0 [&_[data-slot=card-description]]:text-(length:--text-small)";

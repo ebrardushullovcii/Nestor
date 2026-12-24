@@ -82,8 +82,13 @@
   }
 }
 
+/* A popup window without a frame, on Windows: its page draws the only edge.
+   One pixel short of the window, which at 125 % can end within its last one. */
+@custom-variant own-edge (html[data-own-edge] &);
 /* The Live Assistant popup as it gets smaller: `popup-compact` first, then
-   `popup-small`; `popup-short` is a short window only. */
+   `popup-small`; `popup-short` is a short window only. `popup-tight` is
+   that, or a middle-sized one with more to show than the answers: then
+   everything around them takes one line, so the answers stay readable. */
 @custom-variant popup-compact {
   @media (width < 560px), (height < 600px) {
     .call-popup & {
@@ -98,6 +103,34 @@
     }
   }
 }
+/* The smallest popup while the call can't be heard: that comes first. */
+@custom-variant popup-unheard {
+  @media (max-height: 460px) {
+    .call-popup:has([data-popup-area="sound-problem"]) & {
+      @slot;
+    }
+  }
+}
+/* The list of windows is open: a waiting question and quiet lines step aside. */
+@custom-variant popup-picking (.call-popup:has([data-popup-area="window-list"]) &);
+@custom-variant popup-tight {
+  @media (max-height: 460px) {
+    .call-popup & {
+      @slot;
+    }
+  }
+  @media (max-height: 640px) {
+    .call-popup:has(
+        [data-popup-area="waiting"],
+        [data-popup-area="sound-problem"],
+        [data-popup-area="window-list"]
+      )
+      & {
+      @slot;
+    }
+  }
+}
+/* After `popup-tight`, so the smaller window has the last word. */
 @custom-variant popup-short {
   @media (max-height: 460px) {
     .call-popup & {
@@ -328,6 +361,12 @@
 
   background: var(--background);
   color: var(--foreground);
+}
+
+/* The page draws the window's edge, so nothing may show outside its corners. */
+html[data-own-edge],
+html[data-own-edge] body {
+  background: transparent;
 }
 
 /*

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LiveInterviewSchema } from "./interview";
+import { LIVE_CONTEXT_LIMIT, LiveInterviewSchema } from "./interview";
 
 const id = z.string().trim().min(1).max(256);
 export const LiveSpeakerEditSchema = z.object({
@@ -33,7 +33,7 @@ export const LivePracticeSchema = z.object({
   jobId: z.number().int().positive().optional(),
   posting: z.boolean(),
   resume: z.boolean(),
-  context: z.string().trim().max(4000),
+  context: z.string().trim().max(LIVE_CONTEXT_LIMIT),
   history: z
     .array(
       z.object({
@@ -46,11 +46,6 @@ export const LivePracticeSchema = z.object({
 });
 export type LivePractice = z.infer<typeof LivePracticeSchema>;
 
-export interface LiveReadiness {
-  microphone: string;
-  screen: string;
-  shortcuts: string[];
-}
 export interface LiveProgress {
   sessionId: string;
   title: string;
@@ -68,6 +63,12 @@ export const LiveReflectionSchema = z.object({
 });
 export type LiveReflection = z.infer<typeof LiveReflectionSchema>;
 
+export const LiveFollowUpSchema = z.object({
+  sessionId: id,
+  text: z.string().max(16_000),
+});
+export type LiveFollowUp = z.infer<typeof LiveFollowUpSchema>;
+
 export const LiveMarkPartSchema = z.object({
   sessionId: id,
   turnId: id,
@@ -82,9 +83,10 @@ export interface LiveCoachingBridge {
   compactContext(): Promise<void>;
   editSpeaker(input: LiveSpeakerEdit): Promise<void>;
   answerAction(input: LiveAnswerAction): Promise<void>;
+  /** Writes the follow-up email and keeps it with the call. Never sends it. */
   draftEmail(sessionId: string): Promise<string>;
+  saveFollowUp(input: LiveFollowUp): Promise<void>;
   practice(input: LivePractice): Promise<string>;
-  readiness(): Promise<LiveReadiness>;
   progress(): Promise<LiveProgress[]>;
   reflect(input: LiveReflection): Promise<void>;
 }

@@ -5,16 +5,18 @@ import {
   LiveSpeechWorkerInputSchema,
   LiveSpeechWorkerOptionsSchema,
 } from "@nestor/contracts";
+import { phraseEndMs } from "@nestor/live-assistant";
 import { createParakeetDecoder } from "@nestor/os-integration";
 
 // The Parakeet binding owns process-wide native callbacks, so each call gets
 // its own Electron utility process.
 type Packet = Extract<LiveSpeechWorkerInput, { speaker: LiveSpeaker }>;
-const options = LiveSpeechWorkerOptionsSchema.parse({
+const { folder } = LiveSpeechWorkerOptionsSchema.parse({
   folder: process.argv[2]!,
-  pauseMs: Number(process.argv[3]),
 });
-const parakeet = createParakeetDecoder(options);
+const parakeet = createParakeetDecoder({ folder, endAfterMs: phraseEndMs });
+// A failed load shows up again, with its reason, on the first words.
+const warm = parakeet.warm().catch(() => undefined);
 const create = parakeet.create;
 
 function publishToHost(message: LiveSpeechWorkerOutput) {
@@ -31,12 +33,20 @@ function speakerStream() {
       ...last,
       bytes: new Uint8Array(),
       startedAt:
-        "durationMs" in result && typeof result.durationMs === "number"
-          ? new Date(Date.parse(last.endedAt) - result.durationMs).toISOString()
-          : start,
+        result.durationMs === undefined
+          ? start
+          : new Date(
+              Date.parse(last.endedAt) - result.durationMs,
+            ).toISOString(),
       endOfUtterance: result.final,
     };
-    publishToHost({ chunk, text: result.text });
+    const { confidence, phase } = result;
+    publishToHost({
+      chunk,
+      text: result.text,
+      ...(confidence === undefined ? {} : { confidence }),
+      ...(phase ? { phase } : {}),
+    });
     if (result.final) start = undefined;
   }
   return {
@@ -50,11 +60,8 @@ function speakerStream() {
       for (let i = 0; i < pcm.length; i += 512) {
         const frame = new Float32Array(Math.min(512, pcm.length - i));
         for (let j = 0; j < frame.length; j++) frame[j] = pcm[i + j]! / 32768;
-        publish(await decoder.push(frame));
+        publish(await decoder.push(frame, chunk.late));
       }
-    },
-    discard() {
-      if ("discard" in decoder) decoder.discard();
     },
     finish: async () => publish(await decoder.finish()),
   };
@@ -81,27 +88,23 @@ function receive(input: unknown) {
     return;
   }
   const chunk = parsed.data;
-  if (chunk === "reset-microphone") {
-    speakers.me?.discard();
-    delete speakers.me;
-    return;
-  }
   if (chunk === "cancel") {
     cancelled = true;
     if (!busy) close();
     return;
   }
-  if (chunk && "pauseMs" in chunk) {
-    options.pauseMs = chunk.pauseMs;
-    return;
-  }
   void processAudio(chunk);
 }
 
-async function processAudio(chunk: Packet | null) {
+async function processAudio(chunk: Packet | "end-microphone" | null) {
   busy = true;
+  await warm;
   try {
-    if (chunk) {
+    if (chunk === "end-microphone") {
+      await speakers.me?.finish();
+      delete speakers.me;
+      publishToHost("ready");
+    } else if (chunk) {
       await (speakers[chunk.speaker] ??= speakerStream()).write(chunk);
       publishToHost("ready");
     } else {

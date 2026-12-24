@@ -1,22 +1,48 @@
-import { LiveInterviewKey } from "@nestor/contracts";
+import {
+  LiveInterviewKey,
+  LiveSettingsSectionSchema,
+  type LiveSettingsSection,
+} from "@nestor/contracts";
 import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { CallWorkspace } from "./use-call-workspace";
 
-/** A clicked interview reminder arrives as `?round=<job>:<event>`; open it once the schedule has it. */
-export function useOpenRound({ schedule, open }: CallWorkspace["nav"]) {
+/**
+ * What another window asked for, opened once: `?round=<job>:<event>` from a
+ * clicked reminder, when the schedule has it, or `?settings=<page>` from the popup.
+ */
+export function useOpenRound(
+  { nav }: CallWorkspace,
+  openSettings: (section: LiveSettingsSection) => void,
+) {
+  const { schedule, open } = nav;
   const [params, setParams] = useSearchParams();
   const round = params.get("round");
+  const settings = params.get("settings");
   useEffect(() => {
-    if (!round || schedule.status === "loading") return;
-    const entry = schedule.entries.find((e) => LiveInterviewKey(e) === round);
+    if (!settings && (!round || schedule.status === "loading")) return;
+    if (settings)
+      openSettings(
+        LiveSettingsSectionSchema.catch("questions").parse(settings),
+      );
+    const entry =
+      round && schedule.entries.find((e) => LiveInterviewKey(e) === round);
     if (entry) open(entry);
     setParams(
       (next) => {
         next.delete("round");
+        next.delete("settings");
         return next;
       },
       { replace: true },
     );
-  }, [round, schedule.status, schedule.entries, open, setParams]);
+  }, [
+    round,
+    settings,
+    openSettings,
+    schedule.status,
+    schedule.entries,
+    open,
+    setParams,
+  ]);
 }

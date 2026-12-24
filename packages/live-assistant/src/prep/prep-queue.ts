@@ -1,7 +1,7 @@
 import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
-import type { worker, JobPreparation } from "./prep-work";
+import { lookup, type worker, type JobPreparation } from "./prep-work";
 import { generate } from "./prep-answer";
 type Request = Extract<
   LivePrepare,
@@ -47,7 +47,11 @@ export function createQueue(
           : null;
       await model.run(
         { generating: input.action, pendingChat, error: null },
-        (signal) => ask(input, posting, signal),
+        async (signal) => ({
+          generating: null,
+          pendingChat: null,
+          ...(await ask(input, posting, signal)),
+        }),
       );
     };
     pending = last === token && pending ? pending.then(run) : run();
@@ -55,32 +59,6 @@ export function createQueue(
     return pending;
   };
 }
-export function startModels(
-  brief: LiveInterviewBrief,
-  context: string,
-  {
-    services,
-    enqueue,
-  }: { services: LiveServices; enqueue: ReturnType<typeof createQueue> },
-) {
-  const settings = services.settings();
-  const ref = { jobId: brief.facts.job.id, interview: brief.interview };
-  if (settings.autoBrief && !brief.summary && brief.generating !== "summarize")
-    void enqueue(
-      { ...ref, action: "summarize", context },
-      () => services.settings().autoBrief,
-    );
-  if (
-    settings.autoCompany &&
-    !brief.companySummary &&
-    brief.generating !== "company"
-  )
-    void enqueue(
-      { ...ref, action: "company" },
-      () => services.settings().autoCompany,
-    );
-}
-
 export function compare(
   brief: LiveInterviewBrief,
   services: LiveServices,
@@ -95,4 +73,35 @@ export function compare(
     },
     () => services.settings().autoCompare,
   );
+}
+
+/** Other roles there, and how they compare when that is wanted. */
+export function roleSearch(
+  {
+    services,
+    board,
+    enqueue,
+  }: {
+    services: LiveServices;
+    board: ReturnType<typeof worker>;
+    enqueue: ReturnType<typeof createQueue>;
+  },
+  read: () => {
+    brief: LiveInterviewBrief | null;
+    selected: JobPreparation | undefined;
+  },
+) {
+  return async (region: string) => {
+    const { selected: job, brief: before } = read();
+    if (!job || !before) return;
+    const automatic = services.settings().autoCompare;
+    await board.run(
+      { searching: true, searchError: null },
+      lookup(job, region, services.clock),
+    );
+    const { selected, brief } = read();
+    const found = brief?.openings !== before.openings;
+    if (selected === job && brief && found && automatic)
+      await compare(brief, services, enqueue);
+  };
 }

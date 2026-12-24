@@ -1,5 +1,4 @@
 import {
-  type LiveAudioChunkInput,
   type LiveSpeechWorkerOptions as SpeechConfig,
   LiveSpeechWorkerOutputSchema,
   LiveSpeechWorkerOptionsSchema,
@@ -7,6 +6,7 @@ import {
 } from "@nestor/contracts";
 import type { LiveRoute, StreamingEngine } from "@nestor/live-assistant";
 import { utilityProcess } from "electron";
+import os from "node:os";
 import path from "node:path";
 import { speechModelReady } from "./speech-model";
 
@@ -29,147 +29,88 @@ export async function waitForSpeechWorkers() {
   );
 }
 
-function launch(file: string, { folder, pauseMs }: SpeechConfig) {
-  const worker = utilityProcess.fork(file, [folder, String(pauseMs)], {
+/**
+ * Beside a video call Windows let captions fall 1.5 s behind at normal
+ * priority, and 0.2 s at this one. A Mac allows no such change.
+ */
+const PRIORITY = os.constants.priority.PRIORITY_ABOVE_NORMAL;
+function favour(pid: number | undefined) {
+  if (process.platform !== "win32" || !pid) return;
+  try {
+    os.setPriority(pid, PRIORITY);
+  } catch (error) {
+    console.warn("[Captions] Couldn’t raise the priority.", error);
+  }
+}
+
+function launch(file: string, { folder }: SpeechConfig) {
+  const worker = utilityProcess.fork(file, [folder], {
     serviceName: "Live captions",
   });
   running.add(worker);
+  worker.once("spawn", () => favour(worker.pid));
   worker.once("exit", () => running.delete(worker));
+  // Without a listener this would throw. The process exits right after it.
+  worker.on("error", (type, location) =>
+    console.error("[Captions] The speech process failed.", type, location),
+  );
   return worker;
 }
 
-// Two 96 ms sources can accumulate 576 KiB in nine seconds. On a cold
-// Parakeet load under contention allow one extra window (1.125 MiB total).
-// Nothing is preallocated and pause still discards the backlog immediately.
-const maxPendingPackets = 192;
-function audioQueue(worker: SpeechWorker, fail: (reason: string) => void) {
-  let cold = true;
-  let limit = cold ? 2 * maxPendingPackets : maxPendingPackets;
-  let waiting: LiveAudioChunkInput[] = [];
-  let resetting = false;
-  let busy = false;
-  let ending = false;
-  function pump() {
-    if (busy) return;
-    // The previous native feed has returned. The port preserves command
-    // order, so the next packet sees a fresh microphone decoder.
-    if (resetting) {
-      send(worker, "reset-microphone");
-      resetting = false;
-    }
-    const next = waiting.shift();
-    if (next) {
-      busy = true;
-      send(worker, { ...next, mimeType: "audio/pcm" });
-    } else if (ending) send(worker, null);
+/** Finishes the native call it is in, then closes by itself. */
+const CLOSE_MS = 5000;
+/** A process stuck in native code ignores a polite request. */
+const KILL_MS = 2000;
+
+/**
+ * On a busy computer the process can be gone long before Electron says so.
+ * The replacement doesn't wait for either.
+ */
+function forceClose(worker: SpeechWorker, pid: number | undefined) {
+  if (!pid || !running.has(worker)) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH")
+      console.warn("[Captions] The stopped speech process was already gone.");
+    else console.error("[Captions] Couldn’t stop the speech process.", error);
   }
-  return {
-    write(chunk: LiveAudioChunkInput) {
-      if (ending) return;
-      if (waiting.length >= limit)
-        return fail("Speech recognition fell behind.");
-      waiting.push(chunk);
-      pump();
-    },
-    resetMicrophone() {
-      waiting = waiting.filter((chunk) => chunk.speaker !== "me");
-      resetting = true;
-      pump();
-    },
-    caption(chunk: LiveAudioChunkInput) {
-      if (resetting && chunk.speaker === "me") return false;
-      cold = false;
-      return true;
-    },
-    finishTimeout: () => (cold ? 20_000 : 10_000),
-    ready() {
-      // Allow an existing backlog to drain before tightening the limit.
-      if (!cold && waiting.length === 0) limit = maxPendingPackets;
-      busy = false;
-      pump();
-    },
-    finish() {
-      ending = true;
-      pump();
-    },
-    clear() {
-      waiting.length = 0;
-    },
-  };
 }
+
+function stopWorker(worker: SpeechWorker, now: boolean) {
+  if (!running.has(worker)) return;
+  const { pid } = worker;
+  if (!now) send(worker, "cancel");
+  const polite = setTimeout(() => worker.kill(), now ? 0 : CLOSE_MS);
+  const forced = setTimeout(
+    () => forceClose(worker, pid),
+    (now ? 0 : CLOSE_MS) + KILL_MS,
+  );
+  worker.once("exit", () => {
+    clearTimeout(polite);
+    clearTimeout(forced);
+  });
+}
+
+const closed = (code: number) =>
+  process.platform === "win32"
+    ? `The speech model closed (${code}). Check that Microsoft Visual C++ Redistributable x64 14.40 or newer is installed.`
+    : `The speech model closed (${code}).`;
 
 function streamingEngine(file: string, config: SpeechConfig): StreamingEngine {
   return {
     label: "Parakeet · Live English on this computer",
-    open(onCaption, onError) {
+    launch({ message, exit }) {
       const worker = launch(file, LiveSpeechWorkerOptionsSchema.parse(config));
-      const queue = audioQueue(worker, fail);
-      let stopped = false;
-      let finishing = false;
-      let resolve: () => void;
-      const done = new Promise<void>((complete) => {
-        resolve = complete;
-      });
-      function stop(cancel: boolean) {
-        if (stopped) return;
-        stopped = true;
-        queue.clear();
-        resolve();
-        // Never terminate a Node worker during a native ONNX call.
-        if (cancel && running.has(worker)) send(worker, "cancel");
-        if (running.has(worker)) {
-          const timer = setTimeout(() => worker.kill(), 5000);
-          worker.once("exit", () => clearTimeout(timer));
-        }
-      }
-      function fail(reason: string) {
-        if (stopped) return;
-        stop(true);
-        onError(
-          "Live transcription stopped. Pause and resume to retry. " + reason,
-        );
-      }
       worker.on("message", (raw: unknown) => {
-        if (stopped) return;
-        const parsed = LiveSpeechWorkerOutputSchema.safeParse(raw);
-        if (!parsed.success) return fail("Invalid speech worker response.");
-        const message = parsed.data;
-        if (!message) return stop(false);
-        if (message === "ready") return queue.ready();
-        if ("error" in message) return fail(message.error);
-        if (queue.caption(message.chunk))
-          onCaption(message.chunk, message.text);
+        const output = LiveSpeechWorkerOutputSchema.safeParse(raw);
+        if (output.success) message(output.data);
+        else exit("The speech model sent something unreadable.");
       });
-      worker.once("exit", () =>
-        fail(
-          process.platform === "win32"
-            ? "Parakeet closed unexpectedly. Check that Microsoft Visual C++ Redistributable x64 14.40 or newer is installed."
-            : "The speech worker closed.",
-        ),
-      );
+      worker.once("exit", (code) => exit(closed(code)));
       return {
-        resetMicrophone() {
-          if (!stopped && !finishing) queue.resetMicrophone();
-        },
-        setPause(pauseMs) {
-          if (!stopped && !finishing) send(worker, { pauseMs });
-        },
-        write(chunk) {
-          if (!stopped) queue.write(chunk);
-        },
-        finish() {
-          if (!stopped && !finishing) {
-            finishing = true;
-            queue.finish();
-            const timer = setTimeout(
-              () => fail("Could not finish the transcript."),
-              queue.finishTimeout(),
-            );
-            void done.then(() => clearTimeout(timer));
-          }
-          return done;
-        },
-        close: () => stop(true),
+        send: (input) => send(worker, input),
+        stop: (now) => stopWorker(worker, now),
       };
     },
   };

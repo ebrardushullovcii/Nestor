@@ -23,7 +23,7 @@ export function repairTyped(db: DatabaseSync, old: LegacySession) {
     "DELETE FROM transcript_lines WHERE id=? AND session_id=? AND speaker='them' AND text=? AND started_at=?",
   );
   const insert = db.prepare(
-    "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   let changed = false;
   old.transcriptSegments.forEach((segment, index) => {

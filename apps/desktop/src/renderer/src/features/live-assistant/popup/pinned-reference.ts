@@ -2,8 +2,10 @@ import type { LivePin, LivePinnedNote, LivePinChange } from "@nestor/contracts";
 import {
   markdownContent,
   markdownLayout,
+  type ElementLook,
 } from "@renderer/components/markdown-content";
-import { focusOutline, watchPopupView } from "./popup-view";
+import { installTips } from "./pin-tips";
+import { watchPopupView } from "./popup-view";
 
 const labels = {
   answer: "Pinned answer",
@@ -14,19 +16,36 @@ const labels = {
 };
 function element(
   tag: keyof HTMLElementTagNameMap,
-  className: string,
+  look: ElementLook,
   children: (string | HTMLElement)[],
 ) {
   const node = document.createElement(tag);
-  node.className = className;
+  Object.assign(node, typeof look === "string" ? { className: look } : look);
   for (const child of children) node.append(child);
   return node;
 }
 
 function renderPin(section: HTMLElement, pin: LivePin) {
-  section.append(
-    element("h1", "text-base font-semibold leading-snug", [pin.title]),
-  );
+  // A pinned answer keeps the call's look: the question small, the answer large.
+  if (pin.asked)
+    section.append(
+      element(
+        "div",
+        "grid gap-0.5 rounded-(--radius-small) rounded-l-none border-l-2 border-l-primary bg-muted px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft",
+        [
+          element("p", "text-xs font-semibold", [pin.asked]),
+          element(
+            "h1",
+            "text-(length:--text-small) font-normal leading-5 tracking-normal",
+            [pin.title],
+          ),
+        ],
+      ),
+    );
+  else
+    section.append(
+      element("h1", "text-base font-semibold leading-snug", [pin.title]),
+    );
   if (pin.detail)
     section.append(
       element("p", "whitespace-pre-wrap leading-5 text-foreground-soft", [
@@ -36,8 +55,9 @@ function renderPin(section: HTMLElement, pin: LivePin) {
   if (pin.answer) {
     const answer = element(
       "div",
-      markdownLayout,
-      markdownContent(pin.answer, element),
+      markdownLayout +
+        " text-base leading-6 [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit]",
+      markdownContent(pin.answer, element, pin.unfinished ? "cut" : undefined),
     );
     answer.dataset.assistantMarkdown = "true";
     section.append(answer);
@@ -82,51 +102,35 @@ function makeCard({ id, pin }: LivePinnedNote, grouped: boolean) {
     return card;
   }
   card.className =
-    "flex flex-col shrink-0 min-h-28 min-w-48 max-w-full h-52 resize overflow-hidden rounded-lg border border-(--surface-panel-border)";
+    "flex flex-col shrink-0 min-h-28 min-w-48 max-w-full resize overflow-hidden rounded-lg border border-(--surface-panel-border)";
+  card
+    .querySelector("section")!
+    .classList.add("scroll-edge-shadow", "[--scroll-edge-inset:0.625rem]");
   const [handle, detach, close] = header.querySelectorAll("button");
   handle!.lastElementChild!.textContent = labels[pin.kind];
   reorder(handle!, card);
   const command = (action: "detach" | "close") =>
-    void window.nestor.liveAssistant.setPopupView({ pinId: id, action });
+    void window.nestor.liveAssistant
+      .setPopupView({ pinId: id, action })
+      .catch(() => {
+        const label = document.getElementById("label")!;
+        label.textContent = "That didn’t work. Try again.";
+      });
   detach!.onclick = () => command("detach");
   close!.onclick = () => command("close");
   return card;
 }
 
-function installFocus(root: HTMLElement) {
-  let selected: HTMLElement | null = null;
-  function highlight(card: HTMLElement | null) {
-    selected = card;
-    for (const other of root.querySelectorAll("article"))
-      other.style.opacity = card && other !== card ? "0.55" : "";
-  }
-  const base = root.className;
-  root.onpointerdown = (event) => {
-    const target = event.target as HTMLElement;
-    if (target.closest("button") && !target.closest("article")) return;
-    highlight(target.closest("article"));
-    void window.nestor.liveAssistant.setPopupView("focus");
-  };
-  watchPopupView((view) => {
-    root.className = view === "focused" ? base + " " + focusOutline : base;
-    if (view !== "focused") highlight(null);
-  });
-  return () => {
-    if (selected && !selected.isConnected)
-      void window.nestor.liveAssistant.setPopupView("restore");
-    highlight(selected?.isConnected ? selected : null);
-  };
-}
-
 /** One initial read, then only the added or removed note crosses IPC. */
 export function showPinnedReference() {
   const api = window.nestor.liveAssistant;
+  installTips();
   const root = document.querySelector("main")!;
   const board = document.getElementById("notes")!;
   const label = document.getElementById("label")!;
   const close = root.querySelector("button")!;
   close.onclick = () => void window.nestor.window.close();
-  const refreshFocus = installFocus(root);
+  watchPopupView(() => undefined);
   const cards = new Map<number, HTMLElement>();
   const pending: LivePinChange[] = [];
   let grouped: boolean | undefined;
@@ -143,10 +147,12 @@ export function showPinnedReference() {
       cards.set(change.id, card);
       board.prepend(card);
       board.scrollTop = 0;
+      // As tall as its text, but a long one leaves room for the next.
+      const most = board.clientHeight * 0.75;
+      if (grouped && card.offsetHeight > most) card.style.height = most + "px";
       if (!grouped) label.textContent = labels[change.pin.kind];
     }
     if (grouped) label.textContent = "Pinned notes · " + cards.size;
-    refreshFocus();
   }
   api.onPinChange(update);
   void api
@@ -159,8 +165,8 @@ export function showPinnedReference() {
       }
       grouped = group.grouped;
       if (grouped) {
-        close.title = "Close all grouped notes";
-        close.setAttribute("aria-label", close.title);
+        close.dataset.tip = "Close all grouped notes";
+        close.setAttribute("aria-label", close.dataset.tip);
         board.classList.add("gap-2", "p-2");
       }
       group.notes.forEach(update);

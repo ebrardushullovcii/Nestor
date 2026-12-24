@@ -12,10 +12,7 @@ import {
   type ResumePostingExclusionKind,
   type ShortlistStatus,
 } from "@nestor/contracts";
-import {
-  formatDate,
-  formatDateTime,
-} from "@renderer/features/job-finder/lib/format-date";
+import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 import {
   ArrowRight,
   Check,

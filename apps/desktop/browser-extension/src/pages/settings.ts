@@ -94,7 +94,7 @@ repairToggle.addEventListener("click", () => {
 reconnectButton.addEventListener("click", () => client.send({ type: "reconnect" }))
 
 disconnectButton.addEventListener("click", () => {
-  const ok = confirm("Disconnect this browser from Nestor? Nestor lets go of its tabs here, and you'll need a new code to pair again.")
+  const ok = confirm("Disconnect this browser from Nestor? Nestor lets go of its tabs here, and you'll need to set it up again in Nestor.")
   if (ok) client.send({ type: "disconnect" })
 })
 

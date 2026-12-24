@@ -1,42 +1,30 @@
 import type {
   LiveAssistantEvent,
-  LiveAudioChunkInput,
   LiveImageInput,
   LiveAssistantSettings,
+  LiveSightProblem,
 } from "@nestor/contracts";
 import type { LiveAssistantStore } from "@nestor/db";
 
 import type { LiveRouteFactories } from "./live-routes";
 import type { ResolveJob } from "./session/session-controller";
 
-export interface LiveSharedViews {
-  readonly images: readonly LiveImageInput[];
-  readonly version: string;
-  readonly lifetime: AbortSignal;
-  readonly current: () => boolean;
-  readonly preview: (image: LiveImageInput) => LiveImageInput;
-}
 interface MeetingSource {
-  overlapping?(start: string, end: string): readonly string[] | undefined;
-  readonly overlap?: {
-    write(chunk: LiveAudioChunkInput): void;
-    clear(): void;
-    recover(
-      chunk: LiveAudioChunkInput,
-      signal: AbortSignal,
-      names: readonly string[],
-    ): Promise<
-      readonly { text: string; speakerName?: string | undefined }[] | undefined
-    >;
-  };
-  collect?(options: {
+  /** The shared views in order, for a task that scrolls or is still unfolding. */
+  collect(options: {
     signal: AbortSignal;
-    after?: string;
     unfolding: boolean;
-  }): Promise<LiveSharedViews>;
+    /** No longer than this, with what there is by then. */
+    within?: number | undefined;
+  }): Promise<readonly LiveImageInput[]>;
+  /** The clear shared view on screen at that moment, when one was kept. */
+  view?(at: number): LiveImageInput | undefined;
+  /** Why there can be no picture right now. Every part of a call uses this answer. */
+  blocked(): LiveSightProblem | undefined;
   selected(): boolean;
   sharing(): boolean;
-  capture(): Promise<LiveImageInput>;
+  /** `wholeTab` ignores `cropPresentation` for this one picture. */
+  capture(wholeTab?: boolean): Promise<LiveImageInput>;
   /** Unknown evidence is distinct from competing speaker signals. */
   speaker(
     start: string,
@@ -49,7 +37,10 @@ export interface LiveAssistantDeps {
   readonly store: LiveAssistantStore;
   readonly resolveJob?: ResolveJob;
   readonly routes: LiveRouteFactories;
+  /** The window in front of them. It goes out at once, so never more than that. */
   readonly captureScreen: () => Promise<LiveImageInput>;
+  /** False when this computer surely has no connection. */
+  readonly online?: (() => boolean) | undefined;
   readonly clock?: (() => number) | undefined;
   readonly newId?: (() => string) | undefined;
 }
@@ -60,6 +51,7 @@ export interface LiveServices {
   readonly store: LiveAssistantStore;
   readonly emit: (event: LiveAssistantEvent) => void;
   readonly settings: () => LiveAssistantSettings;
+  readonly online: () => boolean;
   /** Milliseconds since the epoch. */
   readonly clock: () => number;
   readonly newId: () => string;
@@ -68,15 +60,27 @@ export interface LiveServices {
 export const isoAt = (ms: number): string => new Date(ms).toISOString();
 
 export function servicesFor(
-  deps: Pick<LiveAssistantDeps, "store" | "clock" | "newId" | "meeting">,
+  deps: Pick<
+    LiveAssistantDeps,
+    "store" | "clock" | "newId" | "meeting" | "online"
+  >,
   listeners: ReadonlySet<(event: LiveAssistantEvent) => void>,
   settings: () => LiveAssistantSettings,
 ): LiveServices {
   return {
     store: deps.store,
     meeting: deps.meeting,
-    emit: (event) => listeners.forEach((listener) => listener(event)),
+    // A window that can't show something must not stop the call itself.
+    emit: (event) =>
+      listeners.forEach((listener) => {
+        try {
+          listener(event);
+        } catch (error) {
+          console.error(`[Live Assistant] "${event.type}" failed.`, error);
+        }
+      }),
     settings,
+    online: deps.online ?? (() => true),
     clock: deps.clock ?? Date.now,
     newId: deps.newId ?? (() => globalThis.crypto.randomUUID()),
   };

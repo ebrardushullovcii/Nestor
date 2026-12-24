@@ -1,209 +1,204 @@
-import { questionTopics, type Question, type Topic } from "./question-topics";
-import type { LiveAnswerModel } from "@nestor/ai-providers";
+import type { LiveSuggestion } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
-import type { Utterance } from "../transcription/utterance-grouper";
-import {
-  classify,
-  localIntent,
-  fallbackIntent,
-  type Intent,
-} from "./question-intent";
+import type { Utterance } from "../transcription/their-phrases";
+import type { AutoAnswer } from "./auto-answer";
+import type { CurrentQuestion } from "./current-question";
+import { questionCards, type Meanings } from "./question-cards";
+import type { Intent } from "./question-intent";
+import { questionMeaning, type ThreadOptions } from "./question-meaning";
+import { combine, cutOff } from "./joined-words";
+import { questionTopics, setUpBehind } from "./question-topics";
+import type { Question, Topic } from "./topic-list";
+import { speechQueue, type Said } from "./speech-queue";
 
-interface Options {
-  model: () => LiveAnswerModel | null;
-  sessionId: () => string;
-  offer: (
-    question: Question,
-    replace?: string,
-    hold?: boolean,
-  ) => string | undefined;
-  busy: () => boolean;
-}
+/** Turns what they say into questions: answers in Automatic, cards otherwise. */
+export function questionThread(services: LiveServices, options: ThreadOptions) {
+  const { auto } = options.image;
+  const topics = questionTopics(services, options.own, options.changed);
+  const words = questionMeaning(services, options, topics);
+  const cards = questionCards(services, options, { topics, words });
+  const { automatic, manual, early } = cards;
 
-function parentTopic(previous: Topic | null, decision: Intent) {
-  return decision.kind === "continue" ||
-    (previous?.incomplete && decision.kind === "wait")
-    ? previous
-    : null;
-}
-function combine(
-  speech: Utterance,
-  intent: Intent,
-  topic: Topic | null,
-): Question {
-  const continued = !!topic;
-  return {
-    ...speech,
-    continued,
-    update: !!topic?.sent || !!topic?.speech.update,
-    scope: intent.scope ?? topic?.speech.scope,
-    visual: intent.visual || !!topic?.speech.visual,
-    text: topic
-      ? (topic.speech.text + " " + speech.text).slice(-16000)
-      : speech.text,
-  };
-}
-
-/** Serialize only the optional classifier. Streaming an answer never blocks hearing the next question. */
-export function questionThread(services: LiveServices, options: Options) {
-  const preview = pendingPreview(services);
-  const topics = questionTopics(services);
-  const { recent } = topics;
-  function apply(speech: Utterance, decision: Intent, hold = false) {
-    const { smart } = services.settings().questions;
-    const previous = recent(speech);
-    if (smart && decision.kind === "ignore") return;
-    const parent = parentTopic(previous, decision);
-    const next = combine(speech, decision, parent);
-    const incomplete = smart && decision.kind === "wait";
-    if (incomplete) preview.replace(speech, next);
-    const card = incomplete
-      ? undefined
-      : options.offer(next, parent?.card, hold);
-    topics.remember(next, card, incomplete);
+  function read({ speech }: Pick<Said, "speech">) {
+    words.sharing.hear(speech.text);
+    options.image.heard(speech);
+    return words.read(speech);
   }
-  const classifier = classifySpeech(services, options, {
-    preview,
-    previous: recent,
-    apply,
+  const unsure = (said: Said) =>
+    void words.check(said).then((verdict) => decide(said, verdict));
+  /** By then what came before it is decided, the words can be clearer, and an answer can have begun. */
+  const decide = (said: Said, verdict?: Intent) =>
+    queue.decide(said, () => {
+      const known = words.read(said.speech);
+      if (words.plain(said.speech, known)) return known;
+      return verdict ?? (words.mayCheck() ? null : known);
+    });
+  function start(said: Said) {
+    const { speech } = said;
+    const intent = read(said);
+    if (!words.plain(speech, intent) && words.mayCheck()) return unsure(said);
+    decide(said);
+    const answers = automatic(speech) && /new|continue/.test(intent.kind);
+    if (answers && !topics.isStopped(speech, words.parent(speech, intent)))
+      auto.prepare(words.question(speech, intent));
+  }
+  const queue = speechQueue({
+    start,
+    unsure,
+    /** Waiting for silence would only delay a card; it can still grow. */
+    early(speech, intent) {
+      const adds = options
+        .press()
+        .canGrow(words.question(speech, intent), words.parent(speech, intent));
+      if (!automatic(speech) && !manual(speech) && !adds)
+        early.show(speech, intent);
+    },
+    decided: deciding({ topics, words, ...options, ...cards }),
+    changed: () => auto.dropEarly(),
+    busy(active) {
+      auto.talking(active);
+      options.changed();
+    },
   });
   return {
-    queue(speech: Utterance) {
-      if (!speech.mixed) return classifier.queue(speech);
-      // One mixed audio track can splice two questions together. Keep it
-      // editable without sending a model request or replacing a named card.
-      classifier.hold();
-      options.offer(
-        combine(speech, { kind: "new", visual: false }, null),
-        undefined,
-        true,
-      );
+    speaking: queue.speaking,
+    settled: queue.settled,
+    finished: (speech: Utterance) => {
+      queue.finished(speech);
+      // What they said before it can still be at the check.
+      auto.expect();
     },
-    pending: preview.read,
-    pendingSpeech: preview.speech,
-    complete(speech: Utterance | null) {
-      if (!speech) return null;
-      const prior = recent(speech);
-      if (!prior?.incomplete || prior.speech.utteranceId === speech.utteranceId)
-        return speech;
-      return combine(speech, { kind: "continue", visual: false }, prior);
+    opens: words.opens,
+    adds: words.adds,
+    early: early.current,
+    held: auto.unseen,
+    waiting: () => topics.waiting(services.clock()),
+    said: queue.said,
+    cut: queue.cut,
+    manualTurned: cards.manualTurned,
+    takeOut: ({ held }: Pick<CurrentQuestion, "held">) => {
+      if (held) auto.taken(held);
+      else auto.dropEarly();
     },
-    invalidate: classifier.invalidate,
-    defer(card?: string) {
-      classifier.hold();
-      if (card) topics.restore(card);
-    },
-    sent: topics.sent,
-    dismiss: topics.dismiss,
+    ...afterwards({ topics, words }, early, auto),
     reset() {
-      classifier.invalidate();
+      queue.clear();
+      auto.clear();
+      words.stop();
+      early.clear();
       topics.clear();
     },
   };
 }
 
-function pendingPreview(services: LiveServices) {
-  let current: Utterance | undefined;
-  function publish(speech?: Utterance) {
-    if (speech === current) return;
-    current = speech;
-    services.emit({ type: "pending-question", text: speech?.text ?? "" });
+/** What becomes of words once it is known what they mean. */
+function deciding({
+  topics,
+  words,
+  early,
+  manual,
+  present,
+  press,
+  image,
+}: Meanings &
+  ReturnType<typeof questionCards> &
+  Pick<ThreadOptions, "press" | "image">) {
+  /** Manual shows no new card, but one that is there still grows. */
+  const place = (next: Question, card: string | undefined, asks: boolean) =>
+    manual(next) && !card ? undefined : present(next, card, asks);
+  /** A person looks at it first. */
+  const doubtful = (speech: Utterance) =>
+    !manual(speech) &&
+    !speech.rest?.asked &&
+    !!(speech.unclear ?? speech.mixed);
+  /** What it belongs to. The person sees what they don't need of a set-up. */
+  function parent(speech: Utterance, intent: Intent) {
+    const topic = words.parent(speech, intent);
+    if (!doubtful(speech)) return topic;
+    // Apart from a question, which it could spoil.
+    const waiting = topic ?? topics.recent(speech);
+    return waiting && !waiting.since && intent.kind !== "wait" ? waiting : null;
   }
-  return {
-    read: () => current?.text ?? "",
-    start: publish,
-    replace: (speech: Utterance, next: Utterance) => {
-      if (current === speech) publish(next);
-    },
-    speech: () => current,
-    clear: () => publish(),
-    finish: (speech: Utterance, wait: boolean) => {
-      if (speech === current && !wait) publish();
-    },
+  function keep(
+    speech: Utterance,
+    intent: Intent,
+    { topic, waits }: { topic: Topic | null; waits: boolean },
+  ) {
+    const next = words.joined(speech, intent, topic);
+    // Its press asks all of it now, and keeps it.
+    if (!waits && press().grow(next, topic)) return early.drop(speech);
+    const stopped = topics.isStopped(speech, topic);
+    const card = waits
+      ? topic?.card
+      : (early.finish(speech, next, topic) ??
+        place(next, topic?.card, stopped));
+    topics.remember(
+      next,
+      {
+        card,
+        stopped,
+        sent: !waits && !card && !manual(speech),
+        incomplete: intent.kind === "wait",
+        setUp: setUpBehind(topic, speech, intent),
+      },
+      topic,
+    );
+  }
+  return (speech: Utterance, intent: Intent) => {
+    const nothing = intent.kind === "ignore";
+    const waits = cutOff(intent, speech);
+    const topic = parent(speech, intent);
+    const alone = !topic && doubtful(speech);
+    if (nothing || waits || alone) {
+      early.drop(speech);
+      image.auto.dropEarly(speech);
+    }
+    if (nothing) return;
+    if (alone) present(combine(speech, intent, null), undefined, true);
+    else keep(speech, intent, { topic, waits });
   };
 }
 
-function classifySpeech(
-  services: LiveServices,
-  options: Options,
-  context: {
-    preview: ReturnType<typeof pendingPreview>;
-    previous: (speech: Utterance) => Topic | null;
-    apply: (speech: Utterance, intent: Intent, hold: boolean) => void;
-  },
+/** What becomes of a question once the person, or Automatic, dealt with it. */
+function afterwards(
+  { topics, words }: Meanings,
+  early: ReturnType<typeof questionCards>["early"],
+  auto: Pick<AutoAnswer, "wentOut">,
 ) {
-  const { preview, previous, apply } = context;
-  let controller: AbortController | undefined;
-  let latest:
-    | { speech: Utterance; hold: boolean; deadline: number }
-    | undefined;
-  function local(speech: Utterance, hold = false) {
-    const prior = previous(speech);
-    const topic = prior?.speech ?? null;
-    const decision = services.settings().questions.smart
-      ? fallbackIntent(topic, speech, !!prior?.incomplete)
-      : localIntent(topic, speech);
-    apply(speech, decision, hold);
-  }
-  function input(speech: Utterance, deadline: number) {
-    const prior = previous(speech);
-    return {
-      timeoutMs: deadline - services.clock(),
-      previous: prior?.speech ?? null,
-      incomplete: prior?.incomplete ?? false,
-      sharing: services.meeting?.sharing() ?? false,
-      speech,
-      sessionId: options.sessionId(),
-    };
-  }
-  async function run() {
-    while (latest) {
-      controller = new AbortController();
-      const item = latest;
-      const speech = item.speech;
-      const decision = await classify(
-        options.model(),
-        input(speech, item.deadline),
-        controller.signal,
-      );
-      if (latest !== item) continue;
-      latest = undefined;
-      preview.finish(speech, decision.kind === "wait");
-      if (decision.kind === "ignore" && previous(speech)?.incomplete)
-        preview.start(previous(speech)?.speech);
-      apply(speech, decision, item.hold);
-    }
-    controller = undefined;
-  }
-  function queue(speech: Utterance) {
-    if (!services.settings().questions.smart) return local(speech);
-    // At most one inference and one waiting utterance. Fold superseded speech
-    // into the thread locally, without sending a stale automatic answer.
-    const previous = latest;
-    // Time spent behind the previous decision counts against this pause too.
-    const deadline =
-      services.clock() +
-      Math.min(services.settings().questions.waitForPauseMs, 2000);
-    latest = { speech, hold: options.busy(), deadline };
-    preview.start(speech);
-    if (previous) {
-      local(previous.speech, true);
-      // Interrupt the stale decision. The same loop picks up only the
-      // newest speech after a burst, without spending its pause waiting.
-      controller?.abort();
-    }
-    if (!controller) void run();
-  }
-  function invalidate() {
-    preview.clear();
-    controller?.abort();
-    latest = undefined;
-  }
   return {
-    queue,
-    invalidate,
-    hold() {
-      if (latest) latest.hold = true;
+    /** The automatic answer became a card for the person to send. */
+    toCard: topics.restore,
+    stopped: topics.stopped,
+    addsToStopped: topics.addsToStopped,
+    /** It went out: what follows belongs to that answer. */
+    asked: (card: string | undefined, whole?: Question) => {
+      const shown = early.take(card);
+      const question = whole ?? shown?.question ?? topics.on(card);
+      const way = question && topics.asked(question, card);
+      if (question) auto.wentOut(question);
+      /** They went on, which shows before it is decided. */
+      const grown = () => !!way && early.current()?.topic === way.topic;
+      return {
+        topic: way?.topic,
+        accepted: () => way?.accepted(),
+        /** It couldn't go out, so it is on a card again. */
+        back: (put: (question: Question) => string) => {
+          const waits = way?.back();
+          // Its card has it already, with what they added.
+          if (!way || !waits || grown()) return;
+          waits.card = put(waits.incomplete ? way.topic.speech : waits.speech);
+        },
+        followed: () => grown() || !!way?.followed(),
+      };
+    },
+    completed: topics.completed,
+    sentAs: topics.sentAs,
+    dismiss: (card: LiveSuggestion) => {
+      const shown = early.take(card.id);
+      // It was their newest question, so what follows isn't about an older one.
+      if (shown)
+        topics.remember(shown.question, { card: card.id }, shown.topic);
+      topics.dismiss(card, (left) => combine(left, words.read(left), null));
     },
   };
 }

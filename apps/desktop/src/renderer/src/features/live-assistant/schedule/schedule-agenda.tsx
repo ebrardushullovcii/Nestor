@@ -1,6 +1,6 @@
-import type { LiveInterviewEntry } from "@nestor/contracts";
+import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
 import { CalendarDays, ChevronRight } from "lucide-react";
-import type { JobNavigation } from "../shell/job-list";
+import type { JobNavigation } from "../sidebar/job-list";
 import {
   Empty,
   EmptyDescription,
@@ -14,7 +14,9 @@ import {
   ItemDescription,
   ItemTitle,
 } from "@renderer/components/ui/item";
-import { entryKey } from "./schedule";
+import { cn } from "@renderer/lib/utils";
+import { formatDate, formatTime } from "@renderer/lib/format-date";
+import { entryKey, isPastToday } from "./schedule";
 
 const NEAR_DAYS: Record<number, string> = {
   [-1]: "Yesterday",
@@ -29,12 +31,7 @@ const NEAR_DAYS: Record<number, string> = {
  */
 function dayHeading(key: number, today: number) {
   const date = new Date(key);
-  const sameYear = date.getFullYear() === new Date(today).getFullYear();
-  const detail = date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: sameYear ? undefined : "numeric",
-  });
+  const detail = formatDate(date, new Date(today));
   const near = NEAR_DAYS[Math.round((key - today) / 86_400_000)];
   if (near) {
     const weekday = date.toLocaleDateString(undefined, { weekday: "short" });
@@ -46,11 +43,16 @@ function dayHeading(key: number, today: number) {
 function InterviewRow({
   entry,
   nav,
+  dated,
 }: {
   entry: LiveInterviewEntry;
   nav: JobNavigation;
+  dated: boolean;
 }) {
-  const { job, round, dueAt, place } = entry;
+  const { job, round, dueAt, done } = entry;
+  const place = LiveMeetingPlace(entry.place)?.label;
+  const state = done ? "Done" : isPastToday(entry, nav.schedule.now) && "Past";
+  const detail = [state, round, place].filter(Boolean).join(" · ");
 
   return (
     // Job Finder's Schedule row: its inset, height, divider and time face.
@@ -59,32 +61,67 @@ function InterviewRow({
       variant="list"
       className="min-h-14 gap-x-3 border-(--surface-panel-border)/60 px-3.5 py-2.5"
     >
-      <button type="button" onClick={() => nav.open(entry)}>
+      <button
+        type="button"
+        onClick={() => (done ? nav.pastCalls(job) : nav.open(entry))}
+      >
         {dueAt ? (
           <time
             dateTime={dueAt}
-            className="w-24 shrink-0 text-(length:--text-small) leading-5 font-medium tabular-nums text-foreground"
+            className={cn(
+              "shrink-0 text-(length:--text-small) leading-5 font-medium tabular-nums text-foreground",
+              dated ? "w-24" : "w-18",
+            )}
           >
-            {new Date(dueAt).toLocaleTimeString(undefined, {
-              hour: "numeric",
-              minute: "2-digit",
-            })}
+            {dated ? (
+              <span className="block text-foreground-soft">
+                {formatDate(dueAt)}
+              </span>
+            ) : null}
+            {formatTime(dueAt)}
           </time>
+        ) : dated ? (
+          <span className="w-24 shrink-0 text-(length:--text-small) leading-5 text-foreground-soft">
+            No date yet
+          </span>
         ) : null}
         <ItemContent>
-          <ItemTitle className="font-normal">
+          <ItemTitle
+            title={job.company + " · " + job.title}
+            className="line-clamp-2 font-normal whitespace-normal [overflow-wrap:anywhere]"
+          >
             <strong className="font-semibold">{job.company}</strong> ·{" "}
             {job.title}
           </ItemTitle>
-          {round || place ? (
-            <ItemDescription>
-              {[round, place].filter(Boolean).join(" · ")}
+          {detail ? (
+            <ItemDescription className="line-clamp-2 [overflow-wrap:anywhere]">
+              {detail}
             </ItemDescription>
           ) : null}
         </ItemContent>
         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
       </button>
     </Item>
+  );
+}
+
+/** `dated` rows stand outside a day heading, so each says its own day. */
+export function InterviewList(props: {
+  rows: LiveInterviewEntry[];
+  nav: JobNavigation;
+  dated?: boolean;
+}) {
+  return (
+    <div className="surface-panel-shell grid min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">
+      {props.rows.map((entry) => (
+        <InterviewRow
+          key={entryKey(entry)}
+          entry={entry}
+          nav={props.nav}
+          dated={!!props.dated}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -110,11 +147,7 @@ function RoundGroup({
           </span>
         ) : null}
       </h2>
-      <div className="surface-panel-shell grid min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">
-        {rows.map((entry) => (
-          <InterviewRow key={entryKey(entry)} entry={entry} nav={nav} />
-        ))}
-      </div>
+      <InterviewList rows={rows} nav={nav} />
     </section>
   );
 }
@@ -150,7 +183,7 @@ export function Agenda({
           <EmptyTitle>
             <h2>
               {day !== null
-                ? "No interviews on " + new Date(day).toLocaleDateString()
+                ? "No interviews on " + formatDate(day)
                 : query
                   ? "No matching interviews"
                   : "No interviews yet"}
@@ -168,7 +201,7 @@ export function Agenda({
     <>
       {upcoming.map(group)}
       {waiting.length ? (
-        <RoundGroup nav={nav} title="Awaiting date" rows={waiting} />
+        <RoundGroup nav={nav} title="No date yet" rows={waiting} />
       ) : null}
       {past.length ? (
         <details open={!upcoming.length && !waiting.length}>

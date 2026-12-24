@@ -15,11 +15,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { writeFile as writeFileAsync } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1314,6 +1316,512 @@ export function settleAndProbeEvidenceInPage(opts = {}) {
     setTimeout(() => done(readPending()), maxMs + 400);
     tick();
   });
+}
+
+/**
+ * Runs `work` with Live Assistant's answers coming from `reply`, a server of
+ * the check's own, so no real AI is asked. The settings of before come back.
+ */
+async function withAnswersFrom(page, reply, work) {
+  const server = http.createServer(async (request, response) => {
+    let body = "";
+    for await (const part of request) body += part;
+    // The app also asks what a sentence means. It goes on without an answer to that.
+    if (body.includes("You read what the other side")) refuse(response);
+    else reply(response, body);
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const before = await page.evaluate(async (port) => {
+    const { ai, liveAssistant } = window.nestor;
+    const { keys } = await ai.getState();
+    const { answer } = (await liveAssistant.getState()).settings;
+    // A key from the environment only counts for its own address, not for ours.
+    const hadKey = keys.some((key) => key.providerId === "custom" && key.hasSavedKey);
+    if (!hadKey) await ai.saveApiKey({ providerId: "custom", apiKey: "dogfood-check" });
+    await liveAssistant.updateSettings({
+      answer: {
+        ...answer,
+        providerId: "custom",
+        model: "dogfood-check",
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiMode: "chat_completions",
+      },
+    });
+    return { answer, hadKey };
+  }, server.address().port);
+  try {
+    return await work();
+  } finally {
+    await page.evaluate(async ({ answer, hadKey }) => {
+      const { ai, liveAssistant } = window.nestor;
+      await liveAssistant.updateSettings({ answer });
+      if (!hadKey) await ai.clearApiKey({ providerId: "custom" });
+    }, before);
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+const refuse = (response) => {
+  response.writeHead(401, { "content-type": "application/json" });
+  response.end(JSON.stringify({ error: { message: "Refused by the check" } }));
+};
+
+/**
+ * Owner escape: a sent picture missing from the chat. Sends one from the
+ * popup's own box, as a person does, to a model that refuses it: the picture
+ * has to show in the chat even when the answer fails. `shown` runs while it is
+ * on screen.
+ */
+export async function sendPictureThatFails(page, popup, shown = async () => {}) {
+  await withAnswersFrom(page, refuse, async () => {
+    const box = popup.getByLabel("Question", { exact: true });
+    await box.evaluate(async (target) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 360;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#246";
+      ctx.fillRect(0, 0, 640, 360);
+      const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([blob], "sample.png", { type: "image/png" }));
+      target.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    });
+    // Its tile, or the short count where the popup has no room for tiles.
+    await popup
+      .getByRole("button", { name: /^(?:Enlarge sample\.png|1 picture)$/ })
+      .filter({ visible: true })
+      .first()
+      .waitFor({ state: "visible", timeout: 4_000 });
+    await box.fill("What does this picture show?");
+    await box.press("Enter");
+    const chat = popup.getByLabel("Questions and answers");
+    await chat
+      .getByRole("button", { name: /^Try again/ })
+      .last()
+      .waitFor({ state: "attached", timeout: 10_000 });
+    await chat
+      .getByRole("button", { name: "Enlarge Picture" })
+      .last()
+      .waitFor({ state: "visible", timeout: 5_000 });
+    await shown();
+  });
+}
+
+const HEARD = [
+  ["them", "Thanks for joining. Let's start with the pipeline you built last year."],
+  ["me", "Sure. It took orders from three shops and kept one clean table for the reports."],
+  ["them", "Good. We have something similar here, and it sometimes counts an order twice."],
+  ["me", "We had that too, whenever a delivery was sent again."],
+];
+const QUESTION = "How would you make sure each order is counted only once?";
+const NEXT_QUESTION = "What would you do if the shop sends the same delivery with another number?";
+const LAST_QUESTION = "Which of these would you build first?";
+const WRITTEN = [
+  "**Give every order one key and store it once.** ",
+  "Each delivery carries the order number, so a repeat updates the same row instead of adding one.\n\n",
+  "- Write with an upsert on the order number\n- Keep the time of the last change, and ignore older ones\n",
+  "- Count from that table, never from the raw deliveries\n\nWe checked it by sending one day twice: the totals stayed the same.",
+];
+const WRITTEN_NEXT = [
+  "**Compare what is inside, not only the number.** ",
+  "Shop, customer, items and amount make a *second* key:\n\n",
+  "1. Hash those fields when a delivery comes in\n2. Look for the same `hash` in the last day\n",
+  "3. Hold a match back until a person has looked at it\n\nThat caught the few doubles the first key missed.",
+];
+
+/**
+ * How many jobs stand on Interview in the profile's own data. Live Assistant
+ * lists each of them, so an empty list with some here is a fault of the app.
+ */
+function jobsAtInterview(dataDir) {
+  if (!dataDir) return 0;
+  const db = new DatabaseSync(path.join(dataDir, "job-finder.sqlite"), { readOnly: true });
+  try {
+    return Number(
+      db.prepare("SELECT count(*) AS n FROM tracker WHERE status = 'interview' AND archived_at IS NULL").get().n,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+/** A call with the first round still to come, or without a job. */
+async function startSampleCall(page) {
+  const jobId = await page.evaluate(() =>
+    window.nestor.liveAssistant
+      .listInterviews()
+      .then((entries) => entries.find((entry) => !entry.done)?.job.id ?? null)
+      .catch(() => null),
+  );
+  await page.evaluate(async (id) => {
+    const la = window.nestor.liveAssistant;
+    await la.updateSettings({ acknowledgedAt: new Date().toISOString() });
+    await la.startSession({
+      ...(id ? { jobId: id } : {}),
+      includeResume: true,
+      includePosting: true,
+      interview: "technical",
+      title: "Technical round",
+    });
+  }, jobId);
+  await page
+    .getByLabel("Question", { exact: true })
+    .first()
+    .waitFor({ state: "visible", timeout: 15_000 });
+}
+
+async function openCallPopup(app, page) {
+  const deadline = Date.now() + 10_000;
+  // It opens by itself unless that setting is off.
+  await page.waitForTimeout(1_000);
+  let popup = app.windows().find((w) => /popup/.test(w.url())) ?? null;
+  if (!popup)
+    await page.getByRole("button", { name: "Show popup" }).first().click({ timeout: 4_000 });
+  while (!popup && Date.now() < deadline) {
+    popup =
+      app
+        .windows()
+        .find((w) => /#\/live-assistant\/popup(?:$|\?)/.test(w.url())) ??
+      app
+        .windows()
+        .find((w) => /popup/.test(w.url()) && !/\/(?:toolbar|pinned)/.test(w.url())) ??
+      null;
+    if (!popup) await page.waitForTimeout(50);
+  }
+  if (!popup) throw new Error("the popup did not open");
+  await popup.waitForLoadState("domcontentloaded", { timeout: 3_000 }).catch(() => {});
+  await popup
+    .waitForFunction(
+      () => Boolean(document.body && (document.body.innerText || "").trim().length > 0),
+      null,
+      { timeout: 2_500 },
+    )
+    .catch(() => {});
+  return popup;
+}
+
+async function waitForWindow(app, url) {
+  const deadline = Date.now() + 4_000;
+  for (;;) {
+    const found = app.windows().find((view) => url.test(view.url()));
+    if (found) return found;
+    if (Date.now() > deadline) throw new Error(`no window ${url}`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
+
+async function sizePopup(app, width, height) {
+  await app.evaluate(
+    ({ BrowserWindow }, size) => {
+      for (const w of BrowserWindow.getAllWindows())
+        if (/popup/.test(w.webContents.getURL())) w.setSize(...size);
+    },
+    [width, height],
+  );
+}
+
+async function endSampleCall(app, page) {
+  const sessionId = await page.evaluate(() =>
+    window.nestor.liveAssistant.getState().then((s) => s.session?.id ?? null),
+  );
+  if (sessionId)
+    await page.evaluate(
+      (id) => window.nestor.liveAssistant.endSession({ sessionId: id, closePins: true }),
+      sessionId,
+    );
+  for (const w of app.windows()) if (/popup/.test(w.url())) await w.close().catch(() => {});
+  await page
+    .waitForFunction(
+      () => !document.querySelector('[aria-label="Question"]'),
+      null,
+      { timeout: 2_500 },
+    )
+    .catch(() => {});
+}
+
+/**
+ * Puts an empty speech model in the test profile. The app then
+ * listens, and speech-stand-in.cjs reads its sound as the words the check says.
+ * Returns what takes it away again.
+ */
+async function speechStandIn(app, page, dataDir) {
+  const speech = path.join(dataDir, "speech");
+  const own = `${speech}-own`;
+  if (existsSync(speech)) renameSync(speech, own);
+  const folder = path.join(speech, "parakeet-unified-en-q5km-v1");
+  mkdirSync(folder, { recursive: true });
+  for (const name of ["LICENSE", "NOTICE", "model.gguf", "silero.gguf"])
+    writeFileSync(path.join(folder, name), "");
+  // Saving a setting makes the app look for the model again.
+  const lookAgain = (questions) =>
+    page.evaluate((next) => window.nestor.liveAssistant.updateSettings({ questions: next }), questions);
+  const { questions } = await page.evaluate(() =>
+    window.nestor.liveAssistant.getState().then((state) => state.settings),
+  );
+  await lookAgain({ mode: "suggest" });
+  return async () => {
+    await hearing(app, false);
+    rmSync(speech, { recursive: true, force: true });
+    if (existsSync(own)) renameSync(own, speech);
+    await lookAgain({ mode: questions.mode });
+  };
+}
+
+/**
+ * Both sides count as heard while `on`: the test copy has no sound of its own,
+ * so every window would otherwise say that it can't hear the call.
+ */
+const hearing = (app, on) =>
+  app.evaluate(({ BrowserWindow }, on) => {
+    const windows = BrowserWindow.getAllWindows();
+    const contents = Object.getPrototypeOf(windows[0].webContents);
+    const heard = { attempt: 0, problem: null };
+    const sound = { captions: null, me: heard, them: heard };
+    globalThis.__nestorSend ??= contents.send;
+    const send = globalThis.__nestorSend;
+    contents.send = on
+      ? function (channel, event, ...rest) {
+          const told = event?.type === "sound" ? { type: "sound", sound } : event;
+          return send.call(this, channel, told, ...rest);
+        }
+      : send;
+    if (!on) return;
+    for (const window of windows)
+      window.webContents.send("live-assistant:event", { type: "sound", sound });
+  }, on);
+
+/** One side says something: a draft, the pause after it, then the whole phrase. */
+async function say(app, page, speaker, text) {
+  for (const phase of ["draft", "settled", undefined]) {
+    await app.evaluate((_, words) => globalThis.__nestorSay(...words), [speaker, text, phase]);
+    await page.evaluate(async (who) => {
+      const { liveAssistant } = window.nestor;
+      const { session } = await liveAssistant.getState();
+      const now = Date.now();
+      await liveAssistant.sendAudio({
+        sessionId: session.id,
+        speaker: who,
+        mimeType: "audio/pcm",
+        // The size of the packets the app records.
+        bytes: new Uint8Array(3072),
+        startedAt: new Date(now - 96).toISOString(),
+        endedAt: new Date(now).toISOString(),
+      });
+    }, speaker);
+    await page.waitForTimeout(150);
+  }
+}
+
+const cardOf = (view, text) => view.getByLabel("Questions waiting").getByText(text);
+
+/** They ask, and its card waits in the window. */
+async function hearQuestion(app, page, popup, text) {
+  await say(app, page, "them", text);
+  await cardOf(popup, text).waitFor({ state: "visible", timeout: 6_000 });
+}
+
+/** What went wrong while answers were written, for gate F's Live Assistant check. */
+const answerFaults = [];
+
+/**
+ * Looks at every frame of a window while questions come in and are answered.
+ * What it returns stops that, and notes
+ * when a mark showed raw, when a question had its card and its answer at once
+ * or waited twice, or when the typing box moved.
+ */
+async function watchAnswers(view, questions) {
+  await view.evaluate((questions) => {
+    const faults = new Set();
+    const boxTop = () =>
+      document.querySelector('[aria-label="Question"]')?.getBoundingClientRect().top;
+    const top = boxTop();
+    const area = () => document.querySelector('[aria-label="Questions waiting"]')?.parentElement;
+    const waitingTwice = (question) => (area()?.innerText ?? "").split(question).length > 2;
+    const look = () => {
+      const [turn] = [...document.querySelectorAll("article[data-turn-id]")].slice(-1);
+      const words = turn?.querySelector("[data-assistant-markdown]");
+      const plain = words?.innerText ?? "";
+      const raw = /\*\*|\*\w|`|^\s*(?:[-*#]|\d+\.)\s/m.exec(plain);
+      if (raw) faults.add(`a raw mark showed: ${plain.slice(raw.index, raw.index + 24)}`);
+      const asked = turn?.innerText ?? "";
+      const waiting = document.querySelector('[aria-label="Questions waiting"]')?.innerText ?? "";
+      if (questions.some((question) => asked.includes(question) && waiting.includes(question)))
+        faults.add("the card of a question stayed beside its answer");
+      if (questions.some((question) => waitingTwice(question)))
+        faults.add("a question waited twice");
+      const now = boxTop();
+      if (top !== undefined && now !== undefined && Math.abs(now - top) > 1)
+        faults.add(`the typing box moved by ${Math.round(now - top)} px`);
+      window.__answerWatch = requestAnimationFrame(look);
+    };
+    look();
+    window.__answerFaults = faults;
+  }, questions);
+  return async () => {
+    const faults = await view.evaluate(() => {
+      cancelAnimationFrame(window.__answerWatch);
+      return [...window.__answerFaults];
+    });
+    answerFaults.push(...faults);
+    if (faults.length) throw new Error(faults.join("; "));
+  };
+}
+
+/** An answer the way a provider streams it: `parts` in turn, each once it is due. */
+const streamed = (parts) => async (response) => {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  const send = (delta, finish_reason = null) =>
+    response.write(
+      `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", model: "dogfood-check", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+    );
+  for await (const content of parts()) send({ content });
+  send({}, "stop");
+  response.end("data: [DONE]\n\n");
+};
+
+/** Presses Answer on the waiting question's card. */
+const pressAnswer = (view) =>
+  view
+    .getByLabel("Questions waiting")
+    .getByRole("button", { name: "Answer this question" })
+    .first()
+    .click({ timeout: 4_000 });
+
+/** Every frame a window paints, with its time, until `stop`. */
+async function recordFrames(target, dir) {
+  mkdirSync(dir, { recursive: true });
+  const cdp = await target.context().newCDPSession(target);
+  const frames = [];
+  const startedAt = Date.now();
+  cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
+    frames.push({ data, at: metadata?.timestamp ? metadata.timestamp * 1000 : Date.now() });
+    void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+  });
+  await cdp.send("Page.startScreencast", { format: "jpeg", quality: 85, everyNthFrame: 1 });
+  return async () => {
+    const endedAt = Date.now();
+    await cdp.send("Page.stopScreencast").catch(() => {});
+    await cdp.detach().catch(() => {});
+    if (!frames.length) throw new Error("a window painted nothing");
+    const lines = frames.flatMap(({ data, at }, index) => {
+      const file = path.join(dir, `${String(index).padStart(5, "0")}.jpg`);
+      writeFileSync(file, Buffer.from(data, "base64"));
+      // The first one stands from the start, so both windows keep one clock.
+      const from = index ? at : startedAt;
+      const until = frames[index + 1]?.at ?? endedAt;
+      const entry = `file '${file.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
+      return [entry, `duration ${(Math.max(1, until - from) / 1000).toFixed(4)}`];
+    });
+    const list = path.join(dir, "frames.txt");
+    writeFileSync(list, `${[...lines, lines.at(-2)].join("\n")}\n`, "utf8");
+    return { list, frames: frames.length, wallDurationMs: endedAt - startedAt };
+  };
+}
+
+/**
+ * The clip above shows Job Finder scrolling. This one shows a call: a question
+ * is answered, another comes in meanwhile and is answered in dark mode, in the
+ * main window and the popup side by side. Returns the clip for the manifest,
+ * or throws when a frame was wrong (`watchAnswers`).
+ */
+export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) {
+  const ffmpeg = resolveFfmpegPath();
+  if (!ffmpeg) return null;
+  const framesDir = path.join(clipsDir, "live-assistant-frames");
+  const mp4 = path.join(clipsDir, "live-assistant-call.mp4");
+  await setDogfoodHealthPhase(app, "gate_d:live_assistant_clip");
+  await setWindowContentSize(app, page, 1280, 720);
+  await switchModuleViaTopBar(page, "live-assistant");
+  let takeAway;
+  try {
+    takeAway = await speechStandIn(app, page, dataDir);
+    await startSampleCall(page);
+    const popup = await openCallPopup(app, page);
+    await sizePopup(app, 420, 560);
+    const write = (response, body) =>
+      streamed(async function* () {
+        const parts = body.includes(NEXT_QUESTION) ? WRITTEN_NEXT : WRITTEN;
+        for (const word of parts.join("").split(/(?<=\s)/)) {
+          yield word;
+          await new Promise((done) => setTimeout(done, 70));
+        }
+      })(response);
+    return await withAnswersFrom(page, write, async () => {
+      await hearing(app, true);
+      for (const [speaker, text] of HEARD) await say(app, page, speaker, text);
+      await waitForUiSettled(popup, { frames: 2 });
+      const views = [page, popup];
+      const stops = [
+        await recordFrames(page, path.join(framesDir, "main")),
+        await recordFrames(popup, path.join(framesDir, "popup")),
+      ];
+      const watched = [];
+      for (const view of views) watched.push(await watchAnswers(view, [QUESTION, NEXT_QUESTION]));
+      const chat = popup.getByLabel("Questions and answers");
+      const written = (words) =>
+        chat.getByText(words).last().waitFor({ state: "attached", timeout: 15_000 });
+      await page.waitForTimeout(800);
+      await hearQuestion(app, page, popup, QUESTION);
+      await page.waitForTimeout(1_200);
+      await pressAnswer(popup);
+      await written("a repeat updates the same row");
+      // They go on while the answer is still being written.
+      await hearQuestion(app, page, popup, NEXT_QUESTION);
+      await written("the totals stayed the same");
+      await page.waitForTimeout(800);
+      for (const view of views) await setEvidenceTheme(app, view, "dark");
+      await page.waitForTimeout(800);
+      await pressAnswer(page);
+      await written("the first key missed");
+      for (const stop of watched) await stop();
+      await page.waitForTimeout(500);
+      for (const [target, x, y] of [[popup, 180, 260], [page, 900, 400]]) {
+        await target.mouse.move(x, y);
+        for (const step of [-1, 1])
+          for (let turn = 0; turn < 20; turn += 1) {
+            await target.mouse.wheel(0, step * 16);
+            await target.waitForTimeout(16);
+          }
+      }
+      await page.waitForTimeout(500);
+      const [main, small] = [await stops[0](), await stops[1]()];
+      const list = (file) => ["-f", "concat", "-safe", "0", "-i", file];
+      execFileSync(
+        ffmpeg,
+        [
+          "-y", ...list(main.list), ...list(small.list),
+          "-filter_complex",
+          "[0:v]fps=30,scale=-2:720[a];[1:v]fps=30,scale=-2:720[b];[a][b]hstack=inputs=2,format=yuv420p",
+          "-c:v", "libx264", mp4,
+        ],
+        { stdio: "ignore", timeout: 30_000 },
+      );
+      return {
+        id: "live-assistant-call",
+        description:
+          "A made-up call in the main window and the popup, side by side: a question comes in, Answer is pressed, the next question comes while the answer is written, and is answered in dark mode",
+        mp4RelativePath: `clips/${path.basename(mp4)}`,
+        mp4AbsolutePath: mp4,
+        encodedMp4: true,
+        encodedMp4Bytes: statSync(mp4).size,
+        frames: main.frames + small.frames,
+        wallDurationMs: main.wallDurationMs,
+      };
+    });
+  } catch (error) {
+    answerFaults.push(`the sample call: ${String(error).split("\n")[0]}`);
+    throw error;
+  } finally {
+    await endSampleCall(app, page).catch(() => {});
+    await setEvidenceTheme(app, page, "restore");
+    await takeAway?.();
+    rmSync(framesDir, { recursive: true, force: true });
+    await switchModuleViaTopBar(page, "job-finder").catch(() => {});
+  }
 }
 
 /**
@@ -20629,53 +21137,121 @@ export async function captureFullVisualEvidence({
     // Each step is optional; a missing control skips that screen only.
     const captureLiveAssistantScreens = async () => {
       const shell = page.locator("[data-live-assistant-shell]");
-      const both = async (slug, screen, state) => {
+      const both = async (slug, screen, state, width = 1280) => {
         for (const theme of ["light", "dark"]) {
           await setEvidenceTheme(app, page, theme);
           await recordShot({
-            id: `live-assistant-${slug}-${theme}-1280x720`,
+            id: `live-assistant-${slug}-${theme}-${width}x720`,
             area: "live-assistant",
             module: "live-assistant",
             screen,
             state,
             theme,
-            viewport: "1280x720",
-            fileName: `evidence-live-assistant-${slug}${theme === "dark" ? "-dark" : ""}-1280x720.png`,
+            viewport: `${width}x720`,
+            fileName: `evidence-live-assistant-${slug}${theme === "dark" ? "-dark" : ""}-${width}x720.png`,
             keepOverlay: true,
           });
         }
         await setEvidenceTheme(app, page, "light");
       };
-      const step = async (fn) => {
+      const narrow = async (slug, screen, state) => {
+        await setWindowContentSize(app, page, 1050, 720);
+        await waitForUiSettled(page, { frames: 2 });
+        await both(slug, screen, state, 1050);
+        await setWindowContentSize(app, page, 1280, 720);
+        await waitForUiSettled(page, { frames: 2 });
+      };
+      // Each of the page's own tabs, by the name on it; the first one last, so
+      // the page is left as it was found.
+      const tabs = async (group, slug, screen, names) => {
+        const bar = shell.getByRole("group", { name: group, exact: true }).filter({ visible: true }).first();
+        for (const name of names)
+          await step(`${slug} ${name}`, async () => {
+            await bar.getByRole("button", { name, exact: true }).click({ timeout: 4_000 });
+            await waitForUiSettled(page, { frames: 2 });
+            await both(`${slug}-${name.toLowerCase().replace(/\s+/g, "-")}`, `${screen} › ${name}`, "sub-tab");
+          });
+        await bar.getByRole("button").first().click({ timeout: 4_000 });
+        await waitForUiSettled(page, { frames: 2 });
+      };
+      // A screen that can't be reached is named, so a renamed button never
+      // quietly drops it from the evidence.
+      const step = async (name, fn) => {
         try {
           await fn();
-        } catch {
+        } catch (error) {
+          const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+          console.warn(`[dogfood] Live Assistant "${name}": ${reason}`);
           await page.keyboard.press("Escape").catch(() => {});
         }
       };
-      await step(async () => {
-        const calendar = shell.getByRole("button", { name: "Calendar", exact: true }).first();
-        await calendar.click({ timeout: 4_000 });
+      await step("schedule", async () => {
+        await shell.getByRole("button", { name: "Schedule", exact: true }).first().click({ timeout: 4_000 });
         await waitForUiSettled(page, { frames: 2 });
-        await both("calendar", "Live Assistant › Calendar", "calendar-open");
-        await calendar.click({ timeout: 4_000 }).catch(() => {});
+        await both("schedule", "Live Assistant › Schedule", "schedule-open");
+        await narrow("schedule", "Live Assistant › Schedule", "schedule-open");
+        const done = shell
+          .locator('main button[data-slot="item"]')
+          .filter({ has: page.locator('[data-slot="item-description"]', { hasText: /^Done\b/ }) })
+          .first();
+        // A finished round stays on the schedule and leads to its past calls.
+        if (await done.count())
+          await step("finished round", async () => {
+            const earlier = shell.locator("main summary", { hasText: "Earlier interviews" });
+            await earlier.click({ timeout: 4_000 });
+            await done.scrollIntoViewIfNeeded({ timeout: 4_000 });
+            await waitForUiSettled(page, { frames: 2 });
+            await both("schedule-earlier", "Live Assistant › Schedule › Earlier interviews", "finished-round");
+            await done.click({ timeout: 4_000 });
+            await page.getByRole("dialog").filter({ hasText: "Past calls" }).waitFor({ state: "visible", timeout: 4_000 });
+            await both("past-calls", "Live Assistant › Past calls", "past-calls-dialog");
+            await page.keyboard.press("Escape");
+            await earlier.click({ timeout: 4_000 });
+          });
+        else console.warn('[dogfood] Live Assistant "finished round": not exercised, this profile has none');
       });
-      await step(async () => {
+      await step("prep", async () => {
         // The first interview row in the agenda opens that round's prep. The
         // header's product switcher also carries aria-expanded, so match the
         // agenda row itself, and wait for the round's title before capturing.
-        const row = shell.locator('main button[data-slot="item"]').first();
-        const company = (await row.locator("strong").first().innerText({ timeout: 4_000 })).trim();
-        await row.click({ timeout: 4_000 });
+        const interviews = await page.evaluate(() =>
+          window.nestor.liveAssistant.listInterviews().then((all) => all.filter((entry) => !entry.done).length),
+        );
+        // A finished round leads to its past calls, not to its prep.
+        const row = shell
+          .locator('main button[data-slot="item"]')
+          .filter({ hasNot: page.locator('[data-slot="item-description"]', { hasText: /^Done\b/ }) })
+          .first();
+        if (!interviews && jobsAtInterview(dataDir))
+          throw new Error("no interviews listed, but this profile has jobs at Interview");
+        // A profile without interviews has no rounds. Its page leads to a new
+        // call instead. With interviews, a missing row is a fault.
+        const next = interviews
+          ? row
+          : shell.locator("main").getByRole("button", { name: "New call", exact: true }).first();
+        const title = interviews
+          ? (await row.locator("strong").first().innerText({ timeout: 4_000 })).trim()
+          : "New call";
+        await next.click({ timeout: 4_000 });
         await shell
           .locator("main h1[data-page-title]")
-          .filter({ hasText: company })
+          .filter({ hasText: title })
           .first()
           .waitFor({ state: "visible", timeout: 5_000 });
         await waitForUiSettled(page, { frames: 2 });
         await both("prep", "Live Assistant › Prep", "round-prep");
+        await narrow("prep", "Live Assistant › Prep", "round-prep");
+        if (interviews)
+          await tabs("Interview details", "prep", "Live Assistant › Prep", ["Job brief", "What you sent", "Company", "Other roles"]);
+        await step("call setup", async () => {
+          const setup = shell.getByRole("button", { name: "Call setup", exact: true }).filter({ visible: true }).first();
+          await setup.click({ timeout: 4_000 });
+          await waitForUiSettled(page, { frames: 2 });
+          await both("call-setup", "Live Assistant › Prep › Call setup", "call-setup-open");
+          await setup.click({ timeout: 4_000 });
+        });
       });
-      await step(async () => {
+      await step("settings", async () => {
         await shell.getByRole("button", { name: "Settings", exact: true }).last().click({ timeout: 4_000 });
         await page
           .locator('[role="dialog"]:visible')
@@ -20695,111 +21271,205 @@ export async function captureFullVisualEvidence({
             `Live Assistant › Settings › ${section}`,
             "settings-dialog",
           );
+          const more = page.locator('[role="dialog"]:visible').getByText(/^Advanced(?: ·|$)/).first();
+          const opened = (await more.count()) > 0;
+          if (opened) await more.click({ timeout: 4_000 });
+          await waitForUiSettled(page, { frames: 2 });
+          await waitForAnimationsSettled(page);
+          // The part below the first view, with the advanced settings opened.
+          const scrolled = await page
+            .locator('[role="dialog"]:visible .screen-scroll-area')
+            .last()
+            .evaluate((area) => {
+              area.scrollTop = area.scrollHeight;
+              return area.scrollTop > 0;
+            });
+          if (!opened && !scrolled) continue;
+          await waitForUiSettled(page, { frames: 2 });
+          await both(
+            `settings-${section.toLowerCase().replace(/\s+/g, "-")}-${opened ? "advanced" : "end"}`,
+            `Live Assistant › Settings › ${section} › ${opened ? "Advanced" : "End"}`,
+            opened ? "settings-advanced-open" : "settings-scrolled-to-end",
+          );
         }
         await page.keyboard.press("Escape");
         await waitForUiSettled(page, { frames: 2 });
       });
-      await step(async () => {
-        const jobId = await page.evaluate(() =>
-          window.nestor.liveAssistant
-            .listInterviews()
-            .then((entries) => entries[0]?.job.id ?? null)
-            .catch(() => null),
-        );
-        await page.evaluate(async (id) => {
-          const la = window.nestor.liveAssistant;
-          await la.updateSettings({ acknowledgedAt: new Date().toISOString() });
-          await la.startSession({
-            ...(id ? { jobId: id } : {}),
-            includeResume: true,
-            includePosting: true,
-            interview: "technical",
-            title: "Technical round",
-          });
-        }, jobId);
-        await page
-          .getByLabel("Question", { exact: true })
-          .first()
-          .waitFor({ state: "visible", timeout: 15_000 });
+      const takeAway = await speechStandIn(app, page, dataDir);
+      await step("call", async () => {
+        await startSampleCall(page);
         await waitForUiSettled(page, { frames: 2 });
         await both("call", "Live Assistant › Live call", "call-live");
-        await step(async () => {
-          await page.getByRole("button", { name: /Live popup/ }).first().click({ timeout: 4_000 });
-          const deadline = Date.now() + 3_000;
-          let popup = null;
-          while (!popup && Date.now() < deadline) {
-            popup =
-              app
-                .windows()
-                .find((w) => /#\/live-assistant\/popup(?:$|\?)/.test(w.url())) ??
-              app
-                .windows()
-                .find((w) => /popup/.test(w.url()) && !/\/(?:toolbar|pinned)/.test(w.url())) ??
-              null;
-            if (!popup) await page.waitForTimeout(50);
-          }
-          if (!popup) return;
-          await popup.waitForLoadState("domcontentloaded", { timeout: 3_000 }).catch(() => {});
-          await popup
-            .waitForFunction(
-              () => Boolean(document.body && (document.body.innerText || "").trim().length > 0),
-              null,
-              { timeout: 2_500 },
-            )
-            .catch(() => {});
+        await step("popup", async () => {
+          const popup = await openCallPopup(app, page);
           await waitForUiSettled(popup, { frames: 2 });
-          for (const theme of ["light", "dark"]) {
-            await popup.evaluate((t) => {
-              document.documentElement.dataset.theme = t;
-              document.documentElement.style.colorScheme = t;
-            }, theme);
-            await waitForAnimationsSettled(popup);
-            const fileName = `evidence-live-assistant-popup${theme === "dark" ? "-dark" : ""}.png`;
-            const absPath = path.join(screenshotsDir, fileName);
-            const popupBuf = await captureWindowPngBuffer(app, popup, {
-              keepHover: true,
-              timeoutMs: 3_000,
-              skipPlaywrightFallback: true,
-              // Two shots of a small separate native window: keep Electron's
-              // own capture, which is what this window was always graded on.
-              preferCdp: false,
+          const shotPopup = async (slug, state, view = popup) => {
+            for (const theme of ["light", "dark"]) {
+              await view.evaluate((t) => {
+                document.documentElement.dataset.theme = t;
+                document.documentElement.style.colorScheme = t;
+              }, theme);
+              await waitForAnimationsSettled(view);
+              const fileName = `evidence-live-assistant-popup${slug}${theme === "dark" ? "-dark" : ""}.png`;
+              const absPath = path.join(screenshotsDir, fileName);
+              const popupBuf = await captureWindowPngBuffer(app, view, {
+                keepHover: true,
+                timeoutMs: 3_000,
+                skipPlaywrightFallback: true,
+                // A small separate native window: keep Electron's own capture,
+                // which is what this window was always graded on.
+                preferCdp: false,
+              });
+              pendingPngWrites.push(writeFileAsync(absPath, popupBuf));
+              const size = await view.evaluate(() => `${innerWidth}x${innerHeight}`);
+              records.push({
+                id: `live-assistant-popup${slug}-${theme}`,
+                area: "live-assistant",
+                module: "live-assistant",
+                screen: "Live Assistant › Call popup",
+                state,
+                theme,
+                viewport: size,
+                relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
+                absolutePath: absPath,
+                bytes: popupBuf.length,
+                sha256: createHash("sha256").update(popupBuf).digest("hex"),
+              });
+            }
+          };
+          const checkStrip = (name) => step(name, async () => {
+            // Owner escape: words cut off under the strip's icons.
+            const cut = await popup.evaluate(() => {
+              const inside = (a, b) =>
+                a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
+              const strip = document.querySelector('[aria-label="Popup controls"]');
+              if (!strip) return ["no strip"];
+              const edge = strip.getBoundingClientRect();
+              return [...strip.querySelectorAll("button")].flatMap((button) => {
+                const box = button.getBoundingClientRect();
+                const word = button.querySelector("[data-strip-label]");
+                const text = word?.getBoundingClientRect();
+                const name = button.getAttribute("aria-label") ?? button.innerText;
+                return [
+                  ...(inside(box, edge) ? [] : [`${name}: outside the strip`]),
+                  ...(!text?.width || (inside(text, box) && word.scrollWidth <= word.clientWidth + 1)
+                    ? []
+                    : [`${name}: word cut off`]),
+                ];
+              });
             });
-            pendingPngWrites.push(writeFileAsync(absPath, popupBuf));
-            const size = await popup.evaluate(() => `${innerWidth}x${innerHeight}`);
-            records.push({
-              id: `live-assistant-popup-${theme}`,
-              area: "live-assistant",
-              module: "live-assistant",
-              screen: "Live Assistant › Call popup",
-              state: "popup-window",
-              theme,
-              viewport: size,
-              relativePath: path.relative(outDir, absPath).replaceAll("\\", "/"),
-              absolutePath: absPath,
-              bytes: popupBuf.length,
-              sha256: createHash("sha256").update(popupBuf).digest("hex"),
+            if (cut.length) throw new Error(cut.join("; "));
+          });
+          await shotPopup("", "popup-window");
+          await checkStrip("popup strip");
+          // Owner escapes from the 2026-12-22 call: tips hidden behind the
+          // popup, and a sent picture missing from the chat. The smallest
+          // popup is where a tip is most likely to be clipped.
+          await sizePopup(app, 320, 340);
+          await waitForUiSettled(popup, { frames: 2 });
+          await checkStrip("smallest popup strip");
+          await step("popup tip", async () => {
+            await popup.getByRole("button", { name: "Hide popup" }).hover({ timeout: 4_000 });
+            await popup.getByRole("tooltip").first().waitFor({ state: "attached", timeout: 4_000 });
+            await shotPopup("-tooltip", "smallest-popup-tooltip");
+            await popup.mouse.move(8, 160);
+          });
+          await step("popup sent picture", async () => {
+            await sendPictureThatFails(page, popup, () =>
+              shotPopup("-sent-image", "sent-image-thumbnail"),
+            );
+          });
+          // At the size it opens with, beside the main window.
+          await sizePopup(app, 420, 560);
+          await waitForUiSettled(popup, { frames: 2 });
+          await step("popup menu", async () => {
+            await popup.getByRole("button", { name: "More popup actions" }).click({ timeout: 4_000 });
+            await waitForUiSettled(popup, { frames: 2 });
+            await shotPopup("-menu", "popup-menu-open");
+            await popup.keyboard.press("Escape");
+            await popup.mouse.move(8, 160);
+          });
+          await step("heard call", async () => {
+            await hearing(app, true);
+            for (const [speaker, text] of HEARD) await say(app, page, speaker, text);
+            const shoot = async (slug, state) => {
+              await waitForUiSettled(page, { frames: 2 });
+              await both(slug, "Live Assistant › Live call", state);
+              await shotPopup(`-${slug}`, state);
+            };
+            await sendPictureThatFails(page, popup, () =>
+              shoot("call-failed-picture", "failed-answer-with-sent-picture"),
+            );
+            let finish;
+            const finished = new Promise((done) => (finish = done));
+            const write = streamed(async function* () {
+              const [first, second, ...rest] = WRITTEN;
+              yield first + second;
+              await finished;
+              yield* rest;
             });
-          }
+            await withAnswersFrom(page, write, async () => {
+              const watched = await watchAnswers(popup, [QUESTION]);
+              await hearQuestion(app, page, popup, QUESTION);
+              await shoot("call-question", "question-waiting");
+              await step("quick settings", async () => {
+                await page.getByRole("button", { name: "Quick settings" }).first().click({ timeout: 4_000 });
+                await waitForUiSettled(page, { frames: 2 });
+                await both("call-quick-settings", "Live Assistant › Live call › Quick settings", "quick-settings-open");
+                await page.keyboard.press("Escape");
+              });
+              const chat = popup.getByLabel("Questions and answers");
+              await pressAnswer(popup);
+              await chat.getByText("a repeat updates the same row").last().waitFor({ state: "attached", timeout: 10_000 });
+              await shoot("call-answering", "answer-being-written");
+              finish();
+              await chat.getByText("the totals stayed the same").last().waitFor({ state: "attached", timeout: 10_000 });
+              await step("answer being written", watched);
+              await shoot("call-answered", "answer-finished");
+              await narrow("call-answered", "Live Assistant › Live call", "answer-finished");
+              await tabs("Call view", "call", "Live Assistant › Live call", ["Brief", "Company", "Other roles"]);
+              const mode = (mode) =>
+                page.evaluate((mode) => window.nestor.liveAssistant.updateSettings({ questions: { mode } }), mode);
+              await step("automatic mode", async () => {
+                await mode("automatic");
+                await say(app, page, "them", NEXT_QUESTION);
+                const asked = popup.locator("article[data-turn-status=done]").filter({ hasText: NEXT_QUESTION });
+                await asked.last().waitFor({ state: "attached", timeout: 10_000 });
+                await shoot("call-automatic", "answered-by-itself");
+              });
+              await step("manual mode", async () => {
+                await mode("manual");
+                await say(app, page, "them", LAST_QUESTION);
+                await popup.getByText(LAST_QUESTION).first().waitFor({ state: "visible", timeout: 6_000 });
+                await shoot("call-manual", "heard-in-manual-mode");
+              });
+              await mode("suggest");
+              await step("slim strip", async () => {
+                const only = (toolbar) =>
+                  popup.evaluate((toolbar) => window.nestor.liveAssistant.setPopupView({ toolbar }), toolbar);
+                await only("collapse");
+                const strip = await waitForWindow(app, /popup\/toolbar/);
+                await strip.getByRole("button", { name: "More popup actions" }).waitFor({ state: "visible", timeout: 4_000 });
+                await shotPopup("-strip", "slim-strip", strip);
+                await only("expand");
+              });
+              await step("paused call", async () => {
+                const pause = () => page.evaluate(() => window.nestor.liveAssistant.runAction("toggle_pause"));
+                await pause();
+                await popup.getByText("Paused", { exact: true }).first().waitFor({ state: "visible", timeout: 4_000 });
+                await shoot("call-paused", "paused-call");
+                await pause();
+              });
+            });
+          });
         });
-        const sessionId = await page.evaluate(() =>
-          window.nestor.liveAssistant.getState().then((s) => s.session?.id ?? null),
-        );
-        if (sessionId)
-          await page.evaluate(
-            (id) => window.nestor.liveAssistant.endSession({ sessionId: id, closePins: true }),
-            sessionId,
-          );
-        for (const w of app.windows()) if (/popup/.test(w.url())) await w.close().catch(() => {});
-        await page
-          .waitForFunction(
-            () => !document.querySelector('[aria-label="Question"]'),
-            null,
-            { timeout: 2_500 },
-          )
-          .catch(() => {});
+        await endSampleCall(app, page);
         await waitForUiSettled(page, { frames: 2 });
         await both("review", "Live Assistant › Review", "after-call-review");
+        await narrow("review", "Live Assistant › Review", "after-call-review");
+        await tabs("Review sections", "review", "Live Assistant › Review", ["Conversation", "Notes"]);
       });
+      await takeAway();
     };
 
     // 9) Live Assistant shell at 1280x720 Light & Dark
@@ -23614,6 +24284,7 @@ export async function runGateF_ShellAndCompanion({
           return { hasApi: false, ok: false };
         }
         const state = await api.getState();
+        const listed = (await api.listInterviews()).length;
         const docEl = document.documentElement;
         const overflowX = Math.max(
           0,
@@ -23624,6 +24295,7 @@ export async function runGateF_ShellAndCompanion({
         return {
           hasApi: true,
           ok: Boolean(state && typeof state === "object"),
+          listed,
           overflowX,
           hasShell: Boolean(
             document.querySelector("[data-live-assistant-shell]") || mainEl,
@@ -23660,7 +24332,10 @@ export async function runGateF_ShellAndCompanion({
 
     const newPageErrors =
       (rendererErrors?.pageErrors?.length ?? 0) - pageErrorsBefore;
+    const atInterview = jobsAtInterview(dataDir);
     const liveOk =
+      (liveStateCheck.listed > 0 || atInterview === 0) &&
+      answerFaults.length === 0 &&
       Boolean(liveStateCheck.hasApi) &&
       Boolean(liveStateCheck.ok) &&
       Boolean(liveStateCheck.hasShell) &&
@@ -23674,12 +24349,14 @@ export async function runGateF_ShellAndCompanion({
         required: true,
         metric: {
           ...liveStateCheck,
+          atInterview,
+          answerFaults: [...new Set(answerFaults)],
           newPageErrors,
           returnedToJobFinder,
         },
         threshold:
-          "Job Finder -> Live Assistant loads cleanly with 0 pageErrors, 0 horizontal overflow at 1280x720, and returns cleanly to Job Finder",
-        detail: `liveStateOk=${Boolean(liveStateCheck.ok)}, hasShell=${Boolean(liveStateCheck.hasShell)}, overflowX=${liveStateCheck.overflowX ?? "n/a"}px, newPageErrors=${newPageErrors}, returnedToJobFinder=${returnedToJobFinder}`,
+          "Job Finder -> Live Assistant loads cleanly with 0 pageErrors, 0 horizontal overflow at 1280x720, lists the interviews the profile has, writes answers without a raw mark, a second card or a moving typing box, and returns cleanly to Job Finder",
+        detail: `liveStateOk=${Boolean(liveStateCheck.ok)}, hasShell=${Boolean(liveStateCheck.hasShell)}, overflowX=${liveStateCheck.overflowX ?? "n/a"}px, interviewsListed=${liveStateCheck.listed ?? "n/a"} (jobs at Interview: ${atInterview}), answers=${answerFaults.length ? [...new Set(answerFaults)].join("; ") : "ok"}, newPageErrors=${newPageErrors}, returnedToJobFinder=${returnedToJobFinder}`,
       }),
     );
   } catch (error) {

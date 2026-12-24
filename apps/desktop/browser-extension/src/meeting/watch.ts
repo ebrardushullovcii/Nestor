@@ -1,7 +1,8 @@
 // Injected in the extension's isolated world only on a toolbar-selected document.
 import { meetingDocument, aligned } from "./meeting-document";
-import { participantAudio } from "./participant-audio";
-import { inspectMeeting } from "./signals";
+import { sharedFrame } from "./shared-frame";
+import { provider } from "./protocol";
+import { captionRow, inspectMeeting } from "./signals";
 import type { FromWatcher, TabSettings, ToWatcher } from "./types";
 
 // Meet can leave the original document open with a plain Rejoin button.
@@ -36,10 +37,6 @@ if (root && root !== document) {
 }
 function watch(root: Document, settings: TabSettings, revision: number) {
   const changed = new WeakSet<Element>();
-  const audio =
-    settings.participantAudio && settings.speakerNames
-      ? participantAudio((data) => post({ revision, data }))
-      : undefined;
   const inspect = inspectMeeting(changed, root);
   let queued = false,
     last = 0,
@@ -50,9 +47,11 @@ function watch(root: Document, settings: TabSettings, revision: number) {
   const enabled =
     settings.speakerNames ||
     settings.detectSharing ||
-    settings.participants ||
     settings.meetingChat ||
     settings.cropPresentation;
+  // Teams shows who is talking through the style of a ring.
+  const voiceRings =
+    settings.speakerNames && provider(root.location.href) === "Teams";
   function read(force: boolean) {
     last = performance.now();
     const exit = root.querySelector(ended);
@@ -66,8 +65,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
       return;
     }
     if (!enabled) return;
-    const { data, audioTiles } = inspect(settings);
-    audio?.sync(audioTiles ?? []);
+    const { data } = inspect(settings);
     const key = JSON.stringify(data);
     if (force || previous !== key) {
       post({ revision, data });
@@ -75,7 +73,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
     }
   }
   const observer = new MutationObserver((records) => {
-    if (settings.captionNames)
+    if (settings.speakerNames)
       for (const record of records) {
         // Speaker animations send many attribute records. Only text and
         // node changes mark a caption row.
@@ -84,7 +82,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
           record.target.nodeType === 1
             ? (record.target as Element)
             : record.target.parentElement;
-        const row = el?.closest('[data-caption-row],[role="listitem"]');
+        const row = el?.closest(captionRow);
         if (row) changed.add(row);
       }
     if (queued) return;
@@ -103,7 +101,7 @@ function watch(root: Document, settings: TabSettings, revision: number) {
   observer.observe(root.documentElement, {
     subtree: true,
     childList: true,
-    characterData: !!(settings.captionNames || settings.meetingChat),
+    characterData: !!(settings.speakerNames || settings.meetingChat),
     attributeFilter: enabled
       ? [
           "aria-label",
@@ -114,15 +112,13 @@ function watch(root: Document, settings: TabSettings, revision: number) {
           "data-active-speaker",
           "data-is-muted",
           "data-muted",
-          "data-hand-raised",
-          "data-video-off",
           "data-participant-name",
           "data-is-presentation",
           "data-tile-media-id",
           "data-stream-type",
           "data-type",
           "data-tid",
-          ...(settings.visualSpeaker ? ["class", "style"] : []),
+          ...(voiceRings ? ["class", "style"] : []),
         ]
       : ["data-meeting-ended"],
   });
@@ -134,14 +130,18 @@ function watch(root: Document, settings: TabSettings, revision: number) {
     if (!data.labels.includes("Remote presenter is presenting")) return {};
     return { media, shareId: data.shareId };
   };
+  globalThis.nestorSharedFrame = (request) => {
+    const { data, video } = inspect({ ...settings, detectSharing: true });
+    const shared = data.labels.includes("Remote presenter is presenting");
+    return sharedFrame(shared ? video : undefined, request);
+  };
   read(true);
   return {
     tick: () => read(true),
     close: () => {
-      audio?.close();
       observer.disconnect();
       clearTimeout(timer);
-      delete (globalThis as { nestorMeetingView?: unknown }).nestorMeetingView;
+      globalThis.nestorMeetingView = globalThis.nestorSharedFrame = undefined;
     },
   };
 }

@@ -1,0 +1,193 @@
+import {
+  LIVE_TAB_AUDIO,
+  type LiveCaptionDelay,
+  type LivePrivacyPage,
+  type LiveSoundProblem,
+  type LiveSpeaker,
+} from "@nestor/contracts";
+import type { LiveViewState } from "../state/apply-live-event";
+
+/** The states in which speech is being heard. */
+const LISTENING: ReadonlySet<string> = new Set([
+  "Listening",
+  "Mic only",
+  "Call audio only",
+]);
+
+const ENDING = "Saving the call";
+/** After End, in every window, until the call is saved. */
+export const ENDING_NOTE = "Writing down the last words, then saving the call.";
+/** In place of the first words, wherever they would appear. */
+export const PAUSED_NOTE = "Paused. Press Resume to listen.";
+
+/** Nothing is wrong, only silent: said without an alarm. */
+const QUIET: ReadonlySet<string> = new Set([
+  ENDING,
+  "No sound yet",
+  "Call is quiet",
+  "Captions behind",
+  "Captions starting",
+]);
+
+/** One colour for a status in every window: heard, only quiet, or something to put right. */
+export function callLook(status: string | undefined) {
+  if (!status || LISTENING.has(status)) return "heard";
+  return QUIET.has(status) ? "quiet" : "warning";
+}
+
+/** With the sound coming in, worst first. */
+const HEARD_BUT = {
+  unread: "Not transcribing",
+  muted: "Mic is silent",
+  silent: "No sound yet",
+  quiet: "Call is quiet",
+} as const;
+
+const CAPTIONS = {
+  behind: "Captions behind",
+  starting: "Captions starting",
+  stopped: "Captions stopped",
+} as const;
+
+function captionProblem(delay: LiveCaptionDelay | null | undefined) {
+  return delay
+    ? {
+        speaker: "them" as const,
+        status: CAPTIONS[delay.state],
+        message: delay.message,
+        state: delay.state,
+      }
+    : null;
+}
+
+/** Nothing to do but wait, so that is all it says. */
+const RECONNECTING = {
+  them: {
+    status: "Reconnecting sound",
+    message: "Reconnecting to the call’s sound…",
+  },
+  me: {
+    status: "Reconnecting mic",
+    message: "Reconnecting to your microphone…",
+  },
+} as const;
+
+/** The status has said it all: it passes, or Nestor puts it right by itself. */
+const PASSES: ReadonlySet<string> = new Set([
+  "reconnecting",
+  "quiet",
+  "behind",
+  "starting",
+]);
+export const saidByStatus = ({ state }: { state: string }) => PASSES.has(state);
+
+/** Where the computer lets a side of the call in. */
+export const PRIVACY_PAGE: Record<LiveSpeaker, LivePrivacyPage> = {
+  me: "microphone",
+  them: "screen",
+};
+/** What a Mac calls them, so they can be found in its settings. */
+export const PRIVACY_NAMES: Record<LivePrivacyPage, string> = {
+  microphone: "Microphone",
+  screen: "Screen & System Audio Recording",
+};
+/** A Mac can give the permission only to an app that is opened again. */
+export const KEPT_OUT: Record<LiveSpeaker, string> = {
+  me: "This computer doesn’t let Nestor use your microphone.",
+  them: `Your Mac blocks the call’s sound. Turn Nestor on under ${PRIVACY_NAMES.screen}. Still nothing? Quit Nestor and open it again.`,
+};
+const BOTH_KEPT_OUT =
+  "Your Mac blocks the call’s sound and your microphone. Allow both, then quit Nestor and open it again.";
+export const isRefused = (access: string | undefined) =>
+  access === "denied" || access === "restricted";
+
+type Hearing = Pick<LiveViewState, "settings"> & {
+  [K in "sound" | "access"]?: LiveViewState[K] | undefined;
+};
+
+/** The computer's settings refuse this side. A browser tab doesn't need them. */
+export function isKeptOut(view: Hearing, speaker: LiveSpeaker) {
+  const { application } = view.settings.capture;
+  const fromTab = speaker === "them" && application?.id === LIVE_TAB_AUDIO.id;
+  return !fromTab && isRefused(view.access?.[PRIVACY_PAGE[speaker]]);
+}
+
+/** The source can say it was refused, or only stay silent while the computer's settings say so. */
+function problemOf(view: Hearing, speaker: LiveSpeaker) {
+  const problem = view.sound?.[speaker].problem;
+  if (!problem || problem.state === "unread") return problem;
+  return isKeptOut(view, speaker) || problem.state === "refused"
+    ? ({ state: "refused", message: KEPT_OUT[speaker] } as const)
+    : problem;
+}
+
+/** Worst first: what is being put right by itself comes last. */
+const DEAF: readonly LiveSoundProblem["state"][] = [
+  "refused",
+  "lost",
+  "reconnecting",
+];
+
+/** What the others say arrives, as far as Nestor knows. */
+export function hearsThem(view: LiveViewState) {
+  if (view.session?.status !== "active" || !view.status.transcription.ready)
+    return false;
+  const state = problemOf(view, "them")?.state;
+  return (
+    view.settings.capture.systemAudio && state !== "refused" && state !== "lost"
+  );
+}
+
+/** What stops Nestor from hearing the call, the other side first. */
+export function hearingProblem(view: Hearing) {
+  const speakers = ["them", "me"] as const;
+  const problems = {
+    them: problemOf(view, "them"),
+    me: problemOf(view, "me"),
+  };
+  const deaf = DEAF.flatMap((state) =>
+    speakers.filter((who) => problems[who]?.state === state),
+  );
+  const [first] = deaf;
+  if (first) {
+    const { state, message } = problems[first]!;
+    if (state === "reconnecting")
+      // The computer's own reason goes with it.
+      return { speaker: first, state, ...RECONNECTING[first], reason: message };
+    const both = speakers.every((who) => problems[who]?.state === "refused");
+    return {
+      speaker: first,
+      status:
+        deaf.length > 1
+          ? "Can’t hear anything"
+          : first === "me"
+            ? "Can’t hear you"
+            : "Can’t hear the call",
+      message: both ? BOTH_KEPT_OUT : message,
+      state,
+      both,
+    };
+  }
+  const late = captionProblem(view.sound?.captions);
+  if (late) return late;
+  for (const [state, status] of Object.entries(HEARD_BUT)) {
+    const speaker = speakers.find((who) => problems[who]?.state === state);
+    if (speaker) return { speaker, status, ...problems[speaker]! };
+  }
+  return null;
+}
+
+/** Whether the call is heard, in two or three words. The same in every window. */
+export function callStatus(view: LiveViewState): string {
+  if (view.ending) return ENDING;
+  if (view.session?.status === "paused") return "Paused";
+  const { microphone, systemAudio } = view.settings.capture;
+  if (!view.status.transcription.ready || !(microphone || systemAudio))
+    return "Audio off";
+  const problem = hearingProblem(view);
+  if (problem) return problem.status;
+  if (!systemAudio) return "Mic only";
+  // Nobody knows yet whether the right sound was chosen.
+  if (!view.sound?.them.heard) return HEARD_BUT.silent;
+  return microphone ? "Listening" : "Call audio only";
+}

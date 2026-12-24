@@ -1,0 +1,181 @@
+import type { LiveTurn } from "@nestor/contracts";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+
+type Pane = RefObject<HTMLDivElement | null>;
+const MARGIN = 8;
+const NEAR = 24;
+/** Room for about three lines of an answer. */
+const ANSWER = 72;
+
+const askedHeight = (item: Element) =>
+  item.querySelector<HTMLElement>("[data-asked-by]")?.offsetHeight ?? 0;
+
+/** What an answer needs to stay under its question at the top of the pane. */
+export const readingRoom = (item: Element) => askedHeight(item) + ANSWER;
+
+/**
+ * Where the pane rests: the newest question at the top. Its message is made at
+ * least as tall as the pane, so it can be there before the answer has any length.
+ */
+function restingPlace(pane: HTMLElement, id: string | undefined) {
+  const item = id
+    ? pane.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
+    : null;
+  if (!item) {
+    const end = pane.scrollHeight - pane.clientHeight;
+    return { end, target: end, offset: 0, resting: false };
+  }
+  const offset =
+    item.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  // Too small for both: the answer is what they need to see.
+  const start =
+    readingRoom(item) > pane.clientHeight ? askedHeight(item) + MARGIN : 0;
+  pane.style.setProperty(
+    "--rest",
+    pane.clientHeight + start - 2 * MARGIN + "px",
+  );
+  const end = pane.scrollHeight - pane.clientHeight;
+  const target = Math.min(offset + start + pane.scrollTop - MARGIN, end);
+  return { end, target: Math.max(0, target), offset, resting: true };
+}
+
+/** Its answer goes on below the pane, for who has it in front of them. */
+function goesOn(pane: HTMLElement, id: string | undefined) {
+  const turn =
+    id && pane.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(id)}"]`);
+  if (!turn) return false;
+  // Once it is written, only its buttons may be out of view.
+  const spare =
+    turn.dataset.turnStatus === "streaming" ? MARGIN : MARGIN + NEAR;
+  const { top, height, bottom } = pane.getBoundingClientRect();
+  const own = turn.getBoundingClientRect();
+  return own.top < top + height / 2 && own.bottom > bottom + spare;
+}
+
+/** Its next part. The last lines stay, so the eye finds its place. */
+export const readOn = (pane: HTMLElement | null) =>
+  pane?.scrollBy({ top: Math.max(pane.clientHeight - ANSWER, ANSWER) });
+
+/** Lines cut by an edge fade out; a question resting at the top keeps its box sharp. */
+function paintEdges(
+  pane: HTMLElement,
+  place: ReturnType<typeof restingPlace>,
+  id: string | undefined,
+) {
+  const more = goesOn(pane, id);
+  const at = pane.scrollTop;
+  const resting = place.resting && Math.abs(at - place.target) < 2;
+  const top = at > MARGIN && !resting;
+  const bottom = place.end - at > MARGIN;
+  const fade = (cut: boolean) => (cut ? "20px" : "0px");
+  pane.style.setProperty("--fade-top", fade(top));
+  pane.style.setProperty("--fade-bottom", fade(bottom));
+  // The sign that there is more never stands on words.
+  pane.style.setProperty("--sign", more ? "28px" : "0px");
+  // A mask takes a lot of graphics memory, also where it hides nothing.
+  pane.toggleAttribute("data-fades", top || bottom || more);
+  return more;
+}
+
+/**
+ * Shows the start of the newest answer under its question and holds it there
+ * while text streams in, so the reader never chases moving words. Someone who
+ * scrolled away to read is left alone, and `behind` says there is a new answer.
+ * So is an answer they may be reading out when more words came by themselves,
+ * or something came that may need no answer. `more`: the answer in front of
+ * them goes on below the pane.
+ */
+export function useFollowNewest(
+  list: Pane,
+  newest: LiveTurn | undefined,
+  unsure: boolean,
+) {
+  const [behind, setBehind] = useState(false);
+  const [more, setMore] = useState(false);
+  const view = useRef({
+    following: true,
+    /** Not moving for this one: they may be saying the answer before it. */
+    held: false,
+    atEnd: true,
+    placed: 0,
+    seen: "",
+  });
+  const id = newest?.id;
+  // They asked for it, so they want to see it.
+  const mine = !!newest && newest.trigger !== "detected_question";
+  const waits =
+    unsure || (!!newest?.update && newest.trigger === "detected_question");
+
+  const settle = useCallback(() => {
+    const pane = list.current;
+    // A hidden pane has no size; it settles when it is shown again.
+    if (!pane?.clientHeight) return;
+    const state = view.current;
+    const place = restingPlace(pane, id);
+    if (state.following && !state.held) {
+      pane.scrollTop = place.target;
+      state.placed = pane.scrollTop;
+      state.seen = id ?? "";
+      state.atEnd = place.end - pane.scrollTop < NEAR;
+      setMore(paintEdges(pane, place, id));
+      return setBehind(false);
+    }
+    setMore(paintEdges(pane, place, id));
+    const below = place.offset > pane.clientHeight - NEAR * 2;
+    if (!below) state.seen = id ?? "";
+    setBehind(below && state.seen !== id);
+  }, [list, id]);
+
+  useLayoutEffect(() => {
+    const state = view.current;
+    state.held = waits;
+    if (mine || state.atEnd) state.following = true;
+    settle();
+  }, [mine, waits, settle]);
+
+  useEffect(() => {
+    const pane = list.current;
+    if (!pane) return;
+    let size = "";
+    const sized = () => {
+      size = pane.clientWidth + "x" + pane.clientHeight;
+      settle();
+    };
+    const moved = () => {
+      const state = view.current;
+      // A resized popup moves its own scroll place; nobody scrolled.
+      if (size !== pane.clientWidth + "x" + pane.clientHeight) return sized();
+      if (Math.abs(pane.scrollTop - state.placed) <= 1) return;
+      const { target, end } = restingPlace(pane, id);
+      const away = Math.abs(pane.scrollTop - target);
+      // The first small step away already counts; only coming back settles.
+      state.following = away < NEAR && away < Math.abs(state.placed - target);
+      state.held = false;
+      state.placed = pane.scrollTop;
+      state.atEnd = end - pane.scrollTop < NEAR;
+      settle();
+    };
+    const observer = new ResizeObserver(sized);
+    observer.observe(pane);
+    for (const child of pane.children) observer.observe(child);
+    pane.addEventListener("scroll", moved, { passive: true });
+    return () => {
+      observer.disconnect();
+      pane.removeEventListener("scroll", moved);
+    };
+  }, [list, id, settle]);
+
+  const catchUp = useCallback(() => {
+    view.current.following = true;
+    view.current.held = false;
+    settle();
+  }, [settle]);
+  return { behind, catchUp, more };
+}

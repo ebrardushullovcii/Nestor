@@ -6,7 +6,7 @@ import type {
   ProfileSetupState,
   SourceDebugRunRecord,
 } from "@nestor/contracts";
-import { formatDate, formatDateTime } from "./format-date";
+import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 import type {
   BadgeTone,
   BooleanSelectValue,

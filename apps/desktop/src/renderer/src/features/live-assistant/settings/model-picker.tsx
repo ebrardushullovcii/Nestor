@@ -8,13 +8,25 @@ import {
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { AddKey } from "../models/provider-dialog";
+import { useProviders } from "../models/use-providers";
 import { ChoiceSetting } from "./setting-fields";
-import { EFFORT_LEVELS, useModelChoices } from "../answering/model-choices";
+import { EFFORT_LEVELS, useModelChoices } from "../models/model-choices";
 
-const providers = AI_PROVIDER_PRESETS.map(({ id, label }) => ({
-  value: id,
-  label,
-}));
+/** Companies with a key, plus the one in use. A custom one is set up in Job Finder. */
+export function useProviderOptions(current: AiProviderPresetId | null) {
+  const { providers } = useProviders();
+  const { choices } = useModelChoices(true);
+  const usable = new Set([
+    current,
+    ...(providers ?? []).filter((p) => p.connected).map((p) => p.providerId),
+    ...(choices ?? []).map((choice) => choice.providerId),
+  ]);
+  return AI_PROVIDER_PRESETS.filter(({ id }) => usable.has(id)).map(
+    ({ id, label }) => ({ value: id, label }),
+  );
+}
+
 const modes = [
   { value: "chat_completions", label: "Chat Completions" },
   { value: "responses", label: "Responses" },
@@ -40,7 +52,7 @@ function ManualModel({ model, save, cancel }: Props & { cancel: () => void }) {
       <label className="grid gap-1 text-sm">
         Model ID
         <Input
-          placeholder="Enter the provider’s model ID"
+          placeholder="Enter the company’s model ID"
           autoFocus
           maxLength={200}
           value={id}
@@ -79,7 +91,9 @@ function providerDefaults(
   };
 }
 
-/** The catalog's live models for this provider; the provider's own list until it loads. */
+const MANUAL = { value: "__manual__", label: "Enter a model ID…" };
+
+/** The catalog's live models for this company; our own short list until it loads. */
 function useProviderModels(preset: ReturnType<typeof getAiProviderPreset>) {
   const { choices } = useModelChoices(true);
   const listed = choices?.filter(
@@ -90,13 +104,52 @@ function useProviderModels(preset: ReturnType<typeof getAiProviderPreset>) {
     : preset.suggestedModels.map(({ id, label }) => ({ id, label }));
 }
 
+/** The company's models, the one in use even when it isn't listed, and any other by its ID. */
+function modelOptions(
+  models: ReturnType<typeof useProviderModels>,
+  used: string | null,
+) {
+  const options = models.map(({ id, label }) => ({ value: id, label }));
+  if (used && !models.some(({ id }) => id === used))
+    options.push({ value: used, label: used });
+  return [...options, MANUAL];
+}
+
+function ProviderSetting(props: {
+  current: AiProviderPresetId | null;
+  onChange: (providerId: AiProviderPresetId) => void;
+}) {
+  const options = useProviderOptions(props.current);
+  return (
+    <ChoiceSetting
+      label="Company"
+      hint={
+        props.current === "custom"
+          ? "Uses the web address and key saved in Job Finder settings › AI behavior."
+          : "Lists the companies with a saved key."
+      }
+      footer={<AddKey>Add a key</AddKey>}
+      value={props.current}
+      placeholder="Choose one"
+      options={options}
+      onChange={props.onChange}
+    />
+  );
+}
+
 export function ModelPicker({
   model,
+  connected,
   save,
   children,
-}: Props & { children: ReactNode }) {
+}: Props & {
+  /** Its company has a key. Until then nothing counts as chosen. */
+  connected: boolean;
+  children: ReactNode;
+}) {
   const [draft, setDraft] = useState<LiveModelSettings | null>(null);
   const current = draft ?? model;
+  const chosen = connected || current.providerId === "custom";
   const preset = getAiProviderPreset(current.providerId);
   function changeProvider(providerId: AiProviderPresetId) {
     const value = providerDefaults(model, providerId);
@@ -105,33 +158,18 @@ export function ModelPicker({
     save(value);
   }
   const models = useProviderModels(preset);
-  const options = models.map(({ id, label }) => ({
-    value: id,
-    label,
-  }));
-  const known = options.some((item) => item.value === model.model);
-  if (!known && !draft)
-    options.push({ value: model.model, label: model.model });
+  const known = models.some((item) => item.id === model.model);
   return (
     <>
-      <ChoiceSetting
-        label="Provider"
-        hint={
-          current.providerId === "custom"
-            ? "Uses the custom provider URL and key saved in Job Finder settings › AI behavior."
-            : "Uses the key you add under AI providers above."
-        }
-        value={current.providerId}
-        options={providers}
+      <ProviderSetting
+        current={chosen ? current.providerId : null}
         onChange={changeProvider}
       />
       <ChoiceSetting
         label="Model"
-        value={draft ? "__manual__" : model.model}
-        options={[
-          ...options,
-          { value: "__manual__", label: "Enter a model ID…" },
-        ]}
+        value={draft ? MANUAL.value : chosen ? model.model : null}
+        placeholder="Comes with the company"
+        options={chosen ? modelOptions(models, draft ? null : model.model) : []}
         onChange={(id) => {
           const selected = models.find((item) => item.id === id);
           if (!selected)
@@ -157,8 +195,8 @@ export function ModelPicker({
           hint={
             model.providerId === "opencode_go" &&
             model.model === "muse-ember-1.1-free"
-              ? "OpenCode retired this free model. Choose a current model above to resume answers. Provider charges may apply."
-              : "Higher settings can make replies slower. Support varies by model."
+              ? "OpenCode retired this free model. Choose a current model above to resume answers. The company may charge for it."
+              : "Higher settings can make replies slower. Some models don’t use it."
           }
           value={model.reasoningEffort}
           options={EFFORT_LEVELS}

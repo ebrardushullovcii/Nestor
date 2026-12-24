@@ -4,6 +4,13 @@ export const NESTOR_COMPANION_DEFAULT_PORT = 19978;
 export const NESTOR_COMPANION_PORT_RANGE = [
   19978, 19980, 19981, 19982, 19983, 19984, 19985, 19986, 19987,
 ] as const;
+/**
+ * For a Nestor with a data folder of its own, such as a test run. The browser
+ * extension never looks here, so it can't meet a Nestor it isn't paired with.
+ */
+export const NESTOR_COMPANION_ISOLATED_PORT_RANGE = [
+  29970, 29971, 29972, 29973, 29974, 29975, 29976, 29977,
+] as const;
 export const NESTOR_COMPANION_PAIRING_CONTEXT = "nestor-browser-pairing-v1";
 export const NESTOR_COMPANION_PROTOCOL_VERSION = 1;
 export const NESTOR_COMPANION_REQUIRED_CAPABILITIES = [

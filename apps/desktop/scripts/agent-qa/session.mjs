@@ -118,7 +118,11 @@ export async function createAgentSession({
       generation += 1;
       await mkdir(qa.userDataDir, { recursive: true });
       qa.app = await electron.launch({
-        args: [build.appDir],
+        args: [
+          "-r",
+          path.join(import.meta.dirname, "block-capture.cjs"),
+          build.appDir,
+        ],
         cwd: desktopDir,
         timeout: 30000,
         env: {

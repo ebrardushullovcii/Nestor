@@ -6,6 +6,7 @@ import {
   type LiveSessionStatus,
   type LiveSpeaker,
   type LiveTranscriptLine,
+  type LiveSightProblem,
   type LiveTurn,
   type LiveTurnStatus,
   type LiveTurnTrigger,
@@ -71,6 +72,14 @@ export function toTurn(row: Row): LiveTurn {
     attachments: LiveAttachmentSchema.array().parse(
       JSON.parse(text(row, "attachments")),
     ),
+    ...(row.missing_picture
+      ? {
+          missingPicture: JSON.parse(
+            text(row, "missing_picture"),
+          ) as LiveSightProblem,
+        }
+      : {}),
+    ...(row.is_update ? { update: true } : {}),
     answer: text(row, "answer"),
     status: text(row, "status") as LiveTurnStatus,
     error: optionalText(row, "error"),
@@ -127,6 +136,8 @@ export function turnValues(turn: LiveTurn) {
     turn.heard,
     turn.sentAs,
     turn.utteranceId ?? null,
+    turn.missingPicture ? JSON.stringify(turn.missingPicture) : null,
+    turn.update ? 1 : null,
   ] as const;
 }
 

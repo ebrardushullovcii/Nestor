@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { formatDate } from "@renderer/features/job-finder/lib/format-date";
+import { formatDate } from "@renderer/lib/format-date";
 import { useCallback, useEffect, useState } from "react";
 
 import { useToast } from "@renderer/components/ui/toast";

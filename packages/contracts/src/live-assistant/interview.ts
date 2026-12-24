@@ -25,16 +25,26 @@ export const LIVE_INTERVIEWS: Record<LiveInterview, string> = {
   other: "Other interview",
 };
 
-const context = z.string().trim().max(4000).optional();
+/** Room for a pasted job description or an agenda. */
+export const LIVE_CONTEXT_LIMIT = 20_000;
+/** Prep for a call without a linked job. */
+export const LIVE_NO_JOB = 0;
+
+const context = z.string().trim().max(LIVE_CONTEXT_LIMIT).optional();
 const selection = z.object({
   browse: z.boolean().optional(),
-  jobId: z.number().int().positive(),
+  jobId: z.number().int().nonnegative(),
   interview: LiveInterviewSchema,
 });
 export const LivePrepareSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("clear") }),
-  selection.extend({ action: z.literal("select") }),
+  selection.extend({
+    action: z.literal("select"),
+    /** The saved call whose own prep to open, when it has no job. */
+    sessionId: z.string().min(1).max(256).optional(),
+  }),
   selection.extend({ action: z.literal("clearChat") }),
+  /** The answer that is being written in the prep chat. */
+  selection.extend({ action: z.literal("stop") }),
   selection.extend({ action: z.literal("summarize"), context }),
   selection.extend({ action: z.literal("company") }),
   selection.extend({ action: z.literal("compare") }),
@@ -70,8 +80,12 @@ export interface LiveJobFacts extends Omit<LiveOpening, "title"> {
 export interface LivePrepTurn {
   question: string;
   answer: string;
+  /** The person stopped it, so this is only its beginning, or nothing. */
+  stopped?: boolean;
 }
 export interface LiveInterviewBrief {
+  /** The saved call this prep belongs to, when it has no job. */
+  sessionId?: string;
   facts: LiveJobFacts;
   interview: LiveInterview;
   summary?: string;
@@ -79,6 +93,8 @@ export interface LiveInterviewBrief {
   comparison?: string | null;
   chat?: LivePrepTurn[];
   pendingChat?: LivePrepTurn | null;
+  /** The role and the company are being summarized because the job was linked. */
+  digesting?: boolean;
   generating?: "summarize" | "company" | "compare" | "ask" | null;
   error?: string | null;
   searching?: boolean;
@@ -106,11 +122,21 @@ export interface LiveSentApplication {
   letter: string | null;
 }
 
-/** Opens one schedule round, as a clicked interview reminder asks. */
-export interface LiveRoundTarget {
-  jobId: number;
-  eventId: number | null;
-}
+/** The pages of Live Assistant settings; a link to one always names it. */
+export const LiveSettingsSectionSchema = z.enum([
+  "audio",
+  "questions",
+  "automation",
+  "model",
+  "shortcuts",
+  "popup",
+]);
+export type LiveSettingsSection = z.infer<typeof LiveSettingsSectionSchema>;
+
+/** Opens one schedule round, as a clicked interview reminder asks, or a page of the settings. */
+export type LiveOpenTarget =
+  | { jobId: number; eventId: number | null }
+  | { settings: LiveSettingsSection };
 
 /** Stable identity shared by the schedule and saved round completion. */
 export function LiveInterviewKey(
@@ -119,11 +145,13 @@ export function LiveInterviewKey(
   return entry.job.id + ":" + (entry.eventId ?? "waiting");
 }
 
-/** An open round or an application in Interview with no open rounds. */
+/** A round, or an application in Interview with no open rounds. */
 export interface LiveInterviewEntry {
   job: LiveJobLink;
   eventId: number | null;
   round: string | null;
   dueAt: string | null;
   place: string | null;
+  /** Ticked off in Job Finder, or held with Nestor. */
+  done: boolean;
 }

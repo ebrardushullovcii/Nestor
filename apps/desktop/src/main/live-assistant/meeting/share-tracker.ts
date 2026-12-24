@@ -1,29 +1,34 @@
 import type { LiveImageInput } from "@nestor/contracts";
-import type { LiveSharedViews } from "@nestor/live-assistant";
-import { ShareFrames, makeSampler, preview } from "./share-frames";
+import { ShareFrames, makeSampler } from "./share-frames";
 
 type Capture = () => Promise<LiveImageInput>;
 type Run = {
-  lifetime: AbortController;
   frames: ShareFrames;
   sample: ReturnType<typeof makeSampler>;
-  changed: () => void;
   waiting: Set<() => void>;
   timer?: ReturnType<typeof setTimeout>;
 };
+
+/** A picture that takes longer than this is not waited for. */
+const STUCK_MS = 1500;
 
 function wake(run: Run) {
   for (const resolve of run.waiting) resolve();
   run.waiting.clear();
 }
+/** False when none came in that time. */
 function next(run: Run, signal: AbortSignal, ms: number) {
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(done, ms);
+  return new Promise<boolean>((resolve) => {
+    let came = true;
+    const timer = setTimeout(() => {
+      came = false;
+      done();
+    }, ms);
     function done() {
       clearTimeout(timer);
       run.waiting.delete(done);
       signal.removeEventListener("abort", done);
-      resolve();
+      resolve(came);
     }
     signal.addEventListener("abort", done, { once: true });
     run.waiting.add(done);
@@ -33,32 +38,27 @@ function next(run: Run, signal: AbortSignal, ms: number) {
 export class ShareTracker {
   private run: Run | undefined;
   private busy = false;
-  private sequence = 0;
   constructor(
     private readonly capture: Capture,
     private readonly sharing: () => boolean,
     private readonly sampleFor?: (bytes: Uint8Array) => Uint8Array | undefined,
   ) {}
-  get count() {
-    return this.run?.frames.count;
+  get running() {
+    return !!this.run;
   }
   stop() {
     const run = this.run;
     this.run = undefined;
     if (!run) return;
     clearTimeout(run.timer);
-    run.lifetime.abort();
     wake(run);
   }
-  sync(enabled: boolean, changed: () => void) {
+  sync(enabled: boolean) {
     if (!enabled) return this.stop();
     if (this.run) return;
-    this.sequence++;
     const run = {
-      lifetime: new AbortController(),
       frames: new ShareFrames(),
       sample: makeSampler(),
-      changed,
       waiting: new Set<() => void>(),
     };
     this.run = run;
@@ -75,7 +75,6 @@ export class ShareTracker {
     this.busy = true;
     const { frames } = run;
     let delay = 850;
-    const before = frames.count;
     const started = Date.now();
     try {
       const image = await this.capture();
@@ -94,63 +93,55 @@ export class ShareTracker {
     } finally {
       this.busy = false;
       if (this.run === run) {
-        if (before !== frames.count) run.changed();
         this.schedule(run, run.waiting.size ? Math.min(delay, 450) : delay);
         wake(run);
       }
     }
   }
-  private requireRun(after?: string) {
-    if (!this.run)
-      throw new Error(
-        "No active share. Choose the current window or tab again.",
-      );
-    if (after && !after.startsWith(this.sequence + "."))
-      throw new Error("Share changed. Try again.");
-    return this.run;
+  private live(run: Run) {
+    return this.run === run && this.sharing();
   }
-  async collect(options: {
+  /** The clear view that was on screen at that moment, or the newest one. */
+  view(at: number) {
+    const { run } = this;
+    return run && this.live(run) ? run.frames.at(at, Date.now()) : undefined;
+  }
+  /** Waits for the next picture. False when none comes in time. */
+  private async more(run: Run, signal: AbortSignal, deadline: number) {
+    const left = deadline - Date.now();
+    if (left <= 0) return false;
+    const came = await next(run, signal, Math.min(left, STUCK_MS));
+    return came && !signal.aborted && this.live(run);
+  }
+  /** The clear views in order, for a task that scrolls or keeps growing. */
+  async collect({
+    signal,
+    unfolding,
+    within = Infinity,
+  }: {
     signal: AbortSignal;
-    after?: string;
     unfolding: boolean;
-  }): Promise<LiveSharedViews> {
-    const run = this.requireRun(options.after);
-    const { signal, after, unfolding } = options;
+    within?: number | undefined;
+  }): Promise<readonly LiveImageInput[]> {
+    const { run } = this;
+    if (!run) throw new Error("Nothing is shared.");
     signal.throwIfAborted();
     const start = Date.now();
-    const earliest = start + (unfolding ? 1750 : 0);
-    const deadline = start + 6500;
+    // A moving share never settles, so a question waits only this long for it.
+    const [settle, limit] = unfolding ? [1750, 6500] : [0, 4000];
+    const deadline = start + Math.min(limit, within);
     const { frames } = run;
-    const sequence = this.sequence;
-    const revision = () => sequence + "." + frames.revision;
     // Require a fresh sample after the request even when a prior slide was stable.
     if (!this.busy) this.schedule(run, 0);
-    do {
-      await next(run, signal, Math.max(1, deadline - Date.now()));
-      if (signal.aborted || this.run !== run || !this.sharing()) break;
+    while (await this.more(run, signal, deadline)) {
       const now = Date.now();
-      if (now >= deadline) break;
-      if (
-        now >= earliest &&
-        revision() !== after &&
-        frames.settled(now, unfolding)
-      ) {
-        const version = revision();
-        return {
-          lifetime: run.lifetime.signal,
-          images: frames.images(),
-          version,
-          current: () =>
-            this.run === run &&
-            this.sharing() &&
-            frames.ready &&
-            revision() === version,
-          preview,
-        };
-      }
-    } while (Date.now() < deadline);
-    throw new Error(
-      "No clear, stable view yet. Try again when the shared content is visible.",
-    );
+      if (now < start + settle || now >= deadline) continue;
+      if (frames.settled(now, unfolding)) return frames.images();
+    }
+    signal.throwIfAborted();
+    const latest = frames.latest(Date.now());
+    if (!this.live(run) || !latest.length)
+      throw new Error("No clear view of the shared content yet.");
+    return latest;
   }
 }

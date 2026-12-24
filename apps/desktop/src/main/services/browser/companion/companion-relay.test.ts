@@ -5,7 +5,7 @@ import {
   type CompanionPairedBrowser,
   type ExternalBrowserPreference,
 } from "@nestor/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { deriveCodeMaterial, normalizePairingCode } from "./companion-crypto";
 import { CompanionRelay } from "./companion-relay";
@@ -37,7 +37,9 @@ async function connectWithToken(
   const endpoint = `127.0.0.1:${port}/extension`;
   const extensionNonce = randomBytes(24).toString("base64url");
   const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const socket = new WebSocket(`ws://${endpoint}`);
+  const socket = new WebSocket(`ws://${endpoint}`, {
+    origin: `chrome-extension://${"a".repeat(32)}`,
+  });
 
   const browserId = await new Promise<string>((resolve, reject) => {
     socket.once("error", reject);
@@ -130,7 +132,9 @@ async function connectWithPairingCode(
   const extensionKey = ecdh.generateKeys("base64url", "uncompressed");
   const material = await deriveCodeMaterial(normalizePairingCode(code));
   const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const socket = new WebSocket(`ws://${endpoint}`);
+  const socket = new WebSocket(`ws://${endpoint}`, {
+    origin: `chrome-extension://${"a".repeat(32)}`,
+  });
 
   const browserId = await new Promise<string>((resolve, reject) => {
     socket.once("error", reject);
@@ -279,6 +283,66 @@ describe("CompanionRelay pin reconciliation and handoff truth", () => {
       "tabs.create",
       "tabs.focus",
     ]);
+  });
+
+  it("keeps the browser connected when something that listens to it fails", async () => {
+    const store = new CompanionStore();
+    const token = randomBytes(32).toString("base64url");
+    const browser: CompanionPairedBrowser = {
+      id: "listened-to",
+      name: "Google Chrome",
+      browserFamily: "chrome",
+      profileDirectory: null,
+      profileLabel: null,
+      connected: false,
+      activeTabCount: 0,
+      pairedAt: new Date().toISOString(),
+      lastSeenAt: null,
+      protocolCompatible: true,
+      extensionVersion: "1.0.0",
+    };
+    store.save({ browser, token });
+    let pref: ExternalBrowserPreference = {
+      mode: "built_in_only",
+      pinnedBrowserId: browser.id,
+      preferredFamily: null,
+      preferredProfileDirectory: null,
+      preferredProfileLabel: null,
+    };
+    const relay = await new CompanionRelay({
+      store,
+      preference: () => pref,
+      savePreference: (next) => {
+        pref = next;
+      },
+    }).start();
+    closers.push(() => relay.close());
+    const client = await connectWithToken(relay.status().relayPort!, browser, token);
+    closers.push(() => client.close());
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const meeting: unknown[] = [];
+    const id = "11111111-1111-4111-8111-111111111111";
+    relay.openMeeting(id, (value) => {
+      meeting.push(value);
+      throw new Error("The call can't use this.");
+    });
+    const events: string[] = [];
+    relay.onEvent(browser.id, () => {
+      throw new Error("The first listener fails.");
+    });
+    relay.onEvent(browser.id, (event) => events.push(event));
+    const send = (message: object) => client.socket.send(JSON.stringify(message));
+    send({ type: "meeting", id, payload: "first" });
+    send({ type: "event", event: "tab.updated", params: { tabId: 1 } });
+    send({ type: "meeting", id, payload: "second" });
+
+    await vi.waitFor(() => expect(meeting).toEqual(["first", "second"]));
+    expect(events).toEqual(["tab.updated"]);
+    expect(client.socket.readyState).toBe(WebSocket.OPEN);
+    expect(relay.status().pinnedBrowserOnline).toBe(true);
+    expect(logged).toHaveBeenCalledTimes(3);
+    logged.mockRestore();
   });
 
   it("clears an orphaned pinnedBrowserId when no browsers are paired and lets openPersonalHandoff fall back cleanly", async () => {

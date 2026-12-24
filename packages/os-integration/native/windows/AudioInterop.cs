@@ -59,8 +59,12 @@ namespace Nestor.CallAudio
         [FieldOffset(16)] public IntPtr Data;
     }
 
+    // WASAPI dispatches completion on a worker thread and requires an agile callback.
+    [ComVisible(true), Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IAgileObject { }
+
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-    public sealed class Activation : ICompletion
+    public sealed class Activation : ICompletion, IAgileObject
     {
         [DllImport("Mmdevapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         static extern int ActivateAudioInterfaceAsync(string device, ref Guid iid,

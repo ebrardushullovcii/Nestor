@@ -120,14 +120,9 @@ describe("createLiveAssistantStore", () => {
     const filePath = path.join(tempFolder(), "live.sqlite");
     const first = createLiveAssistantStore({ filePath });
     const settings = first.readSettings();
-    // Summarizing older context during calls is on by default.
-    expect(settings.autoCompact).toBe(true);
     first.writeSettings({
       ...settings,
-      autoCompact: true,
       autoSummary: true,
-      autoCompany: true,
-      autoBrief: true,
       autoRoles: false,
       autoCompare: true,
       questions: { ...settings.questions, mode: "manual" },
@@ -137,16 +132,13 @@ describe("createLiveAssistantStore", () => {
 
     const second = createLiveAssistantStore({ filePath });
     expect(second.readSettings()).toMatchObject({
-      autoCompact: true,
       autoSummary: true,
-      autoCompany: true,
-      autoBrief: true,
       autoRoles: false,
       autoCompare: true,
       questions: { mode: "manual" },
     });
     expect(second.getSession("s1")?.roundKey).toBe("23:7");
-    expect(second.interruptOpenSessions("2026-12-01T11:00:00.000Z")).toBe(1);
+    second.interruptOpenSessions("2026-12-01T11:00:00.000Z");
     expect(second.getSession("s1")).toMatchObject({
       status: "interrupted",
       endedAt: "2026-12-01T11:00:00.000Z",
@@ -269,26 +261,16 @@ test("history filters before paging and reads bounded portions without truncatin
     expect(new Set([...page.slice(0, 25), ...rest].map((s) => s.id)).size).toBe(
       32,
     );
-    for (let i = 0; i < 125; i++) store.appendLine(line(i));
-    for (let i = 0; i < 32; i++) store.insertTurn(turn(i));
-    const first = store.readRecord("s1", { lines: 0, turns: 0 });
-    expect(first?.lines).toHaveLength(100);
-    expect(first?.turns).toHaveLength(20);
-    const second = store.readRecord("s1", { lines: 100, turns: 20 });
-    expect(second?.turns[0]?.seq).toBe(20);
-    expect(second?.lines[0]?.seq).toBe(100);
-    expect(store.readRecord("s1")?.lines).toHaveLength(125);
   } finally {
     store.close();
   }
 });
 
-test("old opted-in users retain the previous summary provider until choosing Chat", () => {
+test("older installs retain the previous summary provider until choosing Chat", () => {
   const filePath = path.join(tempFolder(), "live.sqlite");
   createLiveAssistantStore({ filePath }).close();
   const db = new DatabaseSync(filePath);
   const old = {
-    autoCompact: true,
     answer: {
       model: "chat",
       summary: { model: "notes", providerId: "anthropic" },

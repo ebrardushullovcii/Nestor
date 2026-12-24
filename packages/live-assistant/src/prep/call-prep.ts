@@ -1,7 +1,10 @@
-import type {
-  LiveInterview,
-  LiveInterviewBrief,
-  LivePrepare,
+import {
+  LIVE_NO_JOB,
+  type LiveInterview,
+  type LiveInterviewBrief,
+  type LivePrepare,
+  type LivePrepTurn,
+  type LiveSession,
 } from "@nestor/contracts";
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
@@ -9,25 +12,27 @@ import type {
   SessionController,
   ResolveJob,
 } from "../session/session-controller";
-import { createQueue, compare, startModels } from "./prep-queue";
+import { jobDigests } from "./job-digest";
+import { createQueue, compare, roleSearch } from "./prep-queue";
 
-import { lookup, worker, type JobPreparation } from "./prep-work";
+import {
+  postingKey,
+  withoutJob,
+  worker,
+  type JobPreparation,
+} from "./prep-work";
 export type { JobPreparation } from "./prep-work";
 type Update = Partial<LiveInterviewBrief>;
-type Selection = Extract<LivePrepare, { action: "select" | "clear" }>;
-type Saved = { job: JobPreparation; brief: LiveInterviewBrief };
-function samePosting(next?: JobPreparation, previous?: JobPreparation) {
-  return (
-    next &&
-    next.facts.job.id === previous?.facts.job.id &&
-    next.posting === previous.posting &&
-    next.facts.url === previous.facts.url
-  );
+type Selection = Extract<LivePrepare, { action: "select" }>;
+/** What was found out about every job until Nestor closes. */
+interface Known {
+  digests: ReturnType<typeof jobDigests>;
+  openings: Map<string, Pick<LiveInterviewBrief, "openings" | "comparison">>;
 }
 function prepSurface(
   services: LiveServices,
   routes: LiveRoutes,
-  options: { type: "brief" | "browsing"; saved: Map<number, Saved> },
+  { type, known }: { type: "brief" | "browsing"; known: Known },
 ) {
   let selected: JobPreparation | undefined;
   let brief: LiveInterviewBrief | null = null;
@@ -35,10 +40,12 @@ function prepSurface(
 
   function publish(next: LiveInterviewBrief | null) {
     brief = next;
-    services.emit({ type: options.type, brief });
+    services.emit({ type, brief });
   }
   function patch(update: Update) {
-    if (brief) publish({ ...brief, ...update });
+    if (!brief || !selected) return;
+    known.digests.keep(selected, brief.interview, update);
+    publish({ ...brief, ...update });
   }
   const model = worker(patch, "model"),
     board = worker(patch, "board");
@@ -48,62 +55,75 @@ function prepSurface(
   }
   function bind(job?: JobPreparation, interview: LiveInterview = "general") {
     if (!job && !selected) return;
-    if (samePosting(job, selected) && brief?.interview === interview) return;
+    const same = job && selected && postingKey(job) === postingKey(selected);
+    if (same && brief?.interview === interview) return;
     cancel();
     board.cancel();
-    if (selected && brief)
-      options.saved.set(selected.facts.job.id, { job: selected, brief });
+    if (selected && brief) known.openings.set(postingKey(selected), brief);
     selected = job;
-    if (!job) return publish(null);
-    publish(restore(job, interview, { saved: options.saved, services }));
+    publish(job ? restore(job, interview, { known, services }) : null);
   }
   function preview(answer: string) {
     if (!brief?.pendingChat) return;
     brief = { ...brief, pendingChat: { ...brief.pendingChat, answer } };
-    services.emit({ type: "prep-text", surface: options.type, answer });
+    services.emit({ type: "prep-text", surface: type, answer });
   }
-  const enqueue = createQueue({ routes, services, model, preview }, () => ({
-    generation,
-    brief,
-    selected,
-  }));
-  async function search(region: string) {
-    if (!selected || !brief) return;
-    const job = selected;
-    const previous = brief.openings;
-    const automatic = services.settings().autoCompare;
-    await board.run(
-      { searching: true, searchError: null },
-      lookup(job, region, services.clock),
-    );
-    if (selected !== job || !brief || previous === brief.openings || !automatic)
-      return;
-    await compare(brief, services, enqueue);
+  const read = () => ({ generation, brief, selected });
+  const enqueue = createQueue({ routes, services, model, preview }, read);
+  const search = roleSearch({ services, board, enqueue }, read);
+  function stop() {
+    if (!brief?.pendingChat) return;
+    model.cancel();
+    patch(stopped(services, brief, brief.pendingChat));
   }
-  const start = (context: string) => {
-    if (brief) startPreparation(brief, context, { services, enqueue, search });
-  };
+  /** A job was linked, before a call or in one. */
+  function linked(call?: { context: string }) {
+    if (brief && selected) known.digests.start(brief, selected, call);
+  }
+  /** What is written about this job by itself, or is being written. */
+  function digested() {
+    if (brief && selected) patch(known.digests.read(selected, brief.interview));
+  }
+  function start(context: string) {
+    linked({ context });
+    if (brief) lookUpRoles(brief, { services, enqueue, search });
+  }
   async function prepare(input: Exclude<LivePrepare, Selection>) {
-    if (
-      !brief ||
-      brief.facts.job.id !== input.jobId ||
-      brief.interview !== input.interview
-    )
+    if (!brief || !shows(brief, input))
       throw new Error("The selected interview changed.");
     if (input.action === "clearChat") {
       cancel();
-      services.store.prepChat.clear(brief.facts.job);
-      return patch({
-        chat: [],
-        pendingChat: null,
-        generating: null,
-        error: null,
-      });
+      return patch(cleared(services, brief));
     }
     if (input.action === "openings") return search(input.region);
+    if (input.action === "stop") return stop();
+    // The next question doesn't wait for the answer before it.
+    if (input.action === "ask") stop();
     return enqueue(input);
   }
-  return { bind, start, prepare, current: () => brief };
+  const current = () => brief;
+  return { bind, linked, digested, start, prepare, current };
+}
+
+const shows = ({ facts, interview }: LiveInterviewBrief, input: LivePrepare) =>
+  facts.job.id === input.jobId && interview === input.interview;
+
+const IDLE = { pendingChat: null, generating: null } as const;
+
+function cleared({ store }: LiveServices, { facts }: LiveInterviewBrief) {
+  store.prepChat.clear(facts.job);
+  return { ...IDLE, chat: [], error: null };
+}
+
+/** What is written stays in the chat, so it can be asked again. */
+function stopped(
+  { store }: LiveServices,
+  { facts, chat = [] }: LiveInterviewBrief,
+  written: LivePrepTurn,
+) {
+  const turn = { ...written, stopped: true };
+  store.prepChat.append(facts.job, turn);
+  return { ...IDLE, chat: [...chat, turn] };
 }
 
 export function createInterviewPrep(
@@ -111,9 +131,15 @@ export function createInterviewPrep(
   routes: LiveRoutes,
   resolve?: ResolveJob,
 ) {
-  const saved = new Map<number, Saved>();
-  const live = prepSurface(services, routes, { type: "brief", saved });
-  const browsing = prepSurface(services, routes, { type: "browsing", saved });
+  const digests = jobDigests({ services, routes }, () => {
+    live.digested();
+    browsing.digested();
+  });
+  const known: Known = { digests, openings: new Map() };
+  const { prepChat } = services.store;
+  const live = prepSurface(services, routes, { type: "brief", known });
+  const browsing = prepSurface(services, routes, { type: "browsing", known });
+  /** The prep that belongs to a call without a job. */
   return {
     ...live,
     browsing: browsing.current,
@@ -121,18 +147,28 @@ export function createInterviewPrep(
       browsing.bind();
       live.bind();
     },
+    /** A call without a job starts: the prep made for it becomes its own. */
+    adopt: prepChat.keep,
+    /** The prep of a running call: its job's, or its own without one. */
+    link: ({ id, interview }: LiveSession, job?: JobPreparation) =>
+      live.bind(job ?? withoutJob(prepChat.ofCall(id)), interview),
     async prepare(input: LivePrepare, session: SessionController) {
       const browse = "browse" in input && input.browse;
       const surface = browse ? browsing : live;
       if (browse && !session.current()) throw new Error("The call ended.");
-      if (input.action !== "clear" && input.action !== "select")
-        return surface.prepare(input);
+      if (input.action !== "select") return surface.prepare(input);
       if (session.current() && !browse)
         throw new Error("End the call before changing jobs.");
-      if (input.action === "clear") return live.bind();
+      if (input.jobId === LIVE_NO_JOB)
+        return surface.bind(
+          withoutJob(prepChat.ofCall(input.sessionId)),
+          input.interview,
+        );
       const job = resolve?.(input.jobId, false).prep;
       if (!job) throw new Error("This job has no preparation details.");
-      return surface.bind(job, input.interview);
+      surface.bind(job, input.interview);
+      // During a call another round is only looked at.
+      if (!browse) surface.linked();
     },
   };
 }
@@ -140,28 +176,23 @@ export function createInterviewPrep(
 function restore(
   job: JobPreparation,
   interview: LiveInterview,
-  { saved, services }: { saved: Map<number, Saved>; services: LiveServices },
+  { known, services }: { known: Known; services: LiveServices },
 ): LiveInterviewBrief {
-  const cached = saved.get(job.facts.job.id);
-  const old = samePosting(job, cached?.job) ? cached?.brief : null;
-  const chat = services.store.prepChat.list(job.facts.job);
+  const { openings, comparison = null } =
+    known.openings.get(postingKey(job)) ?? {};
+  const { id, title } = job.facts.job;
   return {
+    ...(id === LIVE_NO_JOB && title ? { sessionId: title } : {}),
     facts: job.facts,
     interview,
-    chat,
-    ...(old?.interview === interview && old.summary
-      ? { summary: old.summary }
-      : {}),
-    ...(old?.companySummary ? { companySummary: old.companySummary } : {}),
-    ...(old?.openings
-      ? { openings: old.openings, comparison: old.comparison ?? null }
-      : {}),
+    chat: services.store.prepChat.list(job.facts.job),
+    ...known.digests.read(job, interview),
+    ...(openings ? { openings, comparison } : {}),
   };
 }
 
-function startPreparation(
+function lookUpRoles(
   brief: LiveInterviewBrief,
-  context: string,
   {
     services,
     enqueue,
@@ -172,9 +203,8 @@ function startPreparation(
     search: (region: string) => Promise<void>;
   },
 ) {
+  if (brief.facts.job.id === LIVE_NO_JOB || brief.searching) return;
   const settings = services.settings();
-  startModels(brief, context, { services, enqueue });
-  if (brief.searching) return;
   if (settings.autoRoles && !brief.openings) void search("");
   else if (settings.autoCompare && brief.generating !== "compare")
     void compare(brief, services, enqueue);

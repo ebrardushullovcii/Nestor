@@ -1,4 +1,5 @@
 import {
+  LiveFollowUpSchema,
   LiveSpeakerEditSchema,
   LiveReflectionSchema,
   LiveStartSessionInputSchema,
@@ -9,7 +10,6 @@ import type { SessionController } from "../session/session-controller";
 import type { interviewCoach } from "./call-coach";
 import type { createMeetingSummaries } from "../review/meeting-summaries";
 import type { callPipelines } from "../call-pipelines";
-import { runAnswerAction } from "../answering/answer-actions";
 export function coaching({
   services,
   session,
@@ -27,6 +27,7 @@ export function coaching({
   | "startSession"
   | "practice"
   | "draftEmail"
+  | "saveFollowUp"
   | "markPart"
   | "compactContext"
   | "editSpeaker"
@@ -38,25 +39,33 @@ export function coaching({
   return {
     startSession(input) {
       coach.cancel();
-      return session.start(LiveStartSessionInputSchema.parse(input));
+      const open = session.start(LiveStartSessionInputSchema.parse(input));
+      pipelines.sound.restart();
+      return open;
     },
     practice(input) {
       if (session.current())
         throw new Error("End the call before starting practice.");
       return coach.practice(input);
     },
-    draftEmail(id) {
+    async draftEmail(sessionId) {
       if (session.current())
         throw new Error("End the call before drafting an email.");
-      return coach.draftEmail(id);
+      const text = await coach.draftEmail(sessionId);
+      interviews.saveFollowUp({ sessionId, text });
+      services.emit({ type: "history" });
+      return text;
+    },
+    saveFollowUp(input) {
+      interviews.saveFollowUp(LiveFollowUpSchema.parse(input));
+      services.emit({ type: "history" });
     },
     markPart: (input) => pipelines.parts.mark(input),
     compactContext() {
       const id = session.current()?.id;
       const { compaction } = session.context;
       if (!id || !compaction) throw new Error("Start a call first.");
-      const to = pipelines.answers.history.compactNow(id);
-      if (to) compaction.ahead(to, true);
+      compaction.ahead(pipelines.answers.history.compactNow(id), true);
     },
     editSpeaker(input) {
       const edit = LiveSpeakerEditSchema.parse(input);
@@ -72,11 +81,6 @@ export function coaching({
       interviews.reflect(LiveReflectionSchema.parse(input));
       services.emit({ type: "history" });
     },
-    answerAction: (input) =>
-      runAnswerAction(input, session, {
-        services,
-        answers: pipelines.answers,
-        interrupt: pipelines.flow.interrupt,
-      }),
+    answerAction: pipelines.act,
   };
 }

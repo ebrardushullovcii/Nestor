@@ -6,6 +6,12 @@ import type {
   ModelApiMode,
   ModelReasoningEffort,
 } from "../openai-compatible-transport";
+import { askedAgain } from "./asked-again";
+import {
+  LiveModelError,
+  modelErrorStatus,
+  modelFailure,
+} from "./model-failure";
 import {
   recordSdkUsage,
   sdkProviderOptions,
@@ -17,6 +23,8 @@ import {
 interface LiveAnswerRoute {
   readonly apiKey: string;
   readonly baseUrl: string;
+  /** The company's name, for when it refuses the key. */
+  readonly provider?: string | undefined;
   readonly model: string;
   readonly apiMode: ModelApiMode;
   readonly reasoningEffort: ModelReasoningEffort;
@@ -48,6 +56,8 @@ interface LiveAnswerRequest {
   readonly signal: AbortSignal;
   /** Text as it streams in; `restart` drops what came before (a retried attempt). */
   readonly onText: (text: string, restart: boolean) => void;
+  /** Asked before a failed request goes out once more by itself. */
+  readonly again?: (() => boolean) | undefined;
 }
 
 /** One streamed answer per call; the caller owns cancellation. */
@@ -57,6 +67,8 @@ export interface LiveAnswerModel {
   /** Tokens the model accepts; unknown models get the conservative default. */
   readonly contextWindowTokens?: number;
   answer(request: LiveAnswerRequest): Promise<string>;
+  /** Whether its address answers at all. Nothing of the call is sent. */
+  readonly reachable?: () => Promise<boolean>;
 }
 
 function toSdkMessage(message: LiveAnswerMessage): ModelMessage {
@@ -76,9 +88,17 @@ function toSdkMessage(message: LiveAnswerMessage): ModelMessage {
   };
 }
 
-function statusOf(error: unknown) {
-  const status = (error as { statusCode?: unknown } | null)?.statusCode;
-  return typeof status === "number" ? status : undefined;
+const REACH_MS = 3_000;
+
+/** A stream can also end politely with half an answer, or with none. */
+function checkEnd(
+  text: string,
+  end: { reason: string; raw: string | undefined } | undefined,
+) {
+  if (end?.reason === "content-filter") throw new LiveModelError("blocked");
+  const stopped = !end || (/interrupted|other/u.test(end.reason) && !end.raw);
+  if (text.trim() && stopped) throw new LiveModelError("dropped");
+  if (!text.trim()) throw new LiveModelError(stopped ? "unreadable" : "empty");
 }
 
 const bareModel = (model: string) => model.slice(model.lastIndexOf("/") + 1);
@@ -105,9 +125,13 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
     const startedAt = new Date();
     let text = "";
     let usage;
+    let end;
     try {
       const result = streamText({
-        model: await sdkLanguageModel(connection, request.conversationKey),
+        model: await askedAgain(
+          await sdkLanguageModel(connection, request.conversationKey),
+          request.again,
+        ),
         system: request.system,
         messages: request.messages.map(toSdkMessage),
         reasoning: route.reasoningEffort,
@@ -116,18 +140,24 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
           request.conversationKey,
         ),
         abortSignal: request.signal,
+        // Its own log would write out the whole request: the call and the pictures.
+        onError: () => undefined,
         ...(route.maxOutputTokens
           ? { maxOutputTokens: route.maxOutputTokens }
           : {}),
       });
       for await (const part of result.fullStream) {
         if (part.type === "error") throw part.error;
-        if (part.type === "finish") usage = part.totalUsage;
+        if (part.type === "finish") {
+          usage = part.totalUsage;
+          end = { reason: part.finishReason, raw: part.rawFinishReason };
+        }
         if (part.type !== "text-delta") continue;
         text += part.text;
         request.onText(part.text, false);
       }
       request.signal.throwIfAborted();
+      checkEnd(text, end);
       recordSdkUsage({ ...meta(startedAt), usage, outcome: "completed" });
       return text.trim();
     } catch (error) {
@@ -135,9 +165,10 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
         ...meta(startedAt),
         usage,
         outcome: request.signal.aborted ? "cancelled" : "failed",
-        httpStatus: statusOf(error),
+        httpStatus: modelErrorStatus(error),
       });
-      throw error;
+      if (request.signal.aborted) throw error;
+      throw modelFailure(error, { ...route, partial: !!text.trim() });
     }
   }
   const meta = (startedAt: Date) => ({
@@ -154,5 +185,13 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
       resolveAssistantModelCapabilities({ model: bareModel(route.model) })
         .contextWindowTokens,
     answer,
+    reachable: () =>
+      (route.fetchImpl ?? fetch)(route.baseUrl, {
+        method: "HEAD",
+        signal: AbortSignal.timeout(REACH_MS),
+      }).then(
+        () => true,
+        () => false,
+      ),
   };
 }

@@ -69,6 +69,19 @@ export function Microphones({ capture, save }: Props) {
             ? "Reconnect the saved microphone or choose another."
             : "Choose a mic or follow system settings."
         }
+        footer={
+          devices.some((d) => d.label) ? null : (
+            <Button
+              variant="outline"
+              type="button"
+              size="sm"
+              className="justify-self-start"
+              onClick={() => void allow()}
+            >
+              Allow access to list microphones
+            </Button>
+          )
+        }
         options={[
           { value: defaultDevice, label: "System default" },
           ...options,
@@ -80,16 +93,6 @@ export function Microphones({ capture, save }: Props) {
           })
         }
       />
-      {!devices.some((d) => d.label) ? (
-        <Button
-          variant="outline"
-          type="button"
-          size="sm"
-          onClick={() => void allow()}
-        >
-          Allow access to list microphones
-        </Button>
-      ) : null}
       {error ? (
         // A list that didn't load is retried by reopening it: a calm
         // notice beside the setting, not a sentence in the error colour (C2).
@@ -139,7 +142,7 @@ export function CallApplications({ capture, save }: Props) {
         onOpen={() => void refresh()}
         hint={
           selected?.id === LIVE_TAB_AUDIO.id
-            ? "After starting the call, connect a tab in Quick settings. Other apps stay out of the transcript."
+            ? "Only the meeting tab is heard. Once the call has started, click the Nestor icon on that tab in your browser."
             : applicationHint(!!missing)
         }
         options={[{ value: defaultDevice, label: "All apps" }, ...options]}
@@ -189,7 +192,7 @@ function AudioSuggestions({
             variant="outline"
             size="sm"
             type="button"
-            className="min-w-0 justify-start"
+            className="min-w-0 justify-start [&>span]:min-w-0"
             key={id}
             onClick={() =>
               void save({ capture: { application: { label, id } } })

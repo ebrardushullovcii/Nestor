@@ -3,89 +3,42 @@ import type {
   LiveAssistantStatus,
 } from "@nestor/contracts";
 import { QuestionMode } from "../session/question-mode";
-import { Alert, AlertDescription } from "@renderer/components/ui/alert";
-import { Check } from "lucide-react";
-import { cva } from "class-variance-authority";
 import { AudioSources } from "../settings/capture-settings";
 import {
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
 } from "../settings/setting-fields";
-import { SpeechModel } from "../settings/speech-options";
-import type { SettingsSectionId } from "../settings/settings-screen";
+import { hearsMicrophone, soundAccess } from "../settings/privacy-access";
+import { useDownloadInNotice } from "../settings/setup-needed";
+import { SpeechModel } from "../settings/speech-model";
+import { useLiveValue } from "../state/live-store";
 
-export const steps = ["Details", "Audio", "Answers"] as const;
-export type Step = (typeof steps)[number];
 export interface SetupProps {
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
-  configure: (id: SettingsSectionId) => void;
 }
 
-const stepVariants = cva(
-  "inline-flex h-10 items-center gap-2 rounded-t-(--radius-small) border-b-2 px-3 text-sm focus-ring",
-  {
-    variants: {
-      current: {
-        true: "border-primary font-medium text-(--text-headline)",
-        false:
-          "border-transparent text-foreground-soft hover:bg-secondary/40 hover:text-foreground",
-      },
-    },
-    defaultVariants: { current: false },
-  },
-);
-/** The step number: filled while current, a check once visited. */
-const stepMarkVariants = cva(
-  "inline-flex size-5 items-center justify-center rounded-full text-xs tabular-nums",
-  {
-    variants: {
-      state: {
-        current: "bg-primary text-primary-foreground",
-        done: "text-(--success-text)",
-        next: "border border-(--border-subtle) text-foreground-muted",
-      },
-    },
-    defaultVariants: { state: "next" },
-  },
-);
+/** Without one chosen app it is everything that plays, not just the call. */
+const callSound = (app: string | undefined, only: string) =>
+  app ?? (only ? "the" : "all") + " sound on this computer";
 
-export function SetupSteps(props: {
-  current: Step;
-  visited: readonly Step[];
-  select: (step: Step) => void;
-}) {
-  return (
-    <nav
-      aria-label="Call setup"
-      className="flex min-w-0 gap-1 overflow-x-auto border-b border-(--border-subtle)"
-    >
-      {steps.map((step, index) => {
-        const current = step === props.current;
-        const done = !current && props.visited.includes(step);
-        return (
-          <button
-            type="button"
-            key={step}
-            aria-current={current ? "step" : undefined}
-            onClick={() => props.select(step)}
-            className={stepVariants({ current })}
-          >
-            <span
-              aria-hidden
-              className={stepMarkVariants({
-                state: current ? "current" : done ? "done" : "next",
-              })}
-            >
-              {done ? <Check className="size-4" /> : index + 1}
-            </span>
-            {step}
-          </button>
-        );
-      })}
-    </nav>
-  );
+/** What the call will hear, in one phrase, and whether that needs a look. */
+export function useAudioLabel({ capture }: LiveAssistantSettings) {
+  const { microphone, systemAudio, application } = capture;
+  const kept = !!useLiveValue(soundAccess);
+  const mine = useLiveValue(hearsMicrophone);
+  if (!microphone && !systemAudio)
+    return { text: "Audio is off", warning: true };
+  const theirs = systemAudio && !kept;
+  if (!mine && !theirs) return { text: "Hears nothing yet", warning: true };
+  const only = microphone && systemAudio && mine !== theirs ? "only " : "";
+  const sources = [
+    mine && "your microphone",
+    theirs && callSound(application?.label, only),
+  ];
+  const text = "Hears " + only + sources.filter(Boolean).join(" and ");
+  return { text, warning: false };
 }
 
 export function SetupAudio({
@@ -93,56 +46,36 @@ export function SetupAudio({
   status,
   save,
 }: SetupProps & { save: SaveSettings }) {
+  const { ready } = status.transcription;
+  const above = useDownloadInNotice();
   return (
-    <SettingsSection
-      title="Audio sources"
-      detail={
-        status.transcription.ready
-          ? "Audio starts only when you run a test or start the call."
-          : "Download the speech model to transcribe the call. You can also start with audio off."
-      }
-    >
-      {status.transcription.ready ? (
+    <SettingsSection title="Audio">
+      {/* Below the line, so it meets the one of the card beside it. */}
+      <p className="pb-2 text-sm text-muted-foreground last:pb-0">
+        {ready
+          ? "Nothing is heard until you start the call or run a test."
+          : "Nestor hears calls once its speech model is here. Without it you can still type questions."}
+      </p>
+      {ready ? (
         <AudioSources settings={settings} save={save} canTest />
-      ) : null}
-      <div className="grid gap-2 border-t border-(--surface-panel-border) pt-4 first:border-0 first:pt-0">
-        <h3 className="text-sm font-medium">Transcription</h3>
-        <SpeechModel ready={status.transcription.ready} />
-      </div>
+      ) : above ? null : (
+        <SpeechModel ready={false} />
+      )}
     </SettingsSection>
   );
 }
 
 export function SetupAnswers({
   settings,
-  status,
   save,
-}: SetupProps & { save: SaveSettings }) {
+}: Pick<SetupProps, "settings"> & { save: SaveSettings }) {
   return (
-    <SettingsSection
-      title="Answer mode"
-      detail="Choose how Nestor responds when the other person pauses. You can switch during a call."
-    >
-      <QuestionMode
-        mode={settings.questions.mode}
-        smart={settings.questions.smart}
-        showHint
-      />
-      {settings.questions.visuals !== "manual" ||
-      settings.questions.speakerNames ? (
-        <p className="pb-2 text-xs text-muted-foreground">
-          Select a meeting window or browser tab in Quick settings after
-          starting. Your selection lasts for this call.
-        </p>
-      ) : null}
-      {!status.answer.ready ? (
-        <Alert variant="warning" className="mb-3">
-          <AlertDescription>{status.answer.detail}</AlertDescription>
-        </Alert>
-      ) : null}
+    <SettingsSection title="Answers">
+      <div className="grid gap-3 pb-3">
+        <QuestionMode mode={settings.questions.mode} />
+      </div>
       <ToggleSetting
-        label="Show the popup when the call starts"
-        hint="Pin answers or job details to keep them visible as live answers update."
+        label="Show the popup when a call starts"
         checked={settings.popup.showOnStart}
         onChange={(showOnStart) => save({ popup: { showOnStart } })}
       />

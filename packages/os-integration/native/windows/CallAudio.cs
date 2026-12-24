@@ -25,18 +25,23 @@ namespace Nestor.CallAudio
                     Console.Write(new JavaScriptSerializer().Serialize(options));
                     return 0;
                 }
-                problem = "Selected app unavailable. Reopen it or choose another call source.";
-                var source = apps.Single(app => app.Id == args[0]);
+                problem = "The chosen app isn't open.";
+                var source = apps.SingleOrDefault(app => app.Id == args[0]);
+                if (source == null)
+                {
+                    Console.Error.WriteLine(problem);
+                    return 1;
+                }
                 using (var process = source.Open())
                 {
-                    problem = "Cannot capture the selected app. Check the call source and try again.";
+                    problem = "Can't hear the chosen app.";
                     var parent = new Thread(() => {
                         if (Console.OpenStandardInput().ReadByte() < 0) Environment.Exit(0);
                     });
                     parent.IsBackground = true;
                     parent.Start();
                     Listen(process);
-                    problem = "The selected app closed. Reopen it and resume transcription.";
+                    problem = "The chosen app was closed.";
                 }
             }
             catch (Exception error)
@@ -46,7 +51,8 @@ namespace Nestor.CallAudio
                     Console.Error.WriteLine("Permission denied for the selected application's audio.");
                     return 77;
                 }
-                problem += " (0x" + error.HResult.ToString("X8") + ")";
+                // The first line is for the person, the rest for the log.
+                problem += "\n0x" + error.HResult.ToString("X8") + " " + error.Message;
             }
             Console.Error.WriteLine(problem);
             return 1;

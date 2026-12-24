@@ -3,16 +3,20 @@ import {
   AiProviderPresetIdSchema,
   getAiProviderPreset,
   LiveConnectProviderSchema,
+  LiveLocalModelSchema,
   type AiProviderPresetId,
+  type LiveAssistantSettingsPatch,
   type LiveProviderStatus,
 } from "@nestor/contracts";
+import { KEY_REFUSED } from "@nestor/ai-providers";
 import { shell } from "electron";
 import {
   clearAiProviderApiKey,
   getAiProviderControlState,
   saveAiProviderApiKey,
 } from "../../services/ai-provider-control";
-import { modelCatalog } from "../../services/model-catalog";
+import type { LiveAssistant } from "@nestor/live-assistant";
+import { chooseProxyModel } from "./cli-proxy-route";
 import { liveModelChoices } from "./model-choices";
 
 /** A custom endpoint also needs its address, so it is set up in Job Finder settings › AI behavior. */
@@ -20,7 +24,6 @@ const LISTED = AI_PROVIDER_PRESETS.filter((preset) => preset.id !== "custom");
 
 function liveProviders(): LiveProviderStatus[] {
   const { keys } = getAiProviderControlState();
-  const catalog = modelCatalog();
   return LISTED.map((preset) => {
     const key = keys.find((item) => item.providerId === preset.id);
     return {
@@ -29,10 +32,6 @@ function liveProviders(): LiveProviderStatus[] {
       connected: Boolean(key && key.source !== "none"),
       maskedKey: key?.maskedKey ?? null,
       fromEnvironment: key?.source === "env",
-      models:
-        catalog.providers[preset.id]?.filter(
-          (model) => model.status !== "deprecated",
-        ).length ?? 0,
     };
   });
 }
@@ -53,17 +52,61 @@ async function refusal(providerId: AiProviderPresetId, apiKey: string) {
     redirect: "error",
     signal: AbortSignal.timeout(8_000),
   }).catch(() => null);
-  return response?.status === 401 || response?.status === 403
+  const refused =
+    response?.status === 401 ||
+    response?.status === 403 ||
+    (response?.status === 400 && KEY_REFUSED.test(await response.text()));
+  return refused
     ? `${preset.label} did not accept this key. Check it and try again.`
     : null;
 }
 
-async function connect(input: unknown) {
+type Core = Pick<LiveAssistant, "getState" | "updateSettings">;
+
+/**
+ * Every task whose company can't be asked goes to this one. A choice that
+ * works stays, and so does the model of a company that just got its key back.
+ * When the person `asked` for it, it also replaces the company that answers, in
+ * every task that company has.
+ */
+function chooseCompany(
+  core: Core,
+  providerId: AiProviderPresetId,
+  asked: boolean,
+) {
+  const { settings, status } = core.getState();
+  const model = {
+    providerId,
+    model: getAiProviderPreset(providerId).defaultModel,
+    apiMode: null,
+    baseUrl: null,
+  };
+  const answer: LiveAssistantSettingsPatch["answer"] = {};
+  if (asked || !status.answer.ready) Object.assign(answer, model);
+  for (const task of [
+    "technical",
+    "vision",
+    "compaction",
+    "summary",
+  ] as const) {
+    const own = settings.answer[task];
+    const replaced = asked && own?.providerId === settings.answer.providerId;
+    if (own && (replaced || !status.overrides?.[task]?.ready))
+      answer[task] = { ...own, ...model };
+  }
+  if (Object.keys(answer).length) core.updateSettings({ answer });
+}
+
+async function connect(core: Core, input: unknown) {
   const { providerId, apiKey } = LiveConnectProviderSchema.parse(input);
   const id = AiProviderPresetIdSchema.parse(providerId);
-  const refused = await refusal(id, apiKey);
-  if (refused) throw new Error(refused);
-  saveAiProviderApiKey({ providerId: id, apiKey });
+  if (apiKey) {
+    const refused = await refusal(id, apiKey);
+    if (refused) throw new Error(refused);
+    // Saving also rebuilds the routes, so the status read next knows this key.
+    saveAiProviderApiKey({ providerId: id, apiKey });
+  }
+  chooseCompany(core, id, !apiKey);
   return liveProviders();
 }
 
@@ -84,7 +127,16 @@ async function openKeyPage(input: unknown) {
 export const providerRoutes = {
   listModels: () => liveModelChoices(),
   listProviders: () => liveProviders(),
-  connectProvider: (_host: unknown, input: unknown) => connect(input),
+  chooseLocalModel: (
+    { core }: { core: Pick<LiveAssistant, "updateSettings"> },
+    input: unknown,
+  ) => {
+    chooseProxyModel(LiveLocalModelSchema.parse(input));
+    // An empty update rebuilds the routes and saves nothing new.
+    core.updateSettings({});
+  },
+  connectProvider: ({ core }: { core: Core }, input: unknown) =>
+    connect(core, input),
   disconnectProvider: (_host: unknown, input: unknown) => disconnect(input),
   openProviderKeyPage: (_host: unknown, input: unknown) => openKeyPage(input),
 };
