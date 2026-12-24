@@ -1,5 +1,6 @@
 import {
   AI_PROVIDER_PRESETS,
+  getAiProviderPreset,
   type AiReasoningEffort,
   type LiveModelChoice,
 } from "@nestor/contracts";
@@ -77,6 +78,10 @@ export function isNew(choice: LiveModelChoice, now = Date.now()) {
   const released = choice.released ? Date.parse(choice.released) : NaN;
   return now - released < NEW_DAYS * 86_400_000;
 }
+
+/** The one Nestor picks itself when that company's key is added. */
+export const isRecommended = ({ providerId, model }: LiveModelChoice) =>
+  getAiProviderPreset(providerId).defaultModel === model;
 
 /** What to offer when the saved model is retired: the newest of its family, else of its maker, on the same provider. */
 export function replacementFor(

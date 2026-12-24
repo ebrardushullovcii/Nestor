@@ -31,17 +31,14 @@ function RailItem(props: {
 }) {
   return (
     <Tip label={props.label}>
-      <ToggleGroupItem
-        value={props.value}
-        aria-label={props.label}
-      >
+      <ToggleGroupItem value={props.value} aria-label={props.label}>
         {props.children}
       </ToggleGroupItem>
     </Tip>
   );
 }
 
-/** Who makes the models, one logo each; All lists every model and + adds a provider key. */
+/** Who makes the models, one logo each; All lists every model and + adds a key. */
 export function ModelRail(props: {
   makers: readonly string[];
   maker: string | null;
@@ -77,12 +74,12 @@ export function ModelRail(props: {
       </ToggleGroup>
       <div className="shrink-0 border-t border-border/70 p-1">
         {/* An action, not a filter, so it stays a plain button. */}
-        <Tip label="Add a provider">
+        <Tip label="Add a key">
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Add a provider"
+            aria-label="Add a key"
             onClick={props.addProvider}
           >
             <Plus aria-hidden />

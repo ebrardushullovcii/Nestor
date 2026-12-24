@@ -87,7 +87,7 @@ export function CaptureSettings(props: {
       </SettingsSection>
       <SettingsSection
         title="Transcription"
-        detail="English speech is turned into text on this computer. Only text goes to your AI provider."
+        detail="Turns English speech into text. Your voice and the call’s sound never leave this computer. Of what is said, your AI provider gets only the words."
       >
         <SpeechModel ready={status.transcription.ready} />
         <AdvancedSettings
@@ -96,7 +96,7 @@ export function CaptureSettings(props: {
           <TextSetting
             multiline
             label="Custom spellings"
-            hint="Fixes words the transcript gets wrong, such as names and technical terms. One per line, as heard = preferred spelling."
+            hint="Fixes words the transcript gets wrong, such as names and technical terms. One per line, as heard = preferred spelling. Saves when you leave the field."
             placeholder={"kube control = kubectl\npost gres = PostgreSQL"}
             value={settings.interviewTools.vocabulary}
             onSave={(vocabulary) => save({ interviewTools: { vocabulary } })}
