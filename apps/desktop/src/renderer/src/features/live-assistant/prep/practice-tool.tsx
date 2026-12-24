@@ -4,7 +4,7 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import type { Draft } from "../setup/call-details";
 import { PracticeRound } from "./practice-round";
 
-/** With the prep chat's own suggestions: practise answers. */
+/** With the prep chat's own suggestions: practice answers. */
 export function PracticeTool(props: {
   /** An AI model is set up. */
   ready: boolean;

@@ -64,8 +64,6 @@ export interface LiveAssistant
     input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
   ) => void;
   readonly saveFollowUp: LiveAssistantStore["interviews"]["saveFollowUp"];
-  readonly progress: LiveAssistantStore["interviews"]["progress"];
-  readonly reflect: LiveAssistantStore["interviews"]["reflect"];
   readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn | null>;
   readonly suggestionPicture: (input: LiveSuggestionPictureInput) => void;
   readonly meetingChanged: () => void;

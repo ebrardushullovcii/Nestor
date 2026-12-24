@@ -34,7 +34,7 @@ export function AutomationSettings(props: {
       />
       <ChoiceSetting
         label="Write up calls"
-        hint="A summary when the call ends. After interviews also how you answered and what to practise."
+        hint="A summary when the call ends. After interviews also how you answered and what to practice."
         tags={[AI_REQUESTS]}
         value={afterCall}
         options={AFTER_CALL}

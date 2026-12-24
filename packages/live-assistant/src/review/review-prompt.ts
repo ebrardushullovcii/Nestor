@@ -57,8 +57,8 @@ Return only one JSON object, with no text around it:
 - "said": one to three sentences copied from their lines, nothing added, with misheard words written right. Leave out words with "…". Empty if they said nothing.
 - "good" and "missing": one or two short sentences each, to them as "you". Empty when there is nothing to say; for a strong answer "missing" is usually empty.
 - "stronger": how they could say it, in the first person, in simple spoken words, in about 30 to 60 seconds. Keep what was good in theirs. Empty for "strong", and for "unclear" when you don't know what they said.
-- "practice": the points that would help most next time, at most three, the most useful first. Fewer when fewer matter, none when all went well. "title": a few words. "why": what happened in this interview that shows it. "question": one new question to practise it with, not one from this interview.
-- "again": "earlierInterviews" lists what they were told to practise before. In one or two sentences, name what came up again in this interview and whether it got better. Empty when nothing did or the list is missing.
+- "practice": the points that would help most next time, at most three, the most useful first. Fewer when fewer matter, none when all went well. "title": a few words. "why": what happened in this interview that shows it. "question": one new question to practice it with, not one from this interview.
+- "again": "earlierInterviews" lists what they were told to practice before. In one or two sentences, name what came up again in this interview and whether it got better. Empty when nothing did or the list is missing.
 - "pictures": one entry for each attached picture, in "attachedPictures" order, with one short line on what it shows, such as "Coding task: merge two sorted lists". Empty without pictures.
 Write in the language the interview was held in. The JSON keys and labels stay as they are here.
 A long interview comes in parts. "reviewedSoFar" lists the questions of the parts before this one: don't return them again. Give "practice" and "again" for the whole interview, and only with the last part.`;

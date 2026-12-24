@@ -53,12 +53,12 @@ function reviewMarkdown({ review }: LiveSessionRecord): string | null {
   const { answers, practice, again } = review;
   const points = practice.map(
     ({ title, why, question }) =>
-      `- **${title}**${why ? `: ${why}` : ""}\n  Practise with: ${question}`,
+      `- **${title}**${why ? `: ${why}` : ""}\n  Practice with: ${question}`,
   );
   const sections = [
     answers.length > 0 &&
       ["## How you answered", ...answers.map(answerMarkdown)].join("\n\n"),
-    points.length > 0 && `## What to practise\n\n${points.join("\n")}`,
+    points.length > 0 && `## What to practice\n\n${points.join("\n")}`,
     again && `## Also in earlier interviews\n\n${again}`,
   ].filter(Boolean);
   return sections.join("\n\n") || null;

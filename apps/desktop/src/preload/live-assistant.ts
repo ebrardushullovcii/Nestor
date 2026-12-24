@@ -208,8 +208,6 @@ function coachingBridge(
     editSpeaker: (input) => call(CHANNEL.editSpeaker, input),
     practice: (input) => call(CHANNEL.practice, input),
     answerAction: (input) => call(CHANNEL.answerAction, input),
-    reflect: (input) => call(CHANNEL.reflect, input),
-    progress: () => call(CHANNEL.progress),
     draftEmail: (input) => call(CHANNEL.draftEmail, input),
     saveFollowUp: (input) => call(CHANNEL.saveFollowUp, input),
   };

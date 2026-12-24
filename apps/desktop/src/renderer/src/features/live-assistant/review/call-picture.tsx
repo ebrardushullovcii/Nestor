@@ -104,7 +104,7 @@ function SavedPicture({ picture }: { picture: LiveCallPicture }) {
 }
 
 /** One picture that went to the AI: press it to see it large. When it is gone, what it showed. */
-export function CallPicture({ picture }: { picture: LiveCallPicture }) {
+function CallPicture({ picture }: { picture: LiveCallPicture }) {
   if (!picture.gone) return <SavedPicture picture={picture} />;
   return (
     <p role="listitem" className="basis-full text-xs text-muted-foreground">
@@ -114,22 +114,24 @@ export function CallPicture({ picture }: { picture: LiveCallPicture }) {
   );
 }
 
-/** All pictures of one question. */
-export function CallPictures(props: {
-  pictures: readonly LiveCallPicture[] | undefined;
-  turnId: string;
-}) {
-  const own = props.pictures?.filter(({ turnId }) => turnId === props.turnId);
-  if (!own?.length) return null;
+/** Pictures side by side, as a list. */
+export function CallPictures(props: { pictures: readonly LiveCallPicture[] }) {
+  if (!props.pictures.length) return null;
   return (
     <AttachmentGroup
       role="list"
       aria-label="Pictures"
       className="flex-wrap gap-2 py-0"
     >
-      {own.map((picture) => (
+      {props.pictures.map((picture) => (
         <CallPicture key={picture.id} picture={picture} />
       ))}
     </AttachmentGroup>
   );
 }
+
+/** Those that went with one question. */
+export const turnPictures = (
+  pictures: readonly LiveCallPicture[] | undefined,
+  turnId: string,
+) => pictures?.filter((picture) => picture.turnId === turnId) ?? [];

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** No score out of 100: a label can be explained with what was said, a number can't. */
-export const LiveAnswerLabelSchema = z.enum([
+const LiveAnswerLabelSchema = z.enum([
   "strong",
   "could_be_stronger",
   "missed",
@@ -37,7 +37,7 @@ export const LivePracticePointSchema = z.object({
   title: z.string().trim().min(1).max(200),
   /** What in this call shows it. */
   why: z.string().trim().max(1_000).default(""),
-  /** A question to practise it with. */
+  /** A question to practice it with. */
   question: z.string().trim().min(1).max(1_000),
 });
 export type LivePracticePoint = z.infer<typeof LivePracticePointSchema>;

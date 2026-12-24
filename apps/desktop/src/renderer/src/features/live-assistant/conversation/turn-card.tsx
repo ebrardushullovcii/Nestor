@@ -13,6 +13,7 @@ import type { ReactNode } from "react";
 import { useTurnFailure } from "./turn-failure";
 import { TurnQuestion } from "./turn-question";
 import { PinButton } from "./pin-button";
+import { cn } from "@renderer/lib/cn";
 
 function timing(turn: LiveTurn): string | null {
   if (turn.firstTokenMs === null) return null;
@@ -172,7 +173,8 @@ function Reply(props: TurnProps & { answer: string }) {
       className={
         older
           ? "opacity-75 transition-opacity group-focus-within/turn:opacity-100 group-hover/turn:opacity-100"
-          : "min-h-19"
+          : // Room for the first lines while it is written.
+            cn(!review && "min-h-19")
       }
     >
       <ChatReply answer={answer} ending={endingOf(turn)}>

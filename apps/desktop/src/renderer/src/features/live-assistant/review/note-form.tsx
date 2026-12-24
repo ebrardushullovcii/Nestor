@@ -40,7 +40,7 @@ export function NoteForm(props: { sessionId: string; onAdded: () => void }) {
         variant="soft"
         disabled={busy || !body.trim()}
       >
-        Add note
+        Add
       </Button>
       {failed ? (
         <p role="alert" className="col-span-full text-sm text-destructive">

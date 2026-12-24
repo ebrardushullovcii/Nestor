@@ -57,15 +57,13 @@ export function CallScreens(props: Props) {
       {tab === "review" && reviewed ? (
         <div
           hidden={preparing}
+          data-review-pane
           className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
         >
           <SessionReview
             key={reviewed.id}
             sessionId={reviewed.id}
-            historyVersion={view.historyVersion}
-            onDelete={() => workspace.select("interviews")}
-            onLink={workspace.relinked}
-            addRound={workspace.add}
+            workspace={workspace}
           />
         </div>
       ) : null}

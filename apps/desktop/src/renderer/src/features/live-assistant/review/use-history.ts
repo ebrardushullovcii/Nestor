@@ -101,7 +101,7 @@ export function useReview(sessionId: string, version: number) {
       generation.current++;
     };
   }, [reload, version]);
-  return { record, error, setError, reload };
+  return { record, error, reload };
 }
 
 function useSpeakerEdits(

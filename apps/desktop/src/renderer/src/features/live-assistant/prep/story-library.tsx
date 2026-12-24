@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { DeleteButton } from "../shell/delete-button";
 import { Button } from "@renderer/components/ui/button";
-import { Input } from "@renderer/components/ui/input";
-import { Textarea } from "@renderer/components/ui/textarea";
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { useLiveValue } from "../state/live-store";
+import { ExampleFields } from "./example-fields";
 
 type Stories = LiveAssistantSettings["interviewTools"]["stories"];
 const NONE: Stories = [];
@@ -59,21 +58,7 @@ function StoryEditor({
   };
   return (
     <div className="grid gap-3">
-      <Input
-        aria-label="Example title"
-        placeholder="Project or achievement"
-        value={editing.title}
-        maxLength={80}
-        onChange={(e) => edit({ ...editing, title: e.target.value })}
-      />
-      <Textarea
-        className="min-h-36"
-        aria-label="Experience"
-        placeholder="What was the problem? What did you do, and what changed?"
-        value={editing.body}
-        maxLength={2000}
-        onChange={(e) => edit({ ...editing, body: e.target.value })}
-      />
+      <ExampleFields example={editing} edit={edit} />
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"
