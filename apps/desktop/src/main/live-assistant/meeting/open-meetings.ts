@@ -2,17 +2,28 @@ import type { LiveMeetingApp } from "@nestor/contracts";
 import type { MeetingTarget } from "@nestor/os-integration";
 import type { BrowserLine } from "./browser-line";
 import type { ConnectedTab } from "./call-link";
+import type { MeetingSource } from "./meeting-source";
 import type { Standing, Why } from "./meeting-words";
 import { knownWindows, seenWindows } from "./open-windows";
 import { fingerprint, inApp, provider } from "./window-details";
 
 /** The meetings that are open now, in tabs and windows. Only looks, and asks for nothing. */
 export class OpenMeetings {
-  constructor(private readonly line: BrowserLine) {}
+  constructor(
+    private readonly line: BrowserLine,
+    private readonly source: Pick<MeetingSource, "over">,
+  ) {}
+
+  /** Not the one they left, whose window may still have its name. */
+  going = (target: MeetingTarget) => {
+    const { over } = this.source;
+    return !over || fingerprint(target) !== over;
+  };
+  windows = async () => (await seenWindows()).filter(this.going);
 
   /** All of them in one text, to notice when that changes. */
   async all() {
-    const windows = await seenWindows();
+    const windows = await this.windows();
     const ids = windows.map((target) => fingerprint(target) ?? target.id);
     return [...this.line.apps.map((app) => app + this.line.open(app)), ...ids]
       .sort()
@@ -21,7 +32,7 @@ export class OpenMeetings {
   /** One to offer, and whether it is another than the one they had. */
   async offer(known: ConnectedTab | undefined): Promise<Standing["offered"]> {
     const [tab] = this.line.apps;
-    const window = tab ? undefined : (await seenWindows())[0];
+    const window = tab ? undefined : (await this.windows())[0];
     const app = tab ?? (window && provider(window));
     if (!app) return;
     const another = app === known?.app && isAnother(known, window);
@@ -45,7 +56,7 @@ export class OpenMeetings {
   /** Why a press can't know which one they mean. */
   async several(app: LiveMeetingApp | undefined): Promise<Why | undefined> {
     if (this.line.open(app) > 1) return "several-tabs";
-    const windows = await seenWindows();
+    const windows = await this.windows();
     const apps = new Set([...this.line.apps, ...windows.map(provider)]);
     const mixed = (!app && apps.size > 1) || this.beside(app, windows);
     return mixed || codes(app, windows).size > 1 ? "several" : undefined;

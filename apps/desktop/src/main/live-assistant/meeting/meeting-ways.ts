@@ -11,7 +11,7 @@ import {
   type Why,
 } from "./meeting-words";
 import { codes, type OpenMeetings } from "./open-meetings";
-import { allowedWindows, askedWindows, seenWindows } from "./open-windows";
+import { allowedWindows, askedWindows } from "./open-windows";
 import { windowImage } from "./screen-capture";
 import { fingerprint, meetingCount, provider, sameTab } from "./window-details";
 
@@ -123,8 +123,9 @@ export class MeetingWays {
    */
   async sameWindow({ app, meeting }: ConnectedTab, current: Current) {
     const { source } = this;
+    const { going } = this.meetings;
     if (!meeting) return false;
-    for (const target of await allowedWindows()) {
+    for (const target of (await allowedWindows()).filter(going)) {
       if (fingerprint(target) !== meeting) continue;
       const problem = await tryPicture(target);
       if (!current() || source.seen) return true;
@@ -197,7 +198,7 @@ export class MeetingWays {
   }
   /** Only now it is known which meeting is in the tab. A window may show another. */
   private async onlyTab(tab: OpenTab, current: Current) {
-    const others = codes(tab.app, await seenWindows());
+    const others = codes(tab.app, await this.meetings.windows());
     if (tab.meeting) others.delete(tab.meeting);
     if (!current() || (tab.meeting && others.size)) {
       this.line.refuse(tab);
@@ -227,7 +228,7 @@ export class MeetingWays {
   ): Promise<Why | undefined> {
     const all = await askedWindows().catch(reason);
     if (typeof all === "string") return all;
-    const windows = all.filter(wanted);
+    const windows = all.filter(wanted).filter(this.meetings.going);
     if (!windows.length) return all.length ? "not-open" : "none-open";
     if (meetingCount(windows) > 1) return "several";
     let why: Why | undefined;

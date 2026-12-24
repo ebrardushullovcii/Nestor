@@ -87,7 +87,11 @@ export class MeetingSource {
     return !this.told && !!this.failed;
   }
   get lost() {
-    return this.told === "tab-lost" || this.told === "closed";
+    return /^(tab-lost|tab-left|closed)$/.test(this.told ?? "");
+  }
+  /** The meeting they left, whose page may stay open under the same address. */
+  get over() {
+    return this.told === "tab-left" ? this.known?.meeting : undefined;
   }
   /** Connected by the click in the browser, which also allows its sound. */
   get audible() {
@@ -113,7 +117,7 @@ export class MeetingSource {
           showing ? undefined : covered ? "tab-covered" : "tab-not-showing",
         );
       },
-      disconnected: this.loseTab,
+      disconnected: (left) => this.loseTab(left),
     });
     this.begin();
   }
@@ -134,12 +138,12 @@ export class MeetingSource {
     this.events.changed();
   }
   /** The browser let go of it. */
-  loseTab = () => {
+  loseTab(left = false) {
     if (!this.tab) return;
     this.tab = undefined;
     this.sharedOnly = false;
-    this.tell("tab-lost");
-  };
+    this.tell(left ? "tab-left" : "tab-lost");
+  }
   private replace() {
     this.halt();
     this.tab?.close();
@@ -208,10 +212,9 @@ export class MeetingSource {
   private async test(): Promise<boolean> {
     const { round, connection } = this;
     this.lastCheck = Date.now();
-    const failed = await this.shot.captureWhole().then(
-      () => undefined,
-      (error: unknown) => this.whyOf(error),
-    );
+    const failed = await this.shot
+      .captureWhole()
+      .then(() => undefined, this.whyOf);
     // Settings or the share changed meanwhile, so that picture says nothing any more.
     if (round !== this.round)
       return connection === this.connection && !this.options?.paused
@@ -225,10 +228,10 @@ export class MeetingSource {
     this.events.changed();
     return this.seen;
   }
-  private whyOf(error: unknown): Why {
+  private whyOf = (error: unknown): Why => {
     if (error instanceof NoPicture) return error.why;
     return this.target ? "unavailable" : "tab-no-frame";
-  }
+  };
   async capture(whole = false) {
     const { round } = this;
     try {

@@ -130,7 +130,13 @@ export const LiveTabResponseSchema = z.discriminatedUnion("type", [
       sharedOnly: z.boolean().optional(),
     })
     .strict(),
-  z.object({ type: z.literal("closed") }).strict(),
+  z
+    .object({
+      type: z.literal("closed"),
+      /** The call in the tab is over. The page often keeps the meeting's address. */
+      left: z.boolean().optional(),
+    })
+    .strict(),
   z
     .object({
       type: z.literal("audio"),

@@ -3,6 +3,7 @@ import { fingerprint, provider, parseCommand } from "./protocol";
 import {
   candidates,
   documentView,
+  leftCall,
   likelyMeeting,
   listed,
   listen,
@@ -45,10 +46,13 @@ export function endMeetings(): void {
   stopMeeting();
 }
 
-function stopMeeting(): void {
+/** `left`: the page itself says that its call is over. */
+function stopMeeting(left?: true): void {
   const old = session;
   release();
-  if (old) transport(old.id, { type: "closed" });
+  if (!old) return;
+  if (left) leftCall(old.tabId);
+  transport(old.id, { type: "closed", ...(left && { left }) });
 }
 
 function release(): void {
@@ -140,8 +144,8 @@ function attach(
   return true;
 }
 
-function stopIf(current: MeetingSession) {
-  if (current === session) stopMeeting();
+function stopIf(current: MeetingSession, left?: true) {
+  if (current === session) stopMeeting(left);
 }
 
 async function connect(current: MeetingSession) {
@@ -389,8 +393,8 @@ async function fromMedia(current: MeetingSession, message: FromOffscreen) {
 
 function openMedia(port: chrome.runtime.Port) {
   const current = session;
-  const stop = () => {
-    if (current) stopIf(current);
+  const stop = (left?: true) => {
+    if (current) stopIf(current, left);
   };
   if (port.name === "meeting-signals")
     return listen(
@@ -409,9 +413,10 @@ function openMedia(port: chrome.runtime.Port) {
   )
     return port.disconnect();
   current.port = port;
-  port.onDisconnect.addListener(stop);
+  port.onDisconnect.addListener(() => stop());
   port.onMessage.addListener(
-    (message) => void fromMedia(current, message as FromOffscreen).catch(stop),
+    (message) =>
+      void fromMedia(current, message as FromOffscreen).catch(() => stop()),
   );
   chrome.tabCapture
     .getMediaStreamId({ targetTabId: current.tabId })
@@ -419,7 +424,7 @@ function openMedia(port: chrome.runtime.Port) {
       if (session === current)
         toMedia(current, { type: "start", streamId, audio: current.audio });
     })
-    .catch(stop);
+    .catch(() => stop());
 }
 
 export function installMeetings(

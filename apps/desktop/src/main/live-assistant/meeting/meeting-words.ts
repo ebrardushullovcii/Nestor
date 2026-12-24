@@ -3,30 +3,12 @@ import type {
   LiveMeetingOptions,
   LiveMeetingState,
   LiveSightProblem,
-  LiveTabFailure,
 } from "@nestor/contracts";
 import { CaptureProblem } from "@nestor/live-assistant";
-import type { MeetingProblem } from "@nestor/os-integration";
 import { friendlyName } from "./window-details";
 
-/** Why there is no picture of the meeting. Sources report these, never words. */
-export type Why =
-  | MeetingProblem
-  | `tab-${LiveTabFailure}`
-  | "tab-silent"
-  | "tab-heard"
-  | "tab-lost"
-  | "tab-lost-paused"
-  | "tab-click"
-  | "tab-missing"
-  | "tab-offline"
-  | "none-open"
-  | "not-open"
-  | "several"
-  | "several-tabs";
-
 /** Without a way out, it is only out of sight and comes back by itself. */
-const problems: Record<Why, LiveSightProblem> = {
+const table = {
   hidden: {
     message:
       "Can’t see the meeting while its window is minimized or on another desktop.",
@@ -96,6 +78,10 @@ const problems: Record<Why, LiveSightProblem> = {
   "tab-lost-paused": {
     message: "Lost the meeting tab. Nestor looks for it when you resume.",
   },
+  "tab-left": {
+    message:
+      "You’re no longer in the meeting. End this call, or join again and Nestor reconnects.",
+  },
   "tab-click": {
     message: "Lost the meeting tab. Click the Nestor icon on it once.",
   },
@@ -127,7 +113,10 @@ const problems: Record<Why, LiveSightProblem> = {
       "More than one meeting is open. Choose yours, or click the Nestor icon on its tab.",
     fix: "choose-source",
   },
-};
+} satisfies Record<string, LiveSightProblem>;
+/** Why there is no picture of the meeting. Sources report these, never words. */
+export type Why = keyof typeof table;
+const problems: Record<Why, LiveSightProblem> = table;
 export const comesBack = (why: Why) => !problems[why].fix;
 /** What comes back by itself stays the reason, whatever a press found. */
 export const afterPress = (why?: Why, pressed?: Why) =>
@@ -215,7 +204,7 @@ export function say(
       : null,
     connecting: now.connecting,
     ...(problem && problem !== why ? { problem: problems[problem] } : {}),
-    ...(now.deaf ? { soundHint: deaf[now.deaf] } : {}),
+    ...(now.deaf && why !== "tab-left" ? { soundHint: deaf[now.deaf] } : {}),
   };
   return { meeting: status(now, onScreen), options };
 }

@@ -91,7 +91,6 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     stop: () => stopAnswer(parts),
     dismiss: dismissing(parts),
     reset: () => {
-      image.composing(false);
       image.auto.stop();
       thread.reset();
       image.interrupt();
@@ -215,7 +214,6 @@ function automation(
       current.refresh();
     },
     refresh: current.refresh,
-    interrupt: () => image.interrupt(),
     /** The meeting came back, was replaced or is gone, or a Pause is over. */
     sourceChanged() {
       if (!services.meeting?.selected()) image.sourceGone();
@@ -226,9 +224,5 @@ function automation(
     picturesOff: image.cards.clear,
     changePicture: image.cards.change,
     cardImages: image.cards.read,
-    drafting(value: boolean) {
-      image.composing(value);
-      if (value) image.auto.giveUp();
-    },
   };
 }

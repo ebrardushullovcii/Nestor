@@ -51,14 +51,14 @@ export function callLink(
     const { data } = parsed;
     if (data.type === "connected") connected(data);
     else if (data.type === "closed") {
-      lost();
+      lost(data);
       events.closed();
     } else if (audio || !isSound(data)) listener?.(data);
   });
-  function lost() {
+  function lost(closed: LiveTabResponse = { type: "closed" }) {
     const receive = listener;
     listener = undefined;
-    receive?.({ type: "closed" });
+    receive?.(closed);
   }
   async function letGo(command: LiveTabCommand) {
     tab++;
@@ -75,7 +75,7 @@ export function callLink(
     events.connected(
       {
         send(command) {
-          if (current()) void channel.send(command).catch(lost);
+          if (current()) void channel.send(command).catch(() => lost());
         },
         close: () => current() && release(),
         listen(receive) {

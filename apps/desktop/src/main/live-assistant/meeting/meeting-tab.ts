@@ -121,7 +121,8 @@ interface TabEvents {
   read: (signal: TabLabels & LiveMeetingDetails) => void;
   audio: (samples: Float32Array) => void;
   showing: (state: TabView) => void;
-  disconnected: () => void;
+  /** `left`: the call in it is over. */
+  disconnected: (left: boolean) => void;
 }
 
 export function meetingTab(client: MeetingLink, events: TabEvents) {
@@ -150,7 +151,7 @@ export function meetingTab(client: MeetingLink, events: TabEvents) {
   client.listen((data) => {
     if (data.type === "closed") {
       request?.finish();
-      events.disconnected();
+      events.disconnected(!!data.left);
     } else if (data.type === "showing") events.showing(data);
     else if (settings?.paused === false) receive(data, settings);
   });

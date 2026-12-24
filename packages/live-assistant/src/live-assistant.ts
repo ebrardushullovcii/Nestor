@@ -152,7 +152,6 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
     updateDraft(next) {
       if (next.sessionId !== session.current()?.id) return;
       draft = next;
-      pipelines.flow.drafting(!!next.text.trim());
       services.emit({ type: "draft", draft });
     },
     prepare: (input) => prep.prepare(input, session),

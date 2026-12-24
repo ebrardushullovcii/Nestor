@@ -165,13 +165,9 @@ export function callActions(
       flow.sourceChanged();
       sound.restart();
     },
-    ask: (input) => {
-      flow.interrupt();
-      return answers.ask({
-        trigger: "typed",
-        ...LiveAskInputSchema.parse(input),
-      });
-    },
+    // Beside whatever they ask, which goes its own way.
+    ask: (input) =>
+      answers.ask({ trigger: "typed", ...LiveAskInputSchema.parse(input) }),
     answerNow: () => flow.answerNow(),
     sendSuggestion: (input) =>
       flow.send(input && LiveSendSuggestionInputSchema.parse(input)),

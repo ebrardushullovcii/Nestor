@@ -32,7 +32,7 @@ export class MeetingFinder {
     letGo: () => this.source.loseTab(),
     dropped: () => this.active && !this.working && this.look(),
   });
-  private readonly meetings = new OpenMeetings(this.line);
+  private readonly meetings: OpenMeetings;
   private readonly ways: MeetingWays;
   private active = false;
   private offers = false;
@@ -56,6 +56,7 @@ export class MeetingFinder {
         events.changed();
       },
     });
+    this.meetings = new OpenMeetings(this.line, this.source);
     this.ways = new MeetingWays(this.line, this.source, this.meetings);
   }
 
@@ -78,7 +79,7 @@ export class MeetingFinder {
     const { active, line, gaveUp, offered, failed } = this;
     const { why, lost, known } = this.source;
     const pressed = active && !offered ? failed?.why : undefined;
-    if (!lost || why === "closed") return afterPress(why, pressed);
+    if (!lost || why !== "tab-lost") return afterPress(why, pressed);
     const { ready, outdated } = line;
     const there = !gaveUp || !!line.open(known?.app);
     const needsClick = outdated && ready && there;
@@ -176,8 +177,7 @@ export class MeetingFinder {
    */
   private async comeBack(current: Current) {
     const { known } = this.source;
-    if (!known) return;
-    if ((await this.ways.tab(known, current)) || !current()) return;
+    if (!known || (await this.ways.tab(known, current)) || !current()) return;
     if (this.next.lastTry && (await this.ways.sameWindow(known, current)))
       return;
     if (current()) this.next.tries++;

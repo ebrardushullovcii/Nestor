@@ -1948,6 +1948,66 @@ for (const [name, state] of Object.entries(reconnects))
       assert.equal(asked.filter((what) => what === state.once).length, 1);
     await state.then?.(n, w);
   };
+
+/** They leave meeting A, whose page and window stay open under its name. */
+async function afterLeaving(facts) {
+  const w = world({
+    extension: "new",
+    tabs: [tab(A)],
+    windows: [window(A)],
+    ...facts,
+  });
+  const n = await call(w);
+  await press(n);
+  w.leave(w.tabs[0]);
+  await n.clock.pass(1000);
+  w.pictures.length = 0;
+  return { n, w };
+}
+const LEFT = /no longer in the meeting/;
+cases["They leave: it says so once, and looks at nothing"] = async () => {
+  const { n, w } = await afterLeaving();
+  assert.match(n.said(), LEFT);
+  const before = n.changes();
+  const said = new Set();
+  for (let i = 0; i < 60; i++) {
+    await n.clock.pass(1000);
+    said.add(n.said());
+  }
+  assert.deepEqual([...said].length, 1, [...said].join(" | "));
+  assert.equal(n.changes(), before, "the screen kept changing");
+  assert.equal(n.offer(), null, "offered the call they left");
+  assert.equal(n.meeting.choices().soundHint, undefined);
+  // Also a press doesn't take the window that still has its name.
+  await press(n);
+  assert.ok(!n.connected());
+  only(w);
+};
+cases["They leave: joining again reconnects"] = async () => {
+  const { n, w } = await afterLeaving();
+  await n.clock.pass(MIN);
+  w.rejoin(w.tabs[0]);
+  await n.clock.pass(10_000);
+  await shows(n, A);
+};
+cases["They leave: another meeting is offered, not taken"] = async () => {
+  const { n, w } = await afterLeaving();
+  w.tabs.push(tab(B));
+  await n.clock.pass(10_000);
+  assert.ok(n.offer(), "not offered");
+  only(w);
+  await press(n);
+  await shows(n, B);
+};
+cases["They leave: another meeting in a window is offered"] = async () => {
+  const { n, w } = await afterLeaving();
+  w.windows.push(window(B));
+  await n.clock.pass(10_000);
+  assert.ok(n.offer(), "not offered");
+  only(w);
+  await press(n);
+  await shows(n, B);
+};
 cases["Reconnect: paused"] = async () => {
   const n = await call(world({ extension: "new", tabs: [tab(A)] }));
   n.session("paused");
