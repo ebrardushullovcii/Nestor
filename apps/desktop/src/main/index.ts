@@ -313,7 +313,7 @@ function createMainWindowSafely(): BrowserWindow | null {
       return true;
     });
     attachEmbeddedBrowserWhenLoaded(window);
-    followWorkspace(window);
+    followWorkspace(window, () => !!currentCall());
     registerFinishedWorkWindow(window);
     return window;
   } catch (error) {

@@ -70,6 +70,7 @@ import type {
   DesktopWindowCloseGuardState,
   DesktopWindowCloseRequest,
   DesktopWindowCloseResolution,
+  AppearanceTheme,
   DesktopWindowControlsState,
   JobChange,
   JobFinderDiagnosticExportResult,
@@ -111,6 +112,7 @@ declare global {
         onControlsStateChange: (
           listener: (state: DesktopWindowControlsState) => void,
         ) => () => void;
+        setTheme: (theme: AppearanceTheme) => Promise<void>;
         minimize: () => Promise<DesktopWindowControlsState>;
         toggleMaximize: () => Promise<DesktopWindowControlsState>;
         setCloseGuardState: (

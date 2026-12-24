@@ -1,5 +1,6 @@
 import { BrowserWindow, Menu, type IpcMain } from "electron";
 import {
+  AppearanceThemeSchema,
   DesktopContextMenuInputSchema,
   DesktopContextMenuResultSchema,
   type DesktopContextMenuResult,
@@ -7,6 +8,7 @@ import {
   DesktopWindowCloseResolutionSchema,
 } from "@nestor/contracts";
 import { getWindowControlsState } from "../setup/window-shell";
+import { setWindowTheme } from "../setup/window-colour";
 import { getMainWindowCloseGuard } from "../setup/main-window-close-guard";
 
 export function registerWindowRouteHandlers(ipcMain: IpcMain) {
@@ -55,6 +57,13 @@ export function registerWindowRouteHandlers(ipcMain: IpcMain) {
     }
 
     return getWindowControlsState(targetWindow);
+  });
+
+  // The page knows the chosen theme; the window behind it takes its colour.
+  ipcMain.handle("window:set-theme", (event, theme: unknown) => {
+    const targetWindow = BrowserWindow.fromWebContents(event.sender);
+    if (targetWindow)
+      setWindowTheme(targetWindow, AppearanceThemeSchema.parse(theme));
   });
 
   ipcMain.handle("window:minimize", (event) => {

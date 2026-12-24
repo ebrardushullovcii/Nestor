@@ -27,6 +27,7 @@ import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/components/profile/setup/guided-setup-auto-open";
 import { useDismissToastsOnScreenChange } from "@renderer/components/ui/toast";
+import { readStoredAppearanceTheme } from "@renderer/lib/theme";
 import { JobFinderWindowCloseGuard } from "./job-finder-window-close-guard";
 import { JobFinderKeptRoutesOutlet } from "./job-finder-kept-routes";
 
@@ -198,7 +199,12 @@ export function JobFinderPage() {
 
   return withJobFinderWindowCloseGuard(
     <ThemeProvider
-      preference={startupContext?.settings?.appearanceTheme || "system"}
+      // Until the settings are read, the theme of last time: no flash at start.
+      preference={
+        startupContext?.settings?.appearanceTheme ??
+        readStoredAppearanceTheme() ??
+        "system"
+      }
     >
       <AssistantProvider>
         <MemoizedJobFinderShell

@@ -50,5 +50,9 @@ export function ThemeProvider({ children, preference }: ThemeProviderProps) {
     window.localStorage.setItem(STORAGE_KEY, preference)
   }, [preference, systemPrefersDark])
 
+  useEffect(() => {
+    void window.nestor.window.setTheme(preference)
+  }, [preference])
+
   return <div data-appearance-theme={preference} data-resolved-theme={resolvedTheme} className="contents">{children}</div>
 }
