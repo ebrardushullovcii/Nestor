@@ -2,6 +2,7 @@ import {
   AI_PROVIDER_PRESETS,
   getAiProviderPreset,
   type AiReasoningEffort,
+  type LiveDeveloperTool,
   type LiveModelChoice,
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
@@ -20,15 +21,26 @@ export const EFFORT_LEVELS: readonly {
   { value: "xhigh", label: "Extra high" },
   { value: "max", label: "Maximum" },
 ];
+/** Those a model accepts; all when that isn't known. */
+export const effortLevels = (accepted: LiveModelChoice["efforts"]) =>
+  accepted
+    ? EFFORT_LEVELS.filter(({ value }) => accepted.includes(value))
+    : EFFORT_LEVELS;
+
 let cached: readonly LiveModelChoice[] | undefined;
 
 /**
  * The models the saved keys reach; reloaded each time `fresh` turns on, so the
  * picker shows the latest catalog, and while it is on after each change to the
  * keys, and when `chosen` isn't one of them yet
- * because another window picked it.
+ * because another window picked it. `tool` lists what a tool accepts that
+ * answers instead of a provider in a development build.
  */
-export function useModelChoices(fresh: boolean, chosen?: string) {
+export function useModelChoices(
+  fresh: boolean,
+  chosen?: string,
+  tool?: LiveDeveloperTool,
+) {
   const [choices, setChoices] = useState(cached);
   const [failed, setFailed] = useState(false);
   /** Another one after each change to the keys or the settings. */
@@ -50,7 +62,7 @@ export function useModelChoices(fresh: boolean, chosen?: string) {
       live = false;
     };
   }, [fresh, chosen, route]);
-  return { choices, failed };
+  return { choices: choices?.filter((item) => item.tool === tool), failed };
 }
 
 export function tokenCount(tokens: number) {

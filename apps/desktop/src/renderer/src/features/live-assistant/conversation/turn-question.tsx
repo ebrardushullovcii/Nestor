@@ -14,8 +14,8 @@ import { useLiveValue } from "../state/live-store";
 const count = (images: number) =>
   images === 1 ? "1 picture" : `${images} pictures`;
 
-/** A saved call keeps only how many pictures there were. */
-function Pictures({ turn, review }: { turn: LiveTurn; review: boolean }) {
+/** A saved call has those that were kept, and always how many there were. */
+function Pictures({ turn, review, saved }: QuestionProps) {
   const images = turn.attachments.length;
   if (!images) return null;
   const you = askedBy(turn) === "you";
@@ -26,11 +26,19 @@ function Pictures({ turn, review }: { turn: LiveTurn; review: boolean }) {
       : "From the meeting screen";
   if (review)
     return (
-      <p
-        className={"text-xs text-muted-foreground" + (you ? " text-right" : "")}
+      <div
+        className={
+          "grid gap-1.5" +
+          (you
+            ? " justify-items-end text-right *:data-[slot=attachment-group]:justify-end"
+            : "")
+        }
       >
-        {from + (you ? "" : " · " + count(images))}
-      </p>
+        <p className="text-xs text-muted-foreground">
+          {from + (you ? "" : " · " + count(images))}
+        </p>
+        {saved}
+      </div>
     );
   return <TurnImages id={turn.id} label={from} align={you ? "end" : "start"} />;
 }
@@ -79,6 +87,8 @@ interface QuestionProps {
   line?: LiveTranscriptLine | undefined;
   interviewer: boolean;
   review?: boolean;
+  /** In a saved call: the pictures kept with this question. */
+  saved?: ReactNode;
 }
 
 /** What was heard, or what the person made of it. */
@@ -118,9 +128,9 @@ function HeardTurn(
 
 /** The question above an answer: the person's bubble, or what was heard. */
 export function TurnQuestion(props: QuestionProps) {
-  const { turn, review = false } = props;
+  const { turn } = props;
   const text = turn.question || turn.heard || "";
-  const pictures = <Pictures turn={turn} review={review} />;
+  const pictures = <Pictures {...props} />;
   if (askedBy(turn) === "you")
     return (
       <div className="grid gap-1.5">

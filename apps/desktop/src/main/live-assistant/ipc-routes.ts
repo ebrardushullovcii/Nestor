@@ -8,7 +8,6 @@ import {
   LiveSpeakerEditSchema,
   LiveAnswerActionSchema,
   LivePracticeSchema,
-  LiveReflectionSchema,
   LiveFollowUpSchema,
   LiveModelTaskSchema,
   LiveAskInputSchema,
@@ -25,6 +24,7 @@ import {
   LivePinSchema,
   LivePopupCommandSchema,
   LiveSendSuggestionInputSchema,
+  LiveSourcesPatchSchema,
   LiveStartSessionInputSchema,
   JobIdSchema,
   NonEmptyStringSchema,
@@ -42,6 +42,8 @@ import { explainInChat } from "./popup/popup-problem";
 import { meetingRoutes } from "./meeting/meeting-routes";
 import { readFile } from "./answering/read-file";
 import { testModel } from "./answering/test-model";
+import { developerRoutes } from "./answering/developer-routes";
+import { pictureRoutes } from "./review/picture-routes";
 import { providerRoutes } from "./answering/provider-keys";
 import { listInterviews, searchJobs } from "./job-context-port";
 import { openMeeting, readLink } from "./web-links";
@@ -71,18 +73,14 @@ const HANDLERS: Record<Routed, Handler> = {
   compactContext: (host) => host.core.compactContext(),
   editSpeaker: (host, input) =>
     host.core.editSpeaker(LiveSpeakerEditSchema.parse(input)),
-  reflect: (host, input) =>
-    host.core.reflect(LiveReflectionSchema.parse(input)),
-  progress: (host) => host.core.progress(),
   answerAction: async (host, input) => {
     await host.core.answerAction(LiveAnswerActionSchema.parse(input));
   },
   ...meetingRoutes,
+  ...pictureRoutes,
+  ...developerRoutes,
   testModel: (host, input) =>
-    testModel(
-      LiveModelTaskSchema.parse(input),
-      host.core.getState().settings.answer,
-    ),
+    testModel(LiveModelTaskSchema.parse(input), host.core.getState().settings),
   ...providerRoutes,
   testHotkeys: (host) => host.testHotkeys(),
   checkHotkeys: (host) => host.armHotkeys(),
@@ -100,7 +98,11 @@ const HANDLERS: Record<Routed, Handler> = {
   },
   pin: (host, input) => host.popup.pin(LivePinSchema.parse(input)),
   readPins: (host, _input, event) => host.popup.readPins(event.sender.id),
-  prepare: (host, input) => host.core.prepare(LivePrepareSchema.parse(input)),
+  prepare: async (host, input) => {
+    const request = LivePrepareSchema.parse(input);
+    const reads = request.action === "ask" && request.sources?.resume;
+    return host.core.prepare(await refreshed(request, reads && request.jobId));
+  },
   // A popup can follow links from the current brief without receiving browser controls.
   openPosting: async (host, input) => {
     const url = NonEmptyStringSchema.parse(input);
@@ -132,6 +134,20 @@ const HANDLERS: Record<Routed, Handler> = {
     readSentApplication(JobIdSchema.parse(input)),
   summarize: (host, input) =>
     host.core.summarize(NonEmptyStringSchema.parse(input)),
+  reviewAnswers: async (host, input) => {
+    const id = NonEmptyStringSchema.parse(input);
+    const job = host.core.getSession(id)?.session.job;
+    host.core.reviewAnswers(await refreshed(id, job?.id));
+  },
+  setSources: async (host, input) => {
+    const patch = LiveSourcesPatchSchema.parse(input);
+    const { session } = host.core.getState();
+    host.core.setSources(await refreshed(patch, session?.job?.id));
+  },
+  sourceFacts: async (host, input) => {
+    const jobId = JobIdSchema.nullable().parse(input);
+    return host.core.sourceFacts(await refreshed(jobId, jobId));
+  },
   getState: (host) => ({
     ...host.core.getState(),
     meeting: host.meeting.state(),
@@ -150,9 +166,7 @@ const HANDLERS: Record<Routed, Handler> = {
     ),
   startSession: async (host, input) => {
     const start = LiveStartSessionInputSchema.parse(input ?? {});
-    return host.core.startSession(
-      await refreshed(start, start.includeResume && start.jobId),
-    );
+    return host.core.startSession(await refreshed(start, start.jobId));
   },
   endSession: (host, input) => {
     const { sessionId, closePins } = LiveEndSessionSchema.parse(input);

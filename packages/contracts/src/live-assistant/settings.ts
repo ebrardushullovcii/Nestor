@@ -6,6 +6,12 @@ import {
   AiReasoningEffortSchema,
   getAiProviderPreset,
 } from "../ai-settings";
+import {
+  LiveDeveloperSettingsSchema,
+  type LiveDeveloperModel,
+  type LiveDeveloperTool,
+} from "./developer";
+import { LiveKeepPicturesSchema } from "./pictures";
 
 /** What a hotkey (or a popup button) can do during a session. */
 export const LiveHotkeyActionSchema = z.enum([
@@ -69,13 +75,6 @@ export const LiveModelSettingsSchema = z.object({
 });
 export type LiveModelSettings = z.infer<typeof LiveModelSettingsSchema>;
 
-/** Development only: the model and effort the local proxy override runs. */
-export const LiveLocalModelSchema = LiveModelSettingsSchema.pick({
-  model: true,
-  reasoningEffort: true,
-}).required();
-export type LiveLocalModel = z.infer<typeof LiveLocalModelSchema>;
-
 /** A model the person can switch answers to, from the models.dev catalog or their custom endpoint. */
 export interface LiveModelChoice {
   readonly providerId: LiveModelSettings["providerId"];
@@ -93,6 +92,10 @@ export interface LiveModelChoice {
   readonly contextWindowTokens: number;
   /** Thinks before answering, so a reasoning effort applies. Unknown models count as yes. */
   readonly reasoning: boolean;
+  /** Development only: the tool it answers through instead of a provider. */
+  readonly tool?: LiveDeveloperTool;
+  /** Development only: the efforts that tool accepts. */
+  readonly efforts?: LiveDeveloperModel["efforts"];
 }
 
 /** One AI provider in the Providers list: whether a key is saved for it. */
@@ -191,6 +194,9 @@ const EarlierSpeechSchema = z.object({
 });
 export type LiveEarlierSpeech = z.infer<typeof EarlierSpeechSchema>;
 
+/** "My examples". */
+export const LIVE_EXAMPLE_LIMITS = { title: 80, body: 2000, entries: 50 };
+
 const InterviewToolsSchema = z.object({
   vocabulary: z
     .string()
@@ -210,23 +216,28 @@ const InterviewToolsSchema = z.object({
     .array(
       z.object({
         id: z.string().uuid(),
-        title: z.string().trim().min(1).max(80),
-        body: z.string().trim().min(1).max(2000),
+        title: z.string().trim().min(1).max(LIVE_EXAMPLE_LIMITS.title),
+        body: z.string().trim().min(1).max(LIVE_EXAMPLE_LIMITS.body),
       }),
     )
-    .max(50)
+    .max(LIVE_EXAMPLE_LIMITS.entries)
     .default([]),
   closingQuestions: z.boolean().default(true),
   /** System notifications an hour and 15 minutes before a scheduled round. */
   reminders: z.boolean().default(true),
 });
 
+/** Which calls get a summary, and interviews a review of the answers, by themselves. */
+const LiveAfterCallSchema = z.enum(["interviews", "every", "off"]);
+
 export const LiveAssistantSettingsSchema = z.object({
   /** The one-time disclosure: audio transcribed here, text sent to the AI provider. */
   acknowledgedAt: IsoDateTimeSchema.nullable().default(null),
   /** When this computer was first asked for the call's sound or a picture of it. A Mac doesn't tell "refused" from "never asked". */
   soundAskedAt: IsoDateTimeSchema.nullable().default(null),
-  autoSummary: z.boolean().default(false),
+  afterCall: LiveAfterCallSchema.default("interviews"),
+  keepPictures: LiveKeepPicturesSchema.default("week"),
+  developer: LiveDeveloperSettingsSchema.default({}),
   interviewTools: InterviewToolsSchema.default({}),
   /** Live answers can also use what the person says themselves. */
   ownSpeech: z.union([z.boolean(), EarlierSpeechSchema]).default(true),
@@ -245,7 +256,9 @@ export const LiveAssistantSettingsPatchSchema = z
   .object({
     acknowledgedAt: IsoDateTimeSchema.nullable(),
     soundAskedAt: IsoDateTimeSchema.nullable(),
-    autoSummary: z.boolean(),
+    afterCall: LiveAfterCallSchema,
+    keepPictures: LiveKeepPicturesSchema,
+    developer: LiveDeveloperSettingsSchema.partial(),
     interviewTools: InterviewToolsSchema.partial(),
     ownSpeech: z.boolean(),
     autoRoles: z.boolean(),

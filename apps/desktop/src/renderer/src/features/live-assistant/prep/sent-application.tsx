@@ -2,7 +2,9 @@ import type { LiveSentApplication } from "@nestor/contracts";
 import { FileText } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@renderer/components/ui/badge";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { formatDate } from "@renderer/lib/format-date";
+import { cn } from "@renderer/lib/utils";
 import { LoadingNote } from "../shell/loading-note";
 
 type Loaded =
@@ -10,7 +12,7 @@ type Loaded =
   | { jobId: number; failed: true };
 
 const LEVELS: Record<string, string> = {
-  original: "Your résumé",
+  original: "Not changed",
   light: "Lightly tailored",
   tailored: "Tailored",
   aggressive: "Aggressive",
@@ -38,44 +40,70 @@ function useSentApplication(jobId: number) {
   return loaded?.jobId === jobId ? loaded : null;
 }
 
-function Label({ children }: { children: string }) {
-  return <p className="text-xs font-medium text-foreground-soft">{children}</p>;
+function Title({ children }: { children: string }) {
+  return <h3 className="text-sm leading-5 font-semibold">{children}</h3>;
 }
 
-function SentResume({ resume }: { resume: LiveSentApplication["resume"] }) {
-  if (!resume) return null;
-  const { fileName } = resume;
-  const level = resume.level ? LEVELS[resume.level] : undefined;
+/** Long text, closed until asked for, in lines that are easy to read. */
+function LongText(props: { summary: string; children: string }) {
   return (
-    <div className="grid gap-1">
-      <Label>Résumé</Label>
-      <p className="flex min-w-0 items-center gap-2 font-medium">
-        <FileText className="size-4 shrink-0 text-foreground-soft" />
-        <span className="min-w-0 truncate" title={fileName ?? undefined}>
-          {fileName ?? level ?? "Its file name wasn’t recorded"}
-        </span>
-        {fileName && level ? <Badge variant="status">{level}</Badge> : null}
+    <Disclosure className="-ml-2" summary={props.summary}>
+      <p className="max-w-[75ch] px-2 text-sm leading-6 break-words whitespace-pre-wrap">
+        {props.children}
       </p>
-      {resume.text ? (
-        <details className="text-foreground-soft">
-          <summary className="cursor-pointer font-medium">Résumé text</summary>
-          <p className="mt-2 whitespace-pre-wrap break-words">{resume.text}</p>
-        </details>
-      ) : null}
-    </div>
+    </Disclosure>
   );
 }
+
+function SentCv({ resume }: { resume: LiveSentApplication["resume"] }) {
+  if (!resume) return null;
+  const { fileName, text } = resume;
+  const level = resume.level ? LEVELS[resume.level] : undefined;
+  return (
+    <section className="grid gap-1">
+      <Title>CV</Title>
+      <p className="flex min-w-0 items-center gap-2">
+        <FileText className="size-4 shrink-0 text-foreground-soft" />
+        <span className="min-w-0 truncate" title={fileName ?? undefined}>
+          {fileName ?? "Sent with the application"}
+        </span>
+        {level ? <Badge variant="status">{level}</Badge> : null}
+      </p>
+      {text ? (
+        <LongText summary="Read it">{text}</LongText>
+      ) : (
+        <p className="text-foreground-soft">
+          Its text wasn’t saved, so answers use your base CV.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** An answer that needs the whole width to read well. */
+const LONG = 90;
 
 function Answers({ answers }: { answers: LiveSentApplication["answers"] }) {
   if (!answers.length) return null;
   return (
-    <div className="grid gap-2">
-      <Label>{`Answers on their form (${answers.length})`}</Label>
-      <dl className="grid gap-3">
+    <section className="@container grid gap-3">
+      <Title>{`Your answers on their form (${answers.length})`}</Title>
+      <dl className="grid gap-x-8 gap-y-3 @min-[40rem]:grid-cols-2">
         {answers.map(({ question, answer, written }, index) => (
-          <div key={index} className="grid gap-0.5">
+          <div
+            key={index}
+            className={cn(
+              "grid content-start gap-0.5",
+              answer.length > LONG && "col-span-full max-w-[75ch]",
+            )}
+          >
             <dt className="text-foreground-soft">{question}</dt>
-            <dd className="whitespace-pre-wrap break-words font-medium">
+            <dd
+              className={cn(
+                "break-words whitespace-pre-wrap",
+                answer.length > LONG ? "text-sm leading-6" : "font-medium",
+              )}
+            >
               {answer}
               {written ? (
                 <span className="ml-2 text-xs font-normal text-muted-foreground">
@@ -86,7 +114,7 @@ function Answers({ answers }: { answers: LiveSentApplication["answers"] }) {
           </div>
         ))}
       </dl>
-    </div>
+    </section>
   );
 }
 
@@ -97,41 +125,40 @@ function sentLine(sent: LiveSentApplication) {
     .join(" ");
 }
 
-/** The résumé, form answers and letter the employer received, as recorded. */
+/** The CV, form answers and letter the employer received, as recorded. */
 export function SentApplication({ jobId }: { jobId: number }) {
   const loaded = useSentApplication(jobId);
+  if (!loaded)
+    return (
+      <LoadingNote className="text-(length:--text-small) text-muted-foreground">
+        Reading the application…
+      </LoadingNote>
+    );
+  if ("failed" in loaded)
+    return (
+      <p role="alert" className="text-(length:--text-small)">
+        Couldn’t read what was sent. Open the tab again.
+      </p>
+    );
+  const { sent } = loaded;
+  if (!sent)
+    return (
+      <p className="max-w-[75ch] text-sm leading-6 text-foreground-soft">
+        Job Finder hasn’t sent an application for this job. When it does, you
+        can read here what they got. Until then answers use your base CV.
+      </p>
+    );
   return (
-    <div className="grid gap-4 text-(length:--text-small) leading-5">
-      {!loaded ? (
-        <LoadingNote className="text-muted-foreground">
-          Reading the application…
-        </LoadingNote>
-      ) : "failed" in loaded ? (
-        <p role="alert">Couldn’t read what was sent. Open the tab again.</p>
-      ) : !loaded.sent ? (
-        <p className="text-foreground-soft">
-          Nothing sent for this job yet. Once Job Finder sends the application,
-          the résumé and answers it sent show here, and live answers use them.
-        </p>
-      ) : (
-        <>
-          <h2 className="min-h-6 text-sm leading-5 font-semibold">
-            {sentLine(loaded.sent)}
-          </h2>
-          <SentResume resume={loaded.sent.resume} />
-          <Answers answers={loaded.sent.answers} />
-          {loaded.sent.letter ? (
-            <details className="text-foreground-soft">
-              <summary className="cursor-pointer font-medium">
-                Cover letter
-              </summary>
-              <p className="mt-2 whitespace-pre-wrap break-words">
-                {loaded.sent.letter}
-              </p>
-            </details>
-          ) : null}
-        </>
-      )}
+    <div className="grid content-start gap-5 text-(length:--text-small) leading-5">
+      <p className="text-foreground-soft">{sentLine(sent)}</p>
+      <SentCv resume={sent.resume} />
+      <Answers answers={sent.answers} />
+      {sent.letter ? (
+        <section className="grid gap-1">
+          <Title>Cover letter</Title>
+          <LongText summary="Read it">{sent.letter}</LongText>
+        </section>
+      ) : null}
     </div>
   );
 }

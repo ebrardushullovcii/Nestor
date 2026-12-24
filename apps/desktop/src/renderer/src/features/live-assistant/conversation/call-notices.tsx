@@ -1,5 +1,6 @@
 import { MeetingBar } from "../meeting/meeting-bar";
 import { ShortcutNotice } from "../popup/shortcut-notice";
+import { CallRoundOffer } from "../schedule/round-offer";
 import { saidByStatus } from "../session/hearing";
 import { HearingNotice, useHearingProblem } from "../session/hearing-notice";
 import { SetupNeeded, useSetupNeeded } from "../settings/setup-needed";
@@ -29,6 +30,7 @@ export function CallNotices(props: {
             : "contents"
         }
       >
+        <CallRoundOffer />
         <MeetingBar told={told} />
         {soundProblem || setup ? null : <ShortcutNotice />}
       </div>

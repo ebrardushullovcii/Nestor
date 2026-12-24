@@ -9,6 +9,8 @@ import { SavedCalls } from "../sidebar/past-calls";
 import { SessionReview } from "../review/session-review";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
 import { LinkCall } from "../prep/link-call";
+import { UsedInCall } from "../prep/used-in-call";
+import { UsedLine } from "../prep/used-line";
 import { answerRoute } from "../settings/answer-route";
 import { SentApplication } from "../prep/sent-application";
 import { LiveCallView } from "./live-call-view";
@@ -55,15 +57,13 @@ export function CallScreens(props: Props) {
       {tab === "review" && reviewed ? (
         <div
           hidden={preparing}
+          data-review-pane
           className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
         >
           <SessionReview
             key={reviewed.id}
             sessionId={reviewed.id}
-            historyVersion={view.historyVersion}
-            onDelete={() => workspace.select("interviews")}
-            onLink={workspace.relinked}
-            addRound={workspace.add}
+            workspace={workspace}
           />
         </div>
       ) : null}
@@ -130,7 +130,10 @@ function SessionPrep({
         interview,
         browse,
       })
-      .catch(() => setFailed(true));
+      .then(
+        () => setFailed(false),
+        () => setFailed(true),
+      );
   }, [own, id, job, interview, browse]);
   return (
     <section
@@ -146,15 +149,25 @@ function SessionPrep({
           {context}
         </p>
       ) : null}
-      {failed ? <p role="alert">Couldn’t load the linked posting.</p> : null}
+      {failed ? (
+        <p role="alert" className="px-4 py-3 text-sm leading-6">
+          Couldn’t open this job. If it was deleted, link another one or remove
+          the link.
+        </p>
+      ) : null}
       {brief && matchesRound(brief, current) ? (
         <PrepArea linked={!!job}>
           <InterviewBrief
-            full
             brief={brief}
             context={context}
             ready={answerRoute(view.status, interview).ready}
             browse={browse}
+            {...(own
+              ? {
+                  uses: <UsedInCall Chips={UsedLine} />,
+                  sources: view.answerContext ?? undefined,
+                }
+              : {})}
             sent={<SentApplication jobId={brief.facts.job.id} />}
           />
         </PrepArea>

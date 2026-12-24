@@ -7,6 +7,12 @@ import type {
 import type { LiveAssistantStore } from "@nestor/db";
 
 import type { LiveRouteFactories } from "./live-routes";
+import {
+  savedPictures,
+  type PictureFiles,
+  type SavedPictures,
+} from "./review/saved-pictures";
+import type { ReadCv } from "./session/call-sources";
 import type { ResolveJob } from "./session/session-controller";
 
 interface MeetingSource {
@@ -35,7 +41,10 @@ interface MeetingSource {
 export interface LiveAssistantDeps {
   readonly meeting?: MeetingSource;
   readonly store: LiveAssistantStore;
+  /** Without it no pictures are kept. */
+  readonly pictures?: PictureFiles;
   readonly resolveJob?: ResolveJob;
+  readonly readCv?: ReadCv;
   readonly routes: LiveRouteFactories;
   /** The window in front of them. It goes out at once, so never more than that. */
   readonly captureScreen: () => Promise<LiveImageInput>;
@@ -49,6 +58,8 @@ export interface LiveAssistantDeps {
 export interface LiveServices {
   readonly meeting?: MeetingSource | undefined;
   readonly store: LiveAssistantStore;
+  readonly pictures?: SavedPictures | undefined;
+  readonly readCv: ReadCv;
   readonly emit: (event: LiveAssistantEvent) => void;
   readonly settings: () => LiveAssistantSettings;
   readonly online: () => boolean;
@@ -62,16 +73,17 @@ export const isoAt = (ms: number): string => new Date(ms).toISOString();
 export function servicesFor(
   deps: Pick<
     LiveAssistantDeps,
-    "store" | "clock" | "newId" | "meeting" | "online"
+    "store" | "clock" | "newId" | "meeting" | "online" | "pictures" | "readCv"
   >,
   listeners: ReadonlySet<(event: LiveAssistantEvent) => void>,
   settings: () => LiveAssistantSettings,
 ): LiveServices {
-  return {
+  const services = {
     store: deps.store,
     meeting: deps.meeting,
+    readCv: deps.readCv ?? (() => null),
     // A window that can't show something must not stop the call itself.
-    emit: (event) =>
+    emit: (event: LiveAssistantEvent) =>
       listeners.forEach((listener) => {
         try {
           listener(event);
@@ -83,5 +95,18 @@ export function servicesFor(
     online: deps.online ?? (() => true),
     clock: deps.clock ?? Date.now,
     newId: deps.newId ?? (() => globalThis.crypto.randomUUID()),
+  };
+  return {
+    ...services,
+    pictures: deps.pictures && savedPictures(services, deps.pictures),
+  };
+}
+
+export function subscribeTo(
+  listeners: Set<(event: LiveAssistantEvent) => void>,
+): (listener: (event: LiveAssistantEvent) => void) => () => void {
+  return (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   };
 }

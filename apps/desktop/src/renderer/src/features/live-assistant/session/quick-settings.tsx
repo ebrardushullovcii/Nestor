@@ -7,6 +7,7 @@ import { useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { MeetingChoice } from "../meeting/meeting-choice";
+import { UsedInCall } from "../prep/used-in-call";
 import { PercentSlider } from "../settings/percent-slider";
 import { QuestionMode } from "./question-mode";
 
@@ -57,6 +58,12 @@ export function QuickSettings({
     <div className="grid gap-6">
       <Group title="When they ask">
         <QuestionMode mode={settings.questions.mode} />
+      </Group>
+      <Group title="Nestor will use">
+        <UsedInCall />
+        <p className="text-(length:--text-small) leading-5 text-foreground-soft">
+          Changes count from the next answer.
+        </p>
       </Group>
       <Group title="Meeting">
         <MeetingChoice />

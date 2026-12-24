@@ -756,8 +756,9 @@ async function mainFlow() {
         showsEdit: true,
       })),
     );
-    await win.getByRole("button", { name: "Delete", exact: true }).click();
-    await win.getByRole("button", { name: "Delete for good" }).click();
+    await win.getByRole("button", { name: "More", exact: true }).click();
+    await win.getByRole("menuitem", { name: "Delete call" }).click();
+    await win.getByRole("button", { name: "Delete call" }).click();
     await until(
       "delete",
       () => la(() => window.nestor.liveAssistant.listSessions()),

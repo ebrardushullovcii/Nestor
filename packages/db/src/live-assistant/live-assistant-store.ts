@@ -23,6 +23,9 @@ import { historyQuery, previousSummaries } from "./history";
 import { contextBatch, tailQuery } from "./context-batch";
 import { interviewReview, lookupSession } from "./call-reflections";
 import { callPrep, prepChat } from "./prep-chat";
+import { callPictures } from "./call-pictures";
+import { callReviews } from "./call-reviews";
+import { callSources } from "./call-sources";
 import { callOverview } from "./call-overview";
 import { forgetBackup } from "./backup";
 import { prepareStatements, SESSION_SELECT } from "./statements";
@@ -36,6 +39,9 @@ import { waitingWrites } from "./waiting-writes";
  */
 export interface LiveAssistantStore {
   readonly interviews: ReturnType<typeof interviewReview>;
+  readonly reviews: ReturnType<typeof callReviews>;
+  readonly pictures: ReturnType<typeof callPictures>;
+  readonly sources: ReturnType<typeof callSources>;
   readonly previousSummaries: ReturnType<typeof previousSummaries>;
   readonly contextBatch: ReturnType<typeof contextBatch>;
   readonly prepChat: ReturnType<typeof prepChat>;
@@ -54,7 +60,8 @@ export interface LiveAssistantStore {
   insertTurn(turn: LiveTurn): void;
   finishTurn(turn: LiveTurn): void;
   appendNote(note: LiveNote): void;
-  linkJob(id: string, job: LiveSession["job"]): void;
+  /** `roundKey`: the scheduled round it was. Without a job there is none. */
+  linkJob(id: string, job: LiveSession["job"], roundKey?: string): void;
   saveSummary(id: string, text: string, error: string | null): void;
   getSession(sessionId: string): LiveSession | null;
   /** Newest first. */
@@ -114,8 +121,14 @@ function writing(
           s.roundKey ?? null,
         ),
       ),
-    linkJob: (id, job) =>
-      write(() => q.linkJob.run(job ? JSON.stringify(job) : null, id)),
+    linkJob: (id, job, roundKey) =>
+      write(() =>
+        q.linkJob.run(
+          job ? JSON.stringify(job) : null,
+          (job && roundKey) ?? null,
+          id,
+        ),
+      ),
     setSessionStatus: (id, status, endedAt) =>
       write(() => q.setStatus.run(status, endedAt, id)),
     interruptOpenSessions: (at) => write(() => q.interrupt.run(at)),
@@ -155,8 +168,18 @@ export function createLiveAssistantStore(
   const interviews = interviewReview(database);
   const getSession = lookupSession(q.getSession);
   const prep = prepChat(database);
+  const saved = callReviews(database);
+  const reviews: typeof saved = {
+    ...saved,
+    // Minutes of work, so it waits for a busy file like the call does.
+    save: (...review) => writes.write(() => saved.save(...review)),
+  };
+  const pictures = callPictures(database, writes.write);
   return {
     interviews,
+    reviews,
+    pictures,
+    sources: callSources(database, writes.write),
     previousSummaries: previousSummaries(database),
     prepChat: prep,
     overview: callOverview(database, SESSION_SELECT),
@@ -175,13 +198,16 @@ export function createLiveAssistantStore(
       return readTogether(database, () => {
         const session = getSession(id);
         if (!session) return null;
+        const review = reviews.read(id);
         return {
           ...readSummary(q.summary.get(id)),
+          ...(review ? { review: { ...review, pending: false } } : {}),
           ...interviews.afterwards(id),
           session,
           lines: rows(q.allLines, id).map(toLine),
           turns: rows(q.allTurns, id).map(toTurn),
           notes: rows(q.allNotes, id).map(toNote),
+          pictures: pictures.ofCall(id),
         };
       });
     },

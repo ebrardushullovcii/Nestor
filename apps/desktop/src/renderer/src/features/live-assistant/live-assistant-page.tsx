@@ -10,11 +10,12 @@ import { ThemeProvider } from "@renderer/app/theme-provider";
 import { readStoredAppearanceTheme } from "@renderer/lib/theme";
 import { useEnterMotion } from "@renderer/lib/motion";
 import { useEffect, useRef, useState, useCallback } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
 import { callStatus } from "./session/hearing";
 import type { LiveSettingsSection } from "@nestor/contracts";
-import { OpenSettings } from "./settings/open-settings";
+import { useNavigate } from "react-router-dom";
+import { OpenSettings, type SettingsPage } from "./settings/open-settings";
 import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
 import { CallLeaveGuard } from "./session/call-leave-guard";
@@ -56,15 +57,18 @@ function Workspace(props: WorkspaceProps) {
 
   useReviewAfterCall(view, workspace);
   const [asked, ask] = useState(0);
+  const navigate = useNavigate();
   const settings = useCallback(
-    (id: LiveSettingsSection) => {
+    (id: SettingsPage) => {
+      if (id === "cv")
+        return void navigate("/job-finder/profile?section=files");
       close();
       setSection(id);
       setTab("settings");
       // Settings may already be open on another page, or on Job Finder's.
       ask((count) => count + 1);
     },
-    [close, setTab],
+    [close, setTab, navigate],
   );
   useOpenRound(workspace, settings);
   return (
@@ -105,6 +109,17 @@ function Workspace(props: WorkspaceProps) {
   );
 }
 
+/** When what had the keyboard went with the page before, such as "Delete call", the new page has it. */
+function useKeyboardStays(main: RefObject<HTMLElement | null>, tab: string) {
+  const before = useRef(tab);
+  useEffect(() => {
+    if (before.current === tab) return;
+    before.current = tab;
+    if (document.activeElement === document.body)
+      main.current?.focus({ preventScroll: true });
+  }, [main, tab]);
+}
+
 export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   const snapshot = useLiveStore();
   const [shortcuts, setShortcuts] = useState(false);
@@ -124,6 +139,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   const openShortcuts = useCallback(() => setShortcuts(true), []);
   const closeShortcuts = useCallback(() => setShortcuts(false), []);
   useEnterMotion(mainRef, tab);
+  useKeyboardStays(mainRef, tab);
   return (
     <ThemeProvider preference={appearance ?? "system"}>
       <DialogGround value="dim">

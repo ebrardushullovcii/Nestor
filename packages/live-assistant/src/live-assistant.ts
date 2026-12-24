@@ -28,6 +28,7 @@ import { createLiveRoutes } from "./live-routes";
 import {
   isoAt,
   servicesFor,
+  subscribeTo,
   type LiveAssistantDeps,
   type LiveServices,
 } from "./live-services";
@@ -39,15 +40,22 @@ import {
   createSessionController,
   type SessionController,
 } from "./session/session-controller";
+import { sourceActions, type SourceActions } from "./session/source-actions";
 import { createInterviewPrep } from "./prep/call-prep";
-import { createMeetingSummaries } from "./review/meeting-summaries";
+import { afterCall } from "./review/after-call";
 
 import type { ScreenshotFrom } from "./answering/screenshot-action";
-import { applySettingsPatch } from "./settings/apply-settings-patch";
+import {
+  affectsContext,
+  applySettingsPatch,
+} from "./settings/apply-settings-patch";
 
 /** The Live Assistant core: one call at a time, every change sent as an event. */
 export interface LiveAssistant
-  extends SessionReview, Pick<LiveCoachingBridge, "practice" | "draftEmail"> {
+  extends
+    SessionReview,
+    SourceActions,
+    Pick<LiveCoachingBridge, "practice" | "draftEmail"> {
   readonly markPart: (
     input: Parameters<LiveCoachingBridge["markPart"]>[0],
   ) => void;
@@ -56,8 +64,6 @@ export interface LiveAssistant
     input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
   ) => void;
   readonly saveFollowUp: LiveAssistantStore["interviews"]["saveFollowUp"];
-  readonly progress: LiveAssistantStore["interviews"]["progress"];
-  readonly reflect: LiveAssistantStore["interviews"]["reflect"];
   readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn | null>;
   readonly suggestionPicture: (input: LiveSuggestionPictureInput) => void;
   readonly meetingChanged: () => void;
@@ -111,6 +117,11 @@ function openStore({ store, emit, clock }: LiveServices) {
   });
 }
 
+function closeStore({ store, pictures }: LiveServices) {
+  pictures?.close();
+  store.close();
+}
+
 function readTail(
   store: LiveAssistantStore,
   open: LiveSession | null,
@@ -133,7 +144,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   const prep = createInterviewPrep(services, routes, resolveJob);
   const source = { resolveJob, prep };
   const session = createSessionController(services, routes, source);
-  const summaries = createMeetingSummaries(services, routes);
+  const written = afterCall(services, routes, resolveJob);
   const coach = interviewCoach(services, routes, resolveJob);
   const pipelines = callPipelines(services, session, routes);
   const status = () => ({ ...routes.status(), hotkeyConflicts });
@@ -144,11 +155,9 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
     prep.clear();
     return session.end(status);
   };
-  const openSessionId = () => session.current()?.id ?? null;
-  const reviewed = { openSessionId, linkOpen: session.link, resolveJob };
   return {
-    ...coaching({ services, session, coach, summaries, pipelines }),
-    ...createSessionReview(services, reviewed, summaries),
+    ...coaching({ services, session, coach, written, pipelines }),
+    ...createSessionReview(services, { session, resolveJob }, written),
     updateDraft(next) {
       if (next.sessionId !== session.current()?.id) return;
       draft = next;
@@ -188,17 +197,18 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       hotkeyConflicts = conflicts;
       emitStatus();
     },
-    endSession: endCall(session, pipelines, () => {
+    ...sourceActions(services, session, resolveJob),
+    endSession: endCall(session, pipelines, (id) => {
       stopCall("ended");
-      return settings.autoSummary ? summaries.start : undefined;
+      written.ended(id);
     }),
     ...callActions(pipelines, { services, session }, deps),
     shutdown() {
       stopCall("interrupted");
       coach.cancel();
-      summaries.shutdown();
+      written.shutdown();
       listeners.clear();
-      deps.store.close();
+      closeStore(services);
     },
   };
 }
@@ -206,7 +216,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
 function endCall(
   session: SessionController,
   pipelines: ReturnType<typeof callPipelines>,
-  stop: () => ((id: string) => void) | undefined,
+  stop: (id: string) => void,
 ): LiveAssistant["endSession"] {
   return async (finishCapture) => {
     const id = session.current()?.id;
@@ -219,19 +229,6 @@ function endCall(
       session.context.compaction?.pause(session.current()?.status !== "active");
       throw error;
     }
-    if (session.current()?.id === id) stop()?.(id);
-  };
-}
-
-function affectsContext(patch: LiveAssistantSettingsPatch) {
-  return patch.answer || patch.ownSpeech !== undefined;
-}
-
-function subscribeTo(
-  listeners: Set<(event: LiveAssistantEvent) => void>,
-): LiveAssistant["subscribe"] {
-  return (listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
+    if (session.current()?.id === id) stop(id);
   };
 }

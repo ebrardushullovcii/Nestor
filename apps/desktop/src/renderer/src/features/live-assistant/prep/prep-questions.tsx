@@ -1,4 +1,8 @@
-import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
+import type {
+  LiveInterviewBrief,
+  LivePrepare,
+  LiveSources,
+} from "@nestor/contracts";
 import { useEffect, useState, type ReactNode } from "react";
 import { SendButton } from "../conversation/send-button";
 import { PrepChat } from "./prep-chat";
@@ -13,26 +17,31 @@ import {
   InputGroupInput,
 } from "@renderer/components/ui/input-group";
 
-export function PrepQuestions({
-  brief,
-  ready,
-  run,
-  context,
-  hasNotes,
-  tools,
-}: {
+export interface PrepQuestionsProps {
   /** More ways to prepare, beside the suggestions. */
   tools: ReactNode;
+  /** What this call may use, to switch on or off, and what is on now. */
+  uses?: ReactNode;
+  sources?: LiveSources | undefined;
   context: string;
   hasNotes: boolean;
   brief: LiveInterviewBrief;
   ready: boolean;
   run: (input: LivePrepare) => void;
-}) {
+}
+
+/** What goes along with a question here, in one line. */
+function received(jobId: number, sources: LiveSources | undefined) {
+  if (sources) return "your notes and what’s switched on above";
+  return (jobId ? "the posting and " : "") + "your call details";
+}
+
+export function PrepQuestions(props: PrepQuestionsProps) {
+  const { brief, ready, run, context, hasNotes, tools, sources } = props;
   const { interview } = brief;
   const jobId = brief.facts.job.id;
   const ask = (question: string) =>
-    run({ context, jobId, interview, action: "ask", question });
+    run({ context, jobId, interview, action: "ask", question, sources });
   const stop = brief.pendingChat
     ? () => run({ jobId, interview, action: "stop" })
     : undefined;
@@ -40,6 +49,7 @@ export function PrepQuestions({
   if (brief.pendingChat) asked.add(brief.pendingChat.question);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
+      {props.uses}
       {asked.size ? <PrepChat brief={brief} ask={ask} /> : null}
       {/* Beside the box they fill, also once there is a conversation. */}
       <div className="mt-auto flex flex-wrap items-center gap-2 pb-1">
@@ -72,8 +82,7 @@ export function PrepQuestions({
       <PrepAsk brief={brief} ready={ready} ask={ask} stop={stop} />
       {ready ? (
         <p className="text-(length:--text-small) text-foreground-soft">
-          Saved here. Your AI receives{" "}
-          {brief.facts.job.id ? "the posting and " : ""}your call details.
+          Saved here. Your AI receives {received(jobId, sources)}.
         </p>
       ) : null}
       {brief.error ? (

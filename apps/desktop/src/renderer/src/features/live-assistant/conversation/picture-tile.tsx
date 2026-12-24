@@ -1,5 +1,10 @@
 import { ImageOff, X } from "lucide-react";
-import { useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import {
   Attachment,
   AttachmentAction,
@@ -35,23 +40,26 @@ function Remove(props: { label: string; run: (event: RemoveEvent) => void }) {
   );
 }
 
-/** A picture sent, waiting or attached: press it to see it large. */
+/** A picture sent, waiting, attached or saved: press it to see it large. */
 export function PictureTile({
   file,
   name,
   className,
   remove,
+  footer,
 }: {
-  /** Nothing when it couldn’t be read. */
-  file: Blob | null;
+  /** Null when it couldn’t be read, undefined while it is read. */
+  file: Blob | null | undefined;
   name: string;
   className: string;
   remove?: { label: string; run: (event: RemoveEvent) => void };
+  /** Below the large picture. */
+  footer?: ReactNode;
 }) {
-  const url = useObjectUrl(file);
+  const url = useObjectUrl(file ?? null);
   const [broken, setBroken] = useState(false);
   const [open, setOpen] = useState(false);
-  const failed = broken || !file;
+  const failed = broken || file === null;
   const label = failed ? "Cannot preview " + name : "Enlarge " + name;
   return (
     <Attachment
@@ -96,6 +104,7 @@ export function PictureTile({
           closeLabel="Close preview"
           className="max-w-4xl gap-2 p-3 [&_h2]:min-w-0 [&_h2]:truncate [&_h2]:text-sm"
           onClose={() => setOpen(false)}
+          footer={footer}
         >
           <img
             src={url}

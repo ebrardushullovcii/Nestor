@@ -3,17 +3,55 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { pressed } from "./pressed";
 
-/** Asks in a window of its own, so pressing twice in one place deletes nothing. */
-export function DeleteButton(props: {
-  children: ReactNode;
-  className?: string;
-  disabled?: boolean;
+interface Asks {
   /** The question, what goes with it, and the button that does it. */
   title: string;
   description: string;
   sure: string;
   act: () => void;
-}) {
+}
+
+/** Asks in a window of its own, so pressing twice in one place deletes nothing. */
+export function SureDialog(
+  props: Asks & { open: boolean; show: (open: boolean) => void },
+) {
+  const { open, show } = props;
+  return (
+    <Dialog
+      title={props.title}
+      description={props.description}
+      open={open}
+      size="sm"
+      // Else a double click on what opened it closes it again.
+      ignoreOutside
+      onClose={() => show(false)}
+      footer={
+        <>
+          <Button variant="soft" onClick={() => show(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={pressed(() => {
+              show(false);
+              props.act();
+            })}
+          >
+            {props.sure}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
+export function DeleteButton(
+  props: Asks & {
+    children: ReactNode;
+    className?: string;
+    disabled?: boolean;
+  },
+) {
   const [open, show] = useState(false);
   return (
     <>
@@ -26,31 +64,7 @@ export function DeleteButton(props: {
       >
         {props.children}
       </Button>
-      <Dialog
-        title={props.title}
-        description={props.description}
-        open={open}
-        size="sm"
-        // Else a double click on what opened it closes it again.
-        ignoreOutside
-        onClose={() => show(false)}
-        footer={
-          <>
-            <Button variant="soft" onClick={() => show(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={pressed(() => {
-                show(false);
-                props.act();
-              })}
-            >
-              {props.sure}
-            </Button>
-          </>
-        }
-      />
+      <SureDialog {...props} open={open} show={show} />
     </>
   );
 }

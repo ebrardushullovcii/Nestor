@@ -1,42 +1,88 @@
-import type {
-  LiveAnswerContext,
-  LiveSession,
-  LiveStartSessionInputSchema,
+import {
+  LiveSourcesFor,
+  type LiveAnswerContext,
+  type LiveSession,
+  type LiveSources,
+  type LiveSourcesPatch,
+  type LiveStartSessionInputSchema,
 } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { LiveRoutes } from "../live-routes";
-import { CallCompaction } from "./call-compaction";
-import type { ResolveJob } from "./session-controller";
 import { sendsOwnSpeech } from "../settings/speech-consent";
+import { CallCompaction } from "./call-compaction";
+import {
+  materialText,
+  readMaterial,
+  sourceFacts,
+  type LiveCv,
+  type Material,
+  type SourceOf,
+} from "./call-sources";
+import type { ResolveJob } from "./session-controller";
 
-function memory(label: string, values: readonly object[]) {
-  return values.length
-    ? label + " (reference material):\n" + JSON.stringify(values)
-    : "";
-}
-
-type Job = ReturnType<ResolveJob> | undefined;
-type Includes = Pick<
-  typeof LiveStartSessionInputSchema._output,
-  "includePosting" | "includeResume" | "includePrep" | "includeSummaries"
+type Job = Pick<ReturnType<ResolveJob>, "job" | "prep"> | undefined;
+type Input = typeof LiveStartSessionInputSchema._output;
+type Request = Omit<
+  NonNullable<LiveAnswerContext["last"]>,
+  "posting" | "cv" | "examples" | "prep" | "summaries" | "usedSummary"
 >;
-/** What answers get of a job unless the person chooses otherwise. */
-const POSTING: Includes = {
-  includePosting: true,
-  includeResume: false,
-  includePrep: false,
-  includeSummaries: false,
-};
-/** Prep for this very call always counts; prep for a job is a choice. */
-const included = (job: Job, input: Includes, ownPrep: boolean) => ({
-  posting: !!job && input.includePosting,
-  resume: !!job && input.includeResume,
-  prep: job ? input.includePrep : ownPrep,
-  summaries: !!job && input.includeSummaries,
+
+/** What was chosen before the call. A posting and earlier rounds need a job. */
+const chosen = (input: Input, linked: boolean): LiveSources => ({
+  posting: linked && input.includePosting,
+  resume: input.includeResume,
+  prep: input.includePrep,
+  examples: input.includeExamples,
+  summaries: linked && input.includeSummaries,
 });
 
-/** Re-read optional history on each ask so deletions apply immediately. Only
- * selections and counts leave main. The saved call never contains this snapshot. */
+const changed = (now: LiveAnswerContext, patch: LiveSourcesPatch) => ({
+  ...now,
+  posting: patch.posting ?? now.posting,
+  resume: patch.resume ?? now.resume,
+  prep: patch.prep ?? now.prep,
+  examples: patch.examples ?? now.examples,
+  summaries: patch.summaries ?? now.summaries,
+});
+
+/** What an answer really got, not only what was on. */
+const counts = (material: Material) => ({
+  posting: !!material.posting,
+  cv: material.cv?.kind ?? null,
+  examples: material.examples.length,
+  prep: material.prep.length,
+  summaries: material.summaries.length,
+});
+
+/** The job of the call and the CV that goes with it. */
+function callSources(services: LiveServices) {
+  let from: SourceOf | undefined;
+  let linked = false;
+  let cv: LiveCv | null = null;
+  const jobId = () => (linked ? from?.job.id : undefined);
+  /** Read when it is chosen, not for each answer. One added since is found. */
+  const readCv = () => (cv = services.readCv(jobId()));
+  return {
+    use(sessionId: string, job: Job) {
+      linked = !!job;
+      from = {
+        job: job?.job ?? services.store.prepChat.ofCall(sessionId),
+        posting: job?.prep.posting ?? "",
+      };
+      readCv();
+    },
+    readCv,
+    facts: () => sourceFacts(services, linked ? from?.job : undefined, cv),
+    material(sources: LiveSources) {
+      if (!from) throw new Error("Start a call first.");
+      if (sources.resume && !cv) readCv();
+      return readMaterial(services, from, { ...sources, cv });
+    },
+  };
+}
+
+/** What each answer is given besides the call. Only the choices and counts
+ * leave main. The saved call never contains this snapshot. */
 export function createAnswerContext(
   services: LiveServices,
   routes: LiveRoutes,
@@ -44,17 +90,17 @@ export function createAnswerContext(
   let compaction: CallCompaction | undefined;
   let snapshot: LiveAnswerContext | null = null;
   let interview = false;
+  const sources = callSources(services);
   const includeSpeech = () =>
     sendsOwnSpeech(services.settings().ownSpeech, interview);
-  let linked: Source | undefined;
-  function use(sessionId: string, job: Job, input: Includes) {
-    const { prepChat } = services.store;
-    linked = job ?? { job: prepChat.ofCall(sessionId) };
-    return included(job, input, prepChat.recent(linked.job).length > 0);
-  }
   function publish(context: LiveAnswerContext) {
     snapshot = context;
     services.emit({ type: "answer-context", context });
+  }
+  /** The choices also stay with the call, for the review of the answers. */
+  function choose(context: LiveAnswerContext) {
+    services.store.sources.save(context.sessionId, context);
+    publish(context);
   }
   return {
     current: () => snapshot,
@@ -65,13 +111,8 @@ export function createAnswerContext(
       compaction?.pause(true);
       compaction = undefined;
       snapshot = null;
-      linked = undefined;
     },
-    start(
-      sessionId: string,
-      input: typeof LiveStartSessionInputSchema._output,
-      job?: Job,
-    ) {
+    start(sessionId: string, input: Input, job?: Job) {
       interview = !!job || input.interview !== "general";
       compaction = new CallCompaction(
         sessionId,
@@ -81,18 +122,31 @@ export function createAnswerContext(
             publish({ ...snapshot, compaction: status });
         },
       );
-      publish({
+      sources.use(sessionId, job);
+      choose({
         sessionId,
         includeMySpeech: includeSpeech(),
-        ...use(sessionId, job, input),
+        ...chosen(input, !!job),
+        facts: sources.facts(),
       });
       compaction.configure(!includeSpeech());
     },
+    /** From the next answer on. An empty patch only looks again at what there is. */
+    setSources(patch: LiveSourcesPatch) {
+      if (!snapshot) throw new Error("Start a call first.");
+      sources.readCv();
+      choose({ ...changed(snapshot, patch), facts: sources.facts() });
+    },
     /** The running call got another job, or none. */
-    link(session: LiveSession, job: Job) {
+    link(session: LiveSession, job: Job, before: boolean) {
       if (!snapshot) return;
       interview = !!job || session.interview !== "general";
-      publish({ ...snapshot, ...use(session.id, job, POSTING) });
+      sources.use(session.id, job);
+      choose({
+        ...snapshot,
+        ...LiveSourcesFor(snapshot, { before, now: !!job }),
+        facts: sources.facts(),
+      });
       this.configure(session.turnCount);
     },
     configure(nextTurn: number) {
@@ -105,60 +159,10 @@ export function createAnswerContext(
     /** `summary` covers what the request leaves out; empty when nothing is. */
     forRequest(summary: string, request: Request) {
       if (!snapshot) throw new Error("Start a call first.");
-      const source = jobMemory(services.store, linked, snapshot);
-      const last = {
-        ...request,
-        usedSummary: !!summary,
-        prep: source.prep.length,
-        summaries: source.summaries.length,
-      };
-      publish({ ...snapshot, last });
-      return combinedContext({ ...source, summary });
+      const material = sources.material(snapshot);
+      const last = { ...request, usedSummary: !!summary, ...counts(material) };
+      publish({ ...snapshot, facts: sources.facts(), last });
+      return materialText(material, summary);
     },
   };
-}
-
-type Store = LiveServices["store"];
-type Source = Pick<ReturnType<ResolveJob>, "job"> & { context?: string };
-function combinedContext({
-  posting,
-  prep,
-  summaries,
-  summary,
-}: {
-  posting: string | undefined;
-  prep: ReturnType<Store["prepChat"]["recent"]>;
-  summaries: ReturnType<Store["previousSummaries"]>;
-  summary: string | undefined;
-}) {
-  return [
-    posting,
-    memory(
-      "Earlier prep",
-      prep.map(({ question, answer }) => ({
-        candidate: question,
-        assistantDraft: answer,
-      })),
-    ),
-    memory("Previous interview summaries", summaries),
-    summary && memory("Rolling summary of this call", [{ summary }]),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-}
-
-type Request = Omit<
-  NonNullable<LiveAnswerContext["last"]>,
-  "prep" | "summaries" | "usedSummary"
->;
-function jobMemory(
-  store: Store,
-  linked: Source | undefined,
-  snapshot: LiveAnswerContext,
-) {
-  const prep = linked && snapshot.prep ? store.prepChat.recent(linked.job) : [];
-  const summaries =
-    linked && snapshot.summaries ? store.previousSummaries(linked.job) : [];
-
-  return { posting: linked?.context, prep, summaries };
 }

@@ -3,7 +3,7 @@ import { NonEmptyStringSchema } from "../base";
 
 export const LIVE_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 
-/** What is kept about an image after its turn: never the bytes. */
+/** What a turn keeps about an image. The picture itself can be saved beside it (`pictures.ts`). */
 export const LiveAttachmentSchema = z.object({
   kind: z.enum(["screenshot", "image"]),
   name: NonEmptyStringSchema,

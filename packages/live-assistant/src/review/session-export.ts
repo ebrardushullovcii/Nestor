@@ -1,11 +1,27 @@
-import { LIVE_INTERVIEWS } from "@nestor/contracts";
+import { LIVE_ANSWER_LABELS, LIVE_INTERVIEWS } from "@nestor/contracts";
 import type {
   LiveExportResult,
+  LiveReviewedAnswer,
   LiveSessionRecord,
   LiveTurn,
 } from "@nestor/contracts";
+import { isInterview } from "./call-text";
 
-const time = (iso: string) => iso.slice(11, 19);
+/** In the person's own time, like in the app. */
+const time = (iso: string) => new Date(iso).toLocaleTimeString("en-GB");
+const dayAndTime = (iso: string) =>
+  new Date(iso).toLocaleString("en-GB", {
+    dateStyle: "long",
+    timeStyle: "short",
+  });
+
+function speakerOf(
+  { speakerName, speaker }: LiveSessionRecord["lines"][number],
+  session: LiveSessionRecord["session"],
+) {
+  if (speakerName || speaker === "me") return speakerName ?? "You";
+  return isInterview(session) ? "Interviewer" : "Them";
+}
 
 /** What was heard, when the person edited it before asking. */
 function heardNote(turn: LiveTurn): string {
@@ -21,10 +37,10 @@ function statusNote(turn: LiveTurn): string {
 
 function turnMarkdown(turn: LiveTurn): string {
   const heading = turn.question.trim() || `(${turn.trigger.replace("_", " ")})`;
-  const images =
-    turn.attachments.length > 0
-      ? `\n\n_${turn.attachments.length} image(s) attached_`
-      : "";
+  const { length } = turn.attachments;
+  const images = length
+    ? `\n\n_${length === 1 ? "1 picture" : `${length} pictures`} attached_`
+    : "";
   const files = (turn.files ?? []).map(({ name }) => `\n\n_${name} attached_`);
   const answer =
     turn.status === "skipped"
@@ -33,11 +49,41 @@ function turnMarkdown(turn: LiveTurn): string {
   return `### ${time(turn.createdAt)} ${heading}${heardNote(turn)}${images}${files.join("")}\n\n${answer}${statusNote(turn)}`;
 }
 
+function answerMarkdown(answer: LiveReviewedAnswer): string {
+  const { question, topic, label, said, good, missing, stronger } = answer;
+  return [
+    `### ${question}`,
+    [topic, LIVE_ANSWER_LABELS[label]].filter(Boolean).join(" · "),
+    said && `> ${said.replace(/\n+/gu, " ")}`,
+    good && `**What was good:** ${good}`,
+    missing && `**What was missing:** ${missing}`,
+    stronger && `**A stronger answer:** ${stronger}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function reviewMarkdown({ review }: LiveSessionRecord): string | null {
+  if (!review) return null;
+  const { answers, practice, again } = review;
+  const points = practice.map(
+    ({ title, why, question }) =>
+      `- **${title}**${why ? `: ${why}` : ""}\n  Practice with: ${question}`,
+  );
+  const sections = [
+    answers.length > 0 &&
+      ["## How you answered", ...answers.map(answerMarkdown)].join("\n\n"),
+    points.length > 0 && `## What to practice\n\n${points.join("\n")}`,
+    again && `## Also in earlier interviews\n\n${again}`,
+  ].filter(Boolean);
+  return sections.join("\n\n") || null;
+}
+
 function sessionMarkdown(record: LiveSessionRecord): string {
   const { session } = record;
   const sections = [
     `# ${session.title}`,
-    `Started ${session.startedAt}${session.endedAt ? `, ended ${session.endedAt}` : ""}.`,
+    `Started ${dayAndTime(session.startedAt)}${session.endedAt ? `, ended ${dayAndTime(session.endedAt)}` : ""}.`,
     session.interview ? LIVE_INTERVIEWS[session.interview] : null,
     session.job
       ? `Job Finder · ${session.job.company} — ${session.job.title} (#${session.job.id})`
@@ -52,14 +98,16 @@ function sessionMarkdown(record: LiveSessionRecord): string {
           .join("\n\n")
       : null,
     record.summary?.text
-      ? `## Meeting summary\n\n${record.summary.text}`
+      ? // Its topics are headings too, one level below this one.
+        `## Meeting summary\n\n${record.summary.text.replace(/^#+ /gmu, "### ")}`
       : null,
+    reviewMarkdown(record),
     session.context.trim() ? `## Context\n\n${session.context.trim()}` : null,
     `## Questions and answers\n\n${record.turns.map(turnMarkdown).join("\n\n") || "_None._"}`,
     record.notes.length > 0
       ? `## Notes\n\n${record.notes.map((note) => `- ${note.body}`).join("\n")}`
       : null,
-    `## Transcript\n\n${record.lines.map((line) => `**${line.speakerName ?? line.speaker}** ${time(line.startedAt)}: ${line.text}`).join("\n\n") || "_Empty._"}`,
+    `## Transcript\n\n${record.lines.map((line) => `**${speakerOf(line, session)}** ${time(line.startedAt)}: ${line.text}`).join("\n\n") || "_Empty._"}`,
   ];
   return `${sections.filter((section) => section !== null).join("\n\n")}\n`;
 }

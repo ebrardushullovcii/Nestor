@@ -2,6 +2,8 @@ import {
   LIVE_ASSISTANT_CHANNELS as CHANNEL,
   type DesktopLiveAssistantBridge,
   type LiveCoachingBridge,
+  type LiveDeveloperBridge,
+  type LivePictureBridge,
   type LiveAssistantEvent,
 } from "@nestor/contracts";
 import {
@@ -44,6 +46,8 @@ export function createLiveAssistantBridge(
     ...scheduleBridge(ipc, call),
     ...modelBridge(call),
     ...meetingBridge(call),
+    ...pictureBridge(call),
+    ...developerBridge(call),
     ...soundBridge(ipc, call),
     setPopupView: (command) => call(CHANNEL.popupView, command),
     onPopupView: (listener) => listen(ipc, CHANNEL.popupView, listener),
@@ -55,6 +59,9 @@ export function createLiveAssistantBridge(
     openPosting: (url) => call(CHANNEL.openPosting, url),
     installSpeechModel: () => call(CHANNEL.installSpeechModel),
     summarize: (id) => call(CHANNEL.summarize, id),
+    reviewAnswers: (id) => call(CHANNEL.reviewAnswers, id),
+    setSources: (input) => call(CHANNEL.setSources, input),
+    sourceFacts: (jobId) => call(CHANNEL.sourceFacts, jobId),
     getState: () => call(CHANNEL.getState),
     onEvent(listener) {
       subscribed ??= call(CHANNEL.subscribe).catch(() => (subscribed = null));
@@ -108,6 +115,32 @@ function meetingBridge(
     answerMeetingScreen: () => call(CHANNEL.answerMeetingScreen),
     readTurnImages: (turnId) => call(CHANNEL.readTurnImages, turnId),
     readFile: (input) => call(CHANNEL.readFile, input),
+  };
+}
+
+/** The pictures saved with calls. */
+function pictureBridge(
+  call: <T>(channel: string, input?: unknown) => Promise<T>,
+): LivePictureBridge {
+  return {
+    readPicture: (id) => call(CHANNEL.readPicture, id),
+    keepPicture: (input) => call(CHANNEL.keepPicture, input),
+    deletePicture: (id) => call(CHANNEL.deletePicture, id),
+    savePictureAs: (id) => call(CHANNEL.savePictureAs, id),
+    picturesUsed: () => call(CHANNEL.picturesUsed),
+    deletePictures: () => call(CHANNEL.deletePictures),
+    openPictureFolder: () => call(CHANNEL.openPictureFolder),
+  };
+}
+
+/** Development builds only; main refuses them everywhere else. */
+function developerBridge(
+  call: <T>(channel: string, input?: unknown) => Promise<T>,
+): LiveDeveloperBridge {
+  return {
+    developerConnections: () => call(CHANNEL.developerConnections),
+    testDeveloperRoute: (input) => call(CHANNEL.testDeveloperRoute, input),
+    connectProxy: (input) => call(CHANNEL.connectProxy, input),
   };
 }
 
@@ -175,8 +208,6 @@ function coachingBridge(
     editSpeaker: (input) => call(CHANNEL.editSpeaker, input),
     practice: (input) => call(CHANNEL.practice, input),
     answerAction: (input) => call(CHANNEL.answerAction, input),
-    reflect: (input) => call(CHANNEL.reflect, input),
-    progress: () => call(CHANNEL.progress),
     draftEmail: (input) => call(CHANNEL.draftEmail, input),
     saveFollowUp: (input) => call(CHANNEL.saveFollowUp, input),
   };

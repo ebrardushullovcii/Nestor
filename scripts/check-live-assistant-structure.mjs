@@ -50,7 +50,14 @@ const AREAS = [
   { root: "packages/db/src/live-assistant", folders: [] },
   {
     root: "apps/desktop/src/main/live-assistant",
-    folders: pick("transcription", "answering", "meeting", "popup", "hotkeys"),
+    folders: pick(
+      "transcription",
+      "answering",
+      "meeting",
+      "popup",
+      "hotkeys",
+      "review",
+    ),
   },
   {
     root: "apps/desktop/src/renderer/src/features/live-assistant",

@@ -68,6 +68,20 @@ const MIGRATIONS: readonly string[] = [
   `ALTER TABLE turns ADD COLUMN is_update INTEGER;`,
   `ALTER TABLE prep_turns ADD COLUMN stopped INTEGER;`,
   `ALTER TABLE turns ADD COLUMN files TEXT;`,
+  `CREATE TABLE call_reviews (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    body TEXT NOT NULL, error TEXT
+  );
+  CREATE TABLE call_pictures (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL, created_at TEXT NOT NULL,
+    kept INTEGER NOT NULL DEFAULT 0, shows TEXT NOT NULL DEFAULT '',
+    gone INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX call_pictures_session ON call_pictures (session_id, created_at);`,
+  `ALTER TABLE sessions ADD COLUMN sources TEXT;`,
 ];
 
 /** All steps or none: a stopped update leaves the file as it was. */

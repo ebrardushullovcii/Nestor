@@ -6,13 +6,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 
-export function PinButton(props: {
-  label: string;
-  /** With its word, where there is room for it. */
-  worded?: boolean | undefined;
-  snapshot: () => LivePin;
-}) {
-  const { worded } = props;
+export function PinButton(props: { label: string; snapshot: () => LivePin }) {
   const [failed, setFailed] = useState(false);
   return (
     <HintTip
@@ -24,7 +18,7 @@ export function PinButton(props: {
     >
       <Button
         type="button"
-        size={worded ? "sm" : failed ? "xs" : "icon-xs"}
+        size={failed ? "xs" : "icon-xs"}
         variant="ghost"
         aria-label={failed ? "Retry " + props.label : props.label}
         onClick={() => {
@@ -35,7 +29,7 @@ export function PinButton(props: {
         }}
       >
         <Pin />
-        {failed ? "Retry" : worded ? "Pin" : null}
+        {failed ? "Retry" : null}
       </Button>
     </HintTip>
   );
@@ -59,6 +53,23 @@ export function briefSnapshot(brief: LiveInterviewBrief): LivePin {
     title: facts.job.company + " · " + facts.job.title,
     detail,
     answer: summary,
+  };
+}
+
+export function companySnapshot(brief: LiveInterviewBrief): LivePin {
+  const { facts, companySummary } = brief;
+  const detail = [
+    facts.domain,
+    facts.team && "Team · " + facts.team,
+    facts.location && "Role location · " + facts.location,
+    facts.source,
+    !companySummary && facts.overview,
+  ];
+  return {
+    kind: "company",
+    title: facts.job.company,
+    detail: detail.filter(Boolean).join("\n"),
+    answer: companySummary,
   };
 }
 

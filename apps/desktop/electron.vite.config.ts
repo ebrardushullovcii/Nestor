@@ -109,6 +109,10 @@ const workspaceAliases = {
     currentDir,
     "../../packages/ai-providers/src/assistant-model-route.ts",
   ),
+  "@nestor/ai-providers/local-cli": path.resolve(
+    currentDir,
+    "../../packages/ai-providers/src/live-assistant/local-cli-entry.ts",
+  ),
   "@nestor/ai-providers/model-catalog": path.resolve(
     currentDir,
     "../../packages/ai-providers/src/model-catalog-entry.ts",

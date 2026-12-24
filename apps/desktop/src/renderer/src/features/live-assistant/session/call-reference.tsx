@@ -1,14 +1,13 @@
 import { type ReactNode, useState } from "react";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import type { LiveInterviewBrief } from "@nestor/contracts";
-import { InterviewBrief } from "../prep/job-brief";
-import { JOB_SECTIONS, type JobSection } from "../prep/job-sections";
+import { JobPanel } from "../prep/job-brief";
 import { CALL_TAB, CALL_TABS } from "../shell/call-styles";
 
-type Section = "live" | JobSection;
-const SECTIONS: { value: Section; label: string; ariaLabel?: string }[] = [
+type Section = "live" | "job";
+const SECTIONS: { value: Section; label: string }[] = [
   { value: "live", label: "Transcript" },
-  ...JOB_SECTIONS,
+  { value: "job", label: "The job" },
 ];
 
 /** The transcript, and beside it the job's brief when the call has a job. */
@@ -22,7 +21,7 @@ export function CallReference(props: {
 }) {
   const { brief, context, ready, children, quiet } = props;
   const [selected, select] = useState<Section>();
-  const section = selected ?? (quiet ? "role" : "live");
+  const section = selected ?? (quiet ? "job" : "live");
   if (!brief?.facts.job.id) return children;
   return (
     <>
@@ -43,12 +42,7 @@ export function CallReference(props: {
           // Someone who started using the brief stays on it when speech starts.
           onFocusCapture={() => select(section)}
         >
-          <InterviewBrief
-            context={context}
-            panel={section}
-            brief={brief}
-            ready={ready}
-          />
+          <JobPanel context={context} brief={brief} ready={ready} />
         </div>
       )}
     </>

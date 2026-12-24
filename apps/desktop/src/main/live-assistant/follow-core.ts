@@ -9,7 +9,7 @@ import type { SessionHotkeys } from "./hotkeys/session-hotkeys";
 import type { MeetingWindow } from "./meeting/meeting-window";
 import type { PopupWindow } from "./popup/popup-window";
 import { finishApplication } from "./transcription/application-audio";
-import { hideWorkspace } from "./window-protection";
+import { hideChanges, hideWorkspace } from "./window-protection";
 
 export interface HostParts {
   readonly broadcast: EventBroadcast;
@@ -35,6 +35,14 @@ function backForNews(popup: PopupWindow) {
     for (const id of news) seen.add(id);
     if (news.length) popup.comeBack();
   };
+}
+
+function callBegan(
+  popup: PopupWindow,
+  { showOnStart }: LiveAssistantSettings["popup"],
+) {
+  hideChanges();
+  if (showOnStart) popup.show();
 }
 
 /** The meeting follows the call and its settings; the core and every window hear about the meeting. */
@@ -89,7 +97,7 @@ export function followCore(
     ) {
       inCall = event.session !== null;
       parts.armHotkeys();
-      if (inCall && settings.popup.showOnStart) parts.popup.show();
+      if (inCall) callBegan(parts.popup, settings.popup);
       if (!inCall) {
         parts.popup.endCall(ending?.closePins);
         parts.broadcast.send({ type: "layer", hidden: false });

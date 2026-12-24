@@ -5,6 +5,7 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { formatDateTime } from "@renderer/lib/format-date";
 import { callDay } from "../review/call-day";
+import { AddRound, ROUNDS } from "./add-round";
 import type { JobNavigation } from "./job-list";
 import {
   NAV_ROW_DETAIL,
@@ -182,22 +183,15 @@ export function PastGroups({
             </span>
             <span className={NAV_ROW_DETAIL}>{job.title}</span>
           </summary>
-          <div className="grid min-w-0 ml-3 border-l border-(--border-subtle) pl-1.5">
+          <div className={ROUNDS}>
             {calls.map((call) => (
               <SavedCall key={call.id} call={call} nav={nav} among={calls} />
             ))}
-            <Button
-              variant="ghost"
-              size="xs"
-              className="justify-start text-primary"
-              onClick={() => nav.add(job)}
-            >
-              + Add round
-            </Button>
+            <AddRound job={job} add={nav.add} />
           </div>
         </details>
       ))}
-      {unlinked.length ? <GroupLabel>Unlinked calls</GroupLabel> : null}
+      {unlinked.length ? <GroupLabel>Calls without a job</GroupLabel> : null}
       {unlinked.map((call) => (
         <SavedCall key={call.id} call={call} nav={nav} among={unlinked} />
       ))}

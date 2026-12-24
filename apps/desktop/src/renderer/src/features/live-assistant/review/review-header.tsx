@@ -1,51 +1,33 @@
-import { LIVE_INTERVIEWS, type LiveSessionRecord } from "@nestor/contracts";
-import { Disclosure } from "@renderer/components/ui/disclosure";
+import { LIVE_INTERVIEWS, type LiveSession } from "@nestor/contracts";
 import { formatDateTime } from "@renderer/lib/format-date";
-import { ReviewActions } from "./review-actions";
 import { LinkCall } from "../prep/link-call";
 
-type HeaderProps = {
-  session: LiveSessionRecord["session"];
-  run: (action: () => Promise<unknown>) => void;
-  onLink: (session: LiveSessionRecord["session"]) => void;
-  onDelete: () => void;
-};
-
-export function ReviewHeader({ session, run, onLink, onDelete }: HeaderProps) {
-  const link = session.endedAt ? (
-    <LinkCall session={session} linked={onLink} />
-  ) : null;
-  return (
-    <header className="grid gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-          <CallType session={session} />
-          {session.job ? link : null}
-        </div>
-        <ReviewActions sessionId={session.id} run={run} onDelete={onDelete} />
-      </div>
-      {session.job ? null : link}
-      {session.context ? (
-        <Disclosure
-          summary="Your notes for this call"
-          className="-ml-2 max-w-[80ch]"
-        >
-          <p className="max-h-60 overflow-y-auto px-2 text-sm whitespace-pre-wrap text-foreground-soft">
-            {session.context}
-          </p>
-        </Disclosure>
-      ) : null}
-    </header>
-  );
+/** How long it was. Of a call that was cut off nobody knows. */
+function length({ startedAt, endedAt, status }: LiveSession) {
+  if (!endedAt || status === "interrupted") return "";
+  const minutes = (Date.parse(endedAt) - Date.parse(startedAt)) / 60_000;
+  return minutes < 1 ? "" : `${Math.round(minutes)} min`;
 }
 
-function CallType({ session }: { session: LiveSessionRecord["session"] }) {
+/** In one line: what kind of call, when, how long, and for which job. */
+export function ReviewHeader(props: {
+  session: LiveSession;
+  onLink: (session: LiveSession) => void;
+}) {
+  const { session } = props;
+  const facts = [
+    LIVE_INTERVIEWS[session.interview ?? "general"],
+    formatDateTime(session.startedAt),
+    length(session),
+  ];
   return (
-    <p className="text-(length:--text-small) text-muted-foreground tabular-nums">
-      {session.status === "interrupted" ? "Cut off" : "Saved"} ·{" "}
-      {formatDateTime(session.startedAt)} ·{" "}
-      {LIVE_INTERVIEWS[session.interview ?? "general"]}
-      {session.job ? " ·" : ""}
-    </p>
+    <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+      <p className="text-(length:--text-small) text-foreground-soft tabular-nums">
+        {facts.filter(Boolean).join(" · ")}
+      </p>
+      {session.endedAt ? (
+        <LinkCall titled session={session} linked={props.onLink} />
+      ) : null}
+    </header>
   );
 }

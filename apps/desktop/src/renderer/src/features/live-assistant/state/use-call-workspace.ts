@@ -1,8 +1,19 @@
-import type { LiveInterviewEntry, LiveSession } from "@nestor/contracts";
+import {
+  LiveSourceDefaults,
+  type LiveInterviewEntry,
+  type LiveJobLink,
+  type LiveSession,
+} from "@nestor/contracts";
 import { useEffect, useMemo, useState } from "react";
 import type { Draft } from "../setup/call-details";
 import { callType } from "../setup/call-type";
-import { entryKey, resolveRound, type RoundEntry } from "../schedule/schedule";
+import {
+  entryKey,
+  isOpen,
+  nearRound,
+  resolveRound,
+  type RoundEntry,
+} from "../schedule/schedule";
 import { onScreen, selectedJob } from "./on-screen";
 import { useInterviews, type Interviews } from "./use-interviews";
 import { useNavigation } from "./use-navigation";
@@ -15,10 +26,7 @@ function initialDraft(entry?: LiveInterviewEntry): Draft {
     context: "",
     job: entry?.job ?? null,
     interview: entry ? callType(entry.round) : "general",
-    resume: false,
-    posting: true,
-    prep: false,
-    summaries: false,
+    ...LiveSourceDefaults(!!entry),
   };
 }
 
@@ -71,8 +79,34 @@ function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
     }));
   }
 
-  return { key, draft, entry, choose, update };
+  /** A new call that is not the chosen round, about this job. */
+  function another(job: LiveJobLink, sources: Partial<Draft>) {
+    setDrafts((old) => ({ ...old, "": { ...old[""], ...sources, job } }));
+  }
+  /** The new call turned out to be this round: its notes go along. */
+  function adopt(round: RoundEntry) {
+    setDrafts(({ "": mine, ...old }) => {
+      const at = entryKey(round);
+      const context = old[at]?.context || mine?.context;
+      return context ? { ...old, [at]: { ...old[at], context } } : old;
+    });
+  }
+
+  return { key, draft, entry, choose, update, another, adopt };
 }
+
+/** The round about now of a job that was just linked, like for one linked during its call. */
+const roundNow = (
+  { entries, now }: Interviews,
+  before: LiveJobLink | null,
+  job: LiveJobLink | null | undefined,
+) =>
+  job && job.id !== before?.id
+    ? nearRound(
+        entries.filter((row) => isOpen(row) && row.job.id === job.id),
+        now,
+      )
+    : undefined;
 
 export function useCallWorkspace(
   session: LiveSession | null,
@@ -82,7 +116,7 @@ export function useCallWorkspace(
   const schedule = useInterviews(historyVersion);
 
   const active = !!session;
-  const { key, draft, entry, choose, update } = useRoundDraft(
+  const { key, draft, entry, choose, update, another, adopt } = useRoundDraft(
     schedule,
     session,
   );
@@ -116,7 +150,11 @@ export function useCallWorkspace(
     showDrawer: navigation.showDrawer,
   };
   const change = (patch: Partial<Draft>) => {
-    if (key && patch.job === null) {
+    const round = active ? undefined : roundNow(schedule, draft.job, patch.job);
+    if (round) return isRound(round);
+    // A scheduled round keeps its job. With another one, or none, it is a new call.
+    if (key && patch.job !== undefined && patch.job?.id !== draft.job?.id) {
+      if (patch.job) another(patch.job, patch);
       open();
       return;
     }
@@ -124,5 +162,9 @@ export function useCallWorkspace(
     select(active ? "prep" : "call");
     update(patch);
   };
-  return { ...navigation, nav, key, draft, entry, change };
+  const isRound = (round: RoundEntry) => {
+    adopt(round);
+    open(round);
+  };
+  return { ...navigation, nav, key, draft, entry, change, isRound };
 }

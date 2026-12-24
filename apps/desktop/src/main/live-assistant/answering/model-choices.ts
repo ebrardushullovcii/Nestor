@@ -8,11 +8,12 @@ import {
   AI_PROVIDER_PRESETS,
   getAiProviderPreset,
   type AiProviderPresetDefinition,
+  type LiveDeveloperSettings,
   type LiveModelChoice,
 } from "@nestor/contracts";
 import { resolveAiProviderCredential } from "../../services/ai-provider-control";
 import { modelCatalog } from "../../services/model-catalog";
-import { proxyActive, proxyChoices } from "./cli-proxy-route";
+import { developerModels } from "./developer-connections";
 import { customEndpoint } from "./model-connection";
 
 const CUSTOM_LIST_MS = 5 * 60_000;
@@ -97,14 +98,16 @@ export const connectedCompanies = () =>
   );
 
 /** Every model the saved keys reach, grouped by maker and newest first within each. */
-export async function liveModelChoices(): Promise<LiveModelChoice[]> {
-  if (proxyActive()) return byMaker(await proxyChoices(process.env));
+export async function liveModelChoices(
+  developer: LiveDeveloperSettings,
+): Promise<LiveModelChoice[]> {
   const catalog = modelCatalog();
   const choices = [
     ...connectedCompanies().flatMap((preset) =>
       catalogChoices(catalog, preset),
     ),
     ...(await customChoices(catalog)),
+    ...(import.meta.env.DEV ? await developerModels(developer) : []),
   ];
   return byMaker(choices);
 }

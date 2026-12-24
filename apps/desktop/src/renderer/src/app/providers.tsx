@@ -5,12 +5,16 @@ import { TooltipProvider } from '../components/ui/tooltip'
 import { appRouter } from './router'
 
 export function AppProviders() {
-  // A clicked interview reminder opens its round; the call popup opens settings.
+  // A clicked interview reminder opens its round; the call popup opens settings, or where to add a CV.
   useEffect(
     () =>
       window.nestor?.liveAssistant?.onOpenRound?.((target) => {
         if ('settings' in target) {
           void appRouter.navigate(`/live-assistant?settings=${target.settings}`)
+          return
+        }
+        if ('cv' in target) {
+          void appRouter.navigate('/job-finder/profile?section=files')
           return
         }
         const round = `${target.jobId}:${target.eventId ?? 'waiting'}`

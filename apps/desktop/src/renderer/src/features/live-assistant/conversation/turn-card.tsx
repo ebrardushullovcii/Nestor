@@ -9,9 +9,11 @@ import { ANSWER_TEXT, ChatReply, ReplyFooter, Stopped } from "./chat-parts";
 import { askedBy, heardLabel, titleOf } from "./asked-by";
 import { CopyMessage } from "./copy-message";
 import { OneLine } from "./cut-text";
+import type { ReactNode } from "react";
 import { useTurnFailure } from "./turn-failure";
 import { TurnQuestion } from "./turn-question";
 import { PinButton } from "./pin-button";
+import { cn } from "@renderer/lib/cn";
 
 function timing(turn: LiveTurn): string | null {
   if (turn.firstTokenMs === null) return null;
@@ -98,6 +100,8 @@ interface TurnProps {
   interviewer: boolean;
   /** Saved call: shows timing, and no actions that ask the model again. */
   review?: boolean;
+  /** In a saved call: the pictures kept with this question. */
+  saved?: ReactNode;
   /** What was asked is already shown above, as part of the conversation. */
   asked?: boolean;
   /** Steps back a little, because a newer answer is below it. */
@@ -169,7 +173,8 @@ function Reply(props: TurnProps & { answer: string }) {
       className={
         older
           ? "opacity-75 transition-opacity group-focus-within/turn:opacity-100 group-hover/turn:opacity-100"
-          : "min-h-19"
+          : // Room for the first lines while it is written.
+            cn(!review && "min-h-19")
       }
     >
       <ChatReply answer={answer} ending={endingOf(turn)}>
@@ -199,7 +204,7 @@ function ChatTurn(props: TurnProps & { answer: string }) {
       data-turn-status={turn.status}
       className="group/turn grid min-w-0 scroll-mt-2 gap-2"
     >
-      {props.asked ? null : <TurnQuestion {...props} />}
+      {props.asked ? props.saved : <TurnQuestion {...props} />}
       {props.answer ? <Reply {...props} /> : <NoAnswer {...props} />}
     </article>
   );

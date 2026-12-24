@@ -1,10 +1,11 @@
 import { Download, Ellipsis, Trash2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
+import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
-import { DeleteButton } from "../shell/delete-button";
+import { SureDialog } from "../shell/delete-button";
 
 function download(file: {
   fileName: string;
@@ -22,8 +23,19 @@ function download(file: {
   URL.revokeObjectURL(url);
 }
 
-/** What few people need. */
-function MoreActions({ exportJson }: { exportJson: () => void }) {
+function MenuItem(props: { act: () => void; children: ReactNode }) {
+  return (
+    <DropdownMenu.Item
+      onSelect={props.act}
+      className="flex h-8 cursor-default items-center gap-2 rounded-(--radius-small) px-2 text-(length:--text-small) outline-none data-highlighted:bg-accent [&>svg]:size-4 [&>svg]:text-muted-foreground"
+    >
+      {props.children}
+    </DropdownMenu.Item>
+  );
+}
+
+/** What few people need, and what can't be taken back. */
+function MoreActions(props: { exportJson: () => void; askDelete: () => void }) {
   return (
     <DropdownMenu.Root modal={false}>
       <HintTip content="More">
@@ -40,26 +52,26 @@ function MoreActions({ exportJson }: { exportJson: () => void }) {
           collisionPadding={8}
           className={cn(POPOVER_SURFACE_CLASS, "static min-w-48 p-1")}
         >
-          <DropdownMenu.Item
-            onSelect={exportJson}
-            className="flex h-8 cursor-default items-center gap-2 rounded-(--radius-small) px-2 text-(length:--text-small) outline-none data-highlighted:bg-accent"
-          >
-            <Download className="size-4 text-muted-foreground" />
-            Export JSON
-          </DropdownMenu.Item>
+          <MenuItem act={props.exportJson}>
+            <Download /> Export JSON
+          </MenuItem>
+          <MenuItem act={props.askDelete}>
+            <Trash2 /> Delete call…
+          </MenuItem>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
 }
 
-/** Delete it, or export it as a file. */
+/** Export it as a file, or delete it. */
 export function ReviewActions(props: {
   sessionId: string;
   onDelete: () => void;
   run: (action: () => Promise<unknown>) => void;
 }) {
   const { run } = props;
+  const [sure, ask] = useState(false);
   const exportAs = (format: "markdown" | "json") =>
     run(() =>
       window.nestor.liveAssistant
@@ -68,10 +80,21 @@ export function ReviewActions(props: {
     );
   return (
     <div className="flex flex-wrap gap-2">
-      <DeleteButton
+      <HintTip content="The whole call as text">
+        <Button size="sm" variant="soft" onClick={() => exportAs("markdown")}>
+          <Download /> Export text
+        </Button>
+      </HintTip>
+      <MoreActions
+        exportJson={() => exportAs("json")}
+        askDelete={() => ask(true)}
+      />
+      <SureDialog
         title="Delete this call?"
-        description="This deletes its transcript, answers and notes for good."
+        description="This deletes its transcript, answers, notes and pictures for good."
         sure="Delete call"
+        open={sure}
+        show={ask}
         act={() =>
           run(() =>
             window.nestor.liveAssistant
@@ -79,15 +102,7 @@ export function ReviewActions(props: {
               .then(props.onDelete),
           )
         }
-      >
-        <Trash2 /> Delete
-      </DeleteButton>
-      <HintTip content="The whole call as text">
-        <Button size="sm" variant="soft" onClick={() => exportAs("markdown")}>
-          <Download /> Export text
-        </Button>
-      </HintTip>
-      <MoreActions exportJson={() => exportAs("json")} />
+      />
     </div>
   );
 }

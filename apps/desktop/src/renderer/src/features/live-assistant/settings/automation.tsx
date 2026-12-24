@@ -1,10 +1,18 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
+import { PictureSettings } from "./picture-settings";
 import {
   AI_REQUESTS,
+  ChoiceSetting,
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
+
+const AFTER_CALL = [
+  { value: "interviews", label: "Interviews" },
+  { value: "every", label: "Every call" },
+  { value: "off", label: "Only when I ask" },
+] as const;
 
 /** What runs without being asked. Everything here also has a button of its own. */
 export function AutomationSettings(props: {
@@ -12,7 +20,9 @@ export function AutomationSettings(props: {
   save: SaveSettings;
 }) {
   const { settings, save } = props;
-  const { interviewTools, autoSummary, autoRoles, autoCompare } = settings;
+  const { interviewTools, afterCall, autoRoles, autoCompare } = settings;
+  const { ownSpeech } = settings;
+  const own = typeof ownSpeech === "object" ? ownSpeech.interviews : ownSpeech;
   return (
     <SettingsSection
       title="Automation"
@@ -20,16 +30,22 @@ export function AutomationSettings(props: {
     >
       <ToggleSetting
         label="Interview reminders"
-        hint="A notification 1 hour and 15 minutes before each interview."
+        hint="Two notifications for each interview: one 1 hour before, one 15 minutes before."
         checked={interviewTools.reminders}
         onChange={(reminders) => save({ interviewTools: { reminders } })}
       />
-      <ToggleSetting
-        label="Summarize after each call"
-        hint="Notes, next steps and feedback on your replies."
+      <ChoiceSetting
+        label="Write up calls"
+        hint={
+          "A summary when the call ends. After interviews also how you answered and what to practice." +
+          (afterCall !== "interviews" || own
+            ? ""
+            : " This needs your own words, so it starts by itself only with “Send what I say” on.")
+        }
         tags={[AI_REQUESTS]}
-        checked={autoSummary}
-        onChange={(value) => save({ autoSummary: value })}
+        value={afterCall}
+        options={AFTER_CALL}
+        onChange={(value) => void save({ afterCall: value })}
       />
       <ToggleSetting
         label="Look up the company’s other roles"
@@ -38,6 +54,7 @@ export function AutomationSettings(props: {
         checked={autoRoles || autoCompare}
         onChange={(value) => save({ autoRoles: value, autoCompare: value })}
       />
+      <PictureSettings keep={settings.keepPictures} save={save} />
     </SettingsSection>
   );
 }

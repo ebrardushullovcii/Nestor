@@ -4,9 +4,11 @@ import { Textarea } from "@renderer/components/ui/textarea";
 import { CopyMessage } from "../conversation/copy-message";
 import { AiAction } from "../shell/ai-action";
 import { failureText } from "../shell/attempt";
+import { SIDE_TITLE } from "./next-round";
 
 /** The follow-up email: written on request, edited here, kept with the call. */
-export function FollowUp({ record }: { record: LiveSessionRecord }) {
+export function FollowUp(props: { record: LiveSessionRecord; ready: boolean }) {
+  const { record } = props;
   const { session, followUp = "" } = record;
   const [text, edit] = useState(followUp);
   const [busy, pending] = useState(false);
@@ -31,9 +33,9 @@ export function FollowUp({ record }: { record: LiveSessionRecord }) {
       .catch(() => fail("Couldn’t save your changes. Copy them first."));
   }
   return (
-    <section aria-label="Follow-up email" className="grid gap-2">
-      <div className="flex min-h-8 items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">Follow-up email</h3>
+    <section aria-label="Follow-up email" className="grid gap-1">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className={SIDE_TITLE}>Follow-up email</h2>
         {text ? <CopyMessage kind="reply" text={text} /> : null}
       </div>
       {text || followUp ? (
@@ -48,8 +50,9 @@ export function FollowUp({ record }: { record: LiveSessionRecord }) {
       ) : null}
       <AiAction
         label="Write a draft"
-        again="Write it again"
-        note="From what was said in the call. Saved here for you to edit and copy. Nestor never sends it."
+        again="Write again"
+        note="From what was said. Nestor never sends it."
+        ready={props.ready}
         pending={busy}
         done={!!text}
         onClick={() => void draft()}

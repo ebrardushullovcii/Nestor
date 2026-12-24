@@ -1,16 +1,14 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
+import type { LiveDeveloperRoute } from "./developer";
 import type { LiveHotkeyConflict } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
 import type { LiveImageInput } from "./attachments";
 import type { LiveAnswerDraft } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
+import type { LiveCvKind, LiveSourceFacts, LiveSources } from "./sources";
 import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";
-import type {
-  LiveAssistantSettings,
-  LiveLocalModel,
-  LiveModelTask,
-} from "./settings";
+import type { LiveAssistantSettings, LiveModelTask } from "./settings";
 import type {
   LiveSession,
   LiveSpeaker,
@@ -29,8 +27,8 @@ export interface LiveAssistantStatus {
     ready: boolean;
     label: string;
     detail: string | null;
-    /** Development only: the local proxy's model answers instead of the saved one. */
-    local?: LiveLocalModel;
+    /** Development only: the tool and model that answer instead of the provider. */
+    local?: LiveDeveloperRoute;
   };
   readonly overrides?: Partial<
     Record<Exclude<LiveModelTask, "chat">, LiveAssistantStatus["answer"]>
@@ -70,14 +68,12 @@ export interface LiveCompaction {
   readonly lines: number;
   readonly turns: number;
 }
-export interface LiveAnswerContext {
+/** `LiveSources`: what the next answer gets. `last`: what the last one had. */
+export interface LiveAnswerContext extends LiveSources {
   readonly includeMySpeech?: boolean;
   readonly compaction?: LiveCompaction | undefined;
   readonly sessionId: string;
-  readonly posting: boolean;
-  readonly resume: boolean;
-  readonly prep: boolean;
-  readonly summaries: boolean;
+  readonly facts: LiveSourceFacts;
   readonly last?: {
     readonly model: string;
     readonly lines: number;
@@ -88,6 +84,9 @@ export interface LiveAnswerContext {
     readonly limit: number;
     readonly earlierLines: boolean;
     readonly earlierTurns: boolean;
+    readonly posting: boolean;
+    readonly cv: LiveCvKind | null;
+    readonly examples: number;
     readonly prep: number;
     readonly summaries: number;
     readonly images: number;

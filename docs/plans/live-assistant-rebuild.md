@@ -94,8 +94,9 @@ Separate file `live-assistant.sqlite` in user data, WAL, `synchronous=NORMAL`,
 
 Cost per transcribed segment is one indexed insert (about 200 bytes), not a
 rewrite of the session. A 2-hour call is roughly 1,500 lines and 100 turns:
-well under 2 MB on disk and no growth in write cost over time. Raw audio and
-image bytes are never stored; turns keep attachment metadata only.
+well under 2 MB on disk and no growth in write cost over time. Raw audio is
+never stored. Turns keep attachment metadata only; pictures sent to the AI are
+files beside the database, kept as long as the person chose.
 
 Status is one field: `active | paused | ended | interrupted`. A session found
 `active` or `paused` when the store opens was cut off by a crash; it becomes

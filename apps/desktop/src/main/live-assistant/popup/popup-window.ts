@@ -3,7 +3,7 @@ import type {
   LivePin,
   LivePinGroup,
   LivePopupCommand,
-  LiveSettingsSection,
+  LiveOpenTarget,
 } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle, WebContents } from "electron";
 import { createRegistry } from "./popup-registry";
@@ -45,21 +45,24 @@ interface PopupDeps {
   readonly onChanged: (now: Windows) => void;
   /** The popup or a pinned note kept crashing and is closed now. */
   readonly gaveUp: () => void;
-  /** Live Assistant's settings in the main window. */
-  readonly openSettings: (section: LiveSettingsSection) => void;
+  /** Live Assistant's settings, or where the CV is added, in the main window. */
+  readonly openWorkspace: (target: LiveOpenTarget) => void;
 }
 
 function popupCommands(
   { entries, layer }: Registry,
   {
     toolbar,
-    openSettings,
-  }: { toolbar: PopupToolbar } & Pick<PopupDeps, "openSettings">,
+    openWorkspace,
+  }: { toolbar: PopupToolbar } & Pick<PopupDeps, "openWorkspace">,
   pins: ReturnType<typeof createPinWindows>,
 ) {
   return (sender: number, command: LivePopupCommand) => {
-    if (typeof command === "object" && "settings" in command)
-      return toolbar.owns(sender) ? openSettings(command.settings) : undefined;
+    if (
+      typeof command === "object" &&
+      ("settings" in command || "cv" in command)
+    )
+      return toolbar.owns(sender) ? openWorkspace(command) : undefined;
     if (typeof command === "object" && "toolbar" in command)
       return toolbar.command(sender, command.toolbar);
     if (command === "read") toolbar.read(sender);

@@ -12,6 +12,7 @@ import {
   type SaveSettings,
 } from "./setting-fields";
 import { modelLabel, useModelChoices } from "../models/model-choices";
+import { providerRoute } from "./answer-route";
 import { AdvancedSettings } from "./advanced-settings";
 import { ModelPicker, useProviderOptions } from "./model-picker";
 import { ModelTest } from "./model-test";
@@ -40,88 +41,72 @@ interface AnswerProps {
   save: SaveSettings;
 }
 
-export function AnswerSettings(props: AnswerProps) {
-  if (import.meta.env.DEV && props.status.answer.label.startsWith("Local CLI"))
-    return <LocalSettings status={props.status} />;
-  return <ProviderSettings {...props} />;
+/** Those the provider does. In a development build other tools can do some. */
+function tasksOf({ answer, overrides }: LiveAssistantStatus) {
+  if (answer.local) return [];
+  return tasks.filter(({ value }) => !overrides?.[value]?.local);
 }
 
-function LocalSettings({ status }: Pick<AnswerProps, "status">) {
-  const service = status.answer.label.includes("CLIProxyAPI")
-    ? "CLIProxyAPI forwards your prompts, selected context and images to the model configured in your local proxy."
-    : "Your signed-in CLI service receives your prompts, selected context and any images you send.";
+/** One model for everything; the rest is only for who wants more than one. */
+export function AnswerSettings(props: AnswerProps) {
+  const { settings, status, save } = props;
+  const chat = LiveModelSettingsSchema.parse(settings.answer);
+  const { choices } = useModelChoices(false, chat.model);
+  const own = tasksOf(status);
+  const others = own.filter(({ value }) => settings.answer[value]).length;
+  const saved = useProviderOptions(null);
+  const route = providerRoute(status);
+  if (!route) return null;
+  // Without a key there is no model to choose; the companies above ask for one.
+  if (!route.ready && chat.providerId !== "custom" && !saved.length)
+    return null;
   return (
     <SettingsSection
-      title={status.answer.label}
+      title="AI model"
       detail={
-        status.answer.detail ??
-        service + " Restart without the override to use your saved provider."
+        own.length
+          ? "Nestor uses this one for everything, unless you choose another for some tasks under Advanced."
+          : "Nestor uses this one for the work after a call."
       }
     >
-      {status.answer.ready ? (
-        <>
-          <ModelTest
-            task="chat"
-            route={status.answer}
-            model={status.answer.label}
-          />
-          <ModelTest
-            task="vision"
-            route={status.answer}
-            model={status.answer.label}
-          />
-        </>
+      <ModelPicker
+        model={chat}
+        connected={route.ready}
+        save={(model) => void save({ answer: model })}
+      >
+        <ModelTest
+          key={JSON.stringify(chat)}
+          task={own.length ? "chat" : "summary"}
+          route={route}
+          model={modelLabel(chat.model, choices)}
+          canAddKey={chat.providerId !== "custom"}
+        />
+      </ModelPicker>
+      {own.length ? (
+        <div className="pt-4">
+          <AdvancedSettings
+            open={others > 0}
+            note={others ? `${others} with their own model` : undefined}
+          >
+            <TaskModels {...props} chat={chat} own={own} />
+          </AdvancedSettings>
+        </div>
       ) : null}
     </SettingsSection>
   );
 }
 
-/** One model for everything; the rest is only for who wants more than one. */
-function ProviderSettings(props: AnswerProps) {
-  const { settings, status, save } = props;
-  const chat = LiveModelSettingsSchema.parse(settings.answer);
-  const { choices } = useModelChoices(false, chat.model);
-  const others = tasks.filter(({ value }) => settings.answer[value]).length;
-  const saved = useProviderOptions(null);
-  // Without a key there is no model to choose; the companies above ask for one.
-  if (!status.answer.ready && chat.providerId !== "custom" && !saved.length)
-    return null;
-  return (
-    <SettingsSection
-      title="AI model"
-      detail="Nestor uses this one for everything, unless you choose another for some tasks under Advanced."
-    >
-      <ModelPicker
-        model={chat}
-        connected={status.answer.ready}
-        save={(model) => void save({ answer: model })}
-      >
-        <ModelTest
-          key={JSON.stringify(chat)}
-          task="chat"
-          route={status.answer}
-          model={modelLabel(chat.model, choices)}
-          canAddKey={chat.providerId !== "custom"}
-        />
-      </ModelPicker>
-      <div className="pt-4">
-        <AdvancedSettings
-          open={others > 0}
-          note={others ? `${others} with their own model` : undefined}
-        >
-          <TaskModels {...props} chat={chat} />
-        </AdvancedSettings>
-      </div>
-    </SettingsSection>
-  );
-}
-
-function TaskModels(props: AnswerProps & { chat: LiveModelSettings }) {
-  const { status, save, chat } = props;
+function TaskModels(
+  props: AnswerProps & {
+    chat: LiveModelSettings;
+    own: ReturnType<typeof tasksOf>;
+  },
+) {
+  const { status, save, chat, own } = props;
   const { answer } = props.settings;
   // Opens on what they set themselves.
   const [task, setTask] = useState<Task>(
-    () => tasks.find(({ value }) => answer[value])?.value ?? "technical",
+    () => own.find(({ value }) => answer[value])?.value ?? "technical",
   );
   const { choices } = useModelChoices(false, chat.model);
   const override = answer[task];
@@ -142,7 +127,7 @@ function TaskModels(props: AnswerProps & { chat: LiveModelSettings }) {
       <div className="overflow-x-auto pb-2">
         <SegmentedControl
           label="Model task"
-          options={tasks}
+          options={own}
           value={task}
           onValueChange={setTask}
           className="min-w-max"

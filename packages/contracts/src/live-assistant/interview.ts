@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { LiveJobLink } from "./session";
+import { LiveSourcesSchema } from "./sources";
 
 export const LiveInterviewSchema = z.enum([
   "general",
@@ -52,6 +53,8 @@ export const LivePrepareSchema = z.discriminatedUnion("action", [
     action: z.literal("ask"),
     context,
     question: z.string().trim().min(1).max(2000),
+    /** Left out: the posting only. */
+    sources: LiveSourcesSchema.optional(),
   }),
   selection.extend({
     action: z.literal("openings"),
@@ -133,10 +136,11 @@ export const LiveSettingsSectionSchema = z.enum([
 ]);
 export type LiveSettingsSection = z.infer<typeof LiveSettingsSectionSchema>;
 
-/** Opens one schedule round, as a clicked interview reminder asks, or a page of the settings. */
+/** Opens one schedule round, as a clicked interview reminder asks, a page of the settings, or where the CV is added. */
 export type LiveOpenTarget =
   | { jobId: number; eventId: number | null }
-  | { settings: LiveSettingsSection };
+  | { settings: LiveSettingsSection }
+  | { cv: true };
 
 /** Stable identity shared by the schedule and saved round completion. */
 export function LiveInterviewKey(
