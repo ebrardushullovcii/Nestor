@@ -50,17 +50,18 @@ function restingPlace(pane: HTMLElement, id: string | undefined) {
   return { end, target: Math.max(0, target), offset, resting: true };
 }
 
-/** Its answer goes on below the pane, for who has it in front of them. */
-function goesOn(pane: HTMLElement, id: string | undefined) {
+/** What is below the pane of the answer in front of them: more of it, or only its buttons. */
+function restOf(pane: HTMLElement, id: string | undefined) {
   const turn =
     id && pane.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(id)}"]`);
-  if (!turn) return false;
+  if (!turn) return null;
   // Once it is written, only its buttons may be out of view.
   const spare =
     turn.dataset.turnStatus === "streaming" ? MARGIN : MARGIN + NEAR;
   const { top, height, bottom } = pane.getBoundingClientRect();
   const own = turn.getBoundingClientRect();
-  return own.top < top + height / 2 && own.bottom > bottom + spare;
+  if (own.top >= top + height / 2 || own.bottom <= bottom) return null;
+  return own.bottom > bottom + spare ? "words" : "buttons";
 }
 
 /** Its next part. The last lines stay, so the eye finds its place. */
@@ -92,20 +93,24 @@ function roomForSign(pane: HTMLElement) {
   return edge - end;
 }
 
-/** Lines cut by an edge fade out; a question resting at the top keeps its box sharp. */
+/**
+ * Lines cut by an edge fade out; a question resting at the top keeps its box
+ * sharp, and so does the last line of an answer with only its buttons below.
+ */
 function paintEdges(
   pane: HTMLElement,
   place: ReturnType<typeof restingPlace>,
   id: string | undefined,
 ) {
-  const more = goesOn(pane, id);
+  const rest = restOf(pane, id);
+  const more = rest === "words";
   const at = pane.scrollTop;
   const resting = place.resting && Math.abs(at - place.target) < 2;
   const top = at > MARGIN && !resting;
   const bottom = place.end - at > MARGIN;
-  const fade = (cut: boolean) => (cut ? "20px" : "0px");
+  const fade = (cut: boolean, length = 20) => (cut ? length + "px" : "0px");
   pane.style.setProperty("--fade-top", fade(top));
-  pane.style.setProperty("--fade-bottom", fade(bottom && !more));
+  pane.style.setProperty("--fade-bottom", fade(bottom && !more, rest ? 4 : 20));
   pane.style.setProperty("--below", more ? roomForSign(pane) + "px" : "0px");
   // A mask takes a lot of graphics memory, also where it hides nothing.
   pane.toggleAttribute("data-fades", top || bottom || more);
