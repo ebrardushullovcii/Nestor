@@ -49,7 +49,7 @@ export function ProviderDialog() {
         "overflow-hidden *:data-[slot=dialog-body]:-mx-5 *:data-[slot=dialog-body]:scroll-edge-shadow *:data-[slot=dialog-body]:pr-3 *:data-[slot=dialog-body]:pl-5",
         ready
           ? // The smallest popup gives the note's room to the list: they have a key.
-            "[--scroll-edge-inset:0rem] popup-short:[&>:first-child_p]:hidden"
+            "[--scroll-edge-inset:0rem] [@media(max-height:460px)]:[&>:first-child_p]:hidden"
           : "grid-rows-[auto_minmax(0,1fr)] pb-0 [--scroll-edge-inset:1.25rem] *:data-[slot=dialog-body]:pb-5",
       )}
     >

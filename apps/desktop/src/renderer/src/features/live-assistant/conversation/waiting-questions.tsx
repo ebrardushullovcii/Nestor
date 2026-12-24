@@ -32,7 +32,7 @@ export function WaitingQuestions(props: {
     <div
       ref={props.box}
       style={{ maxHeight: rooms.one.opened }}
-      className="-mr-2 flex min-w-0 min-h-11 flex-col gap-2 overflow-y-auto *:shrink-0 overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:gap-1 popup-short:after:-mt-1 popup-short:[overflow-anchor:none] popup-picking:hidden"
+      className="-mr-2 flex min-w-0 min-h-11 flex-col gap-2 overflow-y-auto *:shrink-0 overscroll-contain empty:hidden has-data-grown:max-h-none! scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:gap-1 popup-short:after:-mt-1 popup-short:[overflow-anchor:none] popup-picking:hidden"
     >
       {saying ? (
         <CurrentQuestion room={waits.length ? rooms.newest : rooms.one} />
@@ -58,7 +58,7 @@ export function useWaiting(shown: ReturnType<typeof useShownTurns>) {
   const { editing, held, before } = inUse;
   const [waits, passed] = useMemo(() => {
     const stays = ({ id, passed: over }: LiveSuggestion) =>
-      !over || [editing, held, before].includes(id);
+      !over || id === editing || id === before || !!held?.ids.includes(id);
     const list = suggestions ?? [];
     return [list.filter(stays), list.filter((entry) => !stays(entry))];
   }, [suggestions, editing, held, before]);
