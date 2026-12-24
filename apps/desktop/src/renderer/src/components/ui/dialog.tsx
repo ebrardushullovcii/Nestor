@@ -31,7 +31,7 @@ const GROUNDS = {
   fill: {
     scrim: "grid-rows-1 own-edge:right-px own-edge:bottom-px",
     panel:
-      "h-full max-h-none max-w-none content-start grid-rows-[auto_minmax(0,auto)_auto] gap-3 shadow-none own-edge:border-(--control-border) [-webkit-app-region:no-drag] [&_h2]:flex-1 [&_h2]:[-webkit-app-region:drag]",
+      "h-full max-h-none max-w-none content-start grid-rows-[auto_minmax(0,auto)_auto] gap-3 shadow-none own-edge:border-(--control-border)! [-webkit-app-region:no-drag] [&_h2]:flex-1 [&_h2]:[-webkit-app-region:drag]",
   },
 };
 /** What every dialog below it stands on. */
