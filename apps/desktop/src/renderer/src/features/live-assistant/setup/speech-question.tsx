@@ -17,14 +17,15 @@ const pressed = (act: () => void) => (event: MouseEvent) => {
 };
 
 /**
- * Asked once after the update that made one choice of it. Who had the check of
- * unclear sentences off is asked about that first, on its own. Who had the same
- * choice for every call keeps it and is only asked that. Until they are
- * through, all of it stays as it was.
+ * Asked before a call until they answer, after the update that made one choice
+ * of it. Who had the check of unclear sentences off is asked about that first,
+ * on its own. Who had the same choice for every call keeps it and is only asked
+ * that. Until they are through, all of it stays as it was, also after "Not now".
  */
 export function SpeechQuestion(props: {
   earlier: LiveEarlierSpeech;
   close: () => void;
+  notNow: () => void;
   answer: (send: boolean) => void;
 }) {
   const { earlier, answer } = props;
@@ -44,7 +45,6 @@ export function SpeechQuestion(props: {
           ? "Send what you say to your AI?"
           : "Let your AI check unclear sentences?"
       }
-      closeLabel="Ask me next time"
       // Else a double click on what opened it closes it again.
       ignoreOutside
       onClose={props.close}
@@ -74,7 +74,7 @@ export function SpeechQuestion(props: {
             {sentUntilNow(earlier)}.
           </p>
           <p className="text-xs text-foreground-soft">
-            Not now? Close this. Nothing changes, and Nestor asks next time.
+            Not sure? Close this. Nothing changes, and Nestor asks next time.
           </p>
         </div>
       ) : (
@@ -86,7 +86,7 @@ export function SpeechQuestion(props: {
           </p>
           {/* On the left, away from the answers that follow. */}
           <div className="flex gap-2">
-            <Button variant="outline" onClick={props.close}>
+            <Button variant="outline" onClick={pressed(props.notNow)}>
               Not now
             </Button>
             <Button

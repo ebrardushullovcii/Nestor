@@ -48,6 +48,7 @@ function BeforeCall({ settings, call }: FormProps & { call: Call }) {
     <SpeechQuestion
       earlier={ownSpeech}
       close={close}
+      notNow={() => call.run()}
       answer={(send) => call.run({ ownSpeech: send })}
     />
   ) : (

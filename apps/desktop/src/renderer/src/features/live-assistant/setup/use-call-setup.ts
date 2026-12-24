@@ -88,7 +88,7 @@ export function useStart(props: FormProps) {
     asking,
     ask,
     error,
-    run: (agreed: LiveAssistantSettingsPatch) => void run(agreed),
+    run: (agreed?: LiveAssistantSettingsPatch) => void run(agreed),
     start,
   };
 }
