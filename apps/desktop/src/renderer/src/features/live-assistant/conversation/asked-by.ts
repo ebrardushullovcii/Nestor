@@ -9,6 +9,14 @@ export const hasInterviewer = (
   session: Pick<LiveSession, "interview" | "job"> | null | undefined,
 ) => !!session?.job || (session?.interview ?? "general") !== "general";
 
+/** What the other side is called while no name is known, the same all through a call. */
+export const otherSide = (interviewer: boolean) =>
+  interviewer ? "Interviewer" : "Them";
+
+/** Before their words in a review. */
+export const theySaid = (name: string | undefined, interviewer: boolean) =>
+  (name ?? (interviewer ? otherSide(true) : "They")) + " said";
+
 /** On a card or an answer: they went on after the one before it. */
 export const ADDED = "added to the last question";
 
@@ -18,7 +26,7 @@ export function heardLabel(
   interviewer: boolean,
 ) {
   if (from?.speakerName) return from.speakerName + " asked";
-  return interviewer ? "Interviewer asked" : "Heard in the call";
+  return interviewer ? otherSide(true) + " asked" : "Heard in the call";
 }
 
 /** The words this turn answers, as the transcript has them. */

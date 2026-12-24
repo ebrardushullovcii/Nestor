@@ -16,11 +16,10 @@ function inputLevel(frame: Int16Array) {
   return Math.min(1, peak / 8192);
 }
 
-function noSignal(speaker: LiveSpeaker) {
-  return speaker === "me"
-    ? "No microphone signal. Check the headset mute button and selected input."
-    : "No call audio signal. Play sound in the selected source and try again.";
-}
+const HEARD_NOTHING: Record<LiveSpeaker, string> = {
+  me: "Nestor heard nothing. Check that your microphone isn’t muted and try again.",
+  them: "Nestor heard nothing. Play a video and try again.",
+};
 
 function sampleResult(text: string, latencyMs: number): AudioTestProgress {
   return {
@@ -28,7 +27,7 @@ function sampleResult(text: string, latencyMs: number): AudioTestProgress {
     error: !text,
     message: text
       ? "“" + text + "” · Transcribed in " + latencyMs + " ms"
-      : "No speech recognized. Check the source and try again.",
+      : "Nestor heard sound, but nobody speaking. Try again.",
   };
 }
 
@@ -68,14 +67,7 @@ export function sampleAudio(
   let size = 0;
   let stopped = false;
   let processing = false;
-  const timer = setTimeout(
-    () =>
-      fail(
-        "No audio received. Check permission and the selected source.",
-        "silent",
-      ),
-    12000,
-  );
+  const timer = setTimeout(() => fail(HEARD_NOTHING[speaker], "silent"), 12000);
   function fail(message: string, unheard?: AudioTestProgress["unheard"]) {
     if (stopped) return;
     stop();
@@ -85,7 +77,7 @@ export function sampleAudio(
     // A live device can deliver pure digital silence when hardware-muted.
     // Skip a potentially expensive cold model start only for an all-zero test.
     if (!samples.some((sample) => sample !== 0))
-      return fail(noSignal(speaker), "silent");
+      return fail(HEARD_NOTHING[speaker], "silent");
     release();
     clearTimeout(timer);
     processing = true;

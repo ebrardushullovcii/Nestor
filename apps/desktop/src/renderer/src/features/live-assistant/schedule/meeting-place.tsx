@@ -3,8 +3,15 @@ import { Video } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 
-/** Opens the meeting in the default browser; nothing for a place in words. The page itself says where. */
-export function JoinMeeting({ place }: { place: string | null }) {
+/** The place is a link to a meeting, and not a place in words. */
+export const isOnline = (place: string | null) =>
+  !!LiveMeetingPlace(place)?.url;
+
+/**
+ * Opens the meeting in the default browser; nothing for a place in words. The
+ * page itself says where. It starts no call, so the button that does stands by it.
+ */
+export function OpenMeeting({ place }: { place: string | null }) {
   const [failed, setFailed] = useState(false);
   const meeting = LiveMeetingPlace(place);
   if (!meeting?.url) return null;
@@ -23,7 +30,7 @@ export function JoinMeeting({ place }: { place: string | null }) {
       }}
     >
       <Video />
-      {failed ? "Couldn’t open it. Retry" : "Join"}
+      {failed ? "Couldn’t open it. Retry" : "Open meeting"}
     </Button>
   );
 }

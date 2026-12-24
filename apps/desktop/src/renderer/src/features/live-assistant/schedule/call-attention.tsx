@@ -23,9 +23,9 @@ export function CallAttention(props: {
   if (!props.calls.length) return null;
   const calls = props.calls.map(({ call }) => call);
   return (
-    <section aria-labelledby="calls-to-finish" className="grid min-w-0 gap-2">
-      <h2 id="calls-to-finish" className="text-sm leading-5 font-semibold">
-        Calls to finish
+    <section aria-labelledby="after-your-calls" className="grid min-w-0 gap-2">
+      <h2 id="after-your-calls" className="text-sm leading-5 font-semibold">
+        After your calls
       </h2>
       <div className="surface-panel-shell grid min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">
         {props.calls.map(({ call, need }) => (

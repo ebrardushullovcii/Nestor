@@ -17,6 +17,7 @@ import {
 } from "@renderer/components/ui/select";
 import { SettingsSection, ToggleSetting } from "../settings/setting-fields";
 import { JobPicker } from "../prep/job-picker";
+import { useHistory } from "../review/use-history";
 import { CallNotes } from "./call-notes";
 
 export interface Draft {
@@ -32,10 +33,12 @@ export interface Draft {
 type DetailProps = {
   entry: LiveInterviewEntry | undefined;
   history: (job: LiveJobLink) => void;
+  historyVersion: number;
   draft: Draft;
   change: (patch: Partial<Draft>) => void;
 };
-export function CallDetails({ draft, change, entry, history }: DetailProps) {
+export function CallDetails(props: DetailProps) {
+  const { draft, change, entry, history, historyVersion } = props;
   const { job, title, context } = draft;
   const notes = (
     <CallNotes
@@ -45,14 +48,7 @@ export function CallDetails({ draft, change, entry, history }: DetailProps) {
     />
   );
   return (
-    <SettingsSection
-      title="Call details"
-      detail={
-        job
-          ? null
-          : "Add notes or link a job for tailored answers. Both are optional."
-      }
-    >
+    <SettingsSection title="Call details">
       <div className="grid gap-4">
         <JobPicker
           job={job}
@@ -72,6 +68,7 @@ export function CallDetails({ draft, change, entry, history }: DetailProps) {
             job={job}
             entry={entry?.job.id === job.id ? entry : undefined}
             history={history}
+            historyVersion={historyVersion}
           />
         ) : null}
         <Field>
@@ -98,18 +95,24 @@ function JobActions({
   entry,
   job,
   history,
+  historyVersion,
 }: {
   entry: LiveInterviewEntry | undefined;
   job: LiveJobLink;
   history: (job: LiveJobLink) => void;
+  historyVersion: number;
 }) {
+  const past = useHistory({ job, historyVersion }, "").sessions?.length;
+  if (!past && !entry) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" onClick={() => history(job)}>
-        Past calls
-      </Button>
+      {past ? (
+        <Button size="sm" variant="outline" onClick={() => history(job)}>
+          Past calls
+        </Button>
+      ) : null}
       {entry ? (
-        <Button asChild size="sm" variant="ghost">
+        <Button asChild size="sm" variant="outline">
           <Link to={"/job-finder/applications?jobId=" + job.id}>
             View application
           </Link>

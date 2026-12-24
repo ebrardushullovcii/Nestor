@@ -141,7 +141,7 @@ export function AskBox() {
       </InputGroup>
       <div className="@container flex min-w-0 items-center gap-1">
         <AttachedSummary images={images} onRemove={remove} />
-        <ModelSwitch main />
+        <ModelSwitch />
         <AnswerContext />
       </div>
     </form>

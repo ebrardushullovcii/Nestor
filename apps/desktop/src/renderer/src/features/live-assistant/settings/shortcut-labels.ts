@@ -100,13 +100,12 @@ export function shortcutInput(text: string) {
 export function shortcutKeys(
   combo: string,
   platform = desktopPlatform(),
-  style: "caps" | "names" | "hint" = "caps",
+  style: "caps" | "hint" = "caps",
 ) {
   return shortcutInput(combo)
     .split("+")
     .map((key) => {
       const name = keyName(key, platform);
-      if (style === "names") return name;
       const symbol =
         symbols.get(name) ??
         (platform === "darwin" ? macSymbols.get(name) : undefined);
@@ -115,9 +114,14 @@ export function shortcutKeys(
     });
 }
 
-export function editableShortcut(combo: string) {
-  return shortcutKeys(combo, desktopPlatform(), "names").join("+");
-}
+const mac = () => desktopPlatform() === "darwin";
+
+/** As the system writes it: “⌥⇧A” on a Mac, “Alt+Shift+A” elsewhere. */
+export const shortcutText = (combo: string) =>
+  shortcutKeys(combo).join(mac() ? "" : "+");
+
+/** In letters, because a Mac keyboard can’t type its symbols. */
+export const shortcutExample = () => (mac() ? "Option" : "Alt") + "+Shift+A";
 
 export function shortcutHint(label: string, combo: string | null | undefined) {
   return combo
@@ -141,5 +145,5 @@ export function shortcutConflict(reason: LiveHotkeyConflict["reason"]) {
   if (reason === "duplicate") return "Already used by another action.";
   if (reason === "system") return "macOS uses this shortcut.";
   if (reason === "in_use") return "Another app uses this shortcut.";
-  return "Invalid shortcut. Try " + editableShortcut("Alt+Shift+A") + ".";
+  return "Invalid shortcut. Try " + shortcutExample() + ".";
 }

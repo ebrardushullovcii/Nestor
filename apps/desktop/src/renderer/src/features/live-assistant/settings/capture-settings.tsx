@@ -1,7 +1,9 @@
 import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
+  LivePrivacyPage,
 } from "@nestor/contracts";
+import { useState } from "react";
 import {
   SettingsSection,
   TextSetting,
@@ -26,12 +28,15 @@ export function AudioSources({
   save: SaveSettings;
 }) {
   const { capture } = settings;
+  const [tested, setTested] = useState<LivePrivacyPage | null>(null);
+  const access = (page: LivePrivacyPage) =>
+    page === tested ? null : <PrivacyAccess page={page} />;
   return (
     <>
       <ToggleSetting
         label="Your microphone"
         hint="Writes down what you say."
-        footer={<PrivacyAccess page="microphone" />}
+        footer={access("microphone")}
         checked={capture.microphone}
         onChange={(microphone) => save({ capture: { microphone } })}
       />
@@ -45,7 +50,7 @@ export function AudioSources({
             ? "Only " + capture.application.label + " is heard."
             : "Every app on this computer is heard. Pause music and videos first."
         }
-        footer={<PrivacyAccess page="screen" />}
+        footer={access("screen")}
         checked={capture.systemAudio}
         onChange={(systemAudio) => save({ capture: { systemAudio } })}
       />
@@ -53,7 +58,11 @@ export function AudioSources({
         <CallApplications capture={capture} save={save} />
       ) : null}
       {canTest ? (
-        <AudioTest key={JSON.stringify(capture)} settings={settings} />
+        <AudioTest
+          key={JSON.stringify(capture)}
+          settings={settings}
+          names={setTested}
+        />
       ) : null}
     </>
   );

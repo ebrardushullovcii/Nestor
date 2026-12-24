@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { editableShortcut } from "../settings/shortcut-labels";
+import { shortcutText } from "../settings/shortcut-labels";
 import { Problem, useAttempt } from "../shell/attempt";
 import { useLiveValue } from "../state/live-store";
 
@@ -42,10 +42,10 @@ export function ShortcutNotice() {
         <Problem text={problem} />
         {many
           ? taken.length + " shortcuts are used by other apps."
-          : editableShortcut(first.accelerator) + " is used by another app."}
+          : shortcutText(first.accelerator) + " is used by another app."}
       </span>
       <Button size="xs" variant="outline" onClick={change}>
-        {many ? "Change them" : "Use " + editableShortcut(first.alternative)}
+        {many ? "Change them" : "Use " + shortcutText(first.alternative)}
       </Button>
       <HintTip content="Leave as it is">
         <Button

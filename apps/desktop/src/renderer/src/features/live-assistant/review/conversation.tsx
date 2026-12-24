@@ -8,7 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@renderer/components/ui/select";
-import { hasInterviewer, heardLine } from "../conversation/asked-by";
+import { hasInterviewer, heardLine, otherSide } from "../conversation/asked-by";
 import { TranscriptList } from "../session/transcript-list";
 import { TurnCard } from "../conversation/turn-card";
 import { CallTimeline } from "./call-timeline";
@@ -96,7 +96,11 @@ export function Conversation({ record }: { record: LiveSessionRecord }) {
       </div>
       {view === "all" ? <CallTimeline record={record} /> : null}
       {view === "said" ? (
-        <TranscriptList lines={lines} empty="Nothing was transcribed." />
+        <TranscriptList
+          lines={lines}
+          other={otherSide(hasInterviewer(record.session))}
+          empty="Nothing was transcribed."
+        />
       ) : null}
       {view === "answers" ? <Answers record={record} /> : null}
     </div>

@@ -77,15 +77,17 @@ function ReviewTabs(props: {
   const [tab, select] = useState<(typeof TABS)[number]>("Summary");
   return (
     <>
-      <SegmentedControl
-        label="Review sections"
-        value={tab}
-        onValueChange={select}
-        variant="tabs"
-        className={`${CALL_TABS} -mr-2 -ml-4 w-[calc(100%+1.5rem)]`}
-        segmentClassName={CALL_TAB}
-        options={TABS.map((value) => ({ value, label: value }))}
-      />
+      <div className={WIDTH}>
+        <SegmentedControl
+          label="Review sections"
+          value={tab}
+          onValueChange={select}
+          variant="tabs"
+          className={`${CALL_TABS} px-0`}
+          segmentClassName={CALL_TAB}
+          options={TABS.map((value) => ({ value, label: value }))}
+        />
+      </div>
       {/* Kept mounted, so an unsaved draft survives a look at the conversation. */}
       <div hidden={tab !== "Summary"} className={WIDTH}>
         <div className="grid gap-6">

@@ -7,7 +7,7 @@ import {
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
-import { AdvancedSettings, turnedOn } from "./advanced-settings";
+import { AdvancedSettings } from "./advanced-settings";
 import { PrivacyAccess } from "./privacy-access";
 import { BrowserExtension } from "../meeting/browser-extension";
 import { extensionState, useExtension } from "../meeting/use-extension";
@@ -84,13 +84,7 @@ function AdvancedQuestions({
   const { questions, interviewTools } = settings;
   const missing = connected ? [] : [needs("the browser extension")];
   return (
-    <AdvancedSettings
-      note={turnedOn([
-        interviewTools.closingQuestions,
-        questions.meetingChat,
-        questions.cropPresentation,
-      ])}
-    >
+    <AdvancedSettings>
       <ToggleSetting
         label="Questions to ask them"
         hint="Suggests two when they ask if you have any questions."

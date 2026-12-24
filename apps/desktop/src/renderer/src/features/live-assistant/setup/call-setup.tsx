@@ -39,18 +39,17 @@ export function SetupAudio({
 }: SetupProps & { save: SaveSettings }) {
   const { ready } = status.transcription;
   return (
-    <SettingsSection
-      title="Audio"
-      detail={
-        ready
+    <SettingsSection title="Audio">
+      {/* Below the line, so it meets the one of the card beside it. */}
+      <p className="pb-2 text-sm text-muted-foreground">
+        {ready
           ? "Nothing is heard until you start the call or run a test."
-          : "Download the speech model to transcribe the call. Without it you can still type questions."
-      }
-    >
+          : "Download the speech model to transcribe the call. Without it you can still type questions."}
+      </p>
       {ready ? (
         <AudioSources settings={settings} save={save} canTest />
       ) : (
-        <SpeechModel ready={false} short />
+        <SpeechModel ready={false} />
       )}
     </SettingsSection>
   );

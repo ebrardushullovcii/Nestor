@@ -6,7 +6,7 @@ import type {
 } from "@nestor/contracts";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
@@ -132,6 +132,8 @@ type Props = ReturnType<typeof useModelChoices> & {
   actions: ReturnType<typeof useModelActions>;
   open: boolean;
   setOpen: (open: boolean) => void;
+  /** What opens it, in place of the current model's name. */
+  children?: ReactNode;
 };
 
 /** The models of every connected company, and the effort for the chosen one. */
@@ -155,11 +157,15 @@ export function ModelMenu(props: Props) {
   };
   return (
     <Popover.Root open={props.open} onOpenChange={props.setOpen}>
-      <Trigger
-        label={label}
-        effort={ready && reasoning ? current.reasoningEffort : null}
-        note={notice?.note}
-      />
+      {props.children ? (
+        <Popover.Trigger asChild>{props.children}</Popover.Trigger>
+      ) : (
+        <Trigger
+          label={label}
+          effort={ready && reasoning ? current.reasoningEffort : null}
+          note={notice?.note}
+        />
+      )}
       <Popover.Portal>
         <Popover.Content
           data-slot="model-switch"

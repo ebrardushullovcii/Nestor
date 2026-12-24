@@ -18,9 +18,9 @@ const pressed = (act: () => void) => (event: MouseEvent) => {
 
 /**
  * Asked once after the update that made one choice of it. Who had the check of
- * unclear sentences off reads about that first, on its own: there is nothing
- * to choose there. Who had the same choice for every call keeps it and only
- * reads that. Until they are through, all of it stays as it was.
+ * unclear sentences off is asked about that first, on its own. Who had the same
+ * choice for every call keeps it and is only asked that. Until they are
+ * through, all of it stays as it was.
  */
 export function SpeechQuestion(props: {
   earlier: LiveEarlierSpeech;
@@ -29,27 +29,27 @@ export function SpeechQuestion(props: {
 }) {
   const { earlier, answer } = props;
   const { interviews, general } = earlier;
-  const [told, tell] = useState(earlier.checkUnclear);
+  const [allowed, allow] = useState(earlier.checkUnclear);
   const question = useRef<HTMLDivElement>(null);
   // The button that led here is gone; the keyboard stays in the dialog.
   useEffect(() => {
-    if (told) question.current?.focus();
-  }, [told]);
+    if (allowed) question.current?.focus();
+  }, [allowed]);
   return (
     <Dialog
       open
       size="sm"
       title={
-        told
+        allowed
           ? "Send what you say to your AI?"
-          : "Your AI now checks unclear sentences"
+          : "Let your AI check unclear sentences?"
       }
       closeLabel="Ask me next time"
       // Else a double click on what opened it closes it again.
       ignoreOutside
       onClose={props.close}
       footer={
-        told ? (
+        allowed ? (
           <>
             <Button variant="outline" onClick={pressed(() => answer(false))}>
               Don’t send it
@@ -61,7 +61,7 @@ export function SpeechQuestion(props: {
         ) : null
       }
     >
-      {told ? (
+      {allowed ? (
         <div
           key="question"
           ref={question}
@@ -73,33 +73,33 @@ export function SpeechQuestion(props: {
             answers fit what you already said. Until now:{" "}
             {sentUntilNow(earlier)}.
           </p>
-          <Later />
+          <p className="text-xs text-foreground-soft">
+            Not now? Close this. Nothing changes, and Nestor asks next time.
+          </p>
         </div>
       ) : (
-        <div key="notice" className="grid gap-3 text-sm leading-6">
+        <div key="check" className="grid gap-4 text-sm leading-6">
           <p>
             When it isn’t clear whether they asked something, your AI provider
-            gets those sentences and decides. This was off for you. From your
-            next call it is always on, except in Manual mode.
+            gets those sentences and decides. That goes for every call, except
+            in Manual mode. Until now it was off for you.
           </p>
-          <Later />
           {/* On the left, away from the answers that follow. */}
-          <Button
-            className="justify-self-start"
-            onClick={pressed(() =>
-              interviews === general ? answer(general) : tell(true),
-            )}
-          >
-            Continue
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={props.close}>
+              Not now
+            </Button>
+            <Button
+              variant="outline"
+              onClick={pressed(() =>
+                interviews === general ? answer(general) : allow(true),
+              )}
+            >
+              Allow
+            </Button>
+          </div>
         </div>
       )}
     </Dialog>
   );
 }
-
-const Later = () => (
-  <p className="text-xs text-foreground-soft">
-    Not now? Close this. Nothing changes, and Nestor asks next time.
-  </p>
-);

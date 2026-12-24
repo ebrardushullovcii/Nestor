@@ -1,6 +1,6 @@
 import {
   ANSWER_NOW,
-  editableShortcut,
+  shortcutText,
   shortcutConflict,
   shortcutInput,
 } from "./shortcut-labels";
@@ -57,12 +57,12 @@ export function HotkeySettings(props: {
                     void props.onSave({ [action]: conflict.alternative })
                   }
                 >
-                  Use {editableShortcut(conflict.alternative)}
+                  Use {shortcutText(conflict.alternative)}
                 </Button>
               ) : null
             }
             placeholder="Off"
-            value={editableShortcut(props.hotkeys[action] ?? "")}
+            value={shortcutText(props.hotkeys[action] ?? "")}
             onSave={(value) =>
               props.onSave({ [action]: shortcutInput(value) || null })
             }

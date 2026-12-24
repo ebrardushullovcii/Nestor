@@ -5,7 +5,7 @@ import { useSetupNeeded } from "../settings/setup-needed";
 import { callType } from "../setup/call-type";
 import { StartButton } from "../setup/start-button";
 import type { JobNavigation } from "../sidebar/job-list";
-import { JoinMeeting } from "./meeting-place";
+import { isOnline, OpenMeeting } from "./meeting-place";
 
 const MINUTE = 60_000;
 /** From here on the call itself matters more than preparing for it. */
@@ -27,20 +27,20 @@ function timeLeft(minutes: number) {
   return `in ${days} ${days === 1 ? "day" : "days"}`;
 }
 
-/** The one thing to look at before a call: who, when, and what to press. */
-export function NextInterview(props: {
+type NextProps = {
   entry: LiveInterviewEntry;
   now: number;
   nav: JobNavigation;
   /** Below another one: only the first has the filled button, once all is set up. */
   second: boolean;
-}) {
-  const { entry, now, nav, second } = props;
+};
+
+/** The one thing to look at before a call: who, when, and what to press. */
+export function NextInterview(props: NextProps) {
+  const { entry, now } = props;
   const { job, round, dueAt, place } = entry;
   const start = dueAt ? Date.parse(dueAt) : now;
-  const calling = start - now <= SOON_MINUTES * MINUTE && !nav.active;
-  const needed = useSetupNeeded(callType(round));
-  const lead = second || needed ? "outline" : "primary";
+  const soon = start - now <= SOON_MINUTES * MINUTE;
   return (
     <section
       aria-label={start <= now ? "Interview happening now" : "Next interview"}
@@ -64,23 +64,37 @@ export function NextInterview(props: {
             .join(" · ")}
         </p>
       </div>
-      <div className="flex flex-wrap gap-2">
-        {calling ? (
-          <StartButton
-            needed={needed}
-            second={second}
-            start={() => nav.begin(entry)}
-          />
-        ) : null}
-        <Button
-          size="sm"
-          variant={calling ? "outline" : lead}
-          onClick={() => nav.open(entry)}
-        >
-          Prepare
-        </Button>
-        <JoinMeeting place={place} />
-      </div>
+      <NextActions {...props} soon={soon} />
     </section>
+  );
+}
+
+/** What matters most now stands first and is filled. */
+function NextActions(props: NextProps & { soon: boolean }) {
+  const { entry, nav, second, soon } = props;
+  const needed = useSetupNeeded(callType(entry.round));
+  // Opening the meeting isn’t enough: Nestor only listens once the call starts.
+  const starts = !nav.active && (soon || isOnline(entry.place));
+  const calling = starts && soon;
+  const start = starts ? (
+    <StartButton
+      needed={needed}
+      second={second || !soon}
+      start={() => nav.begin(entry)}
+    />
+  ) : null;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {calling ? start : null}
+      <Button
+        size="sm"
+        variant={calling || second || needed ? "outline" : "primary"}
+        onClick={() => nav.open(entry)}
+      >
+        Prepare
+      </Button>
+      {calling ? null : start}
+      <OpenMeeting place={entry.place} />
+    </div>
   );
 }

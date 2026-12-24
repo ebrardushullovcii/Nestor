@@ -1,7 +1,7 @@
 import { LIVE_NO_MODEL, type LiveInterview } from "@nestor/contracts";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
-import { openModelMenu } from "../models/model-switch";
+import { ChooseModel } from "../models/model-switch";
 import { openKeyWindow } from "../models/provider-dialog";
 import { KEPT_OUT } from "../session/hearing";
 import { useLiveValue } from "../state/live-store";
@@ -97,8 +97,7 @@ function StepButton(
 ) {
   const { step, sound, lead, ask } = props;
   const openSettings = useOpenSettings();
-  // The menu below the question box: not there before a call, and not for the
-  // model that only technical calls have.
+  // The list sets the model for everything, not one that only technical calls have.
   const own = useLiveValue((view) => view.status.answer.ready);
   if (step === "sound")
     return sound && ask ? (
@@ -111,12 +110,12 @@ function StepButton(
         <LicenceWord />
       </>
     );
-  const choose = ask || own ? () => openSettings("model") : openModelMenu;
+  if (step === "model" && !own) return <ChooseModel lead={lead} />;
   return (
     <Button
       size="sm"
       variant={lead ? "primary" : "outline"}
-      onClick={step === "model" ? choose : openKeyWindow}
+      onClick={step === "model" ? () => openSettings("model") : openKeyWindow}
     >
       {step === "model" ? "Choose a model" : "Set up an AI"}
     </Button>
