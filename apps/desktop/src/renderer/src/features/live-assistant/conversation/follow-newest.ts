@@ -72,11 +72,15 @@ function paintEdges(
   const more = goesOn(pane, id);
   const at = pane.scrollTop;
   const resting = place.resting && Math.abs(at - place.target) < 2;
+  const top = at > MARGIN && !resting;
+  const bottom = place.end - at > MARGIN;
   const fade = (cut: boolean) => (cut ? "20px" : "0px");
-  pane.style.setProperty("--fade-top", fade(at > MARGIN && !resting));
-  pane.style.setProperty("--fade-bottom", fade(place.end - at > MARGIN));
+  pane.style.setProperty("--fade-top", fade(top));
+  pane.style.setProperty("--fade-bottom", fade(bottom));
   // The sign that there is more never stands on words.
   pane.style.setProperty("--sign", more ? "28px" : "0px");
+  // A mask takes a lot of graphics memory, also where it hides nothing.
+  pane.toggleAttribute("data-fades", top || bottom || more);
   return more;
 }
 

@@ -54,6 +54,7 @@ export function CurrentQuestion(props: { room: QuestionRoom }) {
   return (
     <HeardQuestion
       waiting
+      onlyAnswer
       // A reason it couldn't go out has to be read.
       room={problem ? { ...props.room, form: "card" } : props.room}
       label={
@@ -64,7 +65,7 @@ export function CurrentQuestion(props: { room: QuestionRoom }) {
       text={question.text}
     >
       <Problem text={problem} />
-      <div className="flex shrink-0 pt-1.5 group-data-brief/heard:pt-0 popup-short:pt-0">
+      <div className="ml-auto flex shrink-0 pt-1.5 group-data-brief/heard:pt-0 group-data-beside/heard:pt-0 popup-short:pt-0">
         <AnswerButton
           shortcut={shortcut}
           onClick={() =>

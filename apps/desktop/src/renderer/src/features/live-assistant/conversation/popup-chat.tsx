@@ -58,7 +58,7 @@ function AnswerList(props: {
           ref={list}
           aria-label="Questions and answers"
           // Lines leaving the pane fade instead of being sliced.
-          className="[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--sign,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--sign,0px)))]"
+          className="data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--sign,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--sign,0px)))]"
         >
           <MessageScrollerContent
             // A log, but never read aloud on its own: the other side of the call could hear it.
@@ -101,6 +101,8 @@ function AnswerList(props: {
 
 const NOT_HEARING =
   "Nestor isn’t listening. You can still type a question or add a screenshot.";
+const MIC_ONLY =
+  "Only your microphone is on, so Nestor can’t hear their questions. You can type one.";
 const ASKS = "Their questions appear here, each with an Answer button.";
 const EMPTY = {
   automatic: "Answers appear here by themselves when they ask something.",
@@ -111,16 +113,18 @@ const EMPTY = {
 /** An empty chat: what will appear. What has to be set up first stands above it. */
 function EmptyChat() {
   const mode = useLiveValue((view) => view.settings.questions.mode);
-  const deaf = useLiveValue(callStatus) === "Audio off";
+  const status = useLiveValue(callStatus) ?? "";
+  const { systemAudio } = useLiveValue((view) => view.settings.capture) ?? {};
   const hears = useLiveValue(hearsThem);
   const ready = useLiveValue(canAnswer);
-  // What the notice above says is not heard can't appear here either.
-  if (!mode || !ready || !(deaf || hears)) return null;
-  return (
-    <p className="text-sm text-muted-foreground">
-      {deaf ? NOT_HEARING : EMPTY[mode]}
-    </p>
-  );
+  if (!mode || !ready) return null;
+  const line = ["Audio off", "Paused"].includes(status)
+    ? NOT_HEARING
+    : !systemAudio
+      ? MIC_ONLY
+      : // What the notice above says is not heard can't appear here either.
+        hears && EMPTY[mode];
+  return line ? <p className="text-sm text-muted-foreground">{line}</p> : null;
 }
 
 export function AnswerChat(props: {

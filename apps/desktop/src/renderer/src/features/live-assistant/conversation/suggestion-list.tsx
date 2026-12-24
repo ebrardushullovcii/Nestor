@@ -19,6 +19,8 @@ const inUseProps = (hold: (on: boolean) => void) => ({
 export function useQuestionInUse(list: readonly LiveSuggestion[] = []) {
   const [editing, setEditing] = useState<string>();
   const [held, hold] = useState<string>();
+  // Once answered or dismissed, it can't report that the pointer left it.
+  if (held && !list.some(({ id }) => id === held)) hold(undefined);
   const newest = list.find(({ passed }) => !passed)?.id;
   const [seen, see] = useState({ newest, before: newest });
   // Below the newest, so a press meant for it never hits that.

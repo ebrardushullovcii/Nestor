@@ -65,6 +65,8 @@ type Question = {
    * `group-data-brief/heard:hidden` waits too.
    */
   room?: QuestionRoom;
+  /** Only "Answer" follows: over two lines it stands beside them where both fit. */
+  onlyAnswer?: boolean;
   /** Buttons at the end of the label's row. */
   aside?: ReactNode;
   children?: ReactNode;
@@ -93,7 +95,7 @@ function Line(props: { question: Question; row: boolean; open: () => void }) {
         variant="ghost"
         aria-expanded={false}
         className={cn(
-          "-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 text-foreground popup-small:px-1.5 hover:bg-primary/10 active:bg-primary/10",
+          "-ml-2 min-w-0 flex-1 group-data-beside/heard:basis-72 justify-start px-2 text-sm *:min-w-0 text-foreground popup-small:px-1.5 hover:bg-primary/10 active:bg-primary/10",
           waiting ? "font-semibold popup-small:h-auto" : "h-auto font-normal",
           !row && "h-auto",
           (!row || !waiting) && "py-0.5",
@@ -173,6 +175,12 @@ function LabelRow(props: {
   );
 }
 
+/** How its text and buttons stand together, for the styles of both. */
+const looksOf = (form: QuestionRoom["form"], onlyAnswer?: boolean) => ({
+  "data-brief": form === "row" || undefined,
+  "data-beside": (form === "lines" && onlyAnswer) || undefined,
+});
+
 /**
  * A question from the call: a tinted box on the left, across the full width, so
  * it is neither the person's own bubble nor the answer below it. Quiet once it
@@ -193,8 +201,8 @@ export function HeardQuestion(props: Question) {
         className="w-full max-w-full"
       >
         <BubbleContent
-          data-brief={row || undefined}
-          className="group/heard grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft data-brief:flex data-brief:items-center data-brief:gap-2 popup-short:pt-0.5"
+          {...looksOf(form, props.onlyAnswer)}
+          className="group/heard grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft data-brief:flex data-brief:items-center data-brief:gap-2 data-beside:flex data-beside:flex-wrap data-beside:items-center data-beside:gap-2 popup-short:gap-y-0.5 popup-short:pt-0.5"
         >
           {line ? (
             <Line question={props} row={row} open={() => setOpen(true)} />
