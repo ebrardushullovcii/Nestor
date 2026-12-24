@@ -135,7 +135,7 @@ export function ProviderList() {
   if (!state.providers && state.unread)
     return (
       <div className="grid justify-items-start gap-2">
-        <Problem text={"Couldn’t load the providers. " + state.unread} />
+        <Problem text={"Couldn’t load the companies. " + state.unread} />
         <Button size="compact" variant="outline" onClick={state.read}>
           Try again
         </Button>
@@ -144,7 +144,7 @@ export function ProviderList() {
   if (!state.providers)
     return (
       <LoadingNote className="text-xs text-muted-foreground">
-        Loading providers…
+        Loading companies…
       </LoadingNote>
     );
   const { providers } = state;
