@@ -6,6 +6,8 @@ import {
   AiReasoningEffortSchema,
   getAiProviderPreset,
 } from "../ai-settings";
+import { LiveDeveloperSettingsSchema } from "./developer";
+import { LiveKeepPicturesSchema } from "./pictures";
 
 /** What a hotkey (or a popup button) can do during a session. */
 export const LiveHotkeyActionSchema = z.enum([
@@ -221,12 +223,18 @@ const InterviewToolsSchema = z.object({
   reminders: z.boolean().default(true),
 });
 
+/** Which calls get a summary, and interviews a review of the answers, by themselves. */
+export const LiveAfterCallSchema = z.enum(["interviews", "every", "off"]);
+export type LiveAfterCall = z.infer<typeof LiveAfterCallSchema>;
+
 export const LiveAssistantSettingsSchema = z.object({
   /** The one-time disclosure: audio transcribed here, text sent to the AI provider. */
   acknowledgedAt: IsoDateTimeSchema.nullable().default(null),
   /** When this computer was first asked for the call's sound or a picture of it. A Mac doesn't tell "refused" from "never asked". */
   soundAskedAt: IsoDateTimeSchema.nullable().default(null),
-  autoSummary: z.boolean().default(false),
+  afterCall: LiveAfterCallSchema.default("interviews"),
+  keepPictures: LiveKeepPicturesSchema.default("week"),
+  developer: LiveDeveloperSettingsSchema.default({}),
   interviewTools: InterviewToolsSchema.default({}),
   /** Live answers can also use what the person says themselves. */
   ownSpeech: z.union([z.boolean(), EarlierSpeechSchema]).default(true),
@@ -245,7 +253,9 @@ export const LiveAssistantSettingsPatchSchema = z
   .object({
     acknowledgedAt: IsoDateTimeSchema.nullable(),
     soundAskedAt: IsoDateTimeSchema.nullable(),
-    autoSummary: z.boolean(),
+    afterCall: LiveAfterCallSchema,
+    keepPictures: LiveKeepPicturesSchema,
+    developer: LiveDeveloperSettingsSchema.partial(),
     interviewTools: InterviewToolsSchema.partial(),
     ownSpeech: z.boolean(),
     autoRoles: z.boolean(),

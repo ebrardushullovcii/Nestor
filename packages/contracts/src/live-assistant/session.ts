@@ -2,6 +2,8 @@ import type { LiveSightProblem } from "./events";
 import type { LiveInterview } from "./interview";
 import { z } from "zod";
 import type { LiveAttachmentSchema, LiveFile } from "./attachments";
+import type { LiveCallReview } from "./call-review";
+import type { LiveCallPicture } from "./pictures";
 
 /**
  * What Live Assistant records. Main creates every one of these, so they are
@@ -135,6 +137,10 @@ export interface LiveSessionRecord {
   /** The follow-up email, as last edited. */
   readonly followUp?: string;
   readonly summary?: { text: string; error: string | null; pending: boolean };
+  /** How the person answered, question by question. */
+  readonly review?: LiveCallReview & { error: string | null; pending: boolean };
+  /** Pictures sent during the call, oldest first, also those whose file is gone. */
+  readonly pictures?: readonly LiveCallPicture[];
   readonly session: LiveSession;
   readonly lines: readonly LiveTranscriptLine[];
   readonly turns: readonly LiveTurn[];

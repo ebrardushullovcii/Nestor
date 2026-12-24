@@ -18,6 +18,7 @@ import {
   type LiveStartSessionInput,
   type LiveTurn,
   type LiveCoachingBridge,
+  type LiveSourcesPatch,
   type LiveAnswerAction,
 } from "@nestor/contracts";
 import { interviewCoach } from "./prep/call-coach";
@@ -52,6 +53,8 @@ export interface LiveAssistant
     input: Parameters<LiveCoachingBridge["markPart"]>[0],
   ) => void;
   readonly compactContext: () => void;
+  /** Changes what the running call's next answers know. */
+  readonly setSources: (patch: LiveSourcesPatch) => void;
   readonly editSpeaker: (
     input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
   ) => void;
@@ -188,9 +191,11 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       hotkeyConflicts = conflicts;
       emitStatus();
     },
+    setSources: (patch) => session.context.setSources(patch),
     endSession: endCall(session, pipelines, () => {
       stopCall("ended");
-      return settings.autoSummary ? summaries.start : undefined;
+      // Which calls, and the review beside it, are decided in one place.
+      return settings.afterCall === "every" ? summaries.start : undefined;
     }),
     ...callActions(pipelines, { services, session }, deps),
     shutdown() {

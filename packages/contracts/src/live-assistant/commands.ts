@@ -1,3 +1,6 @@
+import type { LiveDeveloperBridge } from "./developer";
+import type { LivePictureBridge } from "./pictures";
+import type { LiveSourcesPatch } from "./sources";
 import type { LiveCoachingBridge } from "./coaching";
 import type { LiveMeetingTabAction, LiveMeetingWindow } from "./meeting";
 import type { LiveHistoryQuery, LiveOverview } from "./history";
@@ -97,6 +100,8 @@ export const LiveEndSessionSchema = z.object({
 export const LiveLinkJobSchema = z.object({
   sessionId: NonEmptyStringSchema,
   jobId: z.number().int().positive().nullable(),
+  /** The scheduled interview it was, when known (`LiveInterviewKey`). */
+  roundKey: z.string().max(100).optional(),
 });
 export type LiveLinkJob = z.infer<typeof LiveLinkJobSchema>;
 
@@ -114,6 +119,7 @@ export const LiveStartSessionInputSchema = z.object({
   includePosting: z.boolean().default(true),
   includePrep: z.boolean().default(false),
   includeSummaries: z.boolean().default(false),
+  includeExamples: z.boolean().default(false),
   title: z.string().trim().max(200).default(""),
   context: z.string().trim().max(LIVE_CONTEXT_LIMIT).default(""),
 });
@@ -184,7 +190,14 @@ export interface LiveExportResult {
 
 /** `window.nestor.liveAssistant`: the only way a window reaches Live Assistant. */
 export interface DesktopLiveAssistantBridge
-  extends LiveDiagnosticBridge, LiveCoachingBridge, LiveSoundBridge {
+  extends
+    LiveDiagnosticBridge,
+    LiveCoachingBridge,
+    LiveSoundBridge,
+    LivePictureBridge,
+    LiveDeveloperBridge {
+  /** Changes what the running call's next answers know. */
+  setSources(input: LiveSourcesPatch): Promise<void>;
   suggestionPicture(input: LiveSuggestionPictureInput): Promise<void>;
   /** Takes a screenshot and puts it in the chat box. Nothing is sent. */
   addScreenshot(): Promise<void>;
@@ -220,6 +233,8 @@ export interface DesktopLiveAssistantBridge
     input: LiveJobSearch,
   ): Promise<{ rows: LiveJobLink[]; nextCursor: string | null }>;
   summarize(sessionId: string): Promise<void>;
+  /** Reviews the person's answers in a finished interview. */
+  reviewAnswers(sessionId: string): Promise<void>;
   getState(): Promise<LiveAssistantState>;
   onEvent(listener: (event: LiveAssistantEvent) => void): () => void;
   updateSettings(

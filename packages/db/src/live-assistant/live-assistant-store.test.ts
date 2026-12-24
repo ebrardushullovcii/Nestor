@@ -122,7 +122,7 @@ describe("createLiveAssistantStore", () => {
     const settings = first.readSettings();
     first.writeSettings({
       ...settings,
-      autoSummary: true,
+      afterCall: "every",
       autoRoles: false,
       autoCompare: true,
       questions: { ...settings.questions, mode: "manual" },
@@ -132,7 +132,7 @@ describe("createLiveAssistantStore", () => {
 
     const second = createLiveAssistantStore({ filePath });
     expect(second.readSettings()).toMatchObject({
-      autoSummary: true,
+      afterCall: "every",
       autoRoles: false,
       autoCompare: true,
       questions: { mode: "manual" },

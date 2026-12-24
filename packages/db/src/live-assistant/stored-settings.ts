@@ -19,6 +19,9 @@ export function storedSettings(
   // read any more what the person chose.
   if (!raw || lost.has("questions")) settings.questions.screenQuestions = false;
   const checked = !lost.has("questions") && checkedUnclear(raw?.questions);
+  // The earlier switch was for every call. It started off, so off chose nothing.
+  if (raw?.autoSummary === true && !("afterCall" in raw))
+    settings.afterCall = "every";
   return { ...settings, ownSpeech: raw ? ownSpeech(raw, checked) : false };
 }
 
@@ -45,6 +48,7 @@ export function savedSettings(settings: LiveAssistantSettings): string {
   if (!rest.acknowledgedAt) speechContext.interviews = false;
   return JSON.stringify({
     ...rest,
+    autoSummary: rest.afterCall === "every",
     speechContext,
     questions: checkUnclear ? questions : { ...questions, checkUnclear: "off" },
   });

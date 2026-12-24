@@ -1,6 +1,7 @@
 import type {
   LiveAnswerContext,
   LiveSession,
+  LiveSourcesPatch,
   LiveStartSessionInputSchema,
 } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
@@ -18,13 +19,18 @@ function memory(label: string, values: readonly object[]) {
 type Job = ReturnType<ResolveJob> | undefined;
 type Includes = Pick<
   typeof LiveStartSessionInputSchema._output,
-  "includePosting" | "includeResume" | "includePrep" | "includeSummaries"
+  | "includePosting"
+  | "includeResume"
+  | "includePrep"
+  | "includeExamples"
+  | "includeSummaries"
 >;
 /** What answers get of a job unless the person chooses otherwise. */
 const POSTING: Includes = {
   includePosting: true,
   includeResume: false,
   includePrep: false,
+  includeExamples: false,
   includeSummaries: false,
 };
 /** Prep for this very call always counts; prep for a job is a choice. */
@@ -32,6 +38,7 @@ const included = (job: Job, input: Includes, ownPrep: boolean) => ({
   posting: !!job && input.includePosting,
   resume: !!job && input.includeResume,
   prep: job ? input.includePrep : ownPrep,
+  examples: input.includeExamples,
   summaries: !!job && input.includeSummaries,
 });
 
@@ -87,6 +94,17 @@ export function createAnswerContext(
         ...use(sessionId, job, input),
       });
       compaction.configure(!includeSpeech());
+    },
+    setSources(patch: LiveSourcesPatch) {
+      if (!snapshot) throw new Error("Start a call first.");
+      publish({
+        ...snapshot,
+        posting: patch.posting ?? snapshot.posting,
+        resume: patch.resume ?? snapshot.resume,
+        prep: patch.prep ?? snapshot.prep,
+        examples: patch.examples ?? snapshot.examples,
+        summaries: patch.summaries ?? snapshot.summaries,
+      });
     },
     /** The running call got another job, or none. */
     link(session: LiveSession, job: Job) {

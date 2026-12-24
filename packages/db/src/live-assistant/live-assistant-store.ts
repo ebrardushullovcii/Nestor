@@ -23,6 +23,8 @@ import { historyQuery, previousSummaries } from "./history";
 import { contextBatch, tailQuery } from "./context-batch";
 import { interviewReview, lookupSession } from "./call-reflections";
 import { callPrep, prepChat } from "./prep-chat";
+import { callPictures } from "./call-pictures";
+import { callReviews } from "./call-reviews";
 import { callOverview } from "./call-overview";
 import { forgetBackup } from "./backup";
 import { prepareStatements, SESSION_SELECT } from "./statements";
@@ -36,6 +38,8 @@ import { waitingWrites } from "./waiting-writes";
  */
 export interface LiveAssistantStore {
   readonly interviews: ReturnType<typeof interviewReview>;
+  readonly reviews: ReturnType<typeof callReviews>;
+  readonly pictures: ReturnType<typeof callPictures>;
   readonly previousSummaries: ReturnType<typeof previousSummaries>;
   readonly contextBatch: ReturnType<typeof contextBatch>;
   readonly prepChat: ReturnType<typeof prepChat>;
@@ -155,8 +159,12 @@ export function createLiveAssistantStore(
   const interviews = interviewReview(database);
   const getSession = lookupSession(q.getSession);
   const prep = prepChat(database);
+  const reviews = callReviews(database);
+  const pictures = callPictures(database);
   return {
     interviews,
+    reviews,
+    pictures,
     previousSummaries: previousSummaries(database),
     prepChat: prep,
     overview: callOverview(database, SESSION_SELECT),
@@ -175,13 +183,16 @@ export function createLiveAssistantStore(
       return readTogether(database, () => {
         const session = getSession(id);
         if (!session) return null;
+        const review = reviews.read(id);
         return {
           ...readSummary(q.summary.get(id)),
+          ...(review ? { review: { ...review, pending: false } } : {}),
           ...interviews.afterwards(id),
           session,
           lines: rows(q.allLines, id).map(toLine),
           turns: rows(q.allTurns, id).map(toTurn),
           notes: rows(q.allNotes, id).map(toNote),
+          pictures: pictures.ofCall(id),
         };
       });
     },

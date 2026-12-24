@@ -12,7 +12,7 @@ export function AutomationSettings(props: {
   save: SaveSettings;
 }) {
   const { settings, save } = props;
-  const { interviewTools, autoSummary, autoRoles, autoCompare } = settings;
+  const { interviewTools, afterCall, autoRoles, autoCompare } = settings;
   return (
     <SettingsSection
       title="Automation"
@@ -28,8 +28,10 @@ export function AutomationSettings(props: {
         label="Summarize after each call"
         hint="Notes, next steps and feedback on your replies."
         tags={[AI_REQUESTS]}
-        checked={autoSummary}
-        onChange={(value) => save({ autoSummary: value })}
+        checked={afterCall === "every"}
+        onChange={(value) =>
+          save({ afterCall: value ? "every" : "interviews" })
+        }
       />
       <ToggleSetting
         label="Look up the company’s other roles"

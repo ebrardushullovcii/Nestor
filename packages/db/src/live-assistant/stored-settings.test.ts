@@ -86,7 +86,7 @@ test("what was chosen per kind of call holds until they answer, here and in an o
   const none = { interviews: false, general: false };
   const usual = { interviews: false, general: true };
   // Before the first call nobody agreed to it, so an older one doesn't send it.
-  save({ autoSummary: false });
+  save({ keepPictures: "week" });
   expect(stored().speechContext).toEqual(usual);
   expect(reopened().ownSpeech).toBe(true);
 
@@ -99,7 +99,7 @@ test("what was chosen per kind of call holds until they answer, here and in an o
 
   // Saving something else changes none of it, for either version.
   expect(from(usual, "off")).toEqual({ ...usual, checkUnclear: false });
-  save({ autoSummary: true });
+  save({ afterCall: "every" });
   expect(reopened().ownSpeech).toEqual({ ...usual, checkUnclear: false });
   expect(stored()).toMatchObject({
     speechContext: usual,
@@ -114,7 +114,7 @@ test("what was chosen per kind of call holds until they answer, here and in an o
 function beforeNewest() {
   reopened();
   const old = new DatabaseSync(filePath);
-  old.exec("ALTER TABLE turns DROP COLUMN files");
+  old.exec("DROP TABLE call_reviews; DROP TABLE call_pictures");
   const newest = versionOf(old);
   old.exec(`PRAGMA user_version = ${newest - 1}`);
   old.close();
@@ -163,12 +163,12 @@ test("it opens and updates when no copy can be made", () => {
 test("an update that stops half-way leaves the file as it was", () => {
   const newest = beforeNewest();
   // Two steps behind, and the second of them can't be done.
-  edit("ALTER TABLE prep_turns DROP COLUMN stopped");
-  edit("ALTER TABLE turns ADD COLUMN files TEXT");
-  edit(`PRAGMA user_version = ${newest - 2}`);
-  expect(reopened).toThrow("files");
-  expect(storedVersion()).toBe(newest - 2);
   edit("ALTER TABLE turns DROP COLUMN files");
+  edit("CREATE TABLE call_pictures (id TEXT)");
+  edit(`PRAGMA user_version = ${newest - 2}`);
+  expect(reopened).toThrow("call_pictures");
+  expect(storedVersion()).toBe(newest - 2);
+  edit("DROP TABLE call_pictures");
   reopened();
   expect(storedVersion()).toBe(newest);
 });

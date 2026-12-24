@@ -25,6 +25,7 @@ import {
   LivePinSchema,
   LivePopupCommandSchema,
   LiveSendSuggestionInputSchema,
+  LiveSourcesPatchSchema,
   LiveStartSessionInputSchema,
   JobIdSchema,
   NonEmptyStringSchema,
@@ -42,6 +43,8 @@ import { explainInChat } from "./popup/popup-problem";
 import { meetingRoutes } from "./meeting/meeting-routes";
 import { readFile } from "./answering/read-file";
 import { testModel } from "./answering/test-model";
+import { developerRoutes } from "./answering/developer-routes";
+import { pictureRoutes } from "./review/picture-routes";
 import { providerRoutes } from "./answering/provider-keys";
 import { listInterviews, searchJobs } from "./job-context-port";
 import { openMeeting, readLink } from "./web-links";
@@ -78,6 +81,8 @@ const HANDLERS: Record<Routed, Handler> = {
     await host.core.answerAction(LiveAnswerActionSchema.parse(input));
   },
   ...meetingRoutes,
+  ...pictureRoutes,
+  ...developerRoutes,
   testModel: (host, input) =>
     testModel(
       LiveModelTaskSchema.parse(input),
@@ -132,6 +137,10 @@ const HANDLERS: Record<Routed, Handler> = {
     readSentApplication(JobIdSchema.parse(input)),
   summarize: (host, input) =>
     host.core.summarize(NonEmptyStringSchema.parse(input)),
+  reviewAnswers: (host, input) =>
+    host.core.reviewAnswers(NonEmptyStringSchema.parse(input)),
+  setSources: (host, input) =>
+    host.core.setSources(LiveSourcesPatchSchema.parse(input)),
   getState: (host) => ({
     ...host.core.getState(),
     meeting: host.meeting.state(),

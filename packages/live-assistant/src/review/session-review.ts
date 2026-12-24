@@ -20,6 +20,7 @@ import { exportSession } from "./session-export";
 export interface SessionReview {
   readonly linkJob: (input: LiveLinkJob) => void;
   readonly summarize: (sessionId: string) => void;
+  readonly reviewAnswers: (sessionId: string) => void;
   readonly completedRounds: () => Set<string>;
   readonly overview: () => LiveOverview;
   readonly listSessions: (query?: LiveHistoryQuery) => LiveSession[];
@@ -60,6 +61,9 @@ export function createSessionReview(
     listSessions: (query) => services.store.listSessions(query),
     getSession: summaries.read,
     summarize: summaries.start,
+    reviewAnswers() {
+      throw new Error("The review of answers is not built yet.");
+    },
     linkJob(input) {
       const { sessionId, jobId } = LiveLinkJobSchema.parse(input);
       const session = services.store.getSession(sessionId);

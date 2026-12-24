@@ -78,6 +78,7 @@ export interface LiveAnswerContext {
   readonly resume: boolean;
   readonly prep: boolean;
   readonly summaries: boolean;
+  readonly examples: boolean;
   readonly last?: {
     readonly model: string;
     readonly lines: number;
