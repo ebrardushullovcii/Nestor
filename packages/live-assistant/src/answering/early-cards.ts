@@ -24,9 +24,7 @@ interface Deps {
 /** After this long in a phrase that is still open they have gone on. */
 const PAUSE_MS = 1000;
 
-/** A question of its own, which may have come from Manual without a card. */
-const waits = (topic: Topic | null): topic is Topic =>
-  !!topic && (!!topic.card || (!topic.sent && !!topic.since));
+const waits = (topic: Topic | null): topic is Topic => !!topic?.card;
 
 /**
  * The question shown at their first pause, before it is certain they are done.

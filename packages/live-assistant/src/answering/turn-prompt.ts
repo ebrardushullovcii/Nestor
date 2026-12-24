@@ -139,6 +139,7 @@ export function requestAnswer(
     history: CallHistory;
     signal: AbortSignal;
     onText: AnswerRequest["onText"];
+    again: () => boolean;
   },
 ) {
   return answerFitting(
@@ -148,7 +149,8 @@ export function requestAnswer(
         ...promptFor(services, run, { ...io, share }),
         signal: io.signal,
         onText: io.onText,
+        again: io.again,
       }),
-    io.signal,
+    io,
   );
 }

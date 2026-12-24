@@ -9,6 +9,7 @@ import {
   announcesShare,
   demands,
   fallbackIntent,
+  isSmallTalk,
   plainRequest,
   reacts,
   type Intent,
@@ -106,20 +107,29 @@ function checking(
     "speech" | "timeoutMs" | "sessionId"
   >,
 ) {
-  /** The newest words that were found to ask for nothing. */
-  let nothing: readonly string[] = [];
+  /** The newest words that ask for nothing: the model said so, or it couldn't and this is a guess. */
+  let nothing: readonly { text: string; guessed: boolean }[] = [];
   return {
     check: async ({ speech, signal }: Pick<Said, "speech" | "signal">) => {
       const { text } = speech;
       const timeoutMs = soundsLikeRequest(text) ? ASKED_CHECK_MS : CHECK_MS;
       const of = { ...around(speech), speech, timeoutMs };
-      const input = { ...of, sessionId: sessionId() };
+      let guessed = false;
+      // It failed or took too long, so the person still sees them.
+      const fallback = () => {
+        guessed = true;
+        return of.fallback();
+      };
+      const input = { ...of, fallback, sessionId: sessionId() };
       const intent = await classify(model(), input, signal);
-      if (intent.kind === "ignore" && !signal.aborted)
-        nothing = [text, ...nothing].slice(0, 3);
+      if (intent.kind === "ignore")
+        nothing = [{ text, guessed }, ...nothing].slice(0, 3);
       return intent;
     },
-    tells: ({ text }: Utterance) => nothing.includes(text) || reacts(text),
+    tells: ({ text }: Utterance) => {
+      const known = nothing.find((one) => one.text === text);
+      return isSmallTalk(text) || (known ? !known.guessed : reacts(text));
+    },
   };
 }
 

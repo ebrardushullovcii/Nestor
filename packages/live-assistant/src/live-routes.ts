@@ -71,14 +71,14 @@ type Call = () => Pick<SessionController, "current" | "epoch">;
  * request again by itself: not while a Pause lasts that came after it.
  */
 function untilPause(model: LiveAnswerModel, call: Call): LiveAnswerModel {
+  const { current, epoch } = call();
+  // From when it is asked for, so also for the shorter request that follows.
+  const began = epoch();
+  const goesOn = () => epoch() === began || current()?.status === "active";
   return {
     ...model,
-    answer(request) {
-      const { current, epoch } = call();
-      const began = epoch();
-      const again = () => epoch() === began || current()?.status === "active";
-      return model.answer({ ...request, again });
-    },
+    answer: ({ again = () => true, ...request }) =>
+      model.answer({ ...request, again: () => goesOn() && again() }),
   };
 }
 

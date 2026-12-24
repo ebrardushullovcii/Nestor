@@ -51,7 +51,9 @@ export function answersBeingWritten() {
     /** To ask it with other words, while it has no word yet. */
     waiting: (turnId: string) => {
       const one = all.get(turnId);
-      return one && !one.run.read().answer ? same(one) : null;
+      return one && !one.run.read().answer
+        ? { ask: same(one), version: one.version }
+        : null;
     },
     /** A new answer to the same thing takes its place. Others go on. */
     replace: ({ about, question }: Pick<AnswerAsk, "question" | "about">) =>

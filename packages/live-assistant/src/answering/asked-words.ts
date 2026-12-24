@@ -1,7 +1,7 @@
 import { isNumber, lettersOf } from "./spoken-words";
 
 /** Every number counts alike here: one that was heard wrong still has its place. */
-const NUMBER = "#";
+const NUMBER = "0";
 const lettersOfAll = (words: readonly string[]) =>
   words
     .map(lettersOf)

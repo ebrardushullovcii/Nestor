@@ -8,6 +8,8 @@ import { answered, settled, streamText } from "./stream-text";
 import { requestAnswer, type CallHistory, type TurnRun } from "./turn-prompt";
 
 interface RunDeps {
+  /** It may be sent once more, with the pictures it has. */
+  readonly again: () => boolean;
   readonly session: SessionController;
   readonly history: CallHistory;
   readonly shown: (turn: LiveTurn) => void;

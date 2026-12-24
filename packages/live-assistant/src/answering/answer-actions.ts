@@ -32,26 +32,29 @@ export function failedRequests() {
     generation++;
     forget();
   }
+  /** Not with a picture from before they were cleared. */
+  const kept = ({ images }: Pick<AnswerAsk, "images">, version: number) =>
+    !images.length || generation === version;
   return {
     clear,
     forget,
+    kept,
     reset() {
       clear();
       revisions.clear();
     },
     revision: (id: string) => revisions.get(id),
     generation: () => generation,
-    /** Not with a picture from before they were cleared. */
     allowed(ask: AnswerAsk, version: number) {
-      if (ask.images.length && generation !== version) throw gone();
+      if (!kept(ask, version)) throw gone();
       return ask;
     },
     remember(turn: LiveTurn, ask: AnswerAsk, version: number) {
       if (ask.revision) revisions.set(turn.id, ask.revision);
       const { images } = ask;
       if (
-        generation !== version ||
         !images.length ||
+        !kept(ask, version) ||
         images.reduce((n, i) => n + i.bytes.byteLength, 0) > 12 * 1024 * 1024
       )
         return;
