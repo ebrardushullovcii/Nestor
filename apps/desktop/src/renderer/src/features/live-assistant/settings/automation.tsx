@@ -21,6 +21,8 @@ export function AutomationSettings(props: {
 }) {
   const { settings, save } = props;
   const { interviewTools, afterCall, autoRoles, autoCompare } = settings;
+  const { ownSpeech } = settings;
+  const own = typeof ownSpeech === "object" ? ownSpeech.interviews : ownSpeech;
   return (
     <SettingsSection
       title="Automation"
@@ -34,7 +36,12 @@ export function AutomationSettings(props: {
       />
       <ChoiceSetting
         label="Write up calls"
-        hint="A summary when the call ends. After interviews also how you answered and what to practice."
+        hint={
+          "A summary when the call ends. After interviews also how you answered and what to practice." +
+          (afterCall !== "interviews" || own
+            ? ""
+            : " This needs your own words, so it starts by itself only with “Send what I say” on.")
+        }
         tags={[AI_REQUESTS]}
         value={afterCall}
         options={AFTER_CALL}

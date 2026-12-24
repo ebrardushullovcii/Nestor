@@ -60,6 +60,7 @@ function BeforeCall({ settings, call }: FormProps & { call: Call }) {
       close={close}
       agree={() => call.run({ acknowledgedAt: new Date().toISOString() })}
     />
+      afterCall={settings.afterCall}
   );
 }
 

@@ -1,4 +1,7 @@
-import type { LiveKeepPictures } from "@nestor/contracts";
+import type {
+  LiveAssistantSettings,
+  LiveKeepPictures,
+} from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 
@@ -12,6 +15,7 @@ const PICTURES: Record<LiveKeepPictures, string> = {
 export function FirstCall(props: {
   /** Send what I say. */
   ownSpeech: boolean;
+  afterCall: LiveAssistantSettings["afterCall"];
   keepPictures: LiveKeepPictures;
   close: () => void;
   agree: () => void;
@@ -46,6 +50,16 @@ export function FirstCall(props: {
           When it isn’t clear whether they asked something, your AI provider
           gets those sentences by itself and decides, except in Manual mode.
         </li>
+        {props.afterCall === "every" ||
+        (props.afterCall === "interviews" && props.ownSpeech) ? (
+          <li>
+            {props.afterCall === "every"
+              ? "After a call"
+              : "After an interview"}{" "}
+            it gets the whole conversation again, to write a summary and look at
+            your answers. Settings → Automation turns this off.
+          </li>
+        ) : null}
         <li>Calls stay on this computer until you delete them.</li>
         <li>
           {PICTURES[props.keepPictures]} Settings → Automation changes that.

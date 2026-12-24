@@ -2,6 +2,7 @@ import type { LiveSessionRecord } from "@nestor/contracts";
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
 import type { ResolveJob } from "../session/session-controller";
+import { sendsOwnSpeech } from "../settings/speech-consent";
 import { createAnswerReviews } from "./answer-reviews";
 import { isInterview } from "./call-text";
 import { createMeetingSummaries } from "./meeting-summaries";
@@ -25,13 +26,15 @@ export function afterCall(
       reviews.shown(summaries.shown(record)),
     /** A call was ended: what starts by itself. */
     ended(id: string) {
-      const which = services.settings().afterCall;
+      const { afterCall: which, ownSpeech } = services.settings();
       // Nobody asked for it, so without an AI there is nothing to complain about.
       if (which === "off" || !routes.model("summary")) return;
       const record = services.store.readRecord(id);
       if (!record) return;
       const interview = isInterview(record.session);
-      if (!interview && which !== "every") return;
+      // After interviews it is on from the start, so not against "Send what I say".
+      const asked = interview && sendsOwnSpeech(ownSpeech, interview);
+      if (!asked && which !== "every") return;
       const said = record.lines.map(({ text }) => text).join("");
       if (said.length < TOO_LITTLE) return;
       summaries.start(id);
