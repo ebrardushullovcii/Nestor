@@ -8,6 +8,7 @@ import {
   type PrepareDeps,
 } from "./prepared-answer";
 import type { Question } from "./topic-list";
+import { hasQuestion } from "./same-question";
 
 /** They went on talking: an answer waits this long to see if it still fits. */
 const HOLD_MS = 4000;
@@ -43,7 +44,7 @@ function remaining(item: Held, now: number, talking: number) {
 function heldAnswer(
   services: LiveServices,
   prepare: Prepare,
-  on: Pick<Options, "shown" | "toCard" | "automatic" | "coming" | "answers">,
+  on: Omit<Options, "pictures">,
 ) {
   let held: Held | undefined;
   const others = answersOnTheirWay(on);
@@ -64,7 +65,7 @@ function heldAnswer(
     held = item;
     item.appear();
     // A question of its own leaves the one before to its own answer.
-    if (before && !next.question.text.includes(before.question.text))
+    if (before && !hasQuestion(next.question.text, before.question.text))
       others.leave(before);
     else before?.drop();
     void next.verdict.then((verdict) => {
@@ -140,7 +141,7 @@ export function autoAnswer(services: LiveServices, options: Options) {
   /** The question it goes on with, while nobody has seen an answer to that. */
   function heldFor({ text }: Question) {
     const held = current();
-    return held && text.startsWith(held.question.text) ? held : undefined;
+    return held && hasQuestion(text, held.question.text) ? held : undefined;
   }
   /** Joined to such a question, it adds to nothing. */
   const whole = (question: Question, before: Prepared | undefined) =>

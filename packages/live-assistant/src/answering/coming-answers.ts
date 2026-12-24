@@ -39,6 +39,8 @@ function openPresses(
   const open = new Map<Press, AbortController>();
   return {
     any: () => open.size > 0,
+    /** One of them was pressed after that. */
+    since: (at: number) => [...open.keys()].some((press) => press.at > at),
     /** They see that it was pressed until its answer is on screen, or it failed. Null when they stopped it. */
     press: (way: (press: Press) => Promise<LiveTurn | null>): Press["turn"] => {
       const controller = new AbortController();
@@ -108,6 +110,7 @@ export function comingAnswers(
     list: () => list,
     changed: on.changed,
     pressed: presses.any,
+    pressedSince: presses.since,
     shows,
     /** Shows it with "Answering…" until the function this returns is called. */
     add(ask: Ask, { card, unsure, after = 0 }: Place = {}) {

@@ -1,5 +1,6 @@
 import type { ModelRequestUsage } from "@nestor/contracts";
-import type { LanguageModel, LanguageModelUsage } from "ai";
+import type { LanguageModelUsage } from "ai";
+import type { SdkModel } from "./asked-again";
 import {
   buildModelRequestHeaders,
   openAiPromptCacheKey,
@@ -50,7 +51,7 @@ function extraHeaders(connection: LiveSdkConnection, conversationKey: string) {
 export async function sdkLanguageModel(
   connection: LiveSdkConnection,
   conversationKey: string,
-): Promise<LanguageModel> {
+): Promise<SdkModel> {
   const settings = {
     apiKey: connection.apiKey,
     baseURL: sdkBaseUrl(connection.baseUrl),

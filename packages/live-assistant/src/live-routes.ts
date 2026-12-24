@@ -1,5 +1,6 @@
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import { isoAt, type LiveServices } from "./live-services";
+import type { SessionController } from "./session/session-controller";
 import type { LaunchSpeech } from "./transcription/engine-run";
 import type {
   LiveAssistantSettings,
@@ -63,6 +64,24 @@ function describe<T>(route: LiveRoute<T>) {
     : { ready: false, label: route.label, detail: route.detail };
 }
 
+type Call = () => Pick<SessionController, "current" | "epoch">;
+
+/**
+ * Everything a call asks goes through here. The AI library sends a failed
+ * request again by itself: not while a Pause lasts that came after it.
+ */
+function untilPause(model: LiveAnswerModel, call: Call): LiveAnswerModel {
+  return {
+    ...model,
+    answer(request) {
+      const { current, epoch } = call();
+      const began = epoch();
+      const again = () => epoch() === began || current()?.status === "active";
+      return model.answer({ ...request, again });
+    },
+  };
+}
+
 function answerRoutes(
   factories: LiveRouteFactories,
   settings: LiveAssistantSettings,
@@ -93,17 +112,17 @@ const accessOf = ({ models }: ReturnType<typeof answerRoutes>) =>
 
 export function createLiveRoutes(
   factories: LiveRouteFactories,
-  settings: LiveAssistantSettings,
-  clock: LiveServices["clock"],
+  { settings, clock }: Pick<LiveServices, "settings" | "clock">,
+  call: Call,
 ): LiveRoutes {
-  let engine = factories.transcription(settings);
-  let answers = answerRoutes(factories, settings);
+  let engine = factories.transcription(settings());
+  let answers = answerRoutes(factories, settings());
   let changedAt: string | undefined;
   return {
     engine: () => (engine.ok ? engine.value : null),
     model: (task = "chat") => {
       const model = answers.models[task];
-      return model.ok ? model.value : null;
+      return model.ok ? untilPause(model.value, call) : null;
     },
     status: (task = "chat") => ({
       transcription: describe(engine),

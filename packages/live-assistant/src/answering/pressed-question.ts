@@ -9,6 +9,7 @@ import type { questionThread } from "./question-thread";
 import type { Suggestions } from "./suggestions";
 import type { Topic } from "./topic-list";
 import type { visualQuestion } from "./visual-question";
+import { hasQuestion } from "./same-question";
 
 export interface SendDeps {
   readonly answers: AnswerPipeline;
@@ -72,7 +73,7 @@ function onItsWay({ answers }: Pick<SendDeps, "answers">) {
     const { words, press } = newest;
     const same =
       !now ||
-      (one ? words.text.includes(now.text) : now.heardAt <= words.heardAt);
+      (one ? hasQuestion(words.text, now.text) : now.heardAt <= words.heardAt);
     return same ? press : undefined;
   }
   /** The answer to this question was pressed for: does it still wait, so that it takes what they add, or has it begun? */
@@ -93,7 +94,7 @@ function onItsWay({ answers }: Pick<SendDeps, "answers">) {
   function meanwhile() {
     const before = newest;
     return ({ text }: Words) =>
-      newest !== before && newest?.words.text.includes(text)
+      newest !== before && newest && hasQuestion(newest.words.text, text)
         ? newest.press.turn
         : undefined;
   }

@@ -11,6 +11,7 @@ import type { Question } from "./topic-list";
 import { askOf, OVERTAKEN, sendOut } from "./send-out";
 import { addedWords } from "./added-words";
 import { untilStopped } from "./until-stopped";
+import { hasQuestion } from "./same-question";
 
 export class NothingHeard extends Error {
   constructor() {
@@ -168,8 +169,8 @@ export function questionSender(deps: SendDeps) {
       const now = asItWas ? undefined : read()?.speech;
       const same =
         now &&
-        (now.text.includes(question) ||
-          now.text.includes(thread.sentAs(heard)?.speech.text ?? question));
+        (hasQuestion(now.text, question) ||
+          hasQuestion(now.text, thread.sentAs(heard)?.speech.text ?? question));
       return same
         ? coming.press((press) => answer(press, { one: true, about: seq }))
         : null;

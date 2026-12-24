@@ -41,12 +41,14 @@ export const isSmallTalk = (text: string) => filler.test(text.trim());
 const behindFiller = (text: string) => text.trim().replace(opening, "");
 /** It says what the answer has to follow. */
 export const demands = (text: string) => demand.test(behindFiller(text));
-/** It begins as an answer to what was said, and asks nothing after that. */
-export function reacts(text: string) {
+/** "Thanks. Our team did that last year." Without a check it is taken for a remark. */
+function remarks(text: string) {
   const more = behindFiller(text);
   const asks = demands(text) || soundsLikeRequest(more);
-  return isSmallTalk(text) || (more !== text.trim() && !asks);
+  return more !== text.trim() && !asks;
 }
+/** It begins as an answer to what was said, and asks nothing after that. */
+export const reacts = (text: string) => isSmallTalk(text) || remarks(text);
 export const announcesShare = (text: string) => announcement.test(text);
 
 function needsVisual(text: string, sharing: boolean): boolean {
@@ -149,8 +151,8 @@ export function plainRequest(
   { text, unclear, mixed, rest }: Utterance,
   open: boolean,
 ) {
-  // Its beginning was asked already.
-  if (rest?.asked) return true;
+  // Its beginning was asked already, and only a check can tell a remark behind that.
+  if (rest?.asked) return isSmallTalk(text) || !remarks(text);
   if (unclear || mixed) return false;
   if (kind === "continue") return open && !setupLead.test(text.trim());
   return kind === "new" || (kind === "wait" && asksBefore(text));

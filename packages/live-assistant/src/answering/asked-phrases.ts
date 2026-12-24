@@ -1,6 +1,7 @@
 import type { Utterance } from "../transcription/their-phrases";
 import { soundsLikeRequest } from "../transcription/phrase-end";
-import { askedPart, says, withShown } from "./asked-words";
+import { askedPart, withShown } from "./asked-words";
+import { hasQuestion, sameWords } from "./same-question";
 import { isSmallTalk } from "./question-intent";
 
 /** More follows the words already asked. The recognizer may still change the last one. */
@@ -59,7 +60,7 @@ function isNew(words: readonly string[], part: number) {
 function saysElse(asked: string, full: string) {
   const words = wordsOf(full);
   const more = words.slice(askedPart(wordsOf(asked), words)).join(" ");
-  return !says(asked, full) && !isSmallTalk(more);
+  return !sameWords(asked, full) && !isSmallTalk(more);
 }
 
 /** Phrases of which words went out, or were dismissed, before they were over. */
@@ -125,7 +126,7 @@ export function askedPhrases() {
     /** Also where it began the phrase they are in now. */
     dismiss({ text }: Utterance) {
       cuts = cuts.map((cut) =>
-        cut.text.includes(text) ? { ...cut, text: "" } : cut,
+        hasQuestion(cut.text, text) ? { ...cut, text: "" } : cut,
       );
     },
     clear() {

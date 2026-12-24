@@ -1,7 +1,7 @@
 import type { LiveTurn } from "@nestor/contracts";
 import type { Utterance } from "../transcription/their-phrases";
 import { joinWords } from "./asked-phrases";
-import { says } from "./asked-words";
+import { hasQuestion } from "./same-question";
 import {
   newestOf,
   sourcesOf,
@@ -30,7 +30,7 @@ export function askedTopics(
     asked(speech: Question, card: string | undefined) {
       const within = topics
         .all()
-        .filter((topic) => says(speech.text, topic.speech.text));
+        .filter((topic) => hasQuestion(speech.text, topic.speech.text));
       const sources = sourcesOf(speech, within);
       undecided = undecided.filter(({ id }) => !sources.phrases.includes(id));
       const first = within.findLast(({ since }) => since);
@@ -57,13 +57,14 @@ export function askedTopics(
     },
     /** It has all of a stopped one in it. */
     addsToStopped: ({ text }: Question) =>
-      topics.all().some((t) => t.stopped && says(text, t.speech.text)),
+      topics.all().some((t) => t.stopped && hasQuestion(text, t.speech.text)),
     /** Nothing answers it by itself, whatever is added. */
     isStopped: (speech: Utterance, joined: Topic | null) =>
       !!joined?.stopped ||
       undecided.some(
         ({ id, words }) =>
-          id === speech.utteranceId && says(wordsOf(speech, joined), words),
+          id === speech.utteranceId &&
+          hasQuestion(wordsOf(speech, joined), words),
       ),
     /** The person stopped its answer. Returns it as it is by now, while it is known. */
     stopped: ({ utteranceId: id, heard: words }: LiveTurn) => {

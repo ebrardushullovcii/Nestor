@@ -6,6 +6,7 @@ import type {
   ModelApiMode,
   ModelReasoningEffort,
 } from "../openai-compatible-transport";
+import { askedAgain } from "./asked-again";
 import {
   LiveModelError,
   modelErrorStatus,
@@ -55,6 +56,8 @@ interface LiveAnswerRequest {
   readonly signal: AbortSignal;
   /** Text as it streams in; `restart` drops what came before (a retried attempt). */
   readonly onText: (text: string, restart: boolean) => void;
+  /** Asked before a failed request goes out once more by itself. */
+  readonly again?: (() => boolean) | undefined;
 }
 
 /** One streamed answer per call; the caller owns cancellation. */
@@ -125,7 +128,10 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
     let end;
     try {
       const result = streamText({
-        model: await sdkLanguageModel(connection, request.conversationKey),
+        model: await askedAgain(
+          await sdkLanguageModel(connection, request.conversationKey),
+          request.again,
+        ),
         system: request.system,
         messages: request.messages.map(toSdkMessage),
         reasoning: route.reasoningEffort,

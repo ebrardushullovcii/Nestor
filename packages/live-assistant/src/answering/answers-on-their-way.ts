@@ -3,6 +3,7 @@ import type { AnswerPipeline } from "./answer-pipeline";
 import type { AnswerRun } from "./answer-run";
 import type { Prepared } from "./prepared-answer";
 import type { Question } from "./topic-list";
+import { hasQuestion } from "./same-question";
 
 /** The question as it was by then, with its whole answer once that is on screen. */
 export interface Outcome {
@@ -58,6 +59,7 @@ export function answersOnTheirWay(on: {
   readonly shown: (question: Question) => void;
   readonly toCard: (question: Question) => void;
   readonly answers: Pick<AnswerPipeline, "replace">;
+  readonly awake: () => boolean;
 }) {
   const going = goingAnswers();
   function onScreen({ question, shown }: Prepared, run: AnswerRun): Outcome {
@@ -76,7 +78,9 @@ export function answersOnTheirWay(on: {
     const run = await item.run;
     const verdict = await item.verdict;
     if (!going.over(one)) return;
-    if (run && (verdict === "answer" || verdict === "late")) {
+    // A press asks once more when it failed, but never in Pause: they see why, with Try again.
+    const stays = verdict === "failed" && one.pressed && !on.awake();
+    if (run && (verdict === "answer" || verdict === "late" || stays)) {
       if (one.pressed) on.answers.replace({ question: item.question.text });
       return one.tell(onScreen(item, run));
     }
@@ -105,7 +109,7 @@ export function answersOnTheirWay(on: {
     grew: (next: Question) =>
       going.stop(
         ({ item, pressed }) =>
-          pressed && next.text.startsWith(item.question.text),
+          pressed && hasQuestion(next.text, item.question.text),
         () => ({ question: next }),
       ).length > 0,
     /** They asked something else, so nothing is added to it any more. */
@@ -124,7 +128,7 @@ export function answersOnTheirWay(on: {
     },
     /** It goes out some other way, and no answer comes for its beginning. */
     wentOut: ({ text }: Question) =>
-      void going.stop(({ item }) => text.startsWith(item.question.text)),
+      void going.stop(({ item }) => hasQuestion(text, item.question.text)),
     /** Nothing answers by itself now. */
     giveUp() {
       going.stop((one) => !one.pressed).forEach(on.toCard);
