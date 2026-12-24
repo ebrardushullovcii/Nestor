@@ -1,6 +1,8 @@
 import {
   LivePlansDated,
   LiveSourceDefaults,
+  LiveSourcesFor,
+  LiveSourcesSchema,
   type LiveInterviewEntry,
   type LiveJobLink,
   type LiveSession,
@@ -104,24 +106,19 @@ function useRoundDraft(
       return { ...old, "": { ...kept, ...sources, job } };
     });
   }
-  /** The new call turned out to be this round: what doesn't depend on a job goes along. */
+  /** The new call turned out to be this round. What is already set for the round wins. */
   function adopt(round: RoundEntry) {
-    setDrafts(
-      ({
-        "": { context = "", prep = true, examples = false } = {},
-        ...old
-      }) => {
-        const at = entryKey(round);
-        const set = old[at];
-        const plan = {
-          prep,
-          examples,
-          ...set,
-          context: set?.context || context,
-        };
-        return { ...old, [at]: plan };
-      },
-    );
+    const at = entryKey(round);
+    setDrafts(({ "": mine = {}, ...old }) => {
+      const now = { ...LiveSourceDefaults(!!mine.job), ...mine };
+      const sources = LiveSourcesFor(LiveSourcesSchema.parse(now), {
+        before: !!mine.job,
+        now: true,
+      });
+      const set = old[at];
+      const context = set?.context || (mine.context ?? "");
+      return { ...old, [at]: { ...sources, ...set, context } };
+    });
   }
 
   /** A round the person added, with what was set for it. */

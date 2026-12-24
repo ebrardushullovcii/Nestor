@@ -1,6 +1,5 @@
 import { plainFailure } from "@nestor/live-assistant";
 import {
-  LiveInterviewKey,
   DesktopBrowserCommandSchema,
   LIVE_ASSISTANT_CHANNELS as CHANNEL,
   LiveAddNoteInputSchema,
@@ -19,7 +18,6 @@ import {
   LiveHotkeyActionSchema,
   LiveHistoryQuerySchema,
   LiveJobSearchSchema,
-  LivePlansSchema,
   LiveLinkJobSchema,
   LivePrepareSchema,
   LivePinSchema,
@@ -46,17 +44,10 @@ import { testModel } from "./answering/test-model";
 import { developerRoutes } from "./answering/developer-routes";
 import { pictureRoutes } from "./review/picture-routes";
 import { providerRoutes } from "./answering/provider-keys";
-import { listInterviews, searchJobs } from "./job-context-port";
+import { searchJobs } from "./job-context-port";
+import { roundRoutes } from "./round-routes";
 import { openMeeting, readLink } from "./web-links";
 import { readSentApplication, refreshed } from "./sent-application";
-
-/** Those of Job Finder, ticked off as well when they were held with Nestor. */
-function rounds({ core }: LiveAssistantHost) {
-  const completed = core.completedRounds();
-  return listInterviews().map((entry) =>
-    completed.has(LiveInterviewKey(entry)) ? { ...entry, done: true } : entry,
-  );
-}
 
 type Handler = (
   host: LiveAssistantHost,
@@ -131,7 +122,7 @@ const HANDLERS: Record<Routed, Handler> = {
     const link = LiveLinkJobSchema.parse(input);
     return host.core.linkJob(await refreshed(link, link.jobId));
   },
-  listInterviews: rounds,
+  ...roundRoutes,
   openMeeting: (_host, input) => openMeeting(input),
   searchJobs: (_host, input) => searchJobs(LiveJobSearchSchema.parse(input)),
   sentApplication: (_host, input) =>
@@ -152,8 +143,6 @@ const HANDLERS: Record<Routed, Handler> = {
     const jobId = JobIdSchema.nullable().parse(input);
     return host.core.sourceFacts(await refreshed(jobId, jobId));
   },
-  readPlans: (host) => host.core.plans.read(rounds(host)),
-  savePlans: ({ core }, input) => core.plans.save(LivePlansSchema.parse(input)),
   getState: (host) => ({
     ...host.core.getState(),
     meeting: host.meeting.state(),

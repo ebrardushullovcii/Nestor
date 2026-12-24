@@ -153,6 +153,9 @@ export function LiveInterviewKey(
   return entry.job.id + ":" + (entry.eventId ?? "waiting");
 }
 
+/** The key the same job had while it waited for its first date. */
+export const LiveUndatedKey = (key: string) => key.replace(/:.*$/, ":waiting");
+
 /** A round, or an application in Interview with no open rounds. */
 export interface LiveInterviewEntry {
   job: LiveJobLink;

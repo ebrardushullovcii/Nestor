@@ -3,6 +3,7 @@ import {
   LIVE_CONTEXT_LIMIT,
   LiveInterviewKey,
   LiveInterviewSchema,
+  LiveUndatedKey,
   type LiveInterview,
   type LiveInterviewEntry,
 } from "./interview";
@@ -61,7 +62,7 @@ export function LivePlansDated(
   let next = calls;
   for (const entry of entries) {
     const key = LiveInterviewKey(entry);
-    const waiting = LiveInterviewKey({ ...entry, eventId: null });
+    const waiting = LiveUndatedKey(key);
     const { [waiting]: plan, ...others } = next;
     if (!plan || entry.done || known.has(waiting) || others[key]) continue;
     next = { ...others, [key]: plan };

@@ -2,6 +2,7 @@ import {
   LiveInterviewKey,
   LivePlansDated,
   LivePlansSchema,
+  LiveUndatedKey,
   type LiveCallPlan,
   type LiveInterviewEntry,
   type LivePlans,
@@ -22,6 +23,10 @@ function current(plans: LivePlans, entries: readonly LiveInterviewEntry[]) {
   };
 }
 
+/** Its first date can be so new that the plan hasn't been moved yet. */
+const planOf = (calls: LivePlans["calls"], key: string) =>
+  calls[key] ?? calls[LiveUndatedKey(key)];
+
 /** What was set for calls that haven't started. */
 export function callPlans(
   db: DatabaseSync,
@@ -39,10 +44,12 @@ export function callPlans(
     return LivePlansSchema.safeParse(JSON.parse(text)).data ?? NONE;
   }
   return {
-    read: (entries: readonly LiveInterviewEntry[]) => current(saved(), entries),
+    /** Which rounds are gone is only known with the entries. */
+    read: (entries?: readonly LiveInterviewEntry[]) =>
+      entries ? current(saved(), entries) : saved(),
     /** For a running call that turned out to be this round. */
     of: (roundKey?: string): LiveCallPlan | undefined =>
-      roundKey ? saved().calls[roundKey] : undefined,
+      roundKey ? planOf(saved().calls, roundKey) : undefined,
     /** The round's notes are the call's now. */
     giveNotes: (sessionId: string, notes: string) =>
       write(() => setNotes.run(notes, sessionId)),
