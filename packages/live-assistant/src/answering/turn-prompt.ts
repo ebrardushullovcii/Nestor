@@ -120,15 +120,24 @@ function promptFor(
   });
 }
 
-/** One that was stopped counts too, unless its question was asked again since. */
+/**
+ * One that was stopped counts too, unless its question was asked again since.
+ * A file counts whatever became of its answer, unless it was attached again.
+ */
 function answersBefore({ turn, ask }: TurnRun, turns: readonly LiveTurn[]) {
-  const before = turns.filter(
-    ({ id, answer }) => answer.length > 0 && id !== turn.id,
-  );
+  const others = turns.filter(({ id }) => id !== turn.id);
+  const bringsFile = ({ files = [], seq }: LiveTurn) => {
+    const since = others.filter((next) => next.seq > seq);
+    const again = [ask, ...since].flatMap((next) => next.files ?? []);
+    return files.some(({ text }) => !again.some((file) => file.text === text));
+  };
+  const before = others.filter((one) => one.answer || bringsFile(one));
   const again = ({ question, seq }: LiveTurn) =>
     ask.question.includes(question) ||
     before.some((next) => next.seq > seq && next.question.includes(question));
-  return before.filter((one) => one.status === "done" || !again(one));
+  return before.filter(
+    (one) => one.status === "done" || bringsFile(one) || !again(one),
+  );
 }
 
 type AnswerRequest = Parameters<LiveAnswerModel["answer"]>[0];

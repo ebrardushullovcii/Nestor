@@ -10,6 +10,7 @@ import { meetingHelper } from "./meeting-helper";
 import { NoPicture } from "./meeting-words";
 import {
   around,
+  meetingsAmong,
   provider,
   tabRow,
   windowOrder,
@@ -19,7 +20,7 @@ import {
 /** Windows that look like a meeting, without asking for any permission. */
 export async function seenWindows() {
   try {
-    return (await meetingWindows(meetingHelper(), true)).filter(provider);
+    return meetingsAmong(await meetingWindows(meetingHelper(), true));
   } catch {
     return [];
   }
@@ -34,9 +35,9 @@ export async function askedWindows() {
       );
     },
   );
-  return windows
-    .filter(provider)
-    .sort((a, b) => Number(!!a.floating) - Number(!!b.floating));
+  return meetingsAmong(windows).sort(
+    (a, b) => Number(!!a.floating) - Number(!!b.floating),
+  );
 }
 
 /** The same, without anyone asking. Undefined where that isn't allowed already, or fails. */

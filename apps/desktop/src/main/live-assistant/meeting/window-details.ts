@@ -12,7 +12,23 @@ const teamsTitle =
   /^(?:\(\d+\)\s*)?([^|]+?)\s*\|(?:.*\|)?\s*Microsoft Teams\s*(?:$|[-–—]|and \d)/;
 /** Any other name is a call. Before joining it isn't one yet: its window is renamed then, which loses it. */
 const teamsPage =
-  /^(?:meeting join|meet|calendar|chat|calls|activity|teams(?: and channels)?|files|onedrive|copilot|apps|community|communities|people|assignments|settings)$/i;
+  /^(?:meeting join|meet|calendar|chat|calls|activity|teams(?: and channels)?|files|onedrive|copilot|apps|community|communities|people|assignments|settings|search|approvals|planner|sharing control bar)$/i;
+
+/** Teams in English, so its pages can be told from calls: "Kalender" would pass for one. */
+const teamsInEnglish = ({ title }: MeetingTarget) => {
+  const name = teamsTitle.exec(title)?.[1];
+  return (
+    !!name && (teamsPage.test(name) || /\b(?:meeting|meet|call)\b/i.test(title))
+  );
+};
+/** The windows that are a meeting. */
+export function meetingsAmong(windows: readonly MeetingTarget[]) {
+  const english = windows.some(teamsInEnglish);
+  return windows.filter((window) => {
+    const app = provider(window);
+    return app === "Teams" ? english : !!app;
+  });
+}
 
 export function provider({ title }: MeetingTarget): LiveMeetingApp | undefined {
   const inTeams = teamsTitle.exec(title)?.[1];

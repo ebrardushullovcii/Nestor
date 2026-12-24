@@ -17,6 +17,13 @@ export const otherSide = (interviewer: boolean) =>
 export const theySaid = (name: string | undefined, interviewer: boolean) =>
   (name ?? (interviewer ? otherSide(true) : "They")) + " said";
 
+/** A question in one line, also one that was sent without words. */
+export const titleOf = ({ question, heard, files, trigger }: LiveTurn) =>
+  question ||
+  heard ||
+  files?.[0]?.name ||
+  (trigger === "screenshot" ? "Screenshot" : "Picture");
+
 /** On a card or an answer: they went on after the one before it. */
 export const ADDED = "added to the last question";
 

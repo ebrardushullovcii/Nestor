@@ -34,7 +34,7 @@ function wordsOf(name: string, bytes: Uint8Array) {
 const begins = (bytes: Uint8Array, mark: string) =>
   Buffer.from(bytes.subarray(0, mark.length)).toString("latin1") === mark;
 
-/** Any text file, whatever it is called. What isn't text doesn't decode, or has zero bytes in it. */
+/** Any text file, whatever it is called. What isn't text has zero bytes in it. */
 function plain(name: string, bytes: Uint8Array) {
   const [first, second] = bytes;
   const wide =
@@ -43,12 +43,14 @@ function plain(name: string, bytes: Uint8Array) {
       : first === 0xfe && second === 0xff
         ? "utf-16be"
         : "utf-8";
-  try {
-    const text = new TextDecoder(wide, { fatal: true }).decode(bytes);
-    if (!text.includes("\0")) return text;
-  } catch {
-    // Not text, as said below.
-  }
+  // Older Windows programs, Excel among them, still save in its own letters.
+  for (const letters of [wide, "windows-1252"])
+    try {
+      const text = new TextDecoder(letters, { fatal: true }).decode(bytes);
+      if (!text.includes("\0")) return text;
+    } catch {
+      // Not in these.
+    }
   throw new Error(
     `Nestor can’t read ${name}. Attach a picture (PNG, JPEG or WebP), a PDF, a Word file (.docx) or a text file.`,
   );

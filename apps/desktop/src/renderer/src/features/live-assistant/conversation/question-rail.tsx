@@ -1,4 +1,5 @@
 import type { LiveTurn } from "@nestor/contracts";
+import { titleOf } from "./asked-by";
 import { useEffect, useState, type RefObject } from "react";
 import {
   Tooltip,
@@ -55,9 +56,6 @@ function jump(list: Pane, id: string) {
   });
 }
 
-const title = (turn: LiveTurn) =>
-  turn.question || turn.heard || "Image question";
-
 /**
  * One line per question in a lane of its own past the scrollbar: point at it to
  * read the question, click to go there. A small popup keeps the width for text.
@@ -82,7 +80,7 @@ export function QuestionRail({
           <TooltipTrigger asChild>
             <button
               type="button"
-              aria-label={`Question ${index + 1}: ${title(turn)}`}
+              aria-label={`Question ${index + 1}: ${titleOf(turn)}`}
               aria-current={active === turn.id ? "location" : undefined}
               onClick={() => jump(list, turn.id)}
               className="group/line flex max-h-3 min-h-1 w-3 flex-1 items-center justify-end rounded-sm focus-ring"
@@ -96,7 +94,7 @@ export function QuestionRail({
             side="left"
             className="max-w-64 [overflow-wrap:anywhere]"
           >
-            <span className="line-clamp-3">{title(turn)}</span>
+            <span className="line-clamp-3">{titleOf(turn)}</span>
           </TooltipContent>
         </Tooltip>
       ))}

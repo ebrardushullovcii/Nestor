@@ -178,7 +178,8 @@ function earlierMessages(
       role: "user" as const,
       text: `${transcriptBlock(lines, history[index - 1]?.turn)}\n\n${askText(turn)}`,
     },
-    { role: "assistant" as const, text: turn.answer },
+    // A file whose answer was stopped or failed before its first word.
+    ...(turn.answer ? [{ role: "assistant" as const, text: turn.answer }] : []),
   ]);
 }
 

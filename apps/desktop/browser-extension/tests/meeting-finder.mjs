@@ -531,13 +531,15 @@ const cases = {
       "(2) Calendar | Microsoft Teams - Google Chrome",
       "Microsoft Teams",
     ]) {
-      const its = window(page);
-      const w = world({ windows: [its] });
+      const its = window(page, { pid: 7 });
+      const small = window("", { pid: 7, floating: true });
+      const w = world({ windows: [its, small] });
       const n = await call(w);
       assert.equal(n.offer(), null, page);
       await press(n);
       assert.match(n.said(), /No Meet, Teams or Zoom call is open/, page);
       Object.assign(its, { title: joined, name: joined });
+      small.title = "Meeting compact view | " + joined;
       await n.clock.pass(20_000);
       assert.equal(n.offer()?.title, "Microsoft Teams", page);
       await press(n);
@@ -545,12 +547,18 @@ const cases = {
       n.clock.restore();
     }
   },
-  async "Teams: a call in the browser's window is found by any name"() {
+  async "Teams: pages in another language are no meeting"() {
+    const w = world({ windows: [window("Kalender | Microsoft Teams")] });
+    const n = await call(w);
+    assert.equal(n.offer(), null);
+    n.clock.restore();
+  },
+  async "Teams: a call in the browser's window is found"() {
     for (const browser of [
       " - Google Chrome",
       " and 3 more pages - Personal - Microsoft Edge",
     ]) {
-      const name = "Weekly sync | Microsoft Teams" + browser;
+      const name = "Weekly call | Microsoft Teams" + browser;
       const n = await call(world({ windows: [window(name)] }));
       await press(n);
       await shows(n, name);

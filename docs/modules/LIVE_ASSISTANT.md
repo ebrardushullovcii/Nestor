@@ -61,7 +61,7 @@ platform limits, alternative approaches and the proposed meeting tests.
 - The **Screenshot** button puts a picture in the chat box. Add several, remove any, then send. The shortcut (Alt+Shift+S) takes one and sends it at once with the question being asked.
 - Both take the frontmost window that isn’t Nestor on the display the popup is on. With the popup hidden they take the focused window. If there is no window, the button takes that display and the shortcut sends nothing. Nestor’s own windows are left out of the picture and stay visible.
 - Attach, paste or drop anywhere on the chat, in the popup and in the main window: pictures (PNG, JPEG, WebP), PDF, Word (.docx) and any text file, up to 12 MiB each. Nothing goes out until the question is sent.
-- Of a file only its words are sent, so it works with every model. They are read on this computer (`answering/read-file.ts`), at most 100,000 characters; a longer file says that only its beginning goes. A scan has no words: attach a picture of it. The words are kept with the question, so later answers in the call know them, and are deleted with it.
+- Of a file only its words are sent, so it works with every model. They are read on this computer (`answering/read-file.ts`), at most 100,000 characters; a longer file says that only its beginning goes. A scan has no words: attach a picture of it. The words are kept with the question, also when its answer was stopped, so later answers in the call know them. Once the conversation is compacted, its summary keeps what matters in them. They are deleted with the call.
 - Sent pictures stay in memory (at most 48 MB, oldest dropped first) until the call ends. History keeps only their metadata.
 
 ### Popup
