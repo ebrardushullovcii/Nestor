@@ -29,6 +29,7 @@ import {
 } from "./main-window-lifecycle";
 import { resolveBrandIconPaths } from "./brand-icons";
 import { getMainWindowCloseGuard } from "./main-window-close-guard";
+import { bindWindowColour, windowColour } from "./window-colour";
 
 const defaultMainWindowBounds = {
   width: 1440,
@@ -509,7 +510,7 @@ export function createMainWindow(
     show: true,
     title: "Nestor",
     ...(brandIcons ? { icon: brandIcons.appIcon } : {}),
-    backgroundColor: "#0e1726",
+    backgroundColor: windowColour(savedState?.appearanceTheme),
     autoHideMenuBar: true,
     frame: !(isMac || isWindows),
     ...(isMac ? { titleBarStyle: "hiddenInset" as const } : {}),
@@ -523,6 +524,7 @@ export function createMainWindow(
 
   bindMainWindowDisplay(mainWindow, display);
   bindWindowControlsState(mainWindow);
+  bindWindowColour(mainWindow, savedState?.appearanceTheme);
   if (startupGeometry?.zoomFactor !== undefined) {
     bindStartupWindowZoom(mainWindow, startupGeometry.zoomFactor);
   }

@@ -1,13 +1,17 @@
 import { BrowserWindow, type WebContents } from "electron";
+import { followFullScreenChange } from "./full-screen-change";
 
 /** What the setting asks for each window. One it doesn't know is not hidden. */
 const chosen = new WeakMap<BrowserWindow, boolean>();
 /** Pictures of a whole display being read now. Nestor must not be in them. */
 let reads = 0;
+/** Hidden windows that must be seen now, on their way to or from full screen. */
+const inView = new WeakSet<BrowserWindow>();
 
 function apply(window: BrowserWindow) {
   if (window.isDestroyed()) return;
-  window.setContentProtection(reads > 0 || chosen.get(window) === true);
+  const hidden = chosen.get(window) === true && !inView.has(window);
+  window.setContentProtection(reads > 0 || hidden);
 }
 
 /** Whether a screen share may show this window. The only way to decide it. */
@@ -29,13 +33,25 @@ const mainWindows = new Set<BrowserWindow>();
 const followPage = (window: BrowserWindow) =>
   hideFromShare(window, wanted && isWorkspace(window.webContents));
 
+/** Never during a call: then the window vanishes for a moment rather than being seen. */
+function showForChange(window: BrowserWindow, on: boolean) {
+  if (inView.has(window) === on) return;
+  if (on) inView.add(window);
+  else inView.delete(window);
+  apply(window);
+}
+
 /** The main window is hidden only while it shows Live Assistant, from the moment it opens that page. */
-export function followWorkspace(window: BrowserWindow) {
+export function followWorkspace(window: BrowserWindow, inCall: () => boolean) {
   const follow = () => followPage(window);
   mainWindows.add(window);
   window.webContents.on("did-navigate", follow);
   window.webContents.on("did-navigate-in-page", follow);
   window.once("closed", () => mainWindows.delete(window));
+  if (process.platform === "darwin")
+    followFullScreenChange(window, (on) =>
+      showForChange(window, on && !inCall()),
+    );
   follow();
 }
 export function hideWorkspace(hidden: boolean) {

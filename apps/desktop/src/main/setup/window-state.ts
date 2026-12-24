@@ -15,13 +15,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { AppearanceThemeSchema, type AppearanceTheme } from "@nestor/contracts";
 import { resolveDesktopUserDataDirectory } from "./user-data-directory";
+import { windowTheme } from "./window-colour";
 
 export type MainWindowDisplayMode = "normal" | "maximized" | "fullscreen";
 
 export type MainWindowState = Rectangle & {
   displayMode: MainWindowDisplayMode;
   zoomFactor?: number;
+  /** Known before the page is, so the window opens in its colour. */
+  appearanceTheme?: AppearanceTheme;
 };
 
 export type RestoredMainWindowBounds =
@@ -71,6 +75,7 @@ export function parseMainWindowState(value: unknown): MainWindowState | null {
   }
 
   const { x, y, width, height, displayMode, zoomFactor } = value;
+  const theme = AppearanceThemeSchema.safeParse(value.appearanceTheme);
 
   if (
     !isFiniteNumber(x) ||
@@ -91,6 +96,7 @@ export function parseMainWindowState(value: unknown): MainWindowState | null {
     height,
     displayMode,
     ...(isFiniteNumber(zoomFactor) && zoomFactor > 0 ? { zoomFactor } : {}),
+    ...(theme.success ? { appearanceTheme: theme.data } : {}),
   };
 }
 
@@ -258,6 +264,7 @@ export function bindMainWindowStatePersistence(
 
   const persistWindowState = () => {
     updateNormalBounds();
+    const appearanceTheme = windowTheme(window);
     saveMainWindowState({
       ...normalBounds,
       // Feeding Windows' rounded outer size back to the constructor on every
@@ -272,6 +279,7 @@ export function bindMainWindowStatePersistence(
           : normalBounds.height,
       displayMode: getMainWindowDisplayMode(window),
       zoomFactor: window.webContents.getZoomFactor(),
+      ...(appearanceTheme ? { appearanceTheme } : {}),
     });
   };
 

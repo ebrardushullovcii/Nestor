@@ -68,6 +68,7 @@ import type {
   DesktopWindowCloseGuardState,
   DesktopWindowCloseResolution,
   DesktopWindowCloseRequest,
+  AppearanceTheme,
   DesktopWindowControlsState,
   JobFinderDiagnosticExportResult,
   ResumeImportBenchmarkReport,
@@ -256,6 +257,8 @@ const desktopApi = {
         ipcRenderer.off("window:controls-state-changed", handler);
       };
     },
+    setTheme: (theme: AppearanceTheme) =>
+      ipcRenderer.invoke("window:set-theme", theme) as Promise<void>,
     minimize: () =>
       ipcRenderer.invoke(
         "window:minimize",
