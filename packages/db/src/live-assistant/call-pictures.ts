@@ -20,7 +20,7 @@ const toPicture = (row: Row): LiveCallPicture => ({
 /** What is known about each saved picture. The pictures themselves are files. */
 export function callPictures(
   db: DatabaseSync,
-  /** A picture is saved during a call, when the file can be in use. */
+  /** For what can happen while another program holds the file. */
   write: (operation: () => void) => void,
 ) {
   const add = db.prepare(`INSERT INTO call_pictures
@@ -61,7 +61,9 @@ export function callPictures(
       return row ? toPicture(row) : null;
     },
     ofCall: (sessionId: string) => list(ofCall.all(sessionId)),
-    describe: (id: string, shows: string) => void describe.run(shows, id),
+    /** Saved with a review, which must not fail because of it. */
+    describe: (id: string, shows: string) =>
+      write(() => describe.run(shows, id)),
     keep: (id: string, kept: boolean) => void keep.run(kept ? 1 : 0, id),
     /** Its file was deleted. What it showed stays. */
     gone: (id: string) => void gone.run(id),
