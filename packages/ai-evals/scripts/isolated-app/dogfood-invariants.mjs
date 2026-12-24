@@ -1524,6 +1524,22 @@ async function sizePopup(app, width, height) {
   );
 }
 
+async function withoutWriteUp(page, work) {
+  const choose = (afterCall) =>
+    page.evaluate(async (afterCall) => {
+      const { liveAssistant } = window.nestor;
+      const before = (await liveAssistant.getState()).settings.afterCall;
+      await liveAssistant.updateSettings({ afterCall });
+      return before;
+    }, afterCall);
+  const before = await choose("off");
+  try {
+    await work();
+  } finally {
+    await choose(before);
+  }
+}
+
 async function endSampleCall(app, page) {
   const sessionId = await page.evaluate(() =>
     window.nestor.liveAssistant.getState().then((s) => s.session?.id ?? null),
@@ -1683,6 +1699,67 @@ const streamed = (parts) => async (response) => {
   response.end("data: [DONE]\n\n");
 };
 
+/** What the AI writes after the sample call. */
+const NOTES = `## Introduction
+- They keep one table for orders from several shops, like the one you built last year.
+
+## Data pipelines
+- Counting each order once: you store it under its order number.
+- The same delivery with another number: you compare shop, customer, items and amount.
+
+## The end
+- They call you about the next round on Friday.`;
+const REVIEWED = {
+  answers: [
+    {
+      question: "How did you handle a delivery that was sent twice?",
+      topic: "Data pipelines",
+      label: "strong",
+      said: "We had that too, whenever a delivery was sent again.",
+      good: "You knew the problem from your own work.",
+      missing: "",
+      stronger: "",
+    },
+    {
+      question: QUESTION,
+      topic: "Data pipelines",
+      label: "could_be_stronger",
+      said: "It took orders from three shops and kept one clean table for the reports.",
+      good: "You named the one table everything counts from.",
+      missing: "How a repeat is noticed, and what happens to it.",
+      stronger:
+        "I give every order one key and store it once. When the same delivery comes again, it updates that row instead of adding one. We checked it by sending one day twice, and the totals stayed the same.",
+    },
+    {
+      question: LAST_QUESTION,
+      topic: "About you",
+      label: "missed",
+      said: "",
+      good: "",
+      missing: "No choice was named.",
+      stronger: "I'd build the order key first, because every number in the reports depends on it.",
+    },
+  ],
+  practice: [
+    {
+      title: "Say how a mistake is noticed",
+      why: "You named the table, but not how a repeat is found.",
+      question: "How would you notice that a report counts something twice?",
+    },
+  ],
+  again: "",
+  pictures: [],
+};
+
+/** The summary and the review of the answers, each to its own request. */
+function writeUp(response, body) {
+  if (body.includes("factual notes of a")) return streamed(async function* () { yield NOTES; })(response);
+  if (!body.includes("look back at a finished job interview")) return refuse(response);
+  const lineOf = (question) => Number(body.match(new RegExp(`#(\\d+) [^#]*${question.replace(/[?.]/g, "\\$&")}`))?.[1]) || null;
+  const answers = REVIEWED.answers.map((answer) => ({ ...answer, line: lineOf(answer.question) }));
+  return streamed(async function* () { yield JSON.stringify({ ...REVIEWED, answers }); })(response);
+}
+
 /** Presses Answer on the waiting question's card. */
 const pressAnswer = (view) =>
   view
@@ -1816,7 +1893,8 @@ export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) 
     answerFaults.push(`the sample call: ${String(error).split("\n")[0]}`);
     throw error;
   } finally {
-    await endSampleCall(app, page).catch(() => {});
+    // Nothing stands in for the AI any more, so the call isn't written up.
+    await withoutWriteUp(page, () => endSampleCall(app, page)).catch(() => {});
     await setEvidenceTheme(app, page, "restore");
     await takeAway?.();
     rmSync(framesDir, { recursive: true, force: true });
@@ -21242,7 +21320,7 @@ export async function captureFullVisualEvidence({
         await both("prep", "Live Assistant › Prep", "round-prep");
         await narrow("prep", "Live Assistant › Prep", "round-prep");
         if (interviews)
-          await tabs("Interview details", "prep", "Live Assistant › Prep", ["Job brief", "What you sent", "Company", "Other roles"]);
+          await tabs("Interview details", "prep", "Live Assistant › Prep", ["The job", "What you sent"]);
         await step("call setup", async () => {
           const setup = shell.getByRole("button", { name: "Call setup", exact: true }).filter({ visible: true }).first();
           await setup.click({ timeout: 4_000 });
@@ -21427,7 +21505,7 @@ export async function captureFullVisualEvidence({
               await step("answer being written", watched);
               await shoot("call-answered", "answer-finished");
               await narrow("call-answered", "Live Assistant › Live call", "answer-finished");
-              await tabs("Call view", "call", "Live Assistant › Live call", ["Brief", "Company", "Other roles"]);
+              await tabs("Call view", "call", "Live Assistant › Live call", ["The job"]);
               const mode = (mode) =>
                 page.evaluate((mode) => window.nestor.liveAssistant.updateSettings({ questions: { mode } }), mode);
               await step("automatic mode", async () => {
@@ -21463,11 +21541,24 @@ export async function captureFullVisualEvidence({
             });
           });
         });
-        await endSampleCall(app, page);
-        await waitForUiSettled(page, { frames: 2 });
-        await both("review", "Live Assistant › Review", "after-call-review");
-        await narrow("review", "Live Assistant › Review", "after-call-review");
-        await tabs("Review sections", "review", "Live Assistant › Review", ["Conversation", "Notes"]);
+        // An interview is written up by itself when it ends, here without a real AI.
+        await withAnswersFrom(page, writeUp, async () => {
+          await endSampleCall(app, page);
+          await step("written review", () =>
+            shell.getByText(REVIEWED.practice[0].title).first().waitFor({ state: "visible", timeout: 15_000 }),
+          );
+          await waitForUiSettled(page, { frames: 2 });
+          await both("review", "Live Assistant › Review", "after-call-review");
+          await narrow("review", "Live Assistant › Review", "after-call-review");
+          await step("review answer", async () => {
+            const answer = shell.locator("summary").filter({ hasText: REVIEWED.answers[1].question }).first();
+            await answer.click({ timeout: 4_000 });
+            await answer.evaluate((row) => row.scrollIntoView({ block: "start" }));
+            await waitForUiSettled(page, { frames: 2 });
+            await both("review-answer", "Live Assistant › Review › Your answers", "answer-opened");
+          });
+          await tabs("Review sections", "review", "Live Assistant › Review", ["Conversation"]);
+        });
       });
       await takeAway();
     };
