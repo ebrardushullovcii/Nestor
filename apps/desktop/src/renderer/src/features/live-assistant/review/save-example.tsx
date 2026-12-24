@@ -1,12 +1,9 @@
+import { LIVE_EXAMPLE_LIMITS } from "@nestor/contracts";
 import { BookmarkCheck, BookmarkPlus } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import {
-  EXAMPLE_LIMITS,
-  ExampleFields,
-  type Example,
-} from "../prep/example-fields";
+import { ExampleFields, type Example } from "../prep/example-fields";
 import { Problem, useAttempt } from "../shell/attempt";
 import { useLiveValue } from "../state/live-store";
 
@@ -25,8 +22,8 @@ export function SaveExample(props: { question: string; text: string }) {
   const open = () =>
     edit({
       id: crypto.randomUUID(),
-      title: cut(props.question, EXAMPLE_LIMITS.title),
-      body: cut(props.text, EXAMPLE_LIMITS.body),
+      title: cut(props.question, LIVE_EXAMPLE_LIMITS.title),
+      body: cut(props.text, LIVE_EXAMPLE_LIMITS.body),
     });
   return (
     <>
@@ -58,7 +55,7 @@ function ExampleDialog(props: {
   const stories = useLiveValue((view) => view.settings.interviewTools.stories);
   const [busy, setBusy] = useState(false);
   const { attempt, problem } = useAttempt();
-  const full = (stories?.length ?? 0) >= EXAMPLE_LIMITS.entries;
+  const full = (stories?.length ?? 0) >= LIVE_EXAMPLE_LIMITS.entries;
   const clean = {
     ...example,
     title: example.title.trim(),
@@ -101,7 +98,7 @@ function ExampleDialog(props: {
         <Problem
           text={
             full
-              ? `You have ${EXAMPLE_LIMITS.entries} examples, which is the most there can be. Remove one in Prep first.`
+              ? `You have ${LIVE_EXAMPLE_LIMITS.entries} examples, which is the most there can be. Remove one in Prep first.`
               : problem
           }
         />

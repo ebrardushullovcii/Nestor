@@ -123,8 +123,7 @@ async function openKeyPage(input: unknown) {
   if (url) await shell.openExternal(url);
 }
 
-/** The Providers list's IPC handlers; keys never travel back to a window. */
-/** The models you can pick and the providers whose keys unlock them. */
+/** The models you can pick and the providers whose keys unlock them. Keys never travel back to a window. */
 export const providerRoutes = {
   listModels: ({ core }: { core: Core }) =>
     liveModelChoices(core.getState().settings.developer),

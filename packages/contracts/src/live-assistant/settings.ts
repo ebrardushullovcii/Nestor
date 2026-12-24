@@ -194,6 +194,9 @@ const EarlierSpeechSchema = z.object({
 });
 export type LiveEarlierSpeech = z.infer<typeof EarlierSpeechSchema>;
 
+/** "My examples". */
+export const LIVE_EXAMPLE_LIMITS = { title: 80, body: 2000, entries: 50 };
+
 const InterviewToolsSchema = z.object({
   vocabulary: z
     .string()
@@ -213,11 +216,11 @@ const InterviewToolsSchema = z.object({
     .array(
       z.object({
         id: z.string().uuid(),
-        title: z.string().trim().min(1).max(80),
-        body: z.string().trim().min(1).max(2000),
+        title: z.string().trim().min(1).max(LIVE_EXAMPLE_LIMITS.title),
+        body: z.string().trim().min(1).max(LIVE_EXAMPLE_LIMITS.body),
       }),
     )
-    .max(50)
+    .max(LIVE_EXAMPLE_LIMITS.entries)
     .default([]),
   closingQuestions: z.boolean().default(true),
   /** System notifications an hour and 15 minutes before a scheduled round. */
