@@ -13,6 +13,16 @@ export const answerRoute = (
   (LIVE_TECHNICAL_INTERVIEWS.includes(interview) && overrides?.technical) ||
   answer;
 
+/**
+ * How the provider's model stands. Null when it answers nothing, because in a
+ * development build other tools do.
+ */
+export function providerRoute({ answer, overrides }: LiveAssistantStatus) {
+  if (!answer.local) return answer;
+  const later = overrides?.summary;
+  return later && !later.local ? later : null;
+}
+
 /** An AI can answer in the running call. */
 export const canAnswer = ({
   status,

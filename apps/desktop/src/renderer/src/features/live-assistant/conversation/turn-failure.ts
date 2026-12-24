@@ -31,8 +31,9 @@ export const keyRefused =
     keyFails(view) &&
     view.turns.at(-1)?.error === company + " " + LIVE_KEY_REFUSED;
 
-/** An AI at an address they typed, which can be wrong. */
-const atOwnAddress = ({ settings: { answer } }: LiveViewState) =>
+/** An AI at an address they typed, which can be wrong, or a developer's own tool. */
+const atOwnAddress = ({ settings: { answer }, status }: LiveViewState) =>
+  !!status.answer.local ||
   [answer, answer.technical, answer.vision].some(
     (route) => route?.providerId === "custom",
   );

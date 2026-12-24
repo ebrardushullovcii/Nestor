@@ -7,6 +7,7 @@ export { addedWords } from "./session/added-words";
 export { soundsLikeRequest } from "./transcription/phrase-end";
 export { createLiveAssistant, type LiveAssistant } from "./live-assistant";
 export type {
+  LiveAnswerChoice,
   LiveRoute,
   LiveRouteFactories,
   StreamingEngine,

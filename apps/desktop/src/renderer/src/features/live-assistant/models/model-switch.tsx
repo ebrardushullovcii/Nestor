@@ -2,6 +2,7 @@ import type { LiveModelSettings } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { useOpenSettings } from "../settings/open-settings";
 import { useLiveValue } from "../state/live-store";
 import { useModelChoices } from "./model-choices";
 import { ModelMenu } from "./model-menu";
@@ -15,10 +16,22 @@ function useModelMenu() {
   const ready = !!useLiveValue((view) => view.status.answer.ready);
   const [open, setOpen] = useState(false);
   // Without a usable company the list says whether another one is connected.
-  const list = useModelChoices(open || !ready, answer?.model);
+  const list = useModelChoices(
+    open || !ready,
+    local?.model ?? answer?.model,
+    local?.tool,
+  );
   const actions = useModelActions(local);
-  const current: LiveModelSettings | undefined =
-    answer && local ? { ...answer, ...local, providerId: "custom" } : answer;
+  const current: LiveModelSettings | undefined = answer && {
+    ...answer,
+    ...(local
+      ? {
+          model: local.model,
+          reasoningEffort: local.reasoningEffort,
+          providerId: "custom",
+        }
+      : {}),
+  };
   return current && { ...list, current, ready, actions, open, setOpen };
 }
 
@@ -37,22 +50,27 @@ export function ChooseModel({ lead }: { lead: boolean }) {
 
 /**
  * Switch the answer model or its effort mid-call; the whole call so far goes to
- * the new model. While no company is connected it opens the keys instead.
+ * the new model. While no company is connected it opens the keys instead, and
+ * the settings when the tool a development build uses can't answer.
  */
 export function ModelSwitch() {
   const menu = useModelMenu();
+  const broken = useLiveValue(({ status: { answer } }) =>
+    answer.local && !answer.ready ? answer.detail : null,
+  );
+  const openSettings = useOpenSettings();
   if (!menu) return null;
   if (menu.ready || menu.choices?.length) return <ModelMenu {...menu} />;
   return (
-    <HintTip content="Set up an AI" side="top">
+    <HintTip content={broken ?? "Set up an AI"} side="top">
       <Button
         type="button"
         size="xs"
         variant="ghost"
         className="-ml-1 px-1 text-xs text-muted-foreground"
-        onClick={openKeyWindow}
+        onClick={broken ? () => openSettings("model") : openKeyWindow}
       >
-        No AI yet
+        {broken ? "AI not ready" : "No AI yet"}
       </Button>
     </HintTip>
   );

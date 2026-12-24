@@ -1,10 +1,10 @@
 import { z } from "zod";
+import type { LiveDeveloperRoute } from "./developer";
 import { LiveSpeakerSchema } from "./session";
 import type {
   LiveAudioApplication,
   LiveConnectProvider,
   LiveHotkeyAction,
-  LiveLocalModel,
   LiveModelChoice,
   LiveModelTask,
   LiveProviderStatus,
@@ -56,10 +56,10 @@ export interface LiveDiagnosticBridge {
   testModel(
     task: LiveModelTask,
   ): Promise<{ latencyMs: number; firstTextMs: number | null }>;
-  /** Models from every provider with a saved key, suggested ones first. */
+  /** Models from every provider with a saved key, suggested ones first. A tool that answers instead adds its own, marked with `tool`. */
   listModels(): Promise<readonly LiveModelChoice[]>;
-  /** Development only: switches the local proxy's model for this run. */
-  chooseLocalModel(input: LiveLocalModel): Promise<void>;
+  /** Development only: switches the model of the tool that answers live. */
+  chooseLocalModel(input: LiveDeveloperRoute): Promise<void>;
   /** Waits up to ten seconds for a shortcut: the action it reached, or null. */
   testHotkeys(): Promise<LiveHotkeyAction | null>;
   /** Looks for shortcut clashes again; the result arrives in the status. */

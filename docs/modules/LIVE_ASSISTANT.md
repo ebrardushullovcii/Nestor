@@ -104,7 +104,7 @@ platform limits, alternative approaches and the proposed meeting tests.
 ## Hard rules
 
 - Capture, screenshots and live answers require a started call. Meeting summaries run after a call by explicit request or when enabled.
-- Interview history keeps the words of attached files, and of pictures only metadata. It never stores raw audio or image bytes. During a call the windows can read sent pictures back from main’s memory. The development-only Claude CLI sends images over standard input. Codex CLI reads private temporary files that Nestor removes when the request finishes, fails or is cancelled. Both send images to the signed-in service. With the development-only local proxy (`NESTOR_LIVE_LOCAL_CLI=cliproxy`), the model switcher lists the proxy’s own models and a choice lasts until the app quits.
+- Interview history keeps the words of attached files, and of pictures only metadata. It never stores raw audio or image bytes. During a call the windows can read sent pictures back from main’s memory. With a developer connection (development builds only, see “Developer connections” in `docs/AI_PROVIDER_SETUP.md`), Claude Code gets images over standard input. Codex reads private temporary files that Nestor removes when the request finishes, fails or is cancelled. Both send images to the signed-in service. Live answers and the work after the call each have their own connection; the model switcher lists the models of the one that answers live, and a choice there is saved in settings.
 - Live Assistant never writes to Job Finder.
 - Module lint and structure rules (`eslint.live-assistant.mjs`, `scripts/check-live-assistant-structure.mjs`) keep files small, boundaries one-way and exports used. Run them with `pnpm live-assistant:check`.
 

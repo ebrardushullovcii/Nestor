@@ -160,6 +160,36 @@ route, under the test API too. Job Finder uses
 accepts `--use-configured-ai`. The old resume-quality benchmark hook was
 removed; use the resume lane in `docs/TESTING.md`.
 
+## Developer connections (Live Assistant)
+
+While developing Nestor you can let Live Assistant answer through a tool you
+are signed in to, without an API key. Set `NESTOR_DEV_CONNECTIONS=1` and start
+the development build. Settings → AI model then has a **Developer connections**
+section with three tools:
+
+- **Claude Code** and **Codex**: the installed official command. Install it and
+  sign in with `claude auth login` or `codex login`; Nestor has no login of its
+  own and never reads or copies theirs.
+- **Proxy**: an OpenAI-compatible server on this computer. Enter its address
+  (loopback only) and key; the key is kept in the encrypted key storage.
+
+Choose separately who gives live answers and who does the work after the call
+(summary, review, practice, email), each with model and effort. Changes apply
+at once. Claude Code and Codex start anew for every question, so they suit the
+work after the call better. In one short run each on a Mac at low effort, the
+first words came after about 1 second (Claude Code, Haiku) and 3 to 6 seconds
+(Codex, its default model).
+
+`NESTOR_LIVE_LOCAL_CLI` (`claude`, `codex` or `cliproxy`) also switches the
+section on and is used until something is chosen there.
+`NESTOR_LIVE_CLIPROXY_URL`, `NESTOR_LIVE_CLIPROXY_KEY` and
+`NESTOR_LIVE_CLIPROXY_MODEL` are the proxy's values until some are saved in the
+app.
+
+This is for your own use only. Anthropic does not let apps offered to others use
+[Claude.ai logins or plan limits](https://code.claude.com/docs/en/legal-and-compliance),
+so the feature is compiled out of installed builds, which ignore the setting.
+
 ## Local Codex subscription proxy
 
 For local evaluation without a separate OpenAI Platform key, use the pinned

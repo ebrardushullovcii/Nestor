@@ -21,6 +21,7 @@ import {
   PROVIDER_QUESTION,
   ProviderList,
 } from "../models/provider-list";
+import { DeveloperSection } from "./developer-section";
 import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
 import { PopupSettings } from "./popup-settings";
@@ -87,8 +88,17 @@ function SettingsGroup({
     case "model":
       return (
         <>
+          {import.meta.env.DEV ? (
+            <DeveloperSection status={status} save={save} />
+          ) : null}
           <SettingsSection
-            title={status.answer.ready ? "Your AI" : PROVIDER_QUESTION}
+            title={
+              status.answer.local
+                ? "AI companies"
+                : status.answer.ready
+                  ? "Your AI"
+                  : PROVIDER_QUESTION
+            }
             detail={PROVIDER_NOTE}
           >
             <ProviderList />

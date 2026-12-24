@@ -1,16 +1,16 @@
 import type {
   AiReasoningEffort,
-  LiveLocalModel,
+  LiveDeveloperRoute,
   LiveModelChoice,
 } from "@nestor/contracts";
 import { useAttempt } from "../shell/attempt";
 
 /**
  * Changes the answer model. The catalog decides where and in which format it
- * is called. `local` is the development proxy's current model, which saved
- * settings never hold.
+ * is called. `local` is the tool that answers instead in a development build,
+ * which has its own settings.
  */
-export function useModelActions(local: LiveLocalModel | undefined) {
+export function useModelActions(local: LiveDeveloperRoute | undefined) {
   const { attempt, problem } = useAttempt();
   const live = window.nestor.liveAssistant;
   return {
