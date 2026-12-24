@@ -1,17 +1,11 @@
 import type { LiveAssistantSettingsPatch } from "@nestor/contracts";
 import { useState, type ReactNode } from "react";
 import { Input } from "@renderer/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@renderer/components/ui/select";
 import { Switch } from "@renderer/components/ui/switch";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { Badge } from "@renderer/components/ui/badge";
 import { Link2, Sparkles } from "lucide-react";
+import { ChoiceSelect, type Choice } from "./choice-select";
 
 import {
   SettingsRow,
@@ -147,36 +141,19 @@ export function TextSetting(
 }
 
 export function ChoiceSetting<T extends string>(
-  props: RowText & {
-    /** Null when nothing is chosen: `placeholder` stands there. */
-    value: T | null;
-    placeholder?: string;
-    onOpen?: () => void;
-    options: ReadonlyArray<{ value: T; label: string }>;
-    onChange: (value: T) => void;
-  },
+  props: RowText &
+    Choice<T> & {
+      /** What the choice needs next to it, such as the model of a tool. */
+      more?: ReactNode;
+    },
 ) {
+  const { tags, hint, footer, more, ...choice } = props;
   return (
-    <SettingRow {...props}>
-      <Select
-        value={props.value ?? ""}
-        disabled={!props.options.length}
-        onOpenChange={(open) => {
-          if (open) props.onOpen?.();
-        }}
-        onValueChange={(value) => props.onChange(value as T)}
-      >
-        <SelectTrigger aria-label={props.label} className="w-full">
-          <SelectValue placeholder={props.placeholder} />
-        </SelectTrigger>
-        <SelectContent position="popper" align="start">
-          {props.options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+    <SettingRow label={props.label} tags={tags} hint={hint} footer={footer}>
+      <div className="grid gap-2">
+        <ChoiceSelect {...choice} />
+        {more}
+      </div>
     </SettingRow>
   );
 }

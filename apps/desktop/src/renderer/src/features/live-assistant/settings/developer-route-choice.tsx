@@ -5,14 +5,12 @@ import type {
   LiveDeveloperTool,
 } from "@nestor/contracts";
 import { useState } from "react";
+import { Input } from "@renderer/components/ui/input";
 import { effortLevels } from "../models/model-choices";
 import { useLiveValue } from "../state/live-store";
 import { DEVELOPER_TOOLS } from "./developer-tools";
-import {
-  ChoiceSetting,
-  TextSetting,
-  type SaveSettings,
-} from "./setting-fields";
+import { ChoiceSelect } from "./choice-select";
+import { ChoiceSetting, type SaveSettings } from "./setting-fields";
 
 type Stage = "live" | "afterCall";
 interface ChoiceProps {
@@ -63,7 +61,7 @@ function ModelAndEffort(props: {
     options.push({ value: route.model, label: route.model });
   return (
     <>
-      <ChoiceSetting
+      <ChoiceSelect
         label={label + ": model"}
         value={typing ? TYPED.value : route.model || null}
         placeholder="Choose one"
@@ -76,21 +74,28 @@ function ModelAndEffort(props: {
         }}
       />
       {typing ? (
-        <TextSetting
-          label={label + ": model name"}
-          hint="As the tool itself writes it."
-          value={listed ? "" : route.model}
-          onSave={async (text) => {
-            const model = text.trim();
-            if (model) await choose({ ...route, model });
+        <Input
+          autoFocus
+          aria-label={label + ": model name"}
+          placeholder="As the tool itself writes it"
+          defaultValue={listed ? "" : route.model}
+          onBlur={(event) => {
+            const model = event.target.value.trim();
+            if (model) void choose({ ...route, model });
             setTyping(false);
           }}
+          onKeyDown={(event) =>
+            event.key === "Enter" && event.currentTarget.blur()
+          }
         />
       ) : null}
-      <ChoiceSetting
+      <ChoiceSelect
         label={label + ": effort"}
         value={route.reasoningEffort}
-        options={effortLevels(listed?.efforts)}
+        options={effortLevels(listed?.efforts).map((level) => ({
+          ...level,
+          label: level.label + " effort",
+        }))}
         onChange={(reasoningEffort) =>
           void choose({ ...route, reasoningEffort })
         }
@@ -113,37 +118,37 @@ export function DeveloperRouteChoice(props: ChoiceProps) {
     if (model) void choose({ tool, model, reasoningEffort: EFFORT[stage] });
   };
   return (
-    <>
-      <ChoiceSetting
-        label={label}
-        hint={
-          route && !chosen
-            ? props.hint +
-              " NESTOR_LIVE_LOCAL_CLI chose this one, until you choose here."
-            : props.hint
-        }
-        value={route?.tool ?? PROVIDER.value}
-        options={[
-          PROVIDER,
-          // One that can't answer isn't offered; its row says what it needs.
-          ...connections
-            .filter(({ tool, ready }) => ready || tool === route?.tool)
-            .map(({ tool }) => ({
-              value: tool,
-              label: DEVELOPER_TOOLS[tool].name,
-            })),
-        ]}
-        onChange={pick}
-      />
-      {route ? (
-        <ModelAndEffort
-          key={route.tool}
-          label={label}
-          route={route}
-          models={models(route.tool)}
-          choose={choose}
-        />
-      ) : null}
-    </>
+    <ChoiceSetting
+      label={label}
+      hint={
+        route && !chosen
+          ? props.hint +
+            " NESTOR_LIVE_LOCAL_CLI chose this one, until you choose here."
+          : props.hint
+      }
+      value={route?.tool ?? PROVIDER.value}
+      options={[
+        PROVIDER,
+        // One that can't answer isn't offered; its row says what it needs.
+        ...connections
+          .filter(({ tool, ready }) => ready || tool === route?.tool)
+          .map(({ tool }) => ({
+            value: tool,
+            label: DEVELOPER_TOOLS[tool].name,
+          })),
+      ]}
+      onChange={pick}
+      more={
+        route ? (
+          <ModelAndEffort
+            key={route.tool}
+            label={label}
+            route={route}
+            models={models(route.tool)}
+            choose={choose}
+          />
+        ) : null
+      }
+    />
   );
 }
