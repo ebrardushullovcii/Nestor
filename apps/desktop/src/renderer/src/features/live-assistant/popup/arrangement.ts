@@ -27,6 +27,20 @@ interface Arrangement extends PopupAction {
   undo?: true;
 }
 
+const controls = (detached: boolean): Arrangement =>
+  detached
+    ? {
+        label: "Attach the controls",
+        Icon: PanelRight,
+        run: () => popupCommand("dock"),
+        undo: true,
+      }
+    : {
+        label: "Detach the controls",
+        Icon: SquareArrowOutUpRight,
+        run: () => popupCommand("detach"),
+      };
+
 /** How the popup stands on the screen. Each action keeps its place when it turns into its opposite. */
 export function arrangement(now: Arranged): Arrangement[] {
   return [
@@ -42,18 +56,8 @@ export function arrangement(now: Arranged): Arrangement[] {
           Icon: PanelLeftClose,
           run: () => popupCommand("collapse"),
         },
-    now.detached
-      ? {
-          label: "Attach the controls",
-          Icon: PanelRight,
-          run: () => popupCommand("dock"),
-          undo: true,
-        }
-      : {
-          label: "Detach the controls",
-          Icon: SquareArrowOutUpRight,
-          run: () => popupCommand("detach"),
-        },
+    // Alone, the controls are on their own already; showing the answers puts them back.
+    ...(now.collapsed ? [] : [controls(now.detached)]),
     now.appearance === "normal"
       ? {
           label: "Dim for now",
