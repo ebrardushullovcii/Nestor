@@ -8,7 +8,7 @@ import type {
 import { isoAt, type LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import type { failedRequests } from "./answer-actions";
-import { says } from "./asked-words";
+import { hasQuestion } from "./same-question";
 import { answerRun, type AnswerRun } from "./answer-run";
 import { answersOnScreen, type ScreenDeps } from "./answers-on-screen";
 import { createCallHistory } from "./call-history";
@@ -195,7 +195,7 @@ const answeredSince = (
       ({ answer, createdAt, question }) =>
         answer &&
         createdAt >= since &&
-        asked.some((one) => says(question, one)),
+        asked.some((one) => hasQuestion(question, one)),
     );
 
 function textProblem(deps: PipelineDeps) {

@@ -1,6 +1,6 @@
 import type { LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/their-phrases";
-import { askedPhrases, joinWords, samePhrase } from "./asked-phrases";
+import { askedPhrases, samePhrase } from "./asked-phrases";
 import { isSmallTalk } from "./question-intent";
 import { OLD_MS, onceOlder } from "./suggestions";
 
@@ -70,7 +70,7 @@ export function openPhrase(
       const next = phrase && phrase.heardAt > speech.heardAt;
       if (!next) phrase = open = undefined;
       if (!isSmallTalk(speech.text)) {
-        last = { ...speech, text: joinWords(speech.rest?.asked, speech.text) };
+        last = speech;
         onceOlder({ clock }, { ...last, than: OLD_MS }, changed);
       }
       changed();

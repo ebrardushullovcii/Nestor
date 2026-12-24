@@ -1,5 +1,6 @@
 import type { LiveTurn } from "@nestor/contracts";
-import { askedPart, holds } from "../answering/asked-words";
+import { askedPart, heardAgain } from "../answering/asked-words";
+import { hasQuestion } from "../answering/same-question";
 
 const wordsOf = (text: string) => text.trim().split(/\s+/);
 
@@ -7,7 +8,7 @@ const wordsOf = (text: string) => text.trim().split(/\s+/);
 function behind(question: string, text: string) {
   const at = text.indexOf(question);
   if (at >= 0) return text.slice(at + question.length).trim();
-  if (!holds(text, question)) return "";
+  if (!heardAgain(text, question)) return "";
   const words = wordsOf(text);
   return words.slice(askedPart(wordsOf(question), words)).join(" ");
 }
@@ -24,7 +25,7 @@ export function addedWords(
   const answered = before.filter(({ question, answer }) => question && answer);
   // The person may have typed one of their own in between.
   const last =
-    answered.findLast(({ question }) => text.includes(question)) ??
+    answered.findLast(({ question }) => hasQuestion(text, question)) ??
     answered.at(-1);
   return (last && behind(last.question, text)) || undefined;
 }

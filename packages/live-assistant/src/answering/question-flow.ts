@@ -5,6 +5,7 @@ import type { OwnPhrase, OwnSpeech } from "../transcription/own-speech";
 import { leftOpen } from "../transcription/phrase-end";
 import type { Utterance } from "../transcription/their-phrases";
 import type { AnswerPipeline } from "./answer-pipeline";
+import { joinWords } from "./asked-phrases";
 import { withShown } from "./asked-words";
 import { comingAnswers } from "./coming-answers";
 import { currentQuestion } from "./current-question";
@@ -104,8 +105,10 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
 
 /** What they said last, with the question it is part of. */
 function lastHeard(phrase: OpenPhrase, { holding }: Suggestions) {
-  const last = phrase.last();
-  return last && { ...last, text: holding(last.text) ?? last.text };
+  const said = phrase.last();
+  if (!said) return;
+  const text = holding(said.text) ?? joinWords(said.rest?.asked, said.text);
+  return { said, text };
 }
 
 /** Its own sentence goes with it, also what they added by now. A new one stays. */

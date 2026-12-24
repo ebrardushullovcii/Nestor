@@ -3,6 +3,7 @@ import type { pressing, SendDeps } from "./pressed-question";
 import { sendOut } from "./send-out";
 import type { Utterance } from "../transcription/their-phrases";
 import type { Question, Topic } from "./topic-list";
+import { hasQuestion } from "./same-question";
 
 /**
  * What they add before a pressed answer has a word goes with it: the same press
@@ -14,10 +15,11 @@ export function addedWords(
 ) {
   const { answers, coming, awake } = deps;
   /** Nothing goes out in Pause, a newer press isn't disturbed, and a person looks at doubtful words first. */
-  const growing = (question: Question, topic: Topic) =>
-    awake() && !coming.pressed() && !question.unclear && !question.mixed
-      ? pressed.growing(topic)
-      : undefined;
+  function growing(question: Question, topic: Topic) {
+    if (!awake() || question.unclear || question.mixed) return;
+    const before = pressed.growing(topic);
+    return before && !coming.pressedSince(before.at) ? before : undefined;
+  }
   function again(
     question: Question,
     { ask: before, at }: { ask: AnswerAsk; at: number },
@@ -40,7 +42,7 @@ export function addedWords(
     /** Whether the answer to it has begun. Undefined when nobody pressed for it. */
     pressedFor: (topic: Topic) => {
       const held = deps.image.auto.pressed()?.text;
-      return held && topic.speech.text.startsWith(held)
+      return held && hasQuestion(topic.speech.text, held)
         ? "waiting"
         : pressed.pressedFor(topic);
     },

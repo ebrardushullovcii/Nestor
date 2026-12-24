@@ -1,5 +1,5 @@
 import type { LiveTurn } from "@nestor/contracts";
-import { says } from "./asked-words";
+import { hasQuestion } from "./same-question";
 import type { AnswerRun } from "./answer-run";
 import type { AnswerAsk } from "./turn-prompt";
 
@@ -59,11 +59,11 @@ export function answersBeingWritten() {
         ({ turn, ask }) =>
           (about !== undefined &&
             (turn.seq === about || ask.about === about)) ||
-          (!!ask.question && says(question, ask.question)),
+          (!!ask.question && hasQuestion(question, ask.question)),
       ),
     asks: (questions: readonly string[]) =>
       [...all.values()].some(({ run }) =>
-        questions.some((one) => says(run.read().question, one)),
+        questions.some((one) => hasQuestion(run.read().question, one)),
       ),
     get: (turnId: string | undefined) => all.get(turnId ?? ""),
     stop() {

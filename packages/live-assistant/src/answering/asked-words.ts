@@ -1,22 +1,11 @@
-const spelled =
-  /^(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|million|billion)$/;
-const NUMBER = "#";
-const spoken: Partial<Record<string, string>> = {
-  gonna: "goingto",
-  wanna: "wantto",
-  gotta: "gotto",
-};
+import { isNumber, lettersOf } from "./spoken-words";
 
-/** Only the letters count, and "twenty five" is the same number as "25". */
-function lettersOf(word: string) {
-  const letters = word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  return /\d/.test(letters) || spelled.test(letters)
-    ? NUMBER
-    : (spoken[letters] ?? letters);
-}
+/** Every number counts alike here: one that was heard wrong still has its place. */
+const NUMBER = "#";
 const lettersOfAll = (words: readonly string[]) =>
   words
     .map(lettersOf)
+    .map((word) => (isNumber(word) ? NUMBER : word))
     .map((word, n, all) =>
       word === NUMBER && all[n - 1] === NUMBER ? "" : word,
     );
@@ -35,21 +24,15 @@ function changes(from: string, to: string) {
   return costs;
 }
 
-/** It has that question in it, or begins with it in the final words. */
-export function holds(text: string, question: string) {
-  if (text.includes(question) || says(text, question)) return true;
+/**
+ * It begins with another hearing of that question. A loose match, so only for
+ * the words of one phrase, or for a question known to go on with that one.
+ */
+export function heardAgain(text: string, question: string) {
   const [from, to] = [question, text].map((words) =>
     lettersOfAll(words.trim().split(/\s+/)).join(""),
   ) as [string, string];
   return Math.min(...changes(from, to)) <= from.length / 4;
-}
-
-/** It has exactly that question in it, however its numbers are written by now. */
-export function says(text: string, question: string) {
-  const [all, part] = [text, question].map((words) =>
-    lettersOfAll(words.trim().split(/\s+/)).join(""),
-  ) as [string, string];
-  return all.includes(part);
 }
 
 /**

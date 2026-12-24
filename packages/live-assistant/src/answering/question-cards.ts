@@ -1,4 +1,4 @@
-import type { LiveServices } from "../live-services";
+import { isoAt, type LiveServices } from "../live-services";
 import type { Utterance } from "../transcription/their-phrases";
 import { earlyCards, type EarlyCard } from "./early-cards";
 import type { questionMeaning, ThreadOptions } from "./question-meaning";
@@ -27,7 +27,13 @@ export function questionCards(
     },
   });
 
-  const manual = () => services.settings().questions.mode === "manual";
+  let manualSince = "";
+  /** Said while it was Manual. What came before that still gets its card. */
+  const manual = ({ heardAt }: Utterance) =>
+    services.settings().questions.mode === "manual" && heardAt >= manualSince;
+  const toManual = () => {
+    manualSince = isoAt(services.clock());
+  };
   /** Nothing goes out, and no picture is taken, for words from a while ago. */
   const automatic = (speech: Utterance) =>
     image.automatic() && !isLate(services, speech);
@@ -54,5 +60,5 @@ export function questionCards(
     }
     return put(next, card);
   }
-  return { automatic, manual, early, present };
+  return { automatic, manual, toManual, early, present };
 }

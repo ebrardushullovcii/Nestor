@@ -127,7 +127,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   let hotkeyConflicts: readonly LiveHotkeyConflict[] = [];
   const services = servicesFor(deps, listeners, () => settings);
   openStore(services);
-  const routes = createLiveRoutes(deps.routes, settings, services.clock);
+  const routes = createLiveRoutes(deps.routes, services, () => session);
   let draft: LiveAnswerDraft | null = null;
   const { resolveJob } = deps;
   const prep = createInterviewPrep(services, routes, resolveJob);
@@ -172,8 +172,9 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       const before = settings;
       const next = applySettingsPatch(settings, patch);
       deps.store.writeSettings(next);
-      pipelines.configure(next, patch);
       settings = next;
+      // What the call still has to decide is decided by the new ones.
+      pipelines.configure(before, patch);
       // Saving a drag must not reopen credentials or probe the speech engine.
       const popupOnly = patch.popup && Object.keys(patch).length === 1;
       if (!popupOnly) routes.rebuild(settings);

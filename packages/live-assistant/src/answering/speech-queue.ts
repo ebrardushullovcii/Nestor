@@ -80,14 +80,6 @@ export function speechQueue(on: Events) {
       if (now) on.early(said.speech, now);
       advance();
     },
-    /** Without waiting for a check, which may not have begun. */
-    hurry: (read: (speech: Utterance) => Intent) => {
-      for (const { said, controller } of items) {
-        if (!said.verdict) controller.abort();
-        said.verdict ??= () => read(said.speech);
-      }
-      advance();
-    },
     /** Still to be decided, or shown while they may go on. */
     said: () => items.map(({ said }) => said),
     /** Some of it went out, and only what they added still waits. */

@@ -1,5 +1,5 @@
 import type { LiveTurn } from "@nestor/contracts";
-import { says } from "./asked-words";
+import { hasQuestion } from "./same-question";
 import type { SendDeps } from "./pressed-question";
 import type { Question, Topic } from "./topic-list";
 
@@ -53,7 +53,7 @@ function cardOf(
   const card = topic && early?.topic === topic ? early.card : topic?.card;
   const on = suggestions
     .list()
-    .find(({ id, text }) => id === card || says(text, question));
+    .find(({ id, text }) => id === card || hasQuestion(text, question));
   return on?.id;
 }
 

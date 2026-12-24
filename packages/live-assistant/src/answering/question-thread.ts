@@ -50,7 +50,8 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
       const adds = options
         .press()
         .canGrow(words.question(speech, intent), words.parent(speech, intent));
-      if (!automatic(speech) && !manual() && !adds) early.show(speech, intent);
+      if (!automatic(speech) && !manual(speech) && !adds)
+        early.show(speech, intent);
     },
     decided: deciding({ topics, words, ...options, ...cards }),
     changed: () => auto.dropEarly(),
@@ -74,9 +75,9 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
     waiting: () => topics.waiting(services.clock()),
     said: queue.said,
     cut: queue.cut,
-    /** Nothing said before it goes to a check any more. */
+    /** No new check begins. One that has begun still says what its words are. */
     toManual: () => {
-      queue.hurry(words.read);
+      cards.toManual();
       words.stop();
     },
     takeOut: ({ held }: Pick<CurrentQuestion, "held">) => {
@@ -108,10 +109,12 @@ function deciding({
   Pick<ThreadOptions, "press" | "image">) {
   /** Manual shows no new card, but one that is there still grows. */
   const place = (next: Question, card: string | undefined, asks: boolean) =>
-    manual() && !card ? undefined : present(next, card, asks);
+    manual(next) && !card ? undefined : present(next, card, asks);
   /** A person looks at it first. */
-  const doubtful = ({ unclear, mixed, rest }: Utterance) =>
-    !manual() && !rest?.asked && !!(unclear ?? mixed);
+  const doubtful = (speech: Utterance) =>
+    !manual(speech) &&
+    !speech.rest?.asked &&
+    !!(speech.unclear ?? speech.mixed);
   /** What it belongs to. The person sees what they don't need of a set-up. */
   function parent(speech: Utterance, intent: Intent) {
     const topic = words.parent(speech, intent);
@@ -138,7 +141,7 @@ function deciding({
       {
         card,
         stopped,
-        sent: !waits && !card && !manual(),
+        sent: !waits && !card && !manual(speech),
         incomplete: intent.kind === "wait",
         setUp: setUpBehind(topic, speech, intent),
       },

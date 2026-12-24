@@ -107,8 +107,8 @@ function settingsChange(
     flow: ReturnType<typeof createQuestionFlow>;
   },
 ) {
-  return (next: LiveAssistantSettings, patch: LiveAssistantSettingsPatch) => {
-    const before = services.settings();
+  return (before: LiveAssistantSettings, patch: LiveAssistantSettingsPatch) => {
+    const next = services.settings();
     const change = audioChange(before, next);
     const prior = before.questions;
     const visualChange =

@@ -10,6 +10,7 @@ import type { OpenPhrase } from "./open-phrase";
 import { isSmallTalk } from "./question-intent";
 import type { Question, Topic } from "./topic-list";
 import type { Said } from "./speech-queue";
+import { hasQuestion } from "./same-question";
 
 /** What pressing Answer asks at this moment. */
 export interface CurrentQuestion {
@@ -24,6 +25,11 @@ export interface CurrentQuestion {
   readonly grown: boolean;
   /** The phrases in it that are not over, as far as they were heard. */
   readonly within: readonly Utterance[];
+}
+
+interface Seen extends CurrentQuestion {
+  /** Something in it was said behind an answer, so it has to be seen. */
+  readonly adds: boolean;
 }
 
 interface Sources {
@@ -50,8 +56,8 @@ interface Sources {
   /** What they said that is not decided yet, oldest first. */
   readonly said: () => readonly Said[];
   readonly open: OpenPhrase["open"];
-  /** What they said last, with the question it is part of. */
-  readonly last: OpenPhrase["last"];
+  /** What they said last, and the text of the question it is part of. */
+  readonly last: () => { said: Utterance; text: string } | undefined;
   readonly asked: OpenPhrase["asked"];
 }
 
@@ -107,7 +113,7 @@ function carded(card: LiveSuggestion, from: Sources): Shown {
   const { text, later } = onCard(card, from);
   const now = { card, seen: { utteranceId, ...card }, text, later };
   const topic = from.waiting();
-  if (!topic || text.includes(topic.speech.text)) return now;
+  if (!topic || hasQuestion(text, topic.speech.text)) return now;
   const { speech: waiting } = topic;
   if (topic.card === card.id)
     return { ...now, newest: waiting, text: waiting.text };
@@ -118,9 +124,12 @@ function carded(card: LiveSuggestion, from: Sources): Shown {
 }
 
 /** On no card at all. */
-const heard = (last: Utterance | undefined, later: Shown["later"]): Shown =>
+const heard = (
+  last: ReturnType<Sources["last"]>,
+  later: Shown["later"],
+): Shown =>
   last && !later.length
-    ? alone(last, later)
+    ? { ...alone({ ...last.said, text: last.text }, later), newest: last.said }
     : { text: later[0]?.rest?.asked ?? "", later };
 
 const isNewer = (
@@ -163,18 +172,20 @@ function newest(from: Sources): Shown {
 }
 
 /** The question they see, and every word heard since. */
-function read(from: Sources): CurrentQuestion | null {
+function read(from: Sources): Seen | null {
   const now = newest(from);
   const { card, held, seen, later } = now;
   const speech = later.at(-1) ?? now.newest ?? seen;
   if (!speech) return null;
   const text = joinWords(now.text, ...later.map((next) => next.text));
+  const words = later.length ? later : [speech];
   return {
     ...(card ? { card } : {}),
     ...(held ? { held } : {}),
     ...pointsAt(held ?? from.waiting()?.speech),
     speech: { ...speech, text },
     grown: text !== seen?.text,
+    adds: !card && words.some(from.adds),
     within: coming(from),
   };
 }
@@ -199,12 +210,12 @@ export function currentQuestion(services: LiveServices, from: Sources) {
     const next = read(from);
     const now = next && pressed && from.repeats(next) ? null : next;
     if (!now) return pressed ? { text: "", pressed } : null;
-    const { card, speech } = now;
+    const { card, speech, adds } = now;
     return {
       text: speech.text,
       ...(card ? { card: card.id } : {}),
       ...(pressed ? { pressed } : {}),
-      ...(!card && from.adds(speech) ? { adds: true } : {}),
+      ...(adds ? { adds } : {}),
     };
   }
   function tell() {
