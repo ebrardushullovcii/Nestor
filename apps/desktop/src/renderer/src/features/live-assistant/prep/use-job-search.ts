@@ -1,6 +1,12 @@
 import type { LiveJobLink } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 
+/** Applications stand first, so a later page can hold them once more. */
+function withMore(shown: LiveJobLink[], rows: LiveJobLink[]) {
+  const ids = new Set(shown.map(({ id }) => id));
+  return [...shown, ...rows.filter(({ id }) => !ids.has(id))];
+}
+
 /** Recent applications first; with words, every job that matches them. */
 export function useJobSearch() {
   const [{ text, cursor }, ask] = useState<{ text: string; cursor?: string }>({
@@ -24,7 +30,7 @@ export function useJobSearch() {
         if (!current) return;
         setFound((old) => ({
           text,
-          rows: cursor ? [...(old?.rows ?? []), ...rows] : rows,
+          rows: cursor ? withMore(old?.rows ?? [], rows) : rows,
           next: nextCursor,
         }));
       } catch {

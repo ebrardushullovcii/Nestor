@@ -10,29 +10,31 @@ export function JobFacts({ facts }: { facts: LiveJobFacts }) {
     ["Team", facts.team],
     ["Website", facts.domain],
     ["Applied", facts.submittedAt && formatDate(facts.submittedAt)],
-    ["Skills", facts.skills.join(", ")],
   ].filter(([, value]) => value);
+  const skills = facts.skills.join(", ");
   return (
-    <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 text-(length:--text-small) leading-5">
+    <dl className="flex flex-wrap gap-x-8 gap-y-3 text-(length:--text-small) leading-5">
       {rows.map(([name, value]) => (
-        <div
-          key={name}
-          className={name === "Skills" ? "col-span-full" : undefined}
-        >
+        <div key={name} className="min-w-0">
           <dt className="text-xs text-foreground-soft">{name}</dt>
-          <dd className="font-medium">{value}</dd>
+          <dd className="font-medium [overflow-wrap:anywhere]">{value}</dd>
         </div>
       ))}
-      <div className="col-span-full">
-        <PostingLink
-          url={facts.url}
-          label={
-            facts.url
-              ? "Open the posting" + (facts.source ? " on " + facts.source : "")
-              : facts.source || "Saved posting"
-          }
-        />
+      <div className="min-w-0">
+        <dt className="text-xs text-foreground-soft">Posting</dt>
+        <dd className="font-medium [overflow-wrap:anywhere]">
+          <PostingLink
+            url={facts.url}
+            label={facts.source || (facts.url ? "Open it" : "Saved in Nestor")}
+          />
+        </dd>
       </div>
+      {skills ? (
+        <div className="basis-full">
+          <dt className="text-xs text-foreground-soft">Skills</dt>
+          <dd className="font-medium">{skills}</dd>
+        </div>
+      ) : null}
     </dl>
   );
 }

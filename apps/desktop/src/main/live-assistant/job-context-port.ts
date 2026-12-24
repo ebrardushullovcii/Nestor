@@ -1,5 +1,6 @@
 import type {
   JobDetail,
+  JobStage,
   LiveJobFacts,
   LiveJobLink,
   LiveJobSearch,
@@ -17,12 +18,23 @@ import { lastSentApplication, sentContext } from "./sent-application";
 export const listInterviews = () => readInterviews(getJobStore());
 
 const link = ({ id, company, title }: LiveJobLink) => ({ id, company, title });
+
+/** Applications first; with words, the other jobs that match come after them. */
 export function searchJobs({ text, cursor }: LiveJobSearch) {
-  const { rows, nextCursor } = getJobStore().listJobs(
-    { stage: "applied", sort: "recent", text, cursor, limit: 12 },
-    text ? ["resume", "shortlisted", "found"] : [],
-  );
-  return { rows: rows.map(link), nextCursor };
+  const find = (at: string | undefined, others: JobStage[]) =>
+    getJobStore().listJobs(
+      { stage: "applied", sort: "recent", text, cursor: at, limit: 12 },
+      others,
+    );
+  if (!text) {
+    const { rows, nextCursor } = find(cursor, []);
+    return { rows: rows.map(link), nextCursor };
+  }
+  const { rows, nextCursor } = find(cursor, ["resume", "shortlisted", "found"]);
+  const first = cursor ? [] : find(undefined, []).rows;
+  const ids = new Set(first.map(({ id }) => id));
+  const rest = rows.filter(({ id }) => !ids.has(id));
+  return { rows: [...first, ...rest].map(link), nextCursor };
 }
 
 function advertisedPay(job: JobDetail) {

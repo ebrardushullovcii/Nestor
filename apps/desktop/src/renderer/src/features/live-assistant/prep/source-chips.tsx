@@ -5,10 +5,7 @@ import type {
 } from "@nestor/contracts";
 import { Check, Plus } from "lucide-react";
 import type { ReactNode } from "react";
-import {
-  FILTER_CHIP_ACTIVE_CLASS,
-  FILTER_CHIP_CLASS,
-} from "@renderer/components/ui/chip";
+import { FILTER_CHIP_CLASS } from "@renderer/components/ui/chip";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
@@ -31,10 +28,10 @@ function SourceChip(props: {
         aria-pressed={on}
         className={cn(
           FILTER_CHIP_CLASS,
-          "gap-1 px-2.5",
+          "gap-1 border-transparent px-2.5",
           on
-            ? FILTER_CHIP_ACTIVE_CLASS
-            : "border-transparent bg-foreground/6 hover:bg-foreground/12",
+            ? "bg-accent-tint font-medium text-foreground hover:bg-accent-tint"
+            : "bg-foreground/6 hover:bg-foreground/12",
         )}
         onClick={() => props.set(!on)}
       >
@@ -53,32 +50,22 @@ const CV_TIPS: Record<LiveCvKind, string> = {
   base: "Your base CV.",
 };
 
-function CvChip(props: {
-  cv: LiveSourceFacts["cv"] | undefined;
-  linked: boolean;
-  on: boolean;
-  set: (on: boolean) => void;
-}) {
-  const { cv, linked } = props;
+/** Stands last, so the chips stay together. */
+function NoCv() {
   const open = useOpenSettings();
-  if (cv === null)
-    return (
-      <span className="inline-flex h-8 items-center gap-1.5 px-1 text-(length:--text-small) text-foreground-soft">
-        No CV saved
-        <TextLink onClick={() => open("cv")}>Add your CV</TextLink>
-      </span>
-    );
-  const base = linked
+  return (
+    <span className="inline-flex h-8 items-center gap-1.5 px-1 text-(length:--text-small) text-foreground-soft">
+      No CV saved
+      <TextLink onClick={() => open("cv")}>Add your CV</TextLink>
+    </span>
+  );
+}
+
+function cvTip(cv: LiveCvKind | undefined, linked: boolean) {
+  if (cv !== "base") return CV_TIPS.sent;
+  return linked
     ? "Your base CV. The text of a CV sent for this job isn’t saved here."
     : CV_TIPS.base;
-  return (
-    <SourceChip
-      label="Your CV"
-      tip={cv === "base" ? base : CV_TIPS.sent}
-      on={props.on}
-      set={props.set}
-    />
-  );
 }
 
 const rounds = (count: number) =>
@@ -104,6 +91,8 @@ export function SourceChips(props: {
   examples?: (count: number) => ReactNode;
 }) {
   const { value, change, facts, linked } = props;
+  const cv = facts?.cv;
+  const held = facts?.rounds;
   const count =
     useLiveValue(({ settings }) => settings.interviewTools.stories.length) ?? 0;
   return (
@@ -120,12 +109,14 @@ export function SourceChips(props: {
           set={(posting) => change({ posting })}
         />
       ) : null}
-      <CvChip
-        cv={facts?.cv}
-        linked={linked}
-        on={value.resume}
-        set={(resume) => change({ resume })}
-      />
+      {cv === null ? null : (
+        <SourceChip
+          label="Your CV"
+          tip={cvTip(cv, linked)}
+          on={value.resume}
+          set={(resume) => change({ resume })}
+        />
+      )}
       <SourceChip
         label="This prep chat"
         tip="The last six questions and answers from the prep chat."
@@ -141,14 +132,15 @@ export function SourceChips(props: {
         />
       ) : null}
       {props.examples?.(count)}
-      {linked && facts?.rounds ? (
+      {linked && held ? (
         <SourceChip
           label="Earlier rounds"
-          tip={rounds(facts.rounds)}
+          tip={rounds(held)}
           on={value.summaries}
           set={(summaries) => change({ summaries })}
         />
       ) : null}
+      {cv === null ? <NoCv /> : null}
     </div>
   );
 }

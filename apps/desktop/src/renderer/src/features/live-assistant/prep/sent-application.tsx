@@ -98,7 +98,12 @@ function Answers({ answers }: { answers: LiveSentApplication["answers"] }) {
             )}
           >
             <dt className="text-foreground-soft">{question}</dt>
-            <dd className="font-medium break-words whitespace-pre-wrap">
+            <dd
+              className={cn(
+                "break-words whitespace-pre-wrap",
+                answer.length > LONG ? "text-sm leading-6" : "font-medium",
+              )}
+            >
               {answer}
               {written ? (
                 <span className="ml-2 text-xs font-normal text-muted-foreground">

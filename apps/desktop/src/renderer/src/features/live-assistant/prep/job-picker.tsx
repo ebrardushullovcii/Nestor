@@ -14,6 +14,8 @@ import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
 import { useJobSearch } from "./use-job-search";
 
+const MORE = "more";
+
 /** What stands under the search while there is nothing to pick. */
 function resultNote({
   busy,
@@ -29,14 +31,48 @@ function resultNote({
     : "No applications yet. Search all jobs by role or company.";
 }
 
+function JobRow(props: {
+  job: LiveJobLink;
+  linked: boolean;
+  select: (job: LiveJobLink) => void;
+}) {
+  const { job, linked } = props;
+  return (
+    <CommandItem
+      value={String(job.id)}
+      disabled={linked}
+      onSelect={() => props.select(job)}
+    >
+      <span className="grid min-w-0 flex-1 text-(length:--text-small) leading-5">
+        <span className="truncate font-medium" title={job.company}>
+          {job.company}
+        </span>
+        <span className="truncate text-foreground-soft" title={job.title}>
+          {job.title}
+        </span>
+      </span>
+      {linked ? <span className="text-xs">Linked</span> : null}
+    </CommandItem>
+  );
+}
+
 function JobResults(props: {
   current: LiveJobLink | null;
   select: (job: LiveJobLink) => void;
 }) {
   const jobs = useJobSearch();
   const note = resultNote(jobs);
+  const rows = jobs.found?.rows ?? [];
+  const values = rows.flatMap(({ id }) =>
+    id === props.current?.id ? [] : String(id),
+  );
+  if (jobs.more) values.push(MORE);
+  // Enter takes the first result until the arrows move; new ones start over.
+  const [active, activate] = useState("");
   return (
     <Command
+      value={values.includes(active) ? active : (values[0] ?? "")}
+      onValueChange={activate}
       shouldFilter={false}
       loop
       className="[&_[data-slot=command-input-wrapper]]:h-10"
@@ -61,34 +97,22 @@ function JobResults(props: {
           <CommandGroup
             heading={jobs.found?.text ? "Matching jobs" : "Recent applications"}
           >
-            {jobs.found?.rows.map((job) => (
-              <CommandItem
+            {rows.map((job) => (
+              <JobRow
                 key={job.id}
-                value={String(job.id)}
-                disabled={job.id === props.current?.id}
-                onSelect={() => props.select(job)}
-              >
-                <span className="grid min-w-0 flex-1 text-(length:--text-small) leading-5">
-                  <span className="truncate font-medium" title={job.company}>
-                    {job.company}
-                  </span>
-                  <span
-                    className="truncate text-foreground-soft"
-                    title={job.title}
-                  >
-                    {job.title}
-                  </span>
-                </span>
-                {job.id === props.current?.id ? (
-                  <span className="text-xs">Linked</span>
-                ) : null}
-              </CommandItem>
+                job={job}
+                linked={job.id === props.current?.id}
+                select={props.select}
+              />
             ))}
             {jobs.more ? (
               <CommandItem
-                value="more"
+                value={MORE}
                 className="text-(length:--text-small) text-foreground-soft"
-                onSelect={jobs.more}
+                onSelect={() => {
+                  activate(values.at(-2) ?? "");
+                  jobs.more?.();
+                }}
               >
                 More jobs
               </CommandItem>
@@ -152,7 +176,7 @@ function PickJob(props: {
 
 /** Links a call to a job, or names the linked one with what to do about it. */
 export function JobPicker(props: {
-  /** More about the linked job, under its line. */
+  /** More about the linked job, after its line. */
   actions?: ReactNode;
   job: LiveJobLink | null;
   select: (job: LiveJobLink | null) => void;
@@ -160,29 +184,23 @@ export function JobPicker(props: {
   const { job, select, actions } = props;
   if (!job) return <PickJob job={null} select={select} />;
   return (
-    <div className="grid min-w-0 gap-1 text-(length:--text-small) leading-5">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <p className="min-w-0 [overflow-wrap:anywhere] text-foreground-soft">
-          <span className="font-medium text-foreground">{job.company}</span> ·{" "}
-          {job.title}
-        </p>
-        <div className="flex shrink-0 items-center">
-          <PickJob job={job} select={select} />
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={() => select(null)}
-          >
-            Remove
-          </Button>
-        </div>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-(length:--text-small) leading-5">
+      <p className="min-w-0 [overflow-wrap:anywhere] text-foreground-soft">
+        <span className="font-medium text-foreground">{job.company}</span> ·{" "}
+        {job.title}
+      </p>
+      <div className="flex shrink-0 items-center">
+        <PickJob job={job} select={select} />
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          onClick={() => select(null)}
+        >
+          Remove
+        </Button>
       </div>
-      {actions ? (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          {actions}
-        </div>
-      ) : null}
+      {actions}
     </div>
   );
 }

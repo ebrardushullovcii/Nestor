@@ -25,7 +25,8 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
   return (
     <RoundHeader
       company={draft.job?.company}
-      title={draft.title || draft.job?.title || "New call"}
+      // Without a round, the line below names the job.
+      title={draft.title || entry?.job.title || "New call"}
     >
       <div className="flex shrink-0 items-center gap-2">
         <OpenMeeting place={entry?.place ?? null} />

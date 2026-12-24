@@ -32,7 +32,7 @@ export interface PrepQuestionsProps {
 
 /** What goes along with a question here, in one line. */
 function received(jobId: number, sources: LiveSources | undefined) {
-  if (sources) return "your notes and what is on above";
+  if (sources) return "your notes and what’s switched on above";
   return (jobId ? "the posting and " : "") + "your call details";
 }
 

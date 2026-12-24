@@ -1,13 +1,10 @@
 import {
   LIVE_INTERVIEWS,
   type LiveInterviewEntry,
-  LiveSourceDefaults,
   type LiveJobLink,
   type LiveInterview,
   type LiveSources,
 } from "@nestor/contracts";
-import { TextLink } from "@renderer/components/ui/text-link";
-import { Link } from "react-router-dom";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
 import {
@@ -18,9 +15,8 @@ import {
   SelectValue,
 } from "@renderer/components/ui/select";
 import { SettingsSection } from "../settings/setting-fields";
-import { JobPicker } from "../prep/job-picker";
-import { useHistory } from "../review/use-history";
 import { CallNotes } from "./call-notes";
+import { DraftJob } from "./draft-job";
 
 /** One call before it starts, with what its answers may use. */
 export interface Draft extends LiveSources {
@@ -42,7 +38,7 @@ export const sourcesOf = ({
   examples,
   summaries,
 });
-type DetailProps = {
+export type DetailProps = {
   entry: LiveInterviewEntry | undefined;
   history: (job: LiveJobLink) => void;
   historyVersion: number;
@@ -50,7 +46,7 @@ type DetailProps = {
   change: (patch: Partial<Draft>) => void;
 };
 export function CallDetails(props: DetailProps) {
-  const { draft, change, entry, history, historyVersion } = props;
+  const { draft, change, entry } = props;
   const { job, title, context } = draft;
   const notes = (
     <CallNotes
@@ -62,26 +58,7 @@ export function CallDetails(props: DetailProps) {
   return (
     <SettingsSection title="Call details">
       <div className="grid gap-4">
-        <JobPicker
-          job={job}
-          actions={
-            job ? (
-              <JobActions
-                job={job}
-                entry={entry?.job.id === job.id ? entry : undefined}
-                history={history}
-                historyVersion={historyVersion}
-              />
-            ) : null
-          }
-          select={(job) =>
-            change({
-              job,
-              ...LiveSourceDefaults(!!job),
-              examples: draft.examples,
-            })
-          }
-        />
+        {job && !entry ? null : <DraftJob {...props} />}
         <Field>
           <FieldLabel htmlFor="call-name">Call name</FieldLabel>
           <Input
@@ -99,34 +76,6 @@ export function CallDetails(props: DetailProps) {
         {notes}
       </div>
     </SettingsSection>
-  );
-}
-
-function JobActions({
-  entry,
-  job,
-  history,
-  historyVersion,
-}: {
-  entry: LiveInterviewEntry | undefined;
-  job: LiveJobLink;
-  history: (job: LiveJobLink) => void;
-  historyVersion: number;
-}) {
-  const past = useHistory({ job, historyVersion }, "").sessions?.length;
-  return (
-    <>
-      {past ? (
-        <TextLink onClick={() => history(job)}>Past calls</TextLink>
-      ) : null}
-      {entry ? (
-        <TextLink asChild>
-          <Link to={"/job-finder/applications?jobId=" + job.id}>
-            View application
-          </Link>
-        </TextLink>
-      ) : null}
-    </>
   );
 }
 

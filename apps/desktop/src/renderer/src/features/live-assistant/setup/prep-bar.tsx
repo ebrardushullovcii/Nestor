@@ -8,6 +8,7 @@ import { SetupNeeded } from "../settings/setup-needed";
 import { askForSound } from "../transcription/audio-sample";
 import { CallType } from "./call-details";
 import { useAudioLabel } from "./call-setup";
+import { DraftJob } from "./draft-job";
 import type { FormProps } from "./use-call-setup";
 
 /** When and where, what the call will hear, and what to set or check before it. */
@@ -27,6 +28,7 @@ export function PrepBar(
           {entry ? (
             <RoundFacts entry={entry} title={named ? role : undefined} />
           ) : null}
+          {entry ? null : <WhichInterview workspace={workspace} />}
           {!nav.active && status.transcription.ready ? (
             <p
               className={cn(
@@ -54,17 +56,28 @@ export function PrepBar(
       </div>
       {nav.active ? null : (
         <>
-          {entry || draft.job ? null : (
-            <RoundOffer
-              entries={nav.schedule.entries}
-              at={nav.schedule.now}
-              accept={workspace.isRound}
-            />
-          )}
           <SetupNeeded interview={draft.interview} ask={askForSound} />
           <MicrophoneRefused settings={settings} />
         </>
       )}
     </div>
   );
+}
+
+/** What the header can't say of a call that is no scheduled round. */
+function WhichInterview({ workspace }: Pick<FormProps, "workspace">) {
+  const { draft, change, history, isRound, nav } = workspace;
+  if (draft.job)
+    return (
+      <DraftJob
+        draft={draft}
+        change={change}
+        entry={undefined}
+        history={history}
+        historyVersion={nav.historyVersion}
+      />
+    );
+  if (nav.active) return null;
+  const { entries, now } = nav.schedule;
+  return <RoundOffer entries={entries} at={now} accept={isRound} />;
 }
