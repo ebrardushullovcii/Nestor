@@ -21,20 +21,27 @@ export function usePlans() {
   const [rounds, setRounds] = useState<readonly LiveAddedRound[]>([]);
   const [read, setRead] = useState<"waiting" | "done" | "failed">("waiting");
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let left = false;
-    window.nestor.liveAssistant.readPlans().then(
-      (plans) => {
-        if (left) return;
-        setCalls(plans.calls);
-        setRounds(plans.rounds);
-        setRead("done");
-      },
-      () => {
-        if (!left) setRead("failed");
-      },
-    );
+    const load = (tries: number) =>
+      window.nestor.liveAssistant.readPlans().then(
+        (plans) => {
+          if (left) return;
+          setCalls(plans.calls);
+          setRounds(plans.rounds);
+          setRead("done");
+        },
+        () => {
+          if (left) return;
+          // Its file can be in use for a moment.
+          if (tries) timer = setTimeout(() => void load(tries - 1), 500);
+          else setRead("failed");
+        },
+      );
+    void load(6);
     return () => {
       left = true;
+      clearTimeout(timer);
     };
   }, []);
   useEffect(() => {

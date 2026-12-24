@@ -126,7 +126,7 @@ function SessionPrep({
       .prepare({
         action: "select",
         jobId: job?.id ?? LIVE_NO_JOB,
-        ...(job ? {} : { sessionId: id }),
+        sessionId: id,
         interview,
         browse,
       })

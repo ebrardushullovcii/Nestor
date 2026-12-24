@@ -50,6 +50,14 @@ import { listInterviews, searchJobs } from "./job-context-port";
 import { openMeeting, readLink } from "./web-links";
 import { readSentApplication, refreshed } from "./sent-application";
 
+/** Those of Job Finder, ticked off as well when they were held with Nestor. */
+function rounds({ core }: LiveAssistantHost) {
+  const completed = core.completedRounds();
+  return listInterviews().map((entry) =>
+    completed.has(LiveInterviewKey(entry)) ? { ...entry, done: true } : entry,
+  );
+}
+
 type Handler = (
   host: LiveAssistantHost,
   input: unknown,
@@ -123,12 +131,7 @@ const HANDLERS: Record<Routed, Handler> = {
     const link = LiveLinkJobSchema.parse(input);
     return host.core.linkJob(await refreshed(link, link.jobId));
   },
-  listInterviews: (host) => {
-    const completed = host.core.completedRounds();
-    return listInterviews().map((entry) =>
-      completed.has(LiveInterviewKey(entry)) ? { ...entry, done: true } : entry,
-    );
-  },
+  listInterviews: rounds,
   openMeeting: (_host, input) => openMeeting(input),
   searchJobs: (_host, input) => searchJobs(LiveJobSearchSchema.parse(input)),
   sentApplication: (_host, input) =>
@@ -149,8 +152,7 @@ const HANDLERS: Record<Routed, Handler> = {
     const jobId = JobIdSchema.nullable().parse(input);
     return host.core.sourceFacts(await refreshed(jobId, jobId));
   },
-  readPlans: ({ core }) =>
-    core.plans.read(new Set(listInterviews().map(LiveInterviewKey))),
+  readPlans: (host) => host.core.plans.read(rounds(host)),
   savePlans: ({ core }, input) => core.plans.save(LivePlansSchema.parse(input)),
   getState: (host) => ({
     ...host.core.getState(),

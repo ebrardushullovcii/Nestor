@@ -35,7 +35,7 @@ function initialDraft(entry?: LiveInterviewEntry): Draft {
 }
 
 function useRoundDraft(
-  { calls: drafts, setCalls: setDrafts, setRounds }: Plans,
+  { calls: drafts, setCalls: setDrafts, setRounds, ready }: Plans,
   schedule: Interviews,
   session: LiveSession | null,
 ) {
@@ -60,11 +60,13 @@ function useRoundDraft(
   const started = session?.id;
   const startedKey = session?.roundKey ?? "";
   useEffect(() => {
-    if (!started) return;
-
+    // What the call was started or linked with is used up, once it is read.
+    if (!started || !ready) return;
     setDrafts((old) => without(old, startedKey));
     setRounds((rows) => rows.filter(({ id }) => id !== startedKey));
-  }, [started, startedKey, setDrafts, setRounds]);
+    // Else its page is back for a moment when the call ends, with nothing set.
+    choose((now) => (now && entryKey(now) === startedKey ? undefined : now));
+  }, [started, startedKey, ready, setDrafts, setRounds]);
 
   function update(patch: Partial<Draft>) {
     const { title } = patch;
@@ -82,15 +84,31 @@ function useRoundDraft(
 
   /** A new call that is not the chosen round, about this job. */
   function another(job: LiveJobLink, sources: Partial<Draft>) {
-    setDrafts((old) => ({ ...old, "": { ...old[""], ...sources, job } }));
-  }
-  /** The new call turned out to be this round: its notes go along. */
-  function adopt(round: RoundEntry) {
-    setDrafts(({ "": mine, ...old }) => {
-      const at = entryKey(round);
-      const context = old[at]?.context || mine?.context;
-      return context ? { ...old, [at]: { ...old[at], context } } : old;
+    setDrafts((old) => {
+      const mine = old[""];
+      // Notes about another job stay out of it.
+      const kept = mine?.job && mine.job.id !== job.id ? {} : mine;
+      return { ...old, "": { ...kept, ...sources, job } };
     });
+  }
+  /** The new call turned out to be this round: what doesn't depend on a job goes along. */
+  function adopt(round: RoundEntry) {
+    setDrafts(
+      ({
+        "": { context = "", prep = true, examples = false } = {},
+        ...old
+      }) => {
+        const at = entryKey(round);
+        const set = old[at];
+        const plan = {
+          prep,
+          examples,
+          ...set,
+          context: set?.context || context,
+        };
+        return { ...old, [at]: plan };
+      },
+    );
   }
 
   /** A round the person added, with what was set for it. */
