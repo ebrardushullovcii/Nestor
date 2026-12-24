@@ -70,7 +70,7 @@ export const readOn = (pane: HTMLElement | null) =>
   });
 
 /** Below the last line: "More", with air around it. */
-const SIGN = 32;
+const SIGN = 38;
 
 /** How much of the pane's end stays empty for the sign, so that a whole line is the last. */
 function roomForSign(pane: HTMLElement) {

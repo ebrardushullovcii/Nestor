@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { LIVE_NO_MODEL, type LiveInterview } from "@nestor/contracts";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
@@ -144,6 +145,21 @@ function StepButton(
   );
 }
 
+/** One that can be done already, before the next one, is a link. */
+function LaterStep({ step }: { step: Step }) {
+  const openSettings = useOpenSettings();
+  if (step === "sound" || step === "speech") return LATER[step];
+  return (
+    <button
+      type="button"
+      className="text-primary underline underline-offset-4 focus-ring"
+      onClick={step === "key" ? openKeyWindow : () => openSettings("model")}
+    >
+      {LATER[step]}
+    </button>
+  );
+}
+
 /**
  * What has to be set up before Nestor can hear a call and answer in it: the
  * next step with its button, and what comes after it in a few words. One
@@ -193,7 +209,14 @@ export function SetupNeeded(
         ) : null}
         {later.length ? (
           <span className="basis-full text-xs text-muted-foreground">
-            Then: {later.map((step) => LATER[step]).join(", ")}.
+            Then:{" "}
+            {later.map((step, index) => (
+              <Fragment key={step}>
+                {index ? ", " : null}
+                <LaterStep step={step} />
+              </Fragment>
+            ))}
+            .
           </span>
         ) : null}
       </AlertDescription>

@@ -30,7 +30,7 @@ export function AutomationSettings(props: {
     >
       <ToggleSetting
         label="Interview reminders"
-        hint="A notification 1 hour and 15 minutes before each interview."
+        hint="Two notifications for each interview: one 1 hour before, one 15 minutes before."
         checked={interviewTools.reminders}
         onChange={(reminders) => save({ interviewTools: { reminders } })}
       />

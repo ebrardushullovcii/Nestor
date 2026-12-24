@@ -175,6 +175,8 @@ export function JobPicker(props: {
   /** More about the linked job, after its line. */
   actions?: ReactNode;
   job: LiveJobLink | null;
+  /** The company stands in the title above. */
+  titled?: boolean | undefined;
   select: (job: LiveJobLink | null) => void;
 }) {
   const { job, actions } = props;
@@ -190,8 +192,13 @@ export function JobPicker(props: {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-(length:--text-small) leading-5">
       {job ? (
-        <p className="min-w-0 [overflow-wrap:anywhere] text-foreground-soft">
-          <span className="font-medium text-foreground">{job.company}</span> ·{" "}
+        <p className="min-w-0 text-(length:--text-small) [overflow-wrap:anywhere] text-foreground-soft">
+          {props.titled ? null : (
+            <>
+              <span className="font-medium text-foreground">{job.company}</span>
+              {" · "}
+            </>
+          )}
           {job.title}
         </p>
       ) : null}

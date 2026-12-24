@@ -20,6 +20,7 @@ async function roundOf(session: LiveSession, job: LiveJobLink) {
 /** The job a call belongs to, to set or change during it and afterwards. */
 export function LinkCall(props: {
   session: LiveSession;
+  titled?: boolean;
   /** Only a saved call needs it: the running one tells every window itself. */
   linked?: ((session: LiveSession) => void) | undefined;
 }) {
@@ -41,6 +42,7 @@ export function LinkCall(props: {
     <>
       <JobPicker
         job={session.job ?? null}
+        titled={props.titled}
         select={(job) => void attempt(() => link(job))}
       />
       <Problem text={problem} />

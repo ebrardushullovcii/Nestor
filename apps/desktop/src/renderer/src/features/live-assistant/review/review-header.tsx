@@ -22,11 +22,11 @@ export function ReviewHeader(props: {
   ];
   return (
     <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-      <p className="text-(length:--text-small) text-muted-foreground tabular-nums">
+      <p className="text-(length:--text-small) text-foreground-soft tabular-nums">
         {facts.filter(Boolean).join(" · ")}
       </p>
       {session.endedAt ? (
-        <LinkCall session={session} linked={props.onLink} />
+        <LinkCall titled session={session} linked={props.onLink} />
       ) : null}
     </header>
   );

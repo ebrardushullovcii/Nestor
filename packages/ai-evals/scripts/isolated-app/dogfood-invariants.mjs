@@ -1595,7 +1595,7 @@ const hearing = (app, on) =>
   app.evaluate(({ BrowserWindow }, on) => {
     const windows = BrowserWindow.getAllWindows();
     const contents = Object.getPrototypeOf(windows[0].webContents);
-    const heard = { attempt: 0, problem: null };
+    const heard = { attempt: 0, problem: null, heard: true };
     const sound = { captions: null, me: heard, them: heard };
     globalThis.__nestorSend ??= contents.send;
     const send = globalThis.__nestorSend;
@@ -21480,12 +21480,14 @@ export async function captureFullVisualEvidence({
             );
             let finish;
             const finished = new Promise((done) => (finish = done));
-            const write = streamed(async function* () {
-              const [first, second, ...rest] = WRITTEN;
-              yield first + second;
-              await finished;
-              yield* rest;
-            });
+            const write = (response, body) =>
+              streamed(async function* () {
+                if (body.includes(NEXT_QUESTION)) return yield* WRITTEN_NEXT;
+                const [first, second, ...rest] = WRITTEN;
+                yield first + second;
+                await finished;
+                yield* rest;
+              })(response);
             await withAnswersFrom(page, write, async () => {
               const watched = await watchAnswers(popup, [QUESTION]);
               await hearQuestion(app, page, popup, QUESTION);

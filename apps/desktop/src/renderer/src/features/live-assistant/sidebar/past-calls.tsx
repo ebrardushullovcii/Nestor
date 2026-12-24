@@ -191,7 +191,7 @@ export function PastGroups({
           </div>
         </details>
       ))}
-      {unlinked.length ? <GroupLabel>Unlinked calls</GroupLabel> : null}
+      {unlinked.length ? <GroupLabel>Calls without a job</GroupLabel> : null}
       {unlinked.map((call) => (
         <SavedCall key={call.id} call={call} nav={nav} among={unlinked} />
       ))}
