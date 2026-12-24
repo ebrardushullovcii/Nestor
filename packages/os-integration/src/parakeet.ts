@@ -1,27 +1,14 @@
 import path from "node:path";
-import type { Session, Stream, TranscribeModel } from "transcribe-cpp";
+import type { Session, Stream } from "transcribe-cpp";
 import {
   createSpeechActivity,
   speechDetector,
   type SpeechOptions,
 } from "./speech-activity";
-import { transcribeRuntime } from "./transcribe-runtime";
+import { sharedModel } from "./transcribe-runtime";
 
 /** For the parts that run on the processor; 0 lets the library choose. */
 const THREADS = 0;
-
-async function load(folder: string) {
-  const runtime = await transcribeRuntime();
-  const model = await runtime.TranscribeModel.load(
-    path.join(folder, "model.gguf"),
-  );
-  try {
-    return { model, session: model.createSession({ nThreads: THREADS }) };
-  } catch (error) {
-    model.dispose();
-    throw error;
-  }
-}
 
 export interface Heard {
   text: string;
@@ -32,42 +19,33 @@ export interface Heard {
   durationMs?: number;
 }
 
-type Handle = { model: TranscribeModel; session: Session };
-
-// A transcribe.cpp model permits just one active stream across all sessions.
-// Reuse it across turns. Only overlapping speech needs a second mmap of the GGUF.
+// One model serves both voices, with a session for each: a second model would
+// be another full copy of the weights on Windows. The calls take turns.
 export function createParakeetDecoder(options: SpeechOptions) {
   const detector = speechDetector(options.folder);
-  const handles = new Set<Handle>();
-  const idle: Handle[] = [];
-  async function acquire() {
-    const handle = idle.pop() ?? (await load(options.folder));
-    handles.add(handle);
-    return handle;
-  }
+  const model = sharedModel(path.join(options.folder, "model.gguf"));
+  const idle: Session[] = [];
+  const acquire = async () =>
+    idle.pop() ?? (await model.load()).createSession({ nThreads: THREADS });
   return {
     create: () =>
       speaker(createSpeechActivity(detector.load), {
         acquire,
-        release: (handle) => idle.push(handle),
+        release: (session) => idle.push(session),
         endAfterMs: options.endAfterMs,
       }),
     /** Reads the models from disk now, so the first words do not wait for it. */
     async warm() {
-      const handle = await acquire();
+      const session = await acquire();
       const silence = new Float32Array(8000);
       const vad = (await detector.load()).createVadSession();
       await vad.streamFeed(silence.subarray(0, 512));
-      await handle.session.run(silence, { timestamps: "none" });
-      idle.push(handle);
+      await session.run(silence, { timestamps: "none" });
+      idle.push(session);
     },
     dispose() {
-      for (const { model, session } of handles) {
-        session.dispose();
-        model.dispose();
-      }
-      handles.clear();
       idle.length = 0;
+      model.dispose();
       detector.dispose();
     },
   };
@@ -96,8 +74,8 @@ async function readWhole(
 }
 
 interface SpeakerDeps {
-  acquire: () => Promise<Handle>;
-  release: (handle: Handle) => void;
+  acquire: () => Promise<Session>;
+  release: (session: Session) => void;
   endAfterMs: SpeechOptions["endAfterMs"];
 }
 
@@ -162,7 +140,7 @@ function speaker(
   { acquire, release, endAfterMs }: SpeakerDeps,
 ) {
   const audio = phraseAudio();
-  let handle: Handle | undefined;
+  let session: Session | undefined;
   let stream: Stream | undefined;
   /** Text shown last, so an unchanged draft is not sent again. */
   let previous = "";
@@ -176,7 +154,7 @@ function speaker(
   /** Heard too late for a draft: this phrase is only read at its pauses. */
   let undrafted = false;
 
-  async function read({ session }: Handle): Promise<Read> {
+  async function read(current: Session): Promise<Read> {
     const whole = audio.whole();
     opening = [];
     undrafted = false;
@@ -184,12 +162,12 @@ function speaker(
     const drafted = stream ? stream.text.full.trim() : "";
     stream?.reset();
     stream = undefined;
-    const result = whole && (await readWhole(session, whole));
+    const result = whole && (await readWhole(current, whole));
     return result
       ? { ...result, text: joined(kept, result.text) }
       : { text: joined(before, drafted), confidence: undefined };
   }
-  async function readPause(current: Handle) {
+  async function readPause(current: Session) {
     settled = await read(current);
     before = previous = settled.text;
     activity.endAfter(endAfterMs(settled.text));
@@ -200,16 +178,16 @@ function speaker(
   }
   function clear() {
     stream?.reset();
-    if (handle) release(handle);
-    handle = stream = settled = undefined;
+    if (session) release(session);
+    session = stream = settled = undefined;
     opening = [];
     undrafted = false;
     audio.clear();
     previous = before = kept = "";
   }
   async function finish(): Promise<Heard | undefined> {
-    if (!handle) return;
-    const result = settled ?? (await read(handle));
+    if (!session) return;
+    const result = settled ?? (await read(session));
     const durationMs = audio.durationMs();
     clear();
     return { ...result, final: true, durationMs };
@@ -220,15 +198,15 @@ function speaker(
     return { text, final: false };
   }
   /** The stream needs a second of speech for its first words; short reads don't. */
-  async function begin(current: Handle, frames: readonly Float32Array[]) {
+  async function begin(current: Session, frames: readonly Float32Array[]) {
     const had = opening.length;
     opening.push(...frames);
     const due = EARLY_READS.some((at) => had < at && opening.length >= at);
     const whole = due && audio.whole();
-    return whole ? shown(await readStart(current.session, whole)) : undefined;
+    return whole ? shown(await readStart(current, whole)) : undefined;
   }
   /** Skipping drafts lets a slow computer catch up; the words are read in full anyway. */
-  async function skipsDraft(current: Handle, late: boolean) {
+  async function skipsDraft(current: Session, late: boolean) {
     undrafted ||= late && !stream;
     if (!undrafted || audio.fits()) return undrafted;
     // Too long for one pass, so the stream takes the phrase from its start.
@@ -239,7 +217,7 @@ function speaker(
     return false;
   }
   async function draft(
-    current: Handle,
+    current: Session,
     frames: readonly Float32Array[],
     late: boolean,
   ): Promise<Heard | undefined> {
@@ -247,6 +225,7 @@ function speaker(
       for (const frame of frames) audio.add(frame);
       return undefined;
     }
+    // Empty when a long phrase was just put away and the voice comes right back.
     const lead = before ? audio.tail() : undefined;
     for (const frame of frames) audio.add(frame);
     if (!stream && !before && opening.length < EARLY_READS.at(-1)!)
@@ -254,7 +233,8 @@ function speaker(
     let changed = false;
     if (!stream) {
       stream = await openStream(current);
-      for (const frame of lead ? [lead] : opening) await stream.feed(frame);
+      for (const frame of lead ? [lead] : opening)
+        if (frame.length) await stream.feed(frame);
       opening = [];
     }
     for (const frame of frames)
@@ -271,7 +251,7 @@ function speaker(
       const speech = await activity.hear(samples);
       if (!speech) return;
       const { frames, phase, still } = speech;
-      handle ??= await acquire();
+      session ??= await acquire();
       if (settled && still) {
         for (const frame of frames) audio.add(frame);
         if (phase === "ended") return finish();
@@ -284,16 +264,16 @@ function speaker(
         };
       }
       settled = undefined;
-      const result = await draft(handle, frames, late);
+      const result = await draft(session, frames, late);
       if (phase === "ended") return finish();
-      if (phase === "paused") return void (await readPause(handle));
+      if (phase === "paused") return void (await readPause(session));
       return phase === "started" ? { text: "", final: false, phase } : result;
     },
     finish,
   };
 }
 
-const openStream = ({ session }: Handle) =>
+const openStream = (session: Session) =>
   session.stream({
     commitPolicy: "stable_prefix",
     timestamps: "none",

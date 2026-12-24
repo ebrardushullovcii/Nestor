@@ -5,3 +5,6 @@ packages:
 onlyBuiltDependencies:
   - electron
   - esbuild
+
+patchedDependencies:
+  transcribe-cpp@0.6.0: patches/transcribe-cpp@0.6.0.patch

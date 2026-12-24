@@ -1,0 +1,80 @@
+diff --git a/dist/index.js b/dist/index.js
+index b6d9920f8d056c15576bf9b2333e1d0f76fd3b80..5a516786e0890b9ed2c73cdace66fafde343d5cd 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -95,9 +95,8 @@ function check(n, status, context) {
+     throw exceptionForStatus(status, n.F.statusString(status), context);
+ }
+ function busyError(op) {
+-    return new Busy(`cannot ${op}: a stream is active on this model. The C library allows one ` +
+-        `run / batch / active stream in flight per model across all sessions — ` +
+-        `finalize or reset the stream first, or use a separate model.`);
++    return new Busy(`cannot ${op}: a stream is active on this session — ` +
++        `finalize or reset it first, or use another session.`);
+ }
+ // Native frees are queued behind the model lock (below), which resolves on a
+ // promise microtask. `process.exit()` terminates WITHOUT draining the microtask
+@@ -218,20 +217,19 @@ function num(v) {
+     return typeof v === "bigint" ? Number(v) : v;
+ }
+ /**
+- * A FIFO async mutex plus the model-wide compute lease. One per Model.
++ * A FIFO async mutex. One per Model.
+  *
+  * `run()` serializes every native compute call (run, batch, stream
+  * feed/finalize) so they never overlap in time, even when koffi `.async()` puts
+- * work on libuv workers. But the C contract is stronger: at most one
+- * run/batch/*active stream* may be in flight per model across all sessions, and
+- * an active stream occupies the model for its whole lifetime — not just during
+- * a feed. `streamActive` is that lease: it is claimed at stream begin and held
+- * until finalize/reset, and run/batch/stream refuse (Busy) while it is set.
++ * work on libuv workers.
++ *
++ * Patched by Nestor: a stream now blocks only its own session (SessionCore's
++ * `streaming`), not the whole model, so both voices of a call share one model
++ * instead of loading it twice. transcribe.h allows one stream per session as
++ * long as the calls take turns. Remove once upstream allows it too.
+  */
+ class Mutex {
+     #tail = Promise.resolve();
+-    /** True while an active stream holds the model's single compute slot. */
+-    streamActive = false;
+     run(fn) {
+         const prev = this.#tail;
+         let release;
+@@ -663,6 +661,8 @@ class SessionCore {
+     #setAbort;
+     #inFlight = null; // set while a native call runs on a worker
+     #disposed = false;
++    /** True from stream begin until finalize/reset; run/batch/stream refuse (Busy) meanwhile. */
++    streaming = false;
+     constructor(n, handle, lock, setAbort) {
+         this.#n = n;
+         this.#h = handle;
+@@ -704,7 +704,7 @@ class SessionCore {
+         return this.#lock.run(() => {
+             if (busyOp !== null && this.#disposed)
+                 return Promise.reject(new TranscribeError("session has been disposed"));
+-            if (busyOp !== null && this.#lock.streamActive)
++            if (busyOp !== null && this.streaming)
+                 return Promise.reject(busyError(busyOp));
+             return body(this.#call);
+         });
+@@ -981,7 +981,7 @@ export class Session {
+         // Begin is a synchronous native call, so no in-flight window (no call()).
+         return this.#core.exclusive("begin a stream", async () => {
+             check(n, F.streamBegin(h, rp, sp), "transcribe_stream_begin");
+-            this.#lock.streamActive = true; // claim the lease for the whole stream lifetime
++            this.#core.streaming = true; // claim the lease for the whole stream lifetime
+             // The Stream holds the Session (not a raw handle) so its calls fail fast
+             // once the session is disposed, and so dispose() can find and invalidate it.
+             const stream = new Stream(n, this, this.#lock, [rp, sp]); // pin params until reset
+@@ -1064,7 +1064,7 @@ export class Stream {
+     #releaseLease() {
+         if (this.#holdsLease) {
+             this.#holdsLease = false;
+-            this.#lock.streamActive = false;
++            this.#sessionControl.core.streaming = false;
+         }
+     }
+     #assertCurrent(what) {

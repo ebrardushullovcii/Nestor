@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { TranscribeModel, VadSession } from "transcribe-cpp";
-import { transcribeRuntime } from "./transcribe-runtime";
+import { sharedModel } from "./transcribe-runtime";
 
 export interface SpeechOptions {
   folder: string;
@@ -26,30 +26,14 @@ const unknownEndMs = 700;
 type Load = () => Promise<TranscribeModel>;
 
 /** Silero VAD v6.2 runs on transcribe.cpp, beside Parakeet. One small CPU model serves every source. */
-export function speechDetector(folder: string): {
-  load: Load;
-  dispose(): void;
-} {
-  let model: Promise<TranscribeModel> | undefined;
-  return {
-    load: () =>
-      (model ??= transcribeRuntime().then(({ TranscribeModel }) =>
-        TranscribeModel.load(path.join(folder, "silero.gguf"), {
-          backend: "cpu",
-        }),
-      )),
-    dispose() {
-      void model?.then((loaded) => loaded.dispose()).catch(() => {});
-      model = undefined;
-    },
-  };
-}
+export const speechDetector = (folder: string) =>
+  sharedModel(path.join(folder, "silero.gguf"), { backend: "cpu" });
 
 type Phase = "started" | "paused" | "settled" | "ended" | undefined;
 
 /** One Silero state per source. Keep 512 ms of pre-roll for initial consonants. */
 export function createSpeechActivity(load: Load) {
-  let session: Promise<VadSession> | undefined;
+  let session: VadSession | undefined;
   let active = false;
   let lead: Float32Array[] = [];
   let voiced = 0;
@@ -84,10 +68,8 @@ export function createSpeechActivity(load: Load) {
       endMs = ms;
     },
     async hear(samples: Float32Array) {
-      const vad = await (session ??= load().then((model) =>
-        model.createVadSession(),
-      ));
-      const { probs } = await vad.streamFeed(samples);
+      session ??= (await load()).createVadSession();
+      const { probs } = await session.streamFeed(samples);
       let phase: Phase;
       for (const probability of probs) phase = step(probability) ?? phase;
       lead.push(samples);
