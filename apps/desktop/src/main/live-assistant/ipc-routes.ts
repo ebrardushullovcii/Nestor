@@ -134,8 +134,11 @@ const HANDLERS: Record<Routed, Handler> = {
     readSentApplication(JobIdSchema.parse(input)),
   summarize: (host, input) =>
     host.core.summarize(NonEmptyStringSchema.parse(input)),
-  reviewAnswers: (host, input) =>
-    host.core.reviewAnswers(NonEmptyStringSchema.parse(input)),
+  reviewAnswers: async (host, input) => {
+    const id = NonEmptyStringSchema.parse(input);
+    const job = host.core.getSession(id)?.session.job;
+    host.core.reviewAnswers(await refreshed(id, job?.id));
+  },
   setSources: async (host, input) => {
     const patch = LiveSourcesPatchSchema.parse(input);
     const { session } = host.core.getState();
