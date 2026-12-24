@@ -1,28 +1,15 @@
-import { type LiveInterviewBrief, type LivePrepare } from "@nestor/contracts";
-import { JobSummary } from "./job-summary";
-import { OtherRoles } from "./other-roles";
-import { CompanyInfo, CompanyPin } from "./company-info";
+import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
 import { useState, type ReactNode } from "react";
-import type { JobSection } from "./job-sections";
-import {
-  PinButton,
-  briefSnapshot,
-  rolesSnapshot,
-} from "../conversation/pin-button";
-import { PrepQuestions } from "./prep-questions";
-import { SettingsSection } from "../settings/setting-fields";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { cn } from "@renderer/lib/cn";
-import { CALL_TAB, briefSlots } from "../shell/call-styles";
+import { SettingsSection } from "../settings/setting-fields";
+import { BRIEF, BRIEF_BODY, CALL_TAB, CALL_TABS } from "../shell/call-styles";
+import { PrepQuestions, type PrepQuestionsProps } from "./prep-questions";
+import { TheJob } from "./the-job";
 
-type BriefProps = {
-  brief: LiveInterviewBrief;
-  ready: boolean;
-  context: string;
+type BriefProps = Omit<PrepQuestionsProps, "run" | "hasNotes" | "tools"> & {
   hasNotes?: boolean;
-  full?: boolean;
   browse?: boolean;
-  panel?: JobSection;
   /** More ways to prepare, beside the chat's suggestions. */
   tools?: ReactNode;
   /** What the employer received. Only the main window can read it. */
@@ -44,158 +31,94 @@ export function PrepArea(props: { linked: boolean; children: ReactNode }) {
   );
 }
 
-const FAILED = "Couldn’t update the brief. Try again.";
-type Run = (input: LivePrepare) => void;
-type Tab = "prep" | "role" | "sent" | "company" | "roles";
-const TABS: { value: Tab; label: string }[] = [
-  { value: "prep", label: "Prep chat" },
-  { value: "role", label: "Job brief" },
-  { value: "sent", label: "What you sent" },
-  { value: "company", label: "Company" },
-  { value: "roles", label: "Other roles" },
-];
-export function InterviewBrief({
-  brief,
-  ready,
-  panel,
-  context,
-  hasNotes = !!context.trim(),
-  browse,
-  full,
-  tools,
-  sent,
-}: BriefProps) {
-  const [tab, setSection] = useState<Tab>("prep");
-  const [error, setError] = useState(false);
-  const run: Run = (request) => {
-    setError(false);
+/** Asks for one piece of prep, and says when that didn't work. */
+function useBrief(browse: boolean | undefined) {
+  const [failed, setFailed] = useState(false);
+  const run = (request: LivePrepare) => {
+    setFailed(false);
     void window.nestor.liveAssistant
       .prepare(browse ? { ...request, browse: true } : request)
-      .catch(() => setError(true));
+      .catch(() => setFailed(true));
   };
-  const linked = !!brief.facts.job.id;
-  if (!linked)
-    return (
-      <SettingsSection fill title="Prep chat">
-        {error ? <p role="alert">{FAILED}</p> : null}
-        <PrepQuestions
-          context={context}
-          hasNotes={hasNotes}
-          brief={brief}
-          ready={ready}
-          run={run}
-          tools={tools}
-        />
-      </SettingsSection>
-    );
-  const layout = panel ? "panel" : full ? "workspace" : "inline";
+  const problem = failed ? (
+    <p role="alert" className="text-(length:--text-small) text-destructive">
+      Couldn’t update the brief. Try again.
+    </p>
+  ) : null;
+  return { run, problem };
+}
+
+/** The job's page beside a running call, in the main window and the popup. */
+export function JobPanel(props: {
+  brief: LiveInterviewBrief;
+  context: string;
+  ready: boolean;
+}) {
+  const { run, problem } = useBrief(false);
   return (
     <section
-      aria-label="Interview brief"
-      className={briefSlots.section({ layout })}
-      data-brief-layout={layout}
+      aria-label="The job"
+      className="grid min-w-0 content-start gap-3 [overflow-wrap:anywhere]"
     >
-      {!panel ? (
-        <SegmentedControl
-          label="Interview details"
-          variant="tabs"
-          className={briefSlots.tabs({ layout })}
-          segmentClassName={CALL_TAB}
-          value={tab}
-          onValueChange={setSection}
-          options={TABS}
-        />
-      ) : null}
-      {error ? <p role="alert">{FAILED}</p> : null}
-      <div className={briefSlots.body({ layout })}>
-        <BriefBody
-          brief={brief}
-          ready={ready}
-          context={context}
-          section={panel ?? tab}
-          run={run}
-          tools={tools}
-          sent={sent}
-          full={!!full}
-        />
-      </div>
+      {problem}
+      <h2 className="text-sm leading-5 font-semibold">
+        {props.brief.facts.job.title}
+      </h2>
+      <TheJob {...props} run={run} />
     </section>
   );
 }
 
-function BriefBody(props: {
-  brief: LiveInterviewBrief;
-  ready: boolean;
-  context: string;
-  section: Tab;
-  run: Run;
-  tools: ReactNode;
-  sent: ReactNode;
-  full: boolean;
-}) {
-  const { brief, ready, context, section, run } = props;
+type Tab = "prep" | "job" | "sent";
+const TABS: { value: Tab; label: string }[] = [
+  { value: "prep", label: "Prep chat" },
+  { value: "job", label: "The job" },
+  { value: "sent", label: "What you sent" },
+];
+export function InterviewBrief(props: BriefProps) {
+  const { brief, ready, context, browse, sent } = props;
+  const [tab, select] = useState<Tab>("prep");
+  const { run, problem } = useBrief(browse);
+  const chat = (hasNotes: boolean) => (
+    <PrepQuestions
+      context={context}
+      hasNotes={hasNotes}
+      brief={brief}
+      ready={ready}
+      run={run}
+      tools={props.tools}
+      uses={props.uses}
+      sources={props.sources}
+    />
+  );
+  if (!brief.facts.job.id)
+    return (
+      <SettingsSection fill title="Prep chat">
+        {problem}
+        {chat(props.hasNotes ?? !!context.trim())}
+      </SettingsSection>
+    );
   return (
-    <>
-      {section !== "prep" && section !== "sent" ? (
-        <BriefTitle brief={brief} section={section} full={props.full} />
-      ) : null}
-      {section === "sent" ? props.sent : null}
-      <div hidden={section !== "role"}>
-        <div className="grid min-w-0 gap-3">
-          <JobSummary brief={brief} ready={ready} context={context} run={run} />
+    <section aria-label="Interview brief" className={BRIEF}>
+      <SegmentedControl
+        label="Interview details"
+        variant="tabs"
+        className={CALL_TABS}
+        segmentClassName={CALL_TAB}
+        value={tab}
+        onValueChange={select}
+        options={TABS}
+      />
+      <div className={BRIEF_BODY}>
+        {problem}
+        {tab === "sent" ? sent : null}
+        <div hidden={tab !== "job"}>
+          <TheJob brief={brief} ready={ready} context={context} run={run} />
+        </div>
+        <div hidden={tab !== "prep"} className="flex min-h-0 flex-1 flex-col">
+          {chat(false)}
         </div>
       </div>
-      <div hidden={section !== "prep"} className="flex min-h-0 flex-1 flex-col">
-        <PrepQuestions
-          context={context}
-          brief={brief}
-          ready={ready}
-          run={run}
-          hasNotes={false}
-          tools={props.tools}
-        />
-      </div>
-      <div hidden={section !== "company"}>
-        <CompanyInfo brief={brief} ready={ready} run={run} />
-      </div>
-      <div hidden={section !== "roles"}>
-        <OtherRoles ready={ready} brief={brief} run={run} />
-      </div>
-    </>
-  );
-}
-
-/** Under the tabs, which already name the page: whose job it is, and the pin. */
-function BriefTitle({
-  brief,
-  section,
-  full,
-}: {
-  brief: LiveInterviewBrief;
-  section: JobSection;
-  full: boolean;
-}) {
-  const { company } = brief.facts.job;
-  return (
-    <div className="mb-2 flex min-h-6 shrink-0 items-center gap-2">
-      <h2 className="min-w-0 [overflow-wrap:anywhere] text-sm leading-5 font-semibold">
-        {section === "roles" ? "Other roles at " + company : company}
-      </h2>
-      {section === "role" ? (
-        <PinButton
-          label="Pin job brief"
-          worded={full}
-          snapshot={() => briefSnapshot(brief)}
-        />
-      ) : section === "company" ? (
-        <CompanyPin brief={brief} worded={full} />
-      ) : brief.openings?.roles.length ? (
-        <PinButton
-          label="Pin other roles"
-          worded={full}
-          snapshot={() => rolesSnapshot(brief)}
-        />
-      ) : null}
-    </div>
+    </section>
   );
 }

@@ -58,7 +58,8 @@ export interface LiveAssistantStore {
   insertTurn(turn: LiveTurn): void;
   finishTurn(turn: LiveTurn): void;
   appendNote(note: LiveNote): void;
-  linkJob(id: string, job: LiveSession["job"]): void;
+  /** `roundKey`: the scheduled round it was. Without a job there is none. */
+  linkJob(id: string, job: LiveSession["job"], roundKey?: string): void;
   saveSummary(id: string, text: string, error: string | null): void;
   getSession(sessionId: string): LiveSession | null;
   /** Newest first. */
@@ -118,8 +119,14 @@ function writing(
           s.roundKey ?? null,
         ),
       ),
-    linkJob: (id, job) =>
-      write(() => q.linkJob.run(job ? JSON.stringify(job) : null, id)),
+    linkJob: (id, job, roundKey) =>
+      write(() =>
+        q.linkJob.run(
+          job ? JSON.stringify(job) : null,
+          (job && roundKey) ?? null,
+          id,
+        ),
+      ),
     setSessionStatus: (id, status, endedAt) =>
       write(() => q.setStatus.run(status, endedAt, id)),
     interruptOpenSessions: (at) => write(() => q.interrupt.run(at)),

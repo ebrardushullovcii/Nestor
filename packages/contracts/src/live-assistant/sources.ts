@@ -15,3 +15,29 @@ export type LiveSources = z.infer<typeof LiveSourcesSchema>;
 
 export const LiveSourcesPatchSchema = LiveSourcesSchema.partial();
 export type LiveSourcesPatch = z.infer<typeof LiveSourcesPatchSchema>;
+
+/** What is on until the person says otherwise, before a call and when a job is linked in one. */
+export const LiveSourceDefaults = (linked: boolean): LiveSources => ({
+  posting: linked,
+  resume: linked,
+  prep: true,
+  examples: false,
+  summaries: linked,
+});
+
+/** Whose words the CV has: what this employer received, or the base one. */
+export type LiveCvKind = "sent" | "base";
+/** What there is to use. A source with nothing behind it isn't offered. */
+export interface LiveSourceFacts {
+  /** Null while no CV is saved. */
+  readonly cv: LiveCvKind | null;
+  /** Earlier rounds that have a summary. */
+  readonly rounds: number;
+}
+
+export interface LiveSourceBridge {
+  /** Changes what the running call's next answers know. */
+  setSources(input: LiveSourcesPatch): Promise<void>;
+  /** What a call with this job, or without one, could use. */
+  sourceFacts(jobId: number | null): Promise<LiveSourceFacts>;
+}

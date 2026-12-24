@@ -23,5 +23,6 @@ export { speechEngine } from "./transcription/speech-engine";
 export { phraseEndMs } from "./transcription/phrase-end";
 export type { PictureFile, PictureFiles } from "./review/saved-pictures";
 export { interviewTimeline } from "./review/call-timeline";
+export type { LiveCv } from "./session/call-sources";
 export { NothingHeard } from "./answering/send-question";
 export { CaptureProblem, sightProblem } from "./answering/capture-problem";

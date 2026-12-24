@@ -2,11 +2,13 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { RoundFacts } from "../schedule/round-facts";
+import { RoundOffer } from "../schedule/round-offer";
 import { MicrophoneRefused } from "../settings/privacy-access";
 import { SetupNeeded } from "../settings/setup-needed";
 import { askForSound } from "../transcription/audio-sample";
 import { CallType } from "./call-details";
 import { useAudioLabel } from "./call-setup";
+import { DraftJob } from "./draft-job";
 import type { FormProps } from "./use-call-setup";
 
 /** When and where, what the call will hear, and what to set or check before it. */
@@ -26,6 +28,7 @@ export function PrepBar(
           {entry ? (
             <RoundFacts entry={entry} title={named ? role : undefined} />
           ) : null}
+          {entry ? null : <WhichInterview workspace={workspace} />}
           {!nav.active && status.transcription.ready ? (
             <p
               className={cn(
@@ -59,4 +62,22 @@ export function PrepBar(
       )}
     </div>
   );
+}
+
+/** What the header can't say of a call that is no scheduled round. */
+function WhichInterview({ workspace }: Pick<FormProps, "workspace">) {
+  const { draft, change, history, isRound, nav } = workspace;
+  if (draft.job)
+    return (
+      <DraftJob
+        draft={draft}
+        change={change}
+        entry={undefined}
+        history={history}
+        historyVersion={nav.historyVersion}
+      />
+    );
+  if (nav.active) return null;
+  const { entries, now } = nav.schedule;
+  return <RoundOffer entries={entries} at={now} accept={isRound} />;
 }

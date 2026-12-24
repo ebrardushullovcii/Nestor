@@ -1,13 +1,14 @@
-import { LIVE_CONTEXT_LIMIT } from "@nestor/contracts";
+import { LIVE_CONTEXT_LIMIT, type LiveInterviewBrief } from "@nestor/contracts";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
 import { answerRoute } from "../settings/answer-route";
 import { useSetupNeeded } from "../settings/setup-needed";
 import { SentApplication } from "../prep/sent-application";
-import { PrepTools } from "../prep/preparation-tools";
+import { PracticeTool } from "../prep/practice-tool";
+import { UsedBeforeCall } from "../prep/used-line";
 import { OpenMeeting } from "../schedule/meeting-place";
-import { CallDetails } from "./call-details";
+import { CallDetails, sourcesOf } from "./call-details";
 import { SetupAnswers, SetupAudio } from "./call-setup";
 import { FirstCall } from "./first-call";
 import { SpeechQuestion } from "./speech-question";
@@ -24,7 +25,8 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
   return (
     <RoundHeader
       company={draft.job?.company}
-      title={draft.title || draft.job?.title || "New call"}
+      // Without a round, the line below names the job.
+      title={draft.title || entry?.job.title || "New call"}
     >
       <div className="flex shrink-0 items-center gap-2">
         <OpenMeeting place={entry?.place ?? null} />
@@ -81,6 +83,33 @@ function SetupPanel(props: FormProps & { call: Call; details: ReactNode }) {
   );
 }
 
+/** The prep chat, what it and the call may use, and what is known about the job. */
+function CallBrief(
+  props: FormProps & { brief: LiveInterviewBrief; ready: boolean },
+) {
+  const { brief, ready } = props;
+  const { draft, change, nav } = props.workspace;
+  return (
+    <InterviewBrief
+      context={prepContext(draft.title, draft.context)}
+      hasNotes={!!draft.context.trim()}
+      browse={nav.active}
+      brief={brief}
+      ready={ready}
+      sent={<SentApplication jobId={brief.facts.job.id} />}
+      uses={
+        <UsedBeforeCall
+          jobId={draft.job?.id ?? null}
+          value={draft}
+          change={change}
+        />
+      }
+      sources={sourcesOf(draft)}
+      tools={nav.active ? null : <PracticeTool ready={ready} draft={draft} />}
+    />
+  );
+}
+
 /** Prep for one call, with or without a job, and the button that starts it. */
 export function StartCallForm(props: FormProps) {
   const { draft, change, entry, history, nav } = props.workspace;
@@ -129,24 +158,7 @@ export function StartCallForm(props: FormProps) {
           <PrepArea linked={linked}>
             {linked ? null : details}
             {prep.brief ? (
-              <InterviewBrief
-                full
-                context={prepContext(draft.title, draft.context)}
-                hasNotes={!!draft.context.trim()}
-                browse={nav.active}
-                brief={prep.brief}
-                ready={ready}
-                sent={<SentApplication jobId={prep.brief.facts.job.id} />}
-                tools={
-                  nav.active ? null : (
-                    <PrepTools
-                      ready={ready}
-                      workspace={props.workspace}
-                      settings={props.settings}
-                    />
-                  )
-                }
-              />
+              <CallBrief {...props} brief={prep.brief} ready={ready} />
             ) : null}
           </PrepArea>
         </div>

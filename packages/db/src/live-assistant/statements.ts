@@ -18,7 +18,7 @@ export function prepareStatements(database: DatabaseSync) {
     completed: sql(
       "SELECT round_key FROM sessions WHERE status='ended' AND ended_at IS NOT NULL AND round_key IS NOT NULL",
     ),
-    linkJob: sql("UPDATE sessions SET job=?, round_key=NULL WHERE id=?"),
+    linkJob: sql("UPDATE sessions SET job=?, round_key=? WHERE id=?"),
     setStatus: sql("UPDATE sessions SET status = ?, ended_at = ? WHERE id = ?"),
     interrupt: sql(
       "UPDATE sessions SET status = 'interrupted', ended_at = COALESCE(ended_at, ?) WHERE status IN ('active', 'paused')",

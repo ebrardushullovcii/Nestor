@@ -44,6 +44,16 @@ export function atTheTop(entries: LiveInterviewEntry[], now: number) {
   return { top, later: upcoming.filter((entry) => !top.includes(entry)) };
 }
 
+const NEAR = 45 * 60_000;
+
+/** The round closest to a call that starts or started at `at`, if any is within 45 minutes. */
+export function nearRound(entries: readonly LiveInterviewEntry[], at: number) {
+  const away = ({ dueAt }: LiveInterviewEntry) =>
+    dueAt ? Math.abs(Date.parse(dueAt) - at) : Infinity;
+  const near = entries.filter((entry) => away(entry) <= NEAR);
+  return near.sort((a, b) => away(a) - away(b)).at(0);
+}
+
 export function resolveRound(
   choice: LiveInterviewEntry | undefined,
   entries: LiveInterviewEntry[],

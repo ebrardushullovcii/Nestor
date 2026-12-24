@@ -98,7 +98,10 @@ export function createPopupLayer(settings: Settings) {
       sender: number,
       command: Exclude<
         LivePopupCommand,
-        { pinId: number } | { toolbar: string } | { settings: string }
+        | { pinId: number }
+        | { toolbar: string }
+        | { settings: string }
+        | { cv: true }
       >,
     ) {
       const window = windows.get(sender);

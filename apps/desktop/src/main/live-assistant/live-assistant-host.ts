@@ -40,7 +40,7 @@ import {
   streamingRoute,
   waitForSpeechWorkers,
 } from "./transcription/streaming-route";
-import { resolveJob } from "./job-context-port";
+import { readCv, resolveJob } from "./job-context-port";
 import { PICTURE_FOLDER, pictureFiles } from "./review/picture-files";
 import { smallerPicture } from "./review/smaller-picture";
 
@@ -79,6 +79,7 @@ function openCore(
     store,
     pictures: pictureFiles(path.join(folder, PICTURE_FOLDER), smallerPicture),
     resolveJob,
+    readCv,
     routes: {
       transcription,
       answer: buildAnswerRoute,
@@ -119,7 +120,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
       tell(
         "The popup stopped working and was closed. Show popup opens it again.",
       ),
-    openSettings: (settings) => openWorkspace({ settings }),
+    openWorkspace,
   });
   const hotkeys = createSessionHotkeys((action) => void run(action));
   const parts: HostParts = {

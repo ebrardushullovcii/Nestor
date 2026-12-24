@@ -53,6 +53,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   summarize: "live-assistant:summarize",
   reviewAnswers: "live-assistant:review-answers",
   setSources: "live-assistant:set-sources",
+  sourceFacts: "live-assistant:source-facts",
   readPicture: "live-assistant:read-picture",
   keepPicture: "live-assistant:keep-picture",
   deletePicture: "live-assistant:delete-picture",

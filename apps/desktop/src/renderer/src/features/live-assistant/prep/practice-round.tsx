@@ -65,7 +65,7 @@ function PracticeIntro({
   const { job, posting, resume, context } = draft;
   const sees = [
     job && posting && "the posting",
-    job && resume && "your résumé",
+    resume && "your CV",
     context.trim() && "your notes",
   ].filter(Boolean);
   return (

@@ -61,6 +61,7 @@ export function createLiveAssistantBridge(
     summarize: (id) => call(CHANNEL.summarize, id),
     reviewAnswers: (id) => call(CHANNEL.reviewAnswers, id),
     setSources: (input) => call(CHANNEL.setSources, input),
+    sourceFacts: (jobId) => call(CHANNEL.sourceFacts, jobId),
     getState: () => call(CHANNEL.getState),
     onEvent(listener) {
       subscribed ??= call(CHANNEL.subscribe).catch(() => (subscribed = null));

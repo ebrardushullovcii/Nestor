@@ -3,9 +3,8 @@ import {
   type LiveInterviewEntry,
   type LiveJobLink,
   type LiveInterview,
+  type LiveSources,
 } from "@nestor/contracts";
-import { TextLink } from "@renderer/components/ui/text-link";
-import { Link } from "react-router-dom";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
 import {
@@ -15,22 +14,31 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@renderer/components/ui/select";
-import { SettingsSection, ToggleSetting } from "../settings/setting-fields";
-import { JobPicker } from "../prep/job-picker";
-import { useHistory } from "../review/use-history";
+import { SettingsSection } from "../settings/setting-fields";
 import { CallNotes } from "./call-notes";
+import { DraftJob } from "./draft-job";
 
-export interface Draft {
+/** One call before it starts, with what its answers may use. */
+export interface Draft extends LiveSources {
   interview: LiveInterview;
   job: LiveJobLink | null;
   title: string;
   context: string;
-  resume: boolean;
-  posting: boolean;
-  prep: boolean;
-  summaries: boolean;
 }
-type DetailProps = {
+export const sourcesOf = ({
+  posting,
+  resume,
+  prep,
+  examples,
+  summaries,
+}: LiveSources): LiveSources => ({
+  posting,
+  resume,
+  prep,
+  examples,
+  summaries,
+});
+export type DetailProps = {
   entry: LiveInterviewEntry | undefined;
   history: (job: LiveJobLink) => void;
   historyVersion: number;
@@ -38,7 +46,7 @@ type DetailProps = {
   change: (patch: Partial<Draft>) => void;
 };
 export function CallDetails(props: DetailProps) {
-  const { draft, change, entry, history, historyVersion } = props;
+  const { draft, change, entry } = props;
   const { job, title, context } = draft;
   const notes = (
     <CallNotes
@@ -50,29 +58,7 @@ export function CallDetails(props: DetailProps) {
   return (
     <SettingsSection title="Call details">
       <div className="grid gap-4">
-        <JobPicker
-          job={job}
-          actions={
-            job ? (
-              <JobActions
-                job={job}
-                entry={entry?.job.id === job.id ? entry : undefined}
-                history={history}
-                historyVersion={historyVersion}
-              />
-            ) : null
-          }
-          select={(job) =>
-            change({
-              job,
-              resume: false,
-              posting: true,
-              prep: false,
-              summaries: false,
-            })
-          }
-        />
-        {job ? <LiveContext draft={draft} change={change} /> : null}
+        {job && !entry ? null : <DraftJob {...props} />}
         <Field>
           <FieldLabel htmlFor="call-name">Call name</FieldLabel>
           <Input
@@ -90,34 +76,6 @@ export function CallDetails(props: DetailProps) {
         {notes}
       </div>
     </SettingsSection>
-  );
-}
-
-function JobActions({
-  entry,
-  job,
-  history,
-  historyVersion,
-}: {
-  entry: LiveInterviewEntry | undefined;
-  job: LiveJobLink;
-  history: (job: LiveJobLink) => void;
-  historyVersion: number;
-}) {
-  const past = useHistory({ job, historyVersion }, "").sessions?.length;
-  return (
-    <>
-      {past ? (
-        <TextLink onClick={() => history(job)}>Past calls</TextLink>
-      ) : null}
-      {entry ? (
-        <TextLink asChild>
-          <Link to={"/job-finder/applications?jobId=" + job.id}>
-            View application
-          </Link>
-        </TextLink>
-      ) : null}
-    </>
   );
 }
 
@@ -146,50 +104,5 @@ export function CallType({
         ))}
       </SelectContent>
     </Select>
-  );
-}
-
-function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
-  const { resume } = draft;
-  return (
-    <details className="text-sm">
-      <summary className="cursor-pointer font-medium">
-        Used in live answers ·{" "}
-        {[
-          draft.posting && "Job posting",
-          resume && "Résumé",
-          draft.prep && "Prep chat",
-          draft.summaries && "Past summaries",
-        ]
-          .filter(Boolean)
-          .join(", ") || "No job details"}
-      </summary>
-      <p className="my-2 text-xs text-foreground-soft">
-        Sent to your AI provider with each question in this call.
-      </p>
-      <ToggleSetting
-        label="Job posting"
-        checked={draft.posting}
-        onChange={(posting) => change({ posting })}
-      />
-      <ToggleSetting
-        label="What I sent them"
-        hint="The résumé and form answers this employer received. Your base résumé when nothing was sent yet."
-        checked={resume}
-        onChange={(resume) => change({ resume })}
-      />
-      <ToggleSetting
-        label="Prep chat"
-        hint="The last six questions and answers."
-        checked={draft.prep}
-        onChange={(prep) => change({ prep })}
-      />
-      <ToggleSetting
-        label="Earlier interview summaries"
-        hint="The last three for this job."
-        checked={draft.summaries}
-        onChange={(summaries) => change({ summaries })}
-      />
-    </details>
   );
 }

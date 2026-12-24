@@ -1,9 +1,11 @@
 import type {
   JobDetail,
+  JobStage,
   LiveJobFacts,
   LiveJobLink,
   LiveJobSearch,
 } from "@nestor/contracts";
+import type { LiveCv } from "@nestor/live-assistant";
 import {
   readInterviews,
   readJobSubmissionDate,
@@ -16,12 +18,23 @@ import { lastSentApplication, sentContext } from "./sent-application";
 export const listInterviews = () => readInterviews(getJobStore());
 
 const link = ({ id, company, title }: LiveJobLink) => ({ id, company, title });
+
+/** Applications first; with words, the other jobs that match come after them. */
 export function searchJobs({ text, cursor }: LiveJobSearch) {
-  const { rows, nextCursor } = getJobStore().listJobs(
-    { stage: "applied", sort: "recent", text, cursor, limit: 12 },
-    text ? ["resume", "shortlisted", "found"] : [],
-  );
-  return { rows: rows.map(link), nextCursor };
+  const find = (at: string | undefined, others: JobStage[]) =>
+    getJobStore().listJobs(
+      { stage: "applied", sort: "recent", text, cursor: at, limit: 12 },
+      others,
+    );
+  if (!text) {
+    const { rows, nextCursor } = find(cursor, []);
+    return { rows: rows.map(link), nextCursor };
+  }
+  const { rows, nextCursor } = find(cursor, ["resume", "shortlisted", "found"]);
+  const first = cursor ? [] : find(undefined, []).rows;
+  const ids = new Set(first.map(({ id }) => id));
+  const rest = rows.filter(({ id }) => !ids.has(id));
+  return { rows: [...first, ...rest].map(link), nextCursor };
 }
 
 function advertisedPay(job: JobDetail) {
@@ -88,9 +101,8 @@ function preparation(posting: JobDetail) {
 }
 
 /**
- * The full posting stays in main. Live answers and mock interviews can include
- * what was sent: the résumé this employer got (the base résumé when nothing
- * was sent) and the answers on their form.
+ * The full posting stays in main. Live answers, the prep chat and mock
+ * interviews can include the CV with it.
  */
 export function resolveJob(
   id: number,
@@ -105,21 +117,26 @@ export function resolveJob(
   const prep = preparation(posting);
   const context = [
     includePosting && prep.posting,
-    ...(includeResume ? whatWasSent(id) : []),
+    includeResume && readCv(id)?.text,
   ]
     .filter(Boolean)
     .join("\n");
   return { job: prep.facts.job, context, prep };
 }
 
-function whatWasSent(id: number) {
-  const sent = sentContext(lastSentApplication(id));
-  if (sent.resume) return [sent.resume, sent.answers];
-  const base =
-    readProfileWithRevision(getJobStore()).profile.baseResume?.textContent;
-  if (!base)
-    throw new Error(
-      "No base resume found. Uncheck the resume option to continue.",
-    );
-  return ["My base resume", base, sent.answers];
+/**
+ * The résumé this employer got, with the answers on their form; the base
+ * résumé when nothing was sent, and without a job. Having none stops nothing.
+ */
+export function readCv(jobId?: number): LiveCv | null {
+  const sent = sentContext(jobId ? lastSentApplication(jobId) : null);
+  const base = sent.resume ? "" : baseCv();
+  const text = [sent.resume || base, sent.answers].filter(Boolean).join("\n\n");
+  return text ? { kind: base ? "base" : "sent", text } : null;
+}
+
+function baseCv() {
+  const { baseResume } = readProfileWithRevision(getJobStore()).profile;
+  const text = baseResume?.textContent?.trim();
+  return text ? "My base resume\n" + text : "";
 }

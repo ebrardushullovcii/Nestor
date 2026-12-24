@@ -72,15 +72,13 @@ function attempt(read: () => string | null | undefined) {
 }
 
 function factsFor(
-  { settings, store, baseResume }: LiveServices,
+  { settings, store, readCv }: LiveServices,
   resolveJob: ResolveJob | undefined,
   { id, job }: LiveSessionRecord["session"],
 ): ReviewFacts {
-  const ofJob = (resume: boolean) =>
-    attempt(() => job && resolveJob?.(job.id, resume, !resume).context);
   return {
-    posting: ofJob(false),
-    cv: ofJob(true) || attempt(() => baseResume?.()),
+    posting: attempt(() => job && resolveJob?.(job.id, false).context),
+    cv: attempt(() => readCv(job?.id)?.text),
     examples: settings()
       .interviewTools.stories.map(({ title, body }) => title + "\n" + body)
       .join("\n\n"),

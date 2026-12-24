@@ -18,7 +18,6 @@ import {
   type LiveStartSessionInput,
   type LiveTurn,
   type LiveCoachingBridge,
-  type LiveSourcesPatch,
   type LiveAnswerAction,
 } from "@nestor/contracts";
 import { interviewCoach } from "./prep/call-coach";
@@ -41,6 +40,7 @@ import {
   createSessionController,
   type SessionController,
 } from "./session/session-controller";
+import { sourceActions, type SourceActions } from "./session/source-actions";
 import { createInterviewPrep } from "./prep/call-prep";
 import { afterCall } from "./review/after-call";
 
@@ -52,13 +52,14 @@ import {
 
 /** The Live Assistant core: one call at a time, every change sent as an event. */
 export interface LiveAssistant
-  extends SessionReview, Pick<LiveCoachingBridge, "practice" | "draftEmail"> {
+  extends
+    SessionReview,
+    SourceActions,
+    Pick<LiveCoachingBridge, "practice" | "draftEmail"> {
   readonly markPart: (
     input: Parameters<LiveCoachingBridge["markPart"]>[0],
   ) => void;
   readonly compactContext: () => void;
-  /** Changes what the running call's next answers know. */
-  readonly setSources: (patch: LiveSourcesPatch) => void;
   readonly editSpeaker: (
     input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
   ) => void;
@@ -198,7 +199,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       hotkeyConflicts = conflicts;
       emitStatus();
     },
-    setSources: (patch) => session.context.setSources(patch),
+    ...sourceActions(services, session, resolveJob),
     endSession: endCall(session, pipelines, (id) => {
       stopCall("ended");
       written.ended(id);

@@ -9,6 +9,8 @@ import { SavedCalls } from "../sidebar/past-calls";
 import { SessionReview } from "../review/session-review";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
 import { LinkCall } from "../prep/link-call";
+import { UsedInCall } from "../prep/used-in-call";
+import { UsedLine } from "../prep/used-line";
 import { answerRoute } from "../settings/answer-route";
 import { SentApplication } from "../prep/sent-application";
 import { LiveCallView } from "./live-call-view";
@@ -150,11 +152,16 @@ function SessionPrep({
       {brief && matchesRound(brief, current) ? (
         <PrepArea linked={!!job}>
           <InterviewBrief
-            full
             brief={brief}
             context={context}
             ready={answerRoute(view.status, interview).ready}
             browse={browse}
+            {...(own
+              ? {
+                  uses: <UsedInCall Chips={UsedLine} />,
+                  sources: view.answerContext ?? undefined,
+                }
+              : {})}
             sent={<SentApplication jobId={brief.facts.job.id} />}
           />
         </PrepArea>
