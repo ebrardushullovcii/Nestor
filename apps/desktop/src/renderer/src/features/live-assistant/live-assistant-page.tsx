@@ -10,7 +10,7 @@ import { ThemeProvider } from "@renderer/app/theme-provider";
 import { readStoredAppearanceTheme } from "@renderer/lib/theme";
 import { useEnterMotion } from "@renderer/lib/motion";
 import { useEffect, useRef, useState, useCallback } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
 import { callStatus } from "./session/hearing";
 import type { LiveSettingsSection } from "@nestor/contracts";
@@ -109,6 +109,17 @@ function Workspace(props: WorkspaceProps) {
   );
 }
 
+/** When what had the keyboard went with the page before, such as "Delete call", the new page has it. */
+function useKeyboardStays(main: RefObject<HTMLElement | null>, tab: string) {
+  const before = useRef(tab);
+  useEffect(() => {
+    if (before.current === tab) return;
+    before.current = tab;
+    if (document.activeElement === document.body)
+      main.current?.focus({ preventScroll: true });
+  }, [main, tab]);
+}
+
 export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   const snapshot = useLiveStore();
   const [shortcuts, setShortcuts] = useState(false);
@@ -128,6 +139,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   const openShortcuts = useCallback(() => setShortcuts(true), []);
   const closeShortcuts = useCallback(() => setShortcuts(false), []);
   useEnterMotion(mainRef, tab);
+  useKeyboardStays(mainRef, tab);
   return (
     <ThemeProvider preference={appearance ?? "system"}>
       <DialogGround value="dim">

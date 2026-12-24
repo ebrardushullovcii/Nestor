@@ -98,7 +98,8 @@ function sessionMarkdown(record: LiveSessionRecord): string {
           .join("\n\n")
       : null,
     record.summary?.text
-      ? `## Meeting summary\n\n${record.summary.text}`
+      ? // Its topics are headings too, one level below this one.
+        `## Meeting summary\n\n${record.summary.text.replace(/^#+ /gmu, "### ")}`
       : null,
     reviewMarkdown(record),
     session.context.trim() ? `## Context\n\n${session.context.trim()}` : null,
