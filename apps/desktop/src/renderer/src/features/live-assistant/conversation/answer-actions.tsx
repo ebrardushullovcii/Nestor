@@ -4,7 +4,9 @@ import type { LiveAnswerAction, LiveTurn } from "@nestor/contracts";
 import { isKeyFailure, questionParts } from "@nestor/live-assistant";
 import { Button } from "@renderer/components/ui/button";
 import { ModelSwitch } from "../models/model-switch";
+import { canAnswer } from "../settings/answer-route";
 import { useOpenSettings } from "../settings/open-settings";
+import { useLiveValue } from "../state/live-store";
 import { AdjustAnswer } from "./adjust-answer";
 import { ReplyFooter } from "./chat-parts";
 import { failureText, useFailure } from "../shell/attempt";
@@ -48,20 +50,23 @@ export type Actions = ReturnType<typeof useActions>;
 export function AskAgain(props: {
   busy?: boolean;
   picture?: boolean;
-  retry: () => void;
+  /** Left out while no AI could answer. */
+  retry: (() => void) | undefined;
   children?: ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-1">
-      <Button
-        variant="outline"
-        size="xs"
-        pending={!!props.busy}
-        onClick={props.retry}
-      >
-        <RefreshCw />
-        Try again{props.picture ? " with the same picture" : ""}
-      </Button>
+      {props.retry ? (
+        <Button
+          variant="outline"
+          size="xs"
+          pending={!!props.busy}
+          onClick={props.retry}
+        >
+          <RefreshCw />
+          Try again{props.picture ? " with the same picture" : ""}
+        </Button>
+      ) : null}
       {props.children}
     </div>
   );
@@ -81,13 +86,14 @@ export function AnswerActions({
   const { run, busy, error } = actions;
   const openSettings = useOpenSettings();
   const failure = useTurnFailure(turn);
+  const able = useLiveValue(canAnswer);
   const { status } = turn;
   const askAgain = status !== "done";
   const action = askAgain ? (
     <AskAgain
       busy={busy}
       picture={turn.attachments.length > 0}
-      retry={() => void run("retry")}
+      retry={able ? () => void run("retry") : undefined}
     >
       {failure && !failure.over ? (
         <Button

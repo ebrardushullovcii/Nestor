@@ -94,6 +94,8 @@ export const KEPT_OUT: Record<LiveSpeaker, string> = {
   me: "This computer doesn’t let Nestor use your microphone.",
   them: `Your Mac blocks the call’s sound. Turn Nestor on under ${PRIVACY_NAMES.screen}. Still nothing? Quit Nestor and open it again.`,
 };
+const BOTH_KEPT_OUT =
+  "Your Mac blocks the call’s sound and your microphone. Allow both, then quit Nestor and open it again.";
 export const isRefused = (access: string | undefined) =>
   access === "denied" || access === "restricted";
 
@@ -124,6 +126,16 @@ const DEAF: readonly LiveSoundProblem["state"][] = [
   "reconnecting",
 ];
 
+/** What the others say arrives, as far as Nestor knows. */
+export function hearsThem(view: LiveViewState) {
+  if (view.session?.status !== "active" || !view.status.transcription.ready)
+    return false;
+  const state = problemOf(view, "them")?.state;
+  return (
+    view.settings.capture.systemAudio && state !== "refused" && state !== "lost"
+  );
+}
+
 /** What stops Nestor from hearing the call, the other side first. */
 export function hearingProblem(view: Hearing) {
   const speakers = ["them", "me"] as const;
@@ -140,6 +152,7 @@ export function hearingProblem(view: Hearing) {
     if (state === "reconnecting")
       // The computer's own reason goes with it.
       return { speaker: first, state, ...RECONNECTING[first], reason: message };
+    const both = speakers.every((who) => problems[who]?.state === "refused");
     return {
       speaker: first,
       status:
@@ -148,8 +161,9 @@ export function hearingProblem(view: Hearing) {
           : first === "me"
             ? "Can’t hear you"
             : "Can’t hear the call",
-      message,
+      message: both ? BOTH_KEPT_OUT : message,
       state,
+      both,
     };
   }
   const late = captionProblem(view.sound?.captions);

@@ -31,8 +31,8 @@ export function useTurnFailure(turn: Failed) {
   if (isOver(turn, changedAt))
     return {
       text: error.endsWith(LIVE_KEY_REFUSED)
-        ? "The key you had then was refused."
-        : "No AI was set up then.",
+        ? "This wasn’t answered. The old key was refused."
+        : "This wasn’t answered. No AI was set up.",
       over: true,
     };
   // The button below goes there.

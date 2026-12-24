@@ -37,6 +37,14 @@ export const isAnswering = ({
   !!currentQuestion?.pressed ||
   !!turns?.some(({ status }) => status === "streaming");
 
+/** What Stop would end is an older answer, above the newest. */
+export const stopsAbove = (view: LiveViewState) =>
+  isAnswering(view) &&
+  !view.coming?.length &&
+  !view.currentQuestion?.pressed &&
+  view.turns.findLast(({ status }) => status !== "skipped")?.status !==
+    "streaming";
+
 /** Small talk Nestor chose not to answer stays in the transcript and in Review. */
 const smallTalk = (turn: LiveTurn) =>
   turn.status === "skipped" && turn.trigger === "detected_question";

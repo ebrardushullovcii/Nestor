@@ -91,6 +91,14 @@ type Ask = {
   ask?: () => void;
 };
 
+/** The notice shows the download, so nothing else on its page has to. */
+export function useDownloadInNotice() {
+  const needed = useSetupNeeded();
+  const running = useSpeechDownload()?.state === "running";
+  if (!needed?.deaf) return false;
+  return running || stepsOf(needed, false)[0] === "speech";
+}
+
 /** The way to do one step. */
 function StepButton(
   props: Ask & { step: Step; sound: Needed["sound"]; lead: boolean },
@@ -142,7 +150,12 @@ export function SetupNeeded(
   if (!needed) return null;
   const [next, ...later] = stepsOf(needed, downloading);
   return (
-    <Alert variant="warning" size="compact" className="w-auto shrink-0">
+    <Alert
+      // Nothing is wrong while it downloads.
+      variant={downloading ? "default" : "warning"}
+      size="compact"
+      className="w-auto shrink-0"
+    >
       <AlertDescription className="gap-y-2">
         {needed.deaf && downloading ? <SpeechDownload /> : null}
         {/* After a failed download the button says why itself. */}
@@ -150,7 +163,9 @@ export function SetupNeeded(
           <span className="basis-full">
             {next
               ? whyOf(next, needed.sound)
-              : "Nestor starts listening by itself once it’s here."}
+              : calling
+                ? "Nestor starts listening by itself once it’s here."
+                : "You can start with sound once it’s here."}
           </span>
         )}
         {next ? (

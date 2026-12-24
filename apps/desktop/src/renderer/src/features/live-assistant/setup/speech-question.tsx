@@ -1,7 +1,8 @@
 import type { LiveEarlierSpeech } from "@nestor/contracts";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
+import { pressed } from "../shell/pressed";
 
 const sent = (yes: boolean) => (yes ? "sent" : "not sent");
 
@@ -10,11 +11,6 @@ export const sentUntilNow = ({ interviews, general }: LiveEarlierSpeech) =>
   interviews === general
     ? `${sent(general)} in any call`
     : `${sent(interviews)} in interviews, ${sent(general)} in other calls`;
-
-/** Not the second half of a double click that began on what stood there before. */
-const pressed = (act: () => void) => (event: MouseEvent) => {
-  if (event.detail < 2) act();
-};
 
 /**
  * Asked once after the update that made one choice of it. Who had the check of

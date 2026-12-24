@@ -2,6 +2,7 @@ import type { LiveSuggestion, LiveTurn } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Problem, useAttempt } from "../shell/attempt";
+import { pressed } from "../shell/pressed";
 import { useAddedWords } from "./current-question";
 import { OneLine } from "./cut-text";
 
@@ -39,11 +40,12 @@ export function PassedQuestion({ question }: { question: LiveSuggestion }) {
           size="xs"
           variant="ghost"
           aria-label={`Answer “${text}”`}
-          onClick={() =>
-            void attempt(() =>
-              window.nestor.liveAssistant.sendSuggestion({ id }),
-            )
-          }
+          onClick={pressed(
+            () =>
+              void attempt(() =>
+                window.nestor.liveAssistant.sendSuggestion({ id }),
+              ),
+          )}
         >
           Answer
         </Button>

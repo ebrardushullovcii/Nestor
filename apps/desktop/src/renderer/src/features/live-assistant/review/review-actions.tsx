@@ -1,7 +1,8 @@
 import { Download, Trash2 } from "lucide-react";
-import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { DeleteButton } from "../shell/delete-button";
+
 function download(file: {
   fileName: string;
   mimeType: string;
@@ -18,14 +19,13 @@ function download(file: {
   URL.revokeObjectURL(url);
 }
 
-/** Export as a file, or delete after a second click. */
+/** Export as a file, or delete it. */
 export function ReviewActions(props: {
   sessionId: string;
   onDelete: () => void;
   run: (action: () => Promise<unknown>) => void;
 }) {
   const { run } = props;
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const exportAs = (format: "markdown" | "json") =>
     run(() =>
       window.nestor.liveAssistant
@@ -48,21 +48,20 @@ export function ReviewActions(props: {
           Export JSON
         </Button>
       </HintTip>
-      <Button
-        size="sm"
-        variant={confirmDelete ? "destructive" : "ghost"}
-        onClick={() =>
-          confirmDelete
-            ? run(() =>
-                window.nestor.liveAssistant
-                  .deleteSession(props.sessionId)
-                  .then(props.onDelete),
-              )
-            : setConfirmDelete(true)
+      <DeleteButton
+        title="Delete this call?"
+        description="This deletes its transcript, answers and notes for good."
+        sure="Delete call"
+        act={() =>
+          run(() =>
+            window.nestor.liveAssistant
+              .deleteSession(props.sessionId)
+              .then(props.onDelete),
+          )
         }
       >
-        <Trash2 /> {confirmDelete ? "Delete for good" : "Delete"}
-      </Button>
+        <Trash2 /> Delete
+      </DeleteButton>
     </div>
   );
 }

@@ -14,7 +14,7 @@ The extension loads its new files by itself after a Nestor update, from version 
 
 ## During a call
 
-1. Start a call. When a Meet, Teams or Zoom tab is open, Nestor asks **Use this meeting?** One press connects it. With more than one open, Nestor asks you to choose. A Teams tab is offered during a call only, which Nestor sees by the button that leaves it. Nestor says **Connected** after a real test picture arrived.
+1. Start a call. When a Meet, Teams or Zoom tab is open, Nestor asks whether it may see that meeting. **Allow** connects it. With more than one open, Nestor asks you to choose. A Teams tab is offered during a call only, which Nestor sees by the button that leaves it. Nestor says **Connected** after a real test picture arrived.
 2. Without another click, pictures work while the meeting is the tab showing and some of its window can be seen. Behind another tab, minimized, fully covered or on another desktop, Chrome stops drawing the page. Nestor notices within about a second and says so before a question comes. A shared screen that is still playing can be read even then, from its own video. The status says when only the shared screen can be seen. No other tab is ever sent in its place.
 3. To see the meeting from anywhere, and to hear only this tab, click the Nestor icon on the meeting tab once. It works at any time during the call and needs no step in Nestor first. More clicks change nothing while it works; if the tab gives no picture any more, a click connects it anew. **Stop using it** in Nestor ends it. The badge shows LIVE while pictures work.
 4. For tab-only sound, enable **Call audio** and choose **Connected meeting tab** under **Call source**. The microphone stays separate.

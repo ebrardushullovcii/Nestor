@@ -3,6 +3,7 @@ import { MonitorUp } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { pressed } from "../shell/pressed";
 import { useLiveValue } from "../state/live-store";
 import { Offer } from "./meeting-offer";
 import { SightFix } from "./sight-fix";
@@ -55,12 +56,12 @@ function Connected(props: {
           <Button
             size="xs"
             variant="secondary"
-            onClick={() => {
+            onClick={pressed(() => {
               // A picture that fails says why where failed pictures always do.
               window.nestor.liveAssistant
                 .answerMeetingScreen()
                 .catch(() => undefined);
-            }}
+            })}
           >
             Answer this screen
           </Button>

@@ -6,18 +6,30 @@ type Box = RefObject<HTMLDivElement | null>;
 
 /** How much of the popup a question that waits below the answers may take. */
 export interface QuestionRoom {
-  /** One line only: the newest answer needs the rest. */
-  readonly brief: boolean;
+  /**
+   * All of its card; two lines over its buttons; or, when there really is no
+   * room, one row with the button at its end.
+   */
+  readonly form: "card" | "lines" | "row";
   /** How tall it may get by itself, in px. */
   readonly tall: number;
   /** And once the person opened it. */
   readonly opened: number;
 }
 
+/** What one question gets, or the newest and the one before it. */
+export interface WaitingRoom {
+  readonly one: QuestionRoom;
+  readonly newest: QuestionRoom;
+  readonly earlier: QuestionRoom;
+}
+
 /** A question of a few lines: its label, three lines and its buttons. */
 const QUESTION = 148;
-/** The least of one that isn't brief: its label, a line and its buttons. */
-const SHORTEST = 96;
+/** Two lines and its buttons, and a little air above. */
+const LINES = 96;
+/** The one before the newest: its label, and one line or two over its buttons. */
+const EARLIER = { row: 52, lines: 112 } as const;
 /** The gap between two that wait. */
 const BETWEEN = 8;
 /** The least there always is of the answers. */
@@ -26,38 +38,77 @@ const ANSWERS = 48;
 /** What is above the question: the newest answer, only older questions, or nothing. */
 type Above = HTMLElement | "questions" | null;
 
+interface Share extends Pick<QuestionRoom, "tall" | "opened"> {
+  /** What nothing else needs. */
+  readonly free: number;
+  /** Below an answer. */
+  readonly under: boolean;
+}
+
 /** With an answer above about half of the height for both, or what that leaves of it. Otherwise all that is free. */
-function share(both: number, above: Above): QuestionRoom {
+function share(both: number, above: Above): Share {
   const most = above ? both - ANSWERS : both;
   if (!above || above === "questions")
-    return { brief: false, tall: most, opened: most };
-  const left = both - above.offsetHeight;
-  const tall = Math.min(both * 0.55, left);
+    return { free: most, tall: most, opened: most, under: false };
+  const free = both - above.offsetHeight;
+  const tall = Math.min(both * 0.55, free);
   // Opened, it still leaves the answer in its place, unless that would hide the question.
   const reading = readingRoom(above);
   return {
-    brief: left < QUESTION,
+    free,
     tall,
     opened: Math.min(most, Math.max(tall, both - reading, QUESTION)),
+    under: true,
   };
 }
-const same = (a: QuestionRoom, b: QuestionRoom) =>
-  a.brief === b.brief && a.tall === b.tall && a.opened === b.opened;
+const same = (a: Share, b: Share) =>
+  a.free === b.free &&
+  a.tall === b.tall &&
+  a.opened === b.opened &&
+  a.under === b.under;
 
 const half = (height: number) => (height - BETWEEN) / 2;
-/** Two questions wait: each gets half, or a line when that is too little. */
-export const halved = (room: QuestionRoom): QuestionRoom => ({
-  brief: room.brief || half(room.opened) < SHORTEST,
-  tall: half(room.tall),
-  opened: half(room.opened),
-});
+
+/** While the answer above is being written it needs the room soon, so the question takes no more than its lines. */
+function formOf(free: number, writing: boolean): QuestionRoom["form"] {
+  if (free >= QUESTION && !writing) return "card";
+  return free >= LINES ? "lines" : "row";
+}
+
+/** Two share it in halves while that is enough. Otherwise the newest comes first. */
+function roomsOf(room: Share, writing: boolean): WaitingRoom {
+  const { free, tall, opened, under } = room;
+  const one = {
+    form: under ? formOf(free, writing) : "card",
+    tall,
+    opened,
+  } as const;
+  const each = {
+    form: "card",
+    tall: half(tall),
+    opened: half(opened),
+  } as const;
+  if (each.tall >= QUESTION && !writing)
+    return { one, newest: each, earlier: each };
+  const form = free - EARLIER.lines - BETWEEN >= QUESTION ? "lines" : "row";
+  const less = EARLIER[form] + BETWEEN;
+  return {
+    one,
+    newest: {
+      form: formOf(free - less, writing),
+      tall: Math.min(tall, free - less),
+      opened: opened - less,
+    },
+    earlier: { form, tall: EARLIER[form], opened: each.opened },
+  };
+}
 
 /**
- * The room of a question that waits below the answers. It is one line while
- * the newest answer is still being written, or when the end of that would be
- * out of view. The two boxes share one height, which is what counts here. So
- * the size of the question never changes the outcome, nothing goes back and
- * forth, and the answer above it stays where it is.
+ * The room of a question that waits below the answers. It is short while the
+ * newest answer is still being written, or when the end of that would be out
+ * of view. The two boxes share one height, which is what counts here. So the
+ * size of the question never changes the outcome, nothing goes back and forth,
+ * and the answer above it stays where it is.
  */
 export function useQuestionRoom(props: {
   list: Box;
@@ -65,7 +116,7 @@ export function useQuestionRoom(props: {
   newest: LiveTurn | undefined;
   /** Nothing at all stands above it. */
   alone: boolean;
-}): QuestionRoom {
+}): WaitingRoom {
   const { list, waiting, newest, alone } = props;
   const [room, setRoom] = useState(() => share(0, null));
   const id = newest?.id;
@@ -90,8 +141,5 @@ export function useQuestionRoom(props: {
     if (answer) observer.observe(answer);
     return () => observer.disconnect();
   }, [list, waiting, id, alone]);
-  return useMemo(
-    () => ({ ...room, brief: writing || room.brief }),
-    [room, writing],
-  );
+  return useMemo(() => roomsOf(room, writing), [room, writing]);
 }

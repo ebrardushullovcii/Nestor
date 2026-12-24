@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Dialog } from "@renderer/components/ui/dialog";
+import { pressed } from "../shell/pressed";
 import { useLiveValue } from "../state/live-store";
 import { ENDING_NOTE } from "./hearing";
 
@@ -36,6 +37,8 @@ export function EndSession({
       size="sm"
       className="gap-3 p-4 [@media(max-height:340px)]:gap-2 [@media(max-height:340px)]:p-3"
       title="End this call?"
+      // Else a double click on what opened it closes it again.
+      ignoreOutside
       onClose={() => {
         if (!pending) close();
       }}
@@ -53,7 +56,7 @@ export function EndSession({
             variant="destructive"
             size="sm"
             pending={pending}
-            onClick={() => void end()}
+            onClick={pressed(() => void end())}
           >
             End call
           </Button>

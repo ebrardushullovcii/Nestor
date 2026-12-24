@@ -1,8 +1,9 @@
-import { SendHorizontal, Square } from "lucide-react";
+import { ArrowUp, SendHorizontal, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { InputGroupButton } from "@renderer/components/ui/input-group";
 import { closesSomething, HintTip } from "@renderer/components/ui/tooltip";
 import { shortcutHint } from "../settings/shortcut-labels";
+import { pressed } from "../shell/pressed";
 
 /** Escape stops the answer when nothing else in the window has a use for it. */
 function useStopKey(stop: (() => void) | undefined) {
@@ -22,6 +23,8 @@ function useStopKey(stop: (() => void) | undefined) {
 export function SendButton(props: {
   /** Given while there is an answer to stop. */
   stop: (() => void) | undefined;
+  /** That is an older one, above the newest. */
+  above?: boolean;
   /** Something is typed, so the button sends it. */
   typed: boolean;
   disabled: boolean;
@@ -29,8 +32,9 @@ export function SendButton(props: {
   const { stop, typed } = props;
   useStopKey(stop);
   const stops = !!stop && !typed;
+  const stopping = props.above ? "Stop the answer above" : "Stop";
   const hint = stops
-    ? shortcutHint("Stop", "Esc")
+    ? shortcutHint(stopping, "Esc")
     : [
         shortcutHint("Send", "Enter"),
         shortcutHint("New line", "Shift+Enter"),
@@ -43,17 +47,17 @@ export function SendButton(props: {
         size="sm"
         // The word only where there is room for it.
         className={
-          stops ? "in-[.call-popup]:w-8 in-[.call-popup]:px-0!" : "w-8 px-0!"
+          stops
+            ? "in-[.call-popup]:min-w-8 in-[.call-popup]:px-1!"
+            : "w-8 px-0!"
         }
-        aria-label={stops ? "Stop" : "Ask"}
+        aria-label={stops ? stopping : "Ask"}
         disabled={!stops && props.disabled}
-        // The second click of a double click on Send is not meant for its answer.
-        onClick={({ detail }) => {
-          if (stops && detail < 2) stop();
-        }}
+        onClick={stops ? pressed(stop) : undefined}
       >
         {stops ? (
           <>
+            {props.above ? <ArrowUp /> : null}
             <Square className="fill-current" />
             <span className="in-[.call-popup]:hidden">Stop</span>
           </>
