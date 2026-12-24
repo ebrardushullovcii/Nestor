@@ -16,6 +16,7 @@
  *    - automatic mode: a question is answered as soon as they stop, and small
  *      talk is left to the model, which may say no answer is needed;
  *    - manual mode: Answer now on what they are still saying;
+ *    - both voices at once, three times, each keeping its own words;
  *    - a typed question, an image question, screenshot-and-answer,
  *      pause/resume, end, review, export and delete.
  *
@@ -544,6 +545,25 @@ async function manualMode({ win, state }, { send, answered }) {
   });
 }
 
+/** Both voices share one speech model, so neither may lose words to the other. */
+async function bothAtOnce({ state }, { send }) {
+  const heard = (s, speaker, words) =>
+    s.lines.filter((line) => line.speaker === speaker && words.test(line.text))
+      .length;
+  const before = heard(await state(), "them", /weather/iu);
+  for (const round of [1, 2, 3]) {
+    await Promise.all([send("them", "weather"), send("me", "thread")]);
+    await until(
+      `both voices, round ${round}`,
+      state,
+      (s) =>
+        heard(s, "them", /weather/iu) >= before + round &&
+        heard(s, "me", /thread/iu) >= round,
+    );
+  }
+  step("both voices at once", { rounds: 3 });
+}
+
 async function mainFlow() {
   const page = await open("main");
   const { app, win, la, state } = page;
@@ -616,6 +636,7 @@ async function mainFlow() {
     step("switch mode during the call", true);
     await automaticMode(page, kit);
     await manualMode(page, kit);
+    await bothAtOnce(page, kit);
 
     const typed = "In one sentence, what is a message queue?";
     let sentAt = Date.now();
