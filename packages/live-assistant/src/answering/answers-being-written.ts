@@ -40,6 +40,8 @@ export function answersBeingWritten() {
     /** With the words it has by now. The store gets them at the end. */
     read: (turn: LiveTurn) => all.get(turn.id)?.run.read() ?? turn,
     newest: () => [...all.values()].at(-1)?.run.read(),
+    /** The place in the call of the first of them, or Infinity. */
+    oldest: () => Math.min(...[...all.values()].map(({ turn }) => turn.seq)),
     /** To ask it once more, with the words it has by now. */
     askOf(turnId: string) {
       const one = all.get(turnId);

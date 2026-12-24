@@ -93,7 +93,7 @@ function WordsRow(props: {
     <div
       data-words
       className={cn(
-        "group/words min-w-0 text-foreground data-beside:flex data-beside:items-end data-beside:gap-3",
+        "group/words min-w-0 text-foreground data-beside:flex data-beside:items-end data-beside:gap-2",
         // As tall as this with one line, so its button keeps away from the corner above it.
         labelled &&
           "data-beside:min-h-[calc(2.375rem+max(0px,-1*var(--level)))]",
@@ -148,7 +148,7 @@ function Card(props: {
               end={open ? null : end}
               text={text}
               className={cn(
-                "reading-text group-data-beside/words:my-[max(0px,var(--level))]",
+                "reading-text group-data-beside/words:my-[max(0px,var(--level))] group-data-beside/words:flex-initial",
                 sizeOf(text, waiting),
                 wordsRoom(open, !!room),
               )}
