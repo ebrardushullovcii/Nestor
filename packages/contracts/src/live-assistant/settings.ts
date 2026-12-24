@@ -225,8 +225,7 @@ const InterviewToolsSchema = z.object({
 });
 
 /** Which calls get a summary, and interviews a review of the answers, by themselves. */
-export const LiveAfterCallSchema = z.enum(["interviews", "every", "off"]);
-export type LiveAfterCall = z.infer<typeof LiveAfterCallSchema>;
+const LiveAfterCallSchema = z.enum(["interviews", "every", "off"]);
 
 export const LiveAssistantSettingsSchema = z.object({
   /** The one-time disclosure: audio transcribed here, text sent to the AI provider. */
