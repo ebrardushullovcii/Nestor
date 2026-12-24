@@ -160,7 +160,6 @@ export function SettingsScreen(props: SettingsProps) {
           // Job Finder's "more below" shadow over the footer while a section
           // runs past it, so a row under the footer reads as continuing.
           className="screen-scroll-area min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
-          data-scroll-gutter="none"
           key={props.section}
         >
           {state === "error" ? (

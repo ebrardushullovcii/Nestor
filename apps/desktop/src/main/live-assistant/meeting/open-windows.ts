@@ -10,6 +10,8 @@ import { meetingHelper } from "./meeting-helper";
 import { NoPicture } from "./meeting-words";
 import {
   around,
+  inApp,
+  isShared,
   meetingsAmong,
   provider,
   tabRow,
@@ -38,9 +40,9 @@ export async function askedWindows() {
   return meetingsAmong(windows).sort((a, b) => place(a) - place(b));
 }
 
-/** Teams can show what is shared in a window of its own; the call has only faces then. */
-const place = ({ title, floating }: MeetingTarget) =>
-  floating ? 2 : /^Shared content \|/.test(title) ? 0 : 1;
+/** The shared screen in a window of its own closes with the sharing, the call doesn't. */
+const place = (target: MeetingTarget) =>
+  target.floating ? 2 : isShared(target) ? 1 : 0;
 
 /** The same, without anyone asking. Undefined where that isn't allowed already, or fails. */
 export async function knownWindows() {
@@ -53,9 +55,13 @@ export async function knownWindows() {
 }
 export const allowedWindows = async () => (await knownWindows()) ?? [];
 
-/** Marks the apps that have a meeting open. */
+/** Windows leaves the sound of a call out when only its app is listened to. A browser's is there. */
+const isSilentAlone = (target: MeetingTarget) =>
+  process.platform === "win32" && inApp(target);
+
+/** Marks the apps that have a meeting open and can be heard alone. */
 export async function withMeetings(apps: LiveAudioApplication[]) {
-  const matches = await seenWindows();
+  const matches = (await seenWindows()).filter((one) => !isSilentAlone(one));
   return apps.map((app) => {
     const target = matches.find(({ appId }) => appId === app.id);
     return target ? { ...app, suggestedFor: provider(target)! } : app;

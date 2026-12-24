@@ -70,6 +70,10 @@ export function inApp(target: MeetingTarget) {
   return own && !appId.includes(".app.") && !fingerprint(target);
 }
 
+/** Teams can show what is shared in a window of its own. The call has only faces then. */
+export const isShared = ({ title }: MeetingTarget) =>
+  /^Shared content \|.*Microsoft Teams/.test(title);
+
 /** How many different meetings these windows show. An app is in one at a time. */
 export const meetingCount = (windows: readonly MeetingTarget[]) =>
   new Set(

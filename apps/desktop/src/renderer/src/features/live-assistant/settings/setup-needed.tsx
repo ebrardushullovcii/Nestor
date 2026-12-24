@@ -101,9 +101,11 @@ export function useDownloadInNotice() {
 
 /** The way to do one step. */
 function StepButton(
-  props: Ask & { step: Step; sound: Needed["sound"]; lead: boolean },
+  props: Ask & { step: Step; sound: Needed["sound"]; calling: boolean },
 ) {
-  const { step, sound, lead, ask } = props;
+  const { step, sound, calling, ask } = props;
+  // In a call the filled button belongs to the question. Without an AI none has one.
+  const lead = !calling || step === "key" || step === "model";
   const openSettings = useOpenSettings();
   // The list sets the model for everything, not one that only technical calls have.
   const own = useLiveValue((view) => view.status.answer.ready);
@@ -133,8 +135,7 @@ function StepButton(
 /**
  * What has to be set up before Nestor can hear a call and answer in it: the
  * next step with its button, and what comes after it in a few words. One
- * notice, the same everywhere. In a call the filled button belongs to the
- * question.
+ * notice, the same everywhere.
  */
 export function SetupNeeded(
   props: Ask & {
@@ -153,7 +154,7 @@ export function SetupNeeded(
       // Nothing is wrong while it downloads.
       variant={downloading ? "default" : "warning"}
       size="compact"
-      className="w-auto shrink-0"
+      className="w-auto shrink-0 pb-3"
     >
       <AlertDescription className="gap-y-2">
         {needed.deaf && downloading ? <SpeechDownload /> : null}
@@ -174,7 +175,7 @@ export function SetupNeeded(
               {...props}
               step={next}
               sound={needed.sound}
-              lead={!calling}
+              calling={calling}
             />
           </div>
         ) : null}

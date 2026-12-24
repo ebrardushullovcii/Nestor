@@ -142,8 +142,10 @@ function answersBefore({ turn, ask }: TurnRun, turns: readonly LiveTurn[]) {
   };
   const before = others.filter((one) => one.answer || bringsFile(one));
   const again = ({ question, seq }: LiveTurn) =>
-    ask.question.includes(question) ||
-    before.some((next) => next.seq > seq && next.question.includes(question));
+    // A picture without words is asked again only by another one.
+    [ask, ...before.filter((next) => next.seq > seq)].some((next) =>
+      question ? next.question.includes(question) : !next.question,
+    );
   return before.filter(
     (one) => one.status === "done" || bringsFile(one) || !again(one),
   );

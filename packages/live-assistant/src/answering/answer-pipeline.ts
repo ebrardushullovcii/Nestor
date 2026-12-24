@@ -29,6 +29,8 @@ export interface AnswerPipeline {
   readonly ask: (ask: AnswerAsk, press?: Sent) => Promise<LiveTurn>;
   /** A stored turn with the words it has by now. */
   readonly read: (turn: LiveTurn) => LiveTurn;
+  /** Whether it is still being written. */
+  readonly writes: (turn: LiveTurn) => boolean;
   /** The newest answer that is still being written. */
   readonly writing: () => LiveTurn | undefined;
   /** Asks the same once more, in place of one still being written. */
@@ -163,6 +165,7 @@ export function createAnswerPipeline(
     draft,
     preview: (ask) => preview(services, deps, ask),
     read: written.read,
+    writes: ({ id }) => !!written.get(id),
     writing: written.newest,
     waiting(turnId) {
       const one = written.waiting(turnId);

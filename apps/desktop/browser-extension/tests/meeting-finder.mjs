@@ -586,6 +586,29 @@ const cases = {
       n.clock.restore();
     }
   },
+  async "Teams: the shared screen in a window of its own is pictured while it is there"() {
+    const its = { pid: 7, appName: "Microsoft Teams" };
+    const name = "Weekly sync | Microsoft Teams";
+    const shared = window("Shared content | " + name, its);
+    const w = world({
+      windows: [
+        shared,
+        window(name, its),
+        window("Chat | Microsoft Teams", its),
+      ],
+    });
+    const n = await call(w);
+    await press(n);
+    await shows(n, shared.title);
+    // The sharing ends, the call goes on.
+    w.windows = w.windows.filter((one) => one !== shared);
+    await n.clock.pass(9000);
+    await shows(n, name);
+    w.windows.unshift(shared);
+    await n.clock.pass(1000);
+    await shows(n, shared.title);
+    n.clock.restore();
+  },
   async "fault 4: a reason goes when it is no longer true"() {
     for (const mode of ["suggest", "manual"]) {
       const w = world({ extension: "new", tabs: [tab(A), tab(B)] });

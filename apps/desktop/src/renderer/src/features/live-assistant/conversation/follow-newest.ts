@@ -112,9 +112,23 @@ function paintEdges(
   return more;
 }
 
+interface Asked {
+  /** The newest may turn out to need no answer. */
+  readonly unsure: boolean;
+  /** They pressed for it, though it was coming by itself. */
+  readonly pressed: boolean;
+  /** The last question of their own. One that is still on its way can stand below it. */
+  readonly own: string | undefined;
+  /** An answer keeps its place when the other side asks meanwhile. */
+  readonly keeps: (id: string) => boolean;
+}
+
 /** What moves the pane for this one, and what doesn't. */
-function comes(newest: LiveTurn | undefined, unsure: boolean) {
-  const alone = newest?.trigger === "detected_question";
+function comes(
+  newest: LiveTurn | undefined,
+  { unsure, pressed }: Pick<Asked, "unsure" | "pressed">,
+) {
+  const alone = newest?.trigger === "detected_question" && !pressed;
   return {
     id: newest?.id,
     // They asked for it, so they want to see it.
@@ -123,10 +137,55 @@ function comes(newest: LiveTurn | undefined, unsure: boolean) {
   };
 }
 
+const START = {
+  following: true,
+  /** Not moving for this one: they may be saying the answer before it. */
+  held: false,
+  atEnd: true,
+  placed: 0,
+  seen: "",
+  /** The one that came while an answer kept its place. */
+  beside: "",
+  own: "",
+  /** The newest one, and all that ever were. */
+  last: "",
+  had: [] as readonly string[],
+};
+type View = typeof START;
+
 /** They moved, so nothing holds the pane any more. */
-function release(view: { held: boolean; beside: string }) {
+function release(view: View) {
   view.held = false;
   view.beside = "";
+}
+
+/** What they asked themselves is in front of them. */
+const besideOwn = (view: View, id: string, keeps: Asked["keeps"]) =>
+  view.seen !== id && keeps(view.seen);
+
+/** Whether the pane goes to this one. */
+function arrive(
+  view: View,
+  { id = "", mine, waits }: ReturnType<typeof comes>,
+  keeps: Asked["keeps"],
+) {
+  // What came after it needed no answer, or stands above it now.
+  const back = id !== view.last && view.had.includes(id);
+  view.last = id;
+  view.had = [...view.had, id];
+  if (!mine) {
+    if (besideOwn(view, id, keeps)) view.beside = id;
+  } else if (!back) release(view);
+  view.held = waits || (!!id && view.beside === id);
+  if (!back && (mine || (view.atEnd && !view.held))) view.following = true;
+}
+
+/** Their own question, above one that was on its way before it. */
+function restOnOwn(pane: HTMLElement | null, view: View, own: string) {
+  if (!pane?.clientHeight) return;
+  pane.scrollTop = restingPlace(pane, own).target;
+  view.placed = pane.scrollTop;
+  view.seen = own;
 }
 
 /**
@@ -135,29 +194,18 @@ function release(view: { held: boolean; beside: string }) {
  * scrolled away to read is left alone, and `behind` says there is a new answer.
  * So is an answer they may be reading out when more words came by themselves,
  * or something came that may need no answer, and the answer to what they asked
- * themselves (`keeps`) when the other side asks meanwhile. `more`: the answer
- * in front of them goes on below the pane.
+ * themselves when the other side asks meanwhile. `more`: the answer in front of
+ * them goes on below the pane.
  */
 export function useFollowNewest(
   list: Pane,
   newest: LiveTurn | undefined,
-  { unsure, keeps }: { unsure: boolean; keeps: (id: string) => boolean },
+  { own = "", keeps, ...asked }: Asked,
 ) {
   const [behind, setBehind] = useState(false);
   const [more, setMore] = useState(false);
-  const view = useRef({
-    following: true,
-    /** Not moving for this one: they may be saying the answer before it. */
-    held: false,
-    atEnd: true,
-    placed: 0,
-    seen: "",
-    /** The one that came while an answer kept its place. */
-    beside: "",
-  });
-  const { id, mine, waits } = comes(newest, unsure);
-  const keep = useRef(keeps);
-  keep.current = keeps;
+  const view = useRef({ ...START });
+  const { id, mine, waits } = comes(newest, asked);
 
   const settle = useCallback(() => {
     const pane = list.current;
@@ -175,18 +223,19 @@ export function useFollowNewest(
     }
     setMore(paintEdges(pane, place, id));
     const below = place.offset > pane.clientHeight - NEAR * 2;
-    if (!below) state.seen = id ?? "";
+    // It has been in view only below the answer that keeps its place.
+    if (!below && state.beside !== id) state.seen = id ?? "";
     setBehind(below && state.seen !== id);
   }, [list, id]);
 
   useLayoutEffect(() => {
     const state = view.current;
-    if (id && !mine && state.seen !== id && keeps(state.seen))
-      state.beside = id;
-    state.held = waits || (!!id && state.beside === id);
-    if (mine || state.atEnd) state.following = true;
+    if (own !== state.own && own !== id && keeps(own))
+      restOnOwn(list.current, state, own);
+    state.own = own;
+    arrive(state, { id, mine, waits }, keeps);
     settle();
-  }, [id, mine, waits, settle]);
+  }, [list, id, mine, waits, own, settle]);
 
   useEffect(() => {
     const pane = list.current;

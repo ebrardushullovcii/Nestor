@@ -150,6 +150,8 @@ export interface LiveComingAnswer {
   readonly card?: string;
   /** It may turn out to need no answer. */
   readonly unsure?: boolean;
+  /** It came by itself, and then they pressed for it. */
+  readonly pressed?: boolean;
 }
 
 /** What a window reads once before it applies events. */

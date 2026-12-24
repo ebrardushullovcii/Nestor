@@ -55,7 +55,7 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
         !props.nav.active ? (
           <Button
             variant="soft"
-            className="mt-2 shrink-0 bg-(--surface-panel) text-xs"
+            className="mt-2 shrink-0 text-xs"
             title="New call"
             aria-label="New call"
             size={rail ? "icon-sm" : "sm"}

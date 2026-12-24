@@ -138,7 +138,7 @@ function NextSteps(props: {
   const { job } = session;
   return (
     <section aria-label="After the call" className="grid gap-4">
-      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) pt-4">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-2 border-t border-(--border-subtle) pt-4">
         <h2 className="text-(length:--text-title) font-semibold text-(--text-headline)">
           After the call
         </h2>

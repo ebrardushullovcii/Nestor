@@ -59,16 +59,21 @@ function group(read: Read, seen: (turn: LiveTurn) => number) {
   return { history, rest: read.lines.slice(index) };
 }
 
-/** The floor that leaves at most `keep` characters, dropping oldest first. */
+const isWritten = ({ status }: LiveTurn) => status === "streaming";
+
+/**
+ * The floor that leaves at most `keep` characters, dropping oldest first. An
+ * answer still being written stays: a summary would not have its words.
+ */
 function trimmed(
   grouped: ReturnType<typeof group>,
-  floor: Floor,
-  keep: number,
+  { floor, keep }: { floor: Floor; keep: number },
+  writes = isWritten,
 ): Floor {
   let total = size(grouped);
   let next = floor;
   for (const entry of grouped.history) {
-    if (total <= keep) return next;
+    if (total <= keep || writes(entry.turn)) return next;
     total -= entrySize(entry);
     const last = entry.lines.at(-1)?.seq ?? next.line - 1;
     next = { line: last + 1, turn: entry.turn.seq + 1 };
@@ -130,7 +135,7 @@ export function createCallHistory() {
     }
     const limit = scope.summarizing ? limits.hardCap : limits.chars;
     return chars > limit
-      ? trimmed(group(since(read, floor), order), floor, limits.keep)
+      ? trimmed(group(since(read, floor), order), { floor, keep: limits.keep })
       : floor;
   }
 
@@ -156,7 +161,7 @@ export function createCallHistory() {
       const prepared = scope.covered && beyond(scope.covered, floor);
       const summarizeTo =
         chars > scope.limits.summarizeAt && !prepared
-          ? trimmed(grouped, floor, scope.limits.keep)
+          ? trimmed(grouped, { floor, keep: scope.limits.keep })
           : undefined;
       return { ...grouped, floor, chars, summary, summarizeTo };
     },
@@ -167,12 +172,13 @@ export function createCallHistory() {
     /**
      * Asked for by hand: where a summary of the older half (at most down to
      * `keep`) should end. The next answer swaps it in once it is ready.
+     * `writes`: whether that answer is still being written by now.
      */
-    compactNow(id: string): Floor {
+    compactNow(id: string, writes: typeof isWritten): Floor {
       const none = new Error("There is nothing older to shorten yet.");
       if (id !== sessionId || !last) throw none;
       const keep = Math.min(last.keep, size(last.grouped) / 2);
-      const to = trimmed(last.grouped, last.floor, keep);
+      const to = trimmed(last.grouped, { floor: last.floor, keep }, writes);
       if (!beyond(to, last.floor)) throw none;
       swapSoon = true;
       return to;

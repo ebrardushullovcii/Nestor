@@ -65,7 +65,8 @@ export function coaching({
       const id = session.current()?.id;
       const { compaction } = session.context;
       if (!id || !compaction) throw new Error("Start a call first.");
-      compaction.ahead(pipelines.answers.history.compactNow(id), true);
+      const { history, writes } = pipelines.answers;
+      compaction.ahead(history.compactNow(id, writes), true);
     },
     editSpeaker(input) {
       const edit = LiveSpeakerEditSchema.parse(input);

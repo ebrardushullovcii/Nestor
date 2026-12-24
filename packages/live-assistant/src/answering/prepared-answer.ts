@@ -90,7 +90,7 @@ export function preparing(deps: PrepareDeps) {
         const before = hide;
         const unsure = !question.plain && !pressed;
         const after = unsure ? askedAt + UNSURE_MS - clock() : 0;
-        hide = coming.add(ask, { unsure, after });
+        hide = coming.add(ask, { unsure, pressed, after });
         before();
       },
       shown: () => hide(),

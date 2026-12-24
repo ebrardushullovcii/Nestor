@@ -143,7 +143,7 @@ function transcriptBlock(
   lines: readonly LiveTranscriptLine[],
   before: LiveTurn | undefined,
 ): string {
-  const leftOff = (before && LEFT_OFF[before.status]) ?? "";
+  const leftOff = (before?.answer && LEFT_OFF[before.status]) || "";
   if (lines.length === 0)
     return `${leftOff}Transcript: ${before ? "(nothing new)" : "(nothing yet)"}`;
   const heading = before

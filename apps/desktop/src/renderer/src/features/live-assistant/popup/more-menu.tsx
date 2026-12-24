@@ -6,7 +6,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
-  PictureInPicture2,
+  SquareArrowOutUpRight,
   SlidersHorizontal,
   Sun,
   type LucideIcon,
@@ -53,7 +53,7 @@ function items(props: MenuProps): Item[] {
         }
       : {
           label: "Detach the controls",
-          Icon: PictureInPicture2,
+          Icon: SquareArrowOutUpRight,
           run: () => popupCommand("detach"),
         },
     dimmed

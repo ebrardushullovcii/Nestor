@@ -43,7 +43,7 @@ struct Target: Codable {
         guard id == current.id, pid == current.pid,
               appId == nil || appId == current.appId else { return false }
         if title == current.title || sameMeeting(title, current.title) { return true }
-        let meeting = #/^Zoom Meeting(?:\s+\d+-minutes)?$/#
+        let meeting = #/^Zoom Meeting(?: Info)?(?:\s+\d+-minutes)?$/#
         return appId == "us.zoom.xos" &&
             title.wholeMatch(of: meeting) != nil &&
             current.title.wholeMatch(of: meeting) != nil
