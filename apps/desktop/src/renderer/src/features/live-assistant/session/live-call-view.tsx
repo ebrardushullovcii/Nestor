@@ -18,6 +18,7 @@ import { CallProblem } from "./call-problem";
 import { useCallProblem } from "./use-call-problem";
 import { CallReference } from "./call-reference";
 import { CallControls } from "./call-controls";
+import { hasInterviewer, otherSide } from "../conversation/asked-by";
 import { TranscriptList } from "./transcript-list";
 
 const Transcript = memo(TranscriptList);
@@ -96,6 +97,7 @@ function CallView(props: {
             <div className="min-h-0 flex-1 overflow-y-auto p-4 [overflow-wrap:anywhere]">
               <Transcript
                 lines={view.lines}
+                other={otherSide(hasInterviewer(session))}
                 speakerName={captionSpeaker(view)}
                 captions={view.captions}
                 empty={

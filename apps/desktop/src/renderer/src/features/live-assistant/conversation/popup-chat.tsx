@@ -12,25 +12,22 @@ import type {
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
-import { callStatus } from "../session/hearing";
+import { callStatus, hearsThem } from "../session/hearing";
 import { canAnswer } from "../settings/answer-route";
-import { activeShortcut } from "../settings/shortcut-labels";
-import { CurrentQuestion, showsAlone, standsAlone } from "./current-question";
 import { hasInterviewer, heardLine } from "./asked-by";
-import { halved, useQuestionRoom, type QuestionRoom } from "./answer-room";
+import { useQuestionRoom } from "./answer-room";
 import { BelowSign } from "./below-sign";
 import { useLiveValue } from "../state/live-store";
 import { AskBox } from "./ask-box";
 import { PassedQuestion, withPassed } from "./passed-question";
-import { SuggestionList, useQuestionInUse } from "./suggestion-list";
 import { TurnCard } from "./turn-card";
 import { useFollowNewest } from "./follow-newest";
 import { useShownTurns } from "./shown-turns";
 import { QuestionRail } from "./question-rail";
 import { CallNotices } from "./call-notices";
+import { useWaiting, WaitingQuestions } from "./waiting-questions";
 
 const Message = memo(TurnCard);
-const Suggestions = memo(SuggestionList);
 const Composer = memo(AskBox);
 
 /** Questions and answers, resting on the newest one. */
@@ -115,78 +112,15 @@ const EMPTY = {
 function EmptyChat() {
   const mode = useLiveValue((view) => view.settings.questions.mode);
   const deaf = useLiveValue(callStatus) === "Audio off";
+  const hears = useLiveValue(hearsThem);
   const ready = useLiveValue(canAnswer);
-  if (!mode || !ready) return null;
+  // What the notice above says is not heard can't appear here either.
+  if (!mode || !ready || !(deaf || hears)) return null;
   return (
     <p className="text-sm text-muted-foreground">
       {deaf ? NOT_HEARING : EMPTY[mode]}
     </p>
   );
-}
-
-/** Below the answers: what waits for the person to answer it. */
-function Waiting(props: {
-  box: RefObject<HTMLDivElement | null>;
-  room: QuestionRoom;
-  waits: readonly LiveSuggestion[];
-  inUse: ReturnType<typeof useQuestionInUse>;
-}) {
-  const { room, waits } = props;
-  const sendShortcut = useLiveValue((view) =>
-    activeShortcut(view, "send_suggestion"),
-  );
-  const dismissShortcut = useLiveValue((view) =>
-    activeShortcut(view, "dismiss_suggestion"),
-  );
-  const ending = !!useLiveValue((view) => view.ending);
-  // What they say after a question that waits stands above it.
-  const saying = useLiveValue(
-    (view) => showsAlone(view) || (standsAlone(view) && !!waits.length),
-  );
-  const both = !!saying && waits.length > 0;
-  const each = useMemo(() => (both ? halved(room) : room), [both, room]);
-  return (
-    <div
-      ref={props.box}
-      style={{ maxHeight: room.opened }}
-      className="-mr-2 flex min-w-0 min-h-11 flex-col gap-2 overflow-y-auto *:shrink-0 overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:gap-1 popup-short:after:-mt-1 popup-short:[overflow-anchor:none] popup-picking:hidden"
-    >
-      {saying ? <CurrentQuestion room={each} second={both} /> : null}
-      {ending ? null : (
-        <Suggestions
-          suggestions={waits}
-          inUse={props.inUse}
-          room={each}
-          sendShortcut={sendShortcut}
-          dismissShortcut={dismissShortcut}
-        />
-      )}
-    </div>
-  );
-}
-
-/** What waits below the answers, and what of it went by among them. */
-function useWaiting(shown: ReturnType<typeof useShownTurns>) {
-  const suggestions = shown?.suggestions;
-  const inUse = useQuestionInUse();
-  const { editing, held } = inUse;
-  const [waits, passed] = useMemo(() => {
-    const stays = ({ id, passed: over }: LiveSuggestion) =>
-      !over || id === editing || id === held;
-    const list = suggestions ?? [];
-    return [list.filter(stays), list.filter((entry) => !stays(entry))];
-  }, [suggestions, editing, held]);
-  // Heard only, without a card.
-  const heard = !!useLiveValue(showsAlone);
-  const above = !!shown?.turns.length || passed.length > 0;
-  const asked = heard || waits.length > 0;
-  return {
-    inUse,
-    waits,
-    passed,
-    empty: !above && !asked,
-    alone: !above && asked,
-  };
 }
 
 export function AnswerChat(props: {
@@ -200,7 +134,7 @@ export function AnswerChat(props: {
   const list = useRef<HTMLDivElement>(null);
   const waiting = useRef<HTMLDivElement>(null);
   const newest = shown?.turns.findLast((turn) => turn.status !== "skipped");
-  const room = useQuestionRoom({ list, waiting, newest, alone });
+  const rooms = useQuestionRoom({ list, waiting, newest, alone });
   if (!shown || !mode) return null;
   const { turns, onTheirWay, replaced } = shown;
   return (
@@ -229,7 +163,12 @@ export function AnswerChat(props: {
             empty={empty ? <EmptyChat /> : null}
           />
         </section>
-        <Waiting box={waiting} room={room} waits={waits} inUse={inUse} />
+        <WaitingQuestions
+          box={waiting}
+          rooms={rooms}
+          waits={waits}
+          inUse={inUse}
+        />
         <Composer />
       </fieldset>
     </>

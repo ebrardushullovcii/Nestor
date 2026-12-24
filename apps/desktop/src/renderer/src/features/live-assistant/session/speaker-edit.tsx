@@ -23,7 +23,12 @@ function EditButton(props: { label: string; onClick: () => void }) {
   );
 }
 
-export function SpeakerEdit({ line }: { line: LiveTranscriptLine }) {
+export function SpeakerEdit(props: {
+  line: LiveTranscriptLine;
+  /** What stands there without a name. */
+  other: string;
+}) {
+  const { line, other } = props;
   const [name, change] = useState<string>();
   const [error, fail] = useState(false);
   const [busy, pending] = useState(false);
@@ -74,12 +79,12 @@ export function SpeakerEdit({ line }: { line: LiveTranscriptLine }) {
               aria-label="Speaker name"
               maxLength={70}
               value={name}
-              placeholder="Them"
+              placeholder={other}
               onChange={(e) => change(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              Only this line changes. Clear the name to show Them. Regenerate
-              any earlier summary to update it.
+              Only this line changes. Clear the name to show “{other}”.
+              Regenerate any earlier summary to update it.
             </p>
             {error ? (
               <p role="alert">Couldn’t save the speaker. Try a shorter name.</p>

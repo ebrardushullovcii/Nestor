@@ -3,7 +3,7 @@ import type { LiveSessionRecord } from "@nestor/contracts";
 import { useMemo } from "react";
 import { cn } from "@renderer/lib/cn";
 import { formatTime } from "@renderer/lib/format-date";
-import { hasInterviewer, heardLabel } from "../conversation/asked-by";
+import { hasInterviewer, heardLabel, theySaid } from "../conversation/asked-by";
 import { CopyMessage } from "../conversation/copy-message";
 import { HeardQuestion } from "../conversation/heard-question";
 import { TurnCard } from "../conversation/turn-card";
@@ -71,7 +71,11 @@ function Theirs(props: {
     return (
       <Said
         copy
-        label={goesOn(entry, previous) ? null : (name ?? "They") + " said"}
+        label={
+          goesOn(entry, previous)
+            ? null
+            : theySaid(name, hasInterviewer(session))
+        }
         at={first.startedAt}
         text={text}
       />

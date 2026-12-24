@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { DeleteButton } from "../shell/delete-button";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
@@ -107,12 +108,18 @@ function StoryEditor({
           Cancel
         </Button>
         {editing.id ? (
-          <Remove
+          <DeleteButton
+            className="ml-auto"
             disabled={busy}
-            remove={() =>
+            title="Remove this example?"
+            description="This deletes it from your examples."
+            sure="Remove example"
+            act={() =>
               void save(stories.filter((item) => item.id !== editing.id))
             }
-          />
+          >
+            Remove
+          </DeleteButton>
         ) : null}
       </div>
       <p role="status">{message}</p>
@@ -169,26 +176,5 @@ export function StoryLibrary(props: Parameters<typeof useLibrary>[0]) {
         </div>
       ))}
     </div>
-  );
-}
-
-function Remove({
-  remove,
-  disabled,
-}: {
-  remove: () => void;
-  disabled: boolean;
-}) {
-  const [confirm, set] = useState(false);
-  return (
-    <Button
-      size="sm"
-      className="ml-auto"
-      variant="ghost"
-      disabled={disabled}
-      onClick={() => (confirm ? remove() : set(true))}
-    >
-      {confirm ? "Confirm removal" : "Remove"}
-    </Button>
   );
 }

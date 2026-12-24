@@ -80,6 +80,9 @@ export const LIVE_NO_ANSWER_MARKER = "NO_ANSWER:";
 export const LIVE_KEY_PLACE = " Check it under AI model in settings.";
 /** How a failure ends when the company refused the key. */
 export const LIVE_KEY_REFUSED = "refused the key." + LIVE_KEY_PLACE;
+/** The AI couldn’t be reached at all. */
+export const LIVE_UNREACHED =
+  "Couldn’t reach your AI provider. Check your internet connection.";
 /** Why nothing was asked: no company has a key. */
 export const LIVE_NO_AI = "No AI is set up for this yet.";
 /** Or one has, but the model chosen is another company's. */

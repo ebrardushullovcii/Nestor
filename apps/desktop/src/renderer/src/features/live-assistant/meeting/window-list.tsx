@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { pressed } from "../shell/pressed";
 import { useLiveValue } from "../state/live-store";
 import { useDismiss } from "../shell/use-dismiss";
 import { failureText } from "../shell/attempt";
@@ -104,7 +105,7 @@ function DropTab(props: { tab: string; yes: () => void; no: () => void }) {
         <Button size="xs" autoFocus variant="secondary" onClick={props.no}>
           Keep the tab
         </Button>
-        <Button size="xs" variant="ghost" onClick={props.yes}>
+        <Button size="xs" variant="ghost" onClick={pressed(props.yes)}>
           Use this one
         </Button>
       </div>

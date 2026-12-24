@@ -1,4 +1,4 @@
-import { LIVE_KEY_REFUSED } from "@nestor/contracts";
+import { LIVE_KEY_REFUSED, LIVE_UNREACHED } from "@nestor/contracts";
 
 /** What went wrong with an answer, as the person needs to know it. */
 type FailureKind =
@@ -21,7 +21,7 @@ type FailureKind =
   | "refused";
 
 const WORDS: Record<FailureKind, string> = {
-  offline: "Couldn’t reach your AI provider. Check your internet connection.",
+  offline: LIVE_UNREACHED,
   local: "The AI model’s app on this computer isn’t running. Start it first.",
   dropped: "The connection dropped before the answer came. Try again.",
   slow: "Your AI provider took too long. Try again, or choose another model.",

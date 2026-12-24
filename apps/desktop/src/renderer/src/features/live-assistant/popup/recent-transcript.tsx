@@ -1,4 +1,5 @@
 import { LIVE_MISSING_SOUND } from "@nestor/contracts";
+import { hasInterviewer, otherSide } from "../conversation/asked-by";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { AudioSettings, useHearingProblem } from "../session/hearing-notice";
@@ -10,6 +11,9 @@ function useRecentLines() {
   const lines = useLiveValue((view) => view.lines);
   const captions = useLiveValue((view) => view.captions);
   const speaker = useLiveValue(captionSpeaker);
+  const other = otherSide(
+    !!useLiveValue((view) => hasInterviewer(view.session)),
+  );
   const spoken = (lines?.slice(-SHOWN) ?? []).map((line) => ({
     id: String(line.id),
     who:
@@ -17,12 +21,12 @@ function useRecentLines() {
         ? ""
         : line.speaker === "me"
           ? "You"
-          : (line.speakerName ?? "Them"),
+          : (line.speakerName ?? other),
     text: line.text,
   }));
   if (captions?.me) spoken.push({ id: "me", who: "You", text: captions.me });
   if (captions?.them)
-    spoken.push({ id: "them", who: speaker ?? "Them", text: captions.them });
+    spoken.push({ id: "them", who: speaker ?? other, text: captions.them });
   return spoken.slice(-SHOWN);
 }
 

@@ -71,7 +71,9 @@ export function ModelTest({
           {vision ? "Test image support" : "Test connection"}
         </Button>
         <span role="status" className="text-sm">
-          {busy ? "Testing…" : result || (route.ready ? "Configured" : null)}
+          {busy
+            ? "Testing…"
+            : result || (route.ready ? "Not tested yet" : null)}
         </span>
       </div>
       {route.ready ? (

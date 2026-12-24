@@ -1,4 +1,8 @@
-import type { LiveAssistantSettings, LiveSpeaker } from "@nestor/contracts";
+import type {
+  LiveAssistantSettings,
+  LivePrivacyPage,
+  LiveSpeaker,
+} from "@nestor/contracts";
 import { useRef, useState, useEffect } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
@@ -12,29 +16,48 @@ import { OpenPrivacy } from "./privacy-access";
 
 type Tested = AudioTestProgress & { speaker: LiveSpeaker };
 
+/** The source the computer kept the test from. */
+function useRefused(state: Tested | null) {
+  const keptOut = useLiveValue(
+    (view) => !!state && isKeptOut(view, state.speaker),
+  );
+  if (!state?.unheard) return null;
+  return keptOut || state.unheard === "refused" ? state.speaker : null;
+}
+
 /** How the test goes, or what it found. Refused, it says so as a call does. */
-function Outcome({ message, error, unheard, speaker }: Tested) {
-  const keptOut = !!useLiveValue((view) => isKeptOut(view, speaker));
-  const refused = unheard === "refused" || (!!unheard && keptOut);
+function Outcome(props: Tested & { refused: LiveSpeaker | null }) {
+  const { message, error, refused } = props;
   return (
     <>
       <p
         role={error ? "alert" : "status"}
         className={cn("text-sm", error ? "text-destructive" : "break-words")}
       >
-        {refused ? KEPT_OUT[speaker] : message}
+        {refused ? KEPT_OUT[refused] : message}
       </p>
       {refused ? (
         <div>
-          <OpenPrivacy page={PRIVACY_PAGE[speaker]} size="sm" />
+          <OpenPrivacy page={PRIVACY_PAGE[refused]} size="sm" />
         </div>
       ) : null}
     </>
   );
 }
 
-export function AudioTest({ settings }: { settings: LiveAssistantSettings }) {
+export function AudioTest(props: {
+  settings: LiveAssistantSettings;
+  /** The privacy setting its result names, which then needs saying only there. */
+  names: (page: LivePrivacyPage | null) => void;
+}) {
+  const { settings, names } = props;
   const [state, setState] = useState<Tested | null>(null);
+  const refused = useRefused(state);
+  const page = refused && PRIVACY_PAGE[refused];
+  useEffect(() => {
+    names(page);
+    return () => names(null);
+  }, [names, page]);
   const cancel = useRef<() => void>(undefined);
   useEffect(() => () => cancel.current?.(), []);
   const { microphone, systemAudio } = settings.capture;
@@ -89,7 +112,7 @@ export function AudioTest({ settings }: { settings: LiveAssistantSettings }) {
         ) : null}
       </div>
       {state ? (
-        <Outcome {...state} />
+        <Outcome {...state} refused={refused} />
       ) : (
         <p className="text-xs text-muted-foreground">
           Speak or play a voice for four seconds. Test transcripts stay out of

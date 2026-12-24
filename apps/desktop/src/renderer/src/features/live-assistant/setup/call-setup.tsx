@@ -10,6 +10,7 @@ import {
   type SaveSettings,
 } from "../settings/setting-fields";
 import { hearsMicrophone, soundAccess } from "../settings/privacy-access";
+import { useDownloadInNotice } from "../settings/setup-needed";
 import { SpeechModel } from "../settings/speech-model";
 import { useLiveValue } from "../state/live-store";
 
@@ -38,19 +39,19 @@ export function SetupAudio({
   save,
 }: SetupProps & { save: SaveSettings }) {
   const { ready } = status.transcription;
+  const above = useDownloadInNotice();
   return (
-    <SettingsSection
-      title="Audio"
-      detail={
-        ready
+    <SettingsSection title="Audio">
+      {/* Below the line, so it meets the one of the card beside it. */}
+      <p className="pb-2 text-sm text-muted-foreground last:pb-0">
+        {ready
           ? "Nothing is heard until you start the call or run a test."
-          : "Download the speech model to transcribe the call. Without it you can still type questions."
-      }
-    >
+          : "Nestor hears calls once its speech model is here. Without it you can still type questions."}
+      </p>
       {ready ? (
         <AudioSources settings={settings} save={save} canTest />
-      ) : (
-        <SpeechModel ready={false} short />
+      ) : above ? null : (
+        <SpeechModel ready={false} />
       )}
     </SettingsSection>
   );

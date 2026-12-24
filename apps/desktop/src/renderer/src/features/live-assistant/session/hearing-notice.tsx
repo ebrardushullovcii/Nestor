@@ -65,15 +65,18 @@ function Fixes({ problem, attempt }: { problem: Hearing; attempt: Attempt }) {
           variant="secondary"
         />
       ) : null}
-      <Button
-        size="xs"
-        variant="secondary"
-        onClick={() =>
-          void attempt(() => window.nestor.liveAssistant.retrySound(speaker))
-        }
-      >
-        Listen again
-      </Button>
+      {/* Both have to be allowed first, and then it listens again by itself. */}
+      {"both" in problem && problem.both ? null : (
+        <Button
+          size="xs"
+          variant="secondary"
+          onClick={() =>
+            void attempt(() => window.nestor.liveAssistant.retrySound(speaker))
+          }
+        >
+          Listen again
+        </Button>
+      )}
       {refused ? null : speaker === "them" ? (
         <UseAllSound attempt={attempt} />
       ) : (

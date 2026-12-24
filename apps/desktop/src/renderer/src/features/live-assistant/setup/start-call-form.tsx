@@ -6,7 +6,7 @@ import { answerRoute } from "../settings/answer-route";
 import { useSetupNeeded } from "../settings/setup-needed";
 import { SentApplication } from "../prep/sent-application";
 import { PrepTools } from "../prep/preparation-tools";
-import { JoinMeeting } from "../schedule/meeting-place";
+import { OpenMeeting } from "../schedule/meeting-place";
 import { CallDetails } from "./call-details";
 import { SetupAnswers, SetupAudio } from "./call-setup";
 import { FirstCall } from "./first-call";
@@ -27,7 +27,7 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
       title={draft.title || draft.job?.title || "New call"}
     >
       <div className="flex shrink-0 items-center gap-2">
-        <JoinMeeting place={entry?.place ?? null} />
+        <OpenMeeting place={entry?.place ?? null} />
         {!nav.active ? (
           <StartButton
             needed={needed}
@@ -48,6 +48,7 @@ function BeforeCall({ settings, call }: FormProps & { call: Call }) {
     <SpeechQuestion
       earlier={ownSpeech}
       close={close}
+      notNow={() => call.run()}
       answer={(send) => call.run({ ownSpeech: send })}
     />
   ) : (
@@ -94,6 +95,7 @@ export function StartCallForm(props: FormProps) {
       change={change}
       entry={entry}
       history={history}
+      historyVersion={nav.historyVersion}
     />
   );
   return (

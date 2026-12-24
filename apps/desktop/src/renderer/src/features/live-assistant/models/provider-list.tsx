@@ -1,10 +1,9 @@
 import { Problem } from "../shell/attempt";
 import type { LiveProviderStatus } from "@nestor/contracts";
-import { ExternalLink } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { Check } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { Input } from "@renderer/components/ui/input";
 import {
   Item,
   ItemActions,
@@ -14,8 +13,9 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@renderer/components/ui/item";
-import { Spinner } from "@renderer/components/ui/spinner";
 import { LoadingNote } from "../shell/loading-note";
+import { pressed } from "../shell/pressed";
+import { KeyForm } from "./key-form";
 import { ProviderIcon } from "./maker-icon";
 import { useProviders } from "./use-providers";
 
@@ -35,60 +35,7 @@ function statusLine(item: LiveProviderStatus, inUse: boolean) {
   return `${inUse ? "In use" : "Connected"} · ${item.maskedKey ?? "key saved"}`;
 }
 
-/** Paste a key; the provider checks it before it is saved. */
-function KeyForm(props: {
-  item: LiveProviderStatus;
-  state: Providers;
-  done: () => void;
-}) {
-  const [key, setKey] = useState("");
-  const busy = props.state.busy === props.item.providerId;
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    void props.state
-      .connect(props.item.providerId, key.trim())
-      .then((connected) => connected && props.done());
-  };
-  return (
-    <form
-      onSubmit={submit}
-      className="flex basis-full flex-wrap items-center gap-2"
-    >
-      <Input
-        autoFocus
-        type="password"
-        autoComplete="off"
-        aria-label={`${props.item.label} API key`}
-        placeholder="Paste API key"
-        value={key}
-        onChange={(event) => setKey(event.target.value)}
-        className="min-w-0 flex-1 basis-48"
-      />
-      <Button type="submit" size="field" disabled={!key.trim() || busy}>
-        {busy ? (
-          <>
-            <Spinner aria-hidden />
-            Checking…
-          </>
-        ) : (
-          "Connect"
-        )}
-      </Button>
-      <Button
-        type="button"
-        variant="link"
-        size="compact"
-        className="px-0"
-        onClick={() => props.state.openKeyPage(props.item.providerId)}
-      >
-        Get a key
-        <ExternalLink aria-hidden />
-      </Button>
-    </form>
-  );
-}
-
-/** Choosing the company, and putting in, replacing or removing its key. */
+/** Choosing the company, and opening its key. */
 function KeyActions(props: {
   item: LiveProviderStatus;
   state: Providers;
@@ -105,7 +52,8 @@ function KeyActions(props: {
           variant="outline"
           size="compact"
           disabled={busy}
-          onClick={() => void state.connect(item.providerId)}
+          // It can come to where Connect was.
+          onClick={pressed(() => void state.connect(item.providerId))}
         >
           Use for answers
         </Button>
@@ -119,20 +67,9 @@ function KeyActions(props: {
           aria-expanded={adding}
           onClick={() => props.setAdding(!adding)}
         >
-          {adding ? "Cancel" : item.connected ? "Replace" : "Add key"}
+          {adding ? "Cancel" : item.connected ? "Change key" : "Add key"}
         </Button>
       )}
-      {item.connected && !item.fromEnvironment ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="compact"
-          disabled={busy}
-          onClick={() => void state.disconnect(item.providerId)}
-        >
-          Remove
-        </Button>
-      ) : null}
     </>
   );
 }
@@ -140,6 +77,7 @@ function KeyActions(props: {
 function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
   const { item, state } = props;
   const [adding, setAdding] = useState(false);
+  const [connected, setConnected] = useState(false);
   const problem =
     state.problem?.providerId === item.providerId
       ? state.problem.message
@@ -161,11 +99,31 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
           item={item}
           state={state}
           adding={adding}
-          setAdding={setAdding}
+          setAdding={(on) => {
+            setAdding(on);
+            setConnected(false);
+          }}
         />
       </ItemActions>
       {adding ? (
-        <KeyForm item={item} state={state} done={() => setAdding(false)} />
+        <KeyForm
+          item={item}
+          state={state}
+          done={(on) => {
+            setAdding(false);
+            setConnected(on);
+          }}
+        />
+      ) : null}
+      {/* In place of the form, so the rows below don’t move up to where Connect was. */}
+      {connected ? (
+        <p
+          role="status"
+          className="flex min-h-9 basis-full items-center gap-1.5 text-sm text-positive"
+        >
+          <Check aria-hidden className="size-4" />
+          Connected
+        </p>
       ) : null}
       {problem ? (
         <p role="alert" className="basis-full text-xs text-destructive">

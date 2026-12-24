@@ -1,7 +1,7 @@
 import { LIVE_NO_MODEL, type LiveInterview } from "@nestor/contracts";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
-import { openModelMenu } from "../models/model-switch";
+import { ChooseModel } from "../models/model-switch";
 import { openKeyWindow } from "../models/provider-dialog";
 import { KEPT_OUT } from "../session/hearing";
 import { useLiveValue } from "../state/live-store";
@@ -91,14 +91,21 @@ type Ask = {
   ask?: () => void;
 };
 
+/** The notice shows the download, so nothing else on its page has to. */
+export function useDownloadInNotice() {
+  const needed = useSetupNeeded();
+  const running = useSpeechDownload()?.state === "running";
+  if (!needed?.deaf) return false;
+  return running || stepsOf(needed, false)[0] === "speech";
+}
+
 /** The way to do one step. */
 function StepButton(
   props: Ask & { step: Step; sound: Needed["sound"]; lead: boolean },
 ) {
   const { step, sound, lead, ask } = props;
   const openSettings = useOpenSettings();
-  // The menu below the question box: not there before a call, and not for the
-  // model that only technical calls have.
+  // The list sets the model for everything, not one that only technical calls have.
   const own = useLiveValue((view) => view.status.answer.ready);
   if (step === "sound")
     return sound && ask ? (
@@ -111,12 +118,12 @@ function StepButton(
         <LicenceWord />
       </>
     );
-  const choose = ask || own ? () => openSettings("model") : openModelMenu;
+  if (step === "model" && !own) return <ChooseModel lead={lead} />;
   return (
     <Button
       size="sm"
       variant={lead ? "primary" : "outline"}
-      onClick={step === "model" ? choose : openKeyWindow}
+      onClick={step === "model" ? () => openSettings("model") : openKeyWindow}
     >
       {step === "model" ? "Choose a model" : "Set up an AI"}
     </Button>
@@ -142,7 +149,12 @@ export function SetupNeeded(
   if (!needed) return null;
   const [next, ...later] = stepsOf(needed, downloading);
   return (
-    <Alert variant="warning" size="compact" className="w-auto shrink-0">
+    <Alert
+      // Nothing is wrong while it downloads.
+      variant={downloading ? "default" : "warning"}
+      size="compact"
+      className="w-auto shrink-0"
+    >
       <AlertDescription className="gap-y-2">
         {needed.deaf && downloading ? <SpeechDownload /> : null}
         {/* After a failed download the button says why itself. */}
@@ -150,7 +162,9 @@ export function SetupNeeded(
           <span className="basis-full">
             {next
               ? whyOf(next, needed.sound)
-              : "Nestor starts listening by itself once it’s here."}
+              : calling
+                ? "Nestor starts listening by itself once it’s here."
+                : "You can start with sound once it’s here."}
           </span>
         )}
         {next ? (

@@ -7,6 +7,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { formatTime } from "@renderer/lib/format-date";
 import type { QuestionRoom } from "./answer-room";
+import { ADDED } from "./asked-by";
 import { CutText, OneLine, useCut } from "./cut-text";
 
 /** As much of it as there is room for, from its beginning. Opened, the rest scrolls in here. */
@@ -56,10 +57,11 @@ type Question = {
   text: string;
   /** Only this of it is new. The rest was answered above, and shows once it is opened. */
   added?: string | undefined;
-  /** Not answered yet. */
+  /** Not answered yet, and nothing newer is: the first thing to see. */
   waiting?: boolean;
   /**
-   * While it waits. Brief, it is one line until it is opened, and what is
+   * While it is not answered. Without room for its card it shows only its
+   * beginning until it is opened. In one row, what is
    * `group-data-brief/heard:hidden` waits too.
    */
   room?: QuestionRoom;
@@ -75,8 +77,14 @@ const wordsOf = ({ added, text }: Question, open?: boolean) =>
 const about = ({ label, note, at }: Question) =>
   [label, note, formatTime(at)].filter(Boolean).join(" · ");
 
-/** The question in one line, in a small popup two. Pressed, it opens. */
-function Line({ question, open }: { question: Question; open: () => void }) {
+/** Where that is said, it is what counts: the time would be cut there. */
+const timeOf = ({ note, at }: Question) =>
+  note === ADDED ? "" : formatTime(at);
+
+/** Its beginning: over the buttons two lines, in a row one, or two in a small popup. Pressed, it opens. */
+function Line(props: { question: Question; row: boolean; open: () => void }) {
+  const { question, row } = props;
+  const { waiting } = question;
   return (
     <HintTip content={"Show the whole question · " + about(question)}>
       <Button
@@ -84,13 +92,29 @@ function Line({ question, open }: { question: Question; open: () => void }) {
         size="sm"
         variant="ghost"
         aria-expanded={false}
-        className="-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 font-semibold text-foreground popup-small:h-auto popup-small:px-1.5 popup-small:py-0.5 hover:bg-primary/10 active:bg-primary/10"
-        onClick={open}
+        className={cn(
+          "-ml-2 min-w-0 flex-1 justify-start px-2 text-sm *:min-w-0 text-foreground popup-small:px-1.5 hover:bg-primary/10 active:bg-primary/10",
+          waiting ? "font-semibold popup-small:h-auto" : "h-auto font-normal",
+          !row && "h-auto",
+          (!row || !waiting) && "py-0.5",
+          "popup-small:py-0.5",
+        )}
+        onClick={props.open}
       >
-        <OneLine
-          text={wordsOf(question)}
-          className="popup-small:max-h-[2lh] popup-small:leading-4.5"
-        />
+        <span className="grid flex-1 text-left">
+          {waiting ? null : (
+            <span className="truncate text-xs leading-4 text-foreground-soft">
+              {[question.label, timeOf(question)].filter(Boolean).join(" · ")}
+            </span>
+          )}
+          <OneLine
+            text={wordsOf(question)}
+            className={cn(
+              "leading-5 popup-small:leading-4.5",
+              row ? waiting && "popup-small:max-h-[2lh]" : "max-h-[2lh]",
+            )}
+          />
+        </span>
         <ChevronDown className="size-3.5" />
       </Button>
     </HintTip>
@@ -106,7 +130,7 @@ function LabelRow(props: {
   setOpen: (open: boolean) => void;
 }) {
   const { question, open } = props;
-  const time = formatTime(question.at);
+  const time = timeOf(question);
   const Icon = open ? ChevronUp : ChevronDown;
   const does = open ? "Show less" : "Show the whole question";
   return (
@@ -152,12 +176,14 @@ function LabelRow(props: {
 /**
  * A question from the call: a tinted box on the left, across the full width, so
  * it is neither the person's own bubble nor the answer below it. Quiet once it
- * is answered; while it waits, the first thing to see.
+ * is answered or a newer one waits.
  */
 export function HeardQuestion(props: Question) {
   const [open, setOpen] = useState(false);
   const { room } = props;
-  const line = !!room?.brief && !open;
+  const form = open || !room ? "card" : room.form;
+  const line = form !== "card";
+  const row = form === "row";
   const text = line ? "" : wordsOf(props, open);
   const cut = useCut(text, room && (open ? room.opened : room.tall));
   return (
@@ -167,11 +193,11 @@ export function HeardQuestion(props: Question) {
         className="w-full max-w-full"
       >
         <BubbleContent
-          data-brief={line || undefined}
+          data-brief={row || undefined}
           className="group/heard grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft data-brief:flex data-brief:items-center data-brief:gap-2 popup-short:pt-0.5"
         >
           {line ? (
-            <Line question={props} open={() => setOpen(true)} />
+            <Line question={props} row={row} open={() => setOpen(true)} />
           ) : (
             <LabelRow
               question={props}

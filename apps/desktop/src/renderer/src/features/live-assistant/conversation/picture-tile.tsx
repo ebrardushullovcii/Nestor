@@ -9,6 +9,7 @@ import {
 } from "@renderer/components/ui/attachment";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { pressed } from "../shell/pressed";
 import { useObjectUrl } from "../shell/use-object-url";
 
 type RemoveEvent =
@@ -20,7 +21,11 @@ function Remove(props: { label: string; run: (event: RemoveEvent) => void }) {
   return (
     <AttachmentActions className="rounded-full">
       <HintTip content={props.label}>
-        <AttachmentAction aria-label={props.label} onClick={props.run}>
+        <AttachmentAction
+          type="button"
+          aria-label={props.label}
+          onClick={pressed(props.run)}
+        >
           <span className="grid size-4 place-items-center rounded-full border border-(--control-border) bg-(--surface-panel) shadow-sm group-hover/attachment-action:bg-accent">
             <X className="size-2.5" strokeWidth={2.25} />
           </span>

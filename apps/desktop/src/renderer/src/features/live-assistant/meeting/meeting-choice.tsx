@@ -4,6 +4,7 @@ import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { meetingStatus } from "./meeting-bar";
 import { Problem, useAttempt } from "../shell/attempt";
+import { pressed } from "../shell/pressed";
 import { WindowList } from "./window-list";
 
 const bridge = () => window.nestor.liveAssistant;
@@ -68,9 +69,9 @@ export function MeetingChoice() {
           <Button
             size="xs"
             variant="ghost"
-            onClick={() =>
-              void attempt(() => bridge().selectMeetingWindow(null))
-            }
+            onClick={pressed(
+              () => void attempt(() => bridge().selectMeetingWindow(null)),
+            )}
           >
             Stop using it
           </Button>

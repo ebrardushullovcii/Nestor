@@ -21,33 +21,36 @@ function OfferButtons(props: {
 }) {
   const fix = props.problem?.fix;
   const failed = props.failed || !!props.problem;
-  const pick = fix === "choose-source";
   const refused = fix === "allow-access";
+  // Nestor can't tell which one is theirs, so trying again would only ask the same.
+  if (fix === "choose-source")
+    return (
+      <Button size="xs" variant="secondary" onClick={props.choose}>
+        Choose meeting
+      </Button>
+    );
   const connect = (
     <Button
       size="xs"
-      variant={pick || refused ? "ghost" : "secondary"}
-      className={cn(pick && "order-1")}
+      variant={refused ? "ghost" : "secondary"}
       onClick={props.connect}
     >
-      {failed ? "Connect again" : "Use it"}
+      {failed ? "Try again" : "Allow"}
     </Button>
   );
   if (!failed)
     return (
       <>
         <HintTip content={MEANS}>{connect}</HintTip>
-        <HintTip content="Choose another">
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            className="popup-small:hidden"
-            aria-label="Choose another"
-            onClick={props.choose}
-          >
-            <AppWindow />
-          </Button>
-        </HintTip>
+        <Button
+          size="xs"
+          variant="ghost"
+          className="popup-small:hidden"
+          onClick={props.choose}
+        >
+          <AppWindow />
+          Choose another
+        </Button>
       </>
     );
   return (
@@ -59,19 +62,15 @@ function OfferButtons(props: {
       ) : null}
       {connect}
       {refused ? null : (
-        <Button
-          size="xs"
-          variant={pick ? "secondary" : "ghost"}
-          onClick={props.choose}
-        >
-          {pick ? "Choose" : "Choose another"}
+        <Button size="xs" variant="ghost" onClick={props.choose}>
+          Choose another
         </Button>
       )}
     </>
   );
 }
 
-/** "Use this meeting?" on one line, so the answers keep the room. A problem takes its own. */
+/** "Let Nestor see this call?" on one line, so the answers keep the room. A problem takes its own. */
 export function Offer(props: {
   offer: NonNullable<LiveMeetingOptions["offer"]>;
   problem?: LiveSightProblem;
@@ -88,7 +87,7 @@ export function Offer(props: {
   const question =
     props.problem?.fix === "choose-source"
       ? "Which meeting is yours?"
-      : `Use ${another ? "another" : "this"} ${title} call?`;
+      : `Let Nestor see ${another ? "another" : "this"} ${title} call?`;
   return (
     <section
       aria-label="Use this meeting?"

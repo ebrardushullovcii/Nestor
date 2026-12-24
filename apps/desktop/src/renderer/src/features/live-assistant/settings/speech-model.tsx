@@ -45,7 +45,6 @@ export function SpeechDownload({ lead = false }: { lead?: boolean }) {
   );
 }
 
-/** Has to be there, or one press away, wherever the download can be started. */
 function SpeechLicence() {
   return (
     <p className="text-xs text-muted-foreground">
@@ -55,7 +54,7 @@ function SpeechLicence() {
   );
 }
 
-/** The same behind one word, where people only want to get going. */
+/** One press away wherever the model is named: nobody needs it to get going. */
 export function LicenceWord() {
   return (
     <Popover.Root>
@@ -80,12 +79,7 @@ export function LicenceWord() {
 }
 
 /** The one local speech model, downloaded and verified once. */
-export function SpeechModel(props: {
-  ready: boolean;
-  /** Only the word for the licence. */
-  short?: boolean;
-}) {
-  const { ready, short } = props;
+export function SpeechModel({ ready }: { ready: boolean }) {
   return (
     <div className="grid gap-2 pb-3 last:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -96,10 +90,9 @@ export function SpeechModel(props: {
               ? "Installed"
               : "Needed to hear calls. Downloaded once and checked before use."}
           </p>
-          {short ? null : <SpeechLicence />}
         </div>
         {ready ? null : <SpeechDownload />}
-        {short ? <LicenceWord /> : null}
+        <LicenceWord />
       </div>
     </div>
   );

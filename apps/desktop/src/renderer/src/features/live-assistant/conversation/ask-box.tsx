@@ -10,7 +10,7 @@ import { AnswerContext } from "./answer-context";
 import { canAnswer } from "../settings/answer-route";
 import { useLiveValue } from "../state/live-store";
 import { SendButton } from "./send-button";
-import { isAnswering } from "./shown-turns";
+import { isAnswering, stopsAbove } from "./shown-turns";
 import { ModelSwitch } from "../models/model-switch";
 import {
   useEffect,
@@ -96,6 +96,7 @@ export function AskBox() {
   const draft = useQuestion();
   const { images, error, blocked, submit } = draft;
   const answering = useLiveValue(isAnswering);
+  const above = !!useLiveValue(stopsAbove);
   const stop = answering
     ? () => draft.run(() => window.nestor.liveAssistant.stopAnswers())
     : undefined;
@@ -136,12 +137,17 @@ export function AskBox() {
           value={draft.question}
         />
         <InputGroupAddon align="inline-end">
-          <SendButton stop={stop} typed={draft.typed} disabled={blocked} />
+          <SendButton
+            stop={stop}
+            above={above}
+            typed={draft.typed}
+            disabled={blocked}
+          />
         </InputGroupAddon>
       </InputGroup>
       <div className="@container flex min-w-0 items-center gap-1">
         <AttachedSummary images={images} onRemove={remove} />
-        <ModelSwitch main />
+        <ModelSwitch />
         <AnswerContext />
       </div>
     </form>

@@ -6,7 +6,8 @@ import { activeShortcut } from "../settings/shortcut-labels";
 import { Problem, useAttempt } from "../shell/attempt";
 import { AnswerButton } from "./answer-button";
 import type { QuestionRoom } from "./answer-room";
-import { hasInterviewer } from "./asked-by";
+import { hearsThem } from "../session/hearing";
+import { hasInterviewer, heardLabel } from "./asked-by";
 import { HeardQuestion } from "./heard-question";
 
 /** A card shows its own words, and one being answered stands in the chat. */
@@ -40,31 +41,32 @@ export function useCardWords(card: LiveSuggestion) {
 }
 
 /** What they are saying right now: what "Answer" would answer. */
-export function CurrentQuestion(props: {
-  room: QuestionRoom;
-  /** A card waits below, with the filled button. */
-  second: boolean;
-}) {
+export function CurrentQuestion(props: { room: QuestionRoom }) {
   const speaker = useLiveValue(captionSpeaker);
-  const interviewer = useLiveValue((view) => hasInterviewer(view.session));
+  const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
+  const hears = useLiveValue(hearsThem);
   const question = useLiveValue((view) => view.currentQuestion);
   const shortcut = useLiveValue((view) => activeShortcut(view, "answer_now"));
   const { attempt, problem } = useAttempt();
   if (!question) return null;
   const who = speaker ?? (interviewer ? "Interviewer" : null);
+  const now = who ? who + " is saying" : "Heard now";
   return (
     <HeardQuestion
       waiting
       // A reason it couldn't go out has to be read.
-      room={problem ? { ...props.room, brief: false } : props.room}
-      label={who ? who + " is saying" : "Heard now"}
+      room={problem ? { ...props.room, form: "card" } : props.room}
+      label={
+        hears
+          ? now
+          : heardLabel({ speakerName: speaker ?? undefined }, interviewer)
+      }
       text={question.text}
     >
       <Problem text={problem} />
       <div className="flex shrink-0 pt-1.5 group-data-brief/heard:pt-0 popup-short:pt-0">
         <AnswerButton
           shortcut={shortcut}
-          second={props.second}
           onClick={() =>
             void attempt(() =>
               window.nestor.liveAssistant.runAction("answer_now"),

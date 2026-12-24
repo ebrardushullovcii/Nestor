@@ -76,13 +76,7 @@ export function InterviewBrief({
   const linked = !!brief.facts.job.id;
   if (!linked)
     return (
-      <SettingsSection
-        fill
-        title="Prep chat"
-        detail={
-          ready ? "Pick a starting point or ask your own question." : null
-        }
-      >
+      <SettingsSection fill title="Prep chat">
         {error ? <p role="alert">{FAILED}</p> : null}
         <PrepQuestions
           context={context}

@@ -2,7 +2,7 @@ import type { LiveTranscriptLine, LiveTurn } from "@nestor/contracts";
 import type { ReactNode } from "react";
 import { ChatQuestion } from "./chat-parts";
 import { CopyMessage } from "./copy-message";
-import { ADDED, askedAt, askedBy, heardLabel } from "./asked-by";
+import { ADDED, askedAt, askedBy, heardLabel, theySaid } from "./asked-by";
 import { useAddedWords } from "./current-question";
 import { HeardQuestion } from "./heard-question";
 import { TurnImages } from "./turn-images";
@@ -87,7 +87,9 @@ function HeardTurn(
       aside={<CopyMessage text={text} kind="question" reveal />}
     >
       {review && edited && turn.heard ? (
-        <p className="text-xs">They said: {turn.heard}</p>
+        <p className="text-xs">
+          {theySaid(props.line?.speakerName, props.interviewer)}: {turn.heard}
+        </p>
       ) : null}
       {props.children}
       <MissingPicture turn={turn} review={review} />

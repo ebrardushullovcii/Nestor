@@ -30,6 +30,8 @@ export function ProviderDialog() {
       title={PROVIDER_QUESTION}
       description={PROVIDER_NOTE}
       size="md"
+      // In a small popup the companies run on below its edge, where a shadow says so.
+      className="grid-rows-[auto_minmax(0,1fr)] overflow-hidden pb-0 [--scroll-edge-inset:1.25rem] *:data-[slot=dialog-body]:-mx-5 *:data-[slot=dialog-body]:scroll-edge-shadow *:data-[slot=dialog-body]:pr-3 *:data-[slot=dialog-body]:pl-5 *:data-[slot=dialog-body]:pb-5"
     >
       <ProviderList />
     </Dialog>

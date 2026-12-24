@@ -1,4 +1,4 @@
-import { editableShortcut } from "./shortcut-labels";
+import { shortcutExample } from "./shortcut-labels";
 import type {
   LiveAssistantSettings,
   LiveAssistantSettingsPatch,
@@ -13,6 +13,7 @@ import {
   Check,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { cn } from "@renderer/lib/cn";
 import { AnswerStyle } from "./answer-style";
 import { AnswerSettings } from "./answer-settings";
 import {
@@ -42,6 +43,8 @@ const sections = [
   label: string;
   Icon: LucideIcon;
 }[];
+/** These have a field to type in, which saves later than a switch. */
+const TYPED = new Set<LiveSettingsSection>(["audio", "model", "shortcuts"]);
 const groups = sections.map(({ value, label, Icon }) => ({
   value,
   label: (
@@ -97,7 +100,7 @@ function SettingsGroup({
           title="Keyboard shortcuts"
           detail={
             "They work during calls. Type one, like " +
-            editableShortcut("Alt+Shift+A") +
+            shortcutExample() +
             ", or clear a field to turn it off."
           }
         >
@@ -117,6 +120,7 @@ export function SettingsScreen(props: SettingsProps) {
     "idle",
   );
   const latest = useRef(0);
+  const typed = TYPED.has(props.section);
   const save = async (patch: LiveAssistantSettingsPatch) => {
     const request = ++latest.current;
     setState("saving");
@@ -163,8 +167,13 @@ export function SettingsScreen(props: SettingsProps) {
           ) : null}
           <SettingsGroup {...props} save={save} />
         </div>
-        <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-(--border) px-5 py-2 text-xs text-muted-foreground">
-          Choices save immediately. Text saves when you leave the field.
+        <div
+          className={cn(
+            "flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-transparent px-5 py-2 text-xs text-muted-foreground",
+            typed && "border-(--border)",
+          )}
+        >
+          <span>{typed ? "Text saves when you leave the field." : null}</span>
           {status}
         </div>
       </div>

@@ -1,6 +1,7 @@
 import {
   LIVE_KEY_PLACE,
   LIVE_KEY_REFUSED,
+  LIVE_UNREACHED,
   type LiveTurn,
 } from "@nestor/contracts";
 import { isKeyFailure } from "@nestor/live-assistant";
@@ -23,18 +24,31 @@ export const keyFails = ({ turns, status }: LiveViewState) => {
   );
 };
 
-/** Why there is no answer, and whether that is put right since. */
+/** An AI at an address they typed, which can be wrong. */
+const atOwnAddress = ({ settings: { answer } }: LiveViewState) =>
+  [answer, answer.technical].some((route) => route?.providerId === "custom");
+
+/**
+ * Why there is no answer, whether that is put right since, and whether the AI
+ * settings can put it right: they don't bring the internet back.
+ */
 export function useTurnFailure(turn: Failed) {
   const changedAt = useLiveValue((view) => view.status.aiChangedAt);
+  const ownAddress = useLiveValue(atOwnAddress);
   if (turn.status !== "failed") return null;
   const error = turn.error ?? "The answer failed.";
   if (isOver(turn, changedAt))
     return {
       text: error.endsWith(LIVE_KEY_REFUSED)
-        ? "The key you had then was refused."
-        : "No AI was set up then.",
+        ? "This wasn’t answered. The old key was refused."
+        : "This wasn’t answered. No AI was set up.",
       over: true,
+      settings: false,
     };
   // The button below goes there.
-  return { text: error.replace(LIVE_KEY_PLACE, ""), over: false };
+  return {
+    text: error.replace(LIVE_KEY_PLACE, ""),
+    over: false,
+    settings: error !== LIVE_UNREACHED || !!ownAddress,
+  };
 }

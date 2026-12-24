@@ -53,6 +53,7 @@ function OwnSpeech({ settings: { ownSpeech }, save }: StyleProps) {
         <SpeechQuestion
           earlier={ownSpeech}
           close={() => ask(false)}
+          notNow={() => ask(false)}
           answer={(send) => {
             ask(false);
             void save({ ownSpeech: send });
