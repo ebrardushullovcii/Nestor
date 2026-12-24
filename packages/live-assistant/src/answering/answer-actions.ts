@@ -15,7 +15,7 @@ const gone = () =>
   );
 
 // Only the latest failed or stopped vision request is repeatable. No screenshot is
-// taken on retry and the image payload never enters history.
+// taken on retry and the images wait in memory only.
 export function failedRequests() {
   // Keep only action IDs for revisions. Re-read the selected turn under the
   // current speech scope on retry, never a cached copy of its answer.

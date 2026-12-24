@@ -29,6 +29,7 @@ import { createLiveRoutes } from "./live-routes";
 import {
   isoAt,
   servicesFor,
+  subscribeTo,
   type LiveAssistantDeps,
   type LiveServices,
 } from "./live-services";
@@ -117,6 +118,11 @@ function openStore({ store, emit, clock }: LiveServices) {
   });
 }
 
+function closeStore({ store, pictures }: LiveServices) {
+  pictures?.close();
+  store.close();
+}
+
 function readTail(
   store: LiveAssistantStore,
   open: LiveSession | null,
@@ -203,7 +209,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       coach.cancel();
       written.shutdown();
       listeners.clear();
-      deps.store.close();
+      closeStore(services);
     },
   };
 }
@@ -225,14 +231,5 @@ function endCall(
       throw error;
     }
     if (session.current()?.id === id) stop(id);
-  };
-}
-
-function subscribeTo(
-  listeners: Set<(event: LiveAssistantEvent) => void>,
-): LiveAssistant["subscribe"] {
-  return (listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
   };
 }

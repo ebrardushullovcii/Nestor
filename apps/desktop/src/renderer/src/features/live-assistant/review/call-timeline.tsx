@@ -7,6 +7,7 @@ import { hasInterviewer, heardLabel, theySaid } from "../conversation/asked-by";
 import { CopyMessage } from "../conversation/copy-message";
 import { HeardQuestion } from "../conversation/heard-question";
 import { TurnCard } from "../conversation/turn-card";
+import { CallPictures } from "./call-picture";
 
 type Exchange = ReturnType<typeof interviewTimeline>[number];
 type Session = LiveSessionRecord["session"];
@@ -103,9 +104,10 @@ function goesOn(entry: Exchange, previous: Exchange | undefined) {
 function ExchangeRow(props: {
   entry: Exchange;
   previous: Exchange | undefined;
-  session: Session;
+  record: LiveSessionRecord;
 }) {
-  const { entry, previous, session } = props;
+  const { entry, previous, record } = props;
+  const { session } = record;
   const mine = entry.me[0];
   return (
     <li
@@ -124,6 +126,7 @@ function ExchangeRow(props: {
           turn={turn}
           asked={!!entry.them.length && turn.sentAs !== "edited"}
           interviewer={hasInterviewer(session)}
+          saved={<CallPictures pictures={record.pictures} turnId={turn.id} />}
         />
       ))}
       {mine ? (
@@ -147,7 +150,7 @@ export function CallTimeline({ record }: { record: LiveSessionRecord }) {
           key={entry.id}
           entry={entry}
           previous={entries[index - 1]}
-          session={record.session}
+          record={record}
         />
       ))}
     </ol>

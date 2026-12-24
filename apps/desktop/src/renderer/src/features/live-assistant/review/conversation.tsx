@@ -16,6 +16,7 @@ import {
 } from "../conversation/asked-by";
 import { TranscriptList } from "../session/transcript-list";
 import { TurnCard } from "../conversation/turn-card";
+import { CallPictures } from "./call-picture";
 import { CallTimeline } from "./call-timeline";
 
 function Answers({ record }: { record: LiveSessionRecord }) {
@@ -29,6 +30,7 @@ function Answers({ record }: { record: LiveSessionRecord }) {
             turn={turn}
             line={heardLine(turn, record.lines)}
             interviewer={interviewer}
+            saved={<CallPictures pictures={record.pictures} turnId={turn.id} />}
           />
         </li>
       ))}

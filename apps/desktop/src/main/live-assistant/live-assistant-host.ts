@@ -41,6 +41,8 @@ import {
   waitForSpeechWorkers,
 } from "./transcription/streaming-route";
 import { resolveJob } from "./job-context-port";
+import { PICTURE_FOLDER, pictureFiles } from "./review/picture-files";
+import { smallerPicture } from "./review/smaller-picture";
 
 /** Live Assistant inside Electron main: the core plus its windows and hotkeys. */
 export interface LiveAssistantHost {
@@ -75,6 +77,7 @@ function openCore(
   });
   return createLiveAssistant({
     store,
+    pictures: pictureFiles(path.join(folder, PICTURE_FOLDER), smallerPicture),
     resolveJob,
     routes: {
       transcription,

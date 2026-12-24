@@ -55,6 +55,10 @@ export function answersOnScreen(services: LiveServices, deps: ScreenDeps) {
         if (done.status === "done") online.answered(done);
         save(done);
         deps.changed();
+        // Last, so nothing about the answer waits for the disk. Without internet
+        // it never went out, and what needed no answer is shown nowhere.
+        if (!offline && done.status !== "skipped")
+          services.pictures?.save(done, ask.images);
       },
     }),
     /** It can be asked again with its pictures. */

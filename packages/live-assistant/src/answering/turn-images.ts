@@ -3,8 +3,8 @@ import type { LiveImageInput } from "@nestor/contracts";
 const LIMIT = 48 * 1024 * 1024;
 
 /**
- * Pictures sent during this call, so the chat can show them. Memory only: they
- * can show other people's names and messages, so history never keeps them.
+ * Pictures sent during this call as they were sent, so the chat can show them at
+ * once. In memory until it ends; `review/saved-pictures.ts` keeps the files.
  */
 export function turnImages() {
   const kept = new Map<string, readonly LiveImageInput[]>();

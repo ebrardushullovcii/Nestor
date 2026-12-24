@@ -165,7 +165,7 @@ export function createLiveAssistantStore(
     // Minutes of work, so it waits for a busy file like the call does.
     save: (...review) => writes.write(() => saved.save(...review)),
   };
-  const pictures = callPictures(database);
+  const pictures = callPictures(database, writes.write);
   return {
     interviews,
     reviews,

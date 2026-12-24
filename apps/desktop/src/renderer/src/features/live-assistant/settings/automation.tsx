@@ -1,10 +1,18 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
+import { PictureSettings } from "./picture-settings";
 import {
   AI_REQUESTS,
+  ChoiceSetting,
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
 } from "./setting-fields";
+
+const AFTER_CALL = [
+  { value: "interviews", label: "Interviews" },
+  { value: "every", label: "Every call" },
+  { value: "off", label: "Only when I ask" },
+] as const;
 
 /** What runs without being asked. Everything here also has a button of its own. */
 export function AutomationSettings(props: {
@@ -24,14 +32,13 @@ export function AutomationSettings(props: {
         checked={interviewTools.reminders}
         onChange={(reminders) => save({ interviewTools: { reminders } })}
       />
-      <ToggleSetting
-        label="Summarize after each call"
-        hint="Notes, next steps and feedback on your replies."
+      <ChoiceSetting
+        label="Write up calls"
+        hint="A summary when the call ends. After interviews also how you answered and what to practise."
         tags={[AI_REQUESTS]}
-        checked={afterCall === "every"}
-        onChange={(value) =>
-          save({ afterCall: value ? "every" : "interviews" })
-        }
+        value={afterCall}
+        options={AFTER_CALL}
+        onChange={(value) => void save({ afterCall: value })}
       />
       <ToggleSetting
         label="Look up the company’s other roles"
@@ -40,6 +47,7 @@ export function AutomationSettings(props: {
         checked={autoRoles || autoCompare}
         onChange={(value) => save({ autoRoles: value, autoCompare: value })}
       />
+      <PictureSettings keep={settings.keepPictures} save={save} />
     </SettingsSection>
   );
 }
