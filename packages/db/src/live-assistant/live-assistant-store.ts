@@ -25,6 +25,7 @@ import { interviewReview, lookupSession } from "./call-reflections";
 import { callPrep, prepChat } from "./prep-chat";
 import { callPictures } from "./call-pictures";
 import { callReviews } from "./call-reviews";
+import { callSources } from "./call-sources";
 import { callOverview } from "./call-overview";
 import { forgetBackup } from "./backup";
 import { prepareStatements, SESSION_SELECT } from "./statements";
@@ -40,6 +41,7 @@ export interface LiveAssistantStore {
   readonly interviews: ReturnType<typeof interviewReview>;
   readonly reviews: ReturnType<typeof callReviews>;
   readonly pictures: ReturnType<typeof callPictures>;
+  readonly sources: ReturnType<typeof callSources>;
   readonly previousSummaries: ReturnType<typeof previousSummaries>;
   readonly contextBatch: ReturnType<typeof contextBatch>;
   readonly prepChat: ReturnType<typeof prepChat>;
@@ -177,6 +179,7 @@ export function createLiveAssistantStore(
     interviews,
     reviews,
     pictures,
+    sources: callSources(database, writes.write),
     previousSummaries: previousSummaries(database),
     prepChat: prep,
     overview: callOverview(database, SESSION_SELECT),

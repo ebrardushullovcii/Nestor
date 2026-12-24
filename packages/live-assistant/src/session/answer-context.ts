@@ -1,5 +1,5 @@
 import {
-  LiveSourceDefaults,
+  LiveSourcesFor,
   type LiveAnswerContext,
   type LiveSession,
   type LiveSources,
@@ -97,6 +97,11 @@ export function createAnswerContext(
     snapshot = context;
     services.emit({ type: "answer-context", context });
   }
+  /** The choices also stay with the call, for the review of the answers. */
+  function choose(context: LiveAnswerContext) {
+    services.store.sources.save(context.sessionId, context);
+    publish(context);
+  }
   return {
     current: () => snapshot,
     get compaction() {
@@ -118,7 +123,7 @@ export function createAnswerContext(
         },
       );
       sources.use(sessionId, job);
-      publish({
+      choose({
         sessionId,
         includeMySpeech: includeSpeech(),
         ...chosen(input, !!job),
@@ -130,18 +135,16 @@ export function createAnswerContext(
     setSources(patch: LiveSourcesPatch) {
       if (!snapshot) throw new Error("Start a call first.");
       sources.readCv();
-      publish({ ...changed(snapshot, patch), facts: sources.facts() });
+      choose({ ...changed(snapshot, patch), facts: sources.facts() });
     },
     /** The running call got another job, or none. */
-    link(session: LiveSession, job: Job) {
+    link(session: LiveSession, job: Job, before: boolean) {
       if (!snapshot) return;
       interview = !!job || session.interview !== "general";
       sources.use(session.id, job);
-      const { examples } = snapshot;
-      publish({
+      choose({
         ...snapshot,
-        ...LiveSourceDefaults(!!job),
-        examples,
+        ...LiveSourcesFor(snapshot, { before, now: !!job }),
         facts: sources.facts(),
       });
       this.configure(session.turnCount);

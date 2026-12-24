@@ -81,6 +81,7 @@ const MIGRATIONS: readonly string[] = [
     gone INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX call_pictures_session ON call_pictures (session_id, created_at);`,
+  `ALTER TABLE sessions ADD COLUMN sources TEXT;`,
 ];
 
 /** All steps or none: a stopped update leaves the file as it was. */

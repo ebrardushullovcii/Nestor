@@ -140,10 +140,11 @@ export function createSessionController(
     link(jobId, roundKey) {
       const linked = jobId ? findJob(deps, jobId) : undefined;
       // The same call goes on, so nothing that is running becomes stale.
-      session = relinked(requireOpen(), linked?.job, roundKey);
+      const before = requireOpen();
+      session = relinked(before, linked?.job, roundKey);
       services.store.linkJob(session.id, linked?.job, session.roundKey);
       prep.link(session, linked?.prep);
-      context.link(session, linked);
+      context.link(session, linked, !!before.job);
       services.emit({ type: "session", session });
       services.emit({ type: "history" });
       prep.start(session.context);

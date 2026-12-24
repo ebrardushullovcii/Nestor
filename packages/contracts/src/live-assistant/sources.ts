@@ -25,6 +25,19 @@ export const LiveSourceDefaults = (linked: boolean): LiveSources => ({
   summaries: linked,
 });
 
+/** When the job changes. What the person chose stays, except where a job makes the difference. */
+export const LiveSourcesFor = (
+  now: LiveSources,
+  linked: { before: boolean; now: boolean },
+): LiveSources =>
+  linked.before === linked.now
+    ? now
+    : {
+        ...LiveSourceDefaults(linked.now),
+        prep: now.prep,
+        examples: now.examples,
+      };
+
 /** Whose words the CV has: what this employer received, or the base one. */
 export type LiveCvKind = "sent" | "base";
 /** What there is to use. A source with nothing behind it isn't offered. */

@@ -1,4 +1,8 @@
-import { LIVE_CONTEXT_LIMIT, type LiveInterviewBrief } from "@nestor/contracts";
+import {
+  LIVE_CONTEXT_LIMIT,
+  LiveSourcesSchema,
+  type LiveInterviewBrief,
+} from "@nestor/contracts";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
@@ -8,7 +12,7 @@ import { SentApplication } from "../prep/sent-application";
 import { PracticeTool } from "../prep/practice-tool";
 import { UsedBeforeCall } from "../prep/used-line";
 import { OpenMeeting } from "../schedule/meeting-place";
-import { CallDetails, sourcesOf } from "./call-details";
+import { CallDetails } from "./call-details";
 import { SetupAnswers, SetupAudio } from "./call-setup";
 import { FirstCall } from "./first-call";
 import { SpeechQuestion } from "./speech-question";
@@ -56,11 +60,11 @@ function BeforeCall({ settings, call }: FormProps & { call: Call }) {
   ) : (
     <FirstCall
       ownSpeech={ownSpeech}
+      afterCall={settings.afterCall}
       keepPictures={settings.keepPictures}
       close={close}
       agree={() => call.run({ acknowledgedAt: new Date().toISOString() })}
     />
-      afterCall={settings.afterCall}
   );
 }
 
@@ -105,7 +109,7 @@ function CallBrief(
           change={change}
         />
       }
-      sources={sourcesOf(draft)}
+      sources={LiveSourcesSchema.parse(draft)}
       tools={nav.active ? null : <PracticeTool ready={ready} draft={draft} />}
     />
   );

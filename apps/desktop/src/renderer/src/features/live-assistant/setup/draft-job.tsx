@@ -1,5 +1,6 @@
 import {
-  LiveSourceDefaults,
+  LiveSourcesFor,
+  LiveSourcesSchema,
   type LiveInterviewEntry,
   type LiveJobLink,
 } from "@nestor/contracts";
@@ -12,7 +13,7 @@ import type { DetailProps } from "./call-details";
 /** The job the coming call is about, to link, change or remove. */
 export function DraftJob(props: DetailProps) {
   const { draft, change, entry, history, historyVersion } = props;
-  const { job, examples } = draft;
+  const { job } = draft;
   return (
     <JobPicker
       job={job}
@@ -27,7 +28,13 @@ export function DraftJob(props: DetailProps) {
         ) : null
       }
       select={(next) =>
-        change({ job: next, ...LiveSourceDefaults(!!next), examples })
+        change({
+          job: next,
+          ...LiveSourcesFor(LiveSourcesSchema.parse(draft), {
+            before: !!job,
+            now: !!next,
+          }),
+        })
       }
     />
   );

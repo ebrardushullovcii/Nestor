@@ -1,4 +1,5 @@
 import {
+  LiveSourcesFor,
   LiveAddNoteInputSchema,
   LiveExportInputSchema,
   type LiveAddNoteInput,
@@ -77,6 +78,10 @@ export function createSessionReview(
       const job = jobId ? deps.resolveJob?.(jobId, false).job : undefined;
       if (jobId && !job) throw new Error("Job Finder is unavailable.");
       services.store.linkJob(sessionId, job, roundKey);
+      const sources = services.store.sources.read(sessionId);
+      const linked = { before: !!session.job, now: !!job };
+      if (sources)
+        services.store.sources.save(sessionId, LiveSourcesFor(sources, linked));
       services.emit({ type: "history" });
     },
     addNote(input) {

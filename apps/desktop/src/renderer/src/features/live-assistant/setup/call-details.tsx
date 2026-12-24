@@ -25,19 +25,6 @@ export interface Draft extends LiveSources {
   title: string;
   context: string;
 }
-export const sourcesOf = ({
-  posting,
-  resume,
-  prep,
-  examples,
-  summaries,
-}: LiveSources): LiveSources => ({
-  posting,
-  resume,
-  prep,
-  examples,
-  summaries,
-});
 export type DetailProps = {
   entry: LiveInterviewEntry | undefined;
   history: (job: LiveJobLink) => void;

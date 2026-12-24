@@ -1,3 +1,4 @@
+import { LiveSourceDefaults } from "@nestor/contracts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -60,6 +61,13 @@ test("live context only reads bounded saved data for this exact job", () => {
     expect(store.completedRounds()).toEqual(new Set(["7:12"]));
     store.linkJob("6", undefined, "7:12");
     expect(store.getSession("6")?.roundKey).toBeUndefined();
+
+    // What a call could use stays with it, and is unknown for an older one.
+    const used = { ...LiveSourceDefaults(true), resume: false };
+    store.sources.save("6", used);
+    store.linkJob("6", job);
+    expect(store.sources.read("6")).toEqual(used);
+    expect(store.sources.read("5")).toBeUndefined();
   } finally {
     store.close();
     rmSync(folder, { recursive: true, force: true });

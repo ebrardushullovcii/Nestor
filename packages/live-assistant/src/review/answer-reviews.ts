@@ -1,8 +1,9 @@
 import type { LiveAnswerMessage, LiveAnswerModel } from "@nestor/ai-providers";
-import type {
-  LiveCallReview,
-  LiveImageInput,
-  LiveSessionRecord,
+import {
+  LiveSourceDefaults,
+  type LiveCallReview,
+  type LiveImageInput,
+  type LiveSessionRecord,
 } from "@nestor/contracts";
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
@@ -63,24 +64,29 @@ function joined(before: ReviewReply | undefined, next: ReviewReply) {
 }
 
 /** A job that is gone, or a CV that is missing, leaves its place empty. */
-function attempt(read: () => string | null | undefined) {
+function attempt(read: () => string | false | null | undefined) {
   try {
-    return read() ?? "";
+    return read() || "";
   } catch {
     return "";
   }
 }
 
+/** Only what the call itself was allowed to use. */
 function factsFor(
   { settings, store, readCv }: LiveServices,
   resolveJob: ResolveJob | undefined,
   { id, job }: LiveSessionRecord["session"],
 ): ReviewFacts {
+  const use = store.sources.read(id) ?? LiveSourceDefaults(!!job);
+  const { stories } = settings().interviewTools;
   return {
-    posting: attempt(() => job && resolveJob?.(job.id, false).context),
-    cv: attempt(() => readCv(job?.id)?.text),
-    examples: settings()
-      .interviewTools.stories.map(({ title, body }) => title + "\n" + body)
+    posting: attempt(
+      () => use.posting && job && resolveJob?.(job.id, false).context,
+    ),
+    cv: attempt(() => use.resume && readCv(job?.id)?.text),
+    examples: (use.examples ? stories : [])
+      .map(({ title, body }) => title + "\n" + body)
       .join("\n\n"),
     earlier: store.reviews
       .practiceBefore(id)
