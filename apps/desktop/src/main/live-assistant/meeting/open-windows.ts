@@ -10,6 +10,10 @@ import { meetingHelper } from "./meeting-helper";
 import { NoPicture } from "./meeting-words";
 import {
   around,
+  inApp,
+  inSight,
+  isShared,
+  meetingsAmong,
   provider,
   tabRow,
   windowOrder,
@@ -19,7 +23,7 @@ import {
 /** Windows that look like a meeting, without asking for any permission. */
 export async function seenWindows() {
   try {
-    return (await meetingWindows(meetingHelper(), true)).filter(provider);
+    return meetingsAmong(await meetingWindows(meetingHelper(), true));
   } catch {
     return [];
   }
@@ -34,10 +38,12 @@ export async function askedWindows() {
       );
     },
   );
-  return windows
-    .filter(provider)
-    .sort((a, b) => Number(!!a.floating) - Number(!!b.floating));
+  return meetingsAmong(windows).sort((a, b) => place(a) - place(b));
 }
+
+/** The shared screen in a window of its own closes with the sharing, the call doesn't. */
+const place = (target: MeetingTarget) =>
+  target.floating ? 2 : isShared(target) ? 1 : 0;
 
 /** The same, without anyone asking. Undefined where that isn't allowed already, or fails. */
 export async function knownWindows() {
@@ -50,9 +56,13 @@ export async function knownWindows() {
 }
 export const allowedWindows = async () => (await knownWindows()) ?? [];
 
-/** Marks the apps that have a meeting open. */
+/** Windows leaves the sound of a call out when only its app is listened to. A browser's is there. */
+const isSilentAlone = (target: MeetingTarget) =>
+  process.platform === "win32" && inApp(target);
+
+/** Marks the apps that have a meeting open and can be heard alone. */
 export async function withMeetings(apps: LiveAudioApplication[]) {
-  const matches = await seenWindows();
+  const matches = (await seenWindows()).filter((one) => !isSilentAlone(one));
   return apps.map((app) => {
     const target = matches.find(({ appId }) => appId === app.id);
     return target ? { ...app, suggestedFor: provider(target)! } : app;
@@ -81,7 +91,7 @@ export class WindowList {
     return [
       ...tabs.map((tab) => tabRow(add({ tab }), tab)),
       ...windows
-        .filter((window) => every || !around(window, tabs))
+        .filter((window) => inSight(window) && (every || !around(window, tabs)))
         .map((window) => windowRow(add({ window }), window)),
     ].sort(windowOrder);
   }

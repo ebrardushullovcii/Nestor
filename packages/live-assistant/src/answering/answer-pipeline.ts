@@ -99,6 +99,7 @@ function newTurn(
       mimeType: image.mimeType,
       byteSize: image.bytes.byteLength,
     })),
+    ...(ask.files?.length ? { files: ask.files } : {}),
     ...(ask.missingPicture ? { missingPicture: ask.missingPicture } : {}),
     ...(ask.update ? { update: true } : {}),
     model: model.model,
@@ -114,9 +115,9 @@ export function createAnswerPipeline(
   deps: PipelineDeps,
 ): AnswerPipeline {
   const { session } = deps;
-  const history = createCallHistory();
   const shown = answersOnScreen(services, deps);
   const { retry, written } = shown;
+  const history = createCallHistory(written.oldest);
 
   function draft(ask: AnswerAsk, since?: number): AnswerRun {
     const open = session.current();
@@ -133,6 +134,7 @@ export function createAnswerPipeline(
       {
         session,
         history,
+        written: written.read,
         inFull: deps.inFull,
         began: deps.changed,
         again: () => retry.kept(ask, version),

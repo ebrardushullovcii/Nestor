@@ -46,7 +46,7 @@ export function AdjustAnswer({
           <div className="grid grid-cols-2 gap-1">
             {revisions.map(([action, label]) => (
               <Button
-                variant="outline"
+                variant="soft"
                 size="xs"
                 key={action}
                 onClick={() => void run(action)}

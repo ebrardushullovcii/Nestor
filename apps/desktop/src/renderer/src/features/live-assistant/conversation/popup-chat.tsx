@@ -16,7 +16,7 @@ import type {
 } from "@nestor/contracts";
 import { callStatus, hearsThem, pausedNote } from "../session/hearing";
 import { canAnswer } from "../settings/answer-route";
-import { hasInterviewer, heardLine } from "./asked-by";
+import { askedBy, hasInterviewer, heardLine, ownIsRead } from "./asked-by";
 import { useQuestionRoom } from "./answer-room";
 import { BelowSign } from "./below-sign";
 import { Problem, useAttempt } from "../shell/attempt";
@@ -51,16 +51,21 @@ function AnswerList(props: {
   const entries = useMemo(() => withPassed(turns, passed), [turns, passed]);
   const lines = useLiveValue((view) => view.lines) ?? [];
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
-  const unsure = onTheirWay.some(
-    (entry) => entry.turn === newest && entry.unsure,
-  );
-  const below = useFollowNewest(list, newest, unsure);
+  const { unsure = false, pressed = false } =
+    onTheirWay.find((entry) => entry.turn === newest) ?? {};
+  const own = turns.findLast((turn) => askedBy(turn) === "you")?.id;
+  const keeps = (id: string) => ownIsRead(turns.find((turn) => turn.id === id));
+  const below = useFollowNewest(list, newest, {
+    ...{ unsure, pressed, own, keeps },
+  });
   return (
     <MessageScrollerProvider>
       <MessageScroller>
         <MessageScrollerViewport
           ref={list}
           aria-label="Questions and answers"
+          // Their own question can come in above one on its way. What moves then is decided here.
+          preserveScrollOnPrepend={false}
           // Lines leaving the pane fade instead of being sliced; over the sign below, whole ones end.
           className="data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--below,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--below,0px)))]"
         >
@@ -143,7 +148,7 @@ function EmptyChat() {
       {paused ? (
         <Button
           size="xs"
-          variant="outline"
+          variant="soft"
           className="hidden in-[.call-popup]:inline-flex"
           onClick={() =>
             void attempt(() =>

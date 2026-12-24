@@ -12,7 +12,7 @@ const Sign = (props: ComponentProps<typeof Button>) => (
   <Button
     type="button"
     size="xs"
-    className="absolute bottom-1 left-1/2 -translate-x-1/2 shadow-sm"
+    className="absolute bottom-1 left-1/2 max-w-[min(100%,28rem)] -translate-x-1/2 shadow-sm [&>span]:min-w-0"
     {...props}
   />
 );
@@ -28,11 +28,15 @@ export function BelowSign(
   },
 ) {
   const { newest } = props;
+  const asked = newest && (newest.question || newest.heard);
   if (props.behind)
     return (
       <Sign onClick={props.catchUp}>
         <ArrowDown />
-        {newest?.answer ? "New answer" : "New question"}
+        <span className="truncate">
+          {newest?.answer ? "New answer" : "New question"}
+          {asked && `: ${asked}`}
+        </span>
       </Sign>
     );
   if (!props.more) return null;

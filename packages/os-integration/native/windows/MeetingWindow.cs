@@ -19,6 +19,8 @@ class MeetingWindow {
         public string appName { get; set; }
         /// Stays above other windows, like a meeting's picture-in-picture.
         public bool floating { get; set; }
+        /// Listed for its title only: minimized.
+        public bool hidden { get; set; }
     }
     // Exit codes and watch errors share one list with packages/os-integration/src.
     class Unavailable : Exception {
@@ -42,20 +44,22 @@ class MeetingWindow {
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
-    static Target Read(IntPtr window) {
-        if (!IsWindowVisible(window) || IsIconic(window)) return null;
+    static Target Read(IntPtr window, bool minimized = false) {
+        bool hidden = IsIconic(window);
+        if (!IsWindowVisible(window) || (hidden && !minimized)) return null;
         uint pid;
         GetWindowThreadProcessId(window, out pid);
         var title = new StringBuilder(513);
         int size = GetWindowText(window, title, title.Capacity);
         if (size == 0 || size >= 512) return null;
         return new Target {
-            id = window.ToInt64(), pid = pid, title = title.ToString(),
+            id = window.ToInt64(), pid = pid, title = title.ToString(), hidden = hidden,
             floating = (GetWindowLong(window, -20) & 0x8) != 0 // WS_EX_TOPMOST
         };
     }
     // What Alt+Tab offers: no suspended apps or windows on other virtual desktops
     // (both cloaked), tool windows, shell surfaces or windows owned by another.
+    // And a call that has a message of its own in front of it.
     static bool Switchable(IntPtr window) {
         int cloaked;
         if (DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
@@ -63,13 +67,16 @@ class MeetingWindow {
         int style = GetWindowLong(window, -20);
         if ((style & 0x40000) != 0) return true; // WS_EX_APPWINDOW
         if ((style & (0x80 | 0x08000000)) != 0) return false; // WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE
-        var walk = GetAncestor(window, 3); // GA_ROOTOWNER
+        var root = GetAncestor(window, 3); // GA_ROOTOWNER
+        var walk = root;
         while (true) {
             var next = GetLastActivePopup(walk);
             if (next == walk || IsWindowVisible(next)) { walk = next; break; }
             walk = next;
         }
-        return walk == window;
+        if (walk == window) return true;
+        var call = root == window ? Read(window) : null;
+        return call != null && NamesMeeting(call.title);
     }
     // Drop what a browser adds around a page title: status symbols, an unread
     // count and the "- Google Chrome - Profile" suffix. Keep this and
@@ -101,7 +108,7 @@ class MeetingWindow {
         if (Code(a) != "" || Code(b) != "") return Code(a) == Code(b);
         if (a == b) return a != "";
         // Zoom adds a time limit when a guest joins and removes it when they leave.
-        const string zoom = @"^Zoom Meeting(?:\s+\d+-minutes)?$";
+        const string zoom = @"^Zoom Meeting(?: Info)?(?:\s+\d+-minutes)?$";
         if (Regex.IsMatch(a, zoom) && Regex.IsMatch(b, zoom)) return true;
         string small = a.Length < b.Length ? a : b, large = a.Length < b.Length ? b : a;
         return small.Length >= 4 && large.StartsWith(small, StringComparison.Ordinal) &&
@@ -256,7 +263,7 @@ class MeetingWindow {
                 var apps = Nestor.CallAudio.AppSource.List(host).ToDictionary(app => app.Pid);
                 var list = new List<Target>();
                 EnumWindows(delegate(IntPtr handle, IntPtr data) {
-                    var item = Read(handle);
+                    var item = Read(handle, true);
                     if (item==null || item.pid==host || !Switchable(handle)) return true;
                     Nestor.CallAudio.AppSource app;
                     if (apps.TryGetValue((int)item.pid, out app)) {

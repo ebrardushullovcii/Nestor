@@ -41,7 +41,8 @@ export function PrepBar(
           <CallType draft={draft} change={change} />
           <Button
             size="sm"
-            variant={setup ? "secondary" : "outline"}
+            variant="soft"
+            className="aria-expanded:bg-foreground/18"
             aria-expanded={setup}
             onClick={() => showSetup(!setup)}
           >

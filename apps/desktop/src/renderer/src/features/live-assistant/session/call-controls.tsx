@@ -168,7 +168,7 @@ export function CallControls(props: {
       >
         <ControlButton
           icon={AnswerIcon}
-          variant={answerNowLeads(view) ? "primary" : "outline"}
+          variant={answerNowLeads(view) ? "primary" : "soft"}
           className="mr-1.5"
           hint={hint(ANSWER_NOW, "answer_now")}
           disabled={!canAnswer(view)}

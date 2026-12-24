@@ -45,8 +45,12 @@ function OwnSpeech({ settings: { ownSpeech }, save }: StyleProps) {
       />
     );
   return (
-    <SettingRow toggle label={label} hint={`Now: ${sentUntilNow(ownSpeech)}.`}>
-      <Button size="sm" variant="outline" onClick={() => ask(true)}>
+    <SettingRow
+      layout="switch"
+      label={label}
+      hint={`Now: ${sentUntilNow(ownSpeech)}.`}
+    >
+      <Button size="sm" variant="soft" onClick={() => ask(true)}>
         Choose
       </Button>
       {asking ? (

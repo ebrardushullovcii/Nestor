@@ -37,7 +37,7 @@ export function NoteForm(props: { sessionId: string; onAdded: () => void }) {
         type="submit"
         size="field"
         pending={busy}
-        variant="secondary"
+        variant="soft"
         disabled={busy || !body.trim()}
       >
         Add note

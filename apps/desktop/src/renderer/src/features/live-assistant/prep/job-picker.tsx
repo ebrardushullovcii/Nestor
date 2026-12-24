@@ -134,7 +134,7 @@ export function JobPicker(props: {
           ref={trigger}
           type="button"
           size="sm"
-          variant="outline"
+          variant="soft"
           className="justify-self-start"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
@@ -166,14 +166,11 @@ export function JobPicker(props: {
       </p>
     );
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-(--border-subtle) pb-3 text-sm font-medium">
+    <div className="grid gap-1.5 border-b border-(--border-subtle) pb-3 text-sm font-medium">
       {name}
-      {/* Their words end where the fields below do. */}
-      <div className="-mr-3 ml-auto flex flex-wrap items-center">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-(length:--text-small) font-normal">
         {props.actions}
-        <Button size="sm" variant="ghost" type="button" onClick={unlink}>
-          Unlink
-        </Button>
+        <TextLink onClick={unlink}>Unlink</TextLink>
       </div>
     </div>
   );

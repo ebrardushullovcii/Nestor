@@ -14,6 +14,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   screenshotWholeTab: "live-assistant:screenshot-whole-tab",
   answerMeetingScreen: "live-assistant:answer-meeting-screen",
   readTurnImages: "live-assistant:read-turn-images",
+  readFile: "live-assistant:read-file",
   suggestionPicture: "live-assistant:suggestion-picture",
   addScreenshot: "live-assistant:add-screenshot",
   meetingTab: "live-assistant:meeting-tab",

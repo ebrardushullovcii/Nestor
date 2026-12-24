@@ -1,7 +1,7 @@
 import type { LiveSightProblem } from "./events";
 import type { LiveInterview } from "./interview";
 import { z } from "zod";
-import { NonEmptyStringSchema } from "../base";
+import type { LiveAttachmentSchema, LiveFile } from "./attachments";
 
 /**
  * What Live Assistant records. Main creates every one of these, so they are
@@ -88,16 +88,6 @@ export const LIVE_NO_AI = "No AI is set up for this yet.";
 /** Or one has, but the model chosen is another company's. */
 export const LIVE_NO_MODEL = "Choose a model to get answers.";
 
-export const LIVE_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
-
-/** What is kept about an image after its turn: never the bytes. */
-export const LiveAttachmentSchema = z.object({
-  kind: z.enum(["screenshot", "image"]),
-  name: NonEmptyStringSchema,
-  mimeType: NonEmptyStringSchema,
-  byteSize: z.number().int().positive(),
-});
-
 /** One question and its answer. */
 export interface LiveTurn {
   /** Identifies the same stretch of call audio across chunks, edits and replies. */
@@ -113,6 +103,8 @@ export interface LiveTurn {
   /** For a sent suggestion: whether the person edited it first. */
   readonly sentAs: "as_is" | "edited" | null;
   readonly attachments: ReadonlyArray<z.infer<typeof LiveAttachmentSchema>>;
+  /** Kept with the question, so later answers know them too. */
+  readonly files?: readonly LiveFile[];
   /** They asked about the screen and no picture went along: why not. */
   readonly missingPicture?: LiveSightProblem;
   /** They went on after the answer before this one: this one adds to it. */

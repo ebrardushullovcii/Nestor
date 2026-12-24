@@ -109,6 +109,7 @@ export function fakeClock() {
   };
 }
 
+const gone = (tab) => tab.left || tab.over;
 const codeOf = (text) => /\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b/.exec(text)?.[0];
 /** What the address says, as in the extension's protocol.ts: every app names its meeting. */
 const fingerprint = ({ app, code, name, nameless }) =>
@@ -131,7 +132,8 @@ export const shownIn = ({ bytes }) =>
  * tabs: { app, code, id, sight: "showing"|"behind"|"covered", fails, streamFails, slow, refuses, nameless, left, out }
  *   `streamFails`: only the pictures that a click on the icon allows. `left`: a page after the call.
  *   `out`: its address is a meeting's, but they left the call or didn't join yet.
- * windows: { id, pid, title, name, problem, appName }  `name` is what its picture shows.
+ *   `over`: like `out`, and the browser saw them leave, so it names the tab no more.
+ * windows: { id, pid, title, name, problem, hidden, appName }  `name` is what its picture shows.
  */
 export class World {
   tabs = [];
@@ -156,13 +158,14 @@ export class World {
     if (!passive && !this.permission) throw new Problem("permission");
     return this.windows
       .filter(({ closed }) => !closed)
-      .map(({ id, pid, title, appId, appName, floating }) => ({
+      .map(({ id, pid, title, appId, appName, floating, hidden }) => ({
         id,
         pid,
         title,
         ...(appId ? { appId } : {}),
         ...(appName ? { appName } : {}),
         ...(floating ? { floating } : {}),
+        ...(hidden ? { hidden } : {}),
       }));
   }
   problemOf(target) {
@@ -190,7 +193,7 @@ export class World {
       timer =
         problem === "closed"
           ? undefined
-          : setTimeout(tick, problem ? 2000 : 850);
+          : setTimeout(tick, problem ? 1500 : 850);
     };
     timer = setTimeout(tick, 100);
     return () => clearTimeout(timer);
@@ -216,7 +219,7 @@ export class World {
         if (command.type === "list") {
           if (this.extension !== "new")
             throw new Error("Invalid meeting command.");
-          const open = this.tabs.filter((tab) => !tab.left);
+          const open = this.tabs.filter((tab) => !gone(tab));
           return {
             tabs: open.map(({ id, app, name: title }) => ({ id, app, title })),
           };
@@ -224,7 +227,7 @@ export class World {
         const counts = {};
         const seen = new Set();
         for (const tab of this.tabs) {
-          if (tab.left) continue;
+          if (gone(tab)) continue;
           const { app } = tab;
           const meeting = fingerprint(tab);
           if (meeting && seen.has(meeting)) continue;
@@ -293,7 +296,7 @@ export class World {
     const [tab] = this.tabs
       .filter(
         (tab) =>
-          !tab.left &&
+          !gone(tab) &&
           (!app || tab.app === app) &&
           (chosen === undefined || tab.id === chosen) &&
           (old || !lost || same(tab)),
@@ -302,7 +305,7 @@ export class World {
         (tab, _, found) =>
           !alone ||
           (!tab.out &&
-            found.length === this.tabs.filter(({ left }) => !left).length),
+            found.length === this.tabs.filter((other) => !gone(other)).length),
       )
       .sort((a, b) => rank(b) - rank(a));
     if (!tab) throw new Error("No meeting tab.");
@@ -397,10 +400,16 @@ export class World {
     Object.assign(tab, facts);
     if (this.current?.tab === tab) this.letGo();
   }
-  letGo() {
+  /** They end the call. The page stays, and so does its address. */
+  leave(tab) {
+    tab.over = true;
+    if (this.current?.tab === tab) this.letGo(true);
+  }
+  rejoin = (tab) => (tab.over = false);
+  letGo(left) {
     this.current = undefined;
     if (this.extension === "0.3.0") return this.end();
-    this.line?.receive({ type: "closed" });
+    this.line?.receive({ type: "closed", ...(left && { left }) });
   }
   quitBrowser() {
     const { line } = this;

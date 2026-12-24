@@ -55,7 +55,7 @@ function KeyActions(props: {
       {item.connected && item.providerId !== state.inUse ? (
         <Button
           type="button"
-          variant="outline"
+          variant="soft"
           size="compact"
           disabled={busy}
           // It can come to where Connect was.
@@ -67,7 +67,7 @@ function KeyActions(props: {
       {item.fromEnvironment ? null : (
         <Button
           type="button"
-          variant="outline"
+          variant="soft"
           size="compact"
           disabled={busy}
           aria-expanded={adding}
@@ -144,7 +144,7 @@ export function ProviderList() {
     return (
       <div className="grid justify-items-start gap-2">
         <Problem text={"Couldn’t load the companies. " + state.unread} />
-        <Button size="compact" variant="outline" onClick={state.read}>
+        <Button size="compact" variant="soft" onClick={state.read}>
           Try again
         </Button>
       </div>

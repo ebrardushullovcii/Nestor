@@ -19,7 +19,7 @@ function Tool({
   return (
     <>
       <Button
-        variant="outline"
+        variant="soft"
         size="sm"
         type="button"
         disabled={disabled}

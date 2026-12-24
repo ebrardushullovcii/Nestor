@@ -16,7 +16,7 @@ export function FirstCall(props: {
       onClose={props.close}
       footer={
         <>
-          <Button variant="outline" onClick={props.close}>
+          <Button variant="soft" onClick={props.close}>
             Not now
           </Button>
           <Button onClick={props.agree}>Agree and start</Button>

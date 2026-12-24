@@ -24,15 +24,15 @@ export interface WaitingRoom {
 /** What the cards need, in px. `size` is that of the words: 1, unless the person chose another. */
 const needs = (size: number) => ({
   /** A question of a few lines: its label, two lines and the button. */
-  question: 78 + 48 * size,
+  question: 86 + 48 * size,
   /** Its label and two lines, with the button beside them. */
-  lines: 46 + 48 * size,
+  lines: 54 + 48 * size,
   /** One line, and the button below it. */
-  least: 52 + 20 * size,
+  least: 60 + 20 * size,
   /** Two lines, and the button below them. */
-  wrapped: 56 + 40 * size,
+  wrapped: 64 + 40 * size,
   /** The one before the newest: two lines in a row, or its label over two. */
-  earlier: { row: 12 + 40 * size, card: 46 + 40 * size },
+  earlier: { row: 12 + 40 * size, card: 54 + 40 * size },
 });
 /** The gap between two that wait. */
 const BETWEEN = 8;

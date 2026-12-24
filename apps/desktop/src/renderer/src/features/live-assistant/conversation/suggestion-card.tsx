@@ -23,7 +23,6 @@ function suggestionNote(suggestion: LiveSuggestion) {
   if (suggestion.mixed) return "check it, two voices";
   if (suggestion.unclear) return "check it, hard to hear";
   if (suggestion.late) return "from a moment ago, captions were behind";
-  if (suggestion.typing) return "not sent, you were typing";
   if (suggestion.changed) return "they changed the question";
   if (suggestion.update) return ADDED;
   return suggestion.continued ? "updated" : undefined;

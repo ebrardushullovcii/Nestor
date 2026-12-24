@@ -138,12 +138,12 @@ function NextSteps(props: {
   const { job } = session;
   return (
     <section aria-label="After the call" className="grid gap-4">
-      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) pt-4">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-2 border-t border-(--border-subtle) pt-4">
         <h2 className="text-(length:--text-title) font-semibold text-(--text-headline)">
           After the call
         </h2>
         {job ? (
-          <Button size="sm" variant="outline" onClick={() => addRound(job)}>
+          <Button size="sm" variant="soft" onClick={() => addRound(job)}>
             <CalendarPlus />
             Prepare the next round
           </Button>
@@ -165,7 +165,7 @@ function LoadingCall(props: { error: string | null; reload: () => void }) {
   return (
     <div role="alert" className="flex items-center gap-2 p-4 text-sm">
       {props.error}
-      <Button size="sm" variant="outline" onClick={props.reload}>
+      <Button size="sm" variant="soft" onClick={props.reload}>
         Retry
       </Button>
     </div>

@@ -2,6 +2,7 @@ import type { LiveAnswerModel } from "@nestor/ai-providers";
 import {
   LIVE_ANSWER_WINDOW,
   type LiveAnswerAction,
+  type LiveFile,
   type LiveImageInput,
   type LiveSession,
   type LiveSightProblem,
@@ -36,12 +37,20 @@ export interface AnswerAsk {
   readonly trigger: LiveTurnTrigger;
   readonly question: string;
   readonly images: readonly LiveImageInput[];
+  readonly files?: readonly LiveFile[] | undefined;
   readonly heard?: string | null;
   readonly sentAs?: LiveTurn["sentAs"];
 }
 
 /** Far above a long call; only bounds one read. */
 const READ_LIMIT = { lines: 5_000, turns: 500 };
+
+export interface AnswerDeps {
+  readonly session: SessionController;
+  readonly history: CallHistory;
+  /** With the words it has by now: they may ask about one still being written. */
+  readonly written: (turn: LiveTurn) => LiveTurn;
+}
 
 export interface TurnRun {
   readonly turn: LiveTurn;
@@ -60,7 +69,9 @@ export interface TurnRun {
 function promptFor(
   services: LiveServices,
   run: TurnRun,
-  deps: { session: SessionController; history: CallHistory; share: number },
+  deps: Pick<AnswerDeps, "session" | "history" | "written"> & {
+    share: number;
+  },
 ) {
   const { compaction } = deps.session.context;
   const scope = compaction?.scope ?? { remoteOnly: false, fromTurn: 0 };
@@ -69,7 +80,7 @@ function promptFor(
     ...READ_LIMIT,
     answered: true,
   });
-  const turns = answersBefore(run, read.turns);
+  const turns = answersBefore(run, read.turns.map(deps.written));
   const limits = LIVE_ANSWER_WINDOW.forModel(
     (run.model.contextWindowTokens ?? 128_000) * deps.share,
   );
@@ -114,18 +125,30 @@ function promptFor(
     mayLook: run.ask.mayLook,
     mayDecline: run.ask.mayDecline,
     images: run.ask.images,
+    files: run.ask.files,
   });
 }
 
-/** One that was stopped counts too, unless its question was asked again since. */
+/**
+ * One that was stopped counts too, unless its question was asked again since.
+ * A file counts whatever became of its answer, unless it was attached again.
+ */
 function answersBefore({ turn, ask }: TurnRun, turns: readonly LiveTurn[]) {
-  const before = turns.filter(
-    ({ id, answer }) => answer.length > 0 && id !== turn.id,
-  );
+  const others = turns.filter(({ id }) => id !== turn.id);
+  const bringsFile = ({ files = [], seq }: LiveTurn) => {
+    const since = others.filter((next) => next.seq > seq);
+    const again = [ask, ...since].flatMap((next) => next.files ?? []);
+    return files.some(({ text }) => !again.some((file) => file.text === text));
+  };
+  const before = others.filter((one) => one.answer || bringsFile(one));
   const again = ({ question, seq }: LiveTurn) =>
-    ask.question.includes(question) ||
-    before.some((next) => next.seq > seq && next.question.includes(question));
-  return before.filter((one) => one.status === "done" || !again(one));
+    // A picture without words is asked again only by another one.
+    [ask, ...before.filter((next) => next.seq > seq)].some((next) =>
+      question ? next.question.includes(question) : !next.question,
+    );
+  return before.filter(
+    (one) => one.status === "done" || bringsFile(one) || !again(one),
+  );
 }
 
 type AnswerRequest = Parameters<LiveAnswerModel["answer"]>[0];
@@ -134,9 +157,7 @@ type AnswerRequest = Parameters<LiveAnswerModel["answer"]>[0];
 export function requestAnswer(
   services: LiveServices,
   run: TurnRun,
-  io: {
-    session: SessionController;
-    history: CallHistory;
+  io: AnswerDeps & {
     signal: AbortSignal;
     onText: AnswerRequest["onText"];
     again: () => boolean;

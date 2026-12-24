@@ -28,7 +28,7 @@ export function prepareStatements(database: DatabaseSync) {
     ),
     insertTurn: sql(
       // An answer can take the place of one that began on half a question.
-      "INSERT OR REPLACE INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ),
     finishTurn: sql(
       "UPDATE turns SET question = ?, answer = ?, status = ?, error = ?, first_token_ms = ?, total_ms = ? WHERE id = ?",

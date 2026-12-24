@@ -522,6 +522,128 @@ const cases = {
     await shows(n, teams);
     n.clock.restore();
   },
+  async "Teams: its own pages are no meeting, and the window becomes one on joining"() {
+    const joined = "Weekly sync | Microsoft Teams";
+    for (const page of [
+      "Meet | Microsoft Teams",
+      "Meeting join | " + joined,
+      "Chat | Meeting notes | Microsoft Teams",
+      "(2) Calendar | Microsoft Teams - Google Chrome",
+      "Microsoft Teams",
+    ]) {
+      const its = window(page, { pid: 7 });
+      const small = window("", { pid: 7, floating: true });
+      const w = world({ windows: [its, small] });
+      const n = await call(w);
+      assert.equal(n.offer(), null, page);
+      await press(n);
+      assert.match(n.said(), /No Meet, Teams or Zoom call is open/, page);
+      Object.assign(its, { title: joined, name: joined });
+      small.title = "Meeting compact view | " + joined;
+      await n.clock.pass(20_000);
+      assert.equal(n.offer()?.title, "Microsoft Teams", page);
+      await press(n);
+      await shows(n, joined);
+      n.clock.restore();
+    }
+  },
+  async "Teams: pages in another language are no meeting"() {
+    const w = world({ windows: [window("Kalender | Microsoft Teams")] });
+    const n = await call(w);
+    assert.equal(n.offer(), null);
+    n.clock.restore();
+  },
+  async "Teams: a call is found while the main window is minimised"() {
+    const its = { pid: 8, appName: "Microsoft Teams" };
+    const main = window("Chat | Microsoft Teams", { ...its, hidden: true });
+    const sync = window("Weekly sync | Microsoft Teams", its);
+    const n = await call(world({ windows: [main, sync] }));
+    assert.equal(n.offer()?.title, "Microsoft Teams");
+    await press(n);
+    await shows(n, sync.title);
+    n.clock.restore();
+  },
+  async "Teams: a call in the browser's window is found"() {
+    for (const browser of [
+      " - Google Chrome",
+      " and 3 more pages - Personal - Microsoft Edge",
+    ]) {
+      const name = "Weekly call | Microsoft Teams" + browser;
+      const n = await call(world({ windows: [window(name)] }));
+      await press(n);
+      await shows(n, name);
+      n.clock.restore();
+    }
+  },
+  async "Teams: one call in several windows is one, and the full one is used"() {
+    const name = "Weekly sync | Microsoft Teams";
+    const small = "Meeting compact view | " + name;
+    const its = { pid: 7, appName: "Microsoft Teams" };
+    for (const minimised of [false, true]) {
+      const w = world({
+        windows: [
+          window(small, { ...its, floating: true }),
+          window("Meet | Microsoft Teams", its),
+          ...(minimised ? [] : [window(name, its)]),
+        ],
+      });
+      const n = await call(w);
+      assert.equal(n.offer()?.title, "Microsoft Teams");
+      await press(n);
+      const shown = minimised ? small : name;
+      await shows(n, shown);
+      only(w, shown);
+      n.clock.restore();
+    }
+  },
+  async "Teams: the shared screen in a window of its own is pictured while it is there"() {
+    const its = { pid: 7, appName: "Microsoft Teams" };
+    const name = "Weekly sync | Microsoft Teams";
+    const shared = window("Shared content | " + name, its);
+    const w = world({
+      windows: [
+        shared,
+        window(name, its),
+        window("Chat | Microsoft Teams", its),
+      ],
+    });
+    const n = await call(w);
+    await press(n);
+    await shows(n, shared.title);
+    // The sharing ends, the call goes on.
+    w.windows = w.windows.filter((one) => one !== shared);
+    await n.clock.pass(9000);
+    await shows(n, name);
+    w.windows.unshift(shared);
+    await n.clock.pass(1000);
+    await shows(n, shared.title);
+    n.clock.restore();
+  },
+  async "Teams: the shared screen is seen while the call is minimised"() {
+    const its = { pid: 7, appName: "Microsoft Teams" };
+    const name = "Weekly sync | Microsoft Teams";
+    const main = window(name, its);
+    const shared = window("Shared content | " + name, its);
+    const w = world({ windows: [main, window("Chat | Microsoft Teams", its)] });
+    const n = await call(w);
+    await press(n);
+    Object.assign(main, { problem: "hidden", hidden: true });
+    await n.clock.pass(9000);
+    assert.match(n.said(), /minimized/);
+    w.windows.unshift(shared);
+    await n.clock.pass(9000);
+    await shows(n, shared.title);
+    assert.match(n.now().note, /sees only the shared screen/);
+    assert.ok(n.now().sharing, "something is shared");
+    w.windows = w.windows.filter((one) => one !== shared);
+    await n.clock.pass(9000);
+    assert.match(n.said(), /minimized/);
+    Object.assign(main, { problem: undefined, hidden: false });
+    await n.clock.pass(9000);
+    await shows(n, name);
+    assert.equal(n.now().note, undefined);
+    n.clock.restore();
+  },
   async "fault 4: a reason goes when it is no longer true"() {
     for (const mode of ["suggest", "manual"]) {
       const w = world({ extension: "new", tabs: [tab(A), tab(B)] });
@@ -1489,8 +1611,8 @@ const cases = {
       for (const icon of [true, false])
         for (const early of [true, false]) {
           const one = tab("teams web");
-          const chat = window("teams chat", {
-            title: "Chat | Weekly meeting | Microsoft Teams",
+          const inApp = window("teams app", {
+            title: "Weekly meeting | Microsoft Teams",
             appName: "Microsoft Teams",
           });
           const w = world({ extension: "new", tabs: [one] });
@@ -1498,10 +1620,10 @@ const cases = {
           if (icon) w.click(one);
           else await press(n);
           await n.clock.pass(3000);
-          if (early) w.windows.push(chat);
+          if (early) w.windows.push(inApp);
           await n.clock.pass(9000);
           await go(w, one, n);
-          if (!early) w.windows.push(chat);
+          if (!early) w.windows.push(inApp);
           await n.clock.pass(20_000);
           await shows(n, "teams web");
           only(w, "teams web");
@@ -1948,6 +2070,66 @@ for (const [name, state] of Object.entries(reconnects))
       assert.equal(asked.filter((what) => what === state.once).length, 1);
     await state.then?.(n, w);
   };
+
+/** They leave meeting A, whose page and window stay open under its name. */
+async function afterLeaving(facts) {
+  const w = world({
+    extension: "new",
+    tabs: [tab(A)],
+    windows: [window(A)],
+    ...facts,
+  });
+  const n = await call(w);
+  await press(n);
+  w.leave(w.tabs[0]);
+  await n.clock.pass(1000);
+  w.pictures.length = 0;
+  return { n, w };
+}
+const LEFT = /no longer in the meeting/;
+cases["They leave: it says so once, and looks at nothing"] = async () => {
+  const { n, w } = await afterLeaving();
+  assert.match(n.said(), LEFT);
+  const before = n.changes();
+  const said = new Set();
+  for (let i = 0; i < 60; i++) {
+    await n.clock.pass(1000);
+    said.add(n.said());
+  }
+  assert.deepEqual([...said].length, 1, [...said].join(" | "));
+  assert.equal(n.changes(), before, "the screen kept changing");
+  assert.equal(n.offer(), null, "offered the call they left");
+  assert.equal(n.meeting.choices().soundHint, undefined);
+  // Also a press doesn't take the window that still has its name.
+  await press(n);
+  assert.ok(!n.connected());
+  only(w);
+};
+cases["They leave: joining again reconnects"] = async () => {
+  const { n, w } = await afterLeaving();
+  await n.clock.pass(MIN);
+  w.rejoin(w.tabs[0]);
+  await n.clock.pass(10_000);
+  await shows(n, A);
+};
+cases["They leave: another meeting is offered, not taken"] = async () => {
+  const { n, w } = await afterLeaving();
+  w.tabs.push(tab(B));
+  await n.clock.pass(10_000);
+  assert.ok(n.offer(), "not offered");
+  only(w);
+  await press(n);
+  await shows(n, B);
+};
+cases["They leave: another meeting in a window is offered"] = async () => {
+  const { n, w } = await afterLeaving();
+  w.windows.push(window(B));
+  await n.clock.pass(10_000);
+  assert.ok(n.offer(), "not offered");
+  only(w);
+  await press(n);
+  await shows(n, B);
+};
 cases["Reconnect: paused"] = async () => {
   const n = await call(world({ extension: "new", tabs: [tab(A)] }));
   n.session("paused");

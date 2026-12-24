@@ -43,16 +43,12 @@ export function visualQuestion(
   const cards = cardPictures(services, suggestions, pictures);
   /** A waiting question, updated in place when they add to it. */
   function card(q: Question, replace?: string, place: Place = {}) {
-    const flags = {
-      ...place,
-      ...cardFlags(services, q.text),
-      ...(mode() === "automatic" && priority.typing() ? { typing: true } : {}),
-    };
+    const flags = { ...place, ...cardFlags(services, q.text) };
     const id = suggestions.add(q, flags, replace);
     if (q.visual && pictures.enabled()) cards.add(id, q);
     return id;
   }
-  /** Not while the person types or sends, so nothing else answers by itself. */
+  /** Not while a picture the person asked for is on its way. Typing changes nothing. */
   const automatic = () => mode() === "automatic" && awake() && !priority.busy();
   const auto = autoAnswer(services, {
     answers,
@@ -65,10 +61,6 @@ export function visualQuestion(
   });
   return {
     ...priority,
-    interrupt() {
-      priority.interrupt();
-      auto.giveUp();
-    },
     /** Its picture can't be taken any more; the person decides. */
     sourceGone() {
       if (auto.waiting()?.visual) auto.giveUp();

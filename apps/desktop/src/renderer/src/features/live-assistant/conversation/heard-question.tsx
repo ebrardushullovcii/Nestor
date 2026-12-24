@@ -64,10 +64,10 @@ function wordsRoom(open: boolean, fitted: boolean) {
       "overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]",
       !fitted && "max-h-40",
     );
-  // Answered: in a popup the room is for what waits.
+  // Answered: in a popup with little room, that room is for what waits.
   return cn(
     "overflow-hidden",
-    !fitted && "max-h-[3lh] popup-compact:max-h-[1lh]",
+    !fitted && "max-h-[3lh] popup-compact:max-h-[2lh] popup-tight:max-h-[1lh]",
   );
 }
 
@@ -104,7 +104,8 @@ function WordsRow(props: {
         <div
           data-answer
           className={cn(
-            "ml-auto flex w-fit max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5",
+            // Right after a short question, not at the far end of its line.
+            "ml-auto flex w-fit max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 group-data-beside/words:ml-0 group-data-beside/words:shrink-0",
             labelled && "has-data-wide:w-full",
             words &&
               "mt-2 group-data-beside/words:mt-0 group-data-beside/words:mb-[max(0px,calc(-1*var(--level)))]",
@@ -147,7 +148,7 @@ function Card(props: {
               end={open ? null : end}
               text={text}
               className={cn(
-                "reading-text group-data-beside/words:my-[max(0px,var(--level))]",
+                "reading-text group-data-beside/words:my-[max(0px,var(--level))] group-data-beside/words:flex-initial",
                 sizeOf(text, waiting),
                 wordsRoom(open, !!room),
               )}
@@ -182,6 +183,7 @@ export function HeardQuestion(props: Question) {
             props.waiting
               ? "rounded-l-none border-l-primary"
               : "border-l-transparent",
+            props.answer && !row && "px-3 pt-2 pb-3 popup-short:pb-2",
           )}
         >
           {row ? (

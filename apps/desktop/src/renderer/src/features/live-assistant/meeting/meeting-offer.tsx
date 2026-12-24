@@ -26,14 +26,14 @@ function OfferButtons(props: {
   // Nestor can't tell which one is theirs, so trying again would only ask the same.
   if (fix === "choose-source")
     return (
-      <Button size="xs" variant="outline" onClick={props.choose}>
+      <Button size="xs" variant="soft" onClick={props.choose}>
         Choose meeting
       </Button>
     );
   const connect = (
     <Button
       size="xs"
-      variant={refused ? "ghost" : "outline"}
+      variant={refused ? "ghost" : "soft"}
       onClick={props.connect}
     >
       {failed ? "Try again" : "Allow"}
@@ -57,7 +57,7 @@ function OfferButtons(props: {
   return (
     <>
       {refused ? (
-        <Button size="xs" variant="outline" onClick={props.openPrivacy}>
+        <Button size="xs" variant="soft" onClick={props.openPrivacy}>
           Open privacy settings
         </Button>
       ) : null}

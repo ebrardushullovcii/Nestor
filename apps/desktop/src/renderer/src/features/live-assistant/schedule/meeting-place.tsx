@@ -20,7 +20,7 @@ export function OpenMeeting({ place }: { place: string | null }) {
     <Button
       type="button"
       size="sm"
-      variant="outline"
+      variant="soft"
       title={"Opens " + label}
       onClick={() => {
         setFailed(false);

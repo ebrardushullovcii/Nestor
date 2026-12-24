@@ -61,7 +61,7 @@ export async function runWithPdfJsCanvasWarningsSilenced<T>(
 
 let pdfJsModulePromise: Promise<typeof PdfJsModule> | null = null
 
-async function loadPdfJs(): Promise<typeof PdfJsModule> {
+export async function loadPdfJs(): Promise<typeof PdfJsModule> {
   if (!pdfJsModulePromise) {
     ensurePdfJsRuntimePolyfills()
     // pdfjs-dist's legacy Node build probes optional `@napi-rs/canvas` polyfills

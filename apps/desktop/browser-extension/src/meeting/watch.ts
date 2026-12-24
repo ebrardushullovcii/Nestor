@@ -5,18 +5,17 @@ import { provider } from "./protocol";
 import { captionRow, inspectMeeting } from "./signals";
 import type { FromWatcher, TabSettings, ToWatcher } from "./types";
 
-// Meet can leave the original document open with a plain Rejoin button.
+// Meet keeps the original document open, with plain buttons to go on from
+// there. "Rejoin" is missing when the host ended the call for everyone.
+const afterMeet = ["Rejoin", "Return to home screen"];
 function meetEnded() {
   if (document.location.hostname !== "meet.google.com") return false;
-  const heading = document.querySelector("h1");
   return (
-    !!heading?.getClientRects().length &&
-    (heading.textContent ?? "").trim() === "You left the meeting" &&
     !document.querySelector('[aria-label="Leave call" i]') &&
     [...document.querySelectorAll("button")].some(
       (el) =>
         el.getClientRects().length &&
-        (el.textContent ?? "").trim() === "Rejoin",
+        afterMeet.includes((el.textContent ?? "").trim()),
     )
   );
 }

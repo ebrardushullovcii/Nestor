@@ -28,7 +28,7 @@ export function ChooseModel({ lead }: { lead: boolean }) {
   if (!menu) return null;
   return (
     <ModelMenu {...menu}>
-      <Button type="button" size="sm" variant={lead ? "primary" : "outline"}>
+      <Button type="button" size="sm" variant={lead ? "primary" : "soft"}>
         Choose a model
       </Button>
     </ModelMenu>

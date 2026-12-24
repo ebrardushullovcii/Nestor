@@ -71,7 +71,7 @@ export function NextTime({ record }: { record: LiveSessionRecord }) {
       <div className="flex items-center gap-2">
         <Button
           size="sm"
-          variant="outline"
+          variant="soft"
           pending={own.busy}
           onClick={() => void own.load(true)}
         >

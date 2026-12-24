@@ -55,7 +55,7 @@ function WriteSummary(props: {
     <div className="grid justify-items-start gap-2">
       <Button
         size="sm"
-        variant={written ? "outline" : "primary"}
+        variant={written ? "soft" : "primary"}
         disabled={props.disabled}
         onClick={props.write}
       >

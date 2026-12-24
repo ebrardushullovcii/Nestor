@@ -28,7 +28,7 @@ function MoreActions({ exportJson }: { exportJson: () => void }) {
     <DropdownMenu.Root modal={false}>
       <HintTip content="More">
         <DropdownMenu.Trigger asChild>
-          <Button size="icon-sm" variant="outline" aria-label="More">
+          <Button size="icon-sm" variant="soft" aria-label="More">
             <Ellipsis />
           </Button>
         </DropdownMenu.Trigger>
@@ -83,11 +83,7 @@ export function ReviewActions(props: {
         <Trash2 /> Delete
       </DeleteButton>
       <HintTip content="The whole call as text">
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => exportAs("markdown")}
-        >
+        <Button size="sm" variant="soft" onClick={() => exportAs("markdown")}>
           <Download /> Export text
         </Button>
       </HintTip>

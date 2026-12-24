@@ -25,8 +25,6 @@ export interface LiveSuggestion {
   readonly changed?: boolean;
   /** The captions were behind, so this was asked a while ago. */
   readonly late?: boolean;
-  /** Automatic left it to the person, who was typing. */
-  readonly typing?: boolean;
   /** Identifies the same stretch of call audio across chunks, edits and replies. */
   readonly utteranceId?: string;
   readonly id: string;

@@ -139,7 +139,7 @@ export function StoryLibrary(props: Parameters<typeof useLibrary>[0]) {
       </p>
       <Button
         size="sm"
-        variant="outline"
+        variant="soft"
         className="justify-self-start"
         onClick={() => {
           report("");
@@ -159,7 +159,7 @@ export function StoryLibrary(props: Parameters<typeof useLibrary>[0]) {
           <strong>{story.title}</strong>
           <p className="whitespace-pre-wrap break-words">{story.body}</p>
           <div className="flex gap-1">
-            <Button variant="outline" size="xs" onClick={() => insert(story)}>
+            <Button variant="soft" size="xs" onClick={() => insert(story)}>
               Add to call
             </Button>
             <Button

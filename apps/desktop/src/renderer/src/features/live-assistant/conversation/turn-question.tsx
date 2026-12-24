@@ -1,10 +1,12 @@
-import type { LiveTranscriptLine, LiveTurn } from "@nestor/contracts";
+import type { LiveFile, LiveTranscriptLine, LiveTurn } from "@nestor/contracts";
 import type { ReactNode } from "react";
 import { ChatQuestion } from "./chat-parts";
 import { CopyMessage } from "./copy-message";
 import { ADDED, askedAt, askedBy, heardLabel, theySaid } from "./asked-by";
 import { useAddedWords } from "./current-question";
 import { HeardQuestion } from "./heard-question";
+import { AttachmentGroup } from "@renderer/components/ui/attachment";
+import { FileChip } from "./file-chip";
 import { TurnImages } from "./turn-images";
 import { SightFix } from "../meeting/sight-fix";
 import { useLiveValue } from "../state/live-store";
@@ -17,9 +19,10 @@ function Pictures({ turn, review }: { turn: LiveTurn; review: boolean }) {
   const images = turn.attachments.length;
   if (!images) return null;
   const you = askedBy(turn) === "you";
+  const kind = turn.trigger === "screenshot" ? "screenshot" : "picture";
   const from =
-    you || turn.trigger === "screenshot"
-      ? "You sent " + (images === 1 ? "a screenshot" : `${images} screenshots`)
+    you || kind === "screenshot"
+      ? `You sent ${images === 1 ? "a " + kind : `${images} ${kind}s`}`
       : "From the meeting screen";
   if (review)
     return (
@@ -30,6 +33,22 @@ function Pictures({ turn, review }: { turn: LiveTurn; review: boolean }) {
       </p>
     );
   return <TurnImages id={turn.id} label={from} align={you ? "end" : "start"} />;
+}
+
+/** Only the person attaches files, so they stand under their bubble. */
+function Files({ files }: { files: readonly LiveFile[] }) {
+  if (!files.length) return null;
+  return (
+    <AttachmentGroup
+      role="list"
+      aria-label="Files you sent"
+      className="flex-wrap justify-end gap-1.5 py-0"
+    >
+      {files.map((file, at) => (
+        <FileChip key={at} file={file} />
+      ))}
+    </AttachmentGroup>
+  );
 }
 
 const WITHOUT = "Answered without a picture.";
@@ -106,6 +125,7 @@ export function TurnQuestion(props: QuestionProps) {
     return (
       <div className="grid gap-1.5">
         {text ? <ChatQuestion text={text} /> : null}
+        <Files files={turn.files ?? []} />
         {pictures}
       </div>
     );

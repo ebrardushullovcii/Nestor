@@ -36,7 +36,7 @@ export function SpeechDownload({ lead = false }: { lead?: boolean }) {
       <Button
         size="sm"
         type="button"
-        variant={lead ? "primary" : "outline"}
+        variant={lead ? "primary" : "soft"}
         onClick={start}
       >
         {failure ? "Download again" : "Download speech model (542 MB)"}

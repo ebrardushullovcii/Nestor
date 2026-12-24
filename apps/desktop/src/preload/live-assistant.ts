@@ -95,6 +95,7 @@ function meetingBridge(
   | "screenshotWholeTab"
   | "answerMeetingScreen"
   | "readTurnImages"
+  | "readFile"
 > {
   return {
     suggestionPicture: (input) => call(CHANNEL.suggestionPicture, input),
@@ -106,6 +107,7 @@ function meetingBridge(
       call(CHANNEL.screenshotWholeTab, question),
     answerMeetingScreen: () => call(CHANNEL.answerMeetingScreen),
     readTurnImages: (turnId) => call(CHANNEL.readTurnImages, turnId),
+    readFile: (input) => call(CHANNEL.readFile, input),
   };
 }
 

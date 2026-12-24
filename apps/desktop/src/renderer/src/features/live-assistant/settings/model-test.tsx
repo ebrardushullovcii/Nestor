@@ -63,7 +63,7 @@ export function ModelTest({
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="soft"
           pending={busy}
           disabled={busy}
           onClick={() => void check()}

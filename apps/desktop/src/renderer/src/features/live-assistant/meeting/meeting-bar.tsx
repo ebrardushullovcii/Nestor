@@ -55,7 +55,7 @@ function Connected(props: {
         {answerable ? (
           <Button
             size="xs"
-            variant="outline"
+            variant="soft"
             onClick={pressed(() => {
               // A picture that fails says why where failed pictures always do.
               window.nestor.liveAssistant

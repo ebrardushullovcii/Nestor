@@ -6,7 +6,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
-  PictureInPicture2,
+  SquareArrowOutUpRight,
   SlidersHorizontal,
   Sun,
   type LucideIcon,
@@ -53,7 +53,7 @@ function items(props: MenuProps): Item[] {
         }
       : {
           label: "Detach the controls",
-          Icon: PictureInPicture2,
+          Icon: SquareArrowOutUpRight,
           run: () => popupCommand("detach"),
         },
     dimmed
@@ -137,7 +137,10 @@ export function MoreMenu(props: MenuProps) {
           {shortcut ? (
             <KbdGroup>
               {shortcutKeys(shortcut).map((key) => (
-                <Kbd key={key}>{key}</Kbd>
+                // The menu has the usual colour of a key in dark.
+                <Kbd key={key} className="dark:bg-foreground/15">
+                  {key}
+                </Kbd>
               ))}
             </KbdGroup>
           ) : null}

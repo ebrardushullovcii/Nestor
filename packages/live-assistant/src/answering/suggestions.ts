@@ -91,7 +91,7 @@ export function createSuggestions(
       pass(({ id, heardAt }) => id !== asking && answered(heardAt)),
     add(
       utterance: Utterance,
-      flags: Pick<LiveSuggestion, "closing" | "typing" | "passed"> = {},
+      flags: Pick<LiveSuggestion, "closing" | "passed"> = {},
       replace?: string,
     ) {
       const id = replace && !find(replace)?.passed ? replace : services.newId();

@@ -1,8 +1,7 @@
-/** What the person sends themselves goes first, and keeps their edits. */
+/** A picture the person asked for goes first. */
 export function capturePriority() {
   let manual: { id: string | undefined; controller: AbortController } | null =
     null;
-  let composing = false;
   function interrupt() {
     manual?.controller.abort();
     manual = null;
@@ -24,10 +23,6 @@ export function capturePriority() {
     cancelCard(id: string) {
       if (manual?.id === id) interrupt();
     },
-    busy: () => !!manual || composing,
-    typing: () => composing,
-    composing(value: boolean) {
-      composing = value;
-    },
+    busy: () => !!manual,
   };
 }

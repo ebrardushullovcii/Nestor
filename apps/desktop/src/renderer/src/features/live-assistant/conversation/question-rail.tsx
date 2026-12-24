@@ -1,4 +1,5 @@
 import type { LiveTurn } from "@nestor/contracts";
+import { titleOf } from "./asked-by";
 import { useEffect, useState, type RefObject } from "react";
 import {
   Tooltip,
@@ -55,9 +56,6 @@ function jump(list: Pane, id: string) {
   });
 }
 
-const title = (turn: LiveTurn) =>
-  turn.question || turn.heard || "Image question";
-
 /**
  * One line per question in a lane of its own past the scrollbar: point at it to
  * read the question, click to go there. A small popup keeps the width for text.
@@ -82,13 +80,13 @@ export function QuestionRail({
           <TooltipTrigger asChild>
             <button
               type="button"
-              aria-label={`Question ${index + 1}: ${title(turn)}`}
+              aria-label={`Question ${index + 1}: ${titleOf(turn)}`}
               aria-current={active === turn.id ? "location" : undefined}
               onClick={() => jump(list, turn.id)}
               className="group/line flex max-h-3 min-h-1 w-3 flex-1 items-center justify-end rounded-sm focus-ring"
             >
-              <span // Faint while they read, plain once the mouse is over the answers.
-                className="mr-1 h-0.5 w-1.5 rounded-full bg-muted-foreground/30 transition-[width,background-color] duration-150 group-hover/chat:bg-muted-foreground/60 group-focus-within/rail:bg-muted-foreground/60 group-aria-[current]/line:w-2 group-aria-[current]/line:bg-muted-foreground/60 group-hover/chat:group-aria-[current]/line:bg-muted-foreground group-hover/line:w-2 group-hover/line:bg-foreground-soft"
+              <span // Beside the words it would read as a dash, so it shows once the mouse is over the answers.
+                className="mr-1 h-0.5 w-1.5 rounded-full bg-transparent transition-[width,background-color] duration-150 group-hover/chat:bg-muted-foreground/60 group-focus-within/rail:bg-muted-foreground/60 group-aria-[current]/line:w-2 group-hover/chat:group-aria-[current]/line:bg-muted-foreground group-hover/line:w-2 group-hover/line:bg-foreground-soft"
               />
             </button>
           </TooltipTrigger>
@@ -96,7 +94,7 @@ export function QuestionRail({
             side="left"
             className="max-w-64 [overflow-wrap:anywhere]"
           >
-            <span className="line-clamp-3">{title(turn)}</span>
+            <span className="line-clamp-3">{titleOf(turn)}</span>
           </TooltipContent>
         </Tooltip>
       ))}

@@ -61,7 +61,7 @@ function FirstTime({ start }: { start: () => void }) {
           you add in Job Finder show up here.
         </EmptyDescription>
       </EmptyHeader>
-      <Button variant={needed ? "outline" : "primary"} onClick={start}>
+      <Button variant={needed ? "soft" : "primary"} onClick={start}>
         <Plus />
         New call
       </Button>
@@ -166,7 +166,7 @@ export function OverviewPage(nav: JobNavigation) {
             Couldn’t load everything here.
             <Button
               size="sm"
-              variant="outline"
+              variant="soft"
               onClick={() => {
                 retry();
                 refresh();

@@ -112,7 +112,7 @@ export function StartCallForm(props: FormProps) {
             <p role="alert" className="px-4 pt-3 text-sm text-destructive">
               {error}{" "}
               {!call.error ? (
-                <Button variant="outline" size="sm" onClick={prep.retry}>
+                <Button variant="soft" size="sm" onClick={prep.retry}>
                   Retry
                 </Button>
               ) : null}

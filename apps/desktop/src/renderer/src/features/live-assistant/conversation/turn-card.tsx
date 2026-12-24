@@ -6,7 +6,7 @@ import {
   type LiveTurn,
 } from "@nestor/contracts";
 import { ANSWER_TEXT, ChatReply, ReplyFooter, Stopped } from "./chat-parts";
-import { askedBy, heardLabel } from "./asked-by";
+import { askedBy, heardLabel, titleOf } from "./asked-by";
 import { CopyMessage } from "./copy-message";
 import { OneLine } from "./cut-text";
 import { useTurnFailure } from "./turn-failure";
@@ -128,7 +128,7 @@ function TurnPin({
       snapshot={() => ({
         kind: "answer",
         asked: heard ? heardLabel(line, interviewer) : "You asked",
-        title: turn.question || turn.heard || "Screenshot",
+        title: titleOf(turn),
         answer,
         unfinished: turn.status !== "done",
       })}

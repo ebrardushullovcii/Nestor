@@ -1,7 +1,8 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
 import type { LiveHotkeyConflict } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
-import type { LiveAnswerDraft, LiveImageInput } from "./commands";
+import type { LiveImageInput } from "./attachments";
+import type { LiveAnswerDraft } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
 import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";
@@ -149,6 +150,8 @@ export interface LiveComingAnswer {
   readonly card?: string;
   /** It may turn out to need no answer. */
   readonly unsure?: boolean;
+  /** It came by itself, and then they pressed for it. */
+  readonly pressed?: boolean;
 }
 
 /** What a window reads once before it applies events. */

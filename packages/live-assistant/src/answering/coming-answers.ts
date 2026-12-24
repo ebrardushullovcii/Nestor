@@ -8,6 +8,8 @@ export interface Place {
   readonly card?: string | undefined;
   /** It may turn out to need no answer. */
   readonly unsure?: boolean;
+  /** It came by itself, and then they pressed for it. */
+  readonly pressed?: boolean;
   /** Not before this many milliseconds, unless they see it already. */
   readonly after?: number;
 }
@@ -113,7 +115,7 @@ export function comingAnswers(
     pressedSince: presses.since,
     shows,
     /** Shows it with "Answering…" until the function this returns is called. */
-    add(ask: Ask, { card, unsure, after = 0 }: Place = {}) {
+    add(ask: Ask, { card, unsure, pressed, after = 0 }: Place = {}) {
       let mine: LiveComingAnswer | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const same = ({ turn }: LiveComingAnswer) => turn.id === ask.id;
@@ -124,6 +126,7 @@ export function comingAnswers(
           turn,
           ...(card ? { card } : {}),
           ...(unsure ? { unsure } : {}),
+          ...(pressed ? { pressed } : {}),
         };
         mine = next;
         publish(

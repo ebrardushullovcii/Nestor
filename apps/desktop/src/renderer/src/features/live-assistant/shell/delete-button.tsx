@@ -19,7 +19,7 @@ export function DeleteButton(props: {
     <>
       <Button
         size="sm"
-        variant="ghost"
+        variant="soft"
         className={props.className}
         disabled={props.disabled}
         onClick={() => show(true)}
@@ -36,7 +36,7 @@ export function DeleteButton(props: {
         onClose={() => show(false)}
         footer={
           <>
-            <Button variant="outline" onClick={() => show(false)}>
+            <Button variant="soft" onClick={() => show(false)}>
               Cancel
             </Button>
             <Button

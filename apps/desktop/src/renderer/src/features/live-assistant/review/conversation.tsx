@@ -8,7 +8,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@renderer/components/ui/select";
-import { hasInterviewer, heardLine, otherSide } from "../conversation/asked-by";
+import {
+  hasInterviewer,
+  heardLine,
+  otherSide,
+  titleOf,
+} from "../conversation/asked-by";
 import { TranscriptList } from "../session/transcript-list";
 import { TurnCard } from "../conversation/turn-card";
 import { CallTimeline } from "./call-timeline";
@@ -55,7 +60,7 @@ function GoToQuestion(props: {
       <SelectContent position="popper" align="end" className="max-w-120">
         {asked.map((turn) => (
           <SelectItem key={turn.id} value={turn.id}>
-            {turn.question || turn.heard || "Screenshot"}
+            {titleOf(turn)}
           </SelectItem>
         ))}
       </SelectContent>

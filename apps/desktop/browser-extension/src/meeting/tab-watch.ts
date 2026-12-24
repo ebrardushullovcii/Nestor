@@ -54,6 +54,17 @@ async function inCall({ id: tabId }: chrome.tabs.Tab, app: MeetingApp) {
   return frames.some(({ result }) => result);
 }
 
+/** Tabs whose call ended while Nestor used them. Their address still names it. */
+const left = new Set<number>();
+export const leftCall = (tabId: number) => left.add(tabId);
+/** Not one they left, until they are in a call there again. */
+async function stillOpen(tab: chrome.tabs.Tab, app: MeetingApp) {
+  if (tab.id === undefined || !left.has(tab.id)) return true;
+  const back = await inCall(tab, app);
+  if (back) left.delete(tab.id);
+  return back;
+}
+
 async function meetingTabs() {
   const tabs = await chrome.tabs.query({
     url: [
@@ -74,9 +85,8 @@ async function meetingTabs() {
   });
   // Teams often stays at /v2/ all the time: for the chat, the calendar and the call.
   const calls = await Promise.all(
-    pages.map(
-      async ({ tab, app, named }) =>
-        named || (app === "Teams" && (await inCall(tab, app))),
+    pages.map(({ tab, app, named }) =>
+      named ? stillOpen(tab, app) : app === "Teams" && inCall(tab, app),
     ),
   );
   return pages.filter((_, index) => calls[index]);
@@ -161,7 +171,7 @@ export function listen(
   current: MeetingSession | undefined,
   port: chrome.runtime.Port,
   send: (data: ToDesktop) => void,
-  stop: () => void,
+  stop: (ended?: true) => void,
 ): void {
   if (
     !current?.documentId ||
@@ -171,12 +181,12 @@ export function listen(
   )
     return port.disconnect();
   current.signals = port;
-  port.onDisconnect.addListener(stop);
+  port.onDisconnect.addListener(() => stop());
   port.onMessage.addListener((message) => {
     const { revision, ended, data } = message as FromWatcher;
     if (current.revision !== revision || current.settings?.paused !== false)
       return;
-    if (ended) return stop();
+    if (ended) return stop(ended);
     if (data?.type === "signals") send(data);
   });
   if (current.settings) update(current);

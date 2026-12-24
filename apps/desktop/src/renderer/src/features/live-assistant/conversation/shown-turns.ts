@@ -13,14 +13,16 @@ import { keyFails } from "./turn-failure";
 
 const NONE: readonly LiveComingAnswer[] = [];
 
-/** Stopped or failed, and the same was asked again since. A picture without words is replaced by the next one. */
+/** Stopped or failed, and the same was asked again since. A picture without words is replaced by the next one, a file only by itself. */
 const isReplaced = (
-  { status, question }: LiveTurn,
+  { status, question, files = [] }: LiveTurn,
   later: readonly LiveTurn[],
 ) =>
   /cancelled|failed/.test(status) &&
-  later.some((turn) =>
-    question ? turn.question.includes(question) : !turn.question,
+  later.some(
+    (turn) =>
+      (question ? turn.question.includes(question) : !turn.question) &&
+      files.every(({ name }) => turn.files?.some((file) => file.name === name)),
   );
 
 /** Over before its first word: the later one, or its card, has its place. */

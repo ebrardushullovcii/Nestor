@@ -72,7 +72,7 @@ export function Microphones({ capture, save }: Props) {
         footer={
           devices.some((d) => d.label) ? null : (
             <Button
-              variant="outline"
+              variant="soft"
               type="button"
               size="sm"
               className="justify-self-start"
@@ -189,7 +189,7 @@ function AudioSuggestions({
         .slice(0, 2)
         .map(({ label, id, suggestedFor }) => (
           <Button
-            variant="outline"
+            variant="soft"
             size="sm"
             type="button"
             className="min-w-0 justify-start [&>span]:min-w-0"

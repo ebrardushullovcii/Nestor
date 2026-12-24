@@ -47,6 +47,10 @@ const buttonVariants = cva(
           `border border-(--control-border) bg-transparent text-foreground hover:border-(--control-border-hover) hover:bg-accent active:bg-pressed ${PRESS_CLASS}`,
         secondary:
           `border border-(--control-border) bg-secondary text-secondary-foreground hover:border-(--control-border-hover) hover:bg-accent active:bg-pressed ${PRESS_CLASS}`,
+        // Soft is Live Assistant's quiet button: a wash of the text colour, so it
+        // reads as a button on every surface, in both themes, without a line
+        // around it. Disabled is fainter still.
+        soft: `border border-transparent bg-foreground/8 text-foreground hover:bg-foreground/12 active:bg-foreground/18 disabled:bg-foreground/4 aria-disabled:bg-foreground/4 ${PRESS_CLASS}`,
         // Ghost is quiet chrome: no border at rest, a neutral wash on hover.
         ghost:
           `border border-transparent bg-transparent text-foreground-soft hover:bg-accent hover:text-foreground active:bg-pressed disabled:bg-transparent aria-disabled:bg-transparent ${PRESS_CLASS}`,

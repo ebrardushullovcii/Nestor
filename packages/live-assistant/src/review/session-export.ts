@@ -25,11 +25,12 @@ function turnMarkdown(turn: LiveTurn): string {
     turn.attachments.length > 0
       ? `\n\n_${turn.attachments.length} image(s) attached_`
       : "";
+  const files = (turn.files ?? []).map(({ name }) => `\n\n_${name} attached_`);
   const answer =
     turn.status === "skipped"
       ? `_No answer needed: ${turn.answer.trim()}_`
       : turn.answer.trim() || "_No answer._";
-  return `### ${time(turn.createdAt)} ${heading}${heardNote(turn)}${images}\n\n${answer}${statusNote(turn)}`;
+  return `### ${time(turn.createdAt)} ${heading}${heardNote(turn)}${images}${files.join("")}\n\n${answer}${statusNote(turn)}`;
 }
 
 function sessionMarkdown(record: LiveSessionRecord): string {

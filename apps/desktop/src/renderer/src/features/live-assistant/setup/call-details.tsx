@@ -4,7 +4,7 @@ import {
   type LiveJobLink,
   type LiveInterview,
 } from "@nestor/contracts";
-import { Button } from "@renderer/components/ui/button";
+import { TextLink } from "@renderer/components/ui/text-link";
 import { Link } from "react-router-dom";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
@@ -108,16 +108,14 @@ function JobActions({
   return (
     <>
       {past ? (
-        <Button size="sm" variant="ghost" onClick={() => history(job)}>
-          Past calls
-        </Button>
+        <TextLink onClick={() => history(job)}>Past calls</TextLink>
       ) : null}
       {entry ? (
-        <Button asChild size="sm" variant="ghost">
+        <TextLink asChild>
           <Link to={"/job-finder/applications?jobId=" + job.id}>
             View application
           </Link>
-        </Button>
+        </TextLink>
       ) : null}
     </>
   );

@@ -110,7 +110,15 @@ function TooltipContent({
         {...props}
       >
         {children}
-        <TooltipPrimitive.Arrow className="z-[70] size-2.5 translate-y-[calc(-50%_-_2px)] rotate-45 rounded-xs bg-popover fill-popover" />
+        <TooltipPrimitive.Arrow asChild width={12} height={6}>
+          {/* One pixel in, so its fill covers the edge it stands on. */}
+          <svg viewBox="0 0 12 6" className="-translate-y-px overflow-visible">
+            <path
+              d="M0 0 6 6 12 0"
+              className="fill-popover stroke-(--control-border)"
+            />
+          </svg>
+        </TooltipPrimitive.Arrow>
       </TooltipPrimitive.Content>
     </TooltipPrimitive.Portal>
   );

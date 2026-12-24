@@ -22,12 +22,14 @@ private enum Unavailable: String, Error {
 }
 
 private func windows(_ id: UInt32 = 0) -> [Target] {
-    // Asking for one window by id leaves out minimized ones, which would then look closed.
-    let options: CGWindowListOption = id == 0 ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionAll]
-    let all = CGWindowListCopyWindowInfo(options, 0) as? [[String: Any]] ?? []
-    return all.compactMap { item in
+    let onScreen = { (item: [String: Any]) in item[kCGWindowIsOnscreen as String] as? Bool == true }
+    let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
+    // Only the list of what is on screen runs from front to back.
+    let front = id == 0 ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)
+        as? [[String: Any]] ?? [] : []
+    let listed = id == 0 ? front + all.filter { !onScreen($0) } : all
+    return listed.compactMap { item in
         guard id == 0 || item[kCGWindowNumber as String] as? UInt32 == id,
-              id != 0 || item[kCGWindowIsOnscreen as String] as? Bool == true,
               item[kCGWindowLayer as String] as? Int == 0,
               let number = item[kCGWindowNumber as String] as? UInt32,
               let pid = item[kCGWindowOwnerPID as String] as? Int32,
@@ -38,6 +40,7 @@ private func windows(_ id: UInt32 = 0) -> [Target] {
         let app = NSRunningApplication(processIdentifier: pid)
         target.appId = app?.bundleIdentifier
         if id == 0 {
+            if !onScreen(item) { target.hidden = true }
             target.appName = app?.localizedName ?? item[kCGWindowOwnerName as String] as? String
         }
         return target
