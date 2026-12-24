@@ -26,11 +26,7 @@ export function SchedulePage(props: OverviewProps) {
             {day !== null || schedule.query ? (
               <div className="flex gap-2">
                 {day !== null ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => select(null)}
-                  >
+                  <Button size="sm" variant="soft" onClick={() => select(null)}>
                     Show all dates
                   </Button>
                 ) : null}
@@ -48,7 +44,7 @@ export function SchedulePage(props: OverviewProps) {
             {schedule.status === "error" ? (
               <div role="alert" className="flex items-center gap-2 text-sm">
                 Couldn’t load interviews.{" "}
-                <Button size="sm" variant="outline" onClick={schedule.refresh}>
+                <Button size="sm" variant="soft" onClick={schedule.refresh}>
                   Retry
                 </Button>
               </div>

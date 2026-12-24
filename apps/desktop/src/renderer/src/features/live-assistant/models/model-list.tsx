@@ -102,7 +102,7 @@ function Note(props: {
       <Button
         type="button"
         size="sm"
-        variant="outline"
+        variant="soft"
         onClick={props.addProvider}
       >
         <Plus />

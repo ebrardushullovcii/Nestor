@@ -1,17 +1,14 @@
 import type { LiveTurn } from "@nestor/contracts";
 import { isoAt, type LiveServices } from "../live-services";
-import type { SessionController } from "../session/session-controller";
 import { readVerdict, type Verdict } from "./answer-verdict";
 import { isOffline, offline as unreached } from "../plain-failure";
 import { quietModel } from "./quiet-model";
 import { answered, settled, streamText } from "./stream-text";
-import { requestAnswer, type CallHistory, type TurnRun } from "./turn-prompt";
+import { requestAnswer, type AnswerDeps, type TurnRun } from "./turn-prompt";
 
-interface RunDeps {
+interface RunDeps extends AnswerDeps {
   /** It may be sent once more, with the pictures it has. */
   readonly again: () => boolean;
-  readonly session: SessionController;
-  readonly history: CallHistory;
   readonly shown: (turn: LiveTurn) => void;
   /** One on screen has its first word. */
   readonly began: () => void;

@@ -30,7 +30,7 @@ function Step({
         {open ? (
           <Button
             size="sm"
-            variant="outline"
+            variant="soft"
             className="justify-self-start"
             onClick={open}
           >
@@ -139,7 +139,7 @@ export function ExtensionSetup({
           ) : (
             <Button
               size="sm"
-              variant="outline"
+              variant="soft"
               onClick={() => void attempt(startPairing)}
             >
               Start again

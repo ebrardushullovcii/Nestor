@@ -52,7 +52,7 @@ export function OtherRoles({
         <Button
           type="submit"
           size="sm"
-          variant="outline"
+          variant="soft"
           pending={!!searching}
           disabled={!!searching}
         >

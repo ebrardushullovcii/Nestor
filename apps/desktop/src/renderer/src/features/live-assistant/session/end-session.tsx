@@ -44,12 +44,7 @@ export function EndSession({
       }}
       footer={
         <>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={pending}
-            onClick={close}
-          >
+          <Button variant="soft" size="sm" disabled={pending} onClick={close}>
             Cancel
           </Button>
           <Button

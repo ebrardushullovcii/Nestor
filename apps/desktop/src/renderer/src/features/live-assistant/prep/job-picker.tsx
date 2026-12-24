@@ -134,7 +134,7 @@ export function JobPicker(props: {
           ref={trigger}
           type="button"
           size="sm"
-          variant="outline"
+          variant="soft"
           className="justify-self-start"
           aria-expanded={open}
           onClick={() => setOpen(!open)}

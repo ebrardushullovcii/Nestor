@@ -54,7 +54,7 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
       aboveFooter={
         !props.nav.active ? (
           <Button
-            variant="outline"
+            variant="soft"
             className="mt-2 shrink-0 bg-(--surface-panel) text-xs"
             title="New call"
             aria-label="New call"

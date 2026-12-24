@@ -134,7 +134,7 @@ export function PracticeRound({ draft }: { draft: Draft }) {
           <AssistantMarkdown content={review} />
           <Button
             size="sm"
-            variant="outline"
+            variant="soft"
             onClick={() => {
               save([]);
               show("");
@@ -156,7 +156,7 @@ export function PracticeRound({ draft }: { draft: Draft }) {
           {prompt ? (
             <Button
               disabled={busy || (!history.length && !answer.trim())}
-              variant="outline"
+              variant="soft"
               size="sm"
               onClick={() => void send(true)}
             >

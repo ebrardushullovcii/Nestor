@@ -58,7 +58,7 @@ export function AskAgain(props: {
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       {props.retry ? (
         <Button
-          variant="outline"
+          variant="soft"
           size="xs"
           pending={!!props.busy}
           onClick={props.retry}
@@ -79,7 +79,7 @@ function Remedy({ turn }: { turn: LiveTurn }) {
   if (!fix) return null;
   if (fix === "key")
     return (
-      <Button variant="outline" size="xs" onClick={openKeyWindow}>
+      <Button variant="soft" size="xs" onClick={openKeyWindow}>
         Change key
       </Button>
     );

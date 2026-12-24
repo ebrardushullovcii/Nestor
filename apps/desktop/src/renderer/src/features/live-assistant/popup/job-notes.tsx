@@ -39,7 +39,7 @@ export function JobNotes(props: { session: LiveSession; close: () => void }) {
         autoFocus
         type="button"
         size="xs"
-        variant={waiting ? "primary" : "outline"}
+        variant={waiting ? "primary" : "soft"}
         className="self-start"
         onClick={props.close}
       >

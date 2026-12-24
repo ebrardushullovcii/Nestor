@@ -51,7 +51,7 @@ export function HotkeySettings(props: {
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
+                  variant="soft"
                   className="justify-self-start"
                   onClick={() =>
                     void props.onSave({ [action]: conflict.alternative })
@@ -105,7 +105,7 @@ function TestShortcuts() {
       <Button
         type="button"
         size="sm"
-        variant="outline"
+        variant="soft"
         disabled={waiting}
         onClick={() => void test()}
       >

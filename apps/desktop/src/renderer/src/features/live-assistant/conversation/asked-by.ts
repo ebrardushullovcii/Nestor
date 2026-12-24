@@ -47,6 +47,14 @@ export const heardLine = (
     ? lines.findLast((line) => line.utteranceId === utteranceId)
     : undefined;
 
+const TO_READ_MS = 15_000;
+/** What the person asked themselves, while it is written and as long as they are likely to read it. */
+export const ownIsRead = (turn: LiveTurn | undefined) =>
+  !!turn &&
+  askedBy(turn) === "you" &&
+  (turn.status === "streaming" ||
+    Date.now() - Date.parse(turn.createdAt) - (turn.totalMs ?? 0) < TO_READ_MS);
+
 /** When they asked, like on its card, and not when the person pressed Answer. */
 export const askedAt = (
   { createdAt }: LiveTurn,

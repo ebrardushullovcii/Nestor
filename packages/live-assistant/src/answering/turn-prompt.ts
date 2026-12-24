@@ -45,6 +45,13 @@ export interface AnswerAsk {
 /** Far above a long call; only bounds one read. */
 const READ_LIMIT = { lines: 5_000, turns: 500 };
 
+export interface AnswerDeps {
+  readonly session: SessionController;
+  readonly history: CallHistory;
+  /** With the words it has by now: they may ask about one still being written. */
+  readonly written: (turn: LiveTurn) => LiveTurn;
+}
+
 export interface TurnRun {
   readonly turn: LiveTurn;
   readonly ask: AnswerAsk;
@@ -62,7 +69,9 @@ export interface TurnRun {
 function promptFor(
   services: LiveServices,
   run: TurnRun,
-  deps: { session: SessionController; history: CallHistory; share: number },
+  deps: Pick<AnswerDeps, "session" | "history" | "written"> & {
+    share: number;
+  },
 ) {
   const { compaction } = deps.session.context;
   const scope = compaction?.scope ?? { remoteOnly: false, fromTurn: 0 };
@@ -71,7 +80,7 @@ function promptFor(
     ...READ_LIMIT,
     answered: true,
   });
-  const turns = answersBefore(run, read.turns);
+  const turns = answersBefore(run, read.turns.map(deps.written));
   const limits = LIVE_ANSWER_WINDOW.forModel(
     (run.model.contextWindowTokens ?? 128_000) * deps.share,
   );
@@ -146,9 +155,7 @@ type AnswerRequest = Parameters<LiveAnswerModel["answer"]>[0];
 export function requestAnswer(
   services: LiveServices,
   run: TurnRun,
-  io: {
-    session: SessionController;
-    history: CallHistory;
+  io: AnswerDeps & {
     signal: AbortSignal;
     onText: AnswerRequest["onText"];
     again: () => boolean;

@@ -122,7 +122,7 @@ function StepButton(
   return (
     <Button
       size="sm"
-      variant={lead ? "primary" : "outline"}
+      variant={lead ? "primary" : "soft"}
       onClick={step === "model" ? () => openSettings("model") : openKeyWindow}
     >
       {step === "model" ? "Choose a model" : "Set up an AI"}

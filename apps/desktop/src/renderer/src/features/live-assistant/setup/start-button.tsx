@@ -14,7 +14,7 @@ export function StartButton(props: {
   return (
     <Button
       size="sm"
-      variant={needed || second ? "outline" : "primary"}
+      variant={needed || second ? "soft" : "primary"}
       onClick={props.start}
       pending={pending}
     >

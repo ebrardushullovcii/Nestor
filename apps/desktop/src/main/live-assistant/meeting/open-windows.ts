@@ -35,10 +35,12 @@ export async function askedWindows() {
       );
     },
   );
-  return meetingsAmong(windows).sort(
-    (a, b) => Number(!!a.floating) - Number(!!b.floating),
-  );
+  return meetingsAmong(windows).sort((a, b) => place(a) - place(b));
 }
+
+/** Teams can show what is shared in a window of its own; the call has only faces then. */
+const place = ({ title, floating }: MeetingTarget) =>
+  floating ? 2 : /^Shared content \|/.test(title) ? 0 : 1;
 
 /** The same, without anyone asking. Undefined where that isn't allowed already, or fails. */
 export async function knownWindows() {

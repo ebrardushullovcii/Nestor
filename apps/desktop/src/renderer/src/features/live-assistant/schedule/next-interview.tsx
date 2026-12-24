@@ -88,7 +88,7 @@ function NextActions(props: NextProps & { soon: boolean }) {
       {calling ? start : null}
       <Button
         size="sm"
-        variant={calling || second || needed ? "outline" : "primary"}
+        variant={calling || second || needed ? "soft" : "primary"}
         onClick={() => nav.open(entry)}
       >
         Prepare

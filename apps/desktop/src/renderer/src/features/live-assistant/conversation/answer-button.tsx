@@ -23,7 +23,7 @@ export function AnswerButton(props: {
     >
       <Button
         size={props.second ? "xs" : "sm"}
-        variant={props.second ? "outline" : "primary"}
+        variant={props.second ? "soft" : "primary"}
         className="ml-auto"
         aria-label="Answer this question"
         // The next question that waits comes to the same place.

@@ -174,7 +174,7 @@ export function CalendarPanel({
   return (
     <aside className="grid gap-3 min-[54rem]:sticky min-[54rem]:top-0 min-[54rem]:col-start-2 min-[54rem]:row-start-1">
       <InterviewCalendar schedule={schedule} selected={day} select={select} />
-      <Button asChild variant="outline" size="sm">
+      <Button asChild variant="soft" size="sm">
         <Link to="/job-finder/applications">
           Manage in Job Finder <ArrowUpRight />
         </Link>

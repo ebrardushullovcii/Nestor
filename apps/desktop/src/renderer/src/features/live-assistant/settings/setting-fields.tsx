@@ -65,11 +65,11 @@ interface RowText {
 }
 
 export function SettingRow(
-  props: RowText & { children: ReactNode; toggle?: boolean },
+  props: RowText & { children: ReactNode; layout?: "switch" | "below" },
 ) {
   return (
     <SettingsRow
-      layout={props.toggle ? "switch" : "field"}
+      layout={props.layout ?? "field"}
       // Beside a tall field the hint stays under its name.
       className="[&>div>div:first-child]:content-start"
       label={
@@ -92,7 +92,7 @@ export function ToggleSetting(
   },
 ) {
   return (
-    <SettingRow toggle {...props}>
+    <SettingRow layout="switch" {...props}>
       <Switch
         aria-label={props.label}
         checked={props.checked}

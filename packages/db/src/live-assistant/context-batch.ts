@@ -42,7 +42,7 @@ export function contextBatch(database: DatabaseSync) {
 interface TailLimits {
   lines: number;
   turns: number;
-  /** Those with an answer, also one that was stopped halfway, and those with a file. */
+  /** Those with an answer, also one still being written or stopped halfway, and those with a file. */
   answered?: boolean;
   remoteOnly?: boolean;
   fromTurn?: number;
@@ -55,7 +55,7 @@ export function tailQuery(database: DatabaseSync) {
   const lines = tail(false),
     remoteLines = tail(true);
   const answered = database.prepare(
-    "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? AND seq >= ? AND (status IN ('done', 'cancelled') OR files IS NOT NULL) ORDER BY seq DESC LIMIT ?) ORDER BY seq",
+    "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? AND seq >= ? AND (status IN ('done', 'cancelled', 'streaming') OR files IS NOT NULL) ORDER BY seq DESC LIMIT ?) ORDER BY seq",
   );
   const turns = database.prepare(
     "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq",

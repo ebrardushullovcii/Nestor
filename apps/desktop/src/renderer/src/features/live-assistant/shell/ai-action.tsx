@@ -19,7 +19,7 @@ export function AiAction(props: {
       <Button
         type="button"
         size="sm"
-        variant="outline"
+        variant="soft"
         disabled={!ready || props.disabled || pending}
         pending={pending}
         onClick={props.onClick}

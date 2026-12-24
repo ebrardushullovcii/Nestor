@@ -75,7 +75,7 @@ export function AudioTest(props: {
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="soft"
             onClick={() => {
               cancel.current?.();
               setState(null);
@@ -89,7 +89,7 @@ export function AudioTest(props: {
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant="soft"
                 onClick={() => test("me")}
               >
                 Test microphone
@@ -99,7 +99,7 @@ export function AudioTest(props: {
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant="soft"
                 onClick={() => test("them")}
               >
                 Test call audio

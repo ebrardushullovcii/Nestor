@@ -33,9 +33,9 @@ export const hearsMicrophone = (view: LiveViewState) =>
 export function OpenPrivacy(props: {
   page: LivePrivacyPage;
   size?: "xs" | "sm";
-  variant?: "outline" | "primary" | "secondary" | "link";
+  variant?: "soft" | "primary" | "link";
 }) {
-  const { page, size, variant = "outline" } = props;
+  const { page, size, variant = "soft" } = props;
   const { attempt, problem } = useAttempt();
   return (
     <>
@@ -60,7 +60,7 @@ export function AllowSound(props: {
   lead: boolean;
   ask: () => void;
 }) {
-  const variant = props.lead ? "primary" : "outline";
+  const variant = props.lead ? "primary" : "soft";
   if (props.access === "refused")
     return <OpenPrivacy page="screen" size="sm" variant={variant} />;
   return (

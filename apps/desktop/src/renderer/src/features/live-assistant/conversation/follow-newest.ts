@@ -112,18 +112,36 @@ function paintEdges(
   return more;
 }
 
+/** What moves the pane for this one, and what doesn't. */
+function comes(newest: LiveTurn | undefined, unsure: boolean) {
+  const alone = newest?.trigger === "detected_question";
+  return {
+    id: newest?.id,
+    // They asked for it, so they want to see it.
+    mine: !!newest && !alone,
+    waits: unsure || (alone && !!newest.update),
+  };
+}
+
+/** They moved, so nothing holds the pane any more. */
+function release(view: { held: boolean; beside: string }) {
+  view.held = false;
+  view.beside = "";
+}
+
 /**
  * Shows the start of the newest answer under its question and holds it there
  * while text streams in, so the reader never chases moving words. Someone who
  * scrolled away to read is left alone, and `behind` says there is a new answer.
  * So is an answer they may be reading out when more words came by themselves,
- * or something came that may need no answer. `more`: the answer in front of
- * them goes on below the pane.
+ * or something came that may need no answer, and the answer to what they asked
+ * themselves (`keeps`) when the other side asks meanwhile. `more`: the answer
+ * in front of them goes on below the pane.
  */
 export function useFollowNewest(
   list: Pane,
   newest: LiveTurn | undefined,
-  unsure: boolean,
+  { unsure, keeps }: { unsure: boolean; keeps: (id: string) => boolean },
 ) {
   const [behind, setBehind] = useState(false);
   const [more, setMore] = useState(false);
@@ -134,12 +152,12 @@ export function useFollowNewest(
     atEnd: true,
     placed: 0,
     seen: "",
+    /** The one that came while an answer kept its place. */
+    beside: "",
   });
-  const id = newest?.id;
-  // They asked for it, so they want to see it.
-  const mine = !!newest && newest.trigger !== "detected_question";
-  const waits =
-    unsure || (!!newest?.update && newest.trigger === "detected_question");
+  const { id, mine, waits } = comes(newest, unsure);
+  const keep = useRef(keeps);
+  keep.current = keeps;
 
   const settle = useCallback(() => {
     const pane = list.current;
@@ -163,10 +181,12 @@ export function useFollowNewest(
 
   useLayoutEffect(() => {
     const state = view.current;
-    state.held = waits;
+    if (id && !mine && state.seen !== id && keeps(state.seen))
+      state.beside = id;
+    state.held = waits || (!!id && state.beside === id);
     if (mine || state.atEnd) state.following = true;
     settle();
-  }, [mine, waits, settle]);
+  }, [id, mine, waits, settle]);
 
   useEffect(() => {
     const pane = list.current;
@@ -185,7 +205,7 @@ export function useFollowNewest(
       const away = Math.abs(pane.scrollTop - target);
       // The first small step away already counts; only coming back settles.
       state.following = away < NEAR && away < Math.abs(state.placed - target);
-      state.held = false;
+      release(state);
       state.placed = pane.scrollTop;
       state.atEnd = end - pane.scrollTop < NEAR;
       settle();
@@ -202,7 +222,7 @@ export function useFollowNewest(
 
   const catchUp = useCallback(() => {
     view.current.following = true;
-    view.current.held = false;
+    release(view.current);
     settle();
   }, [settle]);
   return { behind, catchUp, more };

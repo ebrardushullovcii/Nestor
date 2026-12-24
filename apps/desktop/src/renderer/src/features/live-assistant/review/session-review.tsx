@@ -143,7 +143,7 @@ function NextSteps(props: {
           After the call
         </h2>
         {job ? (
-          <Button size="sm" variant="outline" onClick={() => addRound(job)}>
+          <Button size="sm" variant="soft" onClick={() => addRound(job)}>
             <CalendarPlus />
             Prepare the next round
           </Button>
@@ -165,7 +165,7 @@ function LoadingCall(props: { error: string | null; reload: () => void }) {
   return (
     <div role="alert" className="flex items-center gap-2 p-4 text-sm">
       {props.error}
-      <Button size="sm" variant="outline" onClick={props.reload}>
+      <Button size="sm" variant="soft" onClick={props.reload}>
         Retry
       </Button>
     </div>

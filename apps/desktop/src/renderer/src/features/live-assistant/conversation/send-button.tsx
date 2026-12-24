@@ -54,7 +54,7 @@ export function SendButton(props: {
       <InputGroupButton
         type={stops ? "button" : "submit"}
         // Nothing to send yet: no colour beside the Answer above.
-        variant={stops ? "outline" : look}
+        variant={stops ? "soft" : look}
         size="sm"
         // The word only where there is room for it.
         className={

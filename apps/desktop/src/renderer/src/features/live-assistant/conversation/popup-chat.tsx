@@ -16,7 +16,7 @@ import type {
 } from "@nestor/contracts";
 import { callStatus, hearsThem, pausedNote } from "../session/hearing";
 import { canAnswer } from "../settings/answer-route";
-import { hasInterviewer, heardLine } from "./asked-by";
+import { hasInterviewer, heardLine, ownIsRead } from "./asked-by";
 import { useQuestionRoom } from "./answer-room";
 import { BelowSign } from "./below-sign";
 import { Problem, useAttempt } from "../shell/attempt";
@@ -54,7 +54,8 @@ function AnswerList(props: {
   const unsure = onTheirWay.some(
     (entry) => entry.turn === newest && entry.unsure,
   );
-  const below = useFollowNewest(list, newest, unsure);
+  const keeps = (id: string) => ownIsRead(turns.find((turn) => turn.id === id));
+  const below = useFollowNewest(list, newest, { unsure, keeps });
   return (
     <MessageScrollerProvider>
       <MessageScroller>
@@ -143,7 +144,7 @@ function EmptyChat() {
       {paused ? (
         <Button
           size="xs"
-          variant="outline"
+          variant="soft"
           className="hidden in-[.call-popup]:inline-flex"
           onClick={() =>
             void attempt(() =>

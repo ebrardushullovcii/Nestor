@@ -44,7 +44,7 @@ export function ShortcutNotice() {
           ? taken.length + " shortcuts are used by other apps."
           : shortcutText(first.accelerator) + " is used by another app."}
       </span>
-      <Button size="xs" variant="outline" onClick={change}>
+      <Button size="xs" variant="soft" onClick={change}>
         {many ? "Change them" : "Use " + shortcutText(first.alternative)}
       </Button>
       <QuietButton icon={X} aria-label="Leave as it is" onClick={dismiss} />

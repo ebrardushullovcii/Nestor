@@ -103,7 +103,7 @@ function DropTab(props: { tab: string; yes: () => void; no: () => void }) {
         Stop using the {props.tab} tab and use this one instead?
       </p>
       <div className="flex flex-wrap gap-1.5">
-        <Button size="xs" autoFocus variant="outline" onClick={props.no}>
+        <Button size="xs" autoFocus variant="soft" onClick={props.no}>
           Keep the tab
         </Button>
         <Button size="xs" variant="ghost" onClick={pressed(props.yes)}>

@@ -51,7 +51,7 @@ export function PrepQuestions({
                   <Button
                     type="button"
                     size="sm"
-                    variant="outline"
+                    variant="soft"
                     disabled={!!brief.generating}
                     className="max-w-full [&>span]:min-w-0"
                     onClick={() => ask(question)}

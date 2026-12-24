@@ -131,21 +131,25 @@ function questionHints(input: AnswerPromptInput): string {
   return hints.length ? hints.join("\n") + "\n\n" : "";
 }
 
+const LEFT_OFF: Partial<Record<LiveTurn["status"], string>> = {
+  cancelled:
+    "I stopped your last answer before it was finished. Don't assume I said it.\n\n",
+  streaming:
+    "Your last answer is still being written beside this one; above is its beginning.\n\n",
+};
+
 /** `before`: the answer above it. */
 function transcriptBlock(
   lines: readonly LiveTranscriptLine[],
   before: LiveTurn | undefined,
 ): string {
-  const stopped =
-    before?.status === "cancelled"
-      ? "I stopped your last answer before it was finished. Don't assume I said it.\n\n"
-      : "";
+  const leftOff = (before && LEFT_OFF[before.status]) ?? "";
   if (lines.length === 0)
-    return `${stopped}Transcript: ${before ? "(nothing new)" : "(nothing yet)"}`;
+    return `${leftOff}Transcript: ${before ? "(nothing new)" : "(nothing yet)"}`;
   const heading = before
     ? "Transcript since the previous answer:"
     : "Transcript, oldest first:";
-  return `${stopped}${heading}\n${lines.map((line) => `[${line.speakerName ? "them / " + line.speakerName : line.speaker}] ${line.text}`).join("\n")}`;
+  return `${leftOff}${heading}\n${lines.map((line) => `[${line.speakerName ? "them / " + line.speakerName : line.speaker}] ${line.text}`).join("\n")}`;
 }
 
 function fileText({ name, text, cut }: LiveFile) {

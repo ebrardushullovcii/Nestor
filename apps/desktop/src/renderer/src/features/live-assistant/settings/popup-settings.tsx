@@ -24,6 +24,7 @@ export function PopupSettings({
       detail="The small window with your answers during a call, and the notes you pin from it."
     >
       <SettingRow
+        layout="below"
         label="Popup opacity"
         hint="Lower lets you see the meeting through all of it."
       >
@@ -35,6 +36,7 @@ export function PopupSettings({
         />
       </SettingRow>
       <SettingRow
+        layout="below"
         label="Popup text size"
         hint="For what you read and type, also in pinned notes."
       >

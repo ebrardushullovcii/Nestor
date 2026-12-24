@@ -34,7 +34,7 @@ export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
         <Button
           type="button"
           size="xs"
-          variant="secondary"
+          variant="soft"
           className="hidden shrink-0 gap-1 px-1 popup-tight:inline-flex"
           aria-label={countOf(attached)}
         >

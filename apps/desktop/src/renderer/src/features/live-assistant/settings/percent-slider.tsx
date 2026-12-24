@@ -38,7 +38,7 @@ export function PercentSlider({
     }
   }
   return (
-    <label className="flex min-h-6 min-w-0 items-center gap-2 text-(length:--text-small)">
+    <label className="flex min-h-6 w-full max-w-72 min-w-0 items-center gap-2 text-(length:--text-small)">
       <input
         aria-label={label}
         type="range"

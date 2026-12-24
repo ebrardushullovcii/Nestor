@@ -16,6 +16,8 @@ const LAYOUT = {
   fit: "@min-[28rem]:grid-cols-[minmax(0,1fr)_auto] @min-[28rem]:items-start",
   /** A field, as wide in every row. */
   field: "@min-[28rem]:grid-cols-[minmax(0,1fr)_16rem]",
+  /** Under its text: something to drag is judged beside its name, not across the card. */
+  below: "",
   /** A switch is small enough to stay beside its text at any width. */
   switch: "grid-cols-[minmax(0,1fr)_auto] items-center",
 };
@@ -75,8 +77,13 @@ export function SettingsRow(props: {
             <div className="mt-1 grid gap-2">{props.footer}</div>
           ) : null}
         </div>
-        {/* Flush to the row's right edge, so every control shares one vertical rail. */}
-        <div className="flex min-w-0 @min-[28rem]:justify-end">
+        {/* Beside its text, flush to the row's right edge, so those controls share one vertical rail. */}
+        <div
+          className={cn(
+            "flex min-w-0",
+            layout !== "below" && "@min-[28rem]:justify-end",
+          )}
+        >
           {props.control}
         </div>
       </div>

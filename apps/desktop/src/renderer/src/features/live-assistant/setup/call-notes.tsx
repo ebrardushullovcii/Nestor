@@ -54,7 +54,7 @@ export function CallNotes(props: {
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="soft"
             pending={busy}
             disabled={busy}
             onClick={() => void read()}

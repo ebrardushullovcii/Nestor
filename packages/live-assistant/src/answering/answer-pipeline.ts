@@ -134,6 +134,7 @@ export function createAnswerPipeline(
       {
         session,
         history,
+        written: written.read,
         inFull: deps.inFull,
         began: deps.changed,
         again: () => retry.kept(ask, version),
