@@ -64,6 +64,7 @@ export interface LiveAssistant
     input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
   ) => void;
   readonly saveFollowUp: LiveAssistantStore["interviews"]["saveFollowUp"];
+  readonly plans: LiveAssistantStore["plans"];
   readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn | null>;
   readonly suggestionPicture: (input: LiveSuggestionPictureInput) => void;
   readonly meetingChanged: () => void;
@@ -198,6 +199,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       emitStatus();
     },
     ...sourceActions(services, session, resolveJob),
+    plans: deps.store.plans,
     endSession: endCall(session, pipelines, (id) => {
       stopCall("ended");
       written.ended(id);

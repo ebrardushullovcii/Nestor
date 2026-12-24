@@ -57,7 +57,7 @@ function Examples({ count, use }: { count: number; use: () => void }) {
 export function UsedLine(props: Omit<ChipProps, "examples">) {
   return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-      <span className="font-medium">Nestor will use</span>
+      <span className="font-medium">Choose what Nestor uses</span>
       <SourceChips
         {...props}
         examples={(count) => (

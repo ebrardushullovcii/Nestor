@@ -20,7 +20,7 @@ export type FormProps = SetupProps & {
 export function usePrep({ workspace, visible, brief }: FormProps) {
   const [failed, setFailed] = useState(false);
   const [attempt, retry] = useState(0);
-  const { interview, job } = workspace.draft;
+  const { interview, job, posting } = workspace.draft;
   const browse = workspace.nav.active;
   const jobId = job?.id ?? LIVE_NO_JOB;
   useEffect(() => {
@@ -32,6 +32,7 @@ export function usePrep({ workspace, visible, brief }: FormProps) {
         action: "select",
         jobId,
         interview,
+        posting,
         ...(browse ? { browse: true } : {}),
       })
       .catch(() => {
@@ -40,7 +41,7 @@ export function usePrep({ workspace, visible, brief }: FormProps) {
     return () => {
       current = false;
     };
-  }, [jobId, interview, browse, visible, attempt]);
+  }, [jobId, interview, posting, browse, visible, attempt]);
   const own =
     brief?.facts.job.id === jobId &&
     brief.interview === interview &&

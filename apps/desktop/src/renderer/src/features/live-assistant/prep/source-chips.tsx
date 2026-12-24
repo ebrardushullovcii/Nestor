@@ -98,7 +98,7 @@ export function SourceChips(props: {
   return (
     <div
       role="group"
-      aria-label="Nestor will use"
+      aria-label="Choose what Nestor uses"
       className="flex min-w-0 flex-wrap items-center gap-1.5"
     >
       {linked ? (

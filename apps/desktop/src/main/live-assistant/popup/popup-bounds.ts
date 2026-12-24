@@ -1,5 +1,6 @@
 import type { LiveResizeEdge } from "@nestor/contracts";
 import { screen, type Rectangle, type Size } from "electron";
+import { STRIP } from "./strip-menu";
 
 /** The whole of it on this screen, smaller where that has no room. */
 export function inside(bounds: Rectangle, area: Rectangle): Rectangle {
@@ -30,7 +31,10 @@ export function liveBounds(saved: Rectangle | null): Rectangle {
   return inside({ width, height, x, y: area.y + 24 }, area);
 }
 
-/** Place new references beside the answer window, cascading on smaller displays. */
+/**
+ * Place new references beside the answer window, cascading on smaller displays.
+ * The place of the strip stays free, whether that is detached now or later.
+ */
 export function pinBounds(
   live: Rectangle,
   count: number,
@@ -40,9 +44,15 @@ export function pinBounds(
   const width = Math.min(380, area.width),
     height = Math.min(grouped ? 540 : 360, area.height);
   const offset = (count % 8) * 28;
-  const left = live.x - width - 12;
+  const strip = besideBounds(live, STRIP) ?? { x: area.x, width: STRIP.width };
+  const left = Math.min(live.x, strip.x) - width - 12;
+  const right = Math.max(live.x + live.width, strip.x + strip.width) + 12;
   const start =
-    left >= area.x && left + width <= area.x + area.width ? left : area.x + 20;
+    left >= area.x
+      ? left
+      : right + width <= area.x + area.width
+        ? right
+        : area.x + STRIP.width + 12;
   return {
     width,
     height,

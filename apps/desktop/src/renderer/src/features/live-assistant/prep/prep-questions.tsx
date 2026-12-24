@@ -31,7 +31,13 @@ export interface PrepQuestionsProps {
 }
 
 /** What goes along with a question here, in one line. */
-function received(jobId: number, sources: LiveSources | undefined) {
+function received(
+  jobId: number,
+  sources: LiveSources | undefined,
+  held: boolean,
+) {
+  if (sources && held)
+    return "your notes and what this call was allowed to use";
   if (sources) return "your notes and what’s switched on above";
   return (jobId ? "the posting and " : "") + "your call details";
 }
@@ -82,7 +88,8 @@ export function PrepQuestions(props: PrepQuestionsProps) {
       <PrepAsk brief={brief} ready={ready} ask={ask} stop={stop} />
       {ready ? (
         <p className="text-(length:--text-small) text-foreground-soft">
-          Saved here. Your AI receives {received(jobId, sources)}.
+          Saved here. Your AI receives{" "}
+          {received(jobId, sources, sources === brief.sources)}.
         </p>
       ) : null}
       {brief.error ? (

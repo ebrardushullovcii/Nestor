@@ -110,7 +110,7 @@ export function Conversation(props: {
         <Talk record={record} view={view} />
       </div>
       {many ? (
-        <div className="sticky top-2 hidden max-h-[calc(100dvh-9rem)] self-start @min-[54rem]/review:grid">
+        <div className="sticky top-2 hidden max-h-[calc(100dvh-9rem)] grid-rows-[minmax(0,1fr)] self-start @min-[54rem]/review:grid">
           <QuestionList {...list} />
         </div>
       ) : null}

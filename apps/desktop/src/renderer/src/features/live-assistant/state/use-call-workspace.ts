@@ -1,10 +1,13 @@
 import {
+  LivePlansDated,
   LiveSourceDefaults,
+  LiveSourcesFor,
+  LiveSourcesSchema,
   type LiveInterviewEntry,
   type LiveJobLink,
   type LiveSession,
 } from "@nestor/contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Draft } from "../setup/call-details";
 import { callType } from "../setup/call-type";
 import {
@@ -17,6 +20,10 @@ import {
 import { onScreen, selectedJob } from "./on-screen";
 import { useInterviews, type Interviews } from "./use-interviews";
 import { useNavigation } from "./use-navigation";
+import { usePlans, type Plans } from "./use-plans";
+
+const without = <T>(all: Record<string, T>, key: string) =>
+  Object.fromEntries(Object.entries(all).filter(([one]) => one !== key));
 
 export type CallWorkspace = ReturnType<typeof useCallWorkspace>;
 
@@ -30,47 +37,58 @@ function initialDraft(entry?: LiveInterviewEntry): Draft {
   };
 }
 
-function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
-  const active = !!session;
+/** What a call was started or linked with is used up, once it is read. */
+function useUsedUp(
+  { setCalls, setRounds, ready }: Plans,
+  session: LiveSession | null,
+  choose: (change: (now?: RoundEntry) => RoundEntry | undefined) => void,
+) {
+  const [opened] = useState(Date.now);
+  const seen = useRef<string>(undefined);
+  const id = session?.id;
+  const key = session?.roundKey ?? "";
+  const since = session ? Date.parse(session.startedAt) : 0;
+  useEffect(() => {
+    if (!id || !ready) return;
+    const starts = seen.current !== id && since >= opened;
+    seen.current = id;
+    // A call that lost its round has nothing to do with what is set for a new call.
+    if (!key && !starts) return;
+    setCalls((old) => without(old, key));
+    setRounds((rows) => rows.filter((row) => row.id !== key));
+    // Else its page is back for a moment when the call ends, with nothing set.
+    choose((now) => (now && entryKey(now) === key ? undefined : now));
+  }, [id, key, since, opened, ready, setCalls, setRounds, choose]);
+}
+
+function useRoundDraft(
+  plans: Plans,
+  schedule: Interviews,
+  session: LiveSession | null,
+) {
+  const { calls: drafts, setCalls: setDrafts, setRounds, ready } = plans;
   const [choice, choose] = useState<RoundEntry>();
   const key = choice ? entryKey(choice) : "";
-  const [drafts, setDrafts] = useState<Record<string, Partial<Draft>>>({});
   const entry = useMemo<RoundEntry | undefined>(
     () => (choice?.localKey ? choice : resolveRound(choice, schedule.entries)),
     [choice, schedule.entries],
   );
   const draft = { ...initialDraft(entry ?? choice), ...drafts[key] };
   useEffect(() => {
-    if (!choice || !entry || choice.eventId === entry.eventId || active) return;
     // A job awaiting its first date has just acquired a tracker event.
-    choose(entry);
-    setDrafts((old) => {
-      const next = { ...old, [entryKey(entry)]: old[key] ?? {} };
-      delete next[key];
-      return next;
-    });
-  }, [choice, entry, key, active]);
-  const started = session?.id;
-  const startedKey = session?.roundKey ?? "";
-  const { setLocal } = schedule;
+    if (choice && entry && choice.eventId !== entry.eventId) choose(entry);
+  }, [choice, entry]);
   useEffect(() => {
-    if (!started) return;
-
-    setDrafts((old) => {
-      const next = { ...old };
-      delete next[startedKey];
-      return next;
-    });
-    setLocal((rows) => rows.filter((row) => row.localKey !== startedKey));
-  }, [started, startedKey, setLocal]);
+    if (ready) setDrafts((old) => LivePlansDated(old, schedule.entries));
+  }, [ready, schedule.entries, setDrafts]);
+  useUsedUp(plans, session, choose);
 
   function update(patch: Partial<Draft>) {
-    if (choice?.localKey && patch.title !== undefined)
-      setLocal((rows) =>
+    const { title } = patch;
+    if (choice?.localKey && title !== undefined)
+      setRounds((rows) =>
         rows.map((row) =>
-          row.localKey === choice.localKey
-            ? { ...row, round: patch.title ?? "" }
-            : row,
+          row.id === choice.localKey ? { ...row, name: title } : row,
         ),
       );
     setDrafts((old) => ({
@@ -81,18 +99,36 @@ function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
 
   /** A new call that is not the chosen round, about this job. */
   function another(job: LiveJobLink, sources: Partial<Draft>) {
-    setDrafts((old) => ({ ...old, "": { ...old[""], ...sources, job } }));
+    setDrafts((old) => {
+      const mine = old[""];
+      // Notes about another job stay out of it.
+      const kept = mine?.job && mine.job.id !== job.id ? {} : mine;
+      return { ...old, "": { ...kept, ...sources, job } };
+    });
   }
-  /** The new call turned out to be this round: its notes go along. */
+  /** The new call turned out to be this round. What is already set for the round wins. */
   function adopt(round: RoundEntry) {
-    setDrafts(({ "": mine, ...old }) => {
-      const at = entryKey(round);
-      const context = old[at]?.context || mine?.context;
-      return context ? { ...old, [at]: { ...old[at], context } } : old;
+    const at = entryKey(round);
+    setDrafts(({ "": mine = {}, ...old }) => {
+      const now = { ...LiveSourceDefaults(!!mine.job), ...mine };
+      const sources = LiveSourcesFor(LiveSourcesSchema.parse(now), {
+        before: !!mine.job,
+        now: true,
+      });
+      const set = old[at];
+      const context = set?.context || (mine.context ?? "");
+      return { ...old, [at]: { ...sources, ...set, context } };
     });
   }
 
-  return { key, draft, entry, choose, update, another, adopt };
+  /** A round the person added, with what was set for it. */
+  function forget(id: string) {
+    setRounds((rows) => rows.filter((row) => row.id !== id));
+    setDrafts((old) => without(old, id));
+    choose(undefined);
+  }
+
+  return { key, draft, entry, choose, update, another, adopt, forget };
 }
 
 /** The round about now of a job that was just linked, like for one linked during its call. */
@@ -113,14 +149,13 @@ export function useCallWorkspace(
   status = session?.status === "paused" ? "Paused" : "Listening",
   historyVersion = 0,
 ) {
-  const schedule = useInterviews(historyVersion);
+  const plans = usePlans();
+  const schedule = useInterviews(historyVersion, plans.rounds);
 
   const active = !!session;
-  const { key, draft, entry, choose, update, another, adopt } = useRoundDraft(
-    schedule,
-    session,
-  );
-  const navigation = useNavigation(schedule, session, choose);
+  const round = useRoundDraft(plans, schedule, session);
+  const { key, draft, entry, choose, update, another, adopt } = round;
+  const navigation = useNavigation(plans, session, choose);
   const { open, begin, review, add, tab, reviewed, select } = navigation;
   const showingCall = tab === "call" && active;
   const selected = selectedJob(
@@ -150,8 +185,8 @@ export function useCallWorkspace(
     showDrawer: navigation.showDrawer,
   };
   const change = (patch: Partial<Draft>) => {
-    const round = active ? undefined : roundNow(schedule, draft.job, patch.job);
-    if (round) return isRound(round);
+    const near = active ? undefined : roundNow(schedule, draft.job, patch.job);
+    if (near) return isRound(near);
     // A scheduled round keeps its job. With another one, or none, it is a new call.
     if (key && patch.job !== undefined && patch.job?.id !== draft.job?.id) {
       if (patch.job) another(patch.job, patch);
@@ -162,9 +197,25 @@ export function useCallWorkspace(
     select(active ? "prep" : "call");
     update(patch);
   };
-  const isRound = (round: RoundEntry) => {
-    adopt(round);
-    open(round);
+  const isRound = (now: RoundEntry) => {
+    adopt(now);
+    open(now);
   };
-  return { ...navigation, nav, key, draft, entry, change, isRound };
+  const removeRound = (id: string) => {
+    round.forget(id);
+    select("interviews");
+  };
+  const { ready, problem } = plans;
+  return {
+    ...navigation,
+    ready,
+    problem,
+    nav,
+    key,
+    draft,
+    entry,
+    change,
+    isRound,
+    removeRound,
+  };
 }

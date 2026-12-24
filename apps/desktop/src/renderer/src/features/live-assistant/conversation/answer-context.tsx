@@ -68,9 +68,9 @@ function SummaryProgress(props: {
   const descriptions = {
     waiting:
       "The oldest part is shortened in the background when a long call nears the limit.",
-    updating: "Compacting in the background. You can keep asking.",
+    updating: "Shortening in the background. You can keep asking.",
     ready: "The older part is shortened and ready.",
-    failed: "Compacting failed. It tries again shortly.",
+    failed: "Shortening failed. It tries again shortly.",
     unavailable: "Set up an AI in Settings › AI model.",
   };
   return (
@@ -138,7 +138,7 @@ export function AnswerContext() {
   const share = context.last ? contextShare(context.last) : 0;
   const busy = context.compaction?.state === "updating";
   const label = busy
-    ? "Compacting the older part of the call"
+    ? "Shortening the older part of the call"
     : `${share}% of the context used. Click for details`;
   return (
     <div className="ml-auto flex shrink-0 items-center">

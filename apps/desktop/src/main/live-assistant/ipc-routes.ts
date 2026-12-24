@@ -1,6 +1,5 @@
 import { plainFailure } from "@nestor/live-assistant";
 import {
-  LiveInterviewKey,
   DesktopBrowserCommandSchema,
   LIVE_ASSISTANT_CHANNELS as CHANNEL,
   LiveAddNoteInputSchema,
@@ -45,7 +44,8 @@ import { testModel } from "./answering/test-model";
 import { developerRoutes } from "./answering/developer-routes";
 import { pictureRoutes } from "./review/picture-routes";
 import { providerRoutes } from "./answering/provider-keys";
-import { listInterviews, searchJobs } from "./job-context-port";
+import { searchJobs } from "./job-context-port";
+import { roundRoutes } from "./round-routes";
 import { openMeeting, readLink } from "./web-links";
 import { readSentApplication, refreshed } from "./sent-application";
 
@@ -122,12 +122,7 @@ const HANDLERS: Record<Routed, Handler> = {
     const link = LiveLinkJobSchema.parse(input);
     return host.core.linkJob(await refreshed(link, link.jobId));
   },
-  listInterviews: (host) => {
-    const completed = host.core.completedRounds();
-    return listInterviews().map((entry) =>
-      completed.has(LiveInterviewKey(entry)) ? { ...entry, done: true } : entry,
-    );
-  },
+  ...roundRoutes,
   openMeeting: (_host, input) => openMeeting(input),
   searchJobs: (_host, input) => searchJobs(LiveJobSearchSchema.parse(input)),
   sentApplication: (_host, input) =>

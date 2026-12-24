@@ -214,7 +214,7 @@ export function JobPicker(props: {
               select(null);
             }}
           >
-            Remove
+            Unlink job
           </Button>
         ) : null}
       </div>

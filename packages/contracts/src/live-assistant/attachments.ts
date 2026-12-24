@@ -31,8 +31,9 @@ const BytesSchema = z.custom<Uint8Array>(
 export const LiveImageInputSchema = z.object({
   name: z.string().trim().min(1).max(255),
   mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  // The turn that keeps it can't be read back without a size.
   bytes: BytesSchema.refine(
-    (bytes) => bytes.byteLength <= LIVE_IMAGE_MAX_BYTES,
+    ({ byteLength }) => byteLength > 0 && byteLength <= LIVE_IMAGE_MAX_BYTES,
   ),
 });
 export type LiveImageInput = z.infer<typeof LiveImageInputSchema>;

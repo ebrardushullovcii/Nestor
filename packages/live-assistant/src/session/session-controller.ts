@@ -91,6 +91,25 @@ function relinked(
   return job ? { ...next, job, ...(roundKey ? { roundKey } : {}) } : next;
 }
 
+/** Linked to a round, it has that one's notes, unless it has its own. */
+function prepared(
+  { store }: LiveServices,
+  before: LiveSession,
+  to: { job?: LiveJobLink; roundKey: string | undefined },
+) {
+  const open = relinked(before, to.job, to.roundKey);
+  const plan = store.plans.of(open.roundKey);
+  if (!plan?.context || open.context) return { call: open, plan };
+  store.plans.giveNotes(open.id, plan.context);
+  return { call: { ...open, context: plan.context }, plan };
+}
+
+/** The call has another job, also in the list of calls. */
+function announce({ emit }: LiveServices, session: LiveSession) {
+  emit({ type: "session", session });
+  emit({ type: "history" });
+}
+
 export function createSessionController(
   services: LiveServices,
   routes: LiveRoutes,
@@ -134,20 +153,21 @@ export function createSessionController(
       services.emit({ type: "history" });
       replace(next);
       context.start(next.id, input, linked);
-      prep.start(input.context);
+      prep.start(input.context, context.current()?.posting);
       return next;
     },
     link(jobId, roundKey) {
       const linked = jobId ? findJob(deps, jobId) : undefined;
       // The same call goes on, so nothing that is running becomes stale.
       const before = requireOpen();
-      session = relinked(before, linked?.job, roundKey);
+      const next = prepared(services, before, { ...linked, roundKey });
+      session = next.call;
       services.store.linkJob(session.id, linked?.job, session.roundKey);
       prep.link(session, linked?.prep);
       context.link(session, linked, !!before.job);
-      services.emit({ type: "session", session });
-      services.emit({ type: "history" });
-      prep.start(session.context);
+      if (next.plan) context.setSources(next.plan);
+      announce(services, session);
+      prep.start(session.context, context.current()?.posting);
     },
     setPaused(paused) {
       const open = requireOpen();

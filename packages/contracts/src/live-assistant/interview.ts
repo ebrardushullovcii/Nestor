@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { LiveJobLink } from "./session";
-import { LiveSourcesSchema } from "./sources";
+import { LiveSourcesSchema, type LiveSources } from "./sources";
 
 export const LiveInterviewSchema = z.enum([
   "general",
@@ -40,8 +40,10 @@ const selection = z.object({
 export const LivePrepareSchema = z.discriminatedUnion("action", [
   selection.extend({
     action: z.literal("select"),
-    /** The saved call whose own prep to open, when it has no job. */
+    /** The saved call it is opened from. What that was not to use stays out, and without a job the prep is its own. */
     sessionId: z.string().min(1).max(256).optional(),
+    /** Off: nothing about the job is written by itself, because that sends the posting. */
+    posting: z.boolean().optional(),
   }),
   selection.extend({ action: z.literal("clearChat") }),
   /** The answer that is being written in the prep chat. */
@@ -89,6 +91,8 @@ export interface LivePrepTurn {
 export interface LiveInterviewBrief {
   /** The saved call this prep belongs to, when it has no job. */
   sessionId?: string;
+  /** What the saved call it was opened from was allowed to use. */
+  sources?: LiveSources | undefined;
   facts: LiveJobFacts;
   interview: LiveInterview;
   summary?: string;
@@ -148,6 +152,9 @@ export function LiveInterviewKey(
 ) {
   return entry.job.id + ":" + (entry.eventId ?? "waiting");
 }
+
+/** The key the same job had while it waited for its first date. */
+export const LiveUndatedKey = (key: string) => key.replace(/:.*$/, ":waiting");
 
 /** A round, or an application in Interview with no open rounds. */
 export interface LiveInterviewEntry {

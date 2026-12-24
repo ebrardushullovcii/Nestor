@@ -26,6 +26,7 @@ import { callPrep, prepChat } from "./prep-chat";
 import { callPictures } from "./call-pictures";
 import { callReviews } from "./call-reviews";
 import { callSources } from "./call-sources";
+import { callPlans } from "./call-plans";
 import { callOverview } from "./call-overview";
 import { forgetBackup } from "./backup";
 import { prepareStatements, SESSION_SELECT } from "./statements";
@@ -42,6 +43,7 @@ export interface LiveAssistantStore {
   readonly reviews: ReturnType<typeof callReviews>;
   readonly pictures: ReturnType<typeof callPictures>;
   readonly sources: ReturnType<typeof callSources>;
+  readonly plans: ReturnType<typeof callPlans>;
   readonly previousSummaries: ReturnType<typeof previousSummaries>;
   readonly contextBatch: ReturnType<typeof contextBatch>;
   readonly prepChat: ReturnType<typeof prepChat>;
@@ -175,11 +177,13 @@ export function createLiveAssistantStore(
     save: (...review) => writes.write(() => saved.save(...review)),
   };
   const pictures = callPictures(database, writes.write);
+  const sources = callSources(database, writes.write);
   return {
     interviews,
     reviews,
     pictures,
-    sources: callSources(database, writes.write),
+    sources,
+    plans: callPlans(database, writes.write),
     previousSummaries: previousSummaries(database),
     prepChat: prep,
     overview: callOverview(database, SESSION_SELECT),
@@ -199,9 +203,11 @@ export function createLiveAssistantStore(
         const session = getSession(id);
         if (!session) return null;
         const review = reviews.read(id);
+        const used = sources.read(id);
         return {
           ...readSummary(q.summary.get(id)),
           ...(review ? { review: { ...review, pending: false } } : {}),
+          ...(used ? { sources: used } : {}),
           ...interviews.afterwards(id),
           session,
           lines: rows(q.allLines, id).map(toLine),

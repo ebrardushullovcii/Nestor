@@ -5,6 +5,7 @@ import {
   type LivePrepare,
   type LivePrepTurn,
   type LiveSession,
+  type LiveSources,
 } from "@nestor/contracts";
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
@@ -84,7 +85,9 @@ function prepSurface(
   function digested() {
     if (brief && selected) patch(known.digests.read(selected, brief.interview));
   }
-  function start(context: string) {
+  /** What a call looks up by itself. That sends the posting, so it has to be on. */
+  function start(context: string, posting = false) {
+    if (!posting) return;
     linked({ context });
     if (brief) lookUpRoles(brief, { services, enqueue, search });
   }
@@ -101,9 +104,17 @@ function prepSurface(
     if (input.action === "ask") stop();
     return enqueue(input);
   }
+  /** What the saved call it is opened from was allowed to use. */
+  function hold(sources?: LiveSources) {
+    if (brief && brief.sources !== sources) publish({ ...brief, sources });
+  }
   const current = () => brief;
-  return { bind, linked, digested, start, prepare, current };
+  return { bind, hold, linked, digested, start, prepare, current };
 }
+
+/** During a call another round is only looked at. */
+const sumsUp = ({ browse, posting }: Selection, held?: LiveSources) =>
+  !browse && (posting ?? held?.posting ?? true);
 
 const shows = ({ facts, interview }: LiveInterviewBrief, input: LivePrepare) =>
   facts.job.id === input.jobId && interview === input.interview;
@@ -139,7 +150,13 @@ export function createInterviewPrep(
   const { prepChat } = services.store;
   const live = prepSurface(services, routes, { type: "brief", known });
   const browsing = prepSurface(services, routes, { type: "browsing", known });
-  /** The prep that belongs to a call without a job. */
+  function jobOf({ jobId, sessionId }: Selection) {
+    // The prep that belongs to a call without a job.
+    if (jobId === LIVE_NO_JOB) return withoutJob(prepChat.ofCall(sessionId));
+    const job = resolve?.(jobId, false).prep;
+    if (!job) throw new Error("This job has no preparation details.");
+    return job;
+  }
   return {
     ...live,
     browsing: browsing.current,
@@ -159,16 +176,10 @@ export function createInterviewPrep(
       if (input.action !== "select") return surface.prepare(input);
       if (session.current() && !browse)
         throw new Error("End the call before changing jobs.");
-      if (input.jobId === LIVE_NO_JOB)
-        return surface.bind(
-          withoutJob(prepChat.ofCall(input.sessionId)),
-          input.interview,
-        );
-      const job = resolve?.(input.jobId, false).prep;
-      if (!job) throw new Error("This job has no preparation details.");
-      surface.bind(job, input.interview);
-      // During a call another round is only looked at.
-      if (!browse) surface.linked();
+      const held = services.store.sources.read(input.sessionId ?? "");
+      surface.bind(jobOf(input), input.interview);
+      surface.hold(held);
+      if (sumsUp(input, held)) surface.linked();
     },
   };
 }

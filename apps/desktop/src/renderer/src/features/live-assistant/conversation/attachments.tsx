@@ -24,6 +24,7 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 async function read(file: File, id: number): Promise<Attached> {
   const { name, type, size } = file;
+  if (!size) throw new Error(`${name} is empty.`);
   if (size > LIVE_IMAGE_MAX_BYTES)
     throw new Error(`${name} is too large. Attach up to 12 MB at a time.`);
   const bytes = new Uint8Array(

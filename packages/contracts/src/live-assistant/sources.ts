@@ -10,6 +10,14 @@ export const LiveSourcesSchema = z.object({
   examples: z.boolean(),
   /** Summaries of earlier rounds for the same job. */
   summaries: z.boolean(),
+  /** What was chosen while there was a job, for when one is linked again. */
+  withJob: z
+    .object({
+      posting: z.boolean(),
+      resume: z.boolean(),
+      summaries: z.boolean(),
+    })
+    .optional(),
 });
 export type LiveSources = z.infer<typeof LiveSourcesSchema>;
 
@@ -25,18 +33,18 @@ export const LiveSourceDefaults = (linked: boolean): LiveSources => ({
   summaries: linked,
 });
 
-/** When the job changes. What the person chose stays, except where a job makes the difference. */
-export const LiveSourcesFor = (
+/** When the job changes. What the person chose stays, also when they remove a job and link one again. */
+export function LiveSourcesFor(
   now: LiveSources,
   linked: { before: boolean; now: boolean },
-): LiveSources =>
-  linked.before === linked.now
-    ? now
-    : {
-        ...LiveSourceDefaults(linked.now),
-        prep: now.prep,
-        examples: now.examples,
-      };
+): LiveSources {
+  if (linked.before === linked.now) return now;
+  const { prep, examples, posting, resume, summaries, withJob } = now;
+  const kept = { ...LiveSourceDefaults(linked.now), prep, examples };
+  return linked.now
+    ? { ...kept, ...withJob }
+    : { ...kept, withJob: { posting, resume, summaries } };
+}
 
 /** Whose words the CV has: what this employer received, or the base one. */
 export type LiveCvKind = "sent" | "base";

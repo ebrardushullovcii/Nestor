@@ -88,7 +88,7 @@ export function InterviewBrief(props: BriefProps) {
       run={run}
       tools={props.tools}
       uses={props.uses}
-      sources={props.sources}
+      sources={props.sources ?? props.brief.sources}
     />
   );
   if (!brief.facts.job.id)

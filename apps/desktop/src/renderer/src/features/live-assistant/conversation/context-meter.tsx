@@ -91,14 +91,14 @@ export function WindowCount({ usage }: { usage: Usage }) {
 const ENOUGH = 4_000;
 
 const HINTS = {
-  short: "Nothing to compact yet. The call is still short.",
+  short: "Nothing to shorten yet. The call is still short.",
   ready:
     "Shortens the older part of the call for the AI. Your transcript stays whole.",
   done: "The older part is shortened. The next answer uses it, and the circle goes down then.",
 };
 
 const PROBLEMS = {
-  failed: "Couldn’t compact. Try again.",
+  failed: "Couldn’t shorten it. Try again.",
   unavailable: "Set up an AI in Settings › AI model.",
 };
 type Failure = keyof typeof PROBLEMS;
@@ -143,16 +143,16 @@ export function CompactContext({ context }: { context: LiveAnswerContext }) {
         className={cn("px-1", failed && "text-destructive")}
         disabled={!enough || done}
         pending={busy}
-        aria-label="Compact context"
+        aria-label="Shorten call memory"
         onClick={run}
       >
         {failed ? (
-          "Couldn’t compact"
+          "Couldn’t shorten"
         ) : done ? (
-          "Compacted"
+          "Shortened"
         ) : (
           <span>
-            Compact<span className="@max-[18rem]:hidden"> context</span>
+            Shorten<span className="@max-[18rem]:hidden"> call memory</span>
           </span>
         )}
       </Button>

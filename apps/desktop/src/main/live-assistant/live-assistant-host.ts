@@ -41,6 +41,7 @@ import {
   waitForSpeechWorkers,
 } from "./transcription/streaming-route";
 import { readCv, resolveJob } from "./job-context-port";
+import { titleExports } from "./review/export-dialog";
 import { PICTURE_FOLDER, pictureFiles } from "./review/picture-files";
 import { smallerPicture } from "./review/smaller-picture";
 
@@ -105,6 +106,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   const popupSettings = core.getState().settings.popup;
   const broadcast = createEventBroadcast();
   hideWorkspace(popupSettings.hideFromScreenShare);
+  titleExports();
   const tell = (message: string) =>
     broadcast.send({ type: "problem", message });
   followMeeting(core, meeting, broadcast);
