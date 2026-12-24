@@ -29,8 +29,18 @@ const atOwnAddress = ({ settings: { answer } }: LiveViewState) =>
   [answer, answer.technical].some((route) => route?.providerId === "custom");
 
 /**
+ * Another key for a refused one, a first company, or the AI settings: they say
+ * where the key of an own address is, but don't bring the internet back.
+ */
+function remedy(error: string, ownAddress: boolean) {
+  if (error.endsWith(LIVE_KEY_REFUSED)) return ownAddress ? "settings" : "key";
+  if (isKeyFailure(error)) return "company";
+  return error !== LIVE_UNREACHED || ownAddress ? "settings" : null;
+}
+
+/**
  * Why there is no answer, whether that is put right since, and what can put it
- * right: another key, or the AI settings, which don't bring the internet back.
+ * right.
  */
 export function useTurnFailure(turn: Failed) {
   const changedAt = useLiveValue((view) => view.status.aiChangedAt);
@@ -49,10 +59,6 @@ export function useTurnFailure(turn: Failed) {
   return {
     text: error.replace(LIVE_KEY_PLACE, ""),
     over: false,
-    fix: error.endsWith(LIVE_KEY_REFUSED)
-      ? ("key" as const)
-      : error !== LIVE_UNREACHED || ownAddress
-        ? ("settings" as const)
-        : null,
+    fix: remedy(error, !!ownAddress),
   };
 }

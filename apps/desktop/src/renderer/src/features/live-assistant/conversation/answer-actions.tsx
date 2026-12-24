@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import type { LiveAnswerAction, LiveTurn } from "@nestor/contracts";
-import { isKeyFailure, questionParts } from "@nestor/live-assistant";
+import { questionParts } from "@nestor/live-assistant";
 import { Button } from "@renderer/components/ui/button";
 import { ModelSwitch } from "../models/model-switch";
 import { canAnswer } from "../settings/answer-route";
@@ -89,7 +89,7 @@ function Remedy({ turn }: { turn: LiveTurn }) {
       size="xs"
       className="px-0"
       onClick={() =>
-        isKeyFailure(turn.error) ? openKeyWindow() : openSettings("model")
+        fix === "company" ? openKeyWindow() : openSettings("model")
       }
     >
       AI model settings

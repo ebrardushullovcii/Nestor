@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
+import { cn } from "@renderer/lib/cn";
+import { pressed } from "../shell/pressed";
+import { useLiveValue } from "../state/live-store";
 import {
   PROVIDER_NOTE,
   PROVIDER_QUESTION,
@@ -18,6 +21,8 @@ export const openKeyWindow = () => window.dispatchEvent(new Event(OPEN));
  */
 export function ProviderDialog() {
   const [open, setOpen] = useState(false);
+  const ready = useLiveValue((view) => view.status.answer.ready);
+  const close = () => setOpen(false);
   useEffect(() => {
     const show = () => setOpen(true);
     window.addEventListener(OPEN, show);
@@ -26,12 +31,27 @@ export function ProviderDialog() {
   return (
     <Dialog
       open={open}
-      onClose={() => setOpen(false)}
+      onClose={close}
       title={PROVIDER_QUESTION}
       description={PROVIDER_NOTE}
       size="md"
-      // In a small popup the companies run on below its edge, where a shadow says so.
-      className="grid-rows-[auto_minmax(0,1fr)] overflow-hidden pb-0 [--scroll-edge-inset:1.25rem] *:data-[slot=dialog-body]:-mx-5 *:data-[slot=dialog-body]:scroll-edge-shadow *:data-[slot=dialog-body]:pr-3 *:data-[slot=dialog-body]:pl-5 *:data-[slot=dialog-body]:pb-5"
+      // With a key saved there is nothing left to do here.
+      footer={
+        ready ? (
+          // It can come to where Connect was.
+          <Button variant="outline" onClick={pressed(close)}>
+            Done
+          </Button>
+        ) : null
+      }
+      // In a small popup the companies run on below the list's edge, where a shadow says so.
+      className={cn(
+        "overflow-hidden *:data-[slot=dialog-body]:-mx-5 *:data-[slot=dialog-body]:scroll-edge-shadow *:data-[slot=dialog-body]:pr-3 *:data-[slot=dialog-body]:pl-5",
+        ready
+          ? // The smallest popup gives the note's room to the list: they have a key.
+            "[--scroll-edge-inset:0rem] popup-short:[&>:first-child_p]:hidden"
+          : "grid-rows-[auto_minmax(0,1fr)] pb-0 [--scroll-edge-inset:1.25rem] *:data-[slot=dialog-body]:pb-5",
+      )}
     >
       <ProviderList />
     </Dialog>
