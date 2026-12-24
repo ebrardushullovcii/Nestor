@@ -84,7 +84,9 @@ function prepSurface(
   function digested() {
     if (brief && selected) patch(known.digests.read(selected, brief.interview));
   }
-  function start(context: string) {
+  /** What a call looks up by itself. That sends the posting, so it has to be on. */
+  function start(context: string, posting = false) {
+    if (!posting) return;
     linked({ context });
     if (brief) lookUpRoles(brief, { services, enqueue, search });
   }
@@ -104,6 +106,9 @@ function prepSurface(
   const current = () => brief;
   return { bind, linked, digested, start, prepare, current };
 }
+
+/** During a call another round is only looked at. */
+const sumsUp = ({ browse, posting = true }: Selection) => !browse && posting;
 
 const shows = ({ facts, interview }: LiveInterviewBrief, input: LivePrepare) =>
   facts.job.id === input.jobId && interview === input.interview;
@@ -167,8 +172,7 @@ export function createInterviewPrep(
       const job = resolve?.(input.jobId, false).prep;
       if (!job) throw new Error("This job has no preparation details.");
       surface.bind(job, input.interview);
-      // During a call another round is only looked at.
-      if (!browse) surface.linked();
+      if (sumsUp(input)) surface.linked();
     },
   };
 }

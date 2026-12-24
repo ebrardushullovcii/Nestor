@@ -42,6 +42,8 @@ export const LivePrepareSchema = z.discriminatedUnion("action", [
     action: z.literal("select"),
     /** The saved call whose own prep to open, when it has no job. */
     sessionId: z.string().min(1).max(256).optional(),
+    /** Off: nothing about the job is written by itself, because that sends the posting. */
+    posting: z.boolean().optional(),
   }),
   selection.extend({ action: z.literal("clearChat") }),
   /** The answer that is being written in the prep chat. */

@@ -134,7 +134,7 @@ export function createSessionController(
       services.emit({ type: "history" });
       replace(next);
       context.start(next.id, input, linked);
-      prep.start(input.context);
+      prep.start(input.context, context.current()?.posting);
       return next;
     },
     link(jobId, roundKey) {
@@ -147,7 +147,7 @@ export function createSessionController(
       context.link(session, linked, !!before.job);
       services.emit({ type: "session", session });
       services.emit({ type: "history" });
-      prep.start(session.context);
+      prep.start(session.context, context.current()?.posting);
     },
     setPaused(paused) {
       const open = requireOpen();
