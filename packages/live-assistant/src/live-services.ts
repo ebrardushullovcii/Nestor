@@ -32,8 +32,16 @@ interface MeetingSource {
   ): string | { readonly mixed: true } | undefined;
 }
 
+/** The files of saved pictures. Null when one is gone. */
+interface PictureFiles {
+  read(id: string): LiveImageInput | null;
+}
+
 export interface LiveAssistantDeps {
   readonly meeting?: MeetingSource;
+  readonly pictures?: PictureFiles;
+  /** The words of the person's own CV, for a call without a job. */
+  readonly baseResume?: () => string | null;
   readonly store: LiveAssistantStore;
   readonly resolveJob?: ResolveJob;
   readonly routes: LiveRouteFactories;
@@ -48,6 +56,8 @@ export interface LiveAssistantDeps {
 /** What every part of the core shares: storage, the event stream, time and ids. */
 export interface LiveServices {
   readonly meeting?: MeetingSource | undefined;
+  readonly pictures?: PictureFiles | undefined;
+  readonly baseResume?: (() => string | null) | undefined;
   readonly store: LiveAssistantStore;
   readonly emit: (event: LiveAssistantEvent) => void;
   readonly settings: () => LiveAssistantSettings;
@@ -62,7 +72,13 @@ export const isoAt = (ms: number): string => new Date(ms).toISOString();
 export function servicesFor(
   deps: Pick<
     LiveAssistantDeps,
-    "store" | "clock" | "newId" | "meeting" | "online"
+    | "store"
+    | "clock"
+    | "newId"
+    | "meeting"
+    | "online"
+    | "pictures"
+    | "baseResume"
   >,
   listeners: ReadonlySet<(event: LiveAssistantEvent) => void>,
   settings: () => LiveAssistantSettings,
@@ -70,6 +86,8 @@ export function servicesFor(
   return {
     store: deps.store,
     meeting: deps.meeting,
+    pictures: deps.pictures,
+    baseResume: deps.baseResume,
     // A window that can't show something must not stop the call itself.
     emit: (event) =>
       listeners.forEach((listener) => {

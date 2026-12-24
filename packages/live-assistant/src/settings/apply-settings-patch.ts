@@ -40,3 +40,8 @@ export function audioChange(
   if (JSON.stringify(previous) !== JSON.stringify(current)) return "all";
   return microphone !== enabled || microphoneId !== id ? "microphone" : "none";
 }
+
+/** What the next answers of a call know depends on it. */
+export function affectsContext(patch: LiveAssistantSettingsPatch) {
+  return patch.answer || patch.ownSpeech !== undefined;
+}

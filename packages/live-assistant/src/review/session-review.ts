@@ -13,7 +13,8 @@ import {
   type LiveSessionRecord,
 } from "@nestor/contracts";
 import { isoAt, type LiveServices } from "../live-services";
-import type { createMeetingSummaries } from "./meeting-summaries";
+import type { SessionController } from "../session/session-controller";
+import type { afterCall } from "./after-call";
 import { exportSession } from "./session-export";
 
 /** Past calls: list, read, annotate, export and delete. */
@@ -33,9 +34,7 @@ export interface SessionReview {
 export function createSessionReview(
   services: LiveServices,
   deps: {
-    openSessionId: () => string | null;
-    /** The running call changes what its answers know as well. */
-    linkOpen: (jobId: number | null) => void;
+    session: Pick<SessionController, "current" | "link">;
     resolveJob:
       | ((
           id: number,
@@ -43,7 +42,7 @@ export function createSessionReview(
         ) => { job: NonNullable<LiveSession["job"]> })
       | undefined;
   },
-  summaries: ReturnType<typeof createMeetingSummaries>,
+  written: ReturnType<typeof afterCall>,
 ): SessionReview {
   const record = (sessionId: string) => {
     const found = services.store.readRecord(sessionId);
@@ -59,15 +58,18 @@ export function createSessionReview(
       return services.store.overview(month.toISOString(), now);
     },
     listSessions: (query) => services.store.listSessions(query),
-    getSession: summaries.read,
-    summarize: summaries.start,
-    reviewAnswers() {
-      throw new Error("The review of answers is not built yet.");
+    getSession(sessionId) {
+      const found = services.store.readRecord(sessionId);
+      return found && written.shown(found);
     },
+    summarize: written.summarize,
+    reviewAnswers: written.review,
     linkJob(input) {
       const { sessionId, jobId } = LiveLinkJobSchema.parse(input);
       const session = services.store.getSession(sessionId);
-      if (sessionId === deps.openSessionId()) return deps.linkOpen(jobId);
+      // The running call changes what its answers know as well.
+      if (sessionId === deps.session.current()?.id)
+        return deps.session.link(jobId);
       if (!session) throw new Error("That call no longer exists.");
       const job = jobId ? deps.resolveJob?.(jobId, false).job : undefined;
       if (jobId && !job) throw new Error("Job Finder is unavailable.");
@@ -89,9 +91,9 @@ export function createSessionReview(
       return exportSession(record(parsed.sessionId), parsed.format);
     },
     deleteSession(sessionId) {
-      if (sessionId === deps.openSessionId())
+      if (sessionId === deps.session.current()?.id)
         throw new Error("End the call before deleting it.");
-      summaries.cancel(sessionId);
+      written.cancel(sessionId);
       services.store.deleteSession(sessionId);
       services.emit({ type: "history" });
     },

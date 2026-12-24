@@ -8,19 +8,19 @@ import type { LiveAssistant } from "../live-assistant";
 import type { LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import type { interviewCoach } from "./call-coach";
-import type { createMeetingSummaries } from "../review/meeting-summaries";
+import type { afterCall } from "../review/after-call";
 import type { callPipelines } from "../call-pipelines";
 export function coaching({
   services,
   session,
   coach,
-  summaries,
+  written,
   pipelines,
 }: {
   services: LiveServices;
   session: SessionController;
   coach: ReturnType<typeof interviewCoach>;
-  summaries: ReturnType<typeof createMeetingSummaries>;
+  written: ReturnType<typeof afterCall>;
   pipelines: ReturnType<typeof callPipelines>;
 }): Pick<
   LiveAssistant,
@@ -70,7 +70,7 @@ export function coaching({
     editSpeaker(input) {
       const edit = LiveSpeakerEditSchema.parse(input);
       interviews.editSpeaker(edit);
-      summaries.cancel(edit.sessionId);
+      written.speakerChanged(edit.sessionId);
       if (session.current()?.id === edit.sessionId)
         session.context.compaction?.invalidateSpeaker();
       services.emit({ type: "speaker-edit", edit });

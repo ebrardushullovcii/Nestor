@@ -159,7 +159,12 @@ export function createLiveAssistantStore(
   const interviews = interviewReview(database);
   const getSession = lookupSession(q.getSession);
   const prep = prepChat(database);
-  const reviews = callReviews(database);
+  const saved = callReviews(database);
+  const reviews: typeof saved = {
+    ...saved,
+    // Minutes of work, so it waits for a busy file like the call does.
+    save: (...review) => writes.write(() => saved.save(...review)),
+  };
   const pictures = callPictures(database);
   return {
     interviews,

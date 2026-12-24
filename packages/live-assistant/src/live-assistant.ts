@@ -41,10 +41,13 @@ import {
   type SessionController,
 } from "./session/session-controller";
 import { createInterviewPrep } from "./prep/call-prep";
-import { createMeetingSummaries } from "./review/meeting-summaries";
+import { afterCall } from "./review/after-call";
 
 import type { ScreenshotFrom } from "./answering/screenshot-action";
-import { applySettingsPatch } from "./settings/apply-settings-patch";
+import {
+  affectsContext,
+  applySettingsPatch,
+} from "./settings/apply-settings-patch";
 
 /** The Live Assistant core: one call at a time, every change sent as an event. */
 export interface LiveAssistant
@@ -136,7 +139,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   const prep = createInterviewPrep(services, routes, resolveJob);
   const source = { resolveJob, prep };
   const session = createSessionController(services, routes, source);
-  const summaries = createMeetingSummaries(services, routes);
+  const written = afterCall(services, routes, resolveJob);
   const coach = interviewCoach(services, routes, resolveJob);
   const pipelines = callPipelines(services, session, routes);
   const status = () => ({ ...routes.status(), hotkeyConflicts });
@@ -147,11 +150,9 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
     prep.clear();
     return session.end(status);
   };
-  const openSessionId = () => session.current()?.id ?? null;
-  const reviewed = { openSessionId, linkOpen: session.link, resolveJob };
   return {
-    ...coaching({ services, session, coach, summaries, pipelines }),
-    ...createSessionReview(services, reviewed, summaries),
+    ...coaching({ services, session, coach, written, pipelines }),
+    ...createSessionReview(services, { session, resolveJob }, written),
     updateDraft(next) {
       if (next.sessionId !== session.current()?.id) return;
       draft = next;
@@ -192,16 +193,15 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       emitStatus();
     },
     setSources: (patch) => session.context.setSources(patch),
-    endSession: endCall(session, pipelines, () => {
+    endSession: endCall(session, pipelines, (id) => {
       stopCall("ended");
-      // Which calls, and the review beside it, are decided in one place.
-      return settings.afterCall === "every" ? summaries.start : undefined;
+      written.ended(id);
     }),
     ...callActions(pipelines, { services, session }, deps),
     shutdown() {
       stopCall("interrupted");
       coach.cancel();
-      summaries.shutdown();
+      written.shutdown();
       listeners.clear();
       deps.store.close();
     },
@@ -211,7 +211,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
 function endCall(
   session: SessionController,
   pipelines: ReturnType<typeof callPipelines>,
-  stop: () => ((id: string) => void) | undefined,
+  stop: (id: string) => void,
 ): LiveAssistant["endSession"] {
   return async (finishCapture) => {
     const id = session.current()?.id;
@@ -224,12 +224,8 @@ function endCall(
       session.context.compaction?.pause(session.current()?.status !== "active");
       throw error;
     }
-    if (session.current()?.id === id) stop()?.(id);
+    if (session.current()?.id === id) stop(id);
   };
-}
-
-function affectsContext(patch: LiveAssistantSettingsPatch) {
-  return patch.answer || patch.ownSpeech !== undefined;
 }
 
 function subscribeTo(
