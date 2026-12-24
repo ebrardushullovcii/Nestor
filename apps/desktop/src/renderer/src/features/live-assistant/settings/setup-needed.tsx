@@ -17,8 +17,11 @@ interface Needed {
   sound: ReturnType<typeof soundAccess>;
   /** Nothing keeps the microphone out. */
   microphone: boolean;
-  /** Why no AI answers: no company has a key, or its model isn't chosen. */
-  unanswered: "key" | "model" | null;
+  /**
+   * Why no AI answers: no company has a key, its model isn't chosen, or the
+   * tool a development build uses instead can't.
+   */
+  unanswered: "key" | "model" | "tool" | null;
 }
 
 /** What is missing for that type of call, or null. */
@@ -30,6 +33,7 @@ export function useSetupNeeded(interview?: LiveInterview): Needed | null {
     useLiveValue(({ status, session }) => {
       const route = answerRoute(status, interview ?? session?.interview);
       if (route.ready) return null;
+      if (route.local) return "tool";
       return route.detail === LIVE_NO_MODEL ? "model" : "key";
     }) ?? null;
   return deaf || sound || unanswered
@@ -52,7 +56,7 @@ export function startLabel(needed: Needed | null) {
   return "Start without answers";
 }
 
-type Step = "sound" | "speech" | "key" | "model";
+type Step = "sound" | "speech" | "key" | "model" | "tool";
 
 /**
  * What is left to do, the next one first. The sound leads, because a Mac wants
@@ -72,12 +76,14 @@ const LATER: Record<Step, string> = {
   speech: "download the speech model",
   key: "set up an AI",
   model: "choose a model",
+  tool: "check the AI in settings",
 };
 
 const WHY: Record<Exclude<Step, "sound">, string> = {
   speech: "Nestor can’t hear calls until its speech model is downloaded.",
   key: "Nestor can’t answer in calls until you set up an AI.",
   model: LIVE_NO_MODEL,
+  tool: "The AI chosen in settings can’t answer yet.",
 };
 const whyOf = (step: Step, sound: Needed["sound"]) => {
   if (step !== "sound") return WHY[step];
@@ -99,13 +105,19 @@ export function useDownloadInNotice() {
   return running || stepsOf(needed, false)[0] === "speech";
 }
 
+const STEP_BUTTON = {
+  key: "Set up an AI",
+  model: "Choose a model",
+  tool: "Open settings",
+};
+
 /** The way to do one step. */
 function StepButton(
   props: Ask & { step: Step; sound: Needed["sound"]; calling: boolean },
 ) {
   const { step, sound, calling, ask } = props;
   // In a call the filled button belongs to the question. Without an AI none has one.
-  const lead = !calling || step === "key" || step === "model";
+  const lead = !calling || (step !== "sound" && step !== "speech");
   const openSettings = useOpenSettings();
   // The list sets the model for everything, not one that only technical calls have.
   const own = useLiveValue((view) => view.status.answer.ready);
@@ -125,9 +137,9 @@ function StepButton(
     <Button
       size="sm"
       variant={lead ? "primary" : "soft"}
-      onClick={step === "model" ? () => openSettings("model") : openKeyWindow}
+      onClick={step === "key" ? openKeyWindow : () => openSettings("model")}
     >
-      {step === "model" ? "Choose a model" : "Set up an AI"}
+      {STEP_BUTTON[step]}
     </Button>
   );
 }

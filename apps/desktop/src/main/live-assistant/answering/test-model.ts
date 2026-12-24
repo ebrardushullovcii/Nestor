@@ -1,6 +1,8 @@
 import type { LiveAssistantSettings, LiveModelTask } from "@nestor/contracts";
 import { nativeImage } from "electron";
 import { randomInt, randomUUID } from "node:crypto";
+import type { LiveAnswerModel } from "@nestor/ai-providers";
+import type { LiveRoute } from "@nestor/live-assistant";
 import { buildAnswerRoute } from "./answer-route";
 
 /** Random order prevents a text-only reply from routinely passing the image check. */
@@ -31,16 +33,26 @@ function stripes() {
   };
 }
 
-export async function testModel(
+export function testModel(
   task: LiveModelTask,
-  answer: LiveAssistantSettings["answer"],
+  { answer, developer }: Pick<LiveAssistantSettings, "answer" | "developer">,
 ) {
-  const route = buildAnswerRoute(
-    task === "chat" ? answer : (answer[task] ?? answer),
-  );
+  const route = buildAnswerRoute({
+    model: task === "chat" ? answer : (answer[task] ?? answer),
+    stage: task === "summary" ? "afterCall" : "live",
+    developer,
+  });
+  return askShortly(route, { picture: task === "vision", seconds: 30 });
+}
+
+/** One short generated question, to see whether it answers. */
+export async function askShortly(
+  route: LiveRoute<LiveAnswerModel>,
+  { picture = false, seconds }: { picture?: boolean; seconds: number },
+) {
   if (!route.ok) throw new Error(route.detail);
-  const image = task === "vision" ? stripes() : null;
-  const signal = AbortSignal.timeout(30000);
+  const image = picture ? stripes() : null;
+  const signal = AbortSignal.timeout(seconds * 1000);
   const started = performance.now();
   let firstTextMs: number | null = null;
   const reply = await route.value
@@ -65,7 +77,7 @@ export async function testModel(
     })
     .catch((error: unknown) => {
       if (signal.aborted)
-        throw new Error("No response within 30 seconds. Try again.");
+        throw new Error(`No response within ${seconds} seconds. Try again.`);
       throw error;
     });
   if (!reply.trim()) throw new Error("The model returned an empty response.");

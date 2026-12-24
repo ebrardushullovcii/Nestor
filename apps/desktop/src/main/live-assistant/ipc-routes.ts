@@ -84,10 +84,7 @@ const HANDLERS: Record<Routed, Handler> = {
   ...pictureRoutes,
   ...developerRoutes,
   testModel: (host, input) =>
-    testModel(
-      LiveModelTaskSchema.parse(input),
-      host.core.getState().settings.answer,
-    ),
+    testModel(LiveModelTaskSchema.parse(input), host.core.getState().settings),
   ...providerRoutes,
   testHotkeys: (host) => host.testHotkeys(),
   checkHotkeys: (host) => host.armHotkeys(),

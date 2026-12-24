@@ -5,7 +5,8 @@ import type { LaunchSpeech } from "./transcription/engine-run";
 import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
-  LiveLocalModel,
+  LiveDeveloperRoute,
+  LiveDeveloperSettings,
   LiveModelTask,
   LiveModelSettings,
 } from "@nestor/contracts";
@@ -16,11 +17,16 @@ export type LiveRoute<T> =
       readonly ok: true;
       readonly value: T;
       readonly label: string;
-      readonly local?: LiveLocalModel;
+      readonly local?: LiveDeveloperRoute;
       /** The company and key it asks with, only to notice another. Never leaves main. */
       readonly access?: string;
     }
-  | { readonly ok: false; readonly label: string; readonly detail: string };
+  | {
+      readonly ok: false;
+      readonly label: string;
+      readonly detail: string;
+      readonly local?: LiveDeveloperRoute;
+    };
 
 /** What the recognizer has of the current phrase. */
 export interface Heard {
@@ -36,17 +42,28 @@ export interface StreamingEngine {
   launch: LaunchSpeech;
 }
 
+/** What a model is wanted for. Practice has no model of its own to choose. */
+type LiveAnswerTask = LiveModelTask | "practice";
+
+export interface LiveAnswerChoice {
+  /** The one chosen under AI model for that task. */
+  readonly model: LiveModelSettings;
+  /** A development build can have another tool answer at each of these. */
+  readonly stage: "live" | "afterCall";
+  readonly developer: LiveDeveloperSettings;
+}
+
 export interface LiveRouteFactories {
   readonly transcription: (
     settings: LiveAssistantSettings,
   ) => LiveRoute<StreamingEngine>;
-  readonly answer: (settings: LiveModelSettings) => LiveRoute<LiveAnswerModel>;
+  readonly answer: (choice: LiveAnswerChoice) => LiveRoute<LiveAnswerModel>;
 }
 
 /** Rebuilt on configuration changes outside popup preferences; read on every chunk and question. */
 export interface LiveRoutes {
   readonly engine: () => StreamingEngine | null;
-  readonly model: (task?: LiveModelTask) => LiveAnswerModel | null;
+  readonly model: (task?: LiveAnswerTask) => LiveAnswerModel | null;
   readonly status: (
     task?: LiveModelTask,
   ) => Omit<LiveAssistantStatus, "hotkeyConflicts">;
@@ -54,14 +71,12 @@ export interface LiveRoutes {
 }
 
 function describe<T>(route: LiveRoute<T>) {
-  return route.ok
-    ? {
-        ready: true,
-        label: route.label,
-        detail: null,
-        ...(route.local ? { local: route.local } : {}),
-      }
-    : { ready: false, label: route.label, detail: route.detail };
+  return {
+    ready: route.ok,
+    label: route.label,
+    detail: route.ok ? null : route.detail,
+    ...(route.local ? { local: route.local } : {}),
+  };
 }
 
 type Call = () => Pick<SessionController, "current" | "epoch">;
@@ -86,13 +101,22 @@ function answerRoutes(
   factories: LiveRouteFactories,
   settings: LiveAssistantSettings,
 ) {
-  const chat = factories.answer(settings.answer);
+  const { answer, developer } = settings;
+  const build = (model: LiveModelSettings, stage: LiveAnswerChoice["stage"]) =>
+    factories.answer({ model, stage, developer });
+  const chat = build(answer, "live");
+  const afterCall =
+    developer.afterCall === developer.live ? chat : build(answer, "afterCall");
   const overrides: NonNullable<LiveAssistantStatus["overrides"]> = {};
   const route = (task: Exclude<LiveModelTask, "chat">) => {
-    const selected = settings.answer[task];
-    if (!selected) return chat;
-    const result = factories.answer(selected);
-    overrides[task] = describe(result);
+    const later = task === "summary";
+    const selected = answer[task];
+    const result = selected
+      ? build(selected, later ? "afterCall" : "live")
+      : later
+        ? afterCall
+        : chat;
+    if (result !== chat) overrides[task] = describe(result);
     return result;
   };
   const models = {
@@ -101,6 +125,7 @@ function answerRoutes(
     vision: route("vision"),
     compaction: route("compaction"),
     summary: route("summary"),
+    practice: afterCall,
   };
   return { models, overrides };
 }

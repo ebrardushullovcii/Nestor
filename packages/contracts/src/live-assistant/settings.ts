@@ -6,7 +6,11 @@ import {
   AiReasoningEffortSchema,
   getAiProviderPreset,
 } from "../ai-settings";
-import { LiveDeveloperSettingsSchema } from "./developer";
+import {
+  LiveDeveloperSettingsSchema,
+  type LiveDeveloperModel,
+  type LiveDeveloperTool,
+} from "./developer";
 import { LiveKeepPicturesSchema } from "./pictures";
 
 /** What a hotkey (or a popup button) can do during a session. */
@@ -71,13 +75,6 @@ export const LiveModelSettingsSchema = z.object({
 });
 export type LiveModelSettings = z.infer<typeof LiveModelSettingsSchema>;
 
-/** Development only: the model and effort the local proxy override runs. */
-export const LiveLocalModelSchema = LiveModelSettingsSchema.pick({
-  model: true,
-  reasoningEffort: true,
-}).required();
-export type LiveLocalModel = z.infer<typeof LiveLocalModelSchema>;
-
 /** A model the person can switch answers to, from the models.dev catalog or their custom endpoint. */
 export interface LiveModelChoice {
   readonly providerId: LiveModelSettings["providerId"];
@@ -95,6 +92,10 @@ export interface LiveModelChoice {
   readonly contextWindowTokens: number;
   /** Thinks before answering, so a reasoning effort applies. Unknown models count as yes. */
   readonly reasoning: boolean;
+  /** Development only: the tool it answers through instead of a provider. */
+  readonly tool?: LiveDeveloperTool;
+  /** Development only: the efforts that tool accepts. */
+  readonly efforts?: LiveDeveloperModel["efforts"];
 }
 
 /** One AI provider in the Providers list: whether a key is saved for it. */

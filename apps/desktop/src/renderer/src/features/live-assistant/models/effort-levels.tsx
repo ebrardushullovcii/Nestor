@@ -1,11 +1,11 @@
 import { HintTip } from "@renderer/components/ui/tooltip";
-import type { AiReasoningEffort } from "@nestor/contracts";
+import type { AiReasoningEffort, LiveModelChoice } from "@nestor/contracts";
 import { Check } from "lucide-react";
 import {
   ToggleGroup,
   ToggleGroupItem,
 } from "@renderer/components/ui/toggle-group";
-import { EFFORT_LEVELS } from "./model-choices";
+import { EFFORT_LEVELS, effortLevels } from "./model-choices";
 
 /**
  * How hard the chosen model thinks, beside the list as in T3 Code; in a
@@ -15,6 +15,8 @@ export function EffortLevels(props: {
   /** Null while none is chosen. */
   model: string | null;
   reasoning: boolean;
+  /** Those it accepts, when only some are known to work. */
+  accepted: LiveModelChoice["efforts"];
   value: AiReasoningEffort;
   pick: (value: AiReasoningEffort) => void;
 }) {
@@ -46,7 +48,7 @@ export function EffortLevels(props: {
           onValueChange={pick}
           className="grid w-full grid-cols-[repeat(3,auto)] items-stretch overflow-y-auto overscroll-contain p-1 @min-[28rem]:flex @min-[28rem]:flex-col"
         >
-          {EFFORT_LEVELS.map((level) => (
+          {effortLevels(props.accepted).map((level) => (
             <ToggleGroupItem
               key={level.value}
               value={level.value}

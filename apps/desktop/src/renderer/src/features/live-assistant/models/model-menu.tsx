@@ -45,6 +45,11 @@ const savedChoice = (
       item.providerId === current.providerId && item.model === current.model,
   );
 
+const effortsOf = (saved: LiveModelChoice | undefined) => ({
+  reasoning: saved?.reasoning ?? true,
+  accepted: saved?.efforts,
+});
+
 /** The saved model when the provider no longer serves it, and what to use instead. */
 function retired(
   current: LiveModelSettings,
@@ -149,7 +154,7 @@ export function ModelMenu(props: Props) {
   };
   const saved = savedChoice(current, choices);
   const label = ready ? modelLabel(current.model, choices) : "Choose a model";
-  const reasoning = saved?.reasoning ?? true;
+  const efforts = effortsOf(saved);
   const notice = retired(current, choices);
   const addProvider = () => {
     props.setOpen(false);
@@ -162,7 +167,7 @@ export function ModelMenu(props: Props) {
       ) : (
         <Trigger
           label={label}
-          effort={ready && reasoning ? current.reasoningEffort : null}
+          effort={ready && efforts.reasoning ? current.reasoningEffort : null}
           note={notice?.note}
         />
       )}
@@ -205,7 +210,7 @@ export function ModelMenu(props: Props) {
             />
             <EffortLevels
               model={ready ? label : null}
-              reasoning={reasoning}
+              {...efforts}
               value={current.reasoningEffort}
               pick={(level) => void chooseEffort(level)}
             />

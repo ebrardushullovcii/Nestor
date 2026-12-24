@@ -23,7 +23,7 @@ export function interviewCoach(
     data: object,
     kind: "practice" | "summary",
   ) {
-    const model = routes.model(kind === "practice" ? "chat" : "summary");
+    const model = routes.model(kind);
     if (!model) throw new Error("Connect an AI model first.");
     cancel();
     const controller = new AbortController();

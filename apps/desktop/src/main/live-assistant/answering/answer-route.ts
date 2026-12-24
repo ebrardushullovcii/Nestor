@@ -1,26 +1,26 @@
-import { cliProxyRoute } from "./cli-proxy-route";
+import { developerRoute } from "./developer-route";
 import { connectedCompanies } from "./model-choices";
 import { modelConnection } from "./model-connection";
 import {
   createLiveAnswerModel,
-  createLocalCliAnswerModel,
   type LiveAnswerModel,
 } from "@nestor/ai-providers";
 import {
   getAiProviderPreset,
   LIVE_NO_AI,
   LIVE_NO_MODEL,
-  type LiveModelSettings,
 } from "@nestor/contracts";
-import type { LiveRoute } from "@nestor/live-assistant";
+import type { LiveAnswerChoice, LiveRoute } from "@nestor/live-assistant";
 import { resolveAiProviderCredential } from "../../services/ai-provider-control";
 
 /** Live Assistant's own model and effort, connected as `modelConnection` decides. */
 export function buildAnswerRoute(
-  answer: LiveModelSettings,
+  choice: LiveAnswerChoice,
 ): LiveRoute<LiveAnswerModel> {
-  if (import.meta.env.DEV && process.env.NESTOR_LIVE_LOCAL_CLI)
-    return localOverride(process.env.NESTOR_LIVE_LOCAL_CLI);
+  // Whatever its settings file holds, a build for people asks the provider.
+  const developer = import.meta.env.DEV ? developerRoute(choice) : null;
+  if (developer) return developer;
+  const answer = choice.model;
   const label = `${answer.model} (${answer.reasoningEffort})`;
   const connection = modelConnection(answer);
   const { endpoint, apiMode } = connection;
@@ -60,16 +60,4 @@ export function buildAnswerRoute(
       reasoning: connection.reasoning,
     }),
   };
-}
-
-function localOverride(tool: string): LiveRoute<LiveAnswerModel> {
-  if (tool === "cliproxy") return cliProxyRoute(process.env);
-  if (tool !== "codex" && tool !== "claude")
-    return {
-      ok: false,
-      label: "Local CLI",
-      detail: "Choose codex, claude or cliproxy for the local CLI override.",
-    };
-  const value = createLocalCliAnswerModel(tool);
-  return { ok: true, label: "Local CLI · " + value.model, value };
 }

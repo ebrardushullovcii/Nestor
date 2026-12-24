@@ -3,7 +3,6 @@ import {
   AiProviderPresetIdSchema,
   getAiProviderPreset,
   LiveConnectProviderSchema,
-  LiveLocalModelSchema,
   type AiProviderPresetId,
   type LiveAssistantSettingsPatch,
   type LiveProviderStatus,
@@ -16,7 +15,6 @@ import {
   saveAiProviderApiKey,
 } from "../../services/ai-provider-control";
 import type { LiveAssistant } from "@nestor/live-assistant";
-import { chooseProxyModel } from "./cli-proxy-route";
 import { liveModelChoices } from "./model-choices";
 
 /** A custom endpoint also needs its address, so it is set up in Job Finder settings › AI behavior. */
@@ -107,6 +105,9 @@ async function connect(core: Core, input: unknown) {
     saveAiProviderApiKey({ providerId: id, apiKey });
   }
   chooseCompany(core, id, !apiKey);
+  // In a development build another tool may be answering instead.
+  if (!apiKey && core.getState().status.answer.local)
+    core.updateSettings({ developer: { live: "provider" } });
   return liveProviders();
 }
 
@@ -125,16 +126,9 @@ async function openKeyPage(input: unknown) {
 /** The Providers list's IPC handlers; keys never travel back to a window. */
 /** The models you can pick and the providers whose keys unlock them. */
 export const providerRoutes = {
-  listModels: () => liveModelChoices(),
+  listModels: ({ core }: { core: Core }) =>
+    liveModelChoices(core.getState().settings.developer),
   listProviders: () => liveProviders(),
-  chooseLocalModel: (
-    { core }: { core: Pick<LiveAssistant, "updateSettings"> },
-    input: unknown,
-  ) => {
-    chooseProxyModel(LiveLocalModelSchema.parse(input));
-    // An empty update rebuilds the routes and saves nothing new.
-    core.updateSettings({});
-  },
   connectProvider: ({ core }: { core: Core }, input: unknown) =>
     connect(core, input),
   disconnectProvider: (_host: unknown, input: unknown) => disconnect(input),

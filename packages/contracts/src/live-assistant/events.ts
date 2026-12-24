@@ -1,4 +1,5 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
+import type { LiveDeveloperRoute } from "./developer";
 import type { LiveHotkeyConflict } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
 import type { LiveImageInput } from "./attachments";
@@ -6,11 +7,7 @@ import type { LiveAnswerDraft } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
 import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";
-import type {
-  LiveAssistantSettings,
-  LiveLocalModel,
-  LiveModelTask,
-} from "./settings";
+import type { LiveAssistantSettings, LiveModelTask } from "./settings";
 import type {
   LiveSession,
   LiveSpeaker,
@@ -29,8 +26,8 @@ export interface LiveAssistantStatus {
     ready: boolean;
     label: string;
     detail: string | null;
-    /** Development only: the local proxy's model answers instead of the saved one. */
-    local?: LiveLocalModel;
+    /** Development only: the tool and model that answer instead of the provider. */
+    local?: LiveDeveloperRoute;
   };
   readonly overrides?: Partial<
     Record<Exclude<LiveModelTask, "chat">, LiveAssistantStatus["answer"]>

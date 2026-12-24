@@ -3,10 +3,30 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, test, vi } from "vitest";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createLocalCliAnswerModel } from "./local-cli";
 
-vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
+// Codex is asked which tools it has before each question.
+vi.mock("node:child_process", () => ({
+  spawn: vi.fn(),
+  execFile: vi.fn(
+    (
+      _file: string,
+      _args: string[],
+      _options: object,
+      done: (error: null, out: string, err: string) => void,
+    ) => done(null, "apps  stable  true\nshell_tool  stable  true\n", ""),
+  ),
+}));
+const model = (
+  tool: "claude" | "codex",
+  choice = { model: "haiku", reasoningEffort: "low" },
+) =>
+  createLocalCliAnswerModel(
+    { tool, file: "/tools/" + tool, before: [] },
+    choice,
+  );
+const argsOf = () => vi.mocked(spawn).mock.calls[0]![1];
 afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
@@ -14,10 +34,12 @@ afterEach(() => {
 
 function harness(lines: unknown[], code = 0) {
   const stdin = new PassThrough(),
-    stdout = new PassThrough();
+    stdout = new PassThrough(),
+    stderr = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
     stdin,
     stdout,
+    stderr,
     kill: vi.fn(),
   });
   child.kill.mockImplementation(() => {
@@ -65,9 +87,7 @@ test("Claude streams only visible text and never exposes the API key or prompt i
     },
     { type: "result", result: "Hello" },
   ]);
-  expect(await createLocalCliAnswerModel("claude").answer(request)).toBe(
-    "Hello",
-  );
+  expect(await model("claude").answer(request)).toBe("Hello");
   expect(onText.mock.calls).toEqual([["Hello", false]]);
   expect(body()).toContain("private question");
   expect(JSON.stringify(vi.mocked(spawn).mock.calls)).not.toMatch(
@@ -79,18 +99,26 @@ test("Codex only shows the completed message", async () => {
     { type: "item.completed", item: { type: "reasoning", text: "internal" } },
     { type: "item.completed", item: { type: "agent_message", text: "Yes" } },
   ]);
-  expect(await createLocalCliAnswerModel("codex").answer(request)).toBe("Yes");
+  expect(await model("codex").answer(request)).toBe("Yes");
   expect(onText.mock.calls).toEqual([["Yes", false]]);
 });
 test("failed and pre-cancelled requests never fall back to another provider", async () => {
   const { request, ac } = harness(
-    [{ type: "result", is_error: true, result: "error" }],
+    [
+      {
+        type: "result",
+        is_error: true,
+        result: "Not logged in · Please run /login",
+      },
+    ],
     1,
   );
-  const model = createLocalCliAnswerModel("claude");
-  await expect(model.answer(request)).rejects.toThrow("signed in");
+  const claude = model("claude");
+  await expect(claude.answer(request)).rejects.toThrow(
+    "Claude Code is signed out",
+  );
   ac.abort();
-  await expect(model.answer(request)).rejects.toThrow();
+  await expect(claude.answer(request)).rejects.toThrow();
   expect(spawn).toHaveBeenCalledOnce();
 });
 
@@ -106,9 +134,9 @@ const messages = [
 
 test("Claude sends ordered image blocks through stdin without filenames or duplicate bytes", async () => {
   const { request, body } = harness([{ type: "result", result: "Six" }]);
-  await expect(
-    createLocalCliAnswerModel("claude").answer({ ...request, messages }),
-  ).resolves.toBe("Six");
+  await expect(model("claude").answer({ ...request, messages })).resolves.toBe(
+    "Six",
+  );
   expect(vi.mocked(spawn).mock.calls[0]?.[1]).toContain("--input-format");
   expect(JSON.parse(body())).toEqual({
     type: "user",
@@ -164,14 +192,14 @@ test.each(["done", "error", "abort"])(
       }
       if (outcome === "abort") ac.abort();
     });
-    const result = createLocalCliAnswerModel("codex").answer({
+    const result = model("codex").answer({
       ...request,
       messages,
     });
     if (outcome === "done") await expect(result).resolves.toBe("Six");
     else
       await expect(result).rejects.toThrow(
-        outcome === "error" ? /images/ : /abort/i,
+        outcome === "error" ? /pictures/ : /abort/i,
       );
     expect(files).toEqual(images.map((image) => Buffer.from(image.bytes)));
     if (process.platform !== "win32")
@@ -186,3 +214,46 @@ test.each(["done", "error", "abort"])(
     expect(spawn).toHaveBeenCalledOnce();
   },
 );
+
+test("a typed model stays one argument, and Codex runs without the tools it has", async () => {
+  const { request } = harness([
+    { type: "item.completed", item: { type: "agent_message", text: "Yes" } },
+  ]);
+  await model("codex", {
+    model: "--sandbox danger-full-access",
+    reasoningEffort: "high",
+  }).answer(request);
+  const args = argsOf();
+  expect(args).toContain("--model=--sandbox danger-full-access");
+  expect(args[args.indexOf("--sandbox") + 1]).toBe("read-only");
+  expect(args).toContain('model_reasoning_effort="high"');
+  expect(args.filter((_, i) => args[i - 1] === "--disable")).toEqual([
+    "shell_tool",
+    "apps",
+  ]);
+  expect(vi.mocked(execFile).mock.calls[0]![1]).toEqual(["features", "list"]);
+});
+test("the tool’s own default names no model, and an effort it lacks becomes low", async () => {
+  const { request } = harness([{ type: "result", result: "Yes" }]);
+  await model("claude", { model: "default", reasoningEffort: "none" }).answer(
+    request,
+  );
+  const args = argsOf();
+  expect(args.join(" ")).not.toContain("--model");
+  expect(args[args.indexOf("--effort") + 1]).toBe("low");
+  expect(args[args.indexOf("--tools") + 1]).toBe("");
+});
+test("only listed variables reach the tool, and its own folder comes first in PATH", async () => {
+  for (const name of [
+    "NESTOR_AI_API_KEY",
+    "NESTOR_LIVE_CLIPROXY_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+  ])
+    vi.stubEnv(name, "test-secret");
+  const { request } = harness([{ type: "result", result: "Yes" }]);
+  await model("claude").answer(request);
+  const env = vi.mocked(spawn).mock.calls[0]![2].env!;
+  expect(JSON.stringify(env)).not.toContain("test-secret");
+  expect(env.PATH!.split(path.delimiter)[0]).toBe("/tools");
+});
