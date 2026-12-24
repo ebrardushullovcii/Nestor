@@ -10,6 +10,8 @@ export interface MeetingTarget {
   readonly appName?: string;
   /** Windows only: stays above other windows, like picture-in-picture. */
   readonly floating?: boolean;
+  /** Listed for its title only: it can't be pictured while it is minimized. */
+  readonly hidden?: boolean;
 }
 
 /** Why the helper can't use the window. The native sides use the same words and exit codes. */
@@ -113,7 +115,7 @@ export async function meetingWindows(binary: string, passive = false) {
   );
   if (!Array.isArray(data)) throw new Error("Unable to list windows.");
   return data.filter(isTarget).map(
-    ({ id, pid, title, appId, appName, floating }): MeetingTarget => ({
+    ({ id, pid, title, appId, appName, floating, hidden }): MeetingTarget => ({
       id,
       pid,
       title,
@@ -125,6 +127,7 @@ export async function meetingWindows(binary: string, passive = false) {
         ? { appName }
         : {}),
       ...(floating === true ? { floating } : {}),
+      ...(hidden === true ? { hidden } : {}),
     }),
   );
 }
@@ -322,7 +325,7 @@ function runHelper(
       if (data.error === "closed") stop();
       receive(data);
       // Look less often while there is nothing to read.
-      if (!closed) timer = setTimeout(tick, data.error ? 2000 : 850);
+      if (!closed) timer = setTimeout(tick, data.error ? 1500 : 850);
     } catch {
       failed();
     }

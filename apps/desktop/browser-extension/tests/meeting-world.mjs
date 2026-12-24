@@ -133,7 +133,7 @@ export const shownIn = ({ bytes }) =>
  *   `streamFails`: only the pictures that a click on the icon allows. `left`: a page after the call.
  *   `out`: its address is a meeting's, but they left the call or didn't join yet.
  *   `over`: like `out`, and the browser saw them leave, so it names the tab no more.
- * windows: { id, pid, title, name, problem, appName }  `name` is what its picture shows.
+ * windows: { id, pid, title, name, problem, hidden, appName }  `name` is what its picture shows.
  */
 export class World {
   tabs = [];
@@ -158,13 +158,14 @@ export class World {
     if (!passive && !this.permission) throw new Problem("permission");
     return this.windows
       .filter(({ closed }) => !closed)
-      .map(({ id, pid, title, appId, appName, floating }) => ({
+      .map(({ id, pid, title, appId, appName, floating, hidden }) => ({
         id,
         pid,
         title,
         ...(appId ? { appId } : {}),
         ...(appName ? { appName } : {}),
         ...(floating ? { floating } : {}),
+        ...(hidden ? { hidden } : {}),
       }));
   }
   problemOf(target) {
@@ -192,7 +193,7 @@ export class World {
       timer =
         problem === "closed"
           ? undefined
-          : setTimeout(tick, problem ? 2000 : 850);
+          : setTimeout(tick, problem ? 1500 : 850);
     };
     timer = setTimeout(tick, 100);
     return () => clearTimeout(timer);

@@ -132,8 +132,8 @@ function questionHints(input: AnswerPromptInput): string {
 }
 
 const LEFT_OFF: Partial<Record<LiveTurn["status"], string>> = {
-  cancelled:
-    "I stopped your last answer before it was finished. Don't assume I said it.\n\n",
+  cancelled: "I stopped your last answer early. Don't assume I said it.\n\n",
+  failed: "Your last answer broke off; above is its beginning.\n\n",
   streaming:
     "Your last answer is still being written beside this one; above is its beginning.\n\n",
 };

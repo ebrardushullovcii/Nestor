@@ -11,6 +11,7 @@ import { NoPicture } from "./meeting-words";
 import {
   around,
   inApp,
+  inSight,
   isShared,
   meetingsAmong,
   provider,
@@ -90,7 +91,7 @@ export class WindowList {
     return [
       ...tabs.map((tab) => tabRow(add({ tab }), tab)),
       ...windows
-        .filter((window) => every || !around(window, tabs))
+        .filter((window) => inSight(window) && (every || !around(window, tabs)))
         .map((window) => windowRow(add({ window }), window)),
     ].sort(windowOrder);
   }

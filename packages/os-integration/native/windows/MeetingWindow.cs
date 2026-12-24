@@ -19,6 +19,8 @@ class MeetingWindow {
         public string appName { get; set; }
         /// Stays above other windows, like a meeting's picture-in-picture.
         public bool floating { get; set; }
+        /// Listed for its title only: minimized.
+        public bool hidden { get; set; }
     }
     // Exit codes and watch errors share one list with packages/os-integration/src.
     class Unavailable : Exception {
@@ -42,15 +44,16 @@ class MeetingWindow {
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
-    static Target Read(IntPtr window) {
-        if (!IsWindowVisible(window) || IsIconic(window)) return null;
+    static Target Read(IntPtr window, bool minimized = false) {
+        bool hidden = IsIconic(window);
+        if (!IsWindowVisible(window) || (hidden && !minimized)) return null;
         uint pid;
         GetWindowThreadProcessId(window, out pid);
         var title = new StringBuilder(513);
         int size = GetWindowText(window, title, title.Capacity);
         if (size == 0 || size >= 512) return null;
         return new Target {
-            id = window.ToInt64(), pid = pid, title = title.ToString(),
+            id = window.ToInt64(), pid = pid, title = title.ToString(), hidden = hidden,
             floating = (GetWindowLong(window, -20) & 0x8) != 0 // WS_EX_TOPMOST
         };
     }
@@ -260,7 +263,7 @@ class MeetingWindow {
                 var apps = Nestor.CallAudio.AppSource.List(host).ToDictionary(app => app.Pid);
                 var list = new List<Target>();
                 EnumWindows(delegate(IntPtr handle, IntPtr data) {
-                    var item = Read(handle);
+                    var item = Read(handle, true);
                     if (item==null || item.pid==host || !Switchable(handle)) return true;
                     Nestor.CallAudio.AppSource app;
                     if (apps.TryGetValue((int)item.pid, out app)) {

@@ -17,7 +17,7 @@ import {
 import { hiddenWhile } from "../window-protection";
 import { meetingHelper } from "./meeting-helper";
 import { NoPicture } from "./meeting-words";
-import { inApp, isShared, provider } from "./window-details";
+import { inApp, inSight, isShared, provider } from "./window-details";
 
 const MAX_EDGE = 1920;
 
@@ -28,16 +28,18 @@ const picture = (name: string, bytes: Uint8Array): LiveImageInput => ({
 });
 
 /** The shared screen, while Teams shows it in a window beside the call's. */
-async function sharedBeside(target: MeetingTarget) {
+export async function sharedBeside(target: MeetingTarget) {
   if (provider(target) !== "Teams" || !inApp(target)) return;
-  const windows = await meetingWindows(meetingHelper(), true);
-  return windows.find((one) => one.pid === target.pid && isShared(one));
+  const windows = await meetingWindows(meetingHelper(), true).catch(() => []);
+  return windows.find(
+    (one) => one.pid === target.pid && isShared(one) && inSight(one),
+  );
 }
 
 /** A picture of the meeting's window, or why not. */
 export async function windowImage(target: MeetingTarget) {
   try {
-    const shared = await sharedBeside(target).catch(() => undefined);
+    const shared = await sharedBeside(target);
     const beside =
       shared &&
       (await meetingImage(meetingHelper(), shared).catch(() => undefined));

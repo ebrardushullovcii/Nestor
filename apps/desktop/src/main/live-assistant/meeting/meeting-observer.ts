@@ -8,10 +8,12 @@ import type {
 import type { MeetingLabels } from "@nestor/os-integration";
 import { meetingSignals, speakerSamples } from "./meeting-signals";
 
-/** What only a tab can tell. */
+/** What the meeting says beyond its labels. */
 export type TabLabels = MeetingLabels & {
   /** The only other person in the call. */
   other?: string;
+  /** The shared screen has a window of its own, whatever the call's says. */
+  shared?: boolean;
 };
 
 export interface MeetingListeners {
@@ -55,7 +57,8 @@ function speakerLabel(data: TabLabels, options: LiveTabSettings) {
   const name = explicit.speaker ?? caption;
   return {
     sharing:
-      !!(options.detectSharing || options.cropPresentation) && explicit.sharing,
+      !!(options.detectSharing || options.cropPresentation) &&
+      (explicit.sharing || !!data.shared),
     presenter: explicit.presenter,
     speaker: options.speakerNames && !mixed ? name : null,
     /** Who said it, when they say something now. */

@@ -14,6 +14,8 @@ const teamsTitle =
 const teamsPage =
   /^(?:meeting join|meet|calendar|chat|calls|activity|teams(?: and channels)?|files|onedrive|copilot|apps|community|communities|people|assignments|settings|search|approvals|planner|sharing control bar)$/i;
 
+export const inSight = ({ hidden }: MeetingTarget) => !hidden;
+
 /** Teams in English, so its pages can be told from calls: "Kalender" would pass for one. */
 const teamsInEnglish = ({ title }: MeetingTarget) => {
   const name = teamsTitle.exec(title)?.[1];
@@ -21,10 +23,10 @@ const teamsInEnglish = ({ title }: MeetingTarget) => {
     !!name && (teamsPage.test(name) || /\b(?:meeting|meet|call)\b/i.test(title))
   );
 };
-/** The windows that are a meeting. */
+/** The windows that are a meeting. A minimised one still tells Teams' language. */
 export function meetingsAmong(windows: readonly MeetingTarget[]) {
   const english = windows.some(teamsInEnglish);
-  return windows.filter((window) => {
+  return windows.filter(inSight).filter((window) => {
     const app = provider(window);
     return app === "Teams" ? english : !!app;
   });

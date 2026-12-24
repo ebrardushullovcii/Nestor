@@ -1,19 +1,17 @@
 import type { LiveMeetingDetails, LiveTabSettings } from "@nestor/contracts";
-import { watchMeeting, type MeetingTarget } from "@nestor/os-integration";
+import type { MeetingTarget } from "@nestor/os-integration";
 import type { OpenTab } from "./browser-line";
 import type { ConnectedTab } from "./call-link";
-import { meetingHelper } from "./meeting-helper";
 import type { TabLabels } from "./meeting-observer";
 import { MeetingShot } from "./meeting-shot";
 import { meetingTab, tabWorks } from "./meeting-tab";
 import { NoPicture, type Why } from "./meeting-words";
 import { windowImage } from "./screen-capture";
 import { friendlyName, provider, sameTab } from "./window-details";
+import { watchWindow } from "./window-watch";
 
 /** One bad picture soon after a test needs no other test. */
 const RECENT_MS = 5000;
-/** Not being able to read names or sharing isn't a reason to see nothing. */
-const outOfSight = ["hidden", "covered", "changed", "closed"];
 
 interface SourceEvents {
   /** Another meeting, lost, or seen or not. */
@@ -177,16 +175,11 @@ export class MeetingSource {
     this.tab?.configure(options);
     if (options.paused) return;
     if (target)
-      this.unwatch = watchMeeting(
-        meetingHelper(),
-        target,
-        (data) => {
-          const { error = "" } = data;
-          this.tell(outOfSight.includes(error) ? data.error : undefined);
-          this.events.read(data);
-        },
-        options,
-      );
+      this.unwatch = watchWindow(target, options, (look) => {
+        this.sharedOnly = look.sharedOnly;
+        this.tell(look.why);
+        this.events.read(look.data);
+      });
     void this.check();
   }
   /** The window or tab says whether it can be seen, before anyone asks. */

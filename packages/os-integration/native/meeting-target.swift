@@ -35,6 +35,8 @@ struct Target: Codable {
     let title: String
     var appId: String?
     var appName: String?
+    /// Listed for its title only: minimized, or on another desktop.
+    var hidden: Bool?
 
     // Zoom adds a time limit when a guest joins and removes it when they leave.
     // Other changes must still name the same meeting, so the selection cannot

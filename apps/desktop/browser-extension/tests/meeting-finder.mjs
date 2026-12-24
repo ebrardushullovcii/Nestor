@@ -553,6 +553,16 @@ const cases = {
     assert.equal(n.offer(), null);
     n.clock.restore();
   },
+  async "Teams: a call is found while the main window is minimised"() {
+    const its = { pid: 8, appName: "Microsoft Teams" };
+    const main = window("Chat | Microsoft Teams", { ...its, hidden: true });
+    const sync = window("Weekly sync | Microsoft Teams", its);
+    const n = await call(world({ windows: [main, sync] }));
+    assert.equal(n.offer()?.title, "Microsoft Teams");
+    await press(n);
+    await shows(n, sync.title);
+    n.clock.restore();
+  },
   async "Teams: a call in the browser's window is found"() {
     for (const browser of [
       " - Google Chrome",
@@ -607,6 +617,31 @@ const cases = {
     w.windows.unshift(shared);
     await n.clock.pass(1000);
     await shows(n, shared.title);
+    n.clock.restore();
+  },
+  async "Teams: the shared screen is seen while the call is minimised"() {
+    const its = { pid: 7, appName: "Microsoft Teams" };
+    const name = "Weekly sync | Microsoft Teams";
+    const main = window(name, its);
+    const shared = window("Shared content | " + name, its);
+    const w = world({ windows: [main, window("Chat | Microsoft Teams", its)] });
+    const n = await call(w);
+    await press(n);
+    Object.assign(main, { problem: "hidden", hidden: true });
+    await n.clock.pass(9000);
+    assert.match(n.said(), /minimized/);
+    w.windows.unshift(shared);
+    await n.clock.pass(9000);
+    await shows(n, shared.title);
+    assert.match(n.now().note, /sees only the shared screen/);
+    assert.ok(n.now().sharing, "something is shared");
+    w.windows = w.windows.filter((one) => one !== shared);
+    await n.clock.pass(9000);
+    assert.match(n.said(), /minimized/);
+    Object.assign(main, { problem: undefined, hidden: false });
+    await n.clock.pass(9000);
+    await shows(n, name);
+    assert.equal(n.now().note, undefined);
     n.clock.restore();
   },
   async "fault 4: a reason goes when it is no longer true"() {
