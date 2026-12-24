@@ -29,8 +29,8 @@ const atOwnAddress = ({ settings: { answer } }: LiveViewState) =>
   [answer, answer.technical].some((route) => route?.providerId === "custom");
 
 /**
- * Why there is no answer, whether that is put right since, and whether the AI
- * settings can put it right: they don't bring the internet back.
+ * Why there is no answer, whether that is put right since, and what can put it
+ * right: another key, or the AI settings, which don't bring the internet back.
  */
 export function useTurnFailure(turn: Failed) {
   const changedAt = useLiveValue((view) => view.status.aiChangedAt);
@@ -43,12 +43,16 @@ export function useTurnFailure(turn: Failed) {
         ? "This wasn’t answered. The old key was refused."
         : "This wasn’t answered. No AI was set up.",
       over: true,
-      settings: false,
+      fix: null,
     };
   // The button below goes there.
   return {
     text: error.replace(LIVE_KEY_PLACE, ""),
     over: false,
-    settings: error !== LIVE_UNREACHED || !!ownAddress,
+    fix: error.endsWith(LIVE_KEY_REFUSED)
+      ? ("key" as const)
+      : error !== LIVE_UNREACHED || ownAddress
+        ? ("settings" as const)
+        : null,
   };
 }

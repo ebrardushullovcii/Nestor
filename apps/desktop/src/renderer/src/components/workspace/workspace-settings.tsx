@@ -60,7 +60,7 @@ export function WorkspaceSettings({
           ]}
         />
       }
-      className="h-[min(43rem,calc(100dvh-3rem))] max-w-[58rem] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-clip p-0 [&>:first-child>div]:items-center [&>:first-child>div]:border-b [&>:first-child>div]:border-(--border) [&>:first-child>div]:py-2.5 [&>:first-child>div]:pr-4 [&>:first-child>div]:pl-5 [&>:first-child_h2]:text-(length:--text-base) [&>:first-child_h2]:font-semibold [&>[data-slot=dialog-body]]:-mr-1 [&>[data-slot=dialog-body]]:overflow-clip [&>[data-slot=dialog-body]]:[scrollbar-gutter:auto]!"
+      className="h-[min(43rem,calc(100dvh-3rem))] max-w-[58rem] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-clip p-0 [&>:first-child>div]:items-center [&>:first-child>div]:border-b [&>:first-child>div]:border-(--border) [&>:first-child>div]:py-2.5 [&>:first-child>div]:pr-4 [&>:first-child>div]:pl-5 [&>:first-child_h2]:text-(length:--text-base) [&>:first-child_h2]:pt-0 [&>:first-child_h2]:font-semibold [&>[data-slot=dialog-body]]:-mr-1 [&>[data-slot=dialog-body]]:overflow-clip [&>[data-slot=dialog-body]]:[scrollbar-gutter:auto]!"
     >
       <div className="contents" ref={markSettingsModal}>
         {visited ? (

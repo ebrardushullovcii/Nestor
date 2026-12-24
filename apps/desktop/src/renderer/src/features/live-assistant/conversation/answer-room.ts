@@ -8,7 +8,7 @@ type Box = RefObject<HTMLDivElement | null>;
 export interface QuestionRoom {
   /**
    * All of its card; two lines over its buttons; or, when there really is no
-   * room, one row with the button at its end.
+   * room, those two in one row with the button at its end.
    */
   readonly form: "card" | "lines" | "row";
   /** How tall it may get by itself, in px. */
@@ -34,6 +34,8 @@ const EARLIER = { row: 52, lines: 112 } as const;
 const BETWEEN = 8;
 /** The least there always is of the answers. */
 const ANSWERS = 48;
+/** An answer that is still growing: its question in one line, and four of its own. */
+const GROWING = 144;
 
 /** What is above the question: the newest answer, only older questions, or nothing. */
 type Above = HTMLElement | "questions" | null;
@@ -41,6 +43,8 @@ type Above = HTMLElement | "questions" | null;
 interface Share extends Pick<QuestionRoom, "tall" | "opened"> {
   /** What nothing else needs. */
   readonly free: number;
+  /** What stays however long the answer gets, so no question shrinks while it is read. */
+  readonly kept: number;
   /** Below an answer. */
   readonly under: boolean;
 }
@@ -49,13 +53,14 @@ interface Share extends Pick<QuestionRoom, "tall" | "opened"> {
 function share(both: number, above: Above): Share {
   const most = above ? both - ANSWERS : both;
   if (!above || above === "questions")
-    return { free: most, tall: most, opened: most, under: false };
+    return { free: most, kept: most, tall: most, opened: most, under: false };
   const free = both - above.offsetHeight;
   const tall = Math.min(both * 0.55, free);
   // Opened, it still leaves the answer in its place, unless that would hide the question.
   const reading = readingRoom(above);
   return {
     free,
+    kept: both - GROWING,
     tall,
     opened: Math.min(most, Math.max(tall, both - reading, QUESTION)),
     under: true,
@@ -63,6 +68,7 @@ function share(both: number, above: Above): Share {
 }
 const same = (a: Share, b: Share) =>
   a.free === b.free &&
+  a.kept === b.kept &&
   a.tall === b.tall &&
   a.opened === b.opened &&
   a.under === b.under;
@@ -70,16 +76,19 @@ const same = (a: Share, b: Share) =>
 const half = (height: number) => (height - BETWEEN) / 2;
 
 /** While the answer above is being written it needs the room soon, so the question takes no more than its lines. */
-function formOf(free: number, writing: boolean): QuestionRoom["form"] {
+function formOf(
+  { free, kept }: Pick<Share, "free" | "kept">,
+  writing: boolean,
+): QuestionRoom["form"] {
   if (free >= QUESTION && !writing) return "card";
-  return free >= LINES ? "lines" : "row";
+  return kept >= LINES ? "lines" : "row";
 }
 
 /** Two share it in halves while that is enough. Otherwise the newest comes first. */
 function roomsOf(room: Share, writing: boolean): WaitingRoom {
-  const { free, tall, opened, under } = room;
+  const { free, kept, tall, opened, under } = room;
   const one = {
-    form: under ? formOf(free, writing) : "card",
+    form: under ? formOf(room, writing) : "card",
     tall,
     opened,
   } as const;
@@ -90,12 +99,12 @@ function roomsOf(room: Share, writing: boolean): WaitingRoom {
   } as const;
   if (each.tall >= QUESTION && !writing)
     return { one, newest: each, earlier: each };
-  const form = free - EARLIER.lines - BETWEEN >= QUESTION ? "lines" : "row";
+  const form = kept - EARLIER.lines - BETWEEN >= QUESTION ? "lines" : "row";
   const less = EARLIER[form] + BETWEEN;
   return {
     one,
     newest: {
-      form: formOf(free - less, writing),
+      form: formOf({ free: free - less, kept: kept - less }, writing),
       tall: Math.min(tall, free - less),
       opened: opened - less,
     },

@@ -41,7 +41,8 @@ function Words(props: {
               )
             : cn(
                 "overflow-hidden",
-                !props.fitted && "max-h-[3lh] popup-short:max-h-[1lh]",
+                // Answered: in a popup the room is for what waits.
+                !props.fitted && "max-h-[3lh] popup-compact:max-h-[1lh]",
               )
         }
       />
@@ -83,7 +84,7 @@ const about = ({ label, note, at }: Question) =>
 const timeOf = ({ note, at }: Question) =>
   note === ADDED ? "" : formatTime(at);
 
-/** Its beginning: over the buttons two lines, in a row one, or two in a small popup. Pressed, it opens. */
+/** Its beginning in two lines, or in one under its label in a row. Pressed, it opens. */
 function Line(props: { question: Question; row: boolean; open: () => void }) {
   const { question, row } = props;
   const { waiting } = question;
@@ -95,11 +96,8 @@ function Line(props: { question: Question; row: boolean; open: () => void }) {
         variant="ghost"
         aria-expanded={false}
         className={cn(
-          "-ml-2 min-w-0 flex-1 group-data-beside/heard:basis-72 justify-start px-2 text-sm *:min-w-0 text-foreground popup-small:px-1.5 hover:bg-primary/10 active:bg-primary/10",
-          waiting ? "font-semibold popup-small:h-auto" : "h-auto font-normal",
-          !row && "h-auto",
-          (!row || !waiting) && "py-0.5",
-          "popup-small:py-0.5",
+          "-ml-2 h-auto min-w-0 flex-1 group-data-beside/heard:basis-72 justify-start px-2 py-0.5 text-sm *:min-w-0 text-foreground popup-small:px-1.5 hover:bg-primary/10 active:bg-primary/10",
+          waiting ? "font-semibold" : "font-normal",
         )}
         onClick={props.open}
       >
@@ -113,7 +111,7 @@ function Line(props: { question: Question; row: boolean; open: () => void }) {
             text={wordsOf(question)}
             className={cn(
               "leading-5 popup-small:leading-4.5",
-              row ? waiting && "popup-small:max-h-[2lh]" : "max-h-[2lh]",
+              (waiting || !row) && "max-h-[2lh]",
             )}
           />
         </span>

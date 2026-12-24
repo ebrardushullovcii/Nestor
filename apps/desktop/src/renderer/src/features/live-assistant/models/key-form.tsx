@@ -10,7 +10,7 @@ import type { useProviders } from "./use-providers";
 export function KeyForm(props: {
   item: LiveProviderStatus;
   state: ReturnType<typeof useProviders>;
-  done: (connected: boolean) => void;
+  done: () => void;
 }) {
   const [key, setKey] = useState("");
   const busy = props.state.busy === props.item.providerId;
@@ -18,7 +18,7 @@ export function KeyForm(props: {
     event.preventDefault();
     void props.state
       .connect(props.item.providerId, key.trim())
-      .then((connected) => connected && props.done(true));
+      .then((connected) => connected && props.done());
   };
   return (
     <form
@@ -66,7 +66,7 @@ export function KeyForm(props: {
           onClick={() =>
             void props.state
               .disconnect(props.item.providerId)
-              .then((removed) => removed && props.done(false))
+              .then((removed) => removed && props.done())
           }
         >
           Remove key

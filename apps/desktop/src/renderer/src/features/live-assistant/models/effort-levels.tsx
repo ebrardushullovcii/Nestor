@@ -50,15 +50,12 @@ export function EffortLevels(props: {
             <ToggleGroupItem
               key={level.value}
               value={level.value}
-              // Wide, a check marks the level instead of a fill.
+              // Wide, the check alone marks the level.
               className="@min-[28rem]:aria-checked:bg-transparent @min-[28rem]:aria-checked:hover:bg-accent"
             >
               <span className="min-w-0 flex-1 truncate">{level.label}</span>
               {level.value === props.value ? (
-                <Check
-                  aria-hidden
-                  className="hidden size-3.5 shrink-0 @min-[28rem]:block"
-                />
+                <Check aria-hidden className="size-3.5 shrink-0" />
               ) : null}
             </ToggleGroupItem>
           ))}

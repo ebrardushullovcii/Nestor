@@ -17,6 +17,8 @@ const LISTENING: ReadonlySet<string> = new Set([
 const ENDING = "Saving the call";
 /** After End, in every window, until the call is saved. */
 export const ENDING_NOTE = "Writing down the last words, then saving the call.";
+/** In place of the first words, wherever they would appear. */
+export const PAUSED_NOTE = "Paused. Press Resume to listen.";
 
 /** Nothing is wrong, only silent: said without an alarm. */
 const QUIET: ReadonlySet<string> = new Set([

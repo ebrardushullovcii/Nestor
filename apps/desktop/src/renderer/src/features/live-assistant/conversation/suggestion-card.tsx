@@ -69,7 +69,7 @@ function CardButtons({
 } & SuggestionKeys) {
   return (
     // A hurried miss beside Answer must not throw the question away.
-    <div className="-ml-2 flex min-w-0 grow items-center gap-1 pt-1.5 group-data-brief/heard:ml-0 group-data-brief/heard:pt-0 popup-short:pt-0">
+    <div className="-ml-2 flex min-w-0 grow items-center gap-1 pt-1.5 group-data-brief/heard:ml-0 group-data-brief/heard:pt-0">
       <HintTip content={shortcutHint("Dismiss", dismissShortcut)}>
         <Button
           size="icon-sm"
@@ -104,9 +104,14 @@ function CardButtons({
 }
 
 /** Who asked, or that something newer waits above it. */
-const labelOf = (card: LiveSuggestion, earlier: boolean, someone: boolean) => {
-  if (earlier) return "Earlier";
-  return card.closing ? "Questions to ask them" : heardLabel(card, someone);
+const labelOf = (
+  card: LiveSuggestion,
+  is: { earlier: boolean; interviewer: boolean; unfinished: boolean },
+) => {
+  if (is.earlier) return "Earlier";
+  return card.closing
+    ? "Questions to ask them"
+    : heardLabel(card, is.interviewer, is.unfinished);
 };
 
 /** Pointed at, it keeps its size while that fits: a press must not land on something else. */
@@ -136,16 +141,16 @@ export function SuggestionCard(
   const room = useKept(props.room, props.pointed);
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
   const { id } = suggestion;
-  const words = useCardWords(suggestion);
+  const { words, unfinished } = useCardWords(suggestion);
   const { attempt, problem } = useAttempt();
   return (
     <HeardQuestion
       waiting={!earlier}
-      label={labelOf(suggestion, earlier, interviewer)}
+      label={labelOf(suggestion, { earlier, interviewer, unfinished })}
       note={
         earlier && suggestion.update ? undefined : suggestionNote(suggestion)
       }
-      at={suggestion.heardAt}
+      at={unfinished ? undefined : suggestion.heardAt}
       {...(editing ? { text: "" } : words)}
       aside={editing ? null : more}
       // A reason it couldn't go out has to be read.

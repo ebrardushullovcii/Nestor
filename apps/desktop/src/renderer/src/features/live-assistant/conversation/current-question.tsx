@@ -31,41 +31,49 @@ export const useAddedWords = (
     ),
   );
 
+/** Their sentence in it goes on, as far as Nestor hears them. */
+const goesOn = (view: LiveViewState) =>
+  !!view.currentQuestion?.unfinished && hearsThem(view);
+
 /** A card with the words they are adding at this moment: what Answer sends. */
 export function useCardWords(card: LiveSuggestion) {
   const text =
     useLiveValue(({ currentQuestion }) =>
       currentQuestion?.card === card.id ? currentQuestion.text : card.text,
     ) ?? card.text;
-  return { text, added: useAddedWords({ ...card, text }) };
+  const unfinished = !!useLiveValue(
+    (view) => view.currentQuestion?.card === card.id && goesOn(view),
+  );
+  return {
+    words: { text, added: useAddedWords({ ...card, text }) },
+    unfinished,
+  };
 }
 
 /** What they are saying right now: what "Answer" would answer. */
 export function CurrentQuestion(props: { room: QuestionRoom }) {
   const speaker = useLiveValue(captionSpeaker);
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
-  const hears = useLiveValue(hearsThem);
+  const unfinished = useLiveValue(goesOn);
   const question = useLiveValue((view) => view.currentQuestion);
   const shortcut = useLiveValue((view) => activeShortcut(view, "answer_now"));
   const { attempt, problem } = useAttempt();
   if (!question) return null;
-  const who = speaker ?? (interviewer ? "Interviewer" : null);
-  const now = who ? who + " is saying" : "Heard now";
   return (
     <HeardQuestion
       waiting
       onlyAnswer
       // A reason it couldn't go out has to be read.
       room={problem ? { ...props.room, form: "card" } : props.room}
-      label={
-        hears
-          ? now
-          : heardLabel({ speakerName: speaker ?? undefined }, interviewer)
-      }
+      label={heardLabel(
+        { speakerName: speaker ?? undefined },
+        interviewer,
+        unfinished,
+      )}
       text={question.text}
     >
       <Problem text={problem} />
-      <div className="ml-auto flex shrink-0 pt-1.5 group-data-brief/heard:pt-0 group-data-beside/heard:pt-0 popup-short:pt-0">
+      <div className="ml-auto flex shrink-0 pt-1.5 group-data-brief/heard:pt-0 group-data-beside/heard:pt-0">
         <AnswerButton
           shortcut={shortcut}
           onClick={() =>

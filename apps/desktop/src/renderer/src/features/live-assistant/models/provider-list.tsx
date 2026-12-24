@@ -1,7 +1,7 @@
 import { Problem } from "../shell/attempt";
 import type { LiveProviderStatus } from "@nestor/contracts";
 import { Check } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import {
@@ -65,7 +65,8 @@ function KeyActions(props: {
           size="compact"
           disabled={busy}
           aria-expanded={adding}
-          onClick={() => props.setAdding(!adding)}
+          // The next company's can come to where Connect was.
+          onClick={pressed(() => props.setAdding(!adding))}
         >
           {adding ? "Cancel" : item.connected ? "Change key" : "Add key"}
         </Button>
@@ -77,20 +78,30 @@ function KeyActions(props: {
 function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
   const { item, state } = props;
   const [adding, setAdding] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const row = useRef<HTMLDivElement>(null);
+  // Without its form the row is shorter, and what it says now would be out of a small popup's view.
+  useEffect(() => {
+    if (adding) return () => row.current?.scrollIntoView({ block: "nearest" });
+  }, [adding]);
   const problem =
     state.problem?.providerId === item.providerId
       ? state.problem.message
       : null;
   return (
-    <Item role="listitem" variant="list" size="flush">
+    <Item ref={row} role="listitem" variant="list" size="flush">
       <ItemMedia>
         <ProviderIcon providerId={item.providerId} className="size-5" />
       </ItemMedia>
       {/* In the popup the buttons go below before they squeeze the name. */}
       <ItemContent className="min-w-32">
         <ItemTitle>{item.label}</ItemTitle>
-        <ItemDescription className="line-clamp-none">
+        <ItemDescription role="status" className="line-clamp-none">
+          {item.connected ? (
+            <Check
+              aria-hidden
+              className="mr-1 inline size-3.5 align-text-bottom text-positive"
+            />
+          ) : null}
           {statusLine(item, item.providerId === state.inUse)}
         </ItemDescription>
       </ItemContent>
@@ -99,31 +110,11 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
           item={item}
           state={state}
           adding={adding}
-          setAdding={(on) => {
-            setAdding(on);
-            setConnected(false);
-          }}
+          setAdding={setAdding}
         />
       </ItemActions>
       {adding ? (
-        <KeyForm
-          item={item}
-          state={state}
-          done={(on) => {
-            setAdding(false);
-            setConnected(on);
-          }}
-        />
-      ) : null}
-      {/* In place of the form, so the rows below don’t move up to where Connect was. */}
-      {connected ? (
-        <p
-          role="status"
-          className="flex min-h-9 basis-full items-center gap-1.5 text-sm text-positive"
-        >
-          <Check aria-hidden className="size-4" />
-          Connected
-        </p>
+        <KeyForm item={item} state={state} done={() => setAdding(false)} />
       ) : null}
       {problem ? (
         <p role="alert" className="basis-full text-xs text-destructive">

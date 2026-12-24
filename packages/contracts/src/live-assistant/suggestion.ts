@@ -33,3 +33,15 @@ export interface LiveSuggestion {
   readonly text: string;
   readonly heardAt: string;
 }
+
+/** What pressing Answer asks at this moment, and the card that shows it. */
+export interface LiveCurrentQuestion {
+  readonly text: string;
+  readonly card?: string;
+  /** Answer was pressed, and its answer is not on screen yet. */
+  readonly pressed?: boolean;
+  /** Said behind a question that was pressed for, too late to go with it. */
+  readonly adds?: boolean;
+  /** They are still in its last sentence. */
+  readonly unfinished?: boolean;
+}

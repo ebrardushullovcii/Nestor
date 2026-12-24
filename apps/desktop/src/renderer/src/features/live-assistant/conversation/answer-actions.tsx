@@ -50,12 +50,12 @@ export type Actions = ReturnType<typeof useActions>;
 export function AskAgain(props: {
   busy?: boolean;
   picture?: boolean;
-  /** Left out while no AI could answer. */
+  /** Left out while no AI could answer, or it would only fail again. */
   retry: (() => void) | undefined;
   children?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-1">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       {props.retry ? (
         <Button
           variant="outline"
@@ -72,6 +72,31 @@ export function AskAgain(props: {
   );
 }
 
+/** What can put the failure right: the one button for a refused key, else beside another try. */
+function Remedy({ turn }: { turn: LiveTurn }) {
+  const openSettings = useOpenSettings();
+  const fix = useTurnFailure(turn)?.fix;
+  if (!fix) return null;
+  if (fix === "key")
+    return (
+      <Button variant="outline" size="xs" onClick={openKeyWindow}>
+        Change key
+      </Button>
+    );
+  return (
+    <Button
+      variant="link"
+      size="xs"
+      className="px-0"
+      onClick={() =>
+        isKeyFailure(turn.error) ? openKeyWindow() : openSettings("model")
+      }
+    >
+      AI model settings
+    </Button>
+  );
+}
+
 /** Copy, pin and adjust on one row under the answer; before it began, another try. */
 export function AnswerActions({
   turn,
@@ -84,9 +109,8 @@ export function AnswerActions({
 }) {
   const actions = useActions(turn);
   const { run, busy, error } = actions;
-  const openSettings = useOpenSettings();
-  const failure = useTurnFailure(turn);
-  const able = useLiveValue(canAnswer);
+  const refused = useTurnFailure(turn)?.fix === "key";
+  const able = useLiveValue(canAnswer) && !refused;
   const { status } = turn;
   const askAgain = status !== "done";
   const action = askAgain ? (
@@ -95,17 +119,7 @@ export function AnswerActions({
       picture={turn.attachments.length > 0}
       retry={able ? () => void run("retry") : undefined}
     >
-      {failure?.settings ? (
-        <Button
-          variant="link"
-          size="xs"
-          onClick={() =>
-            isKeyFailure(turn.error) ? openKeyWindow() : openSettings("model")
-          }
-        >
-          AI model settings
-        </Button>
-      ) : null}
+      <Remedy turn={turn} />
       {status === "streaming" ? <ModelSwitch /> : null}
     </AskAgain>
   ) : (

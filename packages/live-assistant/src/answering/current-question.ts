@@ -210,12 +210,15 @@ export function currentQuestion(services: LiveServices, from: Sources) {
     const next = read(from);
     const now = next && pressed && from.repeats(next) ? null : next;
     if (!now) return pressed ? { text: "", pressed } : null;
-    const { card, speech, adds } = now;
+    const { card, speech, adds, within } = now;
+    const open = from.open();
+    const unfinished = within.some((part) => samePhrase(part, open));
     return {
       text: speech.text,
       ...(card ? { card: card.id } : {}),
       ...(pressed ? { pressed } : {}),
       ...(adds ? { adds } : {}),
+      ...(unfinished ? { unfinished } : {}),
     };
   }
   function tell() {

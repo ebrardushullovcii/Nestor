@@ -4,7 +4,7 @@ import type { LiveTabResponse } from "./meeting";
 import type { LiveAnswerDraft, LiveImageInput } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
-import type { LiveSuggestion } from "./suggestion";
+import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";
 import type {
   LiveAssistantSettings,
   LiveLocalModel,
@@ -139,16 +139,6 @@ export interface LiveMeetingState extends LiveMeetingDetails {
   readonly checking?: boolean;
   /** What happened on the way, such as using the window instead of the tab. */
   readonly note?: string;
-}
-
-/** What pressing Answer asks at this moment, and the card that shows it. */
-export interface LiveCurrentQuestion {
-  readonly text: string;
-  readonly card?: string;
-  /** Answer was pressed, and its answer is not on screen yet. */
-  readonly pressed?: boolean;
-  /** Said behind a question that was pressed for, too late to go with it. */
-  readonly adds?: boolean;
 }
 
 /** A question that is going out, until its answer is on screen. */

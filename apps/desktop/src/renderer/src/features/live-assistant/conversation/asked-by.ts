@@ -20,13 +20,15 @@ export const theySaid = (name: string | undefined, interviewer: boolean) =>
 /** On a card or an answer: they went on after the one before it. */
 export const ADDED = "added to the last question";
 
-/** Who asked, in words: position and colour alone would not say it. */
+/** Who asked, or is still asking, in words: position and colour alone would not say it. */
 export function heardLabel(
   from: { speakerName?: string | undefined } | undefined,
   interviewer: boolean,
+  unfinished = false,
 ) {
-  if (from?.speakerName) return from.speakerName + " asked";
-  return interviewer ? otherSide(true) + " asked" : "Heard in the call";
+  const who = from?.speakerName || (interviewer && otherSide(true));
+  if (!who) return unfinished ? "Heard now" : "Heard in the call";
+  return who + (unfinished ? " is saying" : " asked");
 }
 
 /** The words this turn answers, as the transcript has them. */

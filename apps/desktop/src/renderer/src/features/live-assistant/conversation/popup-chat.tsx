@@ -12,7 +12,7 @@ import type {
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
-import { callStatus, hearsThem } from "../session/hearing";
+import { callStatus, hearsThem, PAUSED_NOTE } from "../session/hearing";
 import { canAnswer } from "../settings/answer-route";
 import { hasInterviewer, heardLine } from "./asked-by";
 import { useQuestionRoom } from "./answer-room";
@@ -99,8 +99,12 @@ function AnswerList(props: {
   );
 }
 
-const NOT_HEARING =
-  "Nestor isn’t listening. You can still type a question or add a screenshot.";
+const STILL = " You can still type a question or add a screenshot.";
+/** By status: nothing is heard, so nothing can appear by itself. */
+const NOT_HEARING: Readonly<Record<string, string>> = {
+  "Audio off": "Nestor isn’t listening." + STILL,
+  Paused: PAUSED_NOTE + STILL,
+};
 const MIC_ONLY =
   "Only your microphone is on, so Nestor can’t hear their questions. You can type one.";
 const ASKS = "Their questions appear here, each with an Answer button.";
@@ -118,12 +122,12 @@ function EmptyChat() {
   const hears = useLiveValue(hearsThem);
   const ready = useLiveValue(canAnswer);
   if (!mode || !ready) return null;
-  const line = ["Audio off", "Paused"].includes(status)
-    ? NOT_HEARING
-    : !systemAudio
-      ? MIC_ONLY
-      : // What the notice above says is not heard can't appear here either.
-        hears && EMPTY[mode];
+  const line =
+    NOT_HEARING[status] ??
+    (systemAudio
+      ? // What the notice above says is not heard can't appear here either.
+        hears && EMPTY[mode]
+      : MIC_ONLY);
   return line ? <p className="text-sm text-muted-foreground">{line}</p> : null;
 }
 

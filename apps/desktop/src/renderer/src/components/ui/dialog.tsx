@@ -220,7 +220,8 @@ function Dialog({
       >
         <div className="grid gap-2">
           <div className="flex items-start justify-between gap-4">
-            <h2 className="text-(--text-headline)" id={titleId}>
+            {/* Its first line stands level with the buttons beside it. */}
+            <h2 className="pt-1.5 text-(--text-headline)" id={titleId}>
               {shown.title}
             </h2>
             {shown.headerActions}
