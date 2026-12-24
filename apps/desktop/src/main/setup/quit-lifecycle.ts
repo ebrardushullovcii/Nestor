@@ -145,6 +145,10 @@ export function createQuitLifecycleController(
       deps.closeLiveAssistantPopup();
       if (deps.platform !== "darwin") {
         beginNonMacLastWindowQuit();
+      } else if (shutdownCompleted) {
+        // After a signal (Ctrl+C in the terminal) Electron forgets that it was
+        // quitting once the first quit was held back, and stays without a window.
+        deps.requestQuit();
       }
     },
 

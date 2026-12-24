@@ -158,6 +158,16 @@ describe("createQuitLifecycleController", () => {
     controller.disposeTimersForTests();
   });
 
+  it("quits on macOS when the last window closes after a shutdown a signal asked for", async () => {
+    const { controller, deps } = createHarness({ platform: "darwin" });
+
+    controller.handleBeforeQuit({ preventDefault: vi.fn() });
+    await vi.waitFor(() => expect(deps.requestQuit).toHaveBeenCalledTimes(1));
+
+    controller.handleWindowAllClosed();
+    expect(deps.requestQuit).toHaveBeenCalledTimes(2);
+  });
+
   it("finalizes synchronously and forces clean exit(0) if async shutdown exceeds timeout", async () => {
     vi.useFakeTimers();
     const { controller, deps } = createHarness({
