@@ -26,9 +26,9 @@ export type Question = {
   problem?: string;
   /** How many older ones wait and aren't shown. */
   behind?: number;
-  /** Before the arrow that opens it, at the end of the label's line. */
+  /** Before the arrow that opens it, after the label. */
   aside?: ReactNode;
-  /** After that arrow, in the corner: what else can be done with it. */
+  /** After that arrow: what else can be done with it. */
   corner?: ReactNode;
   /** The button that answers it, always at the bottom right. */
   answer?: ReactNode;
@@ -42,7 +42,7 @@ export const about = ({ label, note, at }: Question) =>
 export const timeOf = ({ note, at }: Question) =>
   note === ADDED ? "" : formatTime(at);
 
-/** Who asked, when, and the buttons beside it. */
+/** Who asked, when, and right after it the buttons, not at the far end of the line. */
 export function LabelRow(props: {
   question: Question;
   /** There is more to read than fits, or all of it is shown. */
@@ -61,7 +61,7 @@ export function LabelRow(props: {
       )}
     >
       <HintTip content={about(question)}>
-        <p className="min-w-0 flex-1 truncate text-xs">
+        <p className="min-w-0 truncate text-xs">
           {question.label}
           {question.note ? " · " + question.note : null}
           {time ? (

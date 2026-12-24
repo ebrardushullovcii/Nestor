@@ -10,7 +10,7 @@ import {
 import { cn } from "@renderer/lib/utils";
 import { CopyMessage } from "./copy-message";
 
-/** What the person typed: their bubble on the right. */
+/** What the person typed: their bubble on the right. Green is only for a question that waits. */
 export function ChatQuestion({ text }: { text: string }) {
   return (
     <Message
@@ -18,7 +18,11 @@ export function ChatQuestion({ text }: { text: string }) {
       data-asked-by="you"
       className="items-center text-(length:--text-small) leading-5"
     >
-      <Bubble align="end" variant="accent" className="max-w-[92%]">
+      <Bubble
+        align="end"
+        variant="muted"
+        className="max-w-[92%] dark:data-[variant=muted]:*:data-[slot=bubble-content]:bg-accent"
+      >
         <BubbleContent className="reading-text whitespace-pre-wrap rounded-2xl rounded-br-sm text-(length:--text-small) leading-5">
           <span className="sr-only">You asked: </span>
           {text}

@@ -64,10 +64,10 @@ function wordsRoom(open: boolean, fitted: boolean) {
       "overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]",
       !fitted && "max-h-40",
     );
-  // Answered: in a popup the room is for what waits.
+  // Answered: in a popup with little room, that room is for what waits.
   return cn(
     "overflow-hidden",
-    !fitted && "max-h-[3lh] popup-compact:max-h-[1lh]",
+    !fitted && "max-h-[3lh] popup-compact:max-h-[2lh] popup-tight:max-h-[1lh]",
   );
 }
 

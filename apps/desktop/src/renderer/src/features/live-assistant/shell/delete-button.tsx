@@ -19,7 +19,7 @@ export function DeleteButton(props: {
     <>
       <Button
         size="sm"
-        variant="ghost"
+        variant="soft"
         className={props.className}
         disabled={props.disabled}
         onClick={() => show(true)}

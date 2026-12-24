@@ -137,7 +137,10 @@ export function MoreMenu(props: MenuProps) {
           {shortcut ? (
             <KbdGroup>
               {shortcutKeys(shortcut).map((key) => (
-                <Kbd key={key}>{key}</Kbd>
+                // The menu has the usual colour of a key in dark.
+                <Kbd key={key} className="dark:bg-foreground/15">
+                  {key}
+                </Kbd>
               ))}
             </KbdGroup>
           ) : null}

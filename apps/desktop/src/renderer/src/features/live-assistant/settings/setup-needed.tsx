@@ -154,7 +154,7 @@ export function SetupNeeded(
       // Nothing is wrong while it downloads.
       variant={downloading ? "default" : "warning"}
       size="compact"
-      className="w-auto shrink-0 pb-3"
+      className="w-auto shrink-0 pb-2.5 dark:bg-accent"
     >
       <AlertDescription className="gap-y-2">
         {needed.deaf && downloading ? <SpeechDownload /> : null}
