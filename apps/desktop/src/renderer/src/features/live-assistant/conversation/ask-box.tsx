@@ -1,10 +1,14 @@
 import { AttachedSummary } from "./attached-summary";
 import { MeetingMessages } from "./meeting-messages";
 import {
-  AttachedImages,
-  AttachImageButton,
-  useImages,
-} from "./image-attachments";
+  AttachButton,
+  AttachedRow,
+  isFile,
+  isImage,
+  useAttachments,
+  type Attached,
+} from "./attachments";
+import { useFileDrop } from "./use-file-drop";
 import { useAnswerDraft } from "./use-answer-draft";
 import { AnswerContext } from "./answer-context";
 import { canAnswer } from "../settings/answer-route";
@@ -26,10 +30,20 @@ import {
 } from "@renderer/components/ui/input-group";
 import { failureText, useFailure } from "../shell/attempt";
 
-/** Type a question, attach or paste images, or answer from a screenshot. */
+/** Copied text can bring a picture of itself, from Word or Excel. The words are meant then. */
+const isText = ({ types }: DataTransfer) =>
+  types.includes("text/html") && types.includes("text/plain");
+
+/** Type a question, attach, paste or drop pictures and files, or answer from a screenshot. */
 function useQuestion() {
   const { question, setQuestion, failed } = useAnswerDraft();
-  const { images, setImages, attach: readImages, add, reading } = useImages();
+  const {
+    attached,
+    setAttached,
+    attach: readFiles,
+    add,
+    reading,
+  } = useAttachments();
   const field = useRef<HTMLTextAreaElement>(null);
   const shot = useLiveValue((view) => view.draftImage);
   const last = useRef(shot);
@@ -41,7 +55,7 @@ function useQuestion() {
     field.current?.focus();
   }, [shot, add]);
   const { failure, setFailure } = useFailure();
-  const empty = reading || (!question.trim() && images.length === 0);
+  const empty = reading || (!question.trim() && attached.length === 0);
   // What is missing stands above the answers; the words stay until it is there.
   const ready = useLiveValue(canAnswer);
 
@@ -52,9 +66,13 @@ function useQuestion() {
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (empty || !ready) return;
-    const input = { question, images: images.map((image) => image.input) };
+    const input = {
+      question,
+      images: attached.filter(isImage).map((one) => one.input),
+      files: attached.filter(isFile).map((one) => one.read),
+    };
     setQuestion("");
-    setImages([]);
+    setAttached([]);
     run(async () => {
       try {
         await window.nestor.liveAssistant.ask(input);
@@ -62,7 +80,7 @@ function useQuestion() {
         // It was never asked, so it goes back, before anything typed since.
         const since = field.current?.value.trim();
         setQuestion(since ? question + "\n" + since : question);
-        setImages((added) => [...images, ...added]);
+        setAttached((added) => [...attached, ...added]);
         throw reason;
       }
     });
@@ -70,20 +88,24 @@ function useQuestion() {
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) submit(event);
   };
-  const attach = (files: File[]) => run(() => readImages(files));
+  const attach = (files: File[]) => run(() => readFiles(files));
   const onPaste = (event: ClipboardEvent) => {
-    if (event.clipboardData.files.length)
-      attach([...event.clipboardData.files]);
+    const { clipboardData } = event;
+    if (!clipboardData.files.length || isText(clipboardData)) return;
+    // A copied file also brings its name as text.
+    event.preventDefault();
+    attach([...clipboardData.files]);
   };
   return {
     field,
-    images,
-    setImages,
+    attached,
+    setAttached,
     attach,
     question,
     setQuestion,
     error: failure || (failed ? "Draft could not sync. Edit to retry." : null),
-    typed: reading || !!question.trim() || images.length > 0,
+    reading,
+    typed: reading || !!question.trim() || attached.length > 0,
     blocked: empty || !ready,
     run,
     submit,
@@ -95,24 +117,39 @@ function useQuestion() {
 /** As high as one line of the field, whatever the text size, so its buttons are level with the words. */
 const ONE_LINE = "min-h-[calc(2rem*var(--reading-size,1))]";
 
+function placeholder(attached: readonly Attached[]) {
+  if (!attached.length) return "Ask a question";
+  if (attached.length > 1) return "Ask about these";
+  return attached.every(isImage)
+    ? "Ask about the picture"
+    : "Ask about the file";
+}
+
 export function AskBox() {
   const draft = useQuestion();
-  const { images, error, blocked, submit } = draft;
+  const { attached, error, blocked, submit } = draft;
+  const form = useRef<HTMLFormElement>(null);
+  const over = useFileDrop(form, (files) => {
+    draft.attach(files);
+    // The next thing to do is type about it.
+    draft.field.current?.focus();
+  });
   const answering = useLiveValue(isAnswering);
   const above = !!useLiveValue(stopsAbove);
   const stop = answering
     ? () => draft.run(() => window.nestor.liveAssistant.stopAnswers())
     : undefined;
-  const remove = (index: number) =>
-    draft.setImages(images.filter((_, at) => at !== index));
+  const remove = (id: number) =>
+    draft.setAttached((all) => all.filter((one) => one.id !== id));
   return (
     <form
+      ref={form}
       className="grid min-w-0 shrink-0 gap-1.5 [overflow-wrap:anywhere] popup-short:gap-0.5"
       onSubmit={submit}
       aria-label="Ask"
     >
       <MeetingMessages draft={draft.question} edit={draft.setQuestion} />
-      <AttachedImages images={images} onRemove={remove} />
+      <AttachedRow attached={attached} onRemove={remove} />
       {error ? (
         <p
           role="alert"
@@ -121,9 +158,17 @@ export function AskBox() {
           {error}
         </p>
       ) : null}
-      <InputGroup size="composer">
+      <InputGroup size="composer" className="relative">
+        {over ? (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-[inherit] bg-(--surface-panel) text-(length:--text-small) font-semibold text-primary outline-2 outline-offset-[-2px] outline-primary outline-dashed"
+          >
+            Drop to attach
+          </div>
+        ) : null}
         <InputGroupAddon className={ONE_LINE}>
-          <AttachImageButton onFiles={draft.attach} />
+          <AttachButton onFiles={draft.attach} />
         </InputGroupAddon>
         <InputGroupTextarea
           ref={draft.field}
@@ -136,7 +181,7 @@ export function AskBox() {
           onKeyDown={draft.onKeyDown}
           onPaste={draft.onPaste}
           placeholder={
-            images.length ? "Ask about the picture" : "Ask a question"
+            draft.reading ? "Reading the file…" : placeholder(attached)
           }
           value={draft.question}
         />
@@ -150,7 +195,7 @@ export function AskBox() {
         </InputGroupAddon>
       </InputGroup>
       <div className="@container flex min-w-0 items-center gap-1">
-        <AttachedSummary images={images} onRemove={remove} />
+        <AttachedSummary attached={attached} onRemove={remove} />
         <ModelSwitch />
         <AnswerContext />
       </div>

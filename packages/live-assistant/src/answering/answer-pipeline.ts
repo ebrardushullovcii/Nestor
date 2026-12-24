@@ -99,6 +99,7 @@ function newTurn(
       mimeType: image.mimeType,
       byteSize: image.bytes.byteLength,
     })),
+    ...(ask.files?.length ? { files: ask.files } : {}),
     ...(ask.missingPicture ? { missingPicture: ask.missingPicture } : {}),
     ...(ask.update ? { update: true } : {}),
     model: model.model,

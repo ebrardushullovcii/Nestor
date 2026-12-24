@@ -1,7 +1,8 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
 import type { LiveHotkeyConflict } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
-import type { LiveAnswerDraft, LiveImageInput } from "./commands";
+import type { LiveImageInput } from "./attachments";
+import type { LiveAnswerDraft } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
 import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";

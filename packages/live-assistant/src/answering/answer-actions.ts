@@ -138,6 +138,7 @@ export function runAnswerAction(
     utteranceId: turn.utteranceId,
     sentAs: turn.sentAs,
     images: deps.answers.retry.read(turn),
+    files: turn.files,
     windowImage: turn.attachments.some((a) => a.kind === "screenshot"),
   });
 }

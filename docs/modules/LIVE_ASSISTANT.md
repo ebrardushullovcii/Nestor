@@ -56,11 +56,13 @@ platform limits, alternative approaches and the proposed meeting tests.
 - **Speaker names** uses the names the meeting shows for who is talking. Unsure lines stay “Interviewer” in an interview and “Them” in other calls, and so do short lines when only captions show the name. No voiceprints are created.
 - Advanced: **Send only the shared screen** crops people and chat out of tab pictures and asks before sending a whole tab. **Meeting chat** adds a line above the chat box that opens the last three visible messages; a click adds one to the chat box.
 
-### Your own pictures
+### Your own pictures and files
 
 - The **Screenshot** button puts a picture in the chat box. Add several, remove any, then send. The shortcut (Alt+Shift+S) takes one and sends it at once with the question being asked.
 - Both take the frontmost window that isn’t Nestor on the display the popup is on. With the popup hidden they take the focused window. If there is no window, the button takes that display and the shortcut sends nothing. Nestor’s own windows are left out of the picture and stay visible.
-- You can also paste or attach PNG, JPEG or WebP images of up to 12 MiB each. Sent pictures stay in memory (at most 48 MB, oldest dropped first) until the call ends. History keeps only their metadata.
+- Attach, paste or drop anywhere on the chat, in the popup and in the main window: pictures (PNG, JPEG, WebP), PDF, Word (.docx) and any text file, up to 12 MiB each. Nothing goes out until the question is sent.
+- Of a file only its words are sent, so it works with every model. They are read on this computer (`answering/read-file.ts`), at most 100,000 characters; a longer file says that only its beginning goes. A scan has no words: attach a picture of it. The words are kept with the question, so later answers in the call know them, and are deleted with it.
+- Sent pictures stay in memory (at most 48 MB, oldest dropped first) until the call ends. History keeps only their metadata.
 
 ### Popup
 
@@ -102,7 +104,7 @@ platform limits, alternative approaches and the proposed meeting tests.
 ## Hard rules
 
 - Capture, screenshots and live answers require a started call. Meeting summaries run after a call by explicit request or when enabled.
-- Interview history keeps attachment metadata only. It never stores raw audio or image bytes. During a call the windows can read sent pictures back from main’s memory. The development-only Claude CLI sends images over standard input. Codex CLI reads private temporary files that Nestor removes when the request finishes, fails or is cancelled. Both send images to the signed-in service. With the development-only local proxy (`NESTOR_LIVE_LOCAL_CLI=cliproxy`), the model switcher lists the proxy’s own models and a choice lasts until the app quits.
+- Interview history keeps the words of attached files, and of pictures only metadata. It never stores raw audio or image bytes. During a call the windows can read sent pictures back from main’s memory. The development-only Claude CLI sends images over standard input. Codex CLI reads private temporary files that Nestor removes when the request finishes, fails or is cancelled. Both send images to the signed-in service. With the development-only local proxy (`NESTOR_LIVE_LOCAL_CLI=cliproxy`), the model switcher lists the proxy’s own models and a choice lasts until the app quits.
 - Live Assistant never writes to Job Finder.
 - Module lint and structure rules (`eslint.live-assistant.mjs`, `scripts/check-live-assistant-structure.mjs`) keep files small, boundaries one-way and exports used. Run them with `pnpm live-assistant:check`.
 

@@ -12,7 +12,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { pressed } from "../shell/pressed";
 import { useObjectUrl } from "../shell/use-object-url";
 
-type RemoveEvent =
+export type RemoveEvent =
   | MouseEvent<HTMLButtonElement>
   | KeyboardEvent<HTMLButtonElement>;
 

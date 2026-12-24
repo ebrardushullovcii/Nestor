@@ -16,7 +16,13 @@ import { z } from "zod";
 import { NonEmptyStringSchema } from "../base";
 import type { LiveAssistantEvent, LiveAssistantState } from "./events";
 import type { LiveJobLink, LiveSession, LiveSessionRecord } from "./session";
-import { LIVE_IMAGE_MAX_BYTES } from "./session";
+import {
+  LiveFileSchema,
+  LiveImageInputSchema,
+  type LiveFile,
+  type LiveFileInput,
+  type LiveImageInput,
+} from "./attachments";
 import type {
   LiveAssistantSettings,
   LiveAssistantSettingsPatch,
@@ -88,11 +94,6 @@ export const LiveEndSessionSchema = z.object({
   closePins: z.boolean(),
 });
 
-const BytesSchema = z.custom<Uint8Array>(
-  (value) => value instanceof Uint8Array,
-  "Expected bytes.",
-);
-
 export const LiveLinkJobSchema = z.object({
   sessionId: NonEmptyStringSchema,
   jobId: z.number().int().positive().nullable(),
@@ -118,15 +119,6 @@ export const LiveStartSessionInputSchema = z.object({
 });
 export type LiveStartSessionInput = z.input<typeof LiveStartSessionInputSchema>;
 
-const LiveImageInputSchema = z.object({
-  name: z.string().trim().min(1).max(255),
-  mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
-  bytes: BytesSchema.refine(
-    (bytes) => bytes.byteLength <= LIVE_IMAGE_MAX_BYTES,
-  ),
-});
-export type LiveImageInput = z.infer<typeof LiveImageInputSchema>;
-
 export const LiveAnswerDraftSchema = z.object({
   sessionId: z.string().min(1),
   text: z.string().max(16_000),
@@ -142,10 +134,13 @@ export const LiveAskInputSchema = z
   .object({
     question: z.string().trim().max(16_000).default(""),
     images: z.array(LiveImageInputSchema).default([]),
+    files: z.array(LiveFileSchema).default([]),
   })
-  .refine((input) => input.question.length > 0 || input.images.length > 0, {
-    message: "Type a question or attach an image.",
-  });
+  .refine(
+    ({ question, images, files }) =>
+      question.length > 0 || images.length > 0 || files.length > 0,
+    { message: "Type a question or attach something." },
+  );
 export type LiveAskInput = z.input<typeof LiveAskInputSchema>;
 
 /** Changes the meeting picture on a suggestion. */
@@ -160,7 +155,6 @@ export type LiveSuggestionPictureInput = z.infer<
 /** Sends a suggestion; a `question` that differs from it records the turn as edited. */
 export const LiveSendSuggestionInputSchema = z.object({
   id: NonEmptyStringSchema,
-
   question: z.string().trim().min(1).max(16_000).optional(),
   /** The words on the card that `question` was edited from. */
   heard: z.string().max(16_000).optional(),
@@ -200,6 +194,8 @@ export interface DesktopLiveAssistantBridge
   answerMeetingScreen(): Promise<void>;
   /** Images of a turn or suggestion of the current call. Empty once the call ends. */
   readTurnImages(turnId: string): Promise<readonly LiveImageInput[]>;
+  /** The words of a PDF, a Word file or any text file. */
+  readFile(input: LiveFileInput): Promise<LiveFile>;
   meetingTab(action: LiveMeetingTabAction): Promise<void>;
   listMeetingWindows(): Promise<readonly LiveMeetingWindow[]>;
   selectMeetingWindow(token: string | null): Promise<void>;

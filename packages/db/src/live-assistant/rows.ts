@@ -1,5 +1,6 @@
 import {
   LiveAttachmentSchema,
+  LiveFileSchema,
   LiveInterviewSchema,
   type LiveNote,
   type LiveSession,
@@ -80,6 +81,9 @@ export function toTurn(row: Row): LiveTurn {
         }
       : {}),
     ...(row.is_update ? { update: true } : {}),
+    ...(row.files
+      ? { files: LiveFileSchema.array().parse(JSON.parse(text(row, "files"))) }
+      : {}),
     answer: text(row, "answer"),
     status: text(row, "status") as LiveTurnStatus,
     error: optionalText(row, "error"),
@@ -138,6 +142,7 @@ export function turnValues(turn: LiveTurn) {
     turn.utteranceId ?? null,
     turn.missingPicture ? JSON.stringify(turn.missingPicture) : null,
     turn.update ? 1 : null,
+    turn.files?.length ? JSON.stringify(turn.files) : null,
   ] as const;
 }
 

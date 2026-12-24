@@ -7,15 +7,17 @@ import type { MeetingTarget } from "@nestor/os-integration";
 import { createHash } from "node:crypto";
 import type { ConnectedTab } from "./call-link";
 
-export function provider({
-  title,
-  appName,
-}: MeetingTarget): LiveMeetingApp | undefined {
-  if (
-    /\b(?:meeting|meet|call)\b/i.test(title) &&
-    /\bteams\b/i.test(title + " " + (appName ?? ""))
-  )
-    return "Teams";
+/** "Weekly sync | Microsoft Teams", with an unread count or the browser's name around it. */
+const teamsTitle =
+  /^(?:\(\d+\)\s*)?([^|]+?)\s*\|(?:.*\|)?\s*Microsoft Teams\s*(?:$|[-–—]|and \d)/;
+/** Any other name is a call. Before joining it isn't one yet: its window is renamed then, which loses it. */
+const teamsPage =
+  /^(?:meeting join|meet|calendar|chat|calls|activity|teams(?: and channels)?|files|onedrive|copilot|apps|community|communities|people|assignments|settings)$/i;
+
+export function provider({ title }: MeetingTarget): LiveMeetingApp | undefined {
+  const inTeams = teamsTitle.exec(title)?.[1];
+  // Teams has a page called Meet, which is not Google's.
+  if (inTeams) return teamsPage.test(inTeams) ? undefined : "Teams";
   if (/\b(?:zoom meeting|zoom webinar)\b/i.test(title)) return "Zoom";
   if (
     /\b(?:google meet\s*[-–—|]|meet\s*[-–—|]\s*\S|[a-z]{3}-[a-z]{4}-[a-z]{3} .*google meet)/i.test(

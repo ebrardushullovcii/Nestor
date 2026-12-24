@@ -16,6 +16,7 @@ import {
   LiveAssistantSettingsPatchSchema,
   LiveEndSessionSchema,
   LiveExportInputSchema,
+  LiveFileInputSchema,
   LiveHotkeyActionSchema,
   LiveHistoryQuerySchema,
   LiveJobSearchSchema,
@@ -39,6 +40,7 @@ import { soundRoutes } from "./transcription/sound-routes";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
 import { explainInChat } from "./popup/popup-problem";
 import { meetingRoutes } from "./meeting/meeting-routes";
+import { readFile } from "./answering/read-file";
 import { testModel } from "./answering/test-model";
 import { providerRoutes } from "./answering/provider-keys";
 import { listInterviews, searchJobs } from "./job-context-port";
@@ -63,6 +65,7 @@ const HANDLERS: Record<Routed, Handler> = {
     host.core.saveFollowUp(LiveFollowUpSchema.parse(input)),
   overview: (host) => host.core.overview(),
   readLink: (_host, input) => readLink(input),
+  readFile: (_host, input) => readFile(LiveFileInputSchema.parse(input)),
   markPart: (host, input) =>
     host.core.markPart(LiveMarkPartSchema.parse(input)),
   compactContext: (host) => host.core.compactContext(),

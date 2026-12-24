@@ -34,8 +34,10 @@ interface Read {
 
 const beyond = (a: Floor, b: Floor) => a.line > b.line || a.turn > b.turn;
 const lineSize = (line: LiveTranscriptLine) => line.text.length + 16;
+const fileSize = ({ files = [] }: LiveTurn) =>
+  files.reduce((sum, { text }) => sum + text.length, 0);
 const turnSize = (turn: LiveTurn) =>
-  turn.question.length + turn.answer.length + 64;
+  turn.question.length + turn.answer.length + fileSize(turn) + 64;
 const entrySize = (entry: HistoryEntry) =>
   turnSize(entry.turn) + entry.lines.reduce((sum, l) => sum + lineSize(l), 0);
 const linesSize = (lines: readonly LiveTranscriptLine[]) =>

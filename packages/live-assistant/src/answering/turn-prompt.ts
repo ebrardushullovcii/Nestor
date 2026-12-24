@@ -2,6 +2,7 @@ import type { LiveAnswerModel } from "@nestor/ai-providers";
 import {
   LIVE_ANSWER_WINDOW,
   type LiveAnswerAction,
+  type LiveFile,
   type LiveImageInput,
   type LiveSession,
   type LiveSightProblem,
@@ -36,6 +37,7 @@ export interface AnswerAsk {
   readonly trigger: LiveTurnTrigger;
   readonly question: string;
   readonly images: readonly LiveImageInput[];
+  readonly files?: readonly LiveFile[] | undefined;
   readonly heard?: string | null;
   readonly sentAs?: LiveTurn["sentAs"];
 }
@@ -114,6 +116,7 @@ function promptFor(
     mayLook: run.ask.mayLook,
     mayDecline: run.ask.mayDecline,
     images: run.ask.images,
+    files: run.ask.files,
   });
 }
 

@@ -1,9 +1,16 @@
 import { Popover } from "radix-ui";
+import { FileText } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
 import { useObjectUrl } from "../shell/use-object-url";
-import { AttachedImages, type DraftImage } from "./image-attachments";
+import {
+  AttachedRow,
+  countOf,
+  isImage,
+  type Attached,
+  type DraftImage,
+} from "./attachments";
 
 function First({ image }: { image: DraftImage }) {
   const url = useObjectUrl(image.file);
@@ -12,12 +19,15 @@ function First({ image }: { image: DraftImage }) {
   ) : null;
 }
 
-/** The attached pictures where there is no room for their tiles: press to see or remove them. */
-export function AttachedSummary(props: Parameters<typeof AttachedImages>[0]) {
-  const { images } = props;
-  const [first] = images;
+const Sign = ({ first }: { first: Attached }) =>
+  isImage(first) ? <First image={first} /> : <FileText />;
+
+/** What is attached where there is no room to show it: press to see or remove it. */
+export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
+  const { attached } = props;
+  const [first] = attached;
   if (!first) return null;
-  const count = images.length;
+  const count = attached.length;
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
@@ -26,9 +36,9 @@ export function AttachedSummary(props: Parameters<typeof AttachedImages>[0]) {
           size="xs"
           variant="secondary"
           className="hidden shrink-0 gap-1 px-1 popup-tight:inline-flex"
-          aria-label={count === 1 ? "1 picture" : count + " pictures"}
+          aria-label={countOf(attached)}
         >
-          <First image={first} />
+          <Sign first={first} />
           {count > 1 ? count : null}
         </Button>
       </Popover.Trigger>
@@ -38,10 +48,10 @@ export function AttachedSummary(props: Parameters<typeof AttachedImages>[0]) {
           align="start"
           sideOffset={4}
           collisionPadding={8}
-          aria-label="Attached pictures"
+          aria-label="Attached"
           className={cn(POPOVER_SURFACE_CLASS, "static p-2")}
         >
-          <AttachedImages {...props} />
+          <AttachedRow {...props} />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

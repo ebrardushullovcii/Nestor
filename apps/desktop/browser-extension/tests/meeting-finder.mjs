@@ -522,6 +522,62 @@ const cases = {
     await shows(n, teams);
     n.clock.restore();
   },
+  async "Teams: its own pages are no meeting, and the window becomes one on joining"() {
+    const joined = "Weekly sync | Microsoft Teams";
+    for (const page of [
+      "Meet | Microsoft Teams",
+      "Meeting join | " + joined,
+      "Chat | Meeting notes | Microsoft Teams",
+      "(2) Calendar | Microsoft Teams - Google Chrome",
+      "Microsoft Teams",
+    ]) {
+      const its = window(page);
+      const w = world({ windows: [its] });
+      const n = await call(w);
+      assert.equal(n.offer(), null, page);
+      await press(n);
+      assert.match(n.said(), /No Meet, Teams or Zoom call is open/, page);
+      Object.assign(its, { title: joined, name: joined });
+      await n.clock.pass(20_000);
+      assert.equal(n.offer()?.title, "Microsoft Teams", page);
+      await press(n);
+      await shows(n, joined);
+      n.clock.restore();
+    }
+  },
+  async "Teams: a call in the browser's window is found by any name"() {
+    for (const browser of [
+      " - Google Chrome",
+      " and 3 more pages - Personal - Microsoft Edge",
+    ]) {
+      const name = "Weekly sync | Microsoft Teams" + browser;
+      const n = await call(world({ windows: [window(name)] }));
+      await press(n);
+      await shows(n, name);
+      n.clock.restore();
+    }
+  },
+  async "Teams: one call in several windows is one, and the full one is used"() {
+    const name = "Weekly sync | Microsoft Teams";
+    const small = "Meeting compact view | " + name;
+    const its = { pid: 7, appName: "Microsoft Teams" };
+    for (const minimised of [false, true]) {
+      const w = world({
+        windows: [
+          window(small, { ...its, floating: true }),
+          window("Meet | Microsoft Teams", its),
+          ...(minimised ? [] : [window(name, its)]),
+        ],
+      });
+      const n = await call(w);
+      assert.equal(n.offer()?.title, "Microsoft Teams");
+      await press(n);
+      const shown = minimised ? small : name;
+      await shows(n, shown);
+      only(w, shown);
+      n.clock.restore();
+    }
+  },
   async "fault 4: a reason goes when it is no longer true"() {
     for (const mode of ["suggest", "manual"]) {
       const w = world({ extension: "new", tabs: [tab(A), tab(B)] });
@@ -1489,8 +1545,8 @@ const cases = {
       for (const icon of [true, false])
         for (const early of [true, false]) {
           const one = tab("teams web");
-          const chat = window("teams chat", {
-            title: "Chat | Weekly meeting | Microsoft Teams",
+          const inApp = window("teams app", {
+            title: "Weekly meeting | Microsoft Teams",
             appName: "Microsoft Teams",
           });
           const w = world({ extension: "new", tabs: [one] });
@@ -1498,10 +1554,10 @@ const cases = {
           if (icon) w.click(one);
           else await press(n);
           await n.clock.pass(3000);
-          if (early) w.windows.push(chat);
+          if (early) w.windows.push(inApp);
           await n.clock.pass(9000);
           await go(w, one, n);
-          if (!early) w.windows.push(chat);
+          if (!early) w.windows.push(inApp);
           await n.clock.pass(20_000);
           await shows(n, "teams web");
           only(w, "teams web");

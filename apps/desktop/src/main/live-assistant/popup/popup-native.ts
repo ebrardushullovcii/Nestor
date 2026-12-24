@@ -132,6 +132,12 @@ export function createWindow(
   });
   openedAt(window, bounds, chosen);
   window.removeMenu();
+  // A file dropped beside the chat, or a link, never replaces the page.
+  const { webContents } = window;
+  webContents.on("will-navigate", (event) => {
+    if (event.url !== webContents.getURL()) event.preventDefault();
+  });
+  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   return window;
 }
 
