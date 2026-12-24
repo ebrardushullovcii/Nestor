@@ -17,23 +17,29 @@ function hasEarlier({ last }: LiveAnswerContext) {
   return last?.earlierLines || last?.earlierTurns;
 }
 
-function jobSources({
-  posting,
-  resume,
-  prep,
-  summaries,
-  last,
-}: LiveAnswerContext) {
-  return [
-    posting && "Job posting",
-    resume && "What I sent them",
-    prep && (last ? "Prep exchanges (" + last.prep + ")" : "Recent prep chat"),
-    summaries &&
-      (last
-        ? "Prior summaries (" + last.summaries + ")"
-        : "Previous interview summaries"),
-  ];
-}
+const CV_NAMES = { sent: "The CV you sent them", base: "Your base CV" };
+const counted = (what: string, count: number) =>
+  count + " " + what + (count === 1 ? "" : "s");
+
+/** What the last answer was given. */
+const usedSources = (last: NonNullable<LiveAnswerContext["last"]>) => [
+  last.posting && "Job posting",
+  last.cv && CV_NAMES[last.cv],
+  last.prep && counted("prep answer", last.prep),
+  last.examples && counted("example", last.examples) + " of yours",
+  last.summaries && counted("earlier round", last.summaries),
+];
+
+/** What the next one will be given. */
+const chosenSources = (now: LiveAnswerContext) => [
+  now.posting && "Job posting",
+  now.resume && now.facts.cv && CV_NAMES[now.facts.cv],
+  now.prep && "Recent prep chat",
+  now.examples && "Your examples",
+  now.summaries &&
+    now.facts.rounds &&
+    counted("earlier round", now.facts.rounds),
+];
 
 function ContextSources({ context }: { context: LiveAnswerContext }) {
   const { last } = context;
@@ -44,7 +50,7 @@ function ContextSources({ context }: { context: LiveAnswerContext }) {
   const sources = [
     notes && "About this call",
     (last?.instructions ?? instructions) && "Standing instructions",
-    ...jobSources(context),
+    ...(last ? usedSources(last) : chosenSources(context)),
     last?.images ? "Images (" + last.images + ")" : null,
   ].filter(Boolean);
   return (

@@ -5,6 +5,7 @@ import type { LiveImageInput } from "./attachments";
 import type { LiveAnswerDraft } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
+import type { LiveCvKind, LiveSourceFacts, LiveSources } from "./sources";
 import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";
 import type {
   LiveAssistantSettings,
@@ -70,15 +71,12 @@ export interface LiveCompaction {
   readonly lines: number;
   readonly turns: number;
 }
-export interface LiveAnswerContext {
+/** `LiveSources`: what the next answer gets. `last`: what the last one had. */
+export interface LiveAnswerContext extends LiveSources {
   readonly includeMySpeech?: boolean;
   readonly compaction?: LiveCompaction | undefined;
   readonly sessionId: string;
-  readonly posting: boolean;
-  readonly resume: boolean;
-  readonly prep: boolean;
-  readonly summaries: boolean;
-  readonly examples: boolean;
+  readonly facts: LiveSourceFacts;
   readonly last?: {
     readonly model: string;
     readonly lines: number;
@@ -89,6 +87,9 @@ export interface LiveAnswerContext {
     readonly limit: number;
     readonly earlierLines: boolean;
     readonly earlierTurns: boolean;
+    readonly posting: boolean;
+    readonly cv: LiveCvKind | null;
+    readonly examples: number;
     readonly prep: number;
     readonly summaries: number;
     readonly images: number;

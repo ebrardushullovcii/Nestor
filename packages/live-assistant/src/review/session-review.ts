@@ -35,7 +35,7 @@ export function createSessionReview(
   deps: {
     openSessionId: () => string | null;
     /** The running call changes what its answers know as well. */
-    linkOpen: (jobId: number | null) => void;
+    linkOpen: (jobId: number | null, roundKey?: string) => void;
     resolveJob:
       | ((
           id: number,
@@ -65,13 +65,14 @@ export function createSessionReview(
       throw new Error("The review of answers is not built yet.");
     },
     linkJob(input) {
-      const { sessionId, jobId } = LiveLinkJobSchema.parse(input);
+      const { sessionId, jobId, roundKey } = LiveLinkJobSchema.parse(input);
       const session = services.store.getSession(sessionId);
-      if (sessionId === deps.openSessionId()) return deps.linkOpen(jobId);
+      if (sessionId === deps.openSessionId())
+        return deps.linkOpen(jobId, roundKey);
       if (!session) throw new Error("That call no longer exists.");
       const job = jobId ? deps.resolveJob?.(jobId, false).job : undefined;
       if (jobId && !job) throw new Error("Job Finder is unavailable.");
-      services.store.linkJob(sessionId, job);
+      services.store.linkJob(sessionId, job, roundKey);
       services.emit({ type: "history" });
     },
     addNote(input) {

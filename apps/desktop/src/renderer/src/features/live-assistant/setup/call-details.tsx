@@ -1,8 +1,10 @@
 import {
   LIVE_INTERVIEWS,
   type LiveInterviewEntry,
+  LiveSourceDefaults,
   type LiveJobLink,
   type LiveInterview,
+  type LiveSources,
 } from "@nestor/contracts";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { Link } from "react-router-dom";
@@ -15,21 +17,31 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@renderer/components/ui/select";
-import { SettingsSection, ToggleSetting } from "../settings/setting-fields";
+import { SettingsSection } from "../settings/setting-fields";
 import { JobPicker } from "../prep/job-picker";
 import { useHistory } from "../review/use-history";
 import { CallNotes } from "./call-notes";
 
-export interface Draft {
+/** One call before it starts, with what its answers may use. */
+export interface Draft extends LiveSources {
   interview: LiveInterview;
   job: LiveJobLink | null;
   title: string;
   context: string;
-  resume: boolean;
-  posting: boolean;
-  prep: boolean;
-  summaries: boolean;
 }
+export const sourcesOf = ({
+  posting,
+  resume,
+  prep,
+  examples,
+  summaries,
+}: LiveSources): LiveSources => ({
+  posting,
+  resume,
+  prep,
+  examples,
+  summaries,
+});
 type DetailProps = {
   entry: LiveInterviewEntry | undefined;
   history: (job: LiveJobLink) => void;
@@ -65,14 +77,11 @@ export function CallDetails(props: DetailProps) {
           select={(job) =>
             change({
               job,
-              resume: false,
-              posting: true,
-              prep: false,
-              summaries: false,
+              ...LiveSourceDefaults(!!job),
+              examples: draft.examples,
             })
           }
         />
-        {job ? <LiveContext draft={draft} change={change} /> : null}
         <Field>
           <FieldLabel htmlFor="call-name">Call name</FieldLabel>
           <Input
@@ -146,50 +155,5 @@ export function CallType({
         ))}
       </SelectContent>
     </Select>
-  );
-}
-
-function LiveContext({ draft, change }: Pick<DetailProps, "draft" | "change">) {
-  const { resume } = draft;
-  return (
-    <details className="text-sm">
-      <summary className="cursor-pointer font-medium">
-        Used in live answers ·{" "}
-        {[
-          draft.posting && "Job posting",
-          resume && "Résumé",
-          draft.prep && "Prep chat",
-          draft.summaries && "Past summaries",
-        ]
-          .filter(Boolean)
-          .join(", ") || "No job details"}
-      </summary>
-      <p className="my-2 text-xs text-foreground-soft">
-        Sent to your AI provider with each question in this call.
-      </p>
-      <ToggleSetting
-        label="Job posting"
-        checked={draft.posting}
-        onChange={(posting) => change({ posting })}
-      />
-      <ToggleSetting
-        label="What I sent them"
-        hint="The résumé and form answers this employer received. Your base résumé when nothing was sent yet."
-        checked={resume}
-        onChange={(resume) => change({ resume })}
-      />
-      <ToggleSetting
-        label="Prep chat"
-        hint="The last six questions and answers."
-        checked={draft.prep}
-        onChange={(prep) => change({ prep })}
-      />
-      <ToggleSetting
-        label="Earlier interview summaries"
-        hint="The last three for this job."
-        checked={draft.summaries}
-        onChange={(summaries) => change({ summaries })}
-      />
-    </details>
   );
 }

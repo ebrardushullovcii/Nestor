@@ -1,6 +1,6 @@
 import type { LiveDeveloperBridge } from "./developer";
 import type { LivePictureBridge } from "./pictures";
-import type { LiveSourcesPatch } from "./sources";
+import type { LiveSourceBridge } from "./sources";
 import type { LiveCoachingBridge } from "./coaching";
 import type { LiveMeetingTabAction, LiveMeetingWindow } from "./meeting";
 import type { LiveHistoryQuery, LiveOverview } from "./history";
@@ -61,23 +61,22 @@ export const LivePopupCommandSchema = z.union([
     pinId: z.number().int().positive(),
     action: z.enum(["detach", "close"]),
   }),
-  z
-    .object({
-      toolbar: z.enum([
-        "click-through",
-        "detach",
-        "dock",
-        "collapse",
-        "expand",
-        "settings",
-        "menu",
-        "names",
-        "end",
-        "notes",
-      ]),
-    })
-    .strict(),
+  z.strictObject({
+    toolbar: z.enum([
+      "click-through",
+      "detach",
+      "dock",
+      "collapse",
+      "expand",
+      "settings",
+      "menu",
+      "names",
+      "end",
+      "notes",
+    ]),
+  }),
   z.strictObject({ settings: LiveSettingsSectionSchema }),
+  z.strictObject({ cv: z.literal(true) }),
   /** Something is open in it that has to be readable, such as the opacity slider. */
   z.strictObject({ solid: z.boolean() }),
   z.enum(["dim", "restore", "read"]),
@@ -195,9 +194,8 @@ export interface DesktopLiveAssistantBridge
     LiveCoachingBridge,
     LiveSoundBridge,
     LivePictureBridge,
+    LiveSourceBridge,
     LiveDeveloperBridge {
-  /** Changes what the running call's next answers know. */
-  setSources(input: LiveSourcesPatch): Promise<void>;
   suggestionPicture(input: LiveSuggestionPictureInput): Promise<void>;
   /** Takes a screenshot and puts it in the chat box. Nothing is sent. */
   addScreenshot(): Promise<void>;

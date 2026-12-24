@@ -2,6 +2,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { RoundFacts } from "../schedule/round-facts";
+import { RoundOffer } from "../schedule/round-offer";
 import { MicrophoneRefused } from "../settings/privacy-access";
 import { SetupNeeded } from "../settings/setup-needed";
 import { askForSound } from "../transcription/audio-sample";
@@ -53,6 +54,13 @@ export function PrepBar(
       </div>
       {nav.active ? null : (
         <>
+          {entry || draft.job ? null : (
+            <RoundOffer
+              entries={nav.schedule.entries}
+              at={nav.schedule.now}
+              accept={workspace.isRound}
+            />
+          )}
           <SetupNeeded interview={draft.interview} ask={askForSound} />
           <MicrophoneRefused settings={settings} />
         </>

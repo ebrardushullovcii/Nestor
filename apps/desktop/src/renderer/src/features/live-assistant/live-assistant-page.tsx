@@ -14,7 +14,8 @@ import type { ReactNode } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
 import { callStatus } from "./session/hearing";
 import type { LiveSettingsSection } from "@nestor/contracts";
-import { OpenSettings } from "./settings/open-settings";
+import { useNavigate } from "react-router-dom";
+import { OpenSettings, type SettingsPage } from "./settings/open-settings";
 import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
 import { CallLeaveGuard } from "./session/call-leave-guard";
@@ -56,15 +57,18 @@ function Workspace(props: WorkspaceProps) {
 
   useReviewAfterCall(view, workspace);
   const [asked, ask] = useState(0);
+  const navigate = useNavigate();
   const settings = useCallback(
-    (id: LiveSettingsSection) => {
+    (id: SettingsPage) => {
+      if (id === "cv")
+        return void navigate("/job-finder/profile?section=files");
       close();
       setSection(id);
       setTab("settings");
       // Settings may already be open on another page, or on Job Finder's.
       ask((count) => count + 1);
     },
-    [close, setTab],
+    [close, setTab, navigate],
   );
   useOpenRound(workspace, settings);
   return (

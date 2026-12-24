@@ -40,7 +40,7 @@ import {
   streamingRoute,
   waitForSpeechWorkers,
 } from "./transcription/streaming-route";
-import { resolveJob } from "./job-context-port";
+import { readCv, resolveJob } from "./job-context-port";
 
 /** Live Assistant inside Electron main: the core plus its windows and hotkeys. */
 export interface LiveAssistantHost {
@@ -76,6 +76,7 @@ function openCore(
   return createLiveAssistant({
     store,
     resolveJob,
+    readCv,
     routes: {
       transcription,
       answer: buildAnswerRoute,
@@ -116,7 +117,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
       tell(
         "The popup stopped working and was closed. Show popup opens it again.",
       ),
-    openSettings: (settings) => openWorkspace({ settings }),
+    openWorkspace,
   });
   const hotkeys = createSessionHotkeys((action) => void run(action));
   const parts: HostParts = {

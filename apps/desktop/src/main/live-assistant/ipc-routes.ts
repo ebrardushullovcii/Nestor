@@ -105,7 +105,11 @@ const HANDLERS: Record<Routed, Handler> = {
   },
   pin: (host, input) => host.popup.pin(LivePinSchema.parse(input)),
   readPins: (host, _input, event) => host.popup.readPins(event.sender.id),
-  prepare: (host, input) => host.core.prepare(LivePrepareSchema.parse(input)),
+  prepare: async (host, input) => {
+    const request = LivePrepareSchema.parse(input);
+    const reads = request.action === "ask" && request.sources?.resume;
+    return host.core.prepare(await refreshed(request, reads && request.jobId));
+  },
   // A popup can follow links from the current brief without receiving browser controls.
   openPosting: async (host, input) => {
     const url = NonEmptyStringSchema.parse(input);
@@ -139,8 +143,15 @@ const HANDLERS: Record<Routed, Handler> = {
     host.core.summarize(NonEmptyStringSchema.parse(input)),
   reviewAnswers: (host, input) =>
     host.core.reviewAnswers(NonEmptyStringSchema.parse(input)),
-  setSources: (host, input) =>
-    host.core.setSources(LiveSourcesPatchSchema.parse(input)),
+  setSources: async (host, input) => {
+    const patch = LiveSourcesPatchSchema.parse(input);
+    const { session } = host.core.getState();
+    host.core.setSources(await refreshed(patch, session?.job?.id));
+  },
+  sourceFacts: async (host, input) => {
+    const jobId = JobIdSchema.nullable().parse(input);
+    return host.core.sourceFacts(await refreshed(jobId, jobId));
+  },
   getState: (host) => ({
     ...host.core.getState(),
     meeting: host.meeting.state(),
@@ -159,9 +170,7 @@ const HANDLERS: Record<Routed, Handler> = {
     ),
   startSession: async (host, input) => {
     const start = LiveStartSessionInputSchema.parse(input ?? {});
-    return host.core.startSession(
-      await refreshed(start, start.includeResume && start.jobId),
-    );
+    return host.core.startSession(await refreshed(start, start.jobId));
   },
   endSession: (host, input) => {
     const { sessionId, closePins } = LiveEndSessionSchema.parse(input);

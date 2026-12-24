@@ -1,4 +1,9 @@
-import type { LiveInterviewEntry, LiveSession } from "@nestor/contracts";
+import {
+  LiveSourceDefaults,
+  type LiveInterviewEntry,
+  type LiveJobLink,
+  type LiveSession,
+} from "@nestor/contracts";
 import { useEffect, useMemo, useState } from "react";
 import type { Draft } from "../setup/call-details";
 import { callType } from "../setup/call-type";
@@ -15,10 +20,7 @@ function initialDraft(entry?: LiveInterviewEntry): Draft {
     context: "",
     job: entry?.job ?? null,
     interview: entry ? callType(entry.round) : "general",
-    resume: false,
-    posting: true,
-    prep: false,
-    summaries: false,
+    ...LiveSourceDefaults(!!entry),
   };
 }
 
@@ -71,7 +73,20 @@ function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
     }));
   }
 
-  return { key, draft, entry, choose, update };
+  /** A new call that is not the chosen round, about this job. */
+  function another(job: LiveJobLink, sources: Partial<Draft>) {
+    setDrafts((old) => ({ ...old, "": { ...old[""], ...sources, job } }));
+  }
+  /** The new call turned out to be this round: its notes go along. */
+  function adopt(round: RoundEntry) {
+    setDrafts(({ "": mine, ...old }) => {
+      const at = entryKey(round);
+      const context = old[at]?.context || mine?.context;
+      return context ? { ...old, [at]: { ...old[at], context } } : old;
+    });
+  }
+
+  return { key, draft, entry, choose, update, another, adopt };
 }
 
 export function useCallWorkspace(
@@ -82,7 +97,7 @@ export function useCallWorkspace(
   const schedule = useInterviews(historyVersion);
 
   const active = !!session;
-  const { key, draft, entry, choose, update } = useRoundDraft(
+  const { key, draft, entry, choose, update, another, adopt } = useRoundDraft(
     schedule,
     session,
   );
@@ -116,7 +131,9 @@ export function useCallWorkspace(
     showDrawer: navigation.showDrawer,
   };
   const change = (patch: Partial<Draft>) => {
-    if (key && patch.job === null) {
+    // A scheduled round keeps its job. With another one, or none, it is a new call.
+    if (key && patch.job !== undefined && patch.job?.id !== draft.job?.id) {
+      if (patch.job) another(patch.job, patch);
       open();
       return;
     }
@@ -124,5 +141,9 @@ export function useCallWorkspace(
     select(active ? "prep" : "call");
     update(patch);
   };
-  return { ...navigation, nav, key, draft, entry, change };
+  const isRound = (round: RoundEntry) => {
+    adopt(round);
+    open(round);
+  };
+  return { ...navigation, nav, key, draft, entry, change, isRound };
 }

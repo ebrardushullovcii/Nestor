@@ -54,6 +54,12 @@ test("live context only reads bounded saved data for this exact job", () => {
       "Summary 5",
     ]);
     expect(store.prepChat.list(job)).toHaveLength(7);
+
+    store.linkJob("6", job, "7:12");
+    expect(store.getSession("6")?.roundKey).toBe("7:12");
+    expect(store.completedRounds()).toEqual(new Set(["7:12"]));
+    store.linkJob("6", undefined, "7:12");
+    expect(store.getSession("6")?.roundKey).toBeUndefined();
   } finally {
     store.close();
     rmSync(folder, { recursive: true, force: true });

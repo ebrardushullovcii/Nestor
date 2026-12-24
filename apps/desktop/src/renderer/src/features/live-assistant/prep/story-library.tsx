@@ -3,25 +3,20 @@ import { DeleteButton } from "../shell/delete-button";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
-import {
-  LIVE_CONTEXT_LIMIT,
-  type LiveAssistantSettings,
-} from "@nestor/contracts";
-import type { Draft } from "../setup/call-details";
+import type { LiveAssistantSettings } from "@nestor/contracts";
+import { useLiveValue } from "../state/live-store";
 
 type Stories = LiveAssistantSettings["interviewTools"]["stories"];
+const NONE: Stories = [];
 const empty = { id: "", title: "", body: "" };
 
-function useLibrary({
-  stories,
-  draft,
-  change,
-}: {
-  stories: Stories;
-  draft: Draft;
-  change: (patch: Partial<Draft>) => void;
-}) {
-  const [editing, edit] = useState<Stories[number]>();
+function useLibrary(added: () => void) {
+  const stories =
+    useLiveValue(({ settings }) => settings.interviewTools.stories) ?? NONE;
+  // The first one is what they came to write.
+  const [editing, edit] = useState<Stories[number] | undefined>(
+    stories.length ? undefined : empty,
+  );
   const [busy, setBusy] = useState(false);
   const [message, report] = useState("");
   async function save(next: Stories) {
@@ -31,26 +26,15 @@ function useLibrary({
         interviewTools: { stories: next },
       });
       edit(undefined);
-      report("Library updated.");
+      report("Saved.");
+      if (!stories.length) added();
     } catch {
       report("Couldn’t save this example. Keep up to 50 examples.");
     } finally {
       setBusy(false);
     }
   }
-  function insert(story: Stories[number]) {
-    const example = story.title + " — " + story.body;
-    if (draft.context.includes(example))
-      return report("Already included in this call.");
-    const context = [draft.context.trim(), example]
-      .filter(Boolean)
-      .join("\n\n");
-    if (context.length > LIVE_CONTEXT_LIMIT)
-      return report("Your notes for this call are full. Shorten them first.");
-    change({ context });
-    report("Added to About this call. Edit or remove it there.");
-  }
-  return { editing, edit, message, report, busy, save, insert, stories };
+  return { editing, edit, message, report, busy, save, stories };
 }
 function StoryEditor({
   library,
@@ -127,15 +111,19 @@ function StoryEditor({
   );
 }
 
-export function StoryLibrary(props: Parameters<typeof useLibrary>[0]) {
-  const library = useLibrary(props);
-  const { editing, edit, report, message, stories, insert } = library;
+/** What they wrote down about their work, to add to and edit. */
+export function StoryLibrary(props: {
+  /** The first one was saved. */
+  added: () => void;
+}) {
+  const library = useLibrary(props.added);
+  const { editing, edit, report, message, stories } = library;
   if (editing) return <StoryEditor library={library} editing={editing} />;
   return (
     <div className="grid gap-3 text-sm">
       <p className="text-muted-foreground">
-        Stories from your work, saved on this device. Your AI only sees the ones
-        you add to a call.
+        Stories from your work, saved on this device. Your AI gets them only in
+        calls where “My examples” is on.
       </p>
       <Button
         size="sm"
@@ -159,12 +147,9 @@ export function StoryLibrary(props: Parameters<typeof useLibrary>[0]) {
           <strong>{story.title}</strong>
           <p className="whitespace-pre-wrap break-words">{story.body}</p>
           <div className="flex gap-1">
-            <Button variant="soft" size="xs" onClick={() => insert(story)}>
-              Add to call
-            </Button>
             <Button
               size="xs"
-              variant="ghost"
+              variant="soft"
               onClick={() => {
                 report("");
                 edit(story);

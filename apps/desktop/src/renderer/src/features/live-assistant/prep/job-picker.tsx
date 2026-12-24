@@ -1,177 +1,188 @@
-import { BriefcaseBusiness } from "lucide-react";
 import type { LiveJobLink } from "@nestor/contracts";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { BriefcaseBusiness } from "lucide-react";
+import { Popover } from "radix-ui";
+import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { Input } from "@renderer/components/ui/input";
-import { Item } from "@renderer/components/ui/item";
-import { TextLink } from "@renderer/components/ui/text-link";
-import { LoadingNote } from "../shell/loading-note";
+import {
+  Command,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@renderer/components/ui/command";
+import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
+import { cn } from "@renderer/lib/utils";
+import { useJobSearch } from "./use-job-search";
 
-const LOADING = "Loading jobs…";
-
-function useJobSearch() {
-  const [text, setText] = useState("");
-  const [rows, setRows] = useState<LiveJobLink[]>([]);
-  const [cursor, setCursor] = useState<string>();
-  const [next, setNext] = useState<string | null>(null);
-  const [status, setStatus] = useState<string>(LOADING);
-  useEffect(() => {
-    let current = true;
-    setStatus(LOADING);
-    async function load() {
-      try {
-        const page = await window.nestor.liveAssistant.searchJobs({
-          text,
-          cursor,
-        });
-        if (!current) return;
-        setRows((old) => (cursor ? [...old, ...page.rows] : page.rows));
-        setNext(page.nextCursor);
-        setStatus(
-          page.rows.length
-            ? ""
-            : text
-              ? "No matching jobs."
-              : "No recent applications. Search all jobs by role or company.",
-        );
-      } catch {
-        if (current)
-          setStatus("Couldn’t load jobs. You can still start a call.");
-      }
-    }
-    const timer = setTimeout(() => void load(), text ? 180 : 0);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [text, cursor]);
-  function change(value: string) {
-    setText(value);
-    setCursor(undefined);
-    setRows([]);
-    setNext(null);
-  }
-  return { text, change, status, rows, next, setCursor };
+/** What stands under the search while there is nothing to pick. */
+function resultNote({
+  busy,
+  failed,
+  found,
+  text,
+}: ReturnType<typeof useJobSearch>) {
+  if (failed) return "Couldn’t load your jobs. You can still start a call.";
+  if (found?.rows.length) return null;
+  if (busy) return "Loading jobs…";
+  return text
+    ? "No job matches that."
+    : "No applications yet. Search all jobs by role or company.";
 }
-function JobResults(props: { select: (job: LiveJobLink) => void }) {
-  const { text, change, status, rows, next, setCursor } = useJobSearch();
+
+function JobResults(props: {
+  current: LiveJobLink | null;
+  select: (job: LiveJobLink) => void;
+}) {
+  const jobs = useJobSearch();
+  const note = resultNote(jobs);
   return (
-    <div className="grid gap-2">
-      <Input
-        autoFocus
-        aria-label="Search Job Finder"
+    <Command
+      shouldFilter={false}
+      loop
+      className="[&_[data-slot=command-input-wrapper]]:h-10"
+    >
+      <CommandInput
+        aria-label="Search your jobs"
         placeholder="Search by role or company"
         maxLength={200}
-        value={text}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          if (!status && rows.length === 1 && rows[0]) props.select(rows[0]);
-        }}
-        onChange={(event) => change(event.target.value)}
+        className="text-(length:--text-small)"
+        value={jobs.text}
+        onValueChange={jobs.search}
       />
-      {status === LOADING ? (
-        <LoadingNote className="text-(length:--text-small) text-muted-foreground">
-          {status}
-        </LoadingNote>
-      ) : (
-        <span className="text-(length:--text-small) text-muted-foreground">
-          {status || (text ? "Matching jobs" : "Recent applications")}
-        </span>
-      )}
-      <div className="grid min-w-0 max-h-44 overflow-y-auto">
-        {rows.map((job) => (
-          <Item asChild size="sm" key={job.id}>
-            <button
-              className="text-left whitespace-normal [overflow-wrap:anywhere]"
-              type="button"
-              onClick={() => props.select(job)}
-            >
-              {job.company} · {job.title}
-            </button>
-          </Item>
-        ))}
-        {next ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={!!status}
-            onClick={() => setCursor(next)}
+      <CommandList className="p-0">
+        {note ? (
+          <p
+            role="status"
+            className="px-3 py-3 text-(length:--text-small) text-muted-foreground"
           >
-            More jobs
-          </Button>
-        ) : null}
-      </div>
-    </div>
+            {note}
+          </p>
+        ) : (
+          <CommandGroup
+            heading={jobs.found?.text ? "Matching jobs" : "Recent applications"}
+          >
+            {jobs.found?.rows.map((job) => (
+              <CommandItem
+                key={job.id}
+                value={String(job.id)}
+                disabled={job.id === props.current?.id}
+                onSelect={() => props.select(job)}
+              >
+                <span className="grid min-w-0 flex-1 text-(length:--text-small) leading-5">
+                  <span className="truncate font-medium" title={job.company}>
+                    {job.company}
+                  </span>
+                  <span
+                    className="truncate text-foreground-soft"
+                    title={job.title}
+                  >
+                    {job.title}
+                  </span>
+                </span>
+                {job.id === props.current?.id ? (
+                  <span className="text-xs">Linked</span>
+                ) : null}
+              </CommandItem>
+            ))}
+            {jobs.more ? (
+              <CommandItem
+                value="more"
+                className="text-(length:--text-small) text-foreground-soft"
+                onSelect={jobs.more}
+              >
+                More jobs
+              </CommandItem>
+            ) : null}
+          </CommandGroup>
+        )}
+      </CommandList>
+    </Command>
   );
 }
 
+/** A button, and the jobs to pick from right under it. */
+function PickJob(props: {
+  job: LiveJobLink | null;
+  select: (job: LiveJobLink) => void;
+}) {
+  const [open, show] = useState(false);
+  const { job } = props;
+  return (
+    <Popover.Root open={open} onOpenChange={show}>
+      <Popover.Trigger asChild>
+        {job ? (
+          <Button type="button" size="xs" variant="ghost">
+            Change
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="soft"
+            className="justify-self-start"
+          >
+            <BriefcaseBusiness />
+            Link a job
+          </Button>
+        )}
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          aria-label="Link a job"
+          align="start"
+          sideOffset={4}
+          collisionPadding={8}
+          className={cn(
+            POPOVER_SURFACE_CLASS,
+            "static flex max-h-[min(22rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-1rem)] flex-col overflow-hidden",
+          )}
+        >
+          <JobResults
+            current={job}
+            select={(next) => {
+              props.select(next);
+              show(false);
+            }}
+          />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/** Links a call to a job, or names the linked one with what to do about it. */
 export function JobPicker(props: {
-  /** One quiet line, in a header. */
-  compact?: boolean;
-  /** More to do with a linked job, before "Unlink". */
+  /** More about the linked job, under its line. */
   actions?: ReactNode;
   job: LiveJobLink | null;
   select: (job: LiveJobLink | null) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const { job, select } = props;
-  const trigger = useRef<HTMLButtonElement>(null);
-  if (!job)
-    return (
-      <div
-        className="grid min-w-0 gap-2"
-        onKeyDown={(event) => {
-          if (open && event.key === "Escape") {
-            event.stopPropagation();
-            setOpen(false);
-            trigger.current?.focus();
-          }
-        }}
-      >
-        <Button
-          ref={trigger}
-          type="button"
-          size="sm"
-          variant="soft"
-          className="justify-self-start"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          <BriefcaseBusiness />
-          {open ? "Cancel" : "Link a Job Finder job"}
-        </Button>
-        {open ? (
-          <JobResults
-            select={(value) => {
-              select(value);
-              setOpen(false);
-            }}
-          />
-        ) : null}
-      </div>
-    );
-  const name = (
-    <span className="min-w-0 [overflow-wrap:anywhere]">
-      {job.company} · {job.title}
-    </span>
-  );
-  const unlink = () => select(null);
-  if (props.compact)
-    return (
-      <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-(length:--text-small) text-muted-foreground">
-        {name}
-        <TextLink onClick={unlink}>Unlink</TextLink>
-      </p>
-    );
+  const { job, select, actions } = props;
+  if (!job) return <PickJob job={null} select={select} />;
   return (
-    <div className="grid gap-1.5 border-b border-(--border-subtle) pb-3 text-sm font-medium">
-      {name}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-(length:--text-small) font-normal">
-        {props.actions}
-        <TextLink onClick={unlink}>Unlink</TextLink>
+    <div className="grid min-w-0 gap-1 text-(length:--text-small) leading-5">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="min-w-0 [overflow-wrap:anywhere] text-foreground-soft">
+          <span className="font-medium text-foreground">{job.company}</span> ·{" "}
+          {job.title}
+        </p>
+        <div className="flex shrink-0 items-center">
+          <PickJob job={job} select={select} />
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => select(null)}
+          >
+            Remove
+          </Button>
+        </div>
       </div>
+      {actions ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          {actions}
+        </div>
+      ) : null}
     </div>
   );
 }

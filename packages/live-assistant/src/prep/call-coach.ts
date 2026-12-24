@@ -60,7 +60,11 @@ export function interviewCoach(
         ].join("\n"),
         {
           role: job?.job,
-          material: job?.context,
+          material: job
+            ? job.context
+            : round.resume
+              ? services.readCv()?.text
+              : undefined,
           context: round.context,
           history: round.history,
         },
