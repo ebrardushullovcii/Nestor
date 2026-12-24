@@ -80,7 +80,8 @@ const FinishedLine = memo(function FinishedLine({
     );
   return (
     <li
-      className="grid gap-1 text-(length:--text-small) leading-5"
+      className="grid scroll-mt-14 gap-1 rounded-(--radius-button) text-(length:--text-small) leading-5 outline-none"
+      data-place={line.id}
       data-speaker={line.speaker}
     >
       {/* The pencil never makes a row taller than one without it. */}

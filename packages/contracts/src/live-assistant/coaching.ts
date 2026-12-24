@@ -46,23 +46,6 @@ export const LivePracticeSchema = z.object({
 });
 export type LivePractice = z.infer<typeof LivePracticeSchema>;
 
-export interface LiveProgress {
-  sessionId: string;
-  title: string;
-  startedAt: string;
-  round: string;
-  goal: string;
-  result: string;
-  replies: number;
-  questions: number;
-}
-export const LiveReflectionSchema = z.object({
-  sessionId: id,
-  goal: z.string().trim().max(300),
-  result: z.string().trim().max(600),
-});
-export type LiveReflection = z.infer<typeof LiveReflectionSchema>;
-
 export const LiveFollowUpSchema = z.object({
   sessionId: id,
   text: z.string().max(16_000),
@@ -87,6 +70,4 @@ export interface LiveCoachingBridge {
   draftEmail(sessionId: string): Promise<string>;
   saveFollowUp(input: LiveFollowUp): Promise<void>;
   practice(input: LivePractice): Promise<string>;
-  progress(): Promise<LiveProgress[]>;
-  reflect(input: LiveReflection): Promise<void>;
 }

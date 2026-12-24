@@ -8,7 +8,6 @@ import {
   LiveSpeakerEditSchema,
   LiveAnswerActionSchema,
   LivePracticeSchema,
-  LiveReflectionSchema,
   LiveFollowUpSchema,
   LiveModelTaskSchema,
   LiveAskInputSchema,
@@ -74,9 +73,6 @@ const HANDLERS: Record<Routed, Handler> = {
   compactContext: (host) => host.core.compactContext(),
   editSpeaker: (host, input) =>
     host.core.editSpeaker(LiveSpeakerEditSchema.parse(input)),
-  reflect: (host, input) =>
-    host.core.reflect(LiveReflectionSchema.parse(input)),
-  progress: (host) => host.core.progress(),
   answerAction: async (host, input) => {
     await host.core.answerAction(LiveAnswerActionSchema.parse(input));
   },

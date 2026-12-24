@@ -4,8 +4,6 @@ export const LIVE_ASSISTANT_CHANNELS = {
   editSpeaker: "live-assistant:edit-speaker",
   practice: "live-assistant:practice",
   answerAction: "live-assistant:answer-action",
-  reflect: "live-assistant:reflect",
-  progress: "live-assistant:progress",
   draftEmail: "live-assistant:draft-email",
   saveFollowUp: "live-assistant:save-follow-up",
   overview: "live-assistant:overview",

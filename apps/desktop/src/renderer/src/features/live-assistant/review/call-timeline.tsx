@@ -7,12 +7,10 @@ import { hasInterviewer, heardLabel, theySaid } from "../conversation/asked-by";
 import { CopyMessage } from "../conversation/copy-message";
 import { HeardQuestion } from "../conversation/heard-question";
 import { TurnCard } from "../conversation/turn-card";
+import { answered, placesIn } from "./call-questions";
 
 type Exchange = ReturnType<typeof interviewTimeline>[number];
 type Session = LiveSessionRecord["session"];
-
-const answered = ({ ai }: Exchange) =>
-  ai.some((turn) => turn.status !== "skipped");
 
 /** One name only when everyone who spoke here has that name. */
 function speakerName({ them }: Exchange) {
@@ -50,7 +48,7 @@ function Said(props: {
         </p>
       ) : null}
       <div className="flex items-start gap-1">
-        <p className="min-w-0">{text}</p>
+        <p className="max-w-[90ch] min-w-0">{text}</p>
         {props.copy ? <CopyMessage text={text} kind="question" reveal /> : null}
       </div>
     </div>
@@ -109,8 +107,9 @@ function ExchangeRow(props: {
   const mine = entry.me[0];
   return (
     <li
+      data-place={placesIn(entry)}
       className={cn(
-        "grid min-w-0 scroll-mt-14 gap-3",
+        "grid min-w-0 scroll-mt-14 gap-3 rounded-(--radius-button) outline-none",
         answered(entry)
           ? "py-3 first:pt-0"
           : goesOn(entry, previous) && "-mt-2",

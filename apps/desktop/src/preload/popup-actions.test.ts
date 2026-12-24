@@ -35,7 +35,6 @@ test("the sandboxed popup forwards live interview actions and leaves preparation
   ]);
   expect(bridge.practice).toBeUndefined();
   expect(bridge.draftEmail).toBeUndefined();
-  expect(bridge.progress).toBeUndefined();
 });
 
 test("every popup method reaches its own channel, so no button is dead", async () => {

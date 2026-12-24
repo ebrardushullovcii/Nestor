@@ -1,7 +1,6 @@
 import {
   LiveFollowUpSchema,
   LiveSpeakerEditSchema,
-  LiveReflectionSchema,
   LiveStartSessionInputSchema,
 } from "@nestor/contracts";
 import type { LiveAssistant } from "../live-assistant";
@@ -31,8 +30,6 @@ export function coaching({
   | "markPart"
   | "compactContext"
   | "editSpeaker"
-  | "progress"
-  | "reflect"
   | "answerAction"
 > {
   const { interviews } = services.store;
@@ -74,11 +71,6 @@ export function coaching({
       if (session.current()?.id === edit.sessionId)
         session.context.compaction?.invalidateSpeaker();
       services.emit({ type: "speaker-edit", edit });
-      services.emit({ type: "history" });
-    },
-    progress: () => interviews.progress(),
-    reflect(input) {
-      interviews.reflect(LiveReflectionSchema.parse(input));
       services.emit({ type: "history" });
     },
     answerAction: pipelines.act,
