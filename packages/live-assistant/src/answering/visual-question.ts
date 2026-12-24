@@ -38,7 +38,7 @@ export function visualQuestion(
   },
 ) {
   const priority = capturePriority();
-  const pictures = questionPictures(services);
+  const pictures = questionPictures(services, awake);
   const mode = () => services.settings().questions.mode;
   const cards = cardPictures(services, suggestions, pictures);
   /** A waiting question, updated in place when they add to it. */

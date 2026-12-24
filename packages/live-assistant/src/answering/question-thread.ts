@@ -75,11 +75,7 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
     waiting: () => topics.waiting(services.clock()),
     said: queue.said,
     cut: queue.cut,
-    /** No new check begins. One that has begun still says what its words are. */
-    toManual: () => {
-      cards.toManual();
-      words.stop();
-    },
+    manualTurned: cards.manualTurned,
     takeOut: ({ held }: Pick<CurrentQuestion, "held">) => {
       if (held) auto.taken(held);
       else auto.dropEarly();

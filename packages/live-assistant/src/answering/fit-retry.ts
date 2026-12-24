@@ -9,14 +9,14 @@ const tooLong = (error: unknown) =>
 
 export async function answerFitting<T>(
   send: (share: number) => Promise<T>,
-  signal: AbortSignal,
+  { signal, again }: { signal: AbortSignal; again: () => boolean },
 ): Promise<T> {
   let last: unknown;
   for (const share of SHARES) {
     try {
       return await send(share);
     } catch (error) {
-      if (signal.aborted || !tooLong(error)) throw error;
+      if (signal.aborted || !tooLong(error) || !again()) throw error;
       last = error;
     }
   }

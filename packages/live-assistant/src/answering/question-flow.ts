@@ -192,9 +192,9 @@ function automation(
 ) {
   return {
     /** What they asked stays: an answer nobody has seen becomes a card. */
-    changeMode(mode: LiveAssistantSettings["questions"]["mode"]) {
+    changeMode(...modes: LiveAssistantSettings["questions"]["mode"][]) {
       answers.stayOffline();
-      if (mode === "manual") thread.toManual();
+      if (modes.includes("manual")) thread.manualTurned();
       image.auto.dropEarly();
       image.auto.giveUp();
     },
@@ -216,10 +216,12 @@ function automation(
     },
     refresh: current.refresh,
     interrupt: () => image.interrupt(),
-    /** The meeting came back, was replaced or is gone. */
+    /** The meeting came back, was replaced or is gone, or a Pause is over. */
     sourceChanged() {
       if (!services.meeting?.selected()) image.sourceGone();
       image.cards.refresh();
+      // An answer whose picture went with it takes no more words.
+      current.refresh();
     },
     picturesOff: image.cards.clear,
     changePicture: image.cards.change,

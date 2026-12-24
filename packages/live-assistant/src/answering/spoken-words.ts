@@ -16,9 +16,21 @@ const said: Partial<Record<string, string>> = {
   gotta: "gotto",
 };
 
-/** Only the letters count. */
+/** What is written around words and not said: quotes, brackets, and what ends a part of a sentence. */
+const AROUND = String.raw`["'\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Pd},;:!?¿¡…]`;
+const before = new RegExp(`^(?:${AROUND}|\\.{2,})+`, "u");
+const behind = new RegExp(`(?:${AROUND}|\\.)+$`, "u");
+
+/**
+ * Its letters, and every sign that is part of it: "C++" is not "C", and
+ * ".NET" is not "net". The recognizer sets the marks around it as it likes.
+ */
 export function lettersOf(word: string) {
-  const letters = word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const letters = word
+    .toLowerCase()
+    .replace(before, "")
+    .replace(behind, "")
+    .replace(/['’]/g, "");
   return said[letters] ?? letters;
 }
 
@@ -72,6 +84,7 @@ const written = (text: string) =>
     .replace(/(\d),(?=\d{3})/g, "$1")
     .replace(/(\d)\.(?=\d)/g, "$1 point ")
     .replace(/%/g, " percent")
+    .replace(/(^|\s)-(?=\d)/g, "$1minus ")
     .trim()
     .split(/[\s-]+/)
     .map((word) => ({

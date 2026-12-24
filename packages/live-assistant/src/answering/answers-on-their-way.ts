@@ -1,6 +1,7 @@
 import type { LiveTurn } from "@nestor/contracts";
 import type { AnswerPipeline } from "./answer-pipeline";
 import type { AnswerRun } from "./answer-run";
+import type { Verdict } from "./answer-verdict";
 import type { Prepared } from "./prepared-answer";
 import type { Question } from "./topic-list";
 import { hasQuestion } from "./same-question";
@@ -78,18 +79,26 @@ export function answersOnTheirWay(on: {
     const run = await item.run;
     const verdict = await item.verdict;
     if (!going.over(one)) return;
-    // A press asks once more when it failed, but never in Pause: they see why, with Try again.
-    const stays = verdict === "failed" && one.pressed && !on.awake();
-    if (run && (verdict === "answer" || verdict === "late" || stays)) {
+    // A press would ask once more, but never in Pause: they see why it failed, or its card.
+    const ends = !!verdict && one.pressed && !on.awake();
+    const seen = ends ? /answer|late|failed/ : /answer|late/;
+    if (run && verdict && seen.test(verdict)) {
       if (one.pressed) on.answers.replace({ question: item.question.text });
       return one.tell(onScreen(item, run));
     }
     item.drop();
     const visual = item.question.visual || verdict === "look";
-    const question = { ...item.question, visual };
+    unseen(one, { ...item.question, visual }, ends ? "paused" : verdict);
+  }
+  function unseen(
+    { pressed, tell }: Going,
+    question: Question,
+    why: Verdict | "paused" | "late" | undefined,
+  ) {
+    const ends = why === "paused";
     // A press goes on some other way. Otherwise the person decides.
-    if (!one.pressed && verdict !== "ignore") on.toCard(question);
-    one.tell({ question });
+    if (ends || (!pressed && why !== "ignore")) on.toCard(question);
+    tell({ question, ...(ends ? { turn: Promise.resolve(null) } : {}) });
   }
   const add = (item: Prepared, pressed: boolean) =>
     void show(going.add(item, pressed));

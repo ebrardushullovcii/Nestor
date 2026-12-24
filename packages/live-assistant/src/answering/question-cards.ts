@@ -27,23 +27,36 @@ export function questionCards(
     },
   });
 
-  let manualSince = "";
-  /** Said while it was Manual. What came before that still gets its card. */
-  const manual = ({ heardAt }: Utterance) =>
-    services.settings().questions.mode === "manual" && heardAt >= manualSince;
-  const toManual = () => {
-    manualSince = isoAt(services.clock());
-  };
-  /** Nothing goes out, and no picture is taken, for words from a while ago. */
+  let turned = "";
+  /** Said since Manual was chosen, or since they left it. */
+  const since = ({ heardAt }: Utterance) => heardAt >= turned;
+  /** What came before Manual still gets its card. */
+  const manual = (speech: Utterance) =>
+    services.settings().questions.mode === "manual" && since(speech);
+  /** Nothing goes out for words from a while ago, or from Manual. */
   const automatic = (speech: Utterance) =>
-    image.automatic() && !isLate(services, speech);
+    image.automatic() && !isLate(services, speech) && since(speech);
+  /** Manual shows its question on no card, every other mode only on one. */
+  function manualTurned() {
+    turned = isoAt(services.clock());
+    // No new check begins. One that has begun still says what its words are.
+    if (services.settings().questions.mode === "manual") return words.stop();
+    const topic = topics.waiting(services.clock());
+    if (!topic?.since || topic.card) return;
+    topic.card = show(topic.setUp?.behind ?? topic.speech);
+  }
+  /** No picture is taken for words from a while ago. */
+  const show = (question: Question, card?: string) =>
+    image.card(
+      isLate(services, question) ? { ...question, visual: false } : question,
+      card,
+    );
 
   /** Onto a card, which also takes the place of an answer nobody has seen. */
   function put(question: Question, card: string | undefined) {
     const { next, over } = image.auto.instead(question);
-    if (isLate(services, next))
-      return image.card({ ...next, visual: false }, card);
-    const id = image.card(next, card);
+    const id = show(next, card);
+    if (isLate(services, next)) return id;
     if (over) topics.restore(over, id);
     void words.look(id, next);
     return id;
@@ -60,5 +73,5 @@ export function questionCards(
     }
     return put(next, card);
   }
-  return { automatic, manual, toManual, early, present };
+  return { automatic, manual, manualTurned, early, present };
 }

@@ -117,7 +117,7 @@ function settingsChange(
     if (change === "all") audio.rest();
     if (change === "microphone") audio.endMicrophone();
     if (prior.mode !== next.questions.mode)
-      flow.changeMode(next.questions.mode);
+      flow.changeMode(prior.mode, next.questions.mode);
     if (visualChange && prior.screenQuestions) flow.picturesOff();
     // What needs a check can depend on them.
     flow.refresh();
@@ -162,6 +162,7 @@ export function callActions(
       audio.rest();
       answers.stayOffline();
       answers.retry.clear();
+      flow.sourceChanged();
       sound.restart();
     },
     ask: (input) => {
