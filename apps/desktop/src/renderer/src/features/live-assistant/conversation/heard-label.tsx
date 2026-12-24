@@ -26,9 +26,9 @@ export type Question = {
   problem?: string;
   /** How many older ones wait and aren't shown. */
   behind?: number;
-  /** Before the arrow that opens it, after the label. */
+  /** After the arrow that opens it. Can keep its place while it isn't seen. */
   aside?: ReactNode;
-  /** After that arrow: what else can be done with it. */
+  /** After that: what else can be done with it. */
   corner?: ReactNode;
   /** The button that answers it, always at the bottom right. */
   answer?: ReactNode;
@@ -71,7 +71,6 @@ export function LabelRow(props: {
           ) : null}
         </p>
       </HintTip>
-      {question.aside}
       <span className="flex shrink-0 items-center">
         {props.long ? (
           <QuietButton
@@ -81,6 +80,7 @@ export function LabelRow(props: {
             onClick={() => props.setOpen(!open)}
           />
         ) : null}
+        {question.aside}
         {question.corner}
       </span>
     </div>
