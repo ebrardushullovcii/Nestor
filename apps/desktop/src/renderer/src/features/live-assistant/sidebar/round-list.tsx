@@ -8,7 +8,7 @@ import type { JobNavigation } from "./job-list";
 import { SavedCall, MoreCalls } from "./past-calls";
 import { useHistory } from "../review/use-history";
 import { entryKey, rowTime } from "../schedule/schedule";
-import { navRowVariants } from "../shell/nav-row";
+import { NAV_ROW_TITLE, navRowVariants } from "../shell/nav-row";
 import { useOpenRowInView } from "./open-row";
 
 /** The call in progress, pinned at the top of the sidebar; its icon is amber while paused. */
@@ -49,11 +49,11 @@ export function ActiveRound({ nav }: { nav: JobNavigation }) {
     >
       <Icon className="size-4 shrink-0" />
       <span className="grid min-w-0 flex-1">
+        <span className={NAV_ROW_TITLE}>{session.title}</span>
         {session.job ? (
-          <small className="truncate">{session.job.company}</small>
+          <span className="truncate font-normal">{session.job.company}</span>
         ) : null}
-        <span className="truncate font-semibold">{session.title}</span>
-        <span className="text-xs font-semibold">{status}</span>
+        <span className="font-normal">{status}</span>
       </span>
     </button>
   );

@@ -2,7 +2,7 @@ import type { BrowserWindow, Rectangle } from "electron";
 import { besideBounds } from "./popup-bounds";
 import type { createRegistry } from "./popup-registry";
 
-const SIZE = { width: 320, height: 416 };
+const SIZE = { width: 320, height: 488 };
 
 /** The popup's settings beside it. The answers stay in view while they change. */
 export function createSettingsWindow(

@@ -1,4 +1,11 @@
-import { Camera, CircleStop, Ellipsis, Minus, Pause, Play } from "lucide-react";
+import {
+  Camera,
+  CirclePause,
+  CirclePlay,
+  CircleStop,
+  Ellipsis,
+  Minimize2,
+} from "lucide-react";
 import { Popover } from "radix-ui";
 import { useRef, useState, type ComponentProps } from "react";
 import type {
@@ -85,7 +92,7 @@ function CallButtons(props: Pick<Props, "view" | "layout"> & Shown) {
         }}
       />
       <StripButton
-        icon={paused ? Play : Pause}
+        icon={paused ? CirclePlay : CirclePause}
         label={paused ? "Resume listening" : "Pause listening"}
         aria-pressed={paused}
         shortcut={strip.keys("toggle_pause")}
@@ -174,7 +181,7 @@ export function PopupToolbar(props: Props) {
         </fieldset>
         <div className="flex-1" />
         <StripButton
-          icon={Minus}
+          icon={Minimize2}
           label="Hide popup"
           shortcut={strip.keys("toggle_popup")}
           names={names}

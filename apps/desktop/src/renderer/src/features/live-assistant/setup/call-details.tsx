@@ -52,6 +52,16 @@ export function CallDetails(props: DetailProps) {
       <div className="grid gap-4">
         <JobPicker
           job={job}
+          actions={
+            job ? (
+              <JobActions
+                job={job}
+                entry={entry?.job.id === job.id ? entry : undefined}
+                history={history}
+                historyVersion={historyVersion}
+              />
+            ) : null
+          }
           select={(job) =>
             change({
               job,
@@ -63,14 +73,6 @@ export function CallDetails(props: DetailProps) {
           }
         />
         {job ? <LiveContext draft={draft} change={change} /> : null}
-        {job ? (
-          <JobActions
-            job={job}
-            entry={entry?.job.id === job.id ? entry : undefined}
-            history={history}
-            historyVersion={historyVersion}
-          />
-        ) : null}
         <Field>
           <FieldLabel htmlFor="call-name">Call name</FieldLabel>
           <Input
@@ -103,22 +105,21 @@ function JobActions({
   historyVersion: number;
 }) {
   const past = useHistory({ job, historyVersion }, "").sessions?.length;
-  if (!past && !entry) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <>
       {past ? (
-        <Button size="sm" variant="outline" onClick={() => history(job)}>
+        <Button size="sm" variant="ghost" onClick={() => history(job)}>
           Past calls
         </Button>
       ) : null}
       {entry ? (
-        <Button asChild size="sm" variant="outline">
+        <Button asChild size="sm" variant="ghost">
           <Link to={"/job-finder/applications?jobId=" + job.id}>
             View application
           </Link>
         </Button>
       ) : null}
-    </div>
+    </>
   );
 }
 

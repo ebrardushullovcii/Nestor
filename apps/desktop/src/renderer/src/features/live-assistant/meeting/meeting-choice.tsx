@@ -49,7 +49,7 @@ export function MeetingChoice() {
         {another || (meeting && !meeting.blocked?.fix) ? null : (
           <Button
             size="xs"
-            variant="secondary"
+            variant="outline"
             pending={connecting}
             disabled={paused}
             onClick={() => void attempt(() => bridge().meetingTab("connect"))}
@@ -59,7 +59,7 @@ export function MeetingChoice() {
         )}
         <Button
           size="xs"
-          variant="secondary"
+          variant="outline"
           disabled={paused}
           onClick={() => choose(true)}
         >

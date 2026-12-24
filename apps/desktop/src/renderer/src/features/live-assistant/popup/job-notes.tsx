@@ -39,7 +39,7 @@ export function JobNotes(props: { session: LiveSession; close: () => void }) {
         autoFocus
         type="button"
         size="xs"
-        variant={waiting ? "primary" : "secondary"}
+        variant={waiting ? "primary" : "outline"}
         className="self-start"
         onClick={props.close}
       >
@@ -65,7 +65,7 @@ export function JobNotes(props: { session: LiveSession; close: () => void }) {
             onValueChange={select}
             options={JOB_SECTIONS}
           />
-          <div className="-mr-2 min-h-0 flex-1 overflow-y-auto">
+          <div className="reading-text -mr-2 min-h-0 flex-1 overflow-y-auto">
             <InterviewBrief
               context={session.context}
               panel={section}

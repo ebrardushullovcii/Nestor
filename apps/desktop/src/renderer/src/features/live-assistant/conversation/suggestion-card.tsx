@@ -1,13 +1,12 @@
 import type { LiveSuggestion } from "@nestor/contracts";
 import { Image, ImageOff, Pencil, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
 import { shortcutHint } from "../settings/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
-import { Problem, useAttempt } from "../shell/attempt";
+import { useAttempt } from "../shell/attempt";
 import { pressed } from "../shell/pressed";
+import { QuietButton } from "../shell/quiet-button";
 import { AnswerButton } from "./answer-button";
 import type { QuestionRoom } from "./answer-room";
 import { ADDED, hasInterviewer, heardLabel } from "./asked-by";
@@ -30,9 +29,6 @@ function suggestionNote(suggestion: LiveSuggestion) {
   return suggestion.continued ? "updated" : undefined;
 }
 
-/** Not in a question of one line, until that is opened. */
-const WHEN_OPEN = "group-data-brief/heard:hidden";
-
 /** In one line, that a picture goes with it, or couldn't be taken. */
 function PictureSign({ picture }: { picture: LiveSuggestion["picture"] }) {
   if (!picture || picture.state === "taking") return null;
@@ -54,52 +50,32 @@ export type SuggestionKeys = {
   sendShortcut?: string | null | undefined;
   dismissShortcut?: string | null | undefined;
 };
-function CardButtons({
-  id,
-  attempt,
-  edit,
-  earlier,
-  sendShortcut,
-  dismissShortcut,
-}: {
+
+/** In the corner, away from Answer: a hurried miss must not throw the question away. */
+function Corner(props: {
   id: string;
   attempt: Attempt;
   edit: () => void;
-  earlier: boolean;
-} & SuggestionKeys) {
+  dismissShortcut: SuggestionKeys["dismissShortcut"];
+}) {
+  const { id, attempt } = props;
   return (
-    // A hurried miss beside Answer must not throw the question away.
-    <div className="-ml-2 flex min-w-0 grow items-center gap-1 pt-1.5 group-data-brief/heard:ml-0 group-data-brief/heard:pt-0">
-      <HintTip content={shortcutHint("Dismiss", dismissShortcut)}>
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Dismiss question"
-          className={WHEN_OPEN}
-          onClick={pressed(
-            () => void attempt(() => bridge().dismissSuggestion(id)),
-          )}
-        >
-          <X />
-        </Button>
-      </HintTip>
-      <HintTip content="Edit before answering">
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Edit question"
-          className={WHEN_OPEN}
-          onClick={edit}
-        >
-          <Pencil />
-        </Button>
-      </HintTip>
-      <AnswerButton
-        shortcut={sendShortcut}
-        second={earlier}
-        onClick={() => void attempt(() => bridge().sendSuggestion({ id }))}
+    <>
+      <QuietButton
+        icon={Pencil}
+        aria-label="Edit question"
+        hint="Edit before answering"
+        onClick={props.edit}
       />
-    </div>
+      <QuietButton
+        icon={X}
+        aria-label="Dismiss question"
+        hint={shortcutHint("Dismiss", props.dismissShortcut)}
+        onClick={pressed(
+          () => void attempt(() => bridge().dismissSuggestion(id)),
+        )}
+      />
+    </>
   );
 }
 
@@ -133,7 +109,8 @@ export function SuggestionCard(
     room: QuestionRoom;
     /** One of those that wait is. */
     pointed: boolean;
-    /** Opens the questions behind this one, beside the label. */
+    /** How many wait behind this one, and what opens them, beside the label. */
+    behind: number;
     more?: ReactNode;
   } & SuggestionKeys,
 ) {
@@ -152,32 +129,40 @@ export function SuggestionCard(
       }
       at={unfinished ? undefined : suggestion.heardAt}
       {...(editing ? { text: "" } : words)}
+      room={editing ? { ...room, form: "card" } : room}
+      problem={problem}
+      behind={props.behind}
       aside={editing ? null : more}
-      // A reason it couldn't go out has to be read.
-      room={editing || problem ? { ...room, form: "card" } : room}
-    >
-      <Problem text={problem} />
-      <div className="grid min-w-0 group-data-brief/heard:flex group-data-brief/heard:shrink-0 group-data-brief/heard:items-center group-data-brief/heard:gap-2 popup-tight:flex popup-tight:flex-wrap popup-tight:items-center popup-tight:gap-1">
-        <PictureSign picture={suggestion.picture} />
-        <div className={cn("contents", WHEN_OPEN)}>
-          <SuggestionPicture suggestion={suggestion} attempt={attempt} />
-        </div>
-        {editing ? (
+      corner={
+        editing ? null : (
+          <Corner
+            id={id}
+            attempt={attempt}
+            edit={() => setEditing(true)}
+            dismissShortcut={props.dismissShortcut}
+          />
+        )
+      }
+      answer={
+        editing ? (
           <EditSuggestion
             suggestion={{ id, text: words.text }}
             onDone={() => setEditing(false)}
           />
         ) : (
-          <CardButtons
-            id={id}
-            attempt={attempt}
-            edit={() => setEditing(true)}
-            earlier={earlier}
-            sendShortcut={props.sendShortcut}
-            dismissShortcut={props.dismissShortcut}
-          />
-        )}
-      </div>
-    </HeardQuestion>
+          <>
+            <PictureSign picture={suggestion.picture} />
+            <SuggestionPicture suggestion={suggestion} attempt={attempt} />
+            <AnswerButton
+              shortcut={props.sendShortcut}
+              second={earlier}
+              onClick={() =>
+                void attempt(() => bridge().sendSuggestion({ id }))
+              }
+            />
+          </>
+        )
+      }
+    />
   );
 }

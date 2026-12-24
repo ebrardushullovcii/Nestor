@@ -39,7 +39,7 @@ export function EditSuggestion(props: {
     }
   };
   return (
-    <div className="grid min-w-0 flex-1 gap-1.5">
+    <div data-wide className="grid min-w-0 flex-1 gap-1.5 font-normal">
       {original !== props.suggestion.text ? (
         <p className="text-xs">
           They said more. Your edit is kept.{" "}
@@ -65,12 +65,12 @@ export function EditSuggestion(props: {
       <Textarea
         autoFocus
         aria-label="Edit question"
-        className="field-sizing-content max-h-28 min-h-14 text-sm popup-short:max-h-14"
+        className="reading-text field-sizing-content max-h-28 min-h-14 text-sm popup-short:max-h-14"
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={onKeyDown}
       />
-      <div className="flex justify-between gap-1.5">
+      <div className="flex justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" onClick={props.onDone}>
           Cancel
         </Button>

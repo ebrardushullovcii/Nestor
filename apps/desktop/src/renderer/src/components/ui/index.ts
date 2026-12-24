@@ -1,7 +1,7 @@
 export { Badge } from "./badge";
 export { Button } from "./button";
 export { Count, COUNT_VARIANT_CLASS, type CountVariant } from "./count";
-export { Dialog, DIALOG_SCRIM_CLASS, type DialogSize } from "./dialog";
+export { Dialog, DialogGround, type DialogSize } from "./dialog";
 export {
   Disclosure,
   DISCLOSURE_SUMMARY_SIZE_CLASS,

@@ -2,6 +2,7 @@ import {
   LIVE_ASSISTANT_CHANNELS,
   type LiveAssistantSettings,
   type LivePopupCommand,
+  type LivePopupLook,
   type LivePopupView,
 } from "@nestor/contracts";
 import type { BrowserWindow } from "electron";
@@ -60,7 +61,8 @@ export function createPopupLayer(settings: Settings) {
       else ignored.delete(window);
     }
     window.setOpacity(solid.has(window) ? 1 : opacity(settings, view) / 100);
-    window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, view);
+    const look: LivePopupLook = { view, textSize: settings.textSize };
+    window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, look);
   }
   function select(dim: boolean, controls: number | null = null) {
     if (state.dim === dim && state.controls === controls) return;
@@ -81,7 +83,9 @@ export function createPopupLayer(settings: Settings) {
       window.once("ready-to-show", () => paint(window));
     },
     apply(next: Settings) {
-      const changed = settings.opacity !== next.opacity;
+      const changed =
+        settings.opacity !== next.opacity ||
+        settings.textSize !== next.textSize;
       settings = next;
       if (changed) windows.forEach(paint);
     },

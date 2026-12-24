@@ -31,7 +31,12 @@ function RailItem(props: {
 }) {
   return (
     <Tip label={props.label}>
-      <ToggleGroupItem value={props.value} aria-label={props.label}>
+      <ToggleGroupItem
+        value={props.value}
+        aria-label={props.label}
+        // The raised tile alone says which one is chosen.
+        className="after:hidden"
+      >
         {props.children}
       </ToggleGroupItem>
     </Tip>

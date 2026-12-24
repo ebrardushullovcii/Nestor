@@ -1,6 +1,7 @@
-import { OpacitySlider } from "./opacity-slider";
+import { PercentSlider } from "./percent-slider";
 import {
   LIVE_MIN_OPACITY,
+  LIVE_TEXT_SIZE,
   type LiveAssistantSettings,
 } from "@nestor/contracts";
 import {
@@ -26,11 +27,22 @@ export function PopupSettings({
         label="Popup opacity"
         hint="Lower lets you see the meeting through all of it."
       >
-        <OpacitySlider
+        <PercentSlider
           label="Popup opacity"
           value={popup.opacity}
           min={LIVE_MIN_OPACITY}
           save={(opacity) => save({ popup: { opacity } })}
+        />
+      </SettingRow>
+      <SettingRow
+        label="Popup text size"
+        hint="For what you read and type, also in pinned notes."
+      >
+        <PercentSlider
+          label="Popup text size"
+          value={popup.textSize}
+          {...LIVE_TEXT_SIZE}
+          save={(textSize) => save({ popup: { textSize } })}
         />
       </SettingRow>
       <ToggleSetting

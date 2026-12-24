@@ -17,8 +17,14 @@ const LISTENING: ReadonlySet<string> = new Set([
 const ENDING = "Saving the call";
 /** After End, in every window, until the call is saved. */
 export const ENDING_NOTE = "Writing down the last words, then saving the call.";
+/** Something can listen: a source is on, and what writes it down is there. */
+const canListen = ({ status, settings: { capture } }: LiveViewState) =>
+  status.transcription.ready && (capture.microphone || capture.systemAudio);
 /** In place of the first words, wherever they would appear. */
-export const PAUSED_NOTE = "Paused. Press Resume to listen.";
+export const pausedNote = (view: LiveViewState) =>
+  canListen(view)
+    ? "Paused. Press Resume to listen."
+    : "Paused. No audio source is on, or the speech model isn’t installed.";
 
 /** Nothing is wrong, only silent: said without an alarm. */
 const QUIET: ReadonlySet<string> = new Set([
@@ -182,8 +188,7 @@ export function callStatus(view: LiveViewState): string {
   if (view.ending) return ENDING;
   if (view.session?.status === "paused") return "Paused";
   const { microphone, systemAudio } = view.settings.capture;
-  if (!view.status.transcription.ready || !(microphone || systemAudio))
-    return "Audio off";
+  if (!canListen(view)) return "Audio off";
   const problem = hearingProblem(view);
   if (problem) return problem.status;
   if (!systemAudio) return "Mic only";

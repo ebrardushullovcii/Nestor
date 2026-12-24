@@ -99,47 +99,59 @@ export function StartCallForm(props: FormProps) {
     />
   );
   return (
-    <div className="flex min-h-full min-w-0 flex-col min-[53rem]:h-full">
+    <>
+      {/* Above what scrolls, so a scrollbar never moves their buttons. */}
       <PrepHeader {...props} call={call} />
       <PrepBar {...props} setup={setup} showSetup={showSetup} />
-      {error ? (
-        <p role="alert" className="px-4 pt-3 text-sm text-destructive">
-          {error}{" "}
-          {!call.error ? (
-            <Button variant="outline" size="sm" onClick={prep.retry}>
-              Retry
-            </Button>
+      <div
+        data-scroll-gutter="none"
+        className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
+      >
+        <div className="flex min-h-full min-w-0 flex-col min-[53rem]:h-full">
+          {error ? (
+            <p role="alert" className="px-4 pt-3 text-sm text-destructive">
+              {error}{" "}
+              {!call.error ? (
+                <Button variant="outline" size="sm" onClick={prep.retry}>
+                  Retry
+                </Button>
+              ) : null}
+            </p>
           ) : null}
-        </p>
-      ) : null}
-      {setup ? (
-        <SetupPanel {...props} call={call} details={linked ? details : null} />
-      ) : null}
-      <PrepArea linked={linked}>
-        {linked ? null : details}
-        {prep.brief ? (
-          <InterviewBrief
-            full
-            context={prepContext(draft.title, draft.context)}
-            hasNotes={!!draft.context.trim()}
-            browse={nav.active}
-            brief={prep.brief}
-            ready={ready}
-            sent={<SentApplication jobId={prep.brief.facts.job.id} />}
-            tools={
-              nav.active ? null : (
-                <PrepTools
-                  ready={ready}
-                  workspace={props.workspace}
-                  settings={props.settings}
-                />
-              )
-            }
-          />
-        ) : null}
-      </PrepArea>
+          {setup ? (
+            <SetupPanel
+              {...props}
+              call={call}
+              details={linked ? details : null}
+            />
+          ) : null}
+          <PrepArea linked={linked}>
+            {linked ? null : details}
+            {prep.brief ? (
+              <InterviewBrief
+                full
+                context={prepContext(draft.title, draft.context)}
+                hasNotes={!!draft.context.trim()}
+                browse={nav.active}
+                brief={prep.brief}
+                ready={ready}
+                sent={<SentApplication jobId={prep.brief.facts.job.id} />}
+                tools={
+                  nav.active ? null : (
+                    <PrepTools
+                      ready={ready}
+                      workspace={props.workspace}
+                      settings={props.settings}
+                    />
+                  )
+                }
+              />
+            ) : null}
+          </PrepArea>
+        </div>
+      </div>
       {call.asking ? <BeforeCall {...props} call={call} /> : null}
-    </div>
+    </>
   );
 }
 

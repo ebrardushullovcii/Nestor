@@ -163,9 +163,17 @@ const HotkeySettingsSchema = z.object({
 
 /** The person decides how much they see. This only keeps the popup findable. */
 export const LIVE_MIN_OPACITY = 10;
+/** Of the words people read in the popup, in percent. Its buttons keep their size. */
+export const LIVE_TEXT_SIZE = { min: 80, max: 160, step: 10 } as const;
 const PopupSettingsSchema = z.object({
   /** Always applies, also to the window in use. */
   opacity: z.number().int().min(LIVE_MIN_OPACITY).max(100).default(85),
+  textSize: z
+    .number()
+    .int()
+    .min(LIVE_TEXT_SIZE.min)
+    .max(LIVE_TEXT_SIZE.max)
+    .default(100),
   showOnStart: z.boolean().default(true),
   /** Best effort only. Some screen recorders ignore content protection. */
   hideFromScreenShare: z.boolean().default(true),

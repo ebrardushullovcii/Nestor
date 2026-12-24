@@ -1,15 +1,19 @@
 import { useRef, useState } from "react";
 
 /** A percentage the popup follows while it is dragged. */
-export function OpacitySlider({
+export function PercentSlider({
   label,
   value,
   min,
+  max = 100,
+  step = 1,
   save,
 }: {
   label: string;
   value: number;
   min: number;
+  max?: number;
+  step?: number;
   save: (level: number) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<number>();
@@ -39,10 +43,11 @@ export function OpacitySlider({
         aria-label={label}
         type="range"
         min={min}
-        max={100}
+        max={max}
+        step={step}
         value={level}
         aria-valuetext={level + "%"}
-        className="min-w-0 flex-1 cursor-pointer accent-primary"
+        className="min-w-0 flex-1 cursor-pointer rounded-full accent-primary focus-ring"
         onChange={(event) => void change(event.currentTarget.valueAsNumber)}
       />
       <span className="w-10 text-right tabular-nums">{level}%</span>

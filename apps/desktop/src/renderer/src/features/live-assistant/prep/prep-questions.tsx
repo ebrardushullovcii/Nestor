@@ -40,7 +40,9 @@ export function PrepQuestions({
   if (brief.pendingChat) asked.add(brief.pendingChat.question);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
-      <div className="flex flex-wrap items-center gap-2">
+      {asked.size ? <PrepChat brief={brief} ask={ask} /> : null}
+      {/* Beside the box they fill, also once there is a conversation. */}
+      <div className="mt-auto flex flex-wrap items-center gap-2 pb-1">
         {ready
           ? prepSuggestions(brief, context, hasNotes)
               .filter(({ question }) => !asked.has(question))
@@ -67,7 +69,6 @@ export function PrepQuestions({
           Practice and questions about the role need an AI model.
         </p>
       )}
-      {asked.size ? <PrepChat brief={brief} ask={ask} /> : null}
       <PrepAsk brief={brief} ready={ready} ask={ask} stop={stop} />
       {ready ? (
         <p className="text-(length:--text-small) text-foreground-soft">
@@ -105,7 +106,6 @@ function PrepAsk(props: {
   const disabled = !props.ready || !typed || busy;
   return (
     <form
-      className="mt-auto"
       onSubmit={(event) => {
         event.preventDefault();
         if (!disabled) props.ask(question);

@@ -76,6 +76,12 @@ export const LivePopupCommandSchema = z.union([
 ]);
 export type LivePopupCommand = z.infer<typeof LivePopupCommandSchema>;
 export type LivePopupView = "normal" | "dimmed" | "click-through";
+/** How a popup window is to look now. A pinned note learns nothing else of the settings. */
+export interface LivePopupLook {
+  readonly view: LivePopupView;
+  /** Percent. */
+  readonly textSize: number;
+}
 
 export const LiveEndSessionSchema = z.object({
   sessionId: NonEmptyStringSchema,
@@ -198,7 +204,7 @@ export interface DesktopLiveAssistantBridge
   listMeetingWindows(): Promise<readonly LiveMeetingWindow[]>;
   selectMeetingWindow(token: string | null): Promise<void>;
   setPopupView(command: LivePopupCommand): Promise<void>;
-  onPopupView(listener: (view: LivePopupView) => void): () => void;
+  onPopupView(listener: (look: LivePopupLook) => void): () => void;
   pauseForSwitch(sessionId: string): Promise<void>;
   pin(input: LivePin): Promise<void>;
   readPins(): Promise<LivePinGroup | null>;

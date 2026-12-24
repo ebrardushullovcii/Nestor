@@ -2,7 +2,7 @@ import type {
   DesktopLiveAssistantBridge,
   LIVE_ASSISTANT_CHANNELS,
   LivePinChange,
-  LivePopupView,
+  LivePopupLook,
 } from "@nestor/contracts";
 import { contextBridge, ipcRenderer } from "electron";
 
@@ -32,7 +32,7 @@ const liveAssistant: PinBridge = {
   readPins: () => ipcRenderer.invoke(channel.readPins),
   setPopupView: (command) => ipcRenderer.invoke(channel.popupView, command),
   onPopupView(listener) {
-    const receive = (_event: unknown, view: LivePopupView) => listener(view);
+    const receive = (_event: unknown, look: LivePopupLook) => listener(look);
     ipcRenderer.on(channel.popupView, receive);
     return () => ipcRenderer.removeListener(channel.popupView, receive);
   },

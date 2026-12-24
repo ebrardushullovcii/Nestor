@@ -20,8 +20,22 @@ import { usePresence } from "./use-presence";
  * overlay-ownership hook. Callers that need app-level inertness compose that
  * around this shell.
  */
-export const DIALOG_SCRIM_CLASS =
-  "fixed inset-0 z-[140] grid place-items-center overflow-y-auto bg-(--modal-scrim) px-4 py-6 backdrop-blur-sm";
+const OVER_PAGE =
+  "place-items-center overflow-y-auto bg-(--modal-scrim) px-4 py-6";
+const GROUNDS = {
+  /** Over the page, blurred. */
+  blur: { scrim: OVER_PAGE + " backdrop-blur-sm", panel: "" },
+  /** Over the page, only dimmed. */
+  dim: { scrim: OVER_PAGE, panel: "" },
+  /** In place of what a small window shows: as large as that, and its title moves it. */
+  fill: {
+    scrim: "grid-rows-1 own-edge:right-px own-edge:bottom-px",
+    panel:
+      "h-full max-h-none max-w-none content-start grid-rows-[auto_minmax(0,auto)_auto] gap-3 shadow-none own-edge:border-(--control-border)! [-webkit-app-region:no-drag] [&_h2]:flex-1 [&_h2]:[-webkit-app-region:drag]",
+  },
+};
+/** What every dialog below it stands on. */
+export const DialogGround = React.createContext<keyof typeof GROUNDS>("blur");
 
 const DIALOG_WIDTH_CLASS = {
   sm: "max-w-md",
@@ -83,6 +97,8 @@ function Dialog({
   size?: DialogSize;
   title: string;
 }) {
+  const ground = React.useContext(DialogGround);
+  const fills = ground === "fill";
   const titleId = React.useId();
   const descriptionId = React.useId();
   const dialogRef = React.useRef<HTMLDivElement | null>(null);
@@ -189,7 +205,7 @@ function Dialog({
   return createPortal(
     <div
       aria-hidden={presence.exiting || undefined}
-      className={DIALOG_SCRIM_CLASS}
+      className={cn("fixed inset-0 z-[140] grid", GROUNDS[ground].scrim)}
       data-scrim-motion={presence.motion}
       inert={presence.exiting || undefined}
       onClick={presence.exiting || ignoreOutside ? undefined : onClose}
@@ -210,8 +226,9 @@ function Dialog({
           "surface-panel-shell grid w-full outline-none max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5 shadow-(--modal-shadow)",
           DIALOG_WIDTH_CLASS[size],
           className,
+          GROUNDS[ground].panel,
         )}
-        data-dialog-motion={presence.motion}
+        data-dialog-motion={fills ? undefined : presence.motion}
         data-slot="dialog"
         onClick={(event) => event.stopPropagation()}
         ref={dialogRef}
@@ -230,11 +247,11 @@ function Dialog({
               className="shrink-0"
               data-slot="dialog-close"
               onClick={onClose}
-              size="icon"
+              size={fills ? "icon-xs" : "icon"}
               type="button"
               variant="ghost"
             >
-              <X aria-hidden="true" className="size-4" />
+              <X aria-hidden="true" className={fills ? "size-3.5" : "size-4"} />
             </Button>
           </div>
           {shown.description ? (

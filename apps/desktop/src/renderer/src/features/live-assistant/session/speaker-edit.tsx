@@ -6,7 +6,10 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Pencil } from "lucide-react";
 
-/** A 24px target that keeps the speaker line at its 20px height. */
+/**
+ * There once its line is pointed at or it has the focus; its place is always
+ * kept. A 24px target that keeps the speaker line at its 20px height.
+ */
 function EditButton(props: { label: string; onClick: () => void }) {
   return (
     <HintTip content="Correct the speaker">
@@ -14,7 +17,7 @@ function EditButton(props: { label: string; onClick: () => void }) {
         size="icon-xs"
         variant="ghost"
         aria-label={props.label}
-        className="-my-0.5 text-muted-foreground"
+        className="-my-0.5 text-muted-foreground opacity-0 focus-visible:opacity-100 in-[li:hover]:opacity-100"
         onClick={props.onClick}
       >
         <Pencil />

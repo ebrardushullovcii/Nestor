@@ -5,6 +5,7 @@ import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { useAttempt } from "../shell/attempt";
+import { QuietButton } from "../shell/quiet-button";
 import { WindowList } from "./window-list";
 
 /** What pressing it means, beside the button. */
@@ -25,14 +26,14 @@ function OfferButtons(props: {
   // Nestor can't tell which one is theirs, so trying again would only ask the same.
   if (fix === "choose-source")
     return (
-      <Button size="xs" variant="secondary" onClick={props.choose}>
+      <Button size="xs" variant="outline" onClick={props.choose}>
         Choose meeting
       </Button>
     );
   const connect = (
     <Button
       size="xs"
-      variant={refused ? "ghost" : "secondary"}
+      variant={refused ? "ghost" : "outline"}
       onClick={props.connect}
     >
       {failed ? "Try again" : "Allow"}
@@ -56,7 +57,7 @@ function OfferButtons(props: {
   return (
     <>
       {refused ? (
-        <Button size="xs" variant="secondary" onClick={props.openPrivacy}>
+        <Button size="xs" variant="outline" onClick={props.openPrivacy}>
           Open privacy settings
         </Button>
       ) : null}
@@ -110,17 +111,12 @@ export function Offer(props: {
           void attempt(() => window.nestor.liveAssistant.openPrivacy("screen"))
         }
       />
-      <HintTip content="Not now">
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          className="order-last"
-          aria-label="Not now"
-          onClick={() => meetingTab("dismiss")}
-        >
-          <X />
-        </Button>
-      </HintTip>
+      <QuietButton
+        icon={X}
+        className="order-last"
+        aria-label="Not now"
+        onClick={() => meetingTab("dismiss")}
+      />
     </section>
   );
 }

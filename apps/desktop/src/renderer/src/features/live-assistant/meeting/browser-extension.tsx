@@ -17,7 +17,7 @@ function State({
   return (
     <SettingRow label={label} hint={hint}>
       {action ? (
-        <Button size="sm" variant="secondary" onClick={setUp}>
+        <Button size="sm" variant="outline" onClick={setUp}>
           {action}
         </Button>
       ) : null}

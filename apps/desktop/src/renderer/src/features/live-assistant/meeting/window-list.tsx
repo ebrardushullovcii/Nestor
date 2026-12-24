@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { QuietButton } from "../shell/quiet-button";
 import { pressed } from "../shell/pressed";
 import { useLiveValue } from "../state/live-store";
 import { useDismiss } from "../shell/use-dismiss";
@@ -102,7 +103,7 @@ function DropTab(props: { tab: string; yes: () => void; no: () => void }) {
         Stop using the {props.tab} tab and use this one instead?
       </p>
       <div className="flex flex-wrap gap-1.5">
-        <Button size="xs" autoFocus variant="secondary" onClick={props.no}>
+        <Button size="xs" autoFocus variant="outline" onClick={props.no}>
           Keep the tab
         </Button>
         <Button size="xs" variant="ghost" onClick={pressed(props.yes)}>
@@ -122,17 +123,12 @@ function Heading(props: { refresh: () => void; close: () => void }) {
       <Button type="button" variant="ghost" size="xs" onClick={props.refresh}>
         Refresh
       </Button>
-      <HintTip content="Close">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Close the window list"
-          onClick={props.close}
-        >
-          <X />
-        </Button>
-      </HintTip>
+      <QuietButton
+        icon={X}
+        hint="Close"
+        aria-label="Close the window list"
+        onClick={props.close}
+      />
     </div>
   );
 }

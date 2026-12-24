@@ -2,7 +2,7 @@ import type {
   DesktopLiveAssistantBridge,
   LIVE_ASSISTANT_CHANNELS,
   LiveAssistantEvent,
-  LivePopupView,
+  LivePopupLook,
 } from "@nestor/contracts";
 import { contextBridge, ipcRenderer } from "electron";
 import { frameEvents } from "./popup-events";
@@ -113,7 +113,7 @@ const liveAssistant: PopupBridge = {
   installSpeechModel: () => invoke(channel.installSpeechModel),
   setPopupView: (command) => invoke(channel.popupView, command),
   onPopupView(listener) {
-    const receive = (_event: unknown, view: LivePopupView) => listener(view);
+    const receive = (_event: unknown, look: LivePopupLook) => listener(look);
     ipcRenderer.on(channel.popupView, receive);
     return () => ipcRenderer.removeListener(channel.popupView, receive);
   },

@@ -16,7 +16,7 @@ import { ReviewHeader } from "./review-header";
 import { useReview } from "./use-history";
 
 const TABS = ["Summary", "Conversation", "Notes"] as const;
-/** One right edge for everything on the page. */
+/** One right edge for everything to read; what to press for the whole call ends under the page's own switch. */
 const WIDTH = "max-w-[80ch]";
 type Run = (action: () => Promise<unknown>) => void;
 
@@ -44,14 +44,12 @@ export function SessionReview(props: ReviewProps) {
       className="grid min-w-0 content-start gap-4 p-4 pr-2 [overflow-wrap:anywhere]"
       aria-label={record.session.title}
     >
-      <div className={WIDTH}>
-        <ReviewHeader
-          session={record.session}
-          run={run}
-          onLink={props.onLink}
-          onDelete={props.onDelete}
-        />
-      </div>
+      <ReviewHeader
+        session={record.session}
+        run={run}
+        onLink={props.onLink}
+        onDelete={props.onDelete}
+      />
       {error ? (
         <p role="alert" className="text-sm text-destructive">
           {error}

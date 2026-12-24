@@ -19,7 +19,7 @@ export function ChatQuestion({ text }: { text: string }) {
       className="items-center text-(length:--text-small) leading-5"
     >
       <Bubble align="end" variant="accent" className="max-w-[92%]">
-        <BubbleContent className="whitespace-pre-wrap rounded-2xl rounded-br-sm text-(length:--text-small) leading-5">
+        <BubbleContent className="reading-text whitespace-pre-wrap rounded-2xl rounded-br-sm text-(length:--text-small) leading-5">
           <span className="sr-only">You asked: </span>
           {text}
         </BubbleContent>
@@ -31,7 +31,7 @@ export function ChatQuestion({ text }: { text: string }) {
 
 /** The strongest text on the screen; a small popup keeps more words in view. Code wraps: nobody scrolls sideways mid-call. */
 export const ANSWER_TEXT =
-  "text-base leading-6 popup-small:text-sm popup-small:leading-5.5 [&_h3]:[font-size:inherit] [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit] [&_p[class*=mono]]:hidden [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere";
+  "reading-text text-base leading-6 popup-small:text-sm popup-small:leading-5.5 [&_h3]:[font-size:inherit] [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit] [&_p[class*=mono]]:hidden [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere";
 
 /** An answer: plain text under its question. `children` go below it, usually a `ReplyFooter`. */
 export function ChatReply({

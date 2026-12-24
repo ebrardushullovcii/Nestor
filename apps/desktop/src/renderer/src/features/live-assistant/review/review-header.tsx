@@ -12,15 +12,24 @@ type HeaderProps = {
 };
 
 export function ReviewHeader({ session, run, onLink, onDelete }: HeaderProps) {
+  const link = session.endedAt ? (
+    <LinkCall session={session} linked={onLink} />
+  ) : null;
   return (
     <header className="grid gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <CallType session={session} />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <CallType session={session} />
+          {session.job ? link : null}
+        </div>
         <ReviewActions sessionId={session.id} run={run} onDelete={onDelete} />
       </div>
-      {session.endedAt ? <LinkCall session={session} linked={onLink} /> : null}
+      {session.job ? null : link}
       {session.context ? (
-        <Disclosure summary="Your notes for this call" className="-ml-2">
+        <Disclosure
+          summary="Your notes for this call"
+          className="-ml-2 max-w-[80ch]"
+        >
           <p className="max-h-60 overflow-y-auto px-2 text-sm whitespace-pre-wrap text-foreground-soft">
             {session.context}
           </p>
@@ -36,6 +45,7 @@ function CallType({ session }: { session: LiveSessionRecord["session"] }) {
       {session.status === "interrupted" ? "Cut off" : "Saved"} ·{" "}
       {formatDateTime(session.startedAt)} ·{" "}
       {LIVE_INTERVIEWS[session.interview ?? "general"]}
+      {session.job ? " ·" : ""}
     </p>
   );
 }

@@ -6,7 +6,13 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 
-export function PinButton(props: { label: string; snapshot: () => LivePin }) {
+export function PinButton(props: {
+  label: string;
+  /** With its word, where there is room for it. */
+  worded?: boolean | undefined;
+  snapshot: () => LivePin;
+}) {
+  const { worded } = props;
   const [failed, setFailed] = useState(false);
   return (
     <HintTip
@@ -18,7 +24,7 @@ export function PinButton(props: { label: string; snapshot: () => LivePin }) {
     >
       <Button
         type="button"
-        size={failed ? "xs" : "icon-xs"}
+        size={worded ? "sm" : failed ? "xs" : "icon-xs"}
         variant="ghost"
         aria-label={failed ? "Retry " + props.label : props.label}
         onClick={() => {
@@ -29,7 +35,7 @@ export function PinButton(props: { label: string; snapshot: () => LivePin }) {
         }}
       >
         <Pin />
-        {failed ? "Retry" : null}
+        {failed ? "Retry" : worded ? "Pin" : null}
       </Button>
     </HintTip>
   );

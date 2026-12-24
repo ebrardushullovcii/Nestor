@@ -6,7 +6,7 @@ import {
   callStatus,
   ENDING_NOTE,
   hearingProblem,
-  PAUSED_NOTE,
+  pausedNote,
   saidByStatus,
 } from "./hearing";
 
@@ -52,7 +52,7 @@ function CallHeader(props: {
 
 /** Why there is no line yet. What the notice beside it explains, it only names. */
 function nothingSaid(view: LiveViewState) {
-  if (view.session?.status === "paused") return PAUSED_NOTE;
+  if (view.session?.status === "paused") return pausedNote(view);
   const problem = hearingProblem(view);
   if (!problem) return "Waiting for someone to speak…";
   return saidByStatus(problem) ? problem.message : problem.status + ".";

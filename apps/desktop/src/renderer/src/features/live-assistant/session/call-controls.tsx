@@ -137,8 +137,6 @@ function PopupSwitch(props: {
   return (
     <ControlButton
       icon={icon}
-      // One width for every name, so nothing beside it moves.
-      className="min-w-32 justify-start"
       hint={hint(tip, action)}
       onClick={() => act(action)}
     >
@@ -171,6 +169,7 @@ export function CallControls(props: {
         <ControlButton
           icon={AnswerIcon}
           variant={answerNowLeads(view) ? "primary" : "outline"}
+          className="mr-1.5"
           hint={hint(ANSWER_NOW, "answer_now")}
           disabled={!canAnswer(view)}
           onClick={() => act("answer_now")}
@@ -192,7 +191,7 @@ export function CallControls(props: {
         <ControlButton
           icon={paused ? CirclePlay : CirclePause}
           // One width for both names, so nothing beside it moves.
-          className="min-w-26 justify-start"
+          className="min-w-23 justify-start"
           hint={hint(
             paused ? "Resume listening" : "Pause listening",
             "toggle_pause",

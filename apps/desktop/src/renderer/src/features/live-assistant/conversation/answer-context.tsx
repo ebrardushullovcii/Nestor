@@ -139,20 +139,21 @@ export function AnswerContext() {
       <HintTip content={label} side="top">
         <Button
           type="button"
-          size="icon-xs"
+          size="xs"
           variant="ghost"
           // The focus line stays inside, clear of the name beside it.
           className={cn(
-            "focus-visible:-outline-offset-2",
+            "gap-1 px-1 font-normal tabular-nums focus-visible:-outline-offset-2",
             context.last && nearing(context.last)
               ? "text-(--warning-text)"
-              : "text-primary",
+              : "text-muted-foreground",
           )}
           aria-label={label}
           aria-haspopup="dialog"
           onClick={() => show(true)}
         >
           <ContextRing share={share} busy={busy} />
+          {share}%
         </Button>
       </HintTip>
       <CompactContext context={context} />

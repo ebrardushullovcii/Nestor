@@ -1,102 +1,34 @@
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Bubble, BubbleContent } from "@renderer/components/ui/bubble";
 import { Button } from "@renderer/components/ui/button";
 import { Message } from "@renderer/components/ui/message";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
-import { formatTime } from "@renderer/lib/format-date";
-import type { QuestionRoom } from "./answer-room";
-import { ADDED } from "./asked-by";
-import { CutText, OneLine, useCut } from "./cut-text";
-
-/** As much of it as there is room for, from its beginning. Opened, the rest scrolls in here. */
-function Words(props: {
-  cut: ReturnType<typeof useCut>;
-  text: string;
-  open: boolean;
-  /** Its height follows the room. */
-  fitted: boolean;
-  waiting: boolean | undefined;
-}) {
-  const { words, end } = props.cut;
-  return (
-    <span
-      className={cn(
-        "flex",
-        // As large as an answer, and heavier.
-        props.waiting &&
-          "text-base leading-6 font-semibold text-foreground popup-small:text-sm popup-small:leading-5.5 popup-short:leading-5",
-      )}
-    >
-      <CutText
-        words={words}
-        end={props.open ? null : end}
-        text={props.text}
-        className={
-          props.open
-            ? cn(
-                "overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]",
-                !props.fitted && "max-h-40",
-              )
-            : cn(
-                "overflow-hidden",
-                // Answered: in a popup the room is for what waits.
-                !props.fitted && "max-h-[3lh] popup-compact:max-h-[1lh]",
-              )
-        }
-      />
-    </span>
-  );
-}
-
-type Question = {
-  label: string;
-  /** Said after the label: when it was heard, or what to check. */
-  at?: string | undefined;
-  note?: string | undefined;
-  text: string;
-  /** Only this of it is new. The rest was answered above, and shows once it is opened. */
-  added?: string | undefined;
-  /** Not answered yet, and nothing newer is: the first thing to see. */
-  waiting?: boolean;
-  /**
-   * While it is not answered. Without room for its card it shows only its
-   * beginning until it is opened. In one row, what is
-   * `group-data-brief/heard:hidden` waits too.
-   */
-  room?: QuestionRoom;
-  /** Only "Answer" follows: over two lines it stands beside them where both fit. */
-  onlyAnswer?: boolean;
-  /** Buttons at the end of the label's row. */
-  aside?: ReactNode;
-  children?: ReactNode;
-};
+import { Problem } from "../shell/attempt";
+import { CutText, useCut } from "./cut-text";
+import { about, LabelRow, timeOf, type Question } from "./heard-label";
 
 /** All of it once it is opened. */
 const wordsOf = ({ added, text }: Question, open?: boolean) =>
   added && !open ? "… " + added : text;
 
-const about = ({ label, note, at }: Question) =>
-  [label, note, formatTime(at)].filter(Boolean).join(" · ");
-
-/** Where that is said, it is what counts: the time would be cut there. */
-const timeOf = ({ note, at }: Question) =>
-  note === ADDED ? "" : formatTime(at);
-
-/** Its beginning in two lines, or in one under its label in a row. Pressed, it opens. */
-function Line(props: { question: Question; row: boolean; open: () => void }) {
-  const { question, row } = props;
-  const { waiting } = question;
+/** No room for its card: as many lines as there is room for, or one under its label. Pressed, it opens. */
+function Line(props: { question: Question; open: () => void }) {
+  const { question } = props;
+  const { waiting, behind, room } = question;
+  const text = wordsOf(question);
+  const { words, end } = useCut(text, room?.tall);
+  const more = behind ? ` · ${behind} earlier waiting` : "";
   return (
-    <HintTip content={"Show the whole question · " + about(question)}>
+    <HintTip content={"Show the whole question · " + about(question) + more}>
       <Button
         type="button"
         size="sm"
         variant="ghost"
         aria-expanded={false}
         className={cn(
-          "-ml-2 h-auto min-w-0 flex-1 group-data-beside/heard:basis-72 justify-start px-2 py-0.5 text-sm *:min-w-0 text-foreground popup-small:px-1.5 hover:bg-primary/10 active:bg-primary/10",
+          "-mx-1.5 h-auto min-h-6 min-w-0 w-[calc(100%+0.75rem)] justify-start px-1.5 py-0 text-sm *:w-full *:min-w-0 text-foreground group-data-beside/words:mr-0 group-data-beside/words:w-auto group-data-beside/words:min-h-8 group-data-beside/words:flex-1 hover:bg-primary/10 active:bg-primary/10",
           waiting ? "font-semibold" : "font-normal",
         )}
         onClick={props.open}
@@ -107,120 +39,159 @@ function Line(props: { question: Question; row: boolean; open: () => void }) {
               {[question.label, timeOf(question)].filter(Boolean).join(" · ")}
             </span>
           )}
-          <OneLine
-            text={wordsOf(question)}
-            className={cn(
-              "leading-5 popup-small:leading-4.5",
-              (waiting || !row) && "max-h-[2lh]",
-            )}
+          <CutText
+            words={words}
+            end={end}
+            text={text}
+            className="reading-text overflow-hidden text-sm leading-5 popup-small:leading-4.5"
           />
         </span>
+        {question.behind ? (
+          <span className="text-xs font-normal text-foreground-soft">
+            +{question.behind}
+          </span>
+        ) : null}
         <ChevronDown className="size-3.5" />
       </Button>
     </HintTip>
   );
 }
 
-/** Who asked, when, and the buttons beside it. */
-function LabelRow(props: {
-  question: Question;
-  /** There is more to read than fits, or all of it is shown. */
-  long: boolean;
-  open: boolean;
-  setOpen: (open: boolean) => void;
+/** How much height its words may take. */
+function wordsRoom(open: boolean, fitted: boolean) {
+  if (open)
+    return cn(
+      "overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]",
+      !fitted && "max-h-40",
+    );
+  // Answered: in a popup the room is for what waits.
+  return cn(
+    "overflow-hidden",
+    !fitted && "max-h-[3lh] popup-compact:max-h-[1lh]",
+  );
+}
+
+/** More than two or three lines: as heavy as a short one it would be a wall. */
+const LONG = 110;
+/** What waits is as large as an answer, and heavier. */
+const sizeOf = (text: string, waiting: boolean | undefined) =>
+  !waiting
+    ? "text-(length:--text-small) leading-5"
+    : text.length > LONG
+      ? "text-sm leading-5 font-medium"
+      : "text-base leading-6 font-semibold popup-small:text-sm popup-small:leading-5.5 popup-short:leading-5";
+
+/** The words and the button that answers them: beside them or below, never among them. */
+function WordsRow(props: {
+  /** Under the label, with the quiet buttons at its end. */
+  labelled?: boolean;
+  words: ReactNode;
+  answer: ReactNode;
 }) {
-  const { question, open } = props;
-  const time = timeOf(question);
-  const Icon = open ? ChevronUp : ChevronDown;
-  const does = open ? "Show less" : "Show the whole question";
+  const { labelled, words, answer } = props;
   return (
     <div
+      data-words
       className={cn(
-        "flex min-h-6 min-w-0 items-center gap-1",
-        // Being edited: a short popup needs the room for the words.
-        !question.text && "popup-short:hidden",
+        "group/words min-w-0 text-foreground data-beside:flex data-beside:items-end data-beside:gap-2",
+        // As tall as this with one line, so its button keeps away from the corner above it.
+        labelled &&
+          "data-beside:min-h-[calc(2.375rem+max(0px,-1*var(--level)))]",
       )}
     >
-      <HintTip content={about(question)}>
-        <p className="min-w-0 flex-1 truncate text-xs">
-          <span className={question.waiting ? undefined : "font-semibold"}>
-            {question.label}
-          </span>
-          {question.note ? " · " + question.note : null}
-          {time ? (
-            <time dateTime={question.at} className="tabular-nums">
-              {" · " + time}
-            </time>
-          ) : null}
-        </p>
-      </HintTip>
-      {question.aside}
-      {props.long ? (
-        <HintTip content={does}>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-expanded={open}
-            aria-label={does}
-            onClick={() => props.setOpen(!open)}
-          >
-            <Icon />
-          </Button>
-        </HintTip>
+      {words}
+      {answer ? (
+        <div
+          data-answer
+          className={cn(
+            "ml-auto flex w-fit max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5",
+            labelled && "has-data-wide:w-full",
+            words &&
+              "mt-2 group-data-beside/words:mt-0 group-data-beside/words:mb-[max(0px,calc(-1*var(--level)))]",
+          )}
+        >
+          {answer}
+        </div>
       ) : null}
     </div>
   );
 }
 
-/** How its text and buttons stand together, for the styles of both. */
-const looksOf = (form: QuestionRoom["form"], onlyAnswer?: boolean) => ({
-  "data-brief": form === "row" || undefined,
-  "data-beside": (form === "lines" && onlyAnswer) || undefined,
-});
+/** Its label with the quiet buttons at the end of that line, and what is wrong, over its words and the button. */
+function Card(props: {
+  question: Question;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}) {
+  const { question, open } = props;
+  const { answer, room, problem = "", waiting } = question;
+  const text = wordsOf(question, open);
+  const { words, end } = useCut(text, open ? room?.opened : room?.tall);
+  const more = open || end !== null || text !== question.text;
+  return (
+    <>
+      <LabelRow
+        question={question}
+        long={!!text && more}
+        open={open}
+        setOpen={props.setOpen}
+      />
+      <Problem text={problem} />
+      <WordsRow
+        labelled
+        answer={answer}
+        words={
+          text ? (
+            <CutText
+              words={words}
+              end={open ? null : end}
+              text={text}
+              className={cn(
+                "reading-text group-data-beside/words:my-[max(0px,var(--level))]",
+                sizeOf(text, waiting),
+                wordsRoom(open, !!room),
+              )}
+            />
+          ) : null
+        }
+      />
+    </>
+  );
+}
 
 /**
- * A question from the call: a tinted box on the left, across the full width, so
- * it is neither the person's own bubble nor the answer below it. Quiet once it
- * is answered or a newer one waits.
+ * A question from the call: a tinted box across the full width, so it is
+ * neither the person's own bubble nor the answer below it. Only the newest that
+ * waits has the green edge; the others are quiet.
  */
 export function HeardQuestion(props: Question) {
   const [open, setOpen] = useState(false);
-  const { room } = props;
-  const form = open || !room ? "card" : room.form;
-  const line = form !== "card";
-  const row = form === "row";
-  const text = line ? "" : wordsOf(props, open);
-  const cut = useCut(text, room && (open ? room.opened : room.tall));
+  const { room, problem } = props;
+  const row = room?.form === "row" && !open && !problem;
   return (
     <Message data-asked-by="heard">
       <Bubble
         variant={props.waiting ? "accent" : "muted"}
-        className="w-full max-w-full"
+        // On a dark page the quiet tint alone hardly shows.
+        className="w-full max-w-full dark:data-[variant=muted]:*:data-[slot=bubble-content]:bg-accent"
       >
         <BubbleContent
-          {...looksOf(form, props.onlyAnswer)}
-          className="group/heard grid w-full gap-0.5 rounded-(--radius-small) rounded-l-none border-0 border-l-2 border-l-primary px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft data-brief:flex data-brief:items-center data-brief:gap-2 data-beside:flex data-beside:flex-wrap data-beside:items-center data-beside:gap-2 popup-short:gap-y-0.5 popup-short:pt-0.5"
-        >
-          {line ? (
-            <Line question={props} row={row} open={() => setOpen(true)} />
-          ) : (
-            <LabelRow
-              question={props}
-              long={cut.end !== null || open || text !== props.text}
-              open={open}
-              setOpen={setOpen}
-            />
+          data-brief={row || undefined}
+          className={cn(
+            "group/heard grid w-full gap-0.5 rounded-(--radius-button) border-0 border-l-2 px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft popup-short:py-1",
+            props.waiting
+              ? "rounded-l-none border-l-primary"
+              : "border-l-transparent",
           )}
-          {text ? (
-            <Words
-              cut={cut}
-              text={text}
-              open={open}
-              fitted={!!room}
-              waiting={props.waiting}
+        >
+          {row ? (
+            <WordsRow
+              answer={props.answer}
+              words={<Line question={props} open={() => setOpen(true)} />}
             />
-          ) : null}
+          ) : (
+            <Card question={props} open={open} setOpen={setOpen} />
+          )}
           {props.children}
         </BubbleContent>
       </Bubble>

@@ -1,7 +1,6 @@
 import { X } from "lucide-react";
-import { Button } from "@renderer/components/ui/button";
-import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
+import { QuietButton } from "../shell/quiet-button";
 import { SightFix } from "../meeting/sight-fix";
 import type { CallNotice } from "./use-call-problem";
 
@@ -26,16 +25,7 @@ export function CallProblem(props: { notice: CallNotice; className?: string }) {
           }
         />
       </div>
-      <HintTip content="Dismiss">
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Dismiss"
-          onClick={dismiss}
-        >
-          <X />
-        </Button>
-      </HintTip>
+      <QuietButton icon={X} aria-label="Dismiss" onClick={dismiss} />
     </div>
   );
 }

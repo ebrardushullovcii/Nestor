@@ -951,6 +951,21 @@ html[data-own-edge] body {
 }
 
 /*
+ * Words people read in the popup and its pinned notes. "Popup text size" is
+ * `--reading-size` on the page: here it re-points the type scale, and the
+ * spacing that line heights are made of. The buttons around them stay as they
+ * are, so a small popup keeps its room for words. Elsewhere nothing sets it.
+ */
+@utility reading-text {
+  --spacing: calc(0.25rem * var(--reading-size, 1));
+  --text-xs: calc(0.75rem * var(--reading-size, 1));
+  --text-label-mono-xs: var(--text-xs);
+  --text-small: calc(0.8125rem * var(--reading-size, 1));
+  --text-sm: calc(0.875rem * var(--reading-size, 1));
+  --text-base: calc(1rem * var(--reading-size, 1));
+}
+
+/*
  * Selection markers drawn inside the box, so they take no layout space: a
  * 2 px accent bar on the leading edge (selected rows, chosen cards) and a
  * 2 px accent underline (the active tab).

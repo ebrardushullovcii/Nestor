@@ -13,6 +13,8 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@renderer/components/ui/item";
+import { keyRefused } from "../conversation/turn-failure";
+import { useLiveValue } from "../state/live-store";
 import { LoadingNote } from "../shell/loading-note";
 import { pressed } from "../shell/pressed";
 import { KeyForm } from "./key-form";
@@ -28,8 +30,12 @@ export const PROVIDER_NOTE =
 /** The companies most people know, first; the rest are one click away. */
 const KNOWN = ["openai", "anthropic", "google"];
 
-function statusLine(item: LiveProviderStatus, inUse: boolean) {
+function statusLine(
+  item: LiveProviderStatus,
+  { inUse, refused }: { inUse: boolean; refused: boolean },
+) {
   if (!item.connected) return "Not connected";
+  if (refused) return "Refused · " + (item.maskedKey ?? "key from environment");
   if (item.fromEnvironment)
     return `${inUse ? "In use · key" : "Key"} from environment`;
   return `${inUse ? "In use" : "Connected"} · ${item.maskedKey ?? "key saved"}`;
@@ -61,7 +67,7 @@ function KeyActions(props: {
       {item.fromEnvironment ? null : (
         <Button
           type="button"
-          variant={item.connected ? "ghost" : "outline"}
+          variant="outline"
           size="compact"
           disabled={busy}
           aria-expanded={adding}
@@ -78,6 +84,8 @@ function KeyActions(props: {
 function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
   const { item, state } = props;
   const [adding, setAdding] = useState(false);
+  const inUse = item.providerId === state.inUse;
+  const refused = !!useLiveValue(keyRefused(item.label));
   const row = useRef<HTMLDivElement>(null);
   // Without its form the row is shorter, and what it says now would be out of a small popup's view.
   useEffect(() => {
@@ -96,13 +104,13 @@ function ProviderRow(props: { item: LiveProviderStatus; state: Providers }) {
       <ItemContent className="min-w-32">
         <ItemTitle>{item.label}</ItemTitle>
         <ItemDescription role="status" className="line-clamp-none">
-          {item.connected ? (
+          {item.connected && !refused ? (
             <Check
               aria-hidden
               className="mr-1 inline size-3.5 align-text-bottom text-positive"
             />
           ) : null}
-          {statusLine(item, item.providerId === state.inUse)}
+          {statusLine(item, { inUse, refused })}
         </ItemDescription>
       </ItemContent>
       <ItemActions className="ms-auto flex-wrap justify-end">

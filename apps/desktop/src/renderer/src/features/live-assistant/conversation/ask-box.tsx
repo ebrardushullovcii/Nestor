@@ -92,6 +92,9 @@ function useQuestion() {
   };
 }
 
+/** As high as one line of the field, whatever the text size, so its buttons are level with the words. */
+const ONE_LINE = "min-h-[calc(2rem*var(--reading-size,1))]";
+
 export function AskBox() {
   const draft = useQuestion();
   const { images, error, blocked, submit } = draft;
@@ -119,7 +122,7 @@ export function AskBox() {
         </p>
       ) : null}
       <InputGroup size="composer">
-        <InputGroupAddon>
+        <InputGroupAddon className={ONE_LINE}>
           <AttachImageButton onFiles={draft.attach} />
         </InputGroupAddon>
         <InputGroupTextarea
@@ -127,7 +130,8 @@ export function AskBox() {
           aria-label="Question"
           maxLength={16000}
           rows={1}
-          className="max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-tight:max-h-18 popup-short:max-h-13!"
+          // As near to the button before it as a word to its icon, at every text size.
+          className="reading-text placeholder:truncate ml-[-0.25rem] self-center pl-0! max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-tight:max-h-18 popup-short:max-h-13!"
           onChange={(event) => draft.setQuestion(event.target.value)}
           onKeyDown={draft.onKeyDown}
           onPaste={draft.onPaste}
@@ -136,7 +140,7 @@ export function AskBox() {
           }
           value={draft.question}
         />
-        <InputGroupAddon align="inline-end">
+        <InputGroupAddon align="inline-end" className={ONE_LINE}>
           <SendButton
             stop={stop}
             above={above}

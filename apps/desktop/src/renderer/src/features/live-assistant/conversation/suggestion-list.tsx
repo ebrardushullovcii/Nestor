@@ -1,5 +1,6 @@
 import type { LiveSuggestion } from "@nestor/contracts";
-import { useMemo, useState, type FocusEvent } from "react";
+import { useEffect, useMemo, useState, type FocusEvent } from "react";
+import { useLiveValue } from "../state/live-store";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import type { WaitingRoom } from "./answer-room";
@@ -28,6 +29,10 @@ const releaseProps = (release: () => void) => ({
 export function useQuestionInUse(list: readonly LiveSuggestion[] = []) {
   const [editing, setEditing] = useState<string>();
   const [held, hold] = useState<Held>();
+  const [all, showAll] = useState(false);
+  // A hidden window doesn't say that the mouse left it.
+  const hidden = useLiveValue((view) => !view.popupShown || !!view.layerHidden);
+  useEffect(() => hold(undefined), [hidden]);
   // Once answered or dismissed, it can't report that the pointer left it.
   if (held && !list.some(({ id }) => id === held.at)) hold(undefined);
   const newest = list.find(({ passed }) => !passed)?.id;
@@ -36,11 +41,37 @@ export function useQuestionInUse(list: readonly LiveSuggestion[] = []) {
   if (seen.newest !== newest) see({ newest, before: newest && seen.newest });
   const { before } = seen;
   return useMemo(
-    () => ({ editing, setEditing, held, hold, before }),
-    [editing, held, before],
+    () => ({ editing, setEditing, held, hold, before, all, showAll }),
+    [editing, held, before, all],
   );
 }
 type InUse = ReturnType<typeof useQuestionInUse>;
+
+/**
+ * Which of those that wait are shown: the newest and the one before it, unless
+ * something they say now has that place. `grown`: one more came while the
+ * person pointed at one, so the box makes room for it.
+ */
+export function useVisible(
+  waits: readonly LiveSuggestion[],
+  { all, before, editing, held }: InUse,
+  saying: boolean,
+) {
+  return useMemo(() => {
+    const shown = waits.filter(
+      ({ id }, index) => index === 0 || (id === before && !saying),
+    );
+    const visible = waits.filter(
+      (entry) =>
+        all ||
+        shown.includes(entry) ||
+        held?.ids.includes(entry.id) ||
+        entry.id === editing,
+    );
+    const grown = !!held && !all && visible.length > 2;
+    return { shown, visible, grown };
+  }, [waits, all, before, editing, held, saying]);
+}
 
 /** Opens and closes the questions behind those that are shown. */
 function MoreButton(props: {
@@ -77,31 +108,21 @@ export function SuggestionList(
     inUse: InUse;
     saying: boolean;
     rooms: WaitingRoom;
+    list: ReturnType<typeof useVisible>;
   },
 ) {
-  const [all, showAll] = useState(false);
   const { suggestions, rooms, saying } = props;
-  const { editing, setEditing, held, hold, before } = props.inUse;
-  const shown = suggestions.filter(
-    ({ id }, index) => index === 0 || (id === before && !saying),
-  );
-  const visible = suggestions.filter(
-    (entry) =>
-      all ||
-      shown.includes(entry) ||
-      held?.ids.includes(entry.id) ||
-      entry.id === editing,
-  );
+  const { editing, setEditing, held, hold, all, showAll } = props.inUse;
+  const { shown, visible } = props.list;
   const holdAt = (at: string) => () =>
     hold({ at, ids: visible.map(({ id }) => id) });
   const newest = shown.length > 1 ? rooms.newest : rooms.one;
+  const hidden = suggestions.length - visible.length;
   if (!suggestions.length) return null;
   return (
     <ul
       aria-label="Questions waiting"
       data-popup-area="waiting"
-      // One came while they pointed at another: the box makes room for it.
-      data-grown={(held && !all && visible.length > 2) || undefined}
       className="grid min-w-0 gap-2 popup-short:gap-1"
       {...releaseProps(() => hold(undefined))}
     >
@@ -122,11 +143,12 @@ export function SuggestionList(
               setEditing={(on) => setEditing(on ? id : undefined)}
               room={saying || !first ? rooms.earlier : newest}
               pointed={!!held}
+              behind={first ? hidden : 0}
               more={
                 first ? (
                   <MoreButton
                     all={all}
-                    behind={suggestions.length - shown.length}
+                    behind={all ? suggestions.length - shown.length : hidden}
                     show={showAll}
                   />
                 ) : null
