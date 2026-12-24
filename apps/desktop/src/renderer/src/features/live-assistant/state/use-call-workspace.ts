@@ -1,10 +1,11 @@
 import {
+  LivePlansDated,
   LiveSourceDefaults,
   type LiveInterviewEntry,
   type LiveJobLink,
   type LiveSession,
 } from "@nestor/contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Draft } from "../setup/call-details";
 import { callType } from "../setup/call-type";
 import {
@@ -34,12 +35,36 @@ function initialDraft(entry?: LiveInterviewEntry): Draft {
   };
 }
 
+/** What a call was started or linked with is used up, once it is read. */
+function useUsedUp(
+  { setCalls, setRounds, ready }: Plans,
+  session: LiveSession | null,
+  choose: (change: (now?: RoundEntry) => RoundEntry | undefined) => void,
+) {
+  const [opened] = useState(Date.now);
+  const seen = useRef<string>(undefined);
+  const id = session?.id;
+  const key = session?.roundKey ?? "";
+  const since = session ? Date.parse(session.startedAt) : 0;
+  useEffect(() => {
+    if (!id || !ready) return;
+    const starts = seen.current !== id && since >= opened;
+    seen.current = id;
+    // A call that lost its round has nothing to do with what is set for a new call.
+    if (!key && !starts) return;
+    setCalls((old) => without(old, key));
+    setRounds((rows) => rows.filter((row) => row.id !== key));
+    // Else its page is back for a moment when the call ends, with nothing set.
+    choose((now) => (now && entryKey(now) === key ? undefined : now));
+  }, [id, key, since, opened, ready, setCalls, setRounds, choose]);
+}
+
 function useRoundDraft(
-  { calls: drafts, setCalls: setDrafts, setRounds, ready }: Plans,
+  plans: Plans,
   schedule: Interviews,
   session: LiveSession | null,
 ) {
-  const active = !!session;
+  const { calls: drafts, setCalls: setDrafts, setRounds, ready } = plans;
   const [choice, choose] = useState<RoundEntry>();
   const key = choice ? entryKey(choice) : "";
   const entry = useMemo<RoundEntry | undefined>(
@@ -48,25 +73,13 @@ function useRoundDraft(
   );
   const draft = { ...initialDraft(entry ?? choice), ...drafts[key] };
   useEffect(() => {
-    if (!choice || !entry || choice.eventId === entry.eventId || active) return;
     // A job awaiting its first date has just acquired a tracker event.
-    choose(entry);
-    setDrafts((old) => {
-      const next = { ...old, [entryKey(entry)]: old[key] ?? {} };
-      delete next[key];
-      return next;
-    });
-  }, [choice, entry, key, active, setDrafts]);
-  const started = session?.id;
-  const startedKey = session?.roundKey ?? "";
+    if (choice && entry && choice.eventId !== entry.eventId) choose(entry);
+  }, [choice, entry]);
   useEffect(() => {
-    // What the call was started or linked with is used up, once it is read.
-    if (!started || !ready) return;
-    setDrafts((old) => without(old, startedKey));
-    setRounds((rows) => rows.filter(({ id }) => id !== startedKey));
-    // Else its page is back for a moment when the call ends, with nothing set.
-    choose((now) => (now && entryKey(now) === startedKey ? undefined : now));
-  }, [started, startedKey, ready, setDrafts, setRounds]);
+    if (ready) setDrafts((old) => LivePlansDated(old, schedule.entries));
+  }, [ready, schedule.entries, setDrafts]);
+  useUsedUp(plans, session, choose);
 
   function update(patch: Partial<Draft>) {
     const { title } = patch;
@@ -195,10 +208,11 @@ export function useCallWorkspace(
     round.forget(id);
     select("interviews");
   };
-  const { ready } = plans;
+  const { ready, problem } = plans;
   return {
     ...navigation,
     ready,
+    problem,
     nav,
     key,
     draft,

@@ -2,6 +2,9 @@ import type { LiveAddedRound, LiveCallPlan } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import type { RoundEntry } from "../schedule/schedule";
 
+/** Tries, half a second apart. */
+const SAID_AFTER = 6;
+
 export type Plans = ReturnType<typeof usePlans>;
 
 /** A round the person added. It has no date, and Job Finder doesn't know it. */
@@ -33,23 +36,33 @@ export function usePlans() {
         },
         () => {
           if (left) return;
-          // Its file can be in use for a moment.
-          if (tries) timer = setTimeout(() => void load(tries - 1), 500);
-          else setRead("failed");
+          // Its file can be in use for a moment. The page says so after a while.
+          if (tries === SAID_AFTER) setRead("failed");
+          timer = setTimeout(() => void load(tries + 1), 500);
         },
       );
-    void load(6);
+    void load(1);
     return () => {
       left = true;
       clearTimeout(timer);
     };
   }, []);
   useEffect(() => {
-    // What couldn't be read is not written over.
+    // What wasn't read yet is not written over.
     if (read !== "done") return;
     void window.nestor.liveAssistant
       .savePlans({ calls, rounds: [...rounds] })
       .catch(() => undefined);
   }, [read, calls, rounds]);
-  return { calls, setCalls, rounds, setRounds, ready: read !== "waiting" };
+  return {
+    calls,
+    setCalls,
+    rounds,
+    setRounds,
+    ready: read === "done",
+    problem:
+      read === "failed"
+        ? "Couldn’t load what you set for your calls. Nestor keeps trying."
+        : null,
+  };
 }

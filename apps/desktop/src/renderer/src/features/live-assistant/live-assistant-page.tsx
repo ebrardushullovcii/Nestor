@@ -139,7 +139,7 @@ function useWorkspaceView() {
   return {
     workspace,
     view: workspace.ready ? live : null,
-    problem: snapshot.status === "error" ? snapshot.message : null,
+    problem: snapshot.status === "error" ? snapshot.message : workspace.problem,
   };
 }
 

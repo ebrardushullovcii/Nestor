@@ -1,6 +1,11 @@
 import { z } from "zod";
-import { LIVE_CONTEXT_LIMIT, LiveInterviewSchema } from "./interview";
-import type { LiveInterview } from "./interview";
+import {
+  LIVE_CONTEXT_LIMIT,
+  LiveInterviewKey,
+  LiveInterviewSchema,
+  type LiveInterview,
+  type LiveInterviewEntry,
+} from "./interview";
 import type { LiveJobLink } from "./session";
 import {
   LiveSourcesSchema,
@@ -45,6 +50,24 @@ export const LivePlansSchema = z.object({
 });
 export type LivePlans = z.infer<typeof LivePlansSchema>;
 export type LiveAddedRound = LivePlans["rounds"][number];
+
+type Calls = Readonly<Record<string, LiveCallPlan>>;
+/** A round has another key once it gets its first date. What was set for it goes along. */
+export function LivePlansDated(
+  calls: Calls,
+  entries: readonly LiveInterviewEntry[],
+): Calls {
+  const known = new Set(entries.map(LiveInterviewKey));
+  let next = calls;
+  for (const entry of entries) {
+    const key = LiveInterviewKey(entry);
+    const waiting = LiveInterviewKey({ ...entry, eventId: null });
+    const { [waiting]: plan, ...others } = next;
+    if (!plan || entry.done || known.has(waiting) || others[key]) continue;
+    next = { ...others, [key]: plan };
+  }
+  return next;
+}
 
 /** What calls may use, and what was set for those to come. */
 export interface LivePreparationBridge extends LiveSourceBridge {

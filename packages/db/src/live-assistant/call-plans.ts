@@ -1,5 +1,6 @@
 import {
   LiveInterviewKey,
+  LivePlansDated,
   LivePlansSchema,
   type LiveCallPlan,
   type LiveInterviewEntry,
@@ -10,25 +11,15 @@ import type { DatabaseSync } from "node:sqlite";
 const KEY = "call_plans";
 const NONE: LivePlans = { calls: {}, rounds: [] };
 
-/**
- * Without those of rounds that are gone: Job Finder can give their number to
- * another job. A round that got its first date has another key since.
- */
+/** Without those of rounds that are gone: Job Finder can give their number to another job. */
 function current(plans: LivePlans, entries: readonly LiveInterviewEntry[]) {
   const known = new Set(["", ...plans.rounds.map(({ id }) => id)]);
   for (const entry of entries) known.add(LiveInterviewKey(entry));
-  const calls: Record<string, LiveCallPlan> = {};
-  for (const [key, plan] of Object.entries(plans.calls))
-    if (known.has(key)) calls[key] = plan;
-  for (const entry of entries) {
-    const key = LiveInterviewKey(entry);
-    const waiting = LiveInterviewKey({ ...entry, eventId: null });
-    const plan = plans.calls[waiting];
-    if (!plan || entry.done || known.has(waiting) || calls[key]) continue;
-    calls[key] = plan;
-    known.add(waiting);
-  }
-  return { ...plans, calls };
+  const calls = Object.entries(LivePlansDated(plans.calls, entries));
+  return {
+    ...plans,
+    calls: Object.fromEntries(calls.filter(([key]) => known.has(key))),
+  };
 }
 
 /** What was set for calls that haven't started. */
@@ -44,6 +35,7 @@ export function callPlans(
   function saved(): LivePlans {
     const text = one.get(KEY)?.value;
     if (typeof text !== "string") return NONE;
+    // Nothing set is better than a Live Assistant that never opens again.
     return LivePlansSchema.safeParse(JSON.parse(text)).data ?? NONE;
   }
   return {
