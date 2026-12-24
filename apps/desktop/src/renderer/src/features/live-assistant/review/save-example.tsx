@@ -20,17 +20,32 @@ function cut(text: string, limit: number) {
 /** Keeps a good answer in "My examples", after a look at its words. */
 export function SaveExample(props: { question: string; text: string }) {
   const [example, edit] = useState<Example | null>(null);
-  const [saved, setSaved] = useState(false);
+  const title = cut(props.question, EXAMPLE_LIMITS.title);
+  const body = cut(props.text, EXAMPLE_LIMITS.body);
+  // Also after the page was left: the same answer isn't saved twice.
+  const known = useLiveValue(({ settings }) =>
+    settings.interviewTools.stories?.some(
+      (story) => story.title === title && story.body === body,
+    ),
+  );
+  const [justSaved, setSaved] = useState(false);
+  const saved = justSaved || !!known;
   const Icon = saved ? BookmarkCheck : BookmarkPlus;
   const open = () =>
     edit({
       id: crypto.randomUUID(),
-      title: cut(props.question, EXAMPLE_LIMITS.title),
-      body: cut(props.text, EXAMPLE_LIMITS.body),
+      title,
+      body,
     });
   return (
     <>
-      <Button size="sm" variant="soft" disabled={saved} onClick={open}>
+      {/* Not `disabled`: the keyboard comes back to it from the dialog. */}
+      <Button
+        size="sm"
+        variant="soft"
+        aria-disabled={saved || undefined}
+        onClick={saved ? undefined : open}
+      >
         <Icon /> {saved ? "Saved in My examples" : "Save as example"}
       </Button>
       {example ? (

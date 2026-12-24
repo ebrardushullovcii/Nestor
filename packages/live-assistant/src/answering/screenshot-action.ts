@@ -1,7 +1,7 @@
 import type { LiveAssistant } from "../live-assistant";
 import type { LiveServices } from "../live-services";
 import type { ComingAnswers, Press } from "./coming-answers";
-import type { AnswerPipeline } from "./answer-pipeline";
+import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
 import type { SessionController } from "../session/session-controller";
 import type { LiveImageInput } from "@nestor/contracts";
 import { atLatest } from "./at-latest";
@@ -38,10 +38,7 @@ export function screenshotAction(
       given: string,
       press: Press,
     ) => {
-      readonly asks: {
-        readonly question: string;
-        readonly heard: string | null;
-      };
+      readonly asks: Pick<AnswerAsk, "question" | "heard" | "utteranceId">;
       readonly card: string | undefined;
       /** It went out, so its card is over. */
       settle(): void;

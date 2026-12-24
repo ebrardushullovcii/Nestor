@@ -1,6 +1,6 @@
 import type { LiveCallPicture, LiveImageInput } from "@nestor/contracts";
 import { Bookmark, BookmarkCheck, Download, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AttachmentGroup } from "@renderer/components/ui/attachment";
 import { Button } from "@renderer/components/ui/button";
 import { PictureTile } from "../conversation/picture-tile";
@@ -105,9 +105,21 @@ function SavedPicture({ picture }: { picture: LiveCallPicture }) {
 
 /** One picture that went to the AI: press it to see it large. When it is gone, what it showed. */
 function CallPicture({ picture }: { picture: LiveCallPicture }) {
-  if (!picture.gone) return <SavedPicture picture={picture} />;
+  const { gone } = picture;
+  const [wasHere] = useState(!gone);
+  const note = useRef<HTMLParagraphElement>(null);
+  // Deleted just now: the keyboard was on it.
+  useEffect(() => {
+    if (gone && wasHere) note.current?.focus({ preventScroll: true });
+  }, [gone, wasHere]);
+  if (!gone) return <SavedPicture picture={picture} />;
   return (
-    <p role="listitem" className="basis-full text-xs text-muted-foreground">
+    <p
+      ref={note}
+      role="listitem"
+      tabIndex={-1}
+      className="basis-full text-xs text-muted-foreground outline-none"
+    >
       Picture deleted.
       {picture.shows ? ` It showed: ${picture.shows}` : null}
     </p>

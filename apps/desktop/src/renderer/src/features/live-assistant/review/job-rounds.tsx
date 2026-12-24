@@ -1,8 +1,4 @@
-import {
-  LIVE_INTERVIEWS,
-  type LiveJobLink,
-  type LiveSession,
-} from "@nestor/contracts";
+import type { LiveJobLink, LiveSession } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { formatDate } from "@renderer/lib/format-date";
@@ -93,8 +89,8 @@ function Round(props: {
       className="grid w-full gap-0.5 rounded-(--radius-button) px-2 py-1.5 text-left text-(length:--text-small) leading-5 transition-colors focus-ring hover:bg-accent active:bg-pressed"
     >
       <span className="flex min-w-0 items-baseline justify-between gap-3">
-        <span className="min-w-0 font-medium">
-          {LIVE_INTERVIEWS[call.interview ?? "general"]}
+        <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
+          {call.title}
         </span>
         <span className="shrink-0 text-foreground-soft tabular-nums">
           {formatDate(call.startedAt)}

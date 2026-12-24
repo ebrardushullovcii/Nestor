@@ -56,7 +56,7 @@ export function openPhrase(
     last: () => younger(last, OLD_MS),
     /** The newest question that went out, or was dismissed. */
     asked: () => asked,
-    justAsked: () => younger(asked, JUST_ASKED_MS)?.text ?? "",
+    justAsked: () => younger(asked, JUST_ASKED_MS),
     byNow: before.byNow,
     completed: before.completed,
     inFull: before.inFull,

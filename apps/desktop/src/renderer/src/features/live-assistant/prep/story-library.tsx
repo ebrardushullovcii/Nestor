@@ -9,7 +9,13 @@ type Stories = LiveAssistantSettings["interviewTools"]["stories"];
 const NONE: Stories = [];
 const empty = { id: "", title: "", body: "" };
 
-function useLibrary(added: () => void) {
+function useLibrary({
+  added,
+  close,
+}: {
+  added: () => void;
+  close: () => void;
+}) {
   const stories =
     useLiveValue(({ settings }) => settings.interviewTools.stories) ?? NONE;
   // The first one is what they came to write.
@@ -18,13 +24,19 @@ function useLibrary(added: () => void) {
   );
   const [busy, setBusy] = useState(false);
   const [message, report] = useState("");
+  // The button that opened a form is gone while it is open.
+  const [returned, setReturned] = useState(false);
+  function leave() {
+    setReturned(true);
+    edit(undefined);
+  }
   async function save(next: Stories) {
     setBusy(true);
     try {
       await window.nestor.liveAssistant.updateSettings({
         interviewTools: { stories: next },
       });
-      edit(undefined);
+      leave();
       report("Saved.");
       if (!stories.length) added();
     } catch {
@@ -33,7 +45,22 @@ function useLibrary(added: () => void) {
       setBusy(false);
     }
   }
-  return { editing, edit, message, report, busy, save, stories };
+  return {
+    editing,
+    edit: (story: Stories[number]) => {
+      setReturned(true);
+      report("");
+      edit(story);
+    },
+    write: edit,
+    /** Without an example there is no list to go back to. */
+    cancel: stories.length ? leave : close,
+    returned,
+    message,
+    busy,
+    save,
+    stories,
+  };
 }
 function StoryEditor({
   library,
@@ -42,7 +69,7 @@ function StoryEditor({
   library: ReturnType<typeof useLibrary>;
   editing: Stories[number];
 }) {
-  const { edit, message, busy, save, stories } = library;
+  const { write, cancel, returned, message, busy, save, stories } = library;
   const submit = () => {
     const clean = {
       ...editing,
@@ -58,7 +85,7 @@ function StoryEditor({
   };
   return (
     <div className="grid gap-3">
-      <ExampleFields example={editing} edit={edit} />
+      <ExampleFields example={editing} edit={write} autoFocus={returned} />
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"
@@ -68,12 +95,7 @@ function StoryEditor({
         >
           Save example
         </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() => edit(undefined)}
-        >
+        <Button variant="ghost" size="sm" disabled={busy} onClick={cancel}>
           Cancel
         </Button>
         {editing.id ? (
@@ -91,7 +113,9 @@ function StoryEditor({
           </DeleteButton>
         ) : null}
       </div>
-      <p role="status">{message}</p>
+      <p role="status" className="empty:-mt-3">
+        {message}
+      </p>
     </div>
   );
 }
@@ -100,9 +124,10 @@ function StoryEditor({
 export function StoryLibrary(props: {
   /** The first one was saved. */
   added: () => void;
+  close: () => void;
 }) {
-  const library = useLibrary(props.added);
-  const { editing, edit, report, message, stories } = library;
+  const library = useLibrary(props);
+  const { editing, edit, returned, message, stories } = library;
   if (editing) return <StoryEditor library={library} editing={editing} />;
   return (
     <div className="grid gap-3 text-sm">
@@ -114,14 +139,12 @@ export function StoryLibrary(props: {
         size="sm"
         variant="soft"
         className="justify-self-start"
-        onClick={() => {
-          report("");
-          edit(empty);
-        }}
+        autoFocus={returned}
+        onClick={() => edit(empty)}
       >
         New example
       </Button>
-      <span role="status" className="text-xs">
+      <span role="status" className="text-xs empty:-mt-3">
         {message}
       </span>
       {stories.map((story) => (
@@ -132,14 +155,7 @@ export function StoryLibrary(props: {
           <strong>{story.title}</strong>
           <p className="whitespace-pre-wrap break-words">{story.body}</p>
           <div className="flex gap-1">
-            <Button
-              size="xs"
-              variant="soft"
-              onClick={() => {
-                report("");
-                edit(story);
-              }}
-            >
+            <Button size="xs" variant="soft" onClick={() => edit(story)}>
               Edit
             </Button>
           </div>

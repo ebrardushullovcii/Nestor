@@ -3,6 +3,7 @@ import type {
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
+import type { Utterance } from "../transcription/their-phrases";
 import type { AnswerAsk } from "./answer-pipeline";
 import type { CurrentQuestion } from "./current-question";
 import type { Press } from "./coming-answers";
@@ -129,6 +130,13 @@ async function onceRead(
   }
 }
 
+/** The words a picture goes out with, and the phrase they are from, so the review shows them together. */
+const heardIn = ({ text = "", utteranceId }: Partial<Utterance> = {}) => ({
+  question: text,
+  heard: text,
+  ...(text && utteranceId ? { utteranceId } : {}),
+});
+
 /** Every way a person sends what was asked. */
 export function questionSender(deps: SendDeps) {
   const { suggestions, image, phrase, thread, read, coming } = deps;
@@ -184,16 +192,18 @@ export function questionSender(deps: SendDeps) {
       const press = { ...by, picture: true };
       const now = given ? null : read();
       const request = image.reserve(now?.card?.id);
-      const heard = given ? null : (now?.speech.text ?? phrase.justAsked());
+      const asks = given
+        ? { question: given, heard: null }
+        : heardIn(now?.speech ?? phrase.justAsked());
       const asked = now
         ? pressed.ofAll(press, now)
-        : heard === null
+        : asks.heard === null
           ? undefined
-          : pressed.takeOver(press, heard);
+          : pressed.takeOver(press, asks.heard);
       return {
         ...request,
         card: now?.card?.id,
-        asks: { question: heard ?? given, heard },
+        asks,
         settle: () => asked?.accepted(),
         release: () => {
           request.release();

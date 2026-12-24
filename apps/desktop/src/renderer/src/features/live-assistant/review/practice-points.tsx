@@ -1,10 +1,21 @@
-import type { LivePracticePoint, LiveSessionRecord } from "@nestor/contracts";
+import type {
+  LiveJobLink,
+  LivePracticePoint,
+  LiveSessionRecord,
+} from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Panel } from "@renderer/components/ui/panel";
 import { PracticeRound } from "../prep/practice-round";
+import { useSourceFacts } from "../prep/use-source-facts";
 import { SECTION_TITLE } from "./written-section";
+
+/** No longer once the job was deleted. */
+function useHasPosting(job: LiveJobLink | undefined) {
+  const facts = useSourceFacts(job?.id ?? null);
+  return !!job && !!facts;
+}
 
 /** At most three things, each with a question to try it on right away. */
 export function PracticePoints(props: {
@@ -13,6 +24,7 @@ export function PracticePoints(props: {
 }) {
   const { session, review } = props.record;
   const [chosen, choose] = useState<LivePracticePoint | null>(null);
+  const posting = useHasPosting(session.job);
   if (!review?.practice.length && !review?.again) return null;
   const { job = null, interview = "general", context } = session;
   return (
@@ -45,7 +57,7 @@ export function PracticePoints(props: {
         >
           <PracticeRound
             first={chosen.question}
-            draft={{ job, interview, context, posting: true, resume: false }}
+            draft={{ job, interview, context, posting, resume: false }}
           />
         </Dialog>
       ) : null}

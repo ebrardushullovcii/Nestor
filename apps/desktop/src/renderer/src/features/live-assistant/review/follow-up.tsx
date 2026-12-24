@@ -50,7 +50,7 @@ export function FollowUp(props: { record: LiveSessionRecord; ready: boolean }) {
       ) : null}
       <AiAction
         label="Write a draft"
-        again="Write it again"
+        again="Write again"
         note="From what was said. Nestor never sends it."
         ready={props.ready}
         pending={busy}

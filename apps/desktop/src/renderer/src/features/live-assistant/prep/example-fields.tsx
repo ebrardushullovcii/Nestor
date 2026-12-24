@@ -10,11 +10,13 @@ export const EXAMPLE_LIMITS = { title: 80, body: 2000, entries: 50 };
 export function ExampleFields(props: {
   example: Example;
   edit: (example: Example) => void;
+  autoFocus?: boolean;
 }) {
   const { example, edit } = props;
   return (
     <>
       <Input
+        autoFocus={props.autoFocus}
         aria-label="Example title"
         placeholder="Project or achievement"
         value={example.title}
