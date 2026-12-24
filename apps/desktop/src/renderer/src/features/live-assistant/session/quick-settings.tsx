@@ -59,7 +59,7 @@ export function QuickSettings({
       <Group title="When they ask">
         <QuestionMode mode={settings.questions.mode} />
       </Group>
-      <Group title="Nestor will use">
+      <Group title="Choose what Nestor uses">
         <UsedInCall />
         <p className="text-(length:--text-small) leading-5 text-foreground-soft">
           Changes count from the next answer.

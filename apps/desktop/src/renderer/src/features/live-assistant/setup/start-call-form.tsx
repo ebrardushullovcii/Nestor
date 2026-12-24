@@ -39,7 +39,7 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
         {added ? (
           <DeleteButton
             title="Remove this round?"
-            description="What you set and wrote for it goes too."
+            description="Its settings and notes are deleted too."
             sure="Remove round"
             act={() => removeRound(added)}
           >
