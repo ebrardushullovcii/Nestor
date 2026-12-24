@@ -112,12 +112,20 @@ function sessionMarkdown(record: LiveSessionRecord): string {
   return `${sections.filter((section) => section !== null).join("\n\n")}\n`;
 }
 
+/** The day on the person's own clock, sorted by name: 2026-12-25. */
+function day(startedAt: string): string {
+  const date = new Date(startedAt);
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join("-");
+}
+
 function fileStem(record: LiveSessionRecord): string {
   const slug = record.session.title
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, "-")
     .replace(/^-|-$/gu, "");
-  return `${slug || "call"}-${record.session.startedAt.slice(0, 10)}`;
+  return `${slug || "call"}-${day(record.session.startedAt)}`;
 }
 
 export function exportSession(
