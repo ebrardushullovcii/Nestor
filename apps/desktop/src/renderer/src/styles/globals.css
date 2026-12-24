@@ -82,6 +82,8 @@
   }
 }
 
+/* Nestor's own theme, not the computer's, which can be the other one. */
+@custom-variant dark (:root:not([data-theme="light"]) &);
 /* A popup window without a frame, on Windows: its page draws the only edge.
    One pixel short of the window, which at 125 % can end within its last one. */
 @custom-variant own-edge (html[data-own-edge] &);
