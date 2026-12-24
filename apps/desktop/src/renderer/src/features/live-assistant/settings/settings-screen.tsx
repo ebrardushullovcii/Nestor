@@ -43,8 +43,8 @@ const sections = [
   label: string;
   Icon: LucideIcon;
 }[];
-/** These have a field to type in, which saves later than a switch. */
-const TYPED = new Set<LiveSettingsSection>(["audio", "model", "shortcuts"]);
+/** These show a field to type in, which saves later than a switch. */
+const TYPED = new Set<LiveSettingsSection>(["model", "shortcuts"]);
 const groups = sections.map(({ value, label, Icon }) => ({
   value,
   label: (
@@ -87,7 +87,10 @@ function SettingsGroup({
     case "model":
       return (
         <>
-          <SettingsSection title={PROVIDER_QUESTION} detail={PROVIDER_NOTE}>
+          <SettingsSection
+            title={status.answer.ready ? "Your AI" : PROVIDER_QUESTION}
+            detail={PROVIDER_NOTE}
+          >
             <ProviderList />
           </SettingsSection>
           <AnswerSettings settings={settings} status={status} save={save} />

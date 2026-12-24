@@ -7,18 +7,30 @@ import { Badge } from "@renderer/components/ui/badge";
 import {
   Command,
   CommandEmpty,
+  CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
 } from "@renderer/components/ui/command";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { MakerIcon } from "./maker-icon";
-import { filterChoices, isNew, tokenCount } from "./model-choices";
+import {
+  filterChoices,
+  isNew,
+  isRecommended,
+  tokenCount,
+} from "./model-choices";
 
 const rowId = ({
   providerId,
   model,
 }: Pick<LiveModelSettings, "providerId" | "model">) => providerId + ":" + model;
+
+/** How much of a call fits in one request; a word takes about 1.3 tokens. */
+function reads({ contextWindowTokens: tokens }: LiveModelChoice) {
+  const words = Number((tokens * 0.75).toPrecision(1)).toLocaleString();
+  return `Reads about ${words} words at once (${tokenCount(tokens)} tokens)`;
+}
 
 function ChoiceRow(props: {
   item: LiveModelChoice;
@@ -34,7 +46,7 @@ function ChoiceRow(props: {
       onSelect={() => props.choose(item)}
     >
       <MakerIcon maker={item.maker} />
-      <HintTip content={item.model}>
+      <HintTip content={`${item.model} · ${reads(item)}`}>
         <span className="min-w-0 truncate">{item.label}</span>
       </HintTip>
       {props.current ? (
@@ -47,13 +59,6 @@ function ChoiceRow(props: {
       ) : null}
       {isNew(item) ? <Badge>New</Badge> : null}
       {item.status === "beta" ? <Badge variant="status">Beta</Badge> : null}
-      <HintTip
-        content={`Accepts ${item.contextWindowTokens.toLocaleString()} input tokens`}
-      >
-        <span className="ms-auto shrink-0 text-xs tabular-nums text-muted-foreground">
-          {tokenCount(item.contextWindowTokens)}
-        </span>
-      </HintTip>
     </CommandItem>
   );
 }
@@ -97,7 +102,7 @@ function Note(props: {
         onClick={props.addProvider}
       >
         <Plus />
-        Add a provider
+        Add a key
       </Button>
     </CommandEmpty>
   );
@@ -107,7 +112,7 @@ function Rows(props: ListProps) {
   if (!props.choices) return null;
   const list = filterChoices(props.choices, props.maker, props.query);
   const providers = new Set(props.choices.map((item) => item.provider)).size;
-  return list.map((item) => (
+  const row = (item: LiveModelChoice) => (
     <ChoiceRow
       key={rowId(item)}
       item={item}
@@ -118,13 +123,29 @@ function Rows(props: ListProps) {
       }
       choose={props.choose}
     />
-  ));
+  );
+  const recommended = list.filter(isRecommended);
+  const others = list.filter((item) => !isRecommended(item));
+  if (!recommended.length) return others.map(row);
+  // A heading, not a badge: in the popup a badge leaves no room for the name.
+  return (
+    <>
+      <CommandGroup heading="Recommended" className="p-0">
+        {recommended.map(row)}
+      </CommandGroup>
+      {others.length ? (
+        <CommandGroup heading="More models" className="p-0 pt-1">
+          {others.map(row)}
+        </CommandGroup>
+      ) : null}
+    </>
+  );
 }
 
 /**
- * Search over the chosen maker's models (or all), newest first, retired ones
- * left out. We filter ourselves; cmdk only moves the highlight (Up, Down,
- * Enter picks).
+ * Search over the chosen maker's models (or all), the recommended ones and
+ * then the newest first, retired ones left out. We filter ourselves; cmdk only
+ * moves the highlight (Up, Down, Enter picks).
  */
 export function ModelList(
   props: ListProps & {

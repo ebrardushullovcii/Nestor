@@ -19,6 +19,10 @@ export interface SetupProps {
   status: LiveAssistantStatus;
 }
 
+/** Without one chosen app it is everything that plays, not just the call. */
+const callSound = (app: string | undefined, only: string) =>
+  app ?? (only ? "the" : "all") + " sound on this computer";
+
 /** What the call will hear, in one phrase, and whether that needs a look. */
 export function useAudioLabel({ capture }: LiveAssistantSettings) {
   const { microphone, systemAudio, application } = capture;
@@ -26,11 +30,15 @@ export function useAudioLabel({ capture }: LiveAssistantSettings) {
   const mine = useLiveValue(hearsMicrophone);
   if (!microphone && !systemAudio)
     return { text: "Audio is off", warning: true };
-  const call = systemAudio && !kept && (application?.label ?? "all call audio");
-  const sources = [mine && "your microphone", call].filter(Boolean);
-  if (!sources.length) return { text: "Hears nothing yet", warning: true };
-  const only = microphone && systemAudio && sources.length === 1 ? "only " : "";
-  return { text: "Hears " + only + sources.join(" and "), warning: false };
+  const theirs = systemAudio && !kept;
+  if (!mine && !theirs) return { text: "Hears nothing yet", warning: true };
+  const only = microphone && systemAudio && mine !== theirs ? "only " : "";
+  const sources = [
+    mine && "your microphone",
+    theirs && callSound(application?.label, only),
+  ];
+  const text = "Hears " + only + sources.filter(Boolean).join(" and ");
+  return { text, warning: false };
 }
 
 export function SetupAudio({

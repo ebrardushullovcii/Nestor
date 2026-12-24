@@ -20,7 +20,7 @@ const tasks = [
   { value: "technical", label: "Technical" },
   { value: "vision", label: "Screenshots" },
   { value: "compaction", label: "Background" },
-  { value: "summary", label: "Post-call" },
+  { value: "summary", label: "Summary" },
 ] as const;
 type Task = (typeof tasks)[number]["value"];
 const hints: Record<Task, string> = {
@@ -83,7 +83,7 @@ function ProviderSettings(props: AnswerProps) {
   const { choices } = useModelChoices(false, chat.model);
   const others = tasks.filter(({ value }) => settings.answer[value]).length;
   const saved = useProviderOptions(null);
-  // Without a key there is no model to choose; the providers above ask for one.
+  // Without a key there is no model to choose; the companies above ask for one.
   if (!status.answer.ready && chat.providerId !== "custom" && !saved.length)
     return null;
   return (

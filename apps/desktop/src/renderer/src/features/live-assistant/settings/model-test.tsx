@@ -79,7 +79,7 @@ export function ModelTest({
       {route.ready ? (
         <p className="text-xs text-muted-foreground">
           Tests <strong>{model}</strong> with{" "}
-          {vision ? "a generated color chart" : "a short prompt"}. Your provider
+          {vision ? "a generated color chart" : "a short prompt"}. The company
           may charge for this request.
         </p>
       ) : null}
