@@ -2,7 +2,7 @@ import { LIVE_MISSING_SOUND } from "@nestor/contracts";
 import { hasInterviewer, otherSide } from "../conversation/asked-by";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
-import { PAUSED_NOTE } from "../session/hearing";
+import { pausedNote } from "../session/hearing";
 import { AudioSettings, useHearingProblem } from "../session/hearing-notice";
 
 const SHOWN = 3;
@@ -35,11 +35,16 @@ function useRecentLines() {
 export function RecentTranscript({ off }: { off: boolean }) {
   const lines = useRecentLines();
   const problem = useHearingProblem();
-  const paused = useLiveValue((view) => view.session?.status === "paused");
+  const paused = useLiveValue((view) =>
+    view.session?.status === "paused" ? pausedNote(view) : null,
+  );
   return (
     <div className="call-popup grid gap-2 text-(length:--text-small) leading-5 [overflow-wrap:anywhere]">
       {lines.length ? (
-        <ol aria-label="Latest transcript" className="grid gap-2">
+        <ol
+          aria-label="Latest transcript"
+          className="reading-text grid gap-2 text-(length:--text-small) leading-5"
+        >
           {lines.map(({ id, who, text }, index) => (
             <li
               key={id}
@@ -59,9 +64,7 @@ export function RecentTranscript({ off }: { off: boolean }) {
         <p className="text-(length:--text-small) text-foreground-soft">
           {off
             ? "Nestor isn’t listening: no audio source is on, or the speech model isn’t installed."
-            : paused
-              ? PAUSED_NOTE
-              : (problem?.message ?? "Nothing said yet.")}
+            : (paused ?? problem?.message ?? "Nothing said yet.")}
         </p>
       )}
       {off ? (

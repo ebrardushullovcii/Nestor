@@ -116,6 +116,7 @@ export function InterviewBrief({
           run={run}
           tools={tools}
           sent={sent}
+          full={!!full}
         />
       </div>
     </section>
@@ -130,12 +131,13 @@ function BriefBody(props: {
   run: Run;
   tools: ReactNode;
   sent: ReactNode;
+  full: boolean;
 }) {
   const { brief, ready, context, section, run } = props;
   return (
     <>
       {section !== "prep" && section !== "sent" ? (
-        <BriefTitle brief={brief} section={section} />
+        <BriefTitle brief={brief} section={section} full={props.full} />
       ) : null}
       {section === "sent" ? props.sent : null}
       <div hidden={section !== "role"}>
@@ -167,26 +169,30 @@ function BriefBody(props: {
 function BriefTitle({
   brief,
   section,
+  full,
 }: {
   brief: LiveInterviewBrief;
   section: JobSection;
+  full: boolean;
 }) {
   const { company } = brief.facts.job;
   return (
-    <div className="mb-2 flex min-h-6 shrink-0 items-center justify-between gap-2">
+    <div className="mb-2 flex min-h-6 shrink-0 items-center gap-2">
       <h2 className="min-w-0 [overflow-wrap:anywhere] text-sm leading-5 font-semibold">
         {section === "roles" ? "Other roles at " + company : company}
       </h2>
       {section === "role" ? (
         <PinButton
           label="Pin job brief"
+          worded={full}
           snapshot={() => briefSnapshot(brief)}
         />
       ) : section === "company" ? (
-        <CompanyPin brief={brief} />
+        <CompanyPin brief={brief} worded={full} />
       ) : brief.openings?.roles.length ? (
         <PinButton
           label="Pin other roles"
+          worded={full}
           snapshot={() => rolesSnapshot(brief)}
         />
       ) : null}

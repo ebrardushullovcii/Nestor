@@ -16,9 +16,13 @@ export function AnswerButton(props: {
   const able = useLiveValue(canAnswer);
   if (!able) return null;
   return (
-    <HintTip content={shortcutHint("Answer this question", props.shortcut)}>
+    // It says what it does; above it, the tip is clear of the next question.
+    <HintTip
+      side="top"
+      content={props.shortcut ? shortcutHint("Answer", props.shortcut) : null}
+    >
       <Button
-        size="sm"
+        size={props.second ? "xs" : "sm"}
         variant={props.second ? "outline" : "primary"}
         className="ml-auto"
         aria-label="Answer this question"

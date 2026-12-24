@@ -1,12 +1,13 @@
 import {
   LIVE_MIN_OPACITY,
+  LIVE_TEXT_SIZE,
   type LiveAssistantSettings,
 } from "@nestor/contracts";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { MeetingChoice } from "../meeting/meeting-choice";
-import { OpacitySlider } from "../settings/opacity-slider";
+import { PercentSlider } from "../settings/percent-slider";
 import { QuestionMode } from "./question-mode";
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -18,28 +19,29 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Opacity({ value }: { value: number }) {
+/** One of the popup's looks, saved while it is dragged. */
+function PopupLook(
+  props: Omit<ComponentProps<typeof PercentSlider>, "save"> & {
+    look: "opacity" | "textSize";
+  },
+) {
+  const { look, ...slider } = props;
   const [failed, setFailed] = useState(false);
-  const save = async (opacity: number) => {
+  const save = async (percent: number) => {
     setFailed(false);
     await window.nestor.liveAssistant
-      .updateSettings({ popup: { opacity } })
+      .updateSettings({ popup: { [look]: percent } })
       .catch(() => setFailed(true));
   };
   return (
-    <>
-      <OpacitySlider
-        label="Popup opacity"
-        value={value}
-        min={LIVE_MIN_OPACITY}
-        save={save}
-      />
+    <Group title={slider.label}>
+      <PercentSlider {...slider} save={save} />
       {failed ? (
         <p role="alert" className="text-xs text-destructive">
-          Couldn’t save the opacity. Try again.
+          Couldn’t save it. Try again.
         </p>
       ) : null}
-    </>
+    </Group>
   );
 }
 
@@ -59,9 +61,18 @@ export function QuickSettings({
       <Group title="Meeting">
         <MeetingChoice />
       </Group>
-      <Group title="Popup opacity">
-        <Opacity value={settings.popup.opacity} />
-      </Group>
+      <PopupLook
+        look="opacity"
+        label="Popup opacity"
+        value={settings.popup.opacity}
+        min={LIVE_MIN_OPACITY}
+      />
+      <PopupLook
+        look="textSize"
+        label="Popup text size"
+        value={settings.popup.textSize}
+        {...LIVE_TEXT_SIZE}
+      />
       <Button
         type="button"
         variant="link"

@@ -15,10 +15,17 @@ function companyDetails({ facts }: LiveInterviewBrief) {
     .join("\n");
 }
 
-export function CompanyPin({ brief }: { brief: LiveInterviewBrief }) {
+export function CompanyPin({
+  brief,
+  worded,
+}: {
+  brief: LiveInterviewBrief;
+  worded: boolean;
+}) {
   return (
     <PinButton
       label="Pin company overview"
+      worded={worded}
       snapshot={() => ({
         kind: "company",
         title: brief.facts.job.company,

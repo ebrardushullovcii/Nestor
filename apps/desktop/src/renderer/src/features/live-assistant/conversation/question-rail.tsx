@@ -87,7 +87,9 @@ export function QuestionRail({
               onClick={() => jump(list, turn.id)}
               className="group/line flex max-h-3 min-h-1 w-3 flex-1 items-center justify-end rounded-sm focus-ring"
             >
-              <span className="mr-0.5 h-0.5 w-1.5 rounded-full bg-muted-foreground/40 transition-[width,background-color] duration-150 group-hover/rail:w-2 group-aria-[current]/line:w-2 group-aria-[current]/line:bg-muted-foreground group-hover/line:w-2.5 group-hover/line:bg-foreground-soft" />
+              <span // Faint while they read, plain once the mouse is over the answers.
+                className="mr-1 h-0.5 w-1.5 rounded-full bg-muted-foreground/30 transition-[width,background-color] duration-150 group-hover/chat:bg-muted-foreground/60 group-focus-within/rail:bg-muted-foreground/60 group-aria-[current]/line:w-2 group-aria-[current]/line:bg-muted-foreground/60 group-hover/chat:group-aria-[current]/line:bg-muted-foreground group-hover/line:w-2 group-hover/line:bg-foreground-soft"
+              />
             </button>
           </TooltipTrigger>
           <TooltipContent

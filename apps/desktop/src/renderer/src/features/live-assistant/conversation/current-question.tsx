@@ -3,7 +3,7 @@ import { addedWords } from "@nestor/live-assistant";
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { activeShortcut } from "../settings/shortcut-labels";
-import { Problem, useAttempt } from "../shell/attempt";
+import { useAttempt } from "../shell/attempt";
 import { AnswerButton } from "./answer-button";
 import type { QuestionRoom } from "./answer-room";
 import { hearsThem } from "../session/hearing";
@@ -62,18 +62,15 @@ export function CurrentQuestion(props: { room: QuestionRoom }) {
   return (
     <HeardQuestion
       waiting
-      onlyAnswer
-      // A reason it couldn't go out has to be read.
-      room={problem ? { ...props.room, form: "card" } : props.room}
+      room={props.room}
+      problem={problem}
       label={heardLabel(
         { speakerName: speaker ?? undefined },
         interviewer,
         unfinished,
       )}
       text={question.text}
-    >
-      <Problem text={problem} />
-      <div className="ml-auto flex shrink-0 pt-1.5 group-data-brief/heard:pt-0 group-data-beside/heard:pt-0">
+      answer={
         <AnswerButton
           shortcut={shortcut}
           onClick={() =>
@@ -82,7 +79,7 @@ export function CurrentQuestion(props: { room: QuestionRoom }) {
             )
           }
         />
-      </div>
-    </HeardQuestion>
+      }
+    />
   );
 }

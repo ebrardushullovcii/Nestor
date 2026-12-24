@@ -1,34 +1,13 @@
 import { BriefcaseBusiness } from "lucide-react";
 import type { LiveJobLink } from "@nestor/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Item } from "@renderer/components/ui/item";
-import { cva } from "class-variance-authority";
+import { TextLink } from "@renderer/components/ui/text-link";
 import { LoadingNote } from "../shell/loading-note";
 
 const LOADING = "Loading jobs…";
-
-/** A linked job: a framed card in setup, one quiet line in a review header. */
-const linkedVariants = cva("", {
-  variants: {
-    compact: {
-      true: "text-(length:--text-small)",
-      false:
-        "grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) p-3",
-    },
-  },
-  defaultVariants: { compact: false },
-});
-const linkedLabelVariants = cva("flex items-center gap-2", {
-  variants: {
-    compact: {
-      true: "text-muted-foreground",
-      false: "justify-between text-sm font-medium",
-    },
-  },
-  defaultVariants: { compact: false },
-});
 
 function useJobSearch() {
   const [text, setText] = useState("");
@@ -129,7 +108,10 @@ function JobResults(props: { select: (job: LiveJobLink) => void }) {
 }
 
 export function JobPicker(props: {
+  /** One quiet line, in a header. */
   compact?: boolean;
+  /** More to do with a linked job, before "Unlink". */
+  actions?: ReactNode;
   job: LiveJobLink | null;
   select: (job: LiveJobLink | null) => void;
 }) {
@@ -170,20 +152,26 @@ export function JobPicker(props: {
         ) : null}
       </div>
     );
+  const name = (
+    <span className="min-w-0 [overflow-wrap:anywhere]">
+      {job.company} · {job.title}
+    </span>
+  );
+  const unlink = () => select(null);
+  if (props.compact)
+    return (
+      <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-(length:--text-small) text-muted-foreground">
+        {name}
+        <TextLink onClick={unlink}>Unlink</TextLink>
+      </p>
+    );
   return (
-    <div className={linkedVariants({ compact: props.compact })}>
-      <div className={linkedLabelVariants({ compact: props.compact })}>
-        <span className="min-w-0 [overflow-wrap:anywhere]">
-          {job.company} · {job.title}
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          type="button"
-          onClick={() => {
-            select(null);
-          }}
-        >
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-(--border-subtle) pb-3 text-sm font-medium">
+      {name}
+      {/* Their words end where the fields below do. */}
+      <div className="-mr-3 ml-auto flex flex-wrap items-center">
+        {props.actions}
+        <Button size="sm" variant="ghost" type="button" onClick={unlink}>
           Unlink
         </Button>
       </div>

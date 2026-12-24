@@ -1,3 +1,4 @@
+import { CirclePlay } from "lucide-react";
 import { memo, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import {
   MessageScroller,
@@ -6,17 +7,20 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@renderer/components/ui/message-scroller";
+import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
 import type {
   LiveComingAnswer,
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
-import { callStatus, hearsThem, PAUSED_NOTE } from "../session/hearing";
+import { callStatus, hearsThem, pausedNote } from "../session/hearing";
 import { canAnswer } from "../settings/answer-route";
 import { hasInterviewer, heardLine } from "./asked-by";
 import { useQuestionRoom } from "./answer-room";
 import { BelowSign } from "./below-sign";
+import { Problem, useAttempt } from "../shell/attempt";
+import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { AskBox } from "./ask-box";
 import { PassedQuestion, withPassed } from "./passed-question";
@@ -57,8 +61,8 @@ function AnswerList(props: {
         <MessageScrollerViewport
           ref={list}
           aria-label="Questions and answers"
-          // Lines leaving the pane fade instead of being sliced.
-          className="data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--sign,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--sign,0px)))]"
+          // Lines leaving the pane fade instead of being sliced; over the sign below, whole ones end.
+          className="data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--below,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--below,0px)))]"
         >
           <MessageScrollerContent
             // A log, but never read aloud on its own: the other side of the call could hear it.
@@ -100,11 +104,12 @@ function AnswerList(props: {
 }
 
 const STILL = " You can still type a question or add a screenshot.";
-/** By status: nothing is heard, so nothing can appear by itself. */
-const NOT_HEARING: Readonly<Record<string, string>> = {
-  "Audio off": "Nestor isn’t listening." + STILL,
-  Paused: PAUSED_NOTE + STILL,
-};
+/** Nothing is heard, so nothing can appear by itself. */
+function notHearing(view: LiveViewState) {
+  const status = callStatus(view);
+  if (status === "Paused") return pausedNote(view) + STILL;
+  return status === "Audio off" ? "Nestor isn’t listening." + STILL : null;
+}
 const MIC_ONLY =
   "Only your microphone is on, so Nestor can’t hear their questions. You can type one.";
 const ASKS = "Their questions appear here, each with an Answer button.";
@@ -117,18 +122,42 @@ const EMPTY = {
 /** An empty chat: what will appear. What has to be set up first stands above it. */
 function EmptyChat() {
   const mode = useLiveValue((view) => view.settings.questions.mode);
-  const status = useLiveValue(callStatus) ?? "";
+  const deaf = useLiveValue(notHearing);
+  const paused = useLiveValue((view) => view.session?.status === "paused");
+  const { attempt, problem } = useAttempt();
   const { systemAudio } = useLiveValue((view) => view.settings.capture) ?? {};
   const hears = useLiveValue(hearsThem);
   const ready = useLiveValue(canAnswer);
   if (!mode || !ready) return null;
   const line =
-    NOT_HEARING[status] ??
+    deaf ??
     (systemAudio
       ? // What the notice above says is not heard can't appear here either.
         hears && EMPTY[mode]
       : MIC_ONLY);
-  return line ? <p className="text-sm text-muted-foreground">{line}</p> : null;
+  if (!line) return null;
+  return (
+    <div className="grid justify-items-start gap-2">
+      <p className="text-sm text-muted-foreground">{line}</p>
+      {/* The popup's strip has only a sign for it; the call page has the word. */}
+      {paused ? (
+        <Button
+          size="xs"
+          variant="outline"
+          className="hidden in-[.call-popup]:inline-flex"
+          onClick={() =>
+            void attempt(() =>
+              window.nestor.liveAssistant.runAction("toggle_pause"),
+            )
+          }
+        >
+          <CirclePlay />
+          Resume
+        </Button>
+      ) : null}
+      <Problem text={problem} />
+    </div>
+  );
 }
 
 export function AnswerChat(props: {
@@ -156,8 +185,9 @@ export function AnswerChat(props: {
         <section
           aria-label="Answer chat"
           className={cn(
-            "relative -mr-2 flex-1 popup-short:popup-picking:min-h-6",
-            alone ? "min-h-0" : "min-h-12",
+            "group/chat relative -mr-2 flex-1 popup-short:popup-picking:min-h-6",
+            // Two lines, and the sign that there are more.
+            alone ? "min-h-0" : "min-h-20 popup-short:min-h-7",
           )}
         >
           <AnswerList

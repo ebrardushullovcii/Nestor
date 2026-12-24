@@ -172,3 +172,17 @@ test("an update that stops half-way leaves the file as it was", () => {
   reopened();
   expect(storedVersion()).toBe(newest);
 });
+
+test("settings from before the text size keep the popup as it was", () => {
+  const store = createLiveAssistantStore({ filePath });
+  const { popup, ...before } = store.readSettings();
+  store.writeSettings({ ...before, popup });
+  store.close();
+  const { textSize, ...older } = { ...popup, opacity: 40 };
+  expect(textSize).toBe(100);
+  edit(
+    "UPDATE settings SET value = ?",
+    JSON.stringify({ ...before, popup: older }),
+  );
+  expect(reopened().popup).toEqual({ ...older, textSize: 100 });
+});

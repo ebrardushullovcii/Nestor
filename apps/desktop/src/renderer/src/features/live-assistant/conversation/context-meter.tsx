@@ -37,7 +37,7 @@ export function ContextRing({ share, busy }: { share: number; busy: boolean }) {
         fill="none"
         stroke="currentColor"
         strokeOpacity="0.3"
-        strokeWidth="2.5"
+        strokeWidth="1.5"
       />
       {filled > 0 ? (
         <circle
@@ -46,7 +46,7 @@ export function ContextRing({ share, busy }: { share: number; busy: boolean }) {
           r={r}
           fill="none"
           stroke="currentColor"
-          strokeWidth="2.5"
+          strokeWidth="1.5"
           strokeDasharray={length}
           strokeDashoffset={length * (1 - filled)}
         />
@@ -140,8 +140,7 @@ export function CompactContext({ context }: { context: LiveAnswerContext }) {
         type="button"
         size="xs"
         variant="ghost"
-        // With the ring button's own margin this leaves 6px between ring and name.
-        className={cn("px-0.5", failed && "text-destructive")}
+        className={cn("px-1", failed && "text-destructive")}
         disabled={!enough || done}
         pending={busy}
         aria-label="Compact context"

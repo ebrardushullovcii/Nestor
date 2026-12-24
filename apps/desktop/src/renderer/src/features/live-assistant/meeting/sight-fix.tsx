@@ -112,7 +112,7 @@ export function SightFix({
           <Button
             type="button"
             size="xs"
-            variant="secondary"
+            variant="outline"
             pending={busy}
             onClick={act}
           >

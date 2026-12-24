@@ -39,7 +39,7 @@ export function ProviderDialog() {
       footer={
         ready ? (
           // It can come to where Connect was.
-          <Button variant="outline" onClick={pressed(close)}>
+          <Button size="sm" variant="outline" onClick={pressed(close)}>
             Done
           </Button>
         ) : null

@@ -83,7 +83,8 @@ const FinishedLine = memo(function FinishedLine({
       className="grid gap-1 text-(length:--text-small) leading-5"
       data-speaker={line.speaker}
     >
-      <div className="flex items-center gap-1">
+      {/* The pencil never makes a row taller than one without it. */}
+      <div className="flex min-h-5 items-center gap-1">
         <Speaker
           name={line.speaker === "me" ? "You" : nameOf(line, other)}
           speaker={line.speaker}

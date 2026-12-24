@@ -85,14 +85,14 @@ export function SpeechModel({ ready }: { ready: boolean }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-sm font-medium">Speech model</p>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-(length:--text-small) text-muted-foreground">
             {ready
               ? "Installed"
               : "Needed to hear calls. Downloaded once and checked before use."}
+            <LicenceWord />
           </p>
         </div>
         {ready ? null : <SpeechDownload />}
-        <LicenceWord />
       </div>
     </div>
   );

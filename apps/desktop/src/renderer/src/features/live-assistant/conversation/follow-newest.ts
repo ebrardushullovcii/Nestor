@@ -10,15 +10,19 @@ import {
 
 type Pane = RefObject<HTMLDivElement | null>;
 const MARGIN = 8;
-const NEAR = 24;
+export const NEAR = 24;
+/** Of the words people read here (`reading-text`): 1, unless they chose another. */
+export const readingSize = () =>
+  Number(document.documentElement.style.getPropertyValue("--reading-size")) ||
+  1;
 /** Room for about three lines of an answer. */
-const ANSWER = 72;
+const answerRoom = () => 72 * readingSize();
 
 const askedHeight = (item: Element) =>
   item.querySelector<HTMLElement>("[data-asked-by]")?.offsetHeight ?? 0;
 
 /** What an answer needs to stay under its question at the top of the pane. */
-export const readingRoom = (item: Element) => askedHeight(item) + ANSWER;
+const readingRoom = (item: Element) => askedHeight(item) + answerRoom();
 
 /**
  * Where the pane rests: the newest question at the top. Its message is made at
@@ -61,7 +65,32 @@ function goesOn(pane: HTMLElement, id: string | undefined) {
 
 /** Its next part. The last lines stay, so the eye finds its place. */
 export const readOn = (pane: HTMLElement | null) =>
-  pane?.scrollBy({ top: Math.max(pane.clientHeight - ANSWER, ANSWER) });
+  pane?.scrollBy({
+    top: Math.max(pane.clientHeight - answerRoom(), answerRoom()),
+  });
+
+/** Below the last line: "More", with air around it. */
+const SIGN = 32;
+
+/** How much of the pane's end stays empty for the sign, so that a whole line is the last. */
+function roomForSign(pane: HTMLElement) {
+  const edge = pane.getBoundingClientRect().bottom;
+  const limit = edge - SIGN;
+  const crosses = ({ top, bottom }: DOMRect) => top < limit && bottom > limit;
+  const texts = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT, (node) =>
+    crosses(node.parentElement!.getBoundingClientRect())
+      ? NodeFilter.FILTER_ACCEPT
+      : NodeFilter.FILTER_SKIP,
+  );
+  const range = document.createRange();
+  let end = limit;
+  while (texts.nextNode()) {
+    range.selectNodeContents(texts.currentNode);
+    for (const line of range.getClientRects())
+      if (crosses(line)) end = Math.min(end, line.top);
+  }
+  return edge - end;
+}
 
 /** Lines cut by an edge fade out; a question resting at the top keeps its box sharp. */
 function paintEdges(
@@ -76,9 +105,8 @@ function paintEdges(
   const bottom = place.end - at > MARGIN;
   const fade = (cut: boolean) => (cut ? "20px" : "0px");
   pane.style.setProperty("--fade-top", fade(top));
-  pane.style.setProperty("--fade-bottom", fade(bottom));
-  // The sign that there is more never stands on words.
-  pane.style.setProperty("--sign", more ? "28px" : "0px");
+  pane.style.setProperty("--fade-bottom", fade(bottom && !more));
+  pane.style.setProperty("--below", more ? roomForSign(pane) + "px" : "0px");
   // A mask takes a lot of graphics memory, also where it hides nothing.
   pane.toggleAttribute("data-fades", top || bottom || more);
   return more;

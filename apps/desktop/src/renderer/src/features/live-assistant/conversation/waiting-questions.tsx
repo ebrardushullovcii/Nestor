@@ -1,11 +1,15 @@
-import { memo, useMemo, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, type RefObject } from "react";
 import type { LiveSuggestion } from "@nestor/contracts";
 import { activeShortcut } from "../settings/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
 import type { WaitingRoom } from "./answer-room";
 import { CurrentQuestion, showsAlone, standsAlone } from "./current-question";
 import type { useShownTurns } from "./shown-turns";
-import { SuggestionList, useQuestionInUse } from "./suggestion-list";
+import {
+  SuggestionList,
+  useQuestionInUse,
+  useVisible,
+} from "./suggestion-list";
 
 const Suggestions = memo(SuggestionList);
 
@@ -28,11 +32,21 @@ export function WaitingQuestions(props: {
   const saying = useLiveValue(
     (view) => showsAlone(view) || (standsAlone(view) && !!waits.length),
   );
+  const visible = useVisible(waits, props.inUse, !!saying);
+  const { box } = props;
+  const { grown } = visible;
+  // Without room for one more, its top is out of view: the one they point at stays in its place.
+  useLayoutEffect(() => {
+    const list = box.current;
+    if (!list || !grown) return;
+    list.scrollTop = list.scrollHeight;
+    return () => list.scrollTo({ top: 0 });
+  }, [box, grown, waits]);
   return (
     <div
-      ref={props.box}
-      style={{ maxHeight: rooms.one.opened }}
-      className="-mr-2 flex min-w-0 min-h-11 flex-col gap-2 overflow-y-auto *:shrink-0 overscroll-contain empty:hidden has-data-grown:max-h-none! scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:gap-1 popup-short:after:-mt-1 popup-short:[overflow-anchor:none] popup-picking:hidden"
+      ref={box}
+      style={grown ? undefined : { maxHeight: rooms.one.opened }}
+      className="-mr-2 flex min-w-0 min-h-11 flex-col gap-2 overflow-y-auto *:shrink-0 overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:gap-1 popup-short:after:-mt-1 popup-short:[overflow-anchor:none] popup-picking:hidden"
     >
       {saying ? (
         <CurrentQuestion room={waits.length ? rooms.newest : rooms.one} />
@@ -43,6 +57,7 @@ export function WaitingQuestions(props: {
           inUse={props.inUse}
           saying={!!saying}
           rooms={rooms}
+          list={visible}
           sendShortcut={sendShortcut}
           dismissShortcut={dismissShortcut}
         />

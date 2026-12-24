@@ -43,15 +43,13 @@ function ChoiceRow(props: {
     <CommandItem
       value={rowId(item)}
       aria-current={props.current || undefined}
+      className="aria-[current]:bg-(--nav-active-surface) aria-[current]:data-[selected=true]:bg-(--nav-active-surface)"
       onSelect={() => props.choose(item)}
     >
       <MakerIcon maker={item.maker} />
       <HintTip content={`${item.model} · ${reads(item)}`}>
         <span className="min-w-0 truncate">{item.label}</span>
       </HintTip>
-      {props.current ? (
-        <Check aria-hidden className="size-3.5 shrink-0 text-foreground" />
-      ) : null}
       {props.provider ? (
         <span className="min-w-0 shrink truncate text-xs text-muted-foreground">
           {item.provider}
@@ -59,6 +57,12 @@ function ChoiceRow(props: {
       ) : null}
       {isNew(item) ? <Badge>New</Badge> : null}
       {item.status === "beta" ? <Badge variant="status">Beta</Badge> : null}
+      {props.current ? (
+        <Check
+          aria-hidden
+          className="ms-auto size-3.5 shrink-0 text-foreground"
+        />
+      ) : null}
     </CommandItem>
   );
 }
@@ -98,7 +102,7 @@ function Note(props: {
       <Button
         type="button"
         size="sm"
-        variant="secondary"
+        variant="outline"
         onClick={props.addProvider}
       >
         <Plus />

@@ -1,9 +1,9 @@
 import { X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { HintTip } from "@renderer/components/ui/tooltip";
 import { shortcutText } from "../settings/shortcut-labels";
 import { Problem, useAttempt } from "../shell/attempt";
+import { QuietButton } from "../shell/quiet-button";
 import { useLiveValue } from "../state/live-store";
 
 const SEEN = "nestor.live.shortcut-clashes";
@@ -47,16 +47,7 @@ export function ShortcutNotice() {
       <Button size="xs" variant="outline" onClick={change}>
         {many ? "Change them" : "Use " + shortcutText(first.alternative)}
       </Button>
-      <HintTip content="Leave as it is">
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Leave as it is"
-          onClick={dismiss}
-        >
-          <X />
-        </Button>
-      </HintTip>
+      <QuietButton icon={X} aria-label="Leave as it is" onClick={dismiss} />
     </div>
   );
 }

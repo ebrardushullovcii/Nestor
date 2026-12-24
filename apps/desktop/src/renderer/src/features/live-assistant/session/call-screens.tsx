@@ -93,8 +93,7 @@ function RoundSwitch({
     <RoundHeader company={current.job?.company} title={current.title}>
       <SegmentedControl
         label="Interview views"
-        className="shrink-0 rounded-lg"
-        segmentClassName="text-xs data-[state=on]:text-primary data-[state=on]:border-transparent"
+        className="shrink-0"
         value={preparing ? "prep" : "session"}
         onValueChange={(value) => prepare(value === "prep")}
         options={[
@@ -170,11 +169,7 @@ function SetupScreen({ view, workspace }: Props) {
   const visible = tab === "prep" || (!active && tab === "call");
   if (active && !visible) return null;
   return (
-    <div
-      hidden={!visible}
-      data-scroll-gutter="none"
-      className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
-    >
+    <div hidden={!visible} className="flex min-h-0 flex-1 flex-col">
       <StartCallForm
         key={workspace.key}
         workspace={workspace}

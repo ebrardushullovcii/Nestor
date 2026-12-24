@@ -27,7 +27,7 @@ function Remove(props: { label: string; run: (event: RemoveEvent) => void }) {
           onClick={pressed(props.run)}
         >
           <span className="grid size-4 place-items-center rounded-full border border-(--control-border) bg-(--surface-panel) shadow-sm group-hover/attachment-action:bg-accent">
-            <X className="size-2.5" strokeWidth={2.25} />
+            <X className="size-3" />
           </span>
         </AttachmentAction>
       </HintTip>

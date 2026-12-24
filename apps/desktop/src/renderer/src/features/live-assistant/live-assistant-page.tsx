@@ -4,6 +4,8 @@ import {
 } from "@renderer/components/workspace/workspace-frame";
 import { useWorkspaceSidebar } from "@renderer/components/workspace/use-workspace-sidebar";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { DialogGround } from "@renderer/components/ui/dialog";
+import { TooltipProvider } from "@renderer/components/ui/tooltip";
 import { ThemeProvider } from "@renderer/app/theme-provider";
 import { readStoredAppearanceTheme } from "@renderer/lib/theme";
 import { useEnterMotion } from "@renderer/lib/motion";
@@ -124,54 +126,59 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   useEnterMotion(mainRef, tab);
   return (
     <ThemeProvider preference={appearance ?? "system"}>
-      <WorkspaceFrame
-        activeModule="live-assistant"
-        platform={platform}
-        rail={sidebar.rail}
-        mainRef={mainRef}
-      >
-        <LiveAssistantHeader platform={platform} />
-        {snapshot.status === "ready" ? (
-          <WorkspaceNavigation
-            nav={nav}
-            tab={tab}
-            select={select}
+      <DialogGround value="dim">
+        {/* As in the popup: a hint never keeps a press from what it covers. */}
+        <TooltipProvider disableHoverableContent>
+          <WorkspaceFrame
+            activeModule="live-assistant"
             platform={platform}
-            sidebar={sidebar}
-            shortcuts={shortcuts}
-            openShortcuts={openShortcuts}
-          />
-        ) : null}
-        <div className={SHELL_CONTENT_CLASS}>
-          <main
-            ref={mainRef}
-            tabIndex={-1}
-            aria-label="Live Assistant"
-            className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+            rail={sidebar.rail}
+            mainRef={mainRef}
           >
-            {snapshot.status === "loading" ? (
-              <LoadingNote className="p-4 text-sm text-muted-foreground">
-                Loading Live Assistant…
-              </LoadingNote>
-            ) : null}
-            {snapshot.status === "error" ? (
-              <p role="alert" className="p-4 text-sm text-destructive">
-                {snapshot.message}
-              </p>
-            ) : null}
+            <LiveAssistantHeader platform={platform} />
             {snapshot.status === "ready" ? (
-              <Workspace
-                jobSettings={jobSettings}
-                workspace={workspace}
-                rail={sidebar.rail}
-                view={snapshot.view}
+              <WorkspaceNavigation
+                nav={nav}
+                tab={tab}
+                select={select}
+                platform={platform}
+                sidebar={sidebar}
                 shortcuts={shortcuts}
-                close={closeShortcuts}
+                openShortcuts={openShortcuts}
               />
             ) : null}
-          </main>
-        </div>
-      </WorkspaceFrame>
+            <div className={SHELL_CONTENT_CLASS}>
+              <main
+                ref={mainRef}
+                tabIndex={-1}
+                aria-label="Live Assistant"
+                className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+              >
+                {snapshot.status === "loading" ? (
+                  <LoadingNote className="p-4 text-sm text-muted-foreground">
+                    Loading Live Assistant…
+                  </LoadingNote>
+                ) : null}
+                {snapshot.status === "error" ? (
+                  <p role="alert" className="p-4 text-sm text-destructive">
+                    {snapshot.message}
+                  </p>
+                ) : null}
+                {snapshot.status === "ready" ? (
+                  <Workspace
+                    jobSettings={jobSettings}
+                    workspace={workspace}
+                    rail={sidebar.rail}
+                    view={snapshot.view}
+                    shortcuts={shortcuts}
+                    close={closeShortcuts}
+                  />
+                ) : null}
+              </main>
+            </div>
+          </WorkspaceFrame>
+        </TooltipProvider>
+      </DialogGround>
     </ThemeProvider>
   );
 }

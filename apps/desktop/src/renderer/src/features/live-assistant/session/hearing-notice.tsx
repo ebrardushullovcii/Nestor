@@ -23,7 +23,7 @@ type Attempt = ReturnType<typeof useAttempt>["attempt"];
 export function AudioSettings({ children }: { children: string }) {
   const openSettings = useOpenSettings();
   return (
-    <Button size="xs" variant="secondary" onClick={() => openSettings("audio")}>
+    <Button size="xs" variant="outline" onClick={() => openSettings("audio")}>
       {children}
     </Button>
   );
@@ -37,7 +37,7 @@ function UseAllSound({ attempt }: { attempt: Attempt }) {
     <HintTip content="Hears every app on this computer, not only the call">
       <Button
         size="xs"
-        variant="secondary"
+        variant="outline"
         onClick={() =>
           void attempt(() =>
             window.nestor.liveAssistant.updateSettings({
@@ -59,17 +59,13 @@ function Fixes({ problem, attempt }: { problem: Hearing; attempt: Attempt }) {
   return (
     <div className="flex flex-wrap gap-1.5">
       {refused ? (
-        <OpenPrivacy
-          page={PRIVACY_PAGE[speaker]}
-          size="xs"
-          variant="secondary"
-        />
+        <OpenPrivacy page={PRIVACY_PAGE[speaker]} size="xs" variant="outline" />
       ) : null}
       {/* Both have to be allowed first, and then it listens again by itself. */}
       {"both" in problem && problem.both ? null : (
         <Button
           size="xs"
-          variant="secondary"
+          variant="outline"
           onClick={() =>
             void attempt(() => window.nestor.liveAssistant.retrySound(speaker))
           }

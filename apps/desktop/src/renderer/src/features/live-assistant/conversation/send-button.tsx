@@ -19,6 +19,19 @@ function useStopKey(stop: (() => void) | undefined) {
   }, []);
 }
 
+const StopSign = (props: { above: boolean | undefined }) => (
+  <>
+    {props.above ? <ArrowUp /> : null}
+    <Square className="fill-current" />
+    <span className="in-[.call-popup]:hidden">Stop</span>
+  </>
+);
+
+const SENDS = [
+  shortcutHint("Send", "Enter"),
+  shortcutHint("New line", "Shift+Enter"),
+].join(", ");
+
 /** Send, and in its place Stop while an answer is written and nothing is typed. */
 export function SendButton(props: {
   /** Given while there is an answer to stop. */
@@ -33,17 +46,15 @@ export function SendButton(props: {
   useStopKey(stop);
   const stops = !!stop && !typed;
   const stopping = props.above ? "Stop the answer above" : "Stop";
-  const hint = stops
-    ? shortcutHint(stopping, "Esc")
-    : [
-        shortcutHint("Send", "Enter"),
-        shortcutHint("New line", "Shift+Enter"),
-      ].join(", ");
+  const idle = !stops && props.disabled;
+  const look = idle ? "ghost" : "primary";
+  const hint = stops ? shortcutHint(stopping, "Esc") : SENDS;
   return (
     <HintTip content={hint} side="top" align="end">
       <InputGroupButton
         type={stops ? "button" : "submit"}
-        variant={stops ? "outline" : "primary"}
+        // Nothing to send yet: no colour beside the Answer above.
+        variant={stops ? "outline" : look}
         size="sm"
         // The word only where there is room for it.
         className={
@@ -52,18 +63,10 @@ export function SendButton(props: {
             : "w-8 px-0!"
         }
         aria-label={stops ? stopping : "Ask"}
-        disabled={!stops && props.disabled}
+        disabled={idle}
         onClick={stops ? pressed(stop) : undefined}
       >
-        {stops ? (
-          <>
-            {props.above ? <ArrowUp /> : null}
-            <Square className="fill-current" />
-            <span className="in-[.call-popup]:hidden">Stop</span>
-          </>
-        ) : (
-          <SendHorizontal />
-        )}
+        {stops ? <StopSign above={props.above} /> : <SendHorizontal />}
       </InputGroupButton>
     </HintTip>
   );

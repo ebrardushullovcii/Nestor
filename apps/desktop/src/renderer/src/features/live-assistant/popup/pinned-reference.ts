@@ -31,7 +31,7 @@ function renderPin(section: HTMLElement, pin: LivePin) {
     section.append(
       element(
         "div",
-        "grid gap-0.5 rounded-(--radius-small) rounded-l-none border-l-2 border-l-primary bg-muted px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft",
+        "reading-text grid gap-0.5 rounded-(--radius-small) rounded-l-none border-l-2 border-l-primary bg-muted px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft",
         [
           element("p", "text-xs font-semibold", [pin.asked]),
           element(
@@ -44,19 +44,23 @@ function renderPin(section: HTMLElement, pin: LivePin) {
     );
   else
     section.append(
-      element("h1", "text-base font-semibold leading-snug", [pin.title]),
+      element("h1", "reading-text text-base font-semibold leading-snug", [
+        pin.title,
+      ]),
     );
   if (pin.detail)
     section.append(
-      element("p", "whitespace-pre-wrap leading-5 text-foreground-soft", [
-        pin.detail,
-      ]),
+      element(
+        "p",
+        "reading-text whitespace-pre-wrap text-sm leading-5 text-foreground-soft",
+        [pin.detail],
+      ),
     );
   if (pin.answer) {
     const answer = element(
       "div",
       markdownLayout +
-        " text-base leading-6 [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit]",
+        " reading-text text-base leading-6 [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit]",
       markdownContent(pin.answer, element, pin.unfinished ? "cut" : undefined),
     );
     answer.dataset.assistantMarkdown = "true";
