@@ -49,9 +49,12 @@ function PopupLook(
 /** What someone changes during a call; everything else is behind the last link. */
 export function QuickSettings({
   settings,
+  layout,
   openAll,
 }: {
   settings: LiveAssistantSettings;
+  /** In the popup: how it stands on the screen. */
+  layout?: ReactNode;
   openAll: () => void;
 }) {
   return (
@@ -80,6 +83,7 @@ export function QuickSettings({
         value={settings.popup.textSize}
         {...LIVE_TEXT_SIZE}
       />
+      {layout ? <Group title="Popup layout">{layout}</Group> : null}
       <Button
         type="button"
         variant="link"

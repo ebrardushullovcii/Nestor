@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type {
   LiveAssistantSettings,
   LiveAssistantState,
+  LivePopupView,
   LiveSession,
 } from "@nestor/contracts";
 import { CallProblem } from "../session/call-problem";
@@ -41,6 +42,7 @@ function CallPane(props: {
   settings: LiveAssistantSettings;
   layout: Layout | undefined;
   ending: boolean;
+  appearance: LivePopupView;
   problem: OwnProblem;
 }) {
   const { session, settings } = props;
@@ -69,7 +71,12 @@ function CallPane(props: {
         <AnswerChat told={notice.told} />
       </div>
       {open === "settings" ? (
-        <SettingsPanel inside settings={settings} close={close} />
+        <SettingsPanel
+          inside
+          settings={settings}
+          appearance={props.appearance}
+          close={close}
+        />
       ) : null}
       {open === "end" && !props.ending ? (
         <EndSession session={session} close={close} />
@@ -93,7 +100,11 @@ function LivePopup({ session }: { session: LiveSession }) {
   return (
     <main className="relative flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) own-edge:h-[calc(100vh-1px)] own-edge:w-[calc(100vw-1px)] own-edge:border-(--control-border) bg-(--surface-panel) text-foreground">
       {alone ? (
-        <SettingsPanel settings={settings} close={closeSettings} />
+        <SettingsPanel
+          settings={settings}
+          appearance={appearance}
+          close={closeSettings}
+        />
       ) : null}
       {alone || floating ? null : (
         <CallPane
@@ -101,6 +112,7 @@ function LivePopup({ session }: { session: LiveSession }) {
           settings={settings}
           layout={layout}
           ending={ending}
+          appearance={appearance}
           problem={{ text: error, dismiss: () => setFailure("") }}
         />
       )}

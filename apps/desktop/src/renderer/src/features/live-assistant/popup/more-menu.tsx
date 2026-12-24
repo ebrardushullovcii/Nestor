@@ -1,64 +1,31 @@
 import {
   BriefcaseBusiness,
-  Contrast,
   EyeOff,
   MousePointerClick,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRight,
-  SquareArrowOutUpRight,
   SlidersHorizontal,
-  Sun,
-  type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef } from "react";
-import type { LiveHotkeyAction, LivePopupView } from "@nestor/contracts";
+import type { LiveHotkeyAction } from "@nestor/contracts";
 import { Kbd, KbdGroup } from "@renderer/components/ui/kbd";
 import { shortcutKeys } from "../settings/shortcut-labels";
-import { popupCommand, popupSend } from "./popup-view";
+import { arrangement, type Arranged, type PopupAction } from "./arrangement";
+import { popupCommand } from "./popup-view";
 import { useSolidPopup } from "./use-popup-view";
 
-interface Item {
-  label: string;
-  Icon: LucideIcon;
-  run: () => void;
+interface Item extends PopupAction {
   shortcut?: string | null | undefined;
 }
 
+/** What a call needs. How the popup stands is in its settings; what was changed there is put back here too. */
 function items(props: MenuProps): Item[] {
-  const { collapsed, detached, appearance, run, shortcut } = props;
-  const dimmed = appearance === "dimmed" || appearance === "click-through";
+  const { collapsed, run, shortcut } = props;
   return [
     {
       label: "Job notes",
       Icon: BriefcaseBusiness,
       run: () => popupCommand("notes"),
     },
-    collapsed
-      ? {
-          label: "Show answers",
-          Icon: PanelLeftOpen,
-          run: () => popupCommand("expand"),
-        }
-      : {
-          label: "Show only the controls",
-          Icon: PanelLeftClose,
-          run: () => popupCommand("collapse"),
-        },
-    detached
-      ? {
-          label: "Attach the controls",
-          Icon: PanelRight,
-          run: () => popupCommand("dock"),
-        }
-      : {
-          label: "Detach the controls",
-          Icon: SquareArrowOutUpRight,
-          run: () => popupCommand("detach"),
-        },
-    dimmed
-      ? { label: "Stop dimming", Icon: Sun, run: () => popupSend("restore") }
-      : { label: "Dim for now", Icon: Contrast, run: () => popupSend("dim") },
+    ...arrangement(props).filter(({ undo }) => undo),
     // With the answers hidden there is nothing to click through.
     ...(collapsed
       ? []
@@ -83,10 +50,7 @@ function items(props: MenuProps): Item[] {
   ];
 }
 
-interface MenuProps {
-  collapsed: boolean;
-  detached: boolean;
-  appearance: LivePopupView;
+interface MenuProps extends Arranged {
   run: (action: LiveHotkeyAction) => void;
   shortcut: (action: LiveHotkeyAction) => string | null | undefined;
   /** `picked` when an item was pressed, not Escape. */
