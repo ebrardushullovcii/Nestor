@@ -3,6 +3,7 @@ export * from "./call-review";
 export * from "./developer";
 export * from "./pictures";
 export * from "./sources";
+export * from "./plans";
 export * from "./commands";
 export * from "./coaching";
 export * from "./channels";

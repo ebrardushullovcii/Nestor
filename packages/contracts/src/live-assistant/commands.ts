@@ -1,6 +1,6 @@
 import type { LiveDeveloperBridge } from "./developer";
 import type { LivePictureBridge } from "./pictures";
-import type { LiveSourceBridge } from "./sources";
+import type { LivePreparationBridge } from "./plans";
 import type { LiveCoachingBridge } from "./coaching";
 import type { LiveMeetingTabAction, LiveMeetingWindow } from "./meeting";
 import type { LiveHistoryQuery, LiveOverview } from "./history";
@@ -194,7 +194,7 @@ export interface DesktopLiveAssistantBridge
     LiveCoachingBridge,
     LiveSoundBridge,
     LivePictureBridge,
-    LiveSourceBridge,
+    LivePreparationBridge,
     LiveDeveloperBridge {
   suggestionPicture(input: LiveSuggestionPictureInput): Promise<void>;
   /** Takes a screenshot and puts it in the chat box. Nothing is sent. */

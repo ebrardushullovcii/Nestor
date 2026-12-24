@@ -44,7 +44,10 @@ export function QuestionList({ questions, current, go }: ListProps) {
     else if (below > 0) pane.scrollTop += below;
   }, [current]);
   return (
-    <nav aria-label="Questions" className="grid min-h-0 gap-2">
+    <nav
+      aria-label="Questions"
+      className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2"
+    >
       <h2 className={SIDE_TITLE}>Questions</h2>
       <ol
         ref={list}

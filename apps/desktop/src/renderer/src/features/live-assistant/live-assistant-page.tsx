@@ -120,14 +120,32 @@ function useKeyboardStays(main: RefObject<HTMLElement | null>, tab: string) {
   }, [main, tab]);
 }
 
-export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
+/** Job Finder names its pages there. During a call it says no more than the app. */
+function useAppTitle() {
+  useEffect(() => {
+    document.title = "Nestor";
+  }, []);
+}
+
+/** Nothing is shown before what was set for calls to come is back. */
+function useWorkspaceView() {
   const snapshot = useLiveStore();
-  const [shortcuts, setShortcuts] = useState(false);
+  const live = snapshot.status === "ready" ? snapshot.view : null;
   const workspace = useCallWorkspace(
-    snapshot.status === "ready" ? snapshot.view.session : null,
-    snapshot.status === "ready" ? callStatus(snapshot.view) : undefined,
-    snapshot.status === "ready" ? snapshot.view.historyVersion : 0,
+    live?.session ?? null,
+    live ? callStatus(live) : undefined,
+    live?.historyVersion ?? 0,
   );
+  return {
+    workspace,
+    view: workspace.ready ? live : null,
+    problem: snapshot.status === "error" ? snapshot.message : null,
+  };
+}
+
+export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
+  const { workspace, view, problem } = useWorkspaceView();
+  const [shortcuts, setShortcuts] = useState(false);
   const { tab, select, nav } = workspace;
   const sidebar = useWorkspaceSidebar(
     "nestor.live-assistant.sidebar-collapsed",
@@ -140,6 +158,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   const closeShortcuts = useCallback(() => setShortcuts(false), []);
   useEnterMotion(mainRef, tab);
   useKeyboardStays(mainRef, tab);
+  useAppTitle();
   return (
     <ThemeProvider preference={appearance ?? "system"}>
       <DialogGround value="dim">
@@ -152,7 +171,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
             mainRef={mainRef}
           >
             <LiveAssistantHeader platform={platform} />
-            {snapshot.status === "ready" ? (
+            {view ? (
               <WorkspaceNavigation
                 nav={nav}
                 tab={tab}
@@ -170,22 +189,22 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
                 aria-label="Live Assistant"
                 className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
               >
-                {snapshot.status === "loading" ? (
+                {!view && !problem ? (
                   <LoadingNote className="p-4 text-sm text-muted-foreground">
                     Loading Live Assistant…
                   </LoadingNote>
                 ) : null}
-                {snapshot.status === "error" ? (
+                {problem ? (
                   <p role="alert" className="p-4 text-sm text-destructive">
-                    {snapshot.message}
+                    {problem}
                   </p>
                 ) : null}
-                {snapshot.status === "ready" ? (
+                {view ? (
                   <Workspace
                     jobSettings={jobSettings}
                     workspace={workspace}
                     rail={sidebar.rail}
-                    view={snapshot.view}
+                    view={view}
                     shortcuts={shortcuts}
                     close={closeShortcuts}
                   />

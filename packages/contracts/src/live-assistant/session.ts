@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { LiveAttachmentSchema, LiveFile } from "./attachments";
 import type { LiveCallReview } from "./call-review";
 import type { LiveCallPicture } from "./pictures";
+import type { LiveSources } from "./sources";
 
 /**
  * What Live Assistant records. Main creates every one of these, so they are
@@ -139,6 +140,8 @@ export interface LiveSessionRecord {
   readonly summary?: { text: string; error: string | null; pending: boolean };
   /** How the person answered, question by question. */
   readonly review?: LiveCallReview & { error: string | null; pending: boolean };
+  /** What Nestor was allowed to use. Not kept for older calls. */
+  readonly sources?: LiveSources;
   /** Pictures sent during the call, oldest first, also those whose file is gone. */
   readonly pictures?: readonly LiveCallPicture[];
   readonly session: LiveSession;

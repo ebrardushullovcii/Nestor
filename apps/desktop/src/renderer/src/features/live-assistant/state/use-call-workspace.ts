@@ -17,6 +17,10 @@ import {
 import { onScreen, selectedJob } from "./on-screen";
 import { useInterviews, type Interviews } from "./use-interviews";
 import { useNavigation } from "./use-navigation";
+import { usePlans, type Plans } from "./use-plans";
+
+const without = <T>(all: Record<string, T>, key: string) =>
+  Object.fromEntries(Object.entries(all).filter(([one]) => one !== key));
 
 export type CallWorkspace = ReturnType<typeof useCallWorkspace>;
 
@@ -30,11 +34,14 @@ function initialDraft(entry?: LiveInterviewEntry): Draft {
   };
 }
 
-function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
+function useRoundDraft(
+  { calls: drafts, setCalls: setDrafts, setRounds }: Plans,
+  schedule: Interviews,
+  session: LiveSession | null,
+) {
   const active = !!session;
   const [choice, choose] = useState<RoundEntry>();
   const key = choice ? entryKey(choice) : "";
-  const [drafts, setDrafts] = useState<Record<string, Partial<Draft>>>({});
   const entry = useMemo<RoundEntry | undefined>(
     () => (choice?.localKey ? choice : resolveRound(choice, schedule.entries)),
     [choice, schedule.entries],
@@ -49,28 +56,22 @@ function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
       delete next[key];
       return next;
     });
-  }, [choice, entry, key, active]);
+  }, [choice, entry, key, active, setDrafts]);
   const started = session?.id;
   const startedKey = session?.roundKey ?? "";
-  const { setLocal } = schedule;
   useEffect(() => {
     if (!started) return;
 
-    setDrafts((old) => {
-      const next = { ...old };
-      delete next[startedKey];
-      return next;
-    });
-    setLocal((rows) => rows.filter((row) => row.localKey !== startedKey));
-  }, [started, startedKey, setLocal]);
+    setDrafts((old) => without(old, startedKey));
+    setRounds((rows) => rows.filter(({ id }) => id !== startedKey));
+  }, [started, startedKey, setDrafts, setRounds]);
 
   function update(patch: Partial<Draft>) {
-    if (choice?.localKey && patch.title !== undefined)
-      setLocal((rows) =>
+    const { title } = patch;
+    if (choice?.localKey && title !== undefined)
+      setRounds((rows) =>
         rows.map((row) =>
-          row.localKey === choice.localKey
-            ? { ...row, round: patch.title ?? "" }
-            : row,
+          row.id === choice.localKey ? { ...row, name: title } : row,
         ),
       );
     setDrafts((old) => ({
@@ -92,7 +93,14 @@ function useRoundDraft(schedule: Interviews, session: LiveSession | null) {
     });
   }
 
-  return { key, draft, entry, choose, update, another, adopt };
+  /** A round the person added, with what was set for it. */
+  function forget(id: string) {
+    setRounds((rows) => rows.filter((row) => row.id !== id));
+    setDrafts((old) => without(old, id));
+    choose(undefined);
+  }
+
+  return { key, draft, entry, choose, update, another, adopt, forget };
 }
 
 /** The round about now of a job that was just linked, like for one linked during its call. */
@@ -113,14 +121,13 @@ export function useCallWorkspace(
   status = session?.status === "paused" ? "Paused" : "Listening",
   historyVersion = 0,
 ) {
-  const schedule = useInterviews(historyVersion);
+  const plans = usePlans();
+  const schedule = useInterviews(historyVersion, plans.rounds);
 
   const active = !!session;
-  const { key, draft, entry, choose, update, another, adopt } = useRoundDraft(
-    schedule,
-    session,
-  );
-  const navigation = useNavigation(schedule, session, choose);
+  const round = useRoundDraft(plans, schedule, session);
+  const { key, draft, entry, choose, update, another, adopt } = round;
+  const navigation = useNavigation(plans, session, choose);
   const { open, begin, review, add, tab, reviewed, select } = navigation;
   const showingCall = tab === "call" && active;
   const selected = selectedJob(
@@ -150,8 +157,8 @@ export function useCallWorkspace(
     showDrawer: navigation.showDrawer,
   };
   const change = (patch: Partial<Draft>) => {
-    const round = active ? undefined : roundNow(schedule, draft.job, patch.job);
-    if (round) return isRound(round);
+    const near = active ? undefined : roundNow(schedule, draft.job, patch.job);
+    if (near) return isRound(near);
     // A scheduled round keeps its job. With another one, or none, it is a new call.
     if (key && patch.job !== undefined && patch.job?.id !== draft.job?.id) {
       if (patch.job) another(patch.job, patch);
@@ -162,9 +169,24 @@ export function useCallWorkspace(
     select(active ? "prep" : "call");
     update(patch);
   };
-  const isRound = (round: RoundEntry) => {
-    adopt(round);
-    open(round);
+  const isRound = (now: RoundEntry) => {
+    adopt(now);
+    open(now);
   };
-  return { ...navigation, nav, key, draft, entry, change, isRound };
+  const removeRound = (id: string) => {
+    round.forget(id);
+    select("interviews");
+  };
+  const { ready } = plans;
+  return {
+    ...navigation,
+    ready,
+    nav,
+    key,
+    draft,
+    entry,
+    change,
+    isRound,
+    removeRound,
+  };
 }

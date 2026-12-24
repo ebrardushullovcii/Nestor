@@ -1,11 +1,7 @@
 import type { LiveInterviewEntry } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  countInMonth,
-  isOpen,
-  scheduleFor,
-  type RoundEntry,
-} from "../schedule/schedule";
+import { countInMonth, isOpen, scheduleFor } from "../schedule/schedule";
+import { addedRound, type Plans } from "./use-plans";
 
 export type Interviews = ReturnType<typeof useInterviews>;
 
@@ -24,8 +20,7 @@ function useNow() {
   return now;
 }
 
-export function useInterviews(historyVersion: number) {
-  const [local, setLocal] = useState<RoundEntry[]>([]);
+export function useInterviews(historyVersion: number, rounds: Plans["rounds"]) {
   const [entries, setEntries] = useState<LiveInterviewEntry[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
@@ -64,14 +59,12 @@ export function useInterviews(historyVersion: number) {
       thisMonth: countInMonth(entries, now),
       day,
       setDay,
-      local,
-      setLocal,
       status,
       query,
       setQuery,
       refresh,
-      ...scheduleFor([...entries, ...local], query, now),
+      ...scheduleFor([...entries, ...rounds.map(addedRound)], query, now),
     }),
-    [entries, status, query, refresh, now, local, day],
+    [entries, status, query, refresh, now, rounds, day],
   );
 }

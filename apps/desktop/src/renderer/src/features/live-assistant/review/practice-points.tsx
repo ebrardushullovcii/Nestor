@@ -22,9 +22,11 @@ export function PracticePoints(props: {
   record: LiveSessionRecord;
   ready: boolean;
 }) {
-  const { session, review } = props.record;
+  const { session, review, sources } = props.record;
   const [chosen, choose] = useState<LivePracticePoint | null>(null);
-  const posting = useHasPosting(session.job);
+  const has = useHasPosting(session.job);
+  // Off in the call, off here too.
+  const posting = has && sources?.posting !== false;
   if (!review?.practice.length && !review?.again) return null;
   const { job = null, interview = "general", context } = session;
   return (

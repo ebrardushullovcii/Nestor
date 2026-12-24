@@ -19,6 +19,7 @@ import {
   LiveHotkeyActionSchema,
   LiveHistoryQuerySchema,
   LiveJobSearchSchema,
+  LivePlansSchema,
   LiveLinkJobSchema,
   LivePrepareSchema,
   LivePinSchema,
@@ -148,6 +149,9 @@ const HANDLERS: Record<Routed, Handler> = {
     const jobId = JobIdSchema.nullable().parse(input);
     return host.core.sourceFacts(await refreshed(jobId, jobId));
   },
+  readPlans: ({ core }) =>
+    core.plans.read(new Set(listInterviews().map(LiveInterviewKey))),
+  savePlans: ({ core }, input) => core.plans.save(LivePlansSchema.parse(input)),
   getState: (host) => ({
     ...host.core.getState(),
     meeting: host.meeting.state(),

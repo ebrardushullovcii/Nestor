@@ -3,6 +3,7 @@ import {
   LiveSourcesSchema,
   type LiveInterviewBrief,
 } from "@nestor/contracts";
+import { Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
@@ -12,6 +13,7 @@ import { SentApplication } from "../prep/sent-application";
 import { PracticeTool } from "../prep/practice-tool";
 import { UsedBeforeCall } from "../prep/used-line";
 import { OpenMeeting } from "../schedule/meeting-place";
+import { DeleteButton } from "../shell/delete-button";
 import { CallDetails } from "./call-details";
 import { SetupAnswers, SetupAudio } from "./call-setup";
 import { FirstCall } from "./first-call";
@@ -24,7 +26,8 @@ import { usePrep, useStart, type FormProps } from "./use-call-setup";
 type Call = ReturnType<typeof useStart>;
 
 function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
-  const { draft, entry, nav } = workspace;
+  const { draft, entry, nav, removeRound } = workspace;
+  const added = entry?.localKey;
   const needed = useSetupNeeded(draft.interview);
   return (
     <RoundHeader
@@ -33,6 +36,16 @@ function PrepHeader({ workspace, call }: FormProps & { call: Call }) {
       title={draft.title || entry?.job.title || "New call"}
     >
       <div className="flex shrink-0 items-center gap-2">
+        {added ? (
+          <DeleteButton
+            title="Remove this round?"
+            description="What you set and wrote for it goes too."
+            sure="Remove round"
+            act={() => removeRound(added)}
+          >
+            <Trash2 /> Remove round
+          </DeleteButton>
+        ) : null}
         <OpenMeeting place={entry?.place ?? null} />
         {!nav.active ? (
           <StartButton

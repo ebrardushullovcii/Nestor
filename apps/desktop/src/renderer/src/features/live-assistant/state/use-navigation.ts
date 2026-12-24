@@ -2,19 +2,9 @@ import type { LiveJobLink, LiveSession } from "@nestor/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { entryKey, type RoundEntry } from "../schedule/schedule";
 import type { LiveTab } from "../sidebar/workspace-navigation";
-import type { Interviews } from "./use-interviews";
+import { addedRound, type Plans } from "./use-plans";
 
 const NEW_ROUND = "New round";
-const newRound = (job: LiveJobLink) => ({
-  job,
-  localKey: crypto.randomUUID(),
-  round: NEW_ROUND,
-  dueAt: null,
-  eventId: null,
-  place: null,
-  done: false,
-});
-
 /** The page shown, and what lies over it until another is chosen. */
 function usePages() {
   const [page, setPage] = useState<LiveTab | null>(null);
@@ -45,11 +35,10 @@ function usePages() {
 }
 
 export function useNavigation(
-  schedule: Interviews,
+  { rounds, setRounds }: Plans,
   session: LiveSession | null,
   choose: (entry?: RoundEntry) => void,
 ) {
-  const { local, setLocal } = schedule;
   const pages = usePages();
   const { page, select } = pages;
   const [reviewed, setReviewed] = useState<LiveSession>();
@@ -84,14 +73,18 @@ export function useNavigation(
   /** Opens the job's still unnamed round before it makes another. */
   const add = useCallback(
     (job: LiveJobLink) => {
-      const unnamed = local.find(
-        (item) => item.job.id === job.id && item.round === NEW_ROUND,
+      const unnamed = rounds.find(
+        (round) => round.job.id === job.id && round.name === NEW_ROUND,
       );
-      const item = unnamed ?? newRound(job);
-      if (!unnamed) setLocal((old) => [...old, item]);
-      open(item);
+      const round = unnamed ?? {
+        id: crypto.randomUUID(),
+        job,
+        name: NEW_ROUND,
+      };
+      if (!unnamed) setRounds((old) => [...old, round]);
+      open(addedRound(round));
     },
-    [open, local, setLocal],
+    [open, rounds, setRounds],
   );
   useEffect(() => {
     if (session?.id) select("call");
