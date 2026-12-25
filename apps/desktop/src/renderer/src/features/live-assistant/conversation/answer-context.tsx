@@ -85,7 +85,7 @@ function SummaryProgress(props: {
         {descriptions[state]}
         {lines > 0 || turns > 0 ? (
           <p>
-            Shortened · {lines} lines · {turns} Q&As
+            Shortened · {counted("line", lines)} · {counted("Q&A", turns)}
           </p>
         ) : null}
         {props.used ? <p>Used in the last answer.</p> : null}
@@ -104,7 +104,7 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
       {last ? <WindowCount usage={last} /> : null}
       <p className="text-muted-foreground">
         {last
-          ? `${last.lines} transcript lines and ${last.turns} earlier answers sent in full.`
+          ? `${counted("transcript line", last.lines)} and ${counted("earlier answer", last.turns)} sent in full.`
           : "Live answers include the whole call so far."}{" "}
         {hasEarlier(context)
           ? "The oldest part was left out to stay within the limit. Review keeps the complete call."

@@ -10,9 +10,9 @@ import { useLiveValue } from "../state/live-store";
 const bridge = () => window.nestor.liveAssistant;
 type Run = (action: () => Promise<unknown>) => void;
 
-/** Until they ask something else, or its own answer is on its way. */
-const leftOut = ({ suggestions, coming, ending }: LiveViewState) =>
-  ending
+/** Until they ask something else, or its own answer is on its way. In Manual its words are offered as a question already. */
+const leftOut = ({ suggestions, coming, ending, settings }: LiveViewState) =>
+  ending || settings.questions.mode === "manual"
     ? undefined
     : suggestions?.find(
         ({ id, skipped }) =>
@@ -24,7 +24,7 @@ function Line({ question, run }: { question: LiveSuggestion; run: Run }) {
   return (
     <div
       data-left-out
-      className="flex min-w-0 flex-1 basis-auto items-center justify-end gap-1"
+      className="flex min-w-0 flex-1 items-center justify-end gap-1"
     >
       <HintTip content={text}>
         <p className="min-w-0 truncate text-xs text-muted-foreground">
