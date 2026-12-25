@@ -1,4 +1,8 @@
-import { liveContextWindow, type LiveAnswerModel } from "@nestor/ai-providers";
+import {
+  catalogTextOnly,
+  liveContextWindow,
+  type LiveAnswerModel,
+} from "@nestor/ai-providers";
 import {
   createLocalCliAnswerModel,
   findLocalCli,
@@ -31,6 +35,7 @@ function cliRoute(
         "custom",
         local.model,
       ),
+      textOnly: catalogTextOnly(modelCatalog(), "custom", local.model),
     }),
   };
 }

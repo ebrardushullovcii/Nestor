@@ -137,6 +137,13 @@ const heardIn = ({ text = "", utteranceId }: Partial<Utterance> = {}) => ({
   ...(text && utteranceId ? { utteranceId } : {}),
 });
 
+/** With nothing else to answer, the card they dismissed last is back. */
+function dismissedLast({ read, coming, answers, ...from }: SendDeps) {
+  if (read() || coming.list().length || answers.writing()) return;
+  const card = from.phrase.slipped();
+  return card && from.image.card(card, undefined, { passed: false });
+}
+
 /** Every way a person sends what was asked. */
 export function questionSender(deps: SendDeps) {
   const { suggestions, image, phrase, thread, read, coming } = deps;
@@ -170,7 +177,12 @@ export function questionSender(deps: SendDeps) {
   return {
     ...addedWords(deps, pressed),
     answerNow: () =>
-      coming.press((press) => onceRead(deps, press, () => answer(press))),
+      coming.press((press) =>
+        onceRead(deps, press, () => {
+          const id = dismissedLast(deps);
+          return id ? sendCard({ id }, press) : answer(press);
+        }),
+      ),
     /** Try again: with what was added to that question by now. Null when it goes as it was: another one is asked now, the person wrote it, or it had a picture, which was of that question. */
     again: ({ seq, question, heard, ...turn }: LiveTurn) => {
       const asItWas = turn.sentAs === "edited" || turn.attachments.length > 0;

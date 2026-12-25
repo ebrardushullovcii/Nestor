@@ -49,6 +49,8 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
       toCard: (question, card) => thread.toCard(question, card),
       shown: (question) => {
         suggestions.answered(question);
+        // As after a press: older cards make room for the newer answer.
+        suggestions.passBefore(question);
         phrase.used(question);
       },
     },

@@ -116,6 +116,7 @@ export const LiveStartSessionInputSchema = z.object({
   jobId: z.number().int().positive().optional(),
   includeResume: z.boolean().default(false),
   includePosting: z.boolean().default(true),
+  includeProjects: z.boolean().default(false),
   includePrep: z.boolean().default(false),
   includeSummaries: z.boolean().default(false),
   includeExamples: z.boolean().default(false),

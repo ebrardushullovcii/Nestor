@@ -3,8 +3,8 @@ import { Search } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { AiAction } from "../shell/ai-action";
-import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { formatDate, formatDateTime } from "@renderer/lib/format-date";
+import { AnswerMarkdown } from "../conversation/answer-markdown";
 import { useState } from "react";
 import { useLiveValue } from "../state/live-store";
 import { PostingLink } from "./posting-link";
@@ -114,7 +114,7 @@ function RoleComparison({
     <>
       {brief.comparison ? (
         <div className="max-w-[75ch] text-sm leading-6">
-          <AssistantMarkdown content={brief.comparison} />
+          <AnswerMarkdown content={brief.comparison} />
         </div>
       ) : null}
       <AiAction

@@ -1,4 +1,5 @@
 import {
+  catalogTextOnly,
   createLiveAnswerModel,
   liveContextWindow,
   type LiveAnswerModel,
@@ -73,6 +74,7 @@ export function proxyRoute(
         "custom",
         local.model,
       ),
+      textOnly: catalogTextOnly(modelCatalog(), "custom", local.model),
       fetchImpl: (input, init) => fetch(input, { ...init, redirect: "error" }),
     }),
   };

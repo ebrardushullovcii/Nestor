@@ -23,7 +23,7 @@ export function CopyMessage({
   reveal,
 }: {
   text: string;
-  kind: "question" | "reply";
+  kind: "question" | "reply" | "code";
   reveal?: boolean;
 }) {
   const [result, set] = useState("");

@@ -40,6 +40,8 @@ export interface SavedPictures {
   readonly keep: (input: LiveKeepPicture) => void;
   readonly remove: (id: string) => void;
   readonly removeAll: () => void;
+  /** The running call has some in memory, which must not go out again. */
+  readonly whenAllRemoved: (then: () => void) => void;
   /** The call is deleted, and its rows with it. */
   readonly removeCall: (sessionId: string) => void;
   readonly used: () => { count: number; bytes: number };
@@ -137,6 +139,7 @@ export function savedPictures(
 ): SavedPictures {
   const { pictures: rows } = services.store;
   const written: Written = new Map();
+  let allRemoved: () => void = () => undefined;
   const { forget, clean } = cleaning(services, files, written);
   const changed = () => services.emit({ type: "history" });
   const timer = setInterval(clean, CLEAN_MS);
@@ -163,7 +166,9 @@ export function savedPictures(
       attempt("A picture is deleted later:", () => files.remove(row));
       changed();
     },
+    whenAllRemoved: (then) => void (allRemoved = then),
     removeAll() {
+      allRemoved();
       rows.left().forEach(forget);
       written.clear();
       attempt("Some pictures are deleted later:", () => files.tidy([]));

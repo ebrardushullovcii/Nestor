@@ -1,5 +1,6 @@
 export type ProfileDeepLinkFocus =
   | "job-sources"
+  | "projects"
   | "target-roles"
   | "work-eligibility"
   | "work-modes";
@@ -82,6 +83,10 @@ const profileFocusTargets: Record<
     headingId: "profile-job-sources-heading",
     sectionId: "profile-job-sources",
   },
+  projects: {
+    headingId: "profile-projects-heading",
+    sectionId: "profile-projects",
+  },
   "target-roles": {
     headingId: "profile-target-roles-heading",
     sectionId: "profile-target-roles",
@@ -139,7 +144,15 @@ function alignPageScrollToClearance(
     attempt < PROFILE_MAX_OUTER_ALIGNMENT_ATTEMPTS;
     attempt += 1
   ) {
-    const errorPx = target.getBoundingClientRect().top - clearancePx;
+    // The section tabs stay pinned over the page while it scrolls.
+    const tabs = target.ownerDocument.querySelector(
+      "[data-profile-section-tabs]",
+    );
+    const coveredPx = tabs
+      ? tabs.getBoundingClientRect().bottom + PROFILE_DEEP_LINK_TOP_GAP_PX
+      : 0;
+    const errorPx =
+      target.getBoundingClientRect().top - Math.max(clearancePx, coveredPx);
 
     if (errorPx >= 0) {
       return;
@@ -201,7 +214,11 @@ export function focusProfileDeepLink(
   if (view) {
     const chromeMode = resolveProfileScrollChromeMode(view.innerWidth);
 
-    if (chromeMode === "internal-scroller") {
+    // The section can also be as tall as its content, and then the page scrolls.
+    if (
+      chromeMode === "internal-scroller" &&
+      isVerticalScrollport(sectionScroller, view)
+    ) {
       sectionScroller.scrollIntoView({ behavior: "auto", block: "start" });
       resetScroll(
         sectionScroller,

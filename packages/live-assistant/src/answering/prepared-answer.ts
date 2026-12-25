@@ -1,5 +1,6 @@
 import type { LiveServices } from "../live-services";
 import type { AnswerAsk, AnswerPipeline } from "./answer-pipeline";
+import type { MayDecline } from "./answer-prompt";
 import type { AnswerRun } from "./answer-run";
 import type { Verdict } from "./answer-verdict";
 import { atLatest } from "./at-latest";
@@ -38,6 +39,12 @@ export interface PrepareDeps {
   readonly awake: () => boolean;
 }
 
+/** A question they saw on its card gets its answer in any case. */
+function declining({ plain, seen }: Question): MayDecline | undefined {
+  if (seen) return undefined;
+  return plain ? "courtesy" : "remark";
+}
+
 export function preparing(deps: PrepareDeps) {
   const { answers, pictures, awake, coming } = deps;
   const { clock, newId } = deps.services;
@@ -70,7 +77,8 @@ export function preparing(deps: PrepareDeps) {
         : null;
       // They can pause while the picture is taken.
       if (signal.aborted || !awake()) return null;
-      const may = { mayLook, mayDecline: !question.plain };
+      const mayDecline = declining(question);
+      const may = { mayLook, mayDecline };
       started = answers.draft(withPictures({ ...ask, ...may }, found));
       return started;
     }
@@ -88,8 +96,10 @@ export function preparing(deps: PrepareDeps) {
       asked: () => !!started,
       appear(pressed = false) {
         const before = hide;
-        const unsure = !question.plain && !pressed;
-        const after = unsure ? askedAt + UNSURE_MS - clock() : 0;
+        // Until the AI has decided, the answer they may be reading stays.
+        const unsure = !!declining(question) && !pressed;
+        const after =
+          unsure && !question.plain ? askedAt + UNSURE_MS - clock() : 0;
         hide = coming.add(ask, { unsure, pressed, after });
         before();
       },

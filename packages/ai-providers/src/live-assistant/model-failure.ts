@@ -123,6 +123,11 @@ const SAID: readonly (readonly [FailureKind, RegExp])[] = [
     /content[_ ](?:filter|policy|management)|safety (?:system|filter)|response was filtered/iu,
   ],
   ["key", KEY_REFUSED],
+  // OpenRouter answers 404 and local servers 500 for a model that reads none.
+  [
+    "picture",
+    /support(?:s|ing)? (?:for )?(?:image|vision)|image (?:input|content)s? (?:is |are )?not supported/iu,
+  ],
   ["busy", /overloaded|at capacity|server is busy/iu],
 ];
 const NO_MODEL =

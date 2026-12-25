@@ -143,20 +143,31 @@ test("Claude sends ordered image blocks through stdin without filenames or dupli
     message: {
       role: "user",
       content: [
-        ...images.map(({ mimeType, bytes }) => ({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: mimeType,
-            data: Buffer.from(bytes).toString("base64"),
+        ...images.flatMap(({ mimeType, bytes }, index) => [
+          { type: "text", text: `Picture ${index + 1}:` },
+          {
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: mimeType,
+              data: Buffer.from(bytes).toString("base64"),
+            },
           },
-        })),
+        ]),
         {
           type: "text",
           text:
             request.system +
-            "\n" +
-            JSON.stringify(messages.map(({ role, text }) => ({ role, text }))),
+            "\nPictures are numbered in the order they are attached. Each message lists those sent with it.\n" +
+            // Or earlier ones pass for new.
+            JSON.stringify([
+              { role: "assistant", text: "prior context" },
+              {
+                role: "user",
+                text: 'Read "these" in order',
+                pictures: [1, 2, 3, 4, 5, 6],
+              },
+            ]),
         },
       ],
     },

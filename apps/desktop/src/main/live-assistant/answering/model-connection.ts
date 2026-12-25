@@ -1,4 +1,8 @@
-import { catalogModel, liveContextWindow } from "@nestor/ai-providers";
+import {
+  catalogModel,
+  catalogTextOnly,
+  liveContextWindow,
+} from "@nestor/ai-providers";
 import {
   getAiProviderPreset,
   inferAiProviderPresetFromBaseUrl,
@@ -46,5 +50,6 @@ export function modelConnection(answer: LiveModelSettings) {
     ),
     maxOutputTokens: listed?.output,
     reasoning: listed?.reasoning,
+    textOnly: catalogTextOnly(catalog, answer.providerId, answer.model),
   };
 }

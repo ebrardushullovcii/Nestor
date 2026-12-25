@@ -23,7 +23,7 @@ export function readCall<Row extends CallRow, T>(
   read: (part: CallPart<Row, T>) => Promise<T>,
 ): Promise<T> {
   return answerFitting(
-    async (share) => {
+    async ({ share }) => {
       const window = (model.contextWindowTokens ?? 128_000) * share;
       const { chars } = LIVE_ANSWER_WINDOW.forModel(window);
       const [first = [], ...later] = splitCall(rows, chars / 2);

@@ -1,9 +1,9 @@
 import type { LiveSessionRecord } from "@nestor/contracts";
 import { Sparkles } from "lucide-react";
-import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { Button } from "@renderer/components/ui/button";
 import { Panel } from "@renderer/components/ui/panel";
 import { cn } from "@renderer/lib/utils";
+import { AnswerMarkdown } from "../conversation/answer-markdown";
 import { summaryTopics, type SummaryTopic } from "./summary-topics";
 import { WrittenSection } from "./written-section";
 
@@ -59,7 +59,7 @@ function Topic({ topic: { title, body } }: { topic: SummaryTopic }) {
         </h3>
       ) : null}
       <div className="max-w-[80ch] min-w-0 text-sm leading-6 [&_p]:leading-6">
-        <AssistantMarkdown content={body} />
+        <AnswerMarkdown content={body} />
       </div>
     </section>
   );

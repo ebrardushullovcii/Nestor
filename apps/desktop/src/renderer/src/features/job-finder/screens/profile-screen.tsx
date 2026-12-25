@@ -325,6 +325,7 @@ export function ProfileScreen(props: {
 
     const requestedDeepLink =
       requestedFocus === "job-sources" ||
+      requestedFocus === "projects" ||
       requestedFocus === "work-eligibility" ||
       requestedFocus === "target-roles" ||
       requestedFocus === "work-modes"
@@ -333,11 +334,13 @@ export function ProfileScreen(props: {
     const destinationSection =
       requestedDeepLink === "job-sources"
         ? "sources"
-        : requestedDeepLink === "work-eligibility" ||
-            requestedDeepLink === "target-roles" ||
-            requestedDeepLink === "work-modes"
-          ? "preferences"
-          : parsedSection;
+        : requestedDeepLink === "projects"
+          ? "background"
+          : requestedDeepLink === "work-eligibility" ||
+              requestedDeepLink === "target-roles" ||
+              requestedDeepLink === "work-modes"
+            ? "preferences"
+            : parsedSection;
 
     if (activeSection !== destinationSection) {
       setActiveSection(destinationSection);

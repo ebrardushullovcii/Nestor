@@ -5,6 +5,8 @@ export const LiveSourcesSchema = z.object({
   posting: z.boolean(),
   /** What the employer received, else the base CV. Also without a job. */
   resume: z.boolean(),
+  /** "My projects", from the Job Finder profile. Also without a job. */
+  projects: z.boolean(),
   prep: z.boolean(),
   /** "My examples". */
   examples: z.boolean(),
@@ -15,6 +17,8 @@ export const LiveSourcesSchema = z.object({
     .object({
       posting: z.boolean(),
       resume: z.boolean(),
+      /** Not there when it was saved before this could be chosen. */
+      projects: z.boolean().default(true),
       summaries: z.boolean(),
     })
     .optional(),
@@ -28,6 +32,7 @@ export type LiveSourcesPatch = z.infer<typeof LiveSourcesPatchSchema>;
 export const LiveSourceDefaults = (linked: boolean): LiveSources => ({
   posting: linked,
   resume: linked,
+  projects: linked,
   prep: true,
   examples: false,
   summaries: linked,
@@ -39,11 +44,11 @@ export function LiveSourcesFor(
   linked: { before: boolean; now: boolean },
 ): LiveSources {
   if (linked.before === linked.now) return now;
-  const { prep, examples, posting, resume, summaries, withJob } = now;
+  const { prep, examples, withJob } = now;
   const kept = { ...LiveSourceDefaults(linked.now), prep, examples };
-  return linked.now
-    ? { ...kept, ...withJob }
-    : { ...kept, withJob: { posting, resume, summaries } };
+  if (linked.now) return { ...kept, ...withJob };
+  const { posting, resume, projects, summaries } = now;
+  return { ...kept, withJob: { posting, resume, projects, summaries } };
 }
 
 /** Whose words the CV has: what this employer received, or the base one. */
@@ -52,6 +57,8 @@ export type LiveCvKind = "sent" | "base";
 export interface LiveSourceFacts {
   /** Null while no CV is saved. */
   readonly cv: LiveCvKind | null;
+  /** How many the Job Finder profile has. */
+  readonly projects: number;
   /** Earlier rounds that have a summary. */
   readonly rounds: number;
 }

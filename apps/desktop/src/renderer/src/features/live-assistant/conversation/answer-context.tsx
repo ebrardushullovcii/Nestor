@@ -11,6 +11,7 @@ import {
   WindowCount,
   contextShare,
   nearing,
+  worthShortening,
 } from "./context-meter";
 
 function hasEarlier({ last }: LiveAnswerContext) {
@@ -25,6 +26,7 @@ const counted = (what: string, count: number) =>
 const usedSources = (last: NonNullable<LiveAnswerContext["last"]>) => [
   last.posting && "Job posting",
   last.cv && CV_NAMES[last.cv],
+  last.projects && counted("project", last.projects) + " of yours",
   last.prep && counted("prep answer", last.prep),
   last.examples && counted("example", last.examples) + " of yours",
   last.summaries && counted("earlier round", last.summaries),
@@ -34,6 +36,9 @@ const usedSources = (last: NonNullable<LiveAnswerContext["last"]>) => [
 const chosenSources = (now: LiveAnswerContext) => [
   now.posting && "Job posting",
   now.resume && now.facts.cv && CV_NAMES[now.facts.cv],
+  now.projects &&
+    now.facts.projects &&
+    counted("project", now.facts.projects) + " of yours",
   now.prep && "Recent prep chat",
   now.examples && "Your examples",
   now.summaries &&
@@ -51,7 +56,7 @@ function ContextSources({ context }: { context: LiveAnswerContext }) {
     notes && "About this call",
     (last?.instructions ?? instructions) && "Standing instructions",
     ...(last ? usedSources(last) : chosenSources(context)),
-    last?.images ? "Images (" + last.images + ")" : null,
+    last?.images ? counted("picture", last.images) : null,
   ].filter(Boolean);
   return (
     <p className="text-foreground-soft">
@@ -110,6 +115,9 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
           ? "What you say yourself is sent too."
           : "What you say yourself is not sent."}
       </p>
+      <div>
+        <CompactContext look="soft" context={context} />
+      </div>
       {compaction ? (
         <SummaryProgress compaction={compaction} used={last?.usedSummary} />
       ) : null}
@@ -120,16 +128,17 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
         <ContextSources context={context} />
       </div>
       <p className="text-xs text-muted-foreground">
-        Only images attached to this question are sent. Attach them again to
-        reuse them.
+        Pictures you sent earlier go along, if the model reads pictures, until
+        the older part is shortened.
       </p>
     </div>
   );
 }
 
 /**
- * How full the answer model's context is, and the button that shortens it.
- * One line under the chat box; the ring opens what the last answer was sent.
+ * How full the answer model's context is, as a ring under the chat box that
+ * opens what the last answer was sent. From half full on the button that
+ * shortens it stands beside it; before, it is only in there.
  */
 export function AnswerContext() {
   const context = useLiveValue((view) => view.answerContext);
@@ -137,6 +146,7 @@ export function AnswerContext() {
   if (!context) return null;
   const share = context.last ? contextShare(context.last) : 0;
   const busy = context.compaction?.state === "updating";
+  const full = !!context.last && worthShortening(context.last);
   const label = busy
     ? "Shortening the older part of the call"
     : `${share}% of the context used. Click for details`;
@@ -159,10 +169,10 @@ export function AnswerContext() {
           onClick={() => show(true)}
         >
           <ContextRing share={share} busy={busy} />
-          {share}%
+          {full ? share + "%" : null}
         </Button>
       </HintTip>
-      <CompactContext context={context} />
+      {full ? <CompactContext context={context} /> : null}
       {open ? (
         <Dialog
           title="What the AI is given"

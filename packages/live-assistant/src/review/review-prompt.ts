@@ -30,7 +30,7 @@ The transcript was made by speech recognition
 - "recorded" says which sides were heard. If only the person was, include a reply only when it makes the question plain. If only the others were, return no answers.
 
 What you know about the person
-- "cv", "examples", "notes", "typedPrivately", "context" and what they said in the call. "typedPrivately", "notes" and "files" were never said out loud, so they are no part of an answer.
+- "cv", "projects", "examples", "notes", "typedPrivately", "context" and what they said in the call. A project may not be in the CV the interviewer had. "typedPrivately", "notes" and "files" were never said out loud, so they are no part of an answer.
 - "stronger" may use only these facts about them. Never invent experience, projects, numbers, employers or results. If a number or an example would help and you don't have it, leave a place for it in square brackets, such as [how many users]. General technical knowledge you may add freely.
 - Nestor, an AI helper, may have shown them suggested answers during the call. You don't see these, and they are not a standard.
 
@@ -66,6 +66,7 @@ A long interview comes in parts. "reviewedSoFar" lists the questions of the part
 export interface ReviewFacts {
   readonly posting: string;
   readonly cv: string;
+  readonly projects: string;
   readonly examples: string;
   readonly earlier: readonly object[];
 }
@@ -81,6 +82,7 @@ function background(
     {
       jobPosting: facts.posting,
       cv: facts.cv,
+      projects: facts.projects,
       examples: facts.examples,
       context: record.session.context,
       notes: record.notes.map(({ body }) => body).join("\n"),

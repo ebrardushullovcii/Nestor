@@ -54,7 +54,7 @@ const CV_TIPS: Record<LiveCvKind, string> = {
 function NoCv() {
   const open = useOpenSettings();
   return (
-    <span className="inline-flex h-8 items-center gap-1.5 px-1 text-(length:--text-small) text-foreground-soft">
+    <span className="inline-flex h-8 items-center gap-1.5 text-(length:--text-small) text-foreground-soft">
       No CV saved
       <TextLink onClick={() => open("cv")}>Add your CV</TextLink>
     </span>
@@ -68,6 +68,11 @@ function cvTip(cv: LiveCvKind | undefined, linked: boolean) {
     : CV_TIPS.base;
 }
 
+const projectsTip = (count: number) =>
+  count === 1
+    ? "The project in your Job Finder profile."
+    : `The ${count} projects in your Job Finder profile.`;
+
 const rounds = (count: number) =>
   count === 1
     ? "The summary of your last call for this job."
@@ -78,23 +83,33 @@ const examplesTip = (count: number) =>
     ? "The example from your work that you saved."
     : `All ${count} examples from your work that you saved.`;
 
-/**
- * What answers may use besides the call, one tap each. What this call can't
- * have isn't shown: a posting without a job, or rounds that never were.
- */
-export function SourceChips(props: {
+export interface ChipProps {
   value: LiveSources;
   change: (patch: Partial<LiveSources>) => void;
   facts: LiveSourceFacts | undefined;
   linked: boolean;
-  /** What stands there without any examples, and beside them. */
-  examples?: (count: number) => ReactNode;
-}) {
-  const { value, change, facts, linked } = props;
+}
+
+export const useExampleCount = () =>
+  useLiveValue(({ settings }) => settings.interviewTools.stories.length) ?? 0;
+
+/**
+ * What answers may use besides the call, one tap each. What this call can't
+ * have isn't shown: a posting without a job, or rounds that never were.
+ */
+export function SourceChips(
+  props: ChipProps & {
+    /** Stands beside "My examples". */
+    editExamples?: ReactNode;
+    /** Stands last, for what there isn't yet. Else only a missing CV is named. */
+    add?: ReactNode;
+  },
+) {
+  const { value, change, facts, linked, add } = props;
   const cv = facts?.cv;
+  const projects = facts?.projects;
   const held = facts?.rounds;
-  const count =
-    useLiveValue(({ settings }) => settings.interviewTools.stories.length) ?? 0;
+  const count = useExampleCount();
   return (
     <div
       role="group"
@@ -117,6 +132,14 @@ export function SourceChips(props: {
           set={(resume) => change({ resume })}
         />
       )}
+      {projects ? (
+        <SourceChip
+          label="My projects"
+          tip={projectsTip(projects)}
+          on={value.projects}
+          set={(on) => change({ projects: on })}
+        />
+      ) : null}
       <SourceChip
         label="This prep chat"
         tip="The last six questions and answers from the prep chat."
@@ -124,14 +147,16 @@ export function SourceChips(props: {
         set={(prep) => change({ prep })}
       />
       {count ? (
-        <SourceChip
-          label="My examples"
-          tip={examplesTip(count)}
-          on={value.examples}
-          set={(examples) => change({ examples })}
-        />
+        <>
+          <SourceChip
+            label="My examples"
+            tip={examplesTip(count)}
+            on={value.examples}
+            set={(examples) => change({ examples })}
+          />
+          {props.editExamples}
+        </>
       ) : null}
-      {props.examples?.(count)}
       {linked && held ? (
         <SourceChip
           label="Earlier rounds"
@@ -140,7 +165,7 @@ export function SourceChips(props: {
           set={(summaries) => change({ summaries })}
         />
       ) : null}
-      {cv === null ? <NoCv /> : null}
+      {add ?? (cv === null ? <NoCv /> : null)}
     </div>
   );
 }

@@ -1,9 +1,9 @@
 import type { LiveCallPicture, LiveReviewedAnswer } from "@nestor/contracts";
 import { MessagesSquare } from "lucide-react";
 import type { ReactNode } from "react";
-import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
+import { AnswerMarkdown } from "../conversation/answer-markdown";
 import { CopyMessage } from "../conversation/copy-message";
 import { AnswerLabel } from "./answer-label";
 import { CallPictures } from "./call-picture";
@@ -56,7 +56,7 @@ export function AnswerCard(props: {
           title="Stronger answer"
           aside={<CopyMessage kind="reply" text={stronger} />}
         >
-          <AssistantMarkdown content={stronger} />
+          <AnswerMarkdown content={stronger} />
         </Part>
       ) : null}
       {pictures.length ? (

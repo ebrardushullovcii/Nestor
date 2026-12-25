@@ -26,6 +26,8 @@ export interface CatalogModel {
   readonly reasoning?: true;
   /** Most tokens it writes in one reply, thinking included. */
   readonly output?: number;
+  /** Reads no pictures. */
+  readonly textOnly?: true;
 }
 
 export interface ModelCatalog {
@@ -115,6 +117,11 @@ function answersInText(model: Raw) {
   );
 }
 
+function readsNoPictures(model: Raw) {
+  const input = isObject(model.modalities) ? model.modalities.input : null;
+  return Array.isArray(input) && !input.includes("image");
+}
+
 /** The request format the SDK package and shape imply; null when we have no client for it. */
 function apiModeOf(npm: unknown, shape: unknown): AiApiMode | null {
   if (typeof npm === "string" && /google|vertex|bedrock|azure/u.test(npm))
@@ -160,6 +167,7 @@ function entry(key: string, value: Raw, source: Raw, forced?: AiApiMode) {
     ...(baseUrl && { baseUrl }),
     ...(value.reasoning === true && { reasoning: true as const }),
     ...(output && { output }),
+    ...(readsNoPictures(value) && { textOnly: true as const }),
   };
 }
 
@@ -244,6 +252,21 @@ export function catalogModel(
   return providerId
     ? catalog.providers[providerId]?.find((entry) => entry.id === model)
     : undefined;
+}
+
+/** It is known to read no pictures: on this provider, or else wherever the same model is listed. */
+export function catalogTextOnly(
+  catalog: ModelCatalog,
+  providerId: AiProviderPresetId | null,
+  model: string,
+): boolean {
+  const own = catalogModel(catalog, providerId, model);
+  const listed = own
+    ? [own]
+    : Object.values(catalog.providers)
+        .flat()
+        .filter((entry) => bare(entry.id) === bare(model));
+  return listed.length > 0 && listed.every((entry) => entry.textOnly);
 }
 
 /** Input tokens for a model on a provider, or for the same model anywhere. */

@@ -19,6 +19,7 @@ const choices = {
   },
 } satisfies Record<Mode, { label: string; hint: string }>;
 
+export const answerModeName = (mode: Mode) => choices[mode].label;
 export const answerModeHint = (mode: Mode) => choices[mode].hint;
 
 /** The one answer mode, the same everywhere, for spoken and on-screen questions. */

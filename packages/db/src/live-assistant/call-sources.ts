@@ -14,7 +14,8 @@ export function callSources(
     read(sessionId: string): LiveSources | undefined {
       const saved = one.get(sessionId)?.sources;
       return typeof saved === "string"
-        ? LiveSourcesSchema.parse(JSON.parse(saved))
+        ? // A call from before projects could be chosen had none.
+          LiveSourcesSchema.parse({ projects: false, ...JSON.parse(saved) })
         : undefined;
     },
     save(sessionId: string, sources: LiveSources) {

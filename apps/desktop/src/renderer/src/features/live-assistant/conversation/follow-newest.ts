@@ -7,6 +7,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { roomForSign, SIGN } from "./room-for-sign";
 
 type Pane = RefObject<HTMLDivElement | null>;
 const MARGIN = 8;
@@ -55,13 +56,23 @@ function restOf(pane: HTMLElement, id: string | undefined) {
   const turn =
     id && pane.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(id)}"]`);
   if (!turn) return null;
-  // Once it is written, only its buttons may be out of view.
-  const spare =
-    turn.dataset.turnStatus === "streaming" ? MARGIN : MARGIN + NEAR;
+  // While it is written, no line shows where the sign comes a moment later.
+  // After that, only its buttons may be out of view.
+  const written = turn.dataset.turnStatus !== "streaming";
+  const spare = written ? MARGIN + NEAR : NEAR - SIGN;
   const { top, height, bottom } = pane.getBoundingClientRect();
   const own = turn.getBoundingClientRect();
-  if (own.top >= top + height / 2 || own.bottom <= bottom) return null;
-  return own.bottom > bottom + spare ? "words" : "buttons";
+  const over = own.bottom - bottom;
+  if (own.top >= top + height / 2 || over <= Math.min(spare, 0)) return null;
+  return over > spare ? "words" : "buttons";
+}
+
+/** Below that answer is a sign's place without covering a word of it. */
+function hasSpare(pane: HTMLElement, id: string | undefined) {
+  const turn = id && pane.querySelector(`[data-turn-id="${CSS.escape(id)}"]`);
+  if (!turn) return false;
+  const { bottom } = pane.getBoundingClientRect();
+  return turn.getBoundingClientRect().bottom <= bottom - SIGN;
 }
 
 /** Its next part. The last lines stay, so the eye finds its place. */
@@ -69,29 +80,6 @@ export const readOn = (pane: HTMLElement | null) =>
   pane?.scrollBy({
     top: Math.max(pane.clientHeight - answerRoom(), answerRoom()),
   });
-
-/** Below the last line: "More", with air around it. */
-const SIGN = 38;
-
-/** How much of the pane's end stays empty for the sign, so that a whole line is the last. */
-function roomForSign(pane: HTMLElement) {
-  const edge = pane.getBoundingClientRect().bottom;
-  const limit = edge - SIGN;
-  const crosses = ({ top, bottom }: DOMRect) => top < limit && bottom > limit;
-  const texts = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT, (node) =>
-    crosses(node.parentElement!.getBoundingClientRect())
-      ? NodeFilter.FILTER_ACCEPT
-      : NodeFilter.FILTER_SKIP,
-  );
-  const range = document.createRange();
-  let end = limit;
-  while (texts.nextNode()) {
-    range.selectNodeContents(texts.currentNode);
-    for (const line of range.getClientRects())
-      if (crosses(line)) end = Math.min(end, line.top);
-  }
-  return edge - end;
-}
 
 /**
  * Lines cut by an edge fade out; a question resting at the top keeps its box
@@ -118,8 +106,6 @@ function paintEdges(
 }
 
 interface Asked {
-  /** The newest may turn out to need no answer. */
-  readonly unsure: boolean;
   /** They pressed for it, though it was coming by itself. */
   readonly pressed: boolean;
   /** The last question of their own. One that is still on its way can stand below it. */
@@ -131,14 +117,14 @@ interface Asked {
 /** What moves the pane for this one, and what doesn't. */
 function comes(
   newest: LiveTurn | undefined,
-  { unsure, pressed }: Pick<Asked, "unsure" | "pressed">,
+  { pressed }: Pick<Asked, "pressed">,
 ) {
   const alone = newest?.trigger === "detected_question" && !pressed;
   return {
     id: newest?.id,
     // They asked for it, so they want to see it.
     mine: !!newest && !alone,
-    waits: unsure || (alone && !!newest.update),
+    waits: alone && !!newest.update,
   };
 }
 
@@ -198,9 +184,9 @@ function restOnOwn(pane: HTMLElement | null, view: View, own: string) {
  * while text streams in, so the reader never chases moving words. Someone who
  * scrolled away to read is left alone, and `behind` says there is a new answer.
  * So is an answer they may be reading out when more words came by themselves,
- * or something came that may need no answer, and the answer to what they asked
+ * and the answer to what they asked
  * themselves when the other side asks meanwhile. `more`: the answer in front of
- * them goes on below the pane.
+ * them goes on below the pane. `spare`: it ends well above the pane's end.
  */
 export function useFollowNewest(
   list: Pane,
@@ -209,6 +195,7 @@ export function useFollowNewest(
 ) {
   const [behind, setBehind] = useState(false);
   const [more, setMore] = useState(false);
+  const [spare, setSpare] = useState(false);
   const view = useRef({ ...START });
   const { id, mine, waits } = comes(newest, asked);
 
@@ -224,9 +211,11 @@ export function useFollowNewest(
       state.seen = id ?? "";
       state.atEnd = place.end - pane.scrollTop < NEAR;
       setMore(paintEdges(pane, place, id));
+      setSpare(hasSpare(pane, id));
       return setBehind(false);
     }
     setMore(paintEdges(pane, place, id));
+    setSpare(hasSpare(pane, id));
     const below = place.offset > pane.clientHeight - NEAR * 2;
     // It has been in view only below the answer that keeps its place.
     if (!below && state.beside !== id) state.seen = id ?? "";
@@ -241,6 +230,8 @@ export function useFollowNewest(
     arrive(state, { id, mine, waits }, keeps);
     settle();
   }, [list, id, mine, waits, own, settle]);
+  // Its last line may be out of the sign's way now, with no change of size.
+  useLayoutEffect(settle, [settle, newest?.status]);
 
   useEffect(() => {
     const pane = list.current;
@@ -279,5 +270,5 @@ export function useFollowNewest(
     release(view.current);
     settle();
   }, [settle]);
-  return { behind, catchUp, more };
+  return { behind, catchUp, more, spare };
 }

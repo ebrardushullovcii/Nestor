@@ -6,8 +6,9 @@ import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { CallDot } from "../session/call-dot";
-import { callStatus, saidByStatus } from "../session/hearing";
+import { callLook, callStatus, saidByStatus } from "../session/hearing";
 import { useHearingProblem } from "../session/hearing-notice";
+import { answerModeName } from "../session/question-mode";
 import { useLiveValue } from "../state/live-store";
 import { dragRegion } from "./popup-view";
 import { RecentTranscript } from "./recent-transcript";
@@ -16,6 +17,12 @@ import { RecentTranscript } from "./recent-transcript";
 export function PopupHeader({ title }: { title: string }) {
   const status = useLiveValue(callStatus);
   const problem = useHearingProblem();
+  const mode = useLiveValue((view) => view.settings.questions.mode);
+  /** Whether answers come by themselves. Not while the status has something to say. */
+  const does =
+    mode && status && callLook(status) === "heard"
+      ? answerModeName(mode)
+      : undefined;
   /** What the status has no room for, and nothing else says. */
   const more =
     problem && saidByStatus(problem)
@@ -48,10 +55,18 @@ export function PopupHeader({ title }: { title: string }) {
                 variant="ghost"
                 // The chevron ends where the conversation does.
                 className="-mr-1.5"
-                aria-label={status + ". Latest transcript"}
+                aria-label={
+                  [status, does].filter(Boolean).join(", ") +
+                  ". Latest transcript"
+                }
               >
                 <CallDot status={status} />
                 {status}
+                {does ? (
+                  <span className="font-normal text-muted-foreground [@media(width<384px)]:hidden">
+                    · {does}
+                  </span>
+                ) : null}
                 <Chevron />
               </Button>
             </Popover.Trigger>

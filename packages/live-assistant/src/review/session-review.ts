@@ -81,7 +81,11 @@ export function createSessionReview(
       const sources = services.store.sources.read(sessionId);
       const linked = { before: !!session.job, now: !!job };
       if (sources)
-        services.store.sources.save(sessionId, LiveSourcesFor(sources, linked));
+        services.store.sources.save(sessionId, {
+          ...LiveSourcesFor(sources, linked),
+          // It is over: linking a job now doesn't mean it had them.
+          projects: sources.projects,
+        });
       services.emit({ type: "history" });
     },
     addNote(input) {

@@ -1,17 +1,48 @@
-import { Pencil, Plus } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
-import { Button } from "@renderer/components/ui/button";
+import { Pencil } from "lucide-react";
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
+import { Link } from "react-router-dom";
 import { Dialog } from "@renderer/components/ui/dialog";
+import { TextLink } from "@renderer/components/ui/text-link";
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { useOpenSettings } from "../settings/open-settings";
 import { QuietButton } from "../shell/quiet-button";
-import { SourceChips } from "./source-chips";
+import { SourceChips, useExampleCount, type ChipProps } from "./source-chips";
 import { StoryLibrary } from "./story-library";
 import { useSourceFacts } from "./use-source-facts";
 
-type ChipProps = ComponentProps<typeof SourceChips>;
+/** "Add your CV, your projects or an example": what isn't there yet, in one line. */
+function AddMissing({ parts }: { parts: (ReactElement | false)[] }) {
+  const missing = parts.filter((part) => part !== false);
+  if (!missing.length) return null;
+  const last = missing.length - 1;
+  return (
+    <span className="px-1 text-(length:--text-small) leading-5 text-foreground-soft">
+      Add{" "}
+      {missing.map((part, i) => (
+        <Fragment key={part.key}>
+          {i ? (i === last ? " or " : ", ") : null}
+          {part}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
 
-/** Adds the first example, or opens the ones there are. */
-function Examples({ count, use }: { count: number; use: () => void }) {
+/** Taller than its words, without moving the line. */
+const EASY_TO_HIT = "py-1.5";
+const PROJECTS = "/job-finder/profile?section=background&focus=projects";
+
+/** The line above the prep chat. */
+export function UsedLine(props: ChipProps) {
+  const { facts, change } = props;
+  const examples = useExampleCount();
+  const openSettings = useOpenSettings();
   const [open, show] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const opened = useRef(false);
@@ -21,52 +52,67 @@ function Examples({ count, use }: { count: number; use: () => void }) {
     opened.current = open;
   }, [open]);
   return (
-    <>
-      {count ? (
-        <QuietButton
-          ref={button}
-          icon={Pencil}
-          className="-ml-1"
-          aria-label="Edit my examples"
-          onClick={() => show(true)}
-        />
-      ) : (
-        <HintTip content="Stories from your work that answers can use.">
-          <Button
-            ref={button}
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => show(true)}
-          >
-            <Plus />
-            Add an example
-          </Button>
-        </HintTip>
-      )}
-      {open ? (
-        <Dialog open title="My examples" size="md" onClose={() => show(false)}>
-          <StoryLibrary added={use} close={() => show(false)} />
-        </Dialog>
-      ) : null}
-    </>
-  );
-}
-
-/** The line above the prep chat. */
-export function UsedLine(props: Omit<ChipProps, "examples">) {
-  return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
       <span className="font-medium">Choose what Nestor uses</span>
       <SourceChips
         {...props}
-        examples={(count) => (
-          <Examples
-            count={count}
-            use={() => props.change({ examples: true })}
+        editExamples={
+          <QuietButton
+            ref={button}
+            icon={Pencil}
+            className="-ml-1"
+            aria-label="Edit my examples"
+            onClick={() => show(true)}
           />
-        )}
+        }
+        add={
+          <AddMissing
+            parts={[
+              facts?.cv === null && (
+                <TextLink
+                  key="cv"
+                  className={EASY_TO_HIT}
+                  onClick={() => openSettings("cv")}
+                >
+                  your CV
+                </TextLink>
+              ),
+              facts?.projects === 0 && (
+                <HintTip
+                  key="projects"
+                  content="Answers can use them, also when they aren’t in your CV."
+                >
+                  <TextLink asChild className={EASY_TO_HIT}>
+                    <Link to={PROJECTS}>your projects</Link>
+                  </TextLink>
+                </HintTip>
+              ),
+              !examples && (
+                <HintTip
+                  key="example"
+                  content="Stories from your work that answers can use."
+                >
+                  <TextLink
+                    ref={button}
+                    className={EASY_TO_HIT}
+                    onClick={() => show(true)}
+                  >
+                    an example
+                  </TextLink>
+                </HintTip>
+              ),
+            ]}
+          />
+        }
       />
+      {open ? (
+        <Dialog open title="My examples" size="md" onClose={() => show(false)}>
+          <StoryLibrary
+            added={() => change({ examples: true })}
+            close={() => show(false)}
+          />
+        </Dialog>
+      ) : null}
     </div>
   );
 }

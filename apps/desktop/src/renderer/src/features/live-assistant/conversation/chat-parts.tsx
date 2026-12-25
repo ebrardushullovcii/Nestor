@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import type { MarkdownEnding } from "@renderer/components/markdown-content";
 import { Bubble, BubbleContent } from "@renderer/components/ui/bubble";
 import {
@@ -8,6 +7,7 @@ import {
   MessageFooter,
 } from "@renderer/components/ui/message";
 import { cn } from "@renderer/lib/utils";
+import { AnswerMarkdown } from "./answer-markdown";
 import { CopyMessage } from "./copy-message";
 
 /** What the person typed: their bubble on the right. Green is only for a question that waits. */
@@ -33,9 +33,9 @@ export function ChatQuestion({ text }: { text: string }) {
   );
 }
 
-/** The strongest text on the screen; a small popup keeps more words in view. Code wraps: nobody scrolls sideways mid-call. */
+/** The strongest text on the screen; a small popup keeps more words in view. */
 export const ANSWER_TEXT =
-  "reading-text text-base leading-6 popup-small:text-sm popup-small:leading-5.5 [&_h3]:[font-size:inherit] [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit] [&_p[class*=mono]]:hidden [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere";
+  "reading-text text-base leading-6 popup-small:text-sm popup-small:leading-5.5 [&_h3]:[font-size:inherit] [&_p]:[font-size:inherit] [&_p]:[line-height:inherit]";
 
 /** An answer: plain text under its question. `children` go below it, usually a `ReplyFooter`. */
 export function ChatReply({
@@ -51,7 +51,7 @@ export function ChatReply({
     <Message className="call-reply">
       <MessageContent className="gap-1">
         <div className={ANSWER_TEXT}>
-          <AssistantMarkdown content={answer} ending={ending} />
+          <AnswerMarkdown content={answer} ending={ending} />
         </div>
         {children}
       </MessageContent>
@@ -69,14 +69,14 @@ export function Stopped({
 }
 
 /** Under an answer whose words are still coming, in the row its buttons get. */
-export function Writing() {
+export function Writing({ says = "Writing…" }: { says?: string }) {
   return (
     <span className="flex min-h-6 shrink-0 items-center gap-1.5 text-(length:--text-small) text-foreground-soft">
       <span
         aria-hidden
         className="size-2 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
       />
-      Writing…
+      {says}
     </span>
   );
 }

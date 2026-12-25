@@ -135,8 +135,12 @@ export function readCv(jobId?: number): LiveCv | null {
   return text ? { kind: base ? "base" : "sent", text } : null;
 }
 
+const profile = () => readProfileWithRevision(getJobStore()).profile;
+
+export const readProjects = () => profile().projects;
+
 function baseCv() {
-  const { baseResume } = readProfileWithRevision(getJobStore()).profile;
+  const { baseResume } = profile();
   const text = baseResume?.textContent?.trim();
   return text ? "My base resume\n" + text : "";
 }

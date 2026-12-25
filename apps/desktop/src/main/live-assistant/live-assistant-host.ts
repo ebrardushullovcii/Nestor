@@ -40,7 +40,7 @@ import {
   streamingRoute,
   waitForSpeechWorkers,
 } from "./transcription/streaming-route";
-import { readCv, resolveJob } from "./job-context-port";
+import { readCv, readProjects, resolveJob } from "./job-context-port";
 import { titleExports } from "./review/export-dialog";
 import { PICTURE_FOLDER, pictureFiles } from "./review/picture-files";
 import { smallerPicture } from "./review/smaller-picture";
@@ -81,6 +81,7 @@ function openCore(
     pictures: pictureFiles(path.join(folder, PICTURE_FOLDER), smallerPicture),
     resolveJob,
     readCv,
+    readProjects,
     routes: {
       transcription,
       answer: buildAnswerRoute,

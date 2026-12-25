@@ -86,6 +86,7 @@ export interface LiveAnswerContext extends LiveSources {
     readonly earlierTurns: boolean;
     readonly posting: boolean;
     readonly cv: LiveCvKind | null;
+    readonly projects: number;
     readonly examples: number;
     readonly prep: number;
     readonly summaries: number;

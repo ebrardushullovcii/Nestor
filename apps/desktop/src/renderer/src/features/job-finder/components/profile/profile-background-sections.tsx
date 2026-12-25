@@ -197,9 +197,13 @@ export function ProfileBackgroundSupportingDetailSection(props: {
   }
 
   return (
-    <section className="grid content-start gap-(--gap-card)">
+    <section
+      className="grid content-start gap-(--gap-card)"
+      id="profile-projects"
+    >
       <ProfileSectionHeader
         eyebrow="Supporting detail"
+        headingId="profile-projects-heading"
         title="Projects, links, and languages"
         description="Use these records to add proof, public links, and language details without turning the page into one long form."
         action={

@@ -115,6 +115,7 @@ function callInput({ draft, key }: CallWorkspace): LiveStartSessionInput {
     interview: draft.interview,
     includeResume: draft.resume,
     includePosting: draft.posting,
+    includeProjects: draft.projects,
     includePrep: draft.prep,
     includeSummaries: draft.summaries,
     includeExamples: draft.examples,

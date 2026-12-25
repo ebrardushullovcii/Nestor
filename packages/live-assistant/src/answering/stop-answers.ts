@@ -16,7 +16,7 @@ type Parts = Omit<
 export function stopAnswer(parts: Parts) {
   const { answers, coming, image, thread } = parts;
   // The press puts its own question back.
-  const next = coming.stop();
+  const next = coming.stop(!!answers.writing());
   if (next) thread.stopped(next);
   const id = next?.id ?? answers.writing()?.id;
   const turn = answers.stop(id);

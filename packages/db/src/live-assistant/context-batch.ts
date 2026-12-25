@@ -4,7 +4,8 @@ import type { DatabaseSync } from "node:sqlite";
 
 /** Keyset reads keep the cost independent of call length. No pictures,
  * profile data, pending turns or failed answers enter the summary request; an
- * attached file does, whatever became of its answer. */
+ * attached file does, whatever became of its answer. `pictures` says that the
+ * answer is about some. */
 export function contextBatch(database: DatabaseSync) {
   const batch = (remote: boolean) =>
     database.prepare(
@@ -13,7 +14,7 @@ export function contextBatch(database: DatabaseSync) {
   const lines = batch(false),
     remoteLines = batch(true);
   const turns = database.prepare(
-    "SELECT seq, question, answer, files FROM turns WHERE session_id = ? AND seq >= ? AND (status = 'done' OR files IS NOT NULL) ORDER BY seq LIMIT ?",
+    "SELECT seq, question, answer, files, json_array_length(attachments) AS pictures FROM turns WHERE session_id = ? AND seq >= ? AND (status = 'done' OR files IS NOT NULL) ORDER BY seq LIMIT ?",
   );
   return (
     id: string,
@@ -32,6 +33,7 @@ export function contextBatch(database: DatabaseSync) {
       seq: Number(row.seq),
       question: String(row.question),
       draft: String(row.answer),
+      ...(row.pictures ? { pictures: Number(row.pictures) } : {}),
       ...(row.files
         ? { files: JSON.parse(String(row.files)) as readonly LiveFile[] }
         : {}),
@@ -42,7 +44,7 @@ export function contextBatch(database: DatabaseSync) {
 interface TailLimits {
   lines: number;
   turns: number;
-  /** Those with an answer, also one still being written or stopped halfway, and those with a file. */
+  /** Those with an answer, also one still being written or stopped halfway, and those with a file or a picture. */
   answered?: boolean;
   remoteOnly?: boolean;
   fromTurn?: number;
@@ -55,7 +57,7 @@ export function tailQuery(database: DatabaseSync) {
   const lines = tail(false),
     remoteLines = tail(true);
   const answered = database.prepare(
-    "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? AND seq >= ? AND (status IN ('done', 'cancelled', 'streaming') OR files IS NOT NULL) ORDER BY seq DESC LIMIT ?) ORDER BY seq",
+    "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? AND seq >= ? AND (status IN ('done', 'cancelled', 'streaming') OR files IS NOT NULL OR (status = 'failed' AND attachments <> '[]')) ORDER BY seq DESC LIMIT ?) ORDER BY seq",
   );
   const turns = database.prepare(
     "SELECT * FROM (SELECT * FROM turns WHERE session_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq",

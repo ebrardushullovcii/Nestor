@@ -4,7 +4,15 @@ import { AttachmentGroup } from "@renderer/components/ui/attachment";
 import { cn } from "@renderer/lib/utils";
 import { PictureTile } from "./picture-tile";
 
-const SIZE = "size-11 popup-short:size-8";
+/**
+ * Named on the tile, not as "every child" of its row: the popup would restyle
+ * all its answers for that with each word that is written.
+ */
+const tileSize = (brief = false, index = 0) =>
+  cn(
+    "size-11 popup-short:size-8",
+    brief && (index ? "popup-tight:hidden" : "popup-tight:size-8"),
+  );
 const WITHOUT = "Send without the picture";
 
 /**
@@ -52,8 +60,7 @@ export function TurnImages({
         aria-label="Pictures"
         className={cn(
           "min-h-11 shrink-0 gap-1.5 popup-short:min-h-8 popup-short:py-0",
-          brief &&
-            "popup-tight:min-h-8 popup-tight:py-0 popup-tight:[&>*]:size-8 popup-tight:[&>:nth-child(n+2)]:hidden",
+          brief && "popup-tight:min-h-8 popup-tight:py-0",
           // Room for the cross on the corner, which adds no height.
           remove && "-mt-1.5 pt-1.5! pr-1.5",
         )}
@@ -66,6 +73,7 @@ export function TurnImages({
               "Picture" +
               (images.length > 1 ? ` ${index + 1} of ${images.length}` : "")
             }
+            className={tileSize(brief, index)}
             {...(remove ? { remove } : {})}
           />
         ))}
@@ -73,7 +81,7 @@ export function TurnImages({
           <PictureTile
             file={null}
             name="picture"
-            className={SIZE}
+            className={tileSize(brief)}
             remove={{ label: WITHOUT, run: remove }}
           />
         ) : null}
@@ -88,9 +96,10 @@ export function TurnImages({
 function SentImage(props: {
   image: LiveImageInput;
   name: string;
+  className: string;
   remove?: () => void;
 }) {
-  const { image, name, remove } = props;
+  const { image, name, className, remove } = props;
   const file = useMemo(
     () => new Blob([new Uint8Array(image.bytes)], { type: image.mimeType }),
     [image],
@@ -99,7 +108,7 @@ function SentImage(props: {
     <PictureTile
       file={file}
       name={name}
-      className={SIZE}
+      className={className}
       {...(remove ? { remove: { label: WITHOUT, run: remove } } : {})}
     />
   );

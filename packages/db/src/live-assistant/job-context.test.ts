@@ -1,7 +1,8 @@
-import { LiveSourceDefaults } from "@nestor/contracts";
+import { LiveSourceDefaults, LiveSourcesFor } from "@nestor/contracts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import { createLiveAssistantStore } from "./live-assistant-store";
 
@@ -68,6 +69,22 @@ test("live context only reads bounded saved data for this exact job", () => {
     store.linkJob("6", job);
     expect(store.sources.read("6")).toEqual(used);
     expect(store.sources.read("5")).toBeUndefined();
+
+    // A call from before "My projects" had none. Its job, once linked again, offers them.
+    const none = { posting: false, resume: false, summaries: false };
+    const withJob = { posting: true, resume: false, summaries: true };
+    const older = { ...none, prep: true, examples: false, withJob };
+    const file = new DatabaseSync(path.join(folder, "test.sqlite"));
+    file
+      .prepare("UPDATE sessions SET sources=? WHERE id=?")
+      .run(JSON.stringify(older), "5");
+    file.close();
+    const read = store.sources.read("5")!;
+    expect(read.projects).toBe(false);
+    expect(LiveSourcesFor(read, { before: false, now: true })).toMatchObject({
+      ...withJob,
+      projects: true,
+    });
   } finally {
     store.close();
     rmSync(folder, { recursive: true, force: true });

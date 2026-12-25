@@ -146,10 +146,13 @@ export function comingAnswers(
     press: presses.press,
     /**
      * The person stopped the last box here, or a press that has none yet.
-     * Returns what it was, if there was any.
+     * Returns what it was, if there was any. While an answer is being
+     * `written`, they mean that one and not what may need no answer.
      */
-    stop: () => {
-      const last = list.findLast(({ turn }) => !presses.stopped(turn.id));
+    stop: (written: boolean) => {
+      const last = list.findLast(
+        ({ turn, unsure }) => !presses.stopped(turn.id) && !(written && unsure),
+      );
       presses.stop(({ id }) => !last || id === last.turn.id);
       return last?.turn;
     },

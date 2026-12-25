@@ -1,7 +1,13 @@
-import { createElement, memo, type ReactElement } from "react";
+import {
+  createElement,
+  memo,
+  type ComponentType,
+  type ReactElement,
+} from "react";
 import {
   markdownContent,
   markdownLayout,
+  type CodeBlock,
   type MarkdownEnding,
 } from "./markdown-content";
 
@@ -9,10 +15,13 @@ import {
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   content,
   ending,
+  codeBox: CodeBox,
 }: {
   content: string;
   /** Being written, or cut off: what is still open looks finished already. */
   ending?: MarkdownEnding | undefined;
+  /** Draws the code instead of the plain box. */
+  codeBox?: ComponentType<CodeBlock>;
 }) {
   let key = 0;
   const blocks = markdownContent<ReactElement>(
@@ -26,7 +35,10 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         },
         children.length ? children : undefined,
       ),
-    ending,
+    {
+      ending,
+      codeBox: CodeBox && ((code) => <CodeBox key={key++} {...code} />),
+    },
   );
   return (
     <div className={markdownLayout} data-assistant-markdown="true">
