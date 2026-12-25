@@ -1,38 +1,12 @@
 import fs from "node:fs/promises";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
-import {
-  corepackEntrypointCandidates,
-  resolveVerifiedPnpmLauncher,
-} from "./lib/pnpm-entry.mjs";
+import { missingDependenciesMessage } from "./lib/checkout-ready.mjs";
+import { pnpmArgumentsFor, repositoryPnpmLauncher } from "./lib/pnpm-entry.mjs";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 const target = process.argv[2];
 const validationOrder = ["lint", "typecheck", "test"];
-
-function resolvePackageManagerCommand() {
-  // Corepack is only one optional candidate here: Node >= 25 no longer
-  // bundles it beside Node.js. Resolution falls through npm_execpath, vendored
-  // pnpm, and a POSIX PATH pnpm node script, then verifies the reported
-  // version against the repository pin; every failure is fail-closed.
-  return resolveVerifiedPnpmLauncher({
-    repositoryRoot: rootDir,
-    packageManagerString: readRootPackageManagerSync(),
-    corepackCandidates: corepackEntrypointCandidates(
-      path.dirname(process.execPath),
-    ),
-    resolveFromRoot: createRequire(path.join(rootDir, "package.json")).resolve,
-  });
-}
-
-function readRootPackageManagerSync() {
-  // Small synchronous read keeps resolution orderable before any work happens;
-  // workspace enumeration below stays async as before.
-  return JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8"))
-    .packageManager;
-}
 
 function fail(message) {
   console.error(message);
@@ -117,9 +91,14 @@ if (scripts.length === 0) {
   );
 }
 
+// A new worktree has no node_modules; say so instead of letting the package
+// script fail with `sh: tsc: command not found`.
+const missingDependencies = missingDependenciesMessage(rootDir);
+if (missingDependencies) fail(missingDependencies);
+
 let launcher;
 try {
-  launcher = resolvePackageManagerCommand();
+  launcher = repositoryPnpmLauncher(rootDir);
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 }
@@ -127,10 +106,7 @@ try {
 for (const scriptName of scripts) {
   console.log(`\n> ${pkg.name} ${scriptName}`);
   const pnpmArguments = ["--filter", pkg.name, "run", scriptName];
-  const arguments_ =
-    launcher.kind === "corepack"
-      ? [...launcher.argsPrefix, launcher.packageManagerSpec, ...pnpmArguments]
-      : [...launcher.argsPrefix, ...pnpmArguments];
+  const arguments_ = pnpmArgumentsFor(launcher, pnpmArguments);
   const result = spawnSync(launcher.command, arguments_, {
     cwd: rootDir,
     stdio: "inherit",

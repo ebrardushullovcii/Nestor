@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { missingDependenciesMessage } from "./lib/checkout-ready.mjs";
 import {
-  corepackEntrypointCandidates,
-  resolveVerifiedPnpmLauncher,
+  pnpmArgumentsFor,
+  repositoryPnpmLauncher,
   writePnpmPathShims,
 } from "./lib/pnpm-entry.mjs";
 
@@ -17,23 +17,14 @@ function fail(message) {
   process.exit(1);
 }
 
-const rootManifest = JSON.parse(
-  fs.readFileSync(path.join(rootDir, "package.json"), "utf8"),
-);
+// A new worktree has no node_modules; say so instead of letting pnpm fail
+// later with `Command "turbo" not found`.
+const missingDependencies = missingDependenciesMessage(rootDir);
+if (missingDependencies) fail(missingDependencies);
 
-// Resolve and authorize a shell-free pnpm entry against the repository pin.
-// Corepack is only one optional candidate here: Node >= 25 no longer bundles
-// it, so resolution falls through to npm_execpath, vendored pnpm, or a POSIX
-// PATH pnpm node script. Every failure below is fail-closed; nothing is
-// fetched and no arbitrary pnpm version is silently accepted.
 let launcher;
 try {
-  launcher = resolveVerifiedPnpmLauncher({
-    repositoryRoot: rootDir,
-    packageManagerString: rootManifest.packageManager,
-    corepackCandidates: corepackEntrypointCandidates(nodeDir),
-    resolveFromRoot: createRequire(path.join(rootDir, "package.json")).resolve,
-  });
+  launcher = repositoryPnpmLauncher(rootDir);
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 }
@@ -99,10 +90,7 @@ if (
 }
 
 const pnpmArguments = ["exec", "turbo", ...turboArguments];
-const childArguments =
-  launcher.kind === "corepack"
-    ? [...launcher.argsPrefix, launcher.packageManagerSpec, ...pnpmArguments]
-    : [...launcher.argsPrefix, ...pnpmArguments];
+const childArguments = pnpmArgumentsFor(launcher, pnpmArguments);
 
 const pathKey =
   Object.keys(process.env).find((key) => key.toLowerCase() === "path") ??
