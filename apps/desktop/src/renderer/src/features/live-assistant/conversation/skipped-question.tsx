@@ -33,7 +33,7 @@ export function SkippedQuestion(props: { question: LiveSuggestion; run: Run }) {
   const { question, run } = props;
   const { id, text } = question;
   return (
-    <div className="flex h-6 min-w-0 flex-1 items-center rounded-(--radius-button) bg-muted pl-2">
+    <div className="flex h-6 min-w-0 flex-1 items-center rounded-(--radius-button) bg-muted pl-2 dark:bg-accent">
       <HintTip content={text}>
         <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           Not answered: “{text}”
