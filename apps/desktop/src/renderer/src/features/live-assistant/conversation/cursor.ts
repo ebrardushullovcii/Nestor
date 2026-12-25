@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { useRef, type MouseEvent } from "react";
 
 /** The cursor is in the question again. */
 export const toQuestion = () =>
@@ -9,6 +9,23 @@ export function keepCursor(event: MouseEvent) {
   const typing = document.activeElement instanceof HTMLTextAreaElement;
   if (typing && (event.target as Element).closest("button"))
     event.preventDefault();
+}
+
+/** For what opens over the call while typing: once it closes, typing goes on, unless they pressed something else. */
+export function useBackToQuestion() {
+  const typing = useRef(false);
+  return {
+    onOpenAutoFocus: () => {
+      typing.current = !!document.activeElement?.matches("textarea[data-ask]");
+    },
+    onCloseAutoFocus: (event: Event) => {
+      // Its own button is no place they chose.
+      const free = document.activeElement?.matches("body, [aria-haspopup]");
+      if (!typing.current || !free) return;
+      event.preventDefault();
+      toQuestion();
+    },
+  };
 }
 
 /** The ref of what goes away with its own buttons: the keyboard in it goes on in the question. */

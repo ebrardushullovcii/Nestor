@@ -11,6 +11,7 @@ import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
+import { useBackToQuestion } from "../conversation/cursor";
 import { Problem } from "../shell/attempt";
 import { EffortLevels } from "./effort-levels";
 import {
@@ -118,8 +119,9 @@ function Trigger(props: {
             />
           ) : null}
           <span className="truncate">{props.label}</span>
+          {/* In a narrow popup it gives way to what is attached; the name stays. */}
           {effort ? (
-            <span className="shrink-0 font-normal text-muted-foreground">
+            <span className="shrink-0 font-normal text-muted-foreground @max-[18rem]:group-has-[[data-attached]]/row:hidden">
               {effort.label}
             </span>
           ) : null}
@@ -145,6 +147,7 @@ type Props = ReturnType<typeof useModelChoices> & {
 export function ModelMenu(props: Props) {
   const { current, ready, choices } = props;
   const { choose, chooseEffort, problem } = props.actions;
+  const backToQuestion = useBackToQuestion();
   const [query, setQuery] = useState("");
   const [maker, setMaker] = useState<string | null>(null);
   const pick = async (item: LiveModelChoice) => {
@@ -179,6 +182,7 @@ export function ModelMenu(props: Props) {
           align="start"
           sideOffset={4}
           collisionPadding={8}
+          {...backToQuestion}
           className={surface(choices)}
         >
           <div className={PANES}>

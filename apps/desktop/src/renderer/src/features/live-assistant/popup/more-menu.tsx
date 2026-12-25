@@ -6,7 +6,6 @@ import {
 } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { LiveHotkeyAction } from "@nestor/contracts";
-import { Kbd, KbdGroup } from "@renderer/components/ui/kbd";
 import { shortcutKeys } from "../settings/shortcut-labels";
 import { arrangement, type Arranged, type PopupAction } from "./arrangement";
 import { popupCommand } from "./popup-view";
@@ -82,7 +81,7 @@ export function MoreMenu(props: MenuProps) {
       ref={menu}
       role="menu"
       aria-label="More popup actions"
-      className="grid content-start p-1"
+      className="grid content-start p-1.5"
       onKeyDown={move}
     >
       {items(props).map(({ label, Icon, run, shortcut }) => (
@@ -90,7 +89,7 @@ export function MoreMenu(props: MenuProps) {
           key={label}
           type="button"
           role="menuitem"
-          className="flex min-h-8 items-center gap-2 rounded-(--radius-small) px-2 text-left text-(length:--text-small) text-foreground hover:bg-accent focus-visible:bg-accent focus-ring"
+          className="flex min-h-8 items-center gap-2 rounded-(--radius-small) px-2 text-left text-(length:--text-small) text-foreground hover:bg-accent focus-visible:bg-accent focus-ring focus-visible:-outline-offset-2"
           onClick={() => {
             close(true);
             run();
@@ -99,14 +98,10 @@ export function MoreMenu(props: MenuProps) {
           <Icon className="size-4 shrink-0 text-muted-foreground" />
           <span className="flex-1 whitespace-nowrap">{label}</span>
           {shortcut ? (
-            <KbdGroup>
-              {shortcutKeys(shortcut).map((key) => (
-                // The menu has the usual colour of a key in dark.
-                <Kbd key={key} className="dark:bg-foreground/15">
-                  {key}
-                </Kbd>
-              ))}
-            </KbdGroup>
+            // As in the tips.
+            <kbd className="rounded-(--radius-small) border border-(--border-subtle) px-1 text-xs leading-4 text-muted-foreground">
+              {shortcutKeys(shortcut).join(" ")}
+            </kbd>
           ) : null}
         </button>
       ))}

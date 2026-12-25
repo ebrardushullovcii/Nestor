@@ -198,7 +198,7 @@ export function AskBox() {
         </InputGroupAddon>
       </InputGroup>
       {/* Its container is the whole column: were it this row, Chromium could leave the row empty when a card comes. */}
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="group/row flex min-w-0 items-center gap-1">
         <AttachedSummary attached={attached} onRemove={remove} />
         <ModelSwitch />
         <AnswerContext />

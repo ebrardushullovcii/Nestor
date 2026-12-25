@@ -12,7 +12,8 @@ const stripButton = cva("[&_svg]:size-4.5", {
       main: FAINT,
       /** The main one, while something else is what to press. */
       second: FAINT,
-      quiet: "",
+      /** What it opened is still there. */
+      quiet: "aria-expanded:bg-accent aria-expanded:text-foreground",
       end: "text-destructive hover:text-destructive",
     },
   },
