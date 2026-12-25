@@ -26,17 +26,30 @@ import type {
 } from "./application-authority-repository-types";
 import { selectEffectiveSendOutcomes } from "./job-store/sent-postings";
 
-/** Optional indexed narrowing for reads only. Mutations always see full collections. */
+export interface SendGuardCollectionScope {
+  ids?: readonly string[];
+  idempotencyKeys?: readonly string[];
+  preflightIds?: readonly string[];
+  jobIds?: readonly string[];
+  status?: string;
+}
+
+/** Optional indexed narrowing for reads and targeted mutations. */
 export interface SendGuardReadScope {
   id?: string;
   idempotencyKey?: string;
   preflightId?: string;
   jobId?: string;
+  status?: string;
+  collections?: Partial<Record<keyof SendGuardState, SendGuardCollectionScope>>;
 }
 
 export interface SendGuardStateStore {
   read(scope?: SendGuardReadScope): SendGuardState;
-  mutate<T>(operation: (state: SendGuardState) => T): T;
+  mutate<T>(
+    operation: (state: SendGuardState) => T,
+    scope?: SendGuardReadScope,
+  ): T;
 }
 
 function sameValue(left: unknown, right: unknown): boolean {
@@ -334,7 +347,7 @@ export function createApplicationAuthorityRepositoryMethods(
       return structuredClone(
         sortById(
           store
-            .read()
+            .read(options)
             .applicationAuthorityEnvelopes.filter(
               (value) =>
                 (options?.id === undefined || value.id === options.id) &&
@@ -348,7 +361,7 @@ export function createApplicationAuthorityRepositoryMethods(
       await Promise.resolve();
       return structuredClone(
         store
-          .read()
+          .read({ id })
           .applicationAuthorityEnvelopes.find((value) => value.id === id) ??
           null,
       );
@@ -538,56 +551,71 @@ export function createApplicationAuthorityRepositoryMethods(
         structuredClone(input),
       );
       return structuredClone(
-        store.mutate((state) => {
-          const current =
-            state.submissionPreflights.find(
-              (value) =>
-                value.id === preflight.id ||
-                value.idempotencyKey === preflight.idempotencyKey,
-            ) ?? null;
-          const currentIdempotency =
-            state.submissionIdempotencyRecords.find(
-              (value) =>
-                value.idempotencyKey === preflight.idempotencyKey ||
-                value.preflightId === preflight.id,
-            ) ?? null;
-          if (current || currentIdempotency) {
-            if (
-              current &&
-              currentIdempotency &&
-              sameValue(current, preflight)
-            ) {
-              return {
-                status: "duplicate" as const,
-                preflight: current,
-                idempotency: currentIdempotency,
-              };
+        store.mutate(
+          (state) => {
+            const current =
+              state.submissionPreflights.find(
+                (value) =>
+                  value.id === preflight.id ||
+                  value.idempotencyKey === preflight.idempotencyKey,
+              ) ?? null;
+            const currentIdempotency =
+              state.submissionIdempotencyRecords.find(
+                (value) =>
+                  value.idempotencyKey === preflight.idempotencyKey ||
+                  value.preflightId === preflight.id,
+              ) ?? null;
+            if (current || currentIdempotency) {
+              if (
+                current &&
+                currentIdempotency &&
+                sameValue(current, preflight)
+              ) {
+                return {
+                  status: "duplicate" as const,
+                  preflight: current,
+                  idempotency: currentIdempotency,
+                };
+              }
+              return { status: "conflict" as const, current };
             }
-            return { status: "conflict" as const, current };
-          }
-          const idempotency = SubmissionIdempotencyRecordSchema.parse({
-            id: `submission_idempotency_${preflight.id}`,
-            idempotencyKey: preflight.idempotencyKey,
-            preflightId: preflight.id,
-            authorityEnvelopeId: preflight.authorityEnvelopeId,
-            authorityRevision: preflight.authorityRevision,
-            runId: preflight.runId,
-            jobId: preflight.jobId,
-            resultId: preflight.resultId,
-            applicationRecordId: preflight.applicationRecordId,
-            status: "available",
-            revision: 1,
-            createdAt: preflight.createdAt,
-            updatedAt: preflight.createdAt,
-            armedAt: null,
-            outcomeId: null,
-            outcome: null,
-            revokedAt: null,
-          });
-          state.submissionPreflights.push(preflight);
-          state.submissionIdempotencyRecords.push(idempotency);
-          return { status: "created" as const, preflight, idempotency };
-        }),
+            const idempotency = SubmissionIdempotencyRecordSchema.parse({
+              id: `submission_idempotency_${preflight.id}`,
+              idempotencyKey: preflight.idempotencyKey,
+              preflightId: preflight.id,
+              authorityEnvelopeId: preflight.authorityEnvelopeId,
+              authorityRevision: preflight.authorityRevision,
+              runId: preflight.runId,
+              jobId: preflight.jobId,
+              resultId: preflight.resultId,
+              applicationRecordId: preflight.applicationRecordId,
+              status: "available",
+              revision: 1,
+              createdAt: preflight.createdAt,
+              updatedAt: preflight.createdAt,
+              armedAt: null,
+              outcomeId: null,
+              outcome: null,
+              revokedAt: null,
+            });
+            state.submissionPreflights.push(preflight);
+            state.submissionIdempotencyRecords.push(idempotency);
+            return { status: "created" as const, preflight, idempotency };
+          },
+          {
+            collections: {
+              submissionPreflights: {
+                ids: [preflight.id],
+                idempotencyKeys: [preflight.idempotencyKey],
+              },
+              submissionIdempotencyRecords: {
+                ids: [`submission_idempotency_${preflight.id}`],
+                idempotencyKeys: [preflight.idempotencyKey],
+                preflightIds: [preflight.id],
+              },
+            },
+          },
+        ),
       );
     },
 
@@ -596,7 +624,7 @@ export function createApplicationAuthorityRepositoryMethods(
       return structuredClone(
         sortById(
           store
-            .read()
+            .read(options)
             .submissionExecutionGrants.filter(
               (value) =>
                 (options?.id === undefined || value.id === options.id) &&
@@ -614,7 +642,7 @@ export function createApplicationAuthorityRepositoryMethods(
       await Promise.resolve();
       return structuredClone(
         store
-          .read()
+          .read({ id })
           .submissionExecutionGrants.find((value) => value.id === id) ?? null,
       );
     },
@@ -624,75 +652,107 @@ export function createApplicationAuthorityRepositoryMethods(
         structuredClone(input),
       );
       return structuredClone(
-        store.mutate((state) => {
-          const preflight = state.submissionPreflights.find(
-            (value) => value.id === grant.preflightId,
-          );
-          if (!preflight || !matchesPreflightLineage(preflight, grant)) {
-            return { status: "missing_preflight" as const };
-          }
-          const current =
-            state.submissionExecutionGrants.find(
-              (value) =>
-                value.id === grant.id ||
-                value.preflightId === grant.preflightId ||
-                value.idempotencyKey === grant.idempotencyKey,
-            ) ?? null;
-          if (current) {
-            return sameValue(current, grant)
-              ? { status: "duplicate" as const, grant: current }
-              : { status: "conflict" as const, current };
-          }
-          state.submissionExecutionGrants.push(grant);
-          return { status: "created" as const, grant };
-        }),
+        store.mutate(
+          (state) => {
+            const preflight = state.submissionPreflights.find(
+              (value) => value.id === grant.preflightId,
+            );
+            if (!preflight || !matchesPreflightLineage(preflight, grant)) {
+              return { status: "missing_preflight" as const };
+            }
+            const current =
+              state.submissionExecutionGrants.find(
+                (value) =>
+                  value.id === grant.id ||
+                  value.preflightId === grant.preflightId ||
+                  value.idempotencyKey === grant.idempotencyKey,
+              ) ?? null;
+            if (current) {
+              return sameValue(current, grant)
+                ? { status: "duplicate" as const, grant: current }
+                : { status: "conflict" as const, current };
+            }
+            state.submissionExecutionGrants.push(grant);
+            return { status: "created" as const, grant };
+          },
+          {
+            collections: {
+              submissionPreflights: {
+                ids: [grant.preflightId],
+              },
+              submissionExecutionGrants: {
+                ids: [grant.id],
+                preflightIds: [grant.preflightId],
+                idempotencyKeys: [grant.idempotencyKey],
+              },
+            },
+          },
+        ),
       );
     },
     async revokeSubmissionExecutionGrant(input) {
       await Promise.resolve();
       return structuredClone(
-        store.mutate((state) => {
-          const current =
-            state.submissionExecutionGrants.find(
-              (value) => value.id === input.id,
-            ) ?? null;
-          if (!current) {
-            return { status: "missing" as const, grant: null };
-          }
-          if (current.status !== "active") {
-            return { status: "stale" as const, grant: current };
-          }
-          const grant = SubmissionExecutionGrantSchema.parse({
-            ...current,
-            status: "revoked",
-            revokedAt: input.revokedAt,
-          });
-          replaceById(state.submissionExecutionGrants, grant);
-          return { status: "revoked" as const, grant };
-        }),
+        store.mutate(
+          (state) => {
+            const current =
+              state.submissionExecutionGrants.find(
+                (value) => value.id === input.id,
+              ) ?? null;
+            if (!current) {
+              return { status: "missing" as const, grant: null };
+            }
+            if (current.status !== "active") {
+              return { status: "stale" as const, grant: current };
+            }
+            const grant = SubmissionExecutionGrantSchema.parse({
+              ...current,
+              status: "revoked",
+              revokedAt: input.revokedAt,
+            });
+            replaceById(state.submissionExecutionGrants, grant);
+            return { status: "revoked" as const, grant };
+          },
+          {
+            collections: {
+              submissionExecutionGrants: {
+                ids: [input.id],
+              },
+            },
+          },
+        ),
       );
     },
     async expireSubmissionExecutionGrants(now) {
       await Promise.resolve();
-      return store.mutate((state) => {
-        let count = 0;
-        state.submissionExecutionGrants = state.submissionExecutionGrants.map(
-          (current): SubmissionExecutionGrant => {
-            if (
-              current.status === "active" &&
-              Date.parse(current.expiresAt) <= Date.parse(now)
-            ) {
-              count += 1;
-              return SubmissionExecutionGrantSchema.parse({
-                ...current,
-                status: "expired",
-              });
-            }
-            return current;
+      return store.mutate(
+        (state) => {
+          let count = 0;
+          state.submissionExecutionGrants = state.submissionExecutionGrants.map(
+            (current): SubmissionExecutionGrant => {
+              if (
+                current.status === "active" &&
+                Date.parse(current.expiresAt) <= Date.parse(now)
+              ) {
+                count += 1;
+                return SubmissionExecutionGrantSchema.parse({
+                  ...current,
+                  status: "expired",
+                });
+              }
+              return current;
+            },
+          );
+          return count;
+        },
+        {
+          collections: {
+            submissionExecutionGrants: {
+              status: "active",
+            },
           },
-        );
-        return count;
-      });
+        },
+      );
     },
 
     async listSubmissionIdempotencyRecords(options) {
@@ -855,6 +915,22 @@ export function createApplicationAuthorityRepositoryMethods(
             marker,
             executionGrant: null,
           };
+        },
+        {
+          collections: {
+            submissionPreflights: {
+              ids: [preflight.id],
+              idempotencyKeys: [preflight.idempotencyKey],
+            },
+            submissionIdempotencyRecords: {
+              idempotencyKeys: [preflight.idempotencyKey],
+            },
+            submissionArmedMarkers: {
+              ids: [marker.id],
+              idempotencyKeys: [preflight.idempotencyKey],
+              preflightIds: [preflight.id],
+            },
+          },
         }),
       );
     },
@@ -863,7 +939,7 @@ export function createApplicationAuthorityRepositoryMethods(
       return structuredClone(
         sortById(
           store
-            .read()
+            .read(options)
             .submissionArmedMarkers.filter(
               (value) =>
                 (options?.id === undefined || value.id === options.id) &&
@@ -976,6 +1052,17 @@ export function createApplicationAuthorityRepositoryMethods(
             outcome,
             idempotency: resolved,
           };
+        },
+        {
+          collections: {
+            submissionOutcomeRecords: {
+              ids: [outcome.id],
+              idempotencyKeys: [outcome.idempotencyKey],
+            },
+            submissionIdempotencyRecords: {
+              idempotencyKeys: [outcome.idempotencyKey],
+            },
+          },
         }),
       );
     },
@@ -1294,6 +1381,22 @@ export function createApplicationAuthorityRepositoryMethods(
           }
           state.submissionExecutionGrants = revokedGrants;
           return recovered;
+        },
+        {
+          collections: {
+            submissionIdempotencyRecords: {
+              ...(input.idempotencyKey
+                ? { idempotencyKeys: [input.idempotencyKey] }
+                : {}),
+              status: "armed",
+            },
+            submissionExecutionGrants: {
+              ...(input.idempotencyKey
+                ? { idempotencyKeys: [input.idempotencyKey] }
+                : {}),
+              status: "active",
+            },
+          },
         }),
       );
     },
