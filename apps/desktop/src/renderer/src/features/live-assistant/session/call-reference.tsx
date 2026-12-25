@@ -38,7 +38,7 @@ export function CallReference(props: {
         children
       ) : (
         <div
-          className="min-h-0 flex-1 overflow-y-auto p-4 scroll-edge-shadow [--scroll-edge-inset:0px]"
+          className="min-h-0 flex-1 overflow-y-auto p-4 scroll-edge-shadow [--scroll-edge-inset:1rem]"
           // Someone who started using the brief stays on it when speech starts.
           onFocusCapture={() => select(section)}
         >

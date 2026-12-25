@@ -12,7 +12,7 @@ import {
   type Attached,
   type DraftImage,
 } from "./attachments";
-import { toQuestion } from "./cursor";
+import { toQuestion, useBackToQuestion } from "./cursor";
 
 function First({ image }: { image: DraftImage }) {
   const url = useObjectUrl(image.file);
@@ -29,6 +29,7 @@ export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
   const { attached } = props;
   const [first] = attached;
   const button = useRef<HTMLButtonElement>(null);
+  const back = useBackToQuestion();
   if (!first) return null;
   const count = attached.length;
   return (
@@ -36,6 +37,7 @@ export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
       <Popover.Trigger asChild>
         <Button
           ref={button}
+          data-attached
           type="button"
           size="xs"
           variant="soft"
@@ -53,9 +55,11 @@ export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
           sideOffset={4}
           collisionPadding={8}
           aria-label="Attached"
-          onCloseAutoFocus={() => {
+          onFocus={back.onFocus}
+          onCloseAutoFocus={(event) => {
             // The last one was removed, and the button with it.
             if (!button.current) toQuestion();
+            else back.onCloseAutoFocus(event);
           }}
           className={cn(POPOVER_SURFACE_CLASS, "static p-2")}
         >

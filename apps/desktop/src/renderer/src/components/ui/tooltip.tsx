@@ -169,7 +169,7 @@ function HintTip(props: {
         <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-balance">
           <span>{content}</span>
           {shortcut ? (
-            <kbd className="rounded-(--radius-small) border border-(--border-subtle) px-1 text-xs leading-4 font-normal text-muted-foreground">
+            <kbd className="rounded-(--radius-small) border border-(--border-subtle) px-1 font-sans text-xs leading-4 font-normal text-muted-foreground">
               {shortcut}
             </kbd>
           ) : null}

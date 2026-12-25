@@ -88,20 +88,21 @@ export const readOn = (pane: HTMLElement | null) =>
 function paintEdges(
   pane: HTMLElement,
   place: ReturnType<typeof restingPlace>,
-  id: string | undefined,
+  { id, behind }: { id: string | undefined; behind: boolean },
 ) {
   const rest = restOf(pane, id);
   const more = rest === "words";
+  const sign = more || behind;
   const at = pane.scrollTop;
   const resting = place.resting && Math.abs(at - place.target) < 2;
   const top = at > MARGIN && !resting;
   const bottom = place.end - at > MARGIN;
   const fade = (cut: boolean, length = 20) => (cut ? length + "px" : "0px");
   pane.style.setProperty("--fade-top", fade(top));
-  pane.style.setProperty("--fade-bottom", fade(bottom && !more, rest ? 4 : 20));
-  pane.style.setProperty("--below", more ? roomForSign(pane) + "px" : "0px");
+  pane.style.setProperty("--fade-bottom", fade(bottom && !sign, rest ? 4 : 20));
+  pane.style.setProperty("--below", sign ? roomForSign(pane) + "px" : "0px");
   // A mask takes a lot of graphics memory, also where it hides nothing.
-  pane.toggleAttribute("data-fades", top || bottom || more);
+  pane.toggleAttribute("data-fades", top || bottom || sign);
   return more;
 }
 
@@ -210,16 +211,17 @@ export function useFollowNewest(
       state.placed = pane.scrollTop;
       state.seen = id ?? "";
       state.atEnd = place.end - pane.scrollTop < NEAR;
-      setMore(paintEdges(pane, place, id));
+      setMore(paintEdges(pane, place, { id, behind: false }));
       setSpare(hasSpare(pane, id));
       return setBehind(false);
     }
-    setMore(paintEdges(pane, place, id));
     setSpare(hasSpare(pane, id));
     const below = place.offset > pane.clientHeight - NEAR * 2;
     // It has been in view only below the answer that keeps its place.
     if (!below && state.beside !== id) state.seen = id ?? "";
-    setBehind(below && state.seen !== id);
+    const behind = below && state.seen !== id;
+    setMore(paintEdges(pane, place, { id, behind }));
+    setBehind(behind);
   }, [list, id]);
 
   useLayoutEffect(() => {

@@ -24,6 +24,7 @@ import {
 import type { LiveViewState } from "../state/apply-live-event";
 import { MoreMenu } from "./more-menu";
 import { AnswerIcon } from "../conversation/answer-icon";
+import { useBackToQuestion } from "../conversation/cursor";
 import {
   answerNowLeads,
   answerNowLeadsAlone,
@@ -119,6 +120,7 @@ function More({ strip, names, ...props }: Props & Shown) {
   const { floating, layout, appearance } = props;
   const [open, setOpen] = useState(false);
   const chosen = useRef(false);
+  const back = useBackToQuestion();
   const button = (
     <StripButton
       icon={Ellipsis}
@@ -140,9 +142,12 @@ function More({ strip, names, ...props }: Props & Shown) {
           align="end"
           sideOffset={8}
           collisionPadding={8}
-          // Back to the button after Escape, but not over what an item opened.
+          data-scroll-gutter="none"
+          // Back to the question or the button after Escape, but not over what an item opened.
+          onFocus={back.onFocus}
           onCloseAutoFocus={(event) => {
             if (chosen.current) event.preventDefault();
+            else back.onCloseAutoFocus(event);
             chosen.current = false;
           }}
           className={cn(

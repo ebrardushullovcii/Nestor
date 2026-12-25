@@ -61,12 +61,14 @@ export function PopupHeader({ title }: { title: string }) {
                 }
               >
                 <CallDot status={status} />
-                {status}
-                {does ? (
-                  <span className="font-normal text-muted-foreground [@media(width<384px)]:hidden">
-                    · {does}
-                  </span>
-                ) : null}
+                <span>
+                  {status}
+                  {does ? (
+                    <span className="font-normal text-muted-foreground [@media(width<384px)]:hidden">
+                      {" · " + does}
+                    </span>
+                  ) : null}
+                </span>
                 <Chevron />
               </Button>
             </Popover.Trigger>

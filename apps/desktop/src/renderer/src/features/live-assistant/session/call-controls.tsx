@@ -20,6 +20,7 @@ import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { AnswerIcon } from "../conversation/answer-icon";
+import { useBackToQuestion } from "../conversation/cursor";
 import { answerNowLeads } from "../conversation/shown-turns";
 import { canAnswer } from "../settings/answer-route";
 import { useOpenSettings } from "../settings/open-settings";
@@ -61,10 +62,16 @@ const Roomy = (props: { children: string }) => (
 function CallSettings({ view }: { view: LiveViewState }) {
   const [open, show] = useState(false);
   const openAll = useOpenSettings();
+  const backToQuestion = useBackToQuestion();
   return (
     <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger asChild>
-        <Button type="button" size="sm" variant="ghost">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="aria-expanded:bg-accent aria-expanded:text-foreground"
+        >
           <SlidersHorizontal />
           <Roomy>Quick settings</Roomy>
         </Button>
@@ -75,6 +82,7 @@ function CallSettings({ view }: { view: LiveViewState }) {
           align="end"
           sideOffset={6}
           collisionPadding={8}
+          {...backToQuestion}
           className={cn(
             POPOVER_SURFACE_CLASS,
             "static max-h-(--radix-popover-content-available-height) w-80 p-4",
