@@ -318,6 +318,19 @@ test.each<SearchConnectionScenario>([
   },
 );
 
+test("transport propagates the original fetch AbortError unchanged", async () => {
+  const abort = new DOMException("Request cancelled", "AbortError");
+  await expect(
+    performModelRequest({
+      url: "https://provider.invalid/v1/chat/completions",
+      apiMode: "chat_completions",
+      headers: {},
+      body: { model: "fixture", messages: [] },
+      fetchImpl: () => fetch("data:,", { signal: AbortSignal.abort(abort) }),
+    }),
+  ).rejects.toBe(abort);
+});
+
 test("vision providers do not advertise a total deadline for a working connection", async () => {
   const { createResumeVisionProviderFromEnvironment } =
     await import("./resume-vision");

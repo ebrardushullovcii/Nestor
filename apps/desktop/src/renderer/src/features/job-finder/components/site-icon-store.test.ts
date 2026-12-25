@@ -43,6 +43,29 @@ test("a missing bridge, rejected batch and cache miss all allow a later read", a
   expect(reads).toBe(3);
 });
 
+test("a synchronous bridge failure leaves later batches and retries usable", async () => {
+  const icon = "data:image/png;base64,AA==";
+  let reads = 0;
+  const store = createSiteIconStore(() => ({
+    onChanged: () => () => {},
+    get({ urls }) {
+      if (++reads === 1) throw new Error("Bridge starting");
+      return Promise.resolve({ icons: { [urls[0]!]: icon } });
+    },
+  }));
+  const first = "https://jobs0.example";
+  for (let i = 0; i <= SITE_ICONS_MAX_PER_REQUEST; i++)
+    store.ask(`https://jobs${i}.example`);
+  await tick();
+  expect(store.get(first)).toBeNull();
+  expect(store.get(`https://jobs${SITE_ICONS_MAX_PER_REQUEST}.example`)).toBe(
+    icon,
+  );
+  store.ask(first);
+  await tick();
+  expect(store.get(first)).toBe(icon);
+});
+
 test("requests and refreshes respect the preload batch limit", async () => {
   const batches: number[] = [];
   let changed = () => {};

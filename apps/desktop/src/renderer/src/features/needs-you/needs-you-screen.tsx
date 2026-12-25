@@ -2476,6 +2476,7 @@ function NeedsYouList(
                 id="needs-you-filter"
                 aria-label="Filter Needs you"
                 className="min-w-0 flex-1"
+                data-list-search
                 size="toolbar"
                 type="search"
                 value={text}

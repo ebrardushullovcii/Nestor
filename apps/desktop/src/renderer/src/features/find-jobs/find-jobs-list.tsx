@@ -332,6 +332,7 @@ export const FindJobsToolbar = memo(function FindJobsToolbar(props: {
         // wrapped, the pair below takes its row's room (the sort grows).
         className="min-w-32 flex-[999_1_0%]"
         data-find-jobs-filter
+        data-list-search
         onChange={(event) => props.onText(event.target.value)}
         maxLength={200}
         placeholder={

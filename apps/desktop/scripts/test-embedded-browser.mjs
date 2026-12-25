@@ -116,15 +116,20 @@ child.once("error", (error) => {
   process.exitCode = 1;
 });
 child.once("exit", async (code) => {
-  for (const folder of ["user-data", "import-home"]) {
-    await rm(join(output, folder), {
-      recursive: true,
-      force: true,
-      maxRetries: 3,
-    });
-  }
   clearTimeout(timeout);
   process.exitCode = code ?? 1;
+  for (const folder of ["user-data", "import-home"]) {
+    const dir = join(output, folder);
+    try {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.warn(
+        "Could not remove embedded browser fixture directory",
+        dir,
+        error,
+      );
+    }
+  }
   if (fieldResults || applyFacts) {
     try {
       const result = JSON.parse(

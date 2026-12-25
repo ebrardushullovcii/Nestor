@@ -6,11 +6,24 @@ import vitest from "../../vitest.config";
 import base from "../../tsconfig.base.json";
 import app from "../../apps/desktop/tsconfig.json";
 
+const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+function aliasPath(target: string) {
+  return target.replace(/[/\\]\*$/, "");
+}
+
+test.each([path.posix, path.win32])(
+  "strips a trailing $sep wildcard",
+  (paths) => {
+    const dir = paths.join("renderer", "src");
+    expect(aliasPath(paths.join(dir, "*"))).toBe(dir);
+  },
+);
+
 test("workspace aliases in TypeScript, Vitest and every desktop bundle resolve on disk", () => {
   const missing: string[] = [];
   function check(name: string, target: string) {
-    if (!existsSync(target.replace(/\/\*$/, "")))
-      missing.push(`${name} → ${target}`);
+    if (!existsSync(aliasPath(target))) missing.push(`${name} → ${target}`);
   }
   for (const [dir, config] of [
     [".", base],
@@ -19,7 +32,8 @@ test("workspace aliases in TypeScript, Vitest and every desktop bundle resolve o
     for (const [name, targets] of Object.entries(
       config.compilerOptions.paths,
     )) {
-      for (const target of targets) check(name, path.resolve(dir, target));
+      for (const target of targets)
+        check(name, path.resolve(repoRoot, dir, target));
     }
   }
   const bundles = desktop({ command: "build", mode: "production" });

@@ -18,10 +18,13 @@ export function createSiteIconStore(bridge: () => SiteIconsBridge | undefined) {
       while (queued.size) {
         const origins = [...queued].slice(0, SITE_ICONS_MAX_PER_REQUEST);
         for (const origin of origins) queued.delete(origin);
-        const found = await bridge()
-          ?.get({ urls: origins })
-          .catch(() => undefined);
-        if (!found) continue; // A later mount or cache update can ask again.
+        let found;
+        try {
+          found = await bridge()?.get({ urls: origins });
+        } catch {
+          continue; // A later mount or cache update can ask again.
+        }
+        if (!found) continue;
         let changed = false;
         for (const [origin, dataUrl] of Object.entries(found.icons)) {
           if (icons.get(origin) === dataUrl) continue;
