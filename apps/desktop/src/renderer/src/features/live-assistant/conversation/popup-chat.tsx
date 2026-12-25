@@ -20,6 +20,7 @@ import { AskBox } from "./ask-box";
 import { EmptyChat } from "./empty-chat";
 import { PassedQuestion, withPassed } from "./passed-question";
 import { TurnCard } from "./turn-card";
+import { useCursorStays } from "./use-cursor-stays";
 import { useFollowNewest } from "./follow-newest";
 import { useShownTurns } from "./shown-turns";
 import { QuestionRail } from "./question-rail";
@@ -131,6 +132,7 @@ export function AnswerChat(props: {
   const list = useRef<HTMLDivElement>(null);
   const waiting = useRef<HTMLDivElement>(null);
   const newest = shown ? inFront(shown) : undefined;
+  const cursorStays = useCursorStays();
   const rooms = useQuestionRoom({ list, waiting, newest, alone });
   if (!shown || !mode) return null;
   const { turns, onTheirWay, replaced } = shown;
@@ -140,7 +142,7 @@ export function AnswerChat(props: {
         <CallNotices waiting={waits.length > 0} told={props.told} />
       )}
       {/* Once the call ends there is nothing left to answer. */}
-      <fieldset disabled={ending} className="contents">
+      <fieldset disabled={ending} className="contents" {...cursorStays}>
         {/* The scrollbar has its own lane past the column, so the edges line up and never move. */}
         <section
           aria-label="Answer chat"
