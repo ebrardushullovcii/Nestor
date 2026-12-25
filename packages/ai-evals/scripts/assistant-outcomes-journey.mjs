@@ -10,7 +10,7 @@ async function load(run) {
   const server = await createServer({
     root: packageRoot,
     logLevel: "silent",
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
     appType: "custom",
   });
   try {
@@ -37,7 +37,7 @@ if (process.argv[2] === "--merge") {
   const server = await createServer({
     root: packageRoot,
     logLevel: "silent",
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
     appType: "custom",
   });
   try {

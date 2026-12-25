@@ -59,7 +59,14 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/dist/**',
       '**/out/**',
+      '**/out-current/**',
+      '**/release/**',
       '**/coverage/**',
+      '**/.tmp/**',
+      '**/.vite/**',
+      '**/test-artifacts/**',
+      '**/evidence-*/**',
+      '**/playwright-report/**',
       '.turbo/**'
     ]
   },
@@ -70,7 +77,7 @@ export default tseslint.config(
     files: ['**/*.{js,mjs,cjs}']
   })),
   {
-    files: ['apps/desktop/scripts/**', 'scripts/**'],
+    files: ['apps/desktop/scripts/**', 'scripts/**', 'packages/ai-evals/scripts/**/*.mjs'],
     languageOptions: {
       globals: {
         ...globals.node,

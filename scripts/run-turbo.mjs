@@ -39,6 +39,65 @@ try {
 }
 
 const turboArguments = process.argv.slice(2);
+
+// One lint or typecheck task holds 1.2 to 2.9 GB and about two cores (measured
+// per package on a 16 GB Mac). Turbo starts ten at once by default: about
+// 15 GB, which has run a machine out of memory mid-check. Start only as many
+// as memory and cores carry. NESTOR_TURBO_CONCURRENCY or an explicit
+// --concurrency wins; CI and --parallel runs are left as they are.
+function boundedConcurrency() {
+  const override = process.env.NESTOR_TURBO_CONCURRENCY?.trim();
+  if (override) return override;
+  if (process.env.CI) return null;
+  const gigabytesPerTask = 5;
+  const byMemory = Math.floor(os.totalmem() / (gigabytesPerTask * 1024 ** 3));
+  const byCores = Math.floor(os.availableParallelism() / 2);
+  return String(Math.max(1, Math.min(byMemory, byCores)));
+}
+
+const forwardedSeparator = turboArguments.indexOf("--");
+const turboOwnArguments =
+  forwardedSeparator === -1
+    ? turboArguments
+    : turboArguments.slice(0, forwardedSeparator);
+const callerSetConcurrency = turboOwnArguments.some(
+  (argument) =>
+    argument === "--concurrency" ||
+    argument.startsWith("--concurrency=") ||
+    argument === "--parallel",
+);
+const concurrency = callerSetConcurrency ? null : boundedConcurrency();
+if (concurrency) {
+  turboArguments.splice(
+    forwardedSeparator === -1 ? turboArguments.length : forwardedSeparator,
+    0,
+    `--concurrency=${concurrency}`,
+  );
+}
+
+// Every package's `vitest run` starts one fork per core less one. Under turbo
+// that multiplied to about 70 processes on eight cores. Share the cores
+// between the packages running at once instead. Vitest's native fork
+// variables work without a root config and take precedence over CLI flags.
+// Let Vitest derive the minimum from the cap: shrinking the pool while
+// non-isolated contracts workers recycle can race Tinypool's teardown.
+const vitestForks = {};
+const concurrentTasks = Number.parseInt(concurrency ?? "", 10);
+if (
+  Number.isInteger(concurrentTasks) &&
+  concurrentTasks > 0 &&
+  !process.env.VITEST_MAX_FORKS &&
+  !turboArguments.some((argument) =>
+    /^--max(?:Workers|-workers)(?:=|$)/.test(argument),
+  )
+) {
+  const forks = Math.max(
+    1,
+    Math.floor(os.availableParallelism() / concurrentTasks),
+  );
+  vitestForks.VITEST_MAX_FORKS = String(forks);
+}
+
 const pnpmArguments = ["exec", "turbo", ...turboArguments];
 const childArguments =
   launcher.kind === "corepack"
@@ -84,7 +143,8 @@ if (launcher.kind === "corepack") {
   });
   writePnpmPathShims({
     shimDir,
-    nodeExecutable: process.execPath,
+    // A native pnpm has no node entry in front of it.
+    nodeExecutable: launcher.argsPrefix.length > 0 ? process.execPath : null,
     entryPoint: launcher.entryPoint,
   });
   pathPrepend = [shimDir, nodeDir];
@@ -92,12 +152,13 @@ if (launcher.kind === "corepack") {
 
 const env = {
   ...process.env,
+  ...vitestForks,
   [pathKey]: [...pathPrepend, inheritedPath]
     .filter(Boolean)
     .join(path.delimiter),
 };
 
-const result = spawnSync(process.execPath, childArguments, {
+const result = spawnSync(launcher.command, childArguments, {
   cwd: rootDir,
   env,
   stdio: "inherit",

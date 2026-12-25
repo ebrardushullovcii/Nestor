@@ -193,6 +193,10 @@ export default defineConfig({
     },
   },
   test: {
+    // Vitest reads VITEST_MAX_FORKS and VITEST_MIN_FORKS directly, even
+    // in package runs without this config. Bare runs default to half the
+    // cores. Leave the minimum to Vitest so it follows the effective cap.
+    maxWorkers: "50%",
     setupFiles: [path.resolve(currentDir, "apps/desktop/src/test/setup.ts")],
     include: ["**/*.test.{ts,tsx}"],
     exclude: [

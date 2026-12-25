@@ -148,6 +148,79 @@ describe("resolveShellFreePnpmInvocation", () => {
     ).toBe("path-node-script");
   });
 
+  test("runs a native standalone pnpm from npm_execpath directly on POSIX and never on Windows", () => {
+    const root = makeFixture("npm-execpath-native");
+    const native = path.join(root, "@pnpm", "exe", "pnpm");
+    writeFileEnsuringDir(native, "native program stand-in\n");
+    const isNativeExecutable = (candidate: string) => candidate === native;
+
+    expect(
+      resolveShellFreePnpmInvocation({
+        environment: { npm_execpath: native, PATH: "" },
+        platform: "darwin",
+        nodeExecutable: fakeNode,
+        repositoryRoot: root,
+        isNativeExecutable,
+      }),
+    ).toEqual({
+      command: native,
+      argsPrefix: [],
+      entryPoint: native,
+      source: "npm_execpath-native",
+    });
+
+    expect(
+      resolveShellFreePnpmInvocation({
+        environment: { npm_execpath: native, PATH: "" },
+        platform: "win32",
+        nodeExecutable: "C:\\node.exe",
+        repositoryRoot: root,
+        isNativeExecutable,
+      }),
+    ).toBeNull();
+  });
+
+  test("refuses a non-JavaScript npm_execpath that is not a native program", ({
+    skip,
+  }) => {
+    skip(onWindows, POSIX_ONLY);
+    const root = makeFixture("npm-execpath-text");
+    const text = path.join(root, "pnpm", "pnpm");
+    writeFileEnsuringDir(text, "console.log('not a program');\n");
+
+    expect(
+      resolveShellFreePnpmInvocation({
+        environment: { npm_execpath: text, PATH: "" },
+        platform: "darwin",
+        nodeExecutable: fakeNode,
+        repositoryRoot: root,
+      }),
+    ).toBeNull();
+  });
+
+  test("finds a native pnpm on a POSIX PATH after node scripts", ({ skip }) => {
+    skip(onWindows, POSIX_ONLY);
+    const root = makeFixture("path-native");
+    const nativeDir = makeFixture("path-native-bin");
+    const native = path.join(nativeDir, "pnpm");
+    writeFileSync(native, "native program stand-in\n");
+
+    expect(
+      resolveShellFreePnpmInvocation({
+        environment: { PATH: nativeDir },
+        platform: "linux",
+        nodeExecutable: fakeNode,
+        repositoryRoot: root,
+        isNativeExecutable: (candidate: string) => candidate === native,
+      }),
+    ).toEqual({
+      command: native,
+      argsPrefix: [],
+      entryPoint: native,
+      source: "path-native",
+    });
+  });
+
   test("never scans PATH on Windows because .cmd shims cannot be spawned shell-free", () => {
     const root = makeFixture("windows-path");
     const pathDir = path.join(root, "bin");
@@ -451,6 +524,28 @@ describe("writePnpmPathShims", () => {
     });
   });
 
+  test("writes a POSIX trampoline that runs a native pnpm with no node in front", ({
+    skip,
+  }) => {
+    skip(onWindows, POSIX_ONLY);
+    const root = makeFixture("posix-native-shim");
+    const native = path.join(root, "native dir", "pnpm");
+    writeFileEnsuringDir(native, '#!/bin/sh\nprintf "%s|" "$@"\n');
+    execFileSync("chmod", ["+x", native]);
+    const shimDir = path.join(root, "shim dir");
+    mkdirSync(shimDir, { recursive: true });
+
+    const { shimPath } = writePnpmPathShims({
+      shimDir,
+      nodeExecutable: null,
+      entryPoint: native,
+    });
+
+    expect(
+      execFileSync(shimPath, ["exec", "turbo", "a b"], { encoding: "utf8" }),
+    ).toBe("exec|turbo|a b|");
+  });
+
   test("writes a quoted Windows cmd shim that escapes percent signs", () => {
     const root = makeFixture("shim-win32");
     const { platform, shimPath } = writePnpmPathShims({
@@ -477,9 +572,10 @@ describe("run-turbo argument contract", () => {
     const root = makeFixture("turbo-e2e");
     const recordPath = path.join(root, "record.json");
     const fakeEntry = path.join(root, "fake pnpm store", "pnpm.cjs");
-    const pinnedVersion = JSON.parse(
+    const manifest = JSON.parse(
       readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
-    ).packageManager.split("@")[1] as string;
+    ) as { packageManager: string };
+    const pinnedVersion = manifest.packageManager.split("@")[1];
     writeFileEnsuringDir(
       fakeEntry,
       [
@@ -510,13 +606,55 @@ describe("run-turbo argument contract", () => {
           npm_execpath: fakeEntry,
           FAKE_PNPM_RECORD: recordPath,
           FAKE_PNPM_VERSION: pinnedVersion,
+          NESTOR_TURBO_CONCURRENCY: "2",
         },
         encoding: "utf8",
       },
     );
 
     expect(JSON.parse(readFileSync(recordPath, "utf8"))).toEqual({
-      argv: ["exec", "turbo", "lint", "typecheck", "--dry"],
+      argv: ["exec", "turbo", "lint", "typecheck", "--dry", "--concurrency=2"],
+    });
+
+    // The caller's own --concurrency stays, and arguments meant for the
+    // package scripts stay behind the separator.
+    execFileSync(
+      process.execPath,
+      [runTurboScript, "test", "--concurrency=1", "--", "--maxWorkers=1"],
+      {
+        env: {
+          ...process.env,
+          npm_execpath: fakeEntry,
+          FAKE_PNPM_RECORD: recordPath,
+          FAKE_PNPM_VERSION: pinnedVersion,
+          NESTOR_TURBO_CONCURRENCY: "2",
+        },
+        encoding: "utf8",
+      },
+    );
+    expect(JSON.parse(readFileSync(recordPath, "utf8"))).toEqual({
+      argv: [
+        "exec",
+        "turbo",
+        "test",
+        "--concurrency=1",
+        "--",
+        "--maxWorkers=1",
+      ],
+    });
+
+    execFileSync(process.execPath, [runTurboScript, "test", "--", "--bail"], {
+      env: {
+        ...process.env,
+        npm_execpath: fakeEntry,
+        FAKE_PNPM_RECORD: recordPath,
+        FAKE_PNPM_VERSION: pinnedVersion,
+        NESTOR_TURBO_CONCURRENCY: "2",
+      },
+      encoding: "utf8",
+    });
+    expect(JSON.parse(readFileSync(recordPath, "utf8"))).toEqual({
+      argv: ["exec", "turbo", "test", "--concurrency=2", "--", "--bail"],
     });
   });
 });

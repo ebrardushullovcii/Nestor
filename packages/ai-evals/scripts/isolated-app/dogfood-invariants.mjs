@@ -1058,10 +1058,10 @@ export function settleAndProbeEvidenceInPage(opts = {}) {
   }
 
   const settleStarted = performance.now();
-  const hasDocumentTimeline = typeof DocumentTimeline === "function";
+  const hasDocumentTimeline = typeof globalThis.DocumentTimeline === "function";
   const isSettleRelevant = (anim) => {
     if (!anim || anim.playState !== "running") return false;
-    if (hasDocumentTimeline && !(anim.timeline instanceof DocumentTimeline)) {
+    if (hasDocumentTimeline && !(anim.timeline instanceof globalThis.DocumentTimeline)) {
       return false;
     }
     const effect = anim.effect;
@@ -1873,7 +1873,7 @@ export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) 
           "-y", ...list(main.list), ...list(small.list),
           "-filter_complex",
           "[0:v]fps=30,scale=-2:720[a];[1:v]fps=30,scale=-2:720[b];[a][b]hstack=inputs=2,format=yuv420p",
-          "-c:v", "libx264", mp4,
+          "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", mp4,
         ],
         { stdio: "ignore", timeout: 30_000 },
       );
@@ -4257,7 +4257,7 @@ const RAW_DEV_TEXT_PATTERNS = [
   },
   {
     name: "standalone_null_or_undefined_value",
-    re: /(?:[:|·–—(\[]\s*)(?:undefined|null)(?=\s*(?:$|\n|[|·–—)\],]))/gm,
+    re: /(?:[:|·–—([]\s*)(?:undefined|null)(?=\s*(?:$|\n|[|·–—)\],]))/gm,
   },
   {
     name: "internal_resume_field_key",
@@ -7790,6 +7790,10 @@ export function buildFfmpegSmoothnessArgs(concatPath, mp4Path) {
     "scale=trunc(iw/2)*2:trunc(ih/2)*2",
     "-c:v",
     "libx264",
+    "-preset",
+    "veryfast",
+    "-threads",
+    "2",
     "-pix_fmt",
     "yuv420p",
     mp4Path,
@@ -17964,7 +17968,9 @@ export async function runGateC_GeometryVisual({
           .evaluate(() => Math.round(document.querySelector("main")?.scrollTop ?? 0))
           .catch(() => 0);
         if (arrivalScrollTop > 2) {
-          scrollVoidFindings.push({
+          scrollVoidChecks.push({
+            found: true,
+            ok: false,
             screen: `${postScreen}:after-Settings`,
             kind: "route_scroll_carryover",
             scrollTop: arrivalScrollTop,
@@ -18919,9 +18925,11 @@ export async function runGateC_GeometryVisual({
             ? `Scroll-void evaluation error(s): ${scrollVoidEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
             : scrollVoidChecks
                 .map((c) =>
-                  c.found
-                    ? `${c.screen}:void=${c.voidPx}px/${c.limitPx}px(scrollH=${c.scrollHeight},maxBottom=${c.maxVisibleDescendantBottom})`
-                    : `${c.screen}:no_main`,
+                  c.kind === "route_scroll_carryover"
+                    ? `${c.screen}:scrollTop=${c.scrollTop}px after navigation`
+                    : c.found
+                      ? `${c.screen}:void=${c.voidPx}px/${c.limitPx}px(scrollH=${c.scrollHeight},maxBottom=${c.maxVisibleDescendantBottom})`
+                      : `${c.screen}:no_main`,
                 )
                 .join("; "),
       }),
