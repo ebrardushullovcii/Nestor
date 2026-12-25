@@ -52,7 +52,15 @@ export function countTextLines(content) {
     ? content.slice(0, content.endsWith("\r\n") ? -2 : -1)
     : content;
   if (!trimmed) return 0;
-  return trimmed.split(/\r?\n/).length;
+  let lines = 1;
+  for (
+    let i = trimmed.indexOf("\n");
+    i !== -1;
+    i = trimmed.indexOf("\n", i + 1)
+  ) {
+    lines += 1;
+  }
+  return lines;
 }
 
 export function isProductionSourceFile(relativePath) {
@@ -485,10 +493,9 @@ function runMonolithRatchet(cwd = rootDir) {
 }
 
 async function countLines(relativePath) {
-  const absolutePath = path.join(rootDir, relativePath);
-  await fs.access(absolutePath);
-  const content = await fs.readFile(absolutePath, "utf8");
-  return countTextLines(content);
+  return countTextLines(
+    await fs.readFile(path.join(rootDir, relativePath), "utf8"),
+  );
 }
 
 function isRendererComponent(relativePath) {
@@ -1015,22 +1022,22 @@ export function checkGlobalsCssContract(cwd = rootDir) {
  * comments describing banned tokens never trigger false-positive lint hits.
  */
 function stripJsCommentsPreserveLines(source) {
-  let out = "";
+  if (!source.includes("//") && !source.includes("/*")) {
+    return source;
+  }
+  const parts = [];
+  let chunkStart = 0;
   let i = 0;
   const len = source.length;
   while (i < len) {
-    const ch = source[i];
-    const next = source[i + 1];
-    // Preserve strings and template literals verbatim
-    if (ch === '"' || ch === "'" || ch === "`") {
+    const ch = source.charCodeAt(i);
+    // Preserve strings and template literals verbatim (" = 34, ' = 39, ` = 96)
+    if (ch === 34 || ch === 39 || ch === 96) {
       const quote = ch;
-      out += ch;
       i += 1;
       while (i < len) {
-        const c = source[i];
-        out += c;
-        if (c === "\\" && i + 1 < len) {
-          out += source[i + 1];
+        const c = source.charCodeAt(i);
+        if (c === 92 && i + 1 < len) {
           i += 2;
           continue;
         }
@@ -1039,34 +1046,39 @@ function stripJsCommentsPreserveLines(source) {
       }
       continue;
     }
-    if (ch === "/" && next === "/") {
-      while (i < len && source[i] !== "\n") {
-        out += " ";
-        i += 1;
+    // '/' = 47, '*' = 42
+    if (ch === 47 && i + 1 < len) {
+      const next = source.charCodeAt(i + 1);
+      if (next === 47) {
+        if (i > chunkStart) parts.push(source.slice(chunkStart, i));
+        const commentStart = i;
+        const nl = source.indexOf("\n", i + 2);
+        i = nl === -1 ? len : nl;
+        parts.push(" ".repeat(i - commentStart));
+        chunkStart = i;
+        continue;
       }
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      out += "  ";
-      i += 2;
-      while (i < len) {
-        if (source[i] === "*" && source[i + 1] === "/") {
-          out += "  ";
-          i += 2;
-          break;
-        }
-        out += source[i] === "\n" ? "\n" : " ";
-        i += 1;
+      if (next === 42) {
+        if (i > chunkStart) parts.push(source.slice(chunkStart, i));
+        const commentStart = i;
+        const close = source.indexOf("*/", i + 2);
+        const commentEnd = close === -1 ? len : close + 2;
+        const comment = source.slice(commentStart, commentEnd);
+        parts.push(comment.replace(/[^\n]/g, " "));
+        i = commentEnd;
+        chunkStart = i;
+        continue;
       }
-      continue;
     }
-    out += ch;
     i += 1;
   }
-  return out;
+  if (chunkStart === 0) return source;
+  if (chunkStart < len) parts.push(source.slice(chunkStart));
+  return parts.join("");
 }
 
 function stripCssCommentsPreserveLines(source) {
+  if (!source.includes("/*")) return source;
   return source.replace(/\/\*[\s\S]*?\*\//g, (match) =>
     match.replace(/[^\n]/g, " "),
   );
@@ -1074,8 +1086,10 @@ function stripCssCommentsPreserveLines(source) {
 
 function lineNumberAt(text, index) {
   let line = 1;
-  for (let i = 0; i < index && i < text.length; i += 1) {
-    if (text[i] === "\n") line += 1;
+  let pos = text.indexOf("\n");
+  while (pos !== -1 && pos < index) {
+    line += 1;
+    pos = text.indexOf("\n", pos + 1);
   }
   return line;
 }
@@ -1271,7 +1285,7 @@ export function checkRendererUiDesignLint(cwd = rootDir) {
     const cleaned = stripJsCommentsPreserveLines(raw);
 
     // 1) T3: raw arbitrary font size `text-[N` or `leading-[N` in Job Finder .tsx
-    if (rel.endsWith(".tsx")) {
+    if (rel.endsWith(".tsx") && cleaned.includes("-[")) {
       for (const match of cleaned.matchAll(
         /(?<![A-Za-z0-9_-])(?:text|leading)-\[\d[^\]]*\]/g,
       )) {
@@ -1283,17 +1297,19 @@ export function checkRendererUiDesignLint(cwd = rootDir) {
     }
 
     // 2) K1: banned height-override CSS child hacks (`[&_[data-slot=button].h-8]:h-7`, etc.)
-    for (const match of cleaned.matchAll(
-      /\[&_\[data-slot=(?:button|input|select-trigger|segmented-control)\][^\]]*\]:h-(?:5|7|11)\b/g,
-    )) {
-      const line = lineNumberAt(cleaned, match.index);
-      problems.push(
-        `${rel}:${line}: [K1] banned control height-override hack \`${match[0]}\` (pick a named control size tier)`,
-      );
+    if (cleaned.includes("data-slot=")) {
+      for (const match of cleaned.matchAll(
+        /\[&_\[data-slot=(?:button|input|select-trigger|segmented-control)\][^\]]*\]:h-(?:5|7|11)\b/g,
+      )) {
+        const line = lineNumberAt(cleaned, match.index);
+        problems.push(
+          `${rel}:${line}: [K1] banned control height-override hack \`${match[0]}\` (pick a named control size tier)`,
+        );
+      }
     }
 
     // 3) K1: banned off-tier `h-5`/`h-7`/`h-11` on <Button>, <Input>, <SelectTrigger>, <SegmentedControl>
-    if (rel.endsWith(".tsx")) {
+    if (rel.endsWith(".tsx") && /\bh-(?:5|7|11)\b/.test(cleaned)) {
       const controlTags = findJsxOpeningTags(cleaned, [
         "Button",
         "Input",
@@ -1321,33 +1337,38 @@ export function checkRendererUiDesignLint(cwd = rootDir) {
     }
 
     // 4) C1/C2: yellow-on-yellow block banners (`bg-(--warning-surface)` + `text-(--warning-text)`)
-    const baseName = path.basename(rel);
-    const stringMatches = [
-      ...cleaned.matchAll(/(["'`])(?:\\.|(?!\1)[\s\S])*?\1/g),
-    ];
-    for (const m of stringMatches) {
-      const text = m[0].slice(1, -1);
-      if (
-        !text.includes("bg-(--warning-surface)") ||
-        !text.includes("text-(--warning-text)")
-      ) {
-        continue;
+    if (
+      cleaned.includes("bg-(--warning-surface)") &&
+      cleaned.includes("text-(--warning-text)")
+    ) {
+      const baseName = path.basename(rel);
+      const stringMatches = [
+        ...cleaned.matchAll(/(["'`])(?:\\.|(?!\1)[\s\S])*?\1/g),
+      ];
+      for (const m of stringMatches) {
+        const text = m[0].slice(1, -1);
+        if (
+          !text.includes("bg-(--warning-surface)") ||
+          !text.includes("text-(--warning-text)")
+        ) {
+          continue;
+        }
+        const isCompactPill =
+          /\brounded-full\b/.test(text) || /\binline-flex\b/.test(text);
+        const isAllowedPillToneMap =
+          COMPACT_WARNING_PILL_FILES.has(baseName) &&
+          !BLOCK_BANNER_LAYOUT_RE.test(text);
+        if (isCompactPill || isAllowedPillToneMap) continue;
+        const line = lineNumberAt(cleaned, m.index);
+        problems.push(
+          `${rel}:${line}: [C1/C2] yellow-on-yellow block banner (\`bg-(--warning-surface)\` + \`text-(--warning-text)\`); use neutral \`--surface-panel\`/\`--surface-well\` + warning dot/accent bar + \`text-foreground\``,
+        );
       }
-      const isCompactPill =
-        /\brounded-full\b/.test(text) || /\binline-flex\b/.test(text);
-      const isAllowedPillToneMap =
-        COMPACT_WARNING_PILL_FILES.has(baseName) &&
-        !BLOCK_BANNER_LAYOUT_RE.test(text);
-      if (isCompactPill || isAllowedPillToneMap) continue;
-      const line = lineNumberAt(cleaned, m.index);
-      problems.push(
-        `${rel}:${line}: [C1/C2] yellow-on-yellow block banner (\`bg-(--warning-surface)\` + \`text-(--warning-text)\`); use neutral \`--surface-panel\`/\`--surface-well\` + warning dot/accent bar + \`text-foreground\``,
-      );
     }
 
     // 5) C2: multi-line warning-amber body prose (`<p ... text-(--warning-text)>`)
     // Excludes compact `role="alert"` form errors and `text-xs` / `--text-tiny` single-line hints.
-    if (rel.endsWith(".tsx")) {
+    if (rel.endsWith(".tsx") && cleaned.includes("text-(--warning-text)")) {
       const pTags = findJsxOpeningTags(cleaned, ["p"]);
       for (const tag of pTags) {
         if (tag.text.endsWith("/>")) continue;
@@ -1611,8 +1632,7 @@ async function main() {
     .map((entry) => entry.trim())
     .filter(Boolean);
 
-  const rows = [];
-
+  const candidatePaths = [];
   for (const relativePath of trackedFiles) {
     const normalizedPath = toPosixPath(relativePath);
     if (shouldIgnore(normalizedPath)) {
@@ -1623,15 +1643,29 @@ async function main() {
     if (!sourceExtensions.has(extension)) {
       continue;
     }
+    candidatePaths.push(normalizedPath);
+  }
 
-    try {
-      rows.push({
-        path: normalizedPath,
-        lines: await countLines(normalizedPath),
-      });
-    } catch {
-      // The worktree can contain deleted tracked files during active refactors.
-      // Skip anything that no longer exists instead of failing the whole report.
+  const rows = [];
+  const batchSize = 32;
+  for (let i = 0; i < candidatePaths.length; i += batchSize) {
+    const batch = candidatePaths.slice(i, i + batchSize);
+    const settled = await Promise.all(
+      batch.map(async (normalizedPath) => {
+        try {
+          return {
+            path: normalizedPath,
+            lines: await countLines(normalizedPath),
+          };
+        } catch {
+          // The worktree can contain deleted tracked files during active refactors.
+          // Skip anything that no longer exists instead of failing the whole report.
+          return null;
+        }
+      }),
+    );
+    for (const row of settled) {
+      if (row) rows.push(row);
     }
   }
 
@@ -1653,55 +1687,66 @@ async function main() {
     (row) => row.lines >= budgets.hardFail,
   );
 
-  console.log("Structure report");
-  console.log("");
-  console.log(
-    `- General source warning threshold: ${budgets.generalWarn} lines`,
-  );
-  console.log(
-    `- Renderer component warning threshold: ${budgets.rendererComponentWarn} lines`,
-  );
-  console.log(`- Package index warning threshold: ${budgets.indexWarn} lines`);
-  console.log(
-    `- Future hard-fail candidate threshold: ${budgets.hardFail} lines`,
-  );
-  console.log(
-    `- Monolith anti-ratchet: fails if an existing production file > ${budgets.monolithLineFloor} lines grows by > +${budgets.monolithMaxNetGrowth} net lines without extracting a >= ${budgets.minExtractedModuleLines}-line module in the same subsystem directory`,
-  );
-  console.log("");
-
-  if (oversizedFiles.length === 0) {
-    console.log("No source files exceeded the current warning thresholds.");
-  } else {
-    console.log("Largest source files:");
-    for (const line of formatTable(oversizedFiles.slice(0, 20))) {
-      console.log(line);
-    }
+  // The size tables are advisory and run to about 200 lines. They are printed
+  // only on request, so a passing check costs a caller a few lines of output
+  // and a failing one keeps its reason on screen instead of scrolled away.
+  if (process.argv.includes("--report")) {
+    console.log("Structure report");
+    console.log("");
+    console.log(
+      `- General source warning threshold: ${budgets.generalWarn} lines`,
+    );
+    console.log(
+      `- Renderer component warning threshold: ${budgets.rendererComponentWarn} lines`,
+    );
+    console.log(
+      `- Package index warning threshold: ${budgets.indexWarn} lines`,
+    );
+    console.log(
+      `- Future hard-fail candidate threshold: ${budgets.hardFail} lines`,
+    );
+    console.log(
+      `- Monolith anti-ratchet: fails if an existing production file > ${budgets.monolithLineFloor} lines grows by > +${budgets.monolithMaxNetGrowth} net lines without extracting a >= ${budgets.minExtractedModuleLines}-line module in the same subsystem directory`,
+    );
     console.log("");
 
-    if (oversizedIndexes.length > 0) {
-      console.log("Package entrypoints to shrink into barrel exports:");
-      for (const line of formatTable(oversizedIndexes)) {
+    if (oversizedFiles.length === 0) {
+      console.log("No source files exceeded the current warning thresholds.");
+    } else {
+      console.log("Largest source files:");
+      for (const line of formatTable(oversizedFiles.slice(0, 20))) {
         console.log(line);
       }
       console.log("");
-    }
 
-    if (oversizedRendererComponents.length > 0) {
-      console.log("Desktop renderer components over budget:");
-      for (const line of formatTable(oversizedRendererComponents)) {
-        console.log(line);
+      if (oversizedIndexes.length > 0) {
+        console.log("Package entrypoints to shrink into barrel exports:");
+        for (const line of formatTable(oversizedIndexes)) {
+          console.log(line);
+        }
+        console.log("");
       }
-      console.log("");
-    }
 
-    if (hardFailCandidates.length > 0) {
-      console.log("Future hard-fail candidates:");
-      for (const line of formatTable(hardFailCandidates)) {
-        console.log(line);
+      if (oversizedRendererComponents.length > 0) {
+        console.log("Desktop renderer components over budget:");
+        for (const line of formatTable(oversizedRendererComponents)) {
+          console.log(line);
+        }
+        console.log("");
       }
-      console.log("");
+
+      if (hardFailCandidates.length > 0) {
+        console.log("Future hard-fail candidates:");
+        for (const line of formatTable(hardFailCandidates)) {
+          console.log(line);
+        }
+        console.log("");
+      }
     }
+  } else {
+    console.log(
+      `Advisory sizes: ${oversizedFiles.length} source files ≥ ${budgets.generalWarn} lines, ${oversizedIndexes.length} package indexes ≥ ${budgets.indexWarn}, ${oversizedRendererComponents.length} renderer components ≥ ${budgets.rendererComponentWarn}, ${hardFailCandidates.length} files ≥ ${budgets.hardFail}. List them with \`pnpm structure:check --report\`.`,
+    );
   }
 
   const liveAssistantProblems = checkLiveAssistantStructure(rootDir);

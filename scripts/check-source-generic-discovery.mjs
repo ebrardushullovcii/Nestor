@@ -4,7 +4,9 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 
@@ -204,15 +206,6 @@ export function matchBrandedIdentifier(name) {
   return null;
 }
 
-function forEachDescendant(node, visit) {
-  const walk = (child) => {
-    if (visit(child)) {
-      ts.forEachChild(child, walk);
-    }
-  };
-  ts.forEachChild(node, walk);
-}
-
 function lineOf(sourceFile, position) {
   return sourceFile.getLineAndCharacterOfPosition(position).line + 1;
 }
@@ -224,86 +217,69 @@ function identifierNameOrNull(node) {
   return node.text ?? null;
 }
 
-const IDENTIFIER_KIND_LABELS = new Map([
-  [ts.SyntaxKind.FunctionDeclaration, "function"],
-  [ts.SyntaxKind.ClassDeclaration, "class"],
-  [ts.SyntaxKind.InterfaceDeclaration, "interface"],
-  [ts.SyntaxKind.TypeAliasDeclaration, "type alias"],
-  [ts.SyntaxKind.EnumDeclaration, "enum"],
-  [ts.SyntaxKind.EnumMember, "enum member"],
-  [ts.SyntaxKind.VariableDeclaration, "variable"],
-  [ts.SyntaxKind.Parameter, "parameter"],
-  [ts.SyntaxKind.MethodDeclaration, "method"],
-  [ts.SyntaxKind.MethodSignature, "method signature"],
-  [ts.SyntaxKind.GetAccessor, "get accessor"],
-  [ts.SyntaxKind.SetAccessor, "set accessor"],
-  [ts.SyntaxKind.PropertyDeclaration, "property"],
-  [ts.SyntaxKind.PropertySignature, "property"],
-  [ts.SyntaxKind.PropertyAssignment, "object key"],
-  [ts.SyntaxKind.ShorthandPropertyAssignment, "object key"],
-]);
+// A warm local scan only needs the version, not the compiler.
+let ts;
+let identifierKindLabels;
+let staticScalarKinds;
+function loadCompiler() {
+  if (ts) return;
+  ts = require("typescript");
+  identifierKindLabels = new Map([
+    [ts.SyntaxKind.FunctionDeclaration, "function"],
+    [ts.SyntaxKind.ClassDeclaration, "class"],
+    [ts.SyntaxKind.InterfaceDeclaration, "interface"],
+    [ts.SyntaxKind.TypeAliasDeclaration, "type alias"],
+    [ts.SyntaxKind.EnumDeclaration, "enum"],
+    [ts.SyntaxKind.EnumMember, "enum member"],
+    [ts.SyntaxKind.VariableDeclaration, "variable"],
+    [ts.SyntaxKind.Parameter, "parameter"],
+    [ts.SyntaxKind.MethodDeclaration, "method"],
+    [ts.SyntaxKind.MethodSignature, "method signature"],
+    [ts.SyntaxKind.GetAccessor, "get accessor"],
+    [ts.SyntaxKind.SetAccessor, "set accessor"],
+    [ts.SyntaxKind.PropertyDeclaration, "property"],
+    [ts.SyntaxKind.PropertySignature, "property"],
+    [ts.SyntaxKind.PropertyAssignment, "object key"],
+    [ts.SyntaxKind.ShorthandPropertyAssignment, "object key"],
+  ]);
 
-export function findBrandedIdentifiers(content) {
-  const sourceFile = ts.createSourceFile(
-    "scoped.ts",
-    content,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  const pinnedSpans = collectPinnedSpans(sourceFile);
-  const isInPinnedSpan = (position) =>
-    pinnedSpans.some((span) => position >= span.start && position <= span.end);
-
-  const findings = [];
-  forEachDescendant(sourceFile, (node) => {
-    const kindLabel = IDENTIFIER_KIND_LABELS.get(node.kind);
-    if (kindLabel === undefined) {
-      return true;
-    }
-    const name = identifierNameOrNull(node.name);
-    if (name === null) {
-      return true;
-    }
-    const brand = matchBrandedIdentifier(name);
-    if (brand === null) {
-      return true;
-    }
-    const start = node.getStart(sourceFile);
-    if (isInPinnedSpan(start)) {
-      return true;
-    }
-    findings.push({
-      line: lineOf(sourceFile, start),
-      rule: RULE_BRANDED_IDENTIFIER,
-      kind: kindLabel,
-      name,
-      brand,
-      context: resolveLiteralContext(node),
-      token: `${kindLabel}:${name}`,
-    });
-    return true;
-  });
-  return findings.sort(
-    (left, right) =>
-      left.line - right.line || left.name.localeCompare(right.name),
-  );
+  staticScalarKinds = new Set([
+    ts.SyntaxKind.StringLiteral,
+    ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+    ts.SyntaxKind.NumericLiteral,
+    ts.SyntaxKind.TrueKeyword,
+    ts.SyntaxKind.FalseKeyword,
+    ts.SyntaxKind.NullKeyword,
+  ]);
 }
 
-function collectPinnedSpans(sourceFile) {
-  const spans = [];
-  forEachDescendant(sourceFile, (node) => {
-    if (node.kind !== ts.SyntaxKind.VariableDeclaration) {
-      return true;
-    }
-    const name = identifierNameOrNull(node.name);
-    if (name === null || !PINNED_DECLARATIONS.has(name)) {
-      return true;
-    }
-    spans.push({ name, start: node.getStart(sourceFile), end: node.getEnd() });
-    return true;
+export function findBrandedIdentifiers(content) {
+  return scanFile(content, true, false).identifiers;
+}
+
+function collectIdentifiers(node, sourceFile, findings) {
+  const kindLabel = identifierKindLabels.get(node.kind);
+  if (kindLabel === undefined) {
+    return;
+  }
+  const name = identifierNameOrNull(node.name);
+  if (name === null) {
+    return;
+  }
+  const brand = matchBrandedIdentifier(name);
+  if (brand === null) {
+    return;
+  }
+  const start = node.getStart(sourceFile);
+  findings.push({
+    line: lineOf(sourceFile, start),
+    rule: RULE_BRANDED_IDENTIFIER,
+    kind: kindLabel,
+    name,
+    brand,
+    context: resolveLiteralContext(node),
+    token: `${kindLabel}:${name}`,
   });
-  return spans;
 }
 
 function resolveLiteralContext(node) {
@@ -384,76 +360,52 @@ function foldedStringTextOrNull(node) {
 }
 
 export function findUnpinnedProviderLiterals(content) {
-  const sourceFile = ts.createSourceFile(
-    "scoped.ts",
-    content,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  const pinnedSpans = collectPinnedSpans(sourceFile);
-  const isInPinnedSpan = (position) =>
-    pinnedSpans.some((span) => position >= span.start && position <= span.end);
+  return scanFile(content, true, false).literals;
+}
 
-  const findings = [];
-  forEachDescendant(sourceFile, (node) => {
-    // Type-level string literal unions are out of scope.
-    if (node.kind === ts.SyntaxKind.LiteralType) {
-      return false;
+function collectLiterals(node, sourceFile, findings) {
+  if (
+    node.kind === ts.SyntaxKind.BinaryExpression &&
+    node.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const folded = foldedStringTextOrNull(node);
+    const rule = folded === null ? null : literalRuleForText(folded);
+    if (rule !== null) {
+      const start = node.getStart(sourceFile);
+      findings.push({
+        line: lineOf(sourceFile, start),
+        rule,
+        context: resolveLiteralContext(node),
+        token: folded,
+      });
     }
-    if (
-      node.kind === ts.SyntaxKind.BinaryExpression &&
-      node.operatorToken.kind === ts.SyntaxKind.PlusToken
-    ) {
-      const folded = foldedStringTextOrNull(node);
-      const rule = folded === null ? null : literalRuleForText(folded);
-      if (rule !== null) {
-        const start = node.getStart(sourceFile);
-        if (!isInPinnedSpan(start)) {
-          findings.push({
-            line: lineOf(sourceFile, start),
-            rule,
-            context: resolveLiteralContext(node),
-            token: folded,
-          });
-        }
-      }
-      return true;
-    }
-    const literalKinds = [
-      ts.SyntaxKind.StringLiteral,
-      ts.SyntaxKind.NoSubstitutionTemplateLiteral,
-      ts.SyntaxKind.TemplateHead,
-      ts.SyntaxKind.TemplateMiddle,
-      ts.SyntaxKind.TemplateTail,
-    ];
-    if (!literalKinds.includes(node.kind)) {
-      return true;
-    }
-    if (isModuleSpecifierLiteral(node)) {
-      return true;
-    }
-    const text = node.text ?? "";
-    const rule = literalRuleForText(text);
-    if (rule === null) {
-      return true;
-    }
-    const start = node.getStart(sourceFile);
-    if (isInPinnedSpan(start)) {
-      return true;
-    }
-    findings.push({
-      line: lineOf(sourceFile, start),
-      rule,
-      context: resolveLiteralContext(node),
-      token: text,
-    });
-    return true;
+    return;
+  }
+  const literalKinds = [
+    ts.SyntaxKind.StringLiteral,
+    ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+    ts.SyntaxKind.TemplateHead,
+    ts.SyntaxKind.TemplateMiddle,
+    ts.SyntaxKind.TemplateTail,
+  ];
+  if (!literalKinds.includes(node.kind)) {
+    return;
+  }
+  if (isModuleSpecifierLiteral(node)) {
+    return;
+  }
+  const text = node.text ?? "";
+  const rule = literalRuleForText(text);
+  if (rule === null) {
+    return;
+  }
+  const start = node.getStart(sourceFile);
+  findings.push({
+    line: lineOf(sourceFile, start),
+    rule,
+    context: resolveLiteralContext(node),
+    token: text,
   });
-  return findings.sort(
-    (left, right) =>
-      left.line - right.line || left.token.localeCompare(right.token),
-  );
 }
 
 // Pinned symbols that must stay pure data tables: a const array of plain
@@ -462,15 +414,6 @@ export function findUnpinnedProviderLiterals(content) {
 // else defeats the point of pinning, so structural misuse fails the gate
 // instead of being ratcheted as debt.
 export const STRICT_STATIC_DATA_TABLES = new Set(["ATS_PROVIDER_HOST_RULES"]);
-
-const STATIC_SCALAR_KINDS = new Set([
-  ts.SyntaxKind.StringLiteral,
-  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
-  ts.SyntaxKind.NumericLiteral,
-  ts.SyntaxKind.TrueKeyword,
-  ts.SyntaxKind.FalseKeyword,
-  ts.SyntaxKind.NullKeyword,
-]);
 
 function strictStaticValueReason(node, role) {
   if (!node) {
@@ -485,7 +428,7 @@ function strictStaticValueReason(node, role) {
   ) {
     return strictStaticValueReason(node.expression, role);
   }
-  if (STATIC_SCALAR_KINDS.has(node.kind)) {
+  if (staticScalarKinds.has(node.kind)) {
     return null;
   }
   if (node.kind === ts.SyntaxKind.ArrayLiteralExpression) {
@@ -541,52 +484,38 @@ function strictStaticValueReason(node, role) {
 }
 
 export function findStrictStaticTableMisuses(content) {
-  const sourceFile = ts.createSourceFile(
-    "scoped.ts",
-    content,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  const misuses = [];
-  forEachDescendant(sourceFile, (node) => {
-    if (node.kind !== ts.SyntaxKind.VariableDeclaration) {
-      return true;
-    }
-    const name = identifierNameOrNull(node.name);
-    if (name === null || !STRICT_STATIC_DATA_TABLES.has(name)) {
-      return true;
-    }
-    const line = lineOf(sourceFile, node.getStart(sourceFile));
-    const push = (reason) => misuses.push({ name, line, reason });
-    const declarationList = node.parent;
-    if (
-      !declarationList ||
-      declarationList.kind !== ts.SyntaxKind.VariableDeclarationList ||
-      (declarationList.flags & ts.NodeFlags.Const) === 0
-    ) {
-      push(`${name} must stay a const binding`);
-    }
-    if (!node.initializer) {
-      push(`${name} must have an inline static array initializer`);
-      return true;
-    }
-    let valueReason = strictStaticValueReason(node.initializer, name);
-    if (
-      valueReason === null &&
-      node.initializer.kind !== ts.SyntaxKind.ArrayLiteralExpression
-    ) {
-      valueReason = `${name} must be an array literal of static rows`;
-    }
-    if (valueReason !== null) {
-      push(valueReason);
-    }
-    return true;
-  });
-  return misuses.sort(
-    (left, right) =>
-      left.line - right.line || left.reason.localeCompare(right.reason),
-  );
+  return scanFile(content, true, false).misuses;
+}
+
+function collectMisuses(node, sourceFile, misuses) {
+  const name = identifierNameOrNull(node.name);
+  if (name === null || !STRICT_STATIC_DATA_TABLES.has(name)) {
+    return;
+  }
+  const line = lineOf(sourceFile, node.getStart(sourceFile));
+  const push = (reason) => misuses.push({ name, line, reason });
+  const declarationList = node.parent;
+  if (
+    !declarationList ||
+    declarationList.kind !== ts.SyntaxKind.VariableDeclarationList ||
+    (declarationList.flags & ts.NodeFlags.Const) === 0
+  ) {
+    push(`${name} must stay a const binding`);
+  }
+  if (!node.initializer) {
+    push(`${name} must have an inline static array initializer`);
+    return;
+  }
+  let valueReason = strictStaticValueReason(node.initializer, name);
+  if (
+    valueReason === null &&
+    node.initializer.kind !== ts.SyntaxKind.ArrayLiteralExpression
+  ) {
+    valueReason = `${name} must be an array literal of static rows`;
+  }
+  if (valueReason !== null) {
+    push(valueReason);
+  }
 }
 
 export function hashFindingToken(rule, token) {
@@ -665,65 +594,57 @@ export function isExportedSubpath(exportKeys, subpath) {
 }
 
 export function scanImportEdges(content) {
-  const sourceFile = ts.createSourceFile(
-    "imports.ts",
-    content,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  const edges = [];
-  forEachDescendant(sourceFile, (node) => {
-    if (
-      node.kind === ts.SyntaxKind.ImportDeclaration ||
-      node.kind === ts.SyntaxKind.ExportDeclaration
-    ) {
-      const specifier = identifierOrString(node.moduleSpecifier);
-      if (specifier !== null) {
-        edges.push({
-          specifier,
-          line: lineOf(sourceFile, node.getStart(sourceFile)),
-          kind:
-            node.kind === ts.SyntaxKind.ImportDeclaration
-              ? "import"
-              : "re-export",
-        });
-      }
-      return true;
+  return scanFile(content, false, true).edges;
+}
+
+function collectEdges(node, sourceFile, edges) {
+  if (
+    node.kind === ts.SyntaxKind.ImportDeclaration ||
+    node.kind === ts.SyntaxKind.ExportDeclaration
+  ) {
+    const specifier = identifierOrString(node.moduleSpecifier);
+    if (specifier !== null) {
+      edges.push({
+        specifier,
+        line: lineOf(sourceFile, node.getStart(sourceFile)),
+        kind:
+          node.kind === ts.SyntaxKind.ImportDeclaration
+            ? "import"
+            : "re-export",
+      });
     }
-    if (node.kind === ts.SyntaxKind.ExternalModuleReference) {
-      const specifier = identifierOrString(node.moduleSpecifier);
-      if (specifier !== null) {
-        edges.push({
-          specifier,
-          line: lineOf(sourceFile, node.getStart(sourceFile)),
-          kind: "import-equals",
-        });
-      }
-      return true;
+    return;
+  }
+  if (node.kind === ts.SyntaxKind.ExternalModuleReference) {
+    const specifier = identifierOrString(node.moduleSpecifier);
+    if (specifier !== null) {
+      edges.push({
+        specifier,
+        line: lineOf(sourceFile, node.getStart(sourceFile)),
+        kind: "import-equals",
+      });
     }
-    if (node.kind === ts.SyntaxKind.CallExpression) {
-      const isDynamicImport =
-        node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const isRequireCall =
-        node.expression.kind === ts.SyntaxKind.Identifier &&
-        node.expression.text === "require";
-      if (!isDynamicImport && !isRequireCall) {
-        return true;
-      }
-      const argument = node.arguments[0];
-      if (argument && argument.kind === ts.SyntaxKind.StringLiteral) {
-        edges.push({
-          specifier: argument.text,
-          line: lineOf(sourceFile, node.getStart(sourceFile)),
-          kind: isDynamicImport ? "dynamic-import" : "require",
-        });
-      }
-      return true;
+    return;
+  }
+  if (node.kind === ts.SyntaxKind.CallExpression) {
+    const isDynamicImport =
+      node.expression.kind === ts.SyntaxKind.ImportKeyword;
+    const isRequireCall =
+      node.expression.kind === ts.SyntaxKind.Identifier &&
+      node.expression.text === "require";
+    if (!isDynamicImport && !isRequireCall) {
+      return;
     }
-    return true;
-  });
-  return edges;
+    const argument = node.arguments[0];
+    if (argument && argument.kind === ts.SyntaxKind.StringLiteral) {
+      edges.push({
+        specifier: argument.text,
+        line: lineOf(sourceFile, node.getStart(sourceFile)),
+        kind: isDynamicImport ? "dynamic-import" : "require",
+      });
+    }
+    return;
+  }
 }
 
 function identifierOrString(node) {
@@ -731,6 +652,44 @@ function identifierOrString(node) {
     return node.text ?? null;
   }
   return null;
+}
+
+// One parse and one traversal. Pinned tables exempt only identifiers and
+// literals. Imports and the table's own structure still need checking.
+function scanFile(content, checkSource, checkImports) {
+  loadCompiler();
+  const sourceFile = ts.createSourceFile(
+    "scoped.ts",
+    content,
+    ts.ScriptTarget.Latest,
+    checkSource,
+    ts.ScriptKind.TS,
+  );
+  const identifiers = [];
+  const literals = [];
+  const misuses = [];
+  const edges = [];
+
+  function visit(node, pinned, literalType) {
+    if (checkImports) collectEdges(node, sourceFile, edges);
+    if (checkSource) {
+      if (ts.isVariableDeclaration(node)) {
+        collectMisuses(node, sourceFile, misuses);
+        pinned ||= PINNED_DECLARATIONS.has(identifierNameOrNull(node.name));
+      }
+      if (!pinned) {
+        collectIdentifiers(node, sourceFile, identifiers);
+        literalType ||= ts.isLiteralTypeNode(node);
+        if (!literalType) collectLiterals(node, sourceFile, literals);
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, pinned, literalType));
+  }
+  visit(sourceFile, false, false);
+  identifiers.sort((a, b) => a.line - b.line || a.name.localeCompare(b.name));
+  literals.sort((a, b) => a.line - b.line || a.token.localeCompare(b.token));
+  misuses.sort((a, b) => a.line - b.line || a.reason.localeCompare(b.reason));
+  return { identifiers, literals, misuses, edges };
 }
 
 export function evaluateImportEdges(
@@ -802,8 +761,7 @@ function listGitFiles(args) {
       cwd: rootDir,
       encoding: "utf8",
     })
-      .split(/\r?\n/)
-      .map((entry) => entry.trim())
+      .split("\0")
       .filter(Boolean);
   } catch (error) {
     throw new Error(
@@ -815,10 +773,15 @@ function listGitFiles(args) {
 
 function listCandidateFiles() {
   return [
-    ...new Set([
-      ...listGitFiles(["ls-files"]),
-      ...listGitFiles(["ls-files", "--others", "--exclude-standard"]),
-    ]),
+    ...new Set(
+      listGitFiles([
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+      ]),
+    ),
   ];
 }
 
@@ -903,6 +866,85 @@ function formatFindingLine(finding) {
   return `${finding.file}:${finding.line} ${finding.rule} "${finding.token}" in ${finding.context} (${finding.reason})`;
 }
 
+const cachePath = path.join(
+  rootDir,
+  "node_modules/.cache/source-generic/scan-cache.json",
+);
+const digest = (text) => createHash("sha256").update(text).digest("hex");
+
+async function loadCache(key) {
+  try {
+    const { checksum, entries } = JSON.parse(
+      await fs.readFile(cachePath, "utf8"),
+    );
+    if (checksum === digest(key + JSON.stringify(entries))) return entries;
+  } catch {
+    // Missing or damaged cache. Recompute from source.
+  }
+  return {};
+}
+
+async function saveCache(key, entries) {
+  const temp = cachePath + "." + process.pid + ".tmp";
+  try {
+    await fs.mkdir(path.dirname(cachePath), { recursive: true });
+    const checksum = digest(key + JSON.stringify(entries));
+    await fs.writeFile(temp, JSON.stringify({ checksum, entries }));
+    await fs.rename(temp, cachePath);
+  } catch {
+    // The cache is optional, including in read-only worktrees.
+    await fs.rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+// Only cache facts local to a file. Reevaluate the current exports and
+// baseline every run, even when no source file changed.
+async function scanCandidates(files) {
+  const useCache = !process.env.CI && process.env.NESTOR_NO_TOOL_CACHE !== "1";
+  const key = useCache
+    ? digest(await fs.readFile(import.meta.filename)) +
+      require("typescript/package.json").version
+    : null;
+  const previous = useCache ? await loadCache(key) : {};
+  const entries = {};
+  let changed = false;
+  const targets = files.filter(
+    (file) => shouldScanSourceFile(file) || shouldScanImportsForFile(file),
+  );
+  const batchSize = 32;
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const batch = targets.slice(i, i + batchSize);
+    const contents = await Promise.all(
+      batch.map((file) => readScopedFile(rootDir, file)),
+    );
+    for (const [index, file] of batch.entries()) {
+      const content = contents[index];
+      if (content === null) continue;
+      const hash = digest(content);
+      if (previous[file]?.hash === hash) {
+        entries[file] = previous[file];
+      } else {
+        changed = true;
+        entries[file] = {
+          hash,
+          ...scanFile(
+            content,
+            shouldScanSourceFile(file),
+            shouldScanImportsForFile(file),
+          ),
+        };
+      }
+    }
+  }
+  if (
+    useCache &&
+    (changed || Object.keys(previous).length !== Object.keys(entries).length)
+  ) {
+    await saveCache(key, entries);
+  }
+  return entries;
+}
+
 async function main() {
   const baselineRelativePath = "scripts/source-generic-baseline.json";
   const baselineContent = await readScopedFile(rootDir, baselineRelativePath);
@@ -917,22 +959,23 @@ async function main() {
   const candidateFiles = listCandidateFiles();
   const exportSubpathIndex = await loadExportSubpathIndex(candidateFiles);
 
+  const records = await scanCandidates(candidateFiles);
   const ratchetedOccurrences = [];
   const pinnedStructureFailures = [];
 
   for (const relativePath of candidateFiles.filter(shouldScanSourceFile)) {
-    const content = await readScopedFile(rootDir, relativePath);
-    if (content === null) {
+    const record = records[relativePath];
+    if (!record) {
       continue;
     }
 
-    for (const misuse of findStrictStaticTableMisuses(content)) {
+    for (const misuse of record.misuses) {
       pinnedStructureFailures.push(
         `${relativePath}:${misuse.line} ${misuse.reason}`,
       );
     }
 
-    for (const identifier of findBrandedIdentifiers(content)) {
+    for (const identifier of record.identifiers) {
       ratchetedOccurrences.push({
         rule: identifier.rule,
         file: relativePath,
@@ -943,7 +986,7 @@ async function main() {
       });
     }
 
-    for (const literal of findUnpinnedProviderLiterals(content)) {
+    for (const literal of record.literals) {
       ratchetedOccurrences.push({
         rule: literal.rule,
         file: relativePath,
@@ -959,12 +1002,12 @@ async function main() {
   const directionFindings = [];
 
   for (const relativePath of candidateFiles.filter(shouldScanImportsForFile)) {
-    const content = await readScopedFile(rootDir, relativePath);
-    if (content === null) {
+    const record = records[relativePath];
+    if (!record) {
       continue;
     }
     const importerPackage = packageNameForPath(relativePath);
-    const edges = scanImportEdges(content);
+    const edges = record.edges;
     const result = evaluateImportEdges(
       edges,
       importerPackage,
