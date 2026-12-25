@@ -38,8 +38,14 @@ const needs = (size: number) => ({
 const BETWEEN = 8;
 /** The least there always is of the answers: two lines, or a large one, and the sign below. */
 const ANSWERS = 80;
-/** An answer that is still growing: its question in one line, and four of its own. */
-const GROWING = 144;
+/** An answer that is still growing: its question's label, and four lines of its own. */
+const GROWING = 124;
+/** One or two lines of that question. Opened, it doesn't push what waits away. */
+const askedLines = (answer: HTMLElement) =>
+  Math.min(
+    40,
+    answer.querySelector<HTMLElement>("[data-words]")?.offsetHeight ?? 20,
+  );
 
 /** What is above the question: the newest answer, only older questions, or nothing. */
 type Above = HTMLElement | "questions" | null;
@@ -66,7 +72,13 @@ function share(both: number, above: Above, size = 1): Share {
   // Once it is written, its quiet buttons may be out of view.
   const spare = above.dataset.turnStatus === "done" ? NEAR : 0;
   const free = both - above.offsetHeight + spare;
-  return { most, free, kept: both - GROWING, under: true, size };
+  return {
+    most,
+    free,
+    kept: both - GROWING - askedLines(above),
+    under: true,
+    size,
+  };
 }
 const same = (a: Share, b: Share) =>
   a.most === b.most &&

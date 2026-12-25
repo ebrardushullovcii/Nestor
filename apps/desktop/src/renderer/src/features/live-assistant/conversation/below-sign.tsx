@@ -31,6 +31,18 @@ function Asked({ turn }: { turn: LiveTurn }) {
   return text ? `: ${added ? "… " + added : text}` : null;
 }
 
+/** The answer broke off, and what says so is out of view. */
+const CUT: Partial<Record<LiveTurn["status"], string>> = {
+  cancelled: "Stopped",
+  failed: "Not finished",
+};
+
+/** What there is below of the answer they read. */
+function RestOf({ answer: { status, quiet } }: { answer: LiveTurn }) {
+  if (status === "streaming" && !quiet) return <Writing />;
+  return CUT[status] ?? "More";
+}
+
 /** Most AIs decide sooner, and then nothing changes on screen. */
 const SLOW_MS = 1500;
 
@@ -78,11 +90,10 @@ export function BelowSign(
         <Writing says="Thinking…" />
       </div>
     ) : null;
-  const writing = newest?.status === "streaming" && !newest.quiet;
   return (
     <HintTip content="Read on">
       <Sign variant="secondary" onClick={() => readOn(props.list.current)}>
-        {writing ? <Writing /> : "More"}
+        {newest ? <RestOf answer={newest} /> : "More"}
         <ArrowDown />
       </Sign>
     </HintTip>
