@@ -14,56 +14,127 @@ concurrency:
 permissions:
   contents: read
 
-jobs:
-  checks:
-    name: Lint and typecheck
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.8.0
-          run_install: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: "pnpm"
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm source-generic:check
-      - run: pnpm structure:check
-      - run: pnpm knip
-      - run: pnpm lint
-      - run: pnpm typecheck
+# These checks never launch Electron or a Playwright browser.
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+  TURBO_TELEMETRY_DISABLED: "1"
 
-  tests:
-    name: Tests
-    # The app ships on Windows, and some tests only hold there.
-    runs-on: windows-latest
+jobs:
+  static:
+    name: Repository checks
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          # Includes both parents of GitHub's pull request merge commit.
+          fetch-depth: 2
+      - uses: ./.github/actions/setup
+      - run: pnpm source-generic:check
+      - run: pnpm structure:check
+        env:
+          STRUCTURE_CHECK_BASE_REF: HEAD^1
+      - run: pnpm knip
+      - run: node --test scripts/ci-workflow.test.mjs
+
+  checks:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Lint (packages)
+            task: lint
+            filter: "!@nestor/desktop"
+          - name: Lint (desktop core)
+            task: lint:core
+            filter: "@nestor/desktop"
+          - name: Lint (desktop renderer)
+            task: lint:renderer
+            filter: "@nestor/desktop"
+          - name: Typecheck (packages)
+            task: typecheck
+            filter: "!@nestor/desktop"
+          - name: Typecheck (desktop)
+            task: typecheck
+            filter: "@nestor/desktop"
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      CACHE_PREFIX: turbo-linux-${{ matrix.name }}-
+      CACHE_PATHS: |
+        .turbo/cache
+        apps/desktop/node_modules/.cache/tsbuildinfo
+        packages/*/node_modules/.cache/tsbuildinfo
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Restore compiler state after installation creates node_modules.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: results
+        with:
+          path: ${{ env.CACHE_PATHS }}
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CACHE_PREFIX }}
+      - name: Run workspace check
+        env:
+          TASK: ${{ matrix.task }}
+          FILTER: ${{ matrix.filter }}
+        run: pnpm exec turbo run "$TASK" --filter="$FILTER" --concurrency=4
+      - name: Prune Turbo entries older than seven days
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.results.outputs.cache-hit != 'true'
+        run: find .turbo/cache -type f -mmin +10080 -delete
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.results.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.CACHE_PATHS }}
+          key: ${{ steps.results.outputs.cache-primary-key }}
+
+  tests:
+    name: Vitest (Windows ${{ matrix.shard }}/${{ strategy.job-total }})
+    # Keep the entire suite on Windows, including the platform-specific tests.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
       - run: git config --global core.longpaths true
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          version: 10.8.0
-          run_install: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: "pnpm"
-      - run: pnpm install --frozen-lockfile
-      # pnpm can restore electron from its store without running the binary download.
-      - run: pnpm rebuild electron
-      - name: Create the temp root the script tests expect
-        run: New-Item -ItemType Directory -Force (Join-Path (Split-Path -Qualifier $PWD) 'tmp') | Out-Null
-      # Correctness tests allow slow disks and retry one transient failure.
+          persist-credentials: false
+      - uses: ./.github/actions/setup
       - name: Vitest suites
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: >-
-          pnpm exec vitest run --maxWorkers=2 --minWorkers=2
+          pnpm exec vitest run --shard="$SHARD" --maxWorkers=2 --minWorkers=2
           --testTimeout=30000 --hookTimeout=30000 --retry=1
+
+  script-tests:
+    name: Script tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          save-store: "true"
       - name: Node script and harness tests
         shell: bash
         run: >-
