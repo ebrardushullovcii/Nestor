@@ -22,7 +22,6 @@ import { PassedQuestion, withPassed } from "./passed-question";
 import { TurnCard } from "./turn-card";
 import { useFollowNewest } from "./follow-newest";
 import { useShownTurns } from "./shown-turns";
-import { SkippedQuestion } from "./skipped-question";
 import { QuestionRail } from "./question-rail";
 import { CallNotices } from "./call-notices";
 import { useWaiting, WaitingQuestions } from "./waiting-questions";
@@ -127,7 +126,7 @@ export function AnswerChat(props: {
 }) {
   const mode = useLiveValue((view) => view.settings.questions.mode);
   const shown = useShownTurns();
-  const { inUse, waits, passed, skipped, empty, alone } = useWaiting(shown);
+  const { inUse, waits, passed, empty, alone } = useWaiting(shown);
   const ending = !!useLiveValue((view) => view.ending);
   const list = useRef<HTMLDivElement>(null);
   const waiting = useRef<HTMLDivElement>(null);
@@ -168,9 +167,6 @@ export function AnswerChat(props: {
           waits={waits}
           inUse={inUse}
         />
-        {skipped && !ending ? (
-          <SkippedQuestion key={skipped.id} question={skipped} />
-        ) : null}
         <Composer />
       </fieldset>
     </>

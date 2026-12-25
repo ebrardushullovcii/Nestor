@@ -62,6 +62,15 @@ const newestFirst = (next: LiveSuggestion, others: readonly LiveSuggestion[]) =>
     .toSorted((a, b) => b.heardAt.localeCompare(a.heardAt))
     .slice(0, MAX_PASSED);
 
+/** `place`: among those that wait, the newest first. */
+type Over = (entry: LiveSuggestion, place: number) => boolean;
+function leftBehind(entries: readonly LiveSuggestion[], over: Over) {
+  let place = 0;
+  return entries.map((entry) =>
+    !entry.passed && over(entry, place++) ? { ...entry, passed: true } : entry,
+  );
+}
+
 /** Preserve the card identity and any open editor when a question grows. */
 export function createSuggestions(
   services: LiveServices,
@@ -69,6 +78,10 @@ export function createSuggestions(
   changed: () => void,
 ) {
   let entries: readonly LiveSuggestion[] = [];
+  /** When they asked the newest one that got a card or an answer. */
+  let newest = "";
+  const asked = ({ heardAt }: Pick<LiveSuggestion, "heardAt">) =>
+    void (newest = heardAt > newest ? heardAt : newest);
   const publish = (next: readonly LiveSuggestion[]) => {
     entries = next;
     changed();
@@ -81,13 +94,8 @@ export function createSuggestions(
   const find = (id?: string) =>
     id ? entries.find((entry) => entry.id === id) : waiting()[0];
   /** Moves the questions the call has left behind out of the way. */
-  function pass(over: (entry: LiveSuggestion, place: number) => boolean) {
-    let place = 0;
-    const next = entries.map((entry) =>
-      !entry.passed && over(entry, place++)
-        ? { ...entry, passed: true }
-        : entry,
-    );
+  function pass(over: Over) {
+    const next = leftBehind(entries, over);
     if (next.some((entry, index) => entry !== entries[index])) publish(next);
   }
   const old = (entry: LiveSuggestion) => isLate(services, entry, OLD_MS);
@@ -96,6 +104,7 @@ export function createSuggestions(
     list: () => entries,
     waiting,
     find,
+    overtaken: ({ heardAt }: Pick<Utterance, "heardAt">) => heardAt < newest,
     /** The whole question that has these words, also one the call left behind. */
     holding: (text: string) =>
       entries.find((entry) => entry.text.includes(text))?.text,
@@ -109,6 +118,7 @@ export function createSuggestions(
     ) {
       const id = replace && !find(replace)?.passed ? replace : services.newId();
       const late = lateness(services, utterance);
+      asked(utterance);
       const next = { ...utterance, ...late, ...flags, id };
       publish(newestFirst(next, without(entries, next, replace)));
       pass(
@@ -134,6 +144,7 @@ export function createSuggestions(
     /** Answering a newer question leaves the ones before it behind. */
     passBefore({ heardAt }: Pick<LiveSuggestion, "heardAt">) {
       const over = (entry: LiveSuggestion) => entry.heardAt < heardAt;
+      asked({ heardAt });
       keep((entry) => !(entry.skipped && over(entry)));
       pass(over);
     },

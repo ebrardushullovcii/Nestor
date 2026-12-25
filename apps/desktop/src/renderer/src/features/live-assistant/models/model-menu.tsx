@@ -109,7 +109,8 @@ function Trigger(props: {
           type="button"
           size="xs"
           variant="ghost"
-          className="-ml-1 max-w-52 min-w-0 shrink gap-1 px-1 text-xs font-medium text-foreground-soft [&>span]:min-w-0"
+          // Its name gives way to a question that was left out, beside it.
+          className="-ml-1 max-w-52 min-w-10 shrink-[99] gap-1 px-1 text-xs font-medium text-foreground-soft [&>span]:min-w-0"
         >
           {props.note ? (
             <TriangleAlert
@@ -119,7 +120,7 @@ function Trigger(props: {
           ) : null}
           <span className="truncate">{props.label}</span>
           {effort ? (
-            <span className="shrink-0 font-normal text-muted-foreground">
+            <span className="shrink-0 font-normal text-muted-foreground group-has-data-left-out/under:@max-[28rem]:hidden">
               {effort.label}
             </span>
           ) : null}

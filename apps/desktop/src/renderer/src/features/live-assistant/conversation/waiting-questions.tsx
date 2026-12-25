@@ -85,7 +85,6 @@ export function useWaiting(shown: ReturnType<typeof useShownTurns>) {
     inUse,
     waits,
     passed,
-    skipped: suggestions?.find((entry) => entry.skipped),
     empty: !above && !asked,
     alone: !above && asked,
   };

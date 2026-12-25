@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import type { LiveSuggestion, LiveTurn } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
@@ -25,11 +24,7 @@ export function withPassed(
 }
 
 /** One quiet line for a question the call moved past. It can still be answered. */
-export function PassedQuestion(props: {
-  question: LiveSuggestion;
-  aside?: ReactNode;
-}) {
-  const { question, aside } = props;
+export function PassedQuestion({ question }: { question: LiveSuggestion }) {
   const { attempt, problem } = useAttempt();
   const { id, text } = question;
   const added = useAddedWords(question, question.heardAt);
@@ -54,7 +49,6 @@ export function PassedQuestion(props: {
         >
           Answer
         </Button>
-        {aside}
       </div>
       <Problem text={problem} />
     </div>

@@ -14,6 +14,7 @@ import { AnswerContext } from "./answer-context";
 import { canAnswer } from "../settings/answer-route";
 import { useLiveValue } from "../state/live-store";
 import { SendButton } from "./send-button";
+import { SkippedQuestion } from "./skipped-question";
 import { isAnswering, stopsAbove } from "./shown-turns";
 import { ModelSwitch } from "../models/model-switch";
 import {
@@ -59,7 +60,7 @@ function useQuestion() {
   // What is missing stands above the answers; the words stay until it is there.
   const ready = useLiveValue(canAnswer);
 
-  const run = (action: () => Promise<void>) => {
+  const run = (action: () => Promise<unknown>) => {
     setFailure("");
     action().catch((reason: unknown) => setFailure(failureText(reason)));
   };
@@ -194,9 +195,10 @@ export function AskBox() {
           />
         </InputGroupAddon>
       </InputGroup>
-      <div className="@container flex min-w-0 items-center gap-1">
+      <div className="group/under @container flex min-w-0 items-center gap-1">
         <AttachedSummary attached={attached} onRemove={remove} />
         <ModelSwitch />
+        <SkippedQuestion run={draft.run} />
         <AnswerContext />
       </div>
     </form>

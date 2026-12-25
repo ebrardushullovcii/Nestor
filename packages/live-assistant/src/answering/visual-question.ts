@@ -49,8 +49,10 @@ export function visualQuestion(
     return id;
   }
   /** The AI says nothing to it. A quiet line shows that, for when the person thinks otherwise. */
-  const skipped = (q: Question) =>
-    void card(q, undefined, { passed: true, skipped: true });
+  function skipped(q: Question) {
+    if (!suggestions.overtaken(q))
+      card(q, undefined, { passed: true, skipped: true });
+  }
   /** Not while a picture the person asked for is on its way. Typing changes nothing. */
   const automatic = () => mode() === "automatic" && awake() && !priority.busy();
   const auto = autoAnswer(services, {
