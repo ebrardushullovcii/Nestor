@@ -7,6 +7,7 @@ import {
   SubmissionIdempotencyRecordSchema,
   SubmissionOutcomeRecordSchema,
   SubmissionPreflightRecordSchema,
+  jobStageValues,
   submissionExecutionGrantStatusValues,
   submissionIdempotencyStatusValues,
 } from "@nestor/contracts";
@@ -166,37 +167,196 @@ export const SEND_GUARDS_SCHEMA =
 export type SendGuards = ApplicationAuthorityRepository &
   ApplicationAnswerSnapshotRepository;
 
+const DEFAULT_MAX_VALIDATED_ENTRIES_PER_COLLECTION = 4_096;
+const DEFAULT_MAX_VALIDATED_BYTES_PER_COLLECTION = 16 * 1024 * 1024;
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
+    return value;
+  }
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      deepFreeze(value[index]);
+    }
+  } else {
+    for (const property of Object.values(value)) {
+      deepFreeze(property);
+    }
+  }
+  return value;
+}
+
+function utf16Bytes(value: string): number {
+  return value.length * 2;
+}
+
+function entryBytes(id: string, raw: string, canonical?: string): number {
+  return (
+    utf16Bytes(id) +
+    utf16Bytes(raw) +
+    (canonical !== undefined && canonical !== raw ? utf16Bytes(canonical) : 0)
+  );
+}
+
+function isResetChange(change: {
+  cause: string;
+  ids: readonly number[] | null;
+  stages: readonly string[];
+}): boolean {
+  return (
+    change.cause === "application" &&
+    change.ids === null &&
+    jobStageValues.every((stage) => change.stages.includes(stage))
+  );
+}
+
+function normalizeBudget(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.floor(value));
+}
+
 /**
  * The send guards over the job store. Each collection is read when the
  * guard first asks for it, every row checked against its schema, so a
  * changed or damaged row stops the guard instead of passing it. A change
  * runs in one immediate transaction and writes only the rows it changed.
  */
-export function createSendGuards(store: JobStore): SendGuards {
+export function createSendGuards(
+  store: JobStore,
+  options?: {
+    /** Maximum cached validated records per collection. */
+    maxEntriesPerCollection?: number;
+    /** Maximum estimated UTF-16 bytes cached per collection. */
+    maxBytesPerCollection?: number;
+  },
+): SendGuards {
   const { sql } = store;
+  const maxEntries = normalizeBudget(
+    options?.maxEntriesPerCollection,
+    DEFAULT_MAX_VALIDATED_ENTRIES_PER_COLLECTION,
+  );
+  const maxBytes = normalizeBudget(
+    options?.maxBytesPerCollection,
+    DEFAULT_MAX_VALIDATED_BYTES_PER_COLLECTION,
+  );
 
   // Cache validation only. The live query still determines membership, order
   // and malformed/duplicate scope errors, including after a rollback.
-  type Validated<K extends Collection> = {
+  type ValidatedRow = Row<Collection>;
+  type ValidatedEntry = {
     raw: string;
-    value: Row<K>;
+    value: ValidatedRow;
     canonical?: string;
+    bytes: number;
   };
-  const validated: { [K in Collection]: Map<string, Validated<K>> } = {
-    applicationAuthorityEnvelopes: new Map(),
-    submissionPreflights: new Map(),
-    submissionExecutionGrants: new Map(),
-    submissionIdempotencyRecords: new Map(),
-    submissionArmedMarkers: new Map(),
-    submissionOutcomeRecords: new Map(),
-    applicationAnswerSnapshots: new Map(),
+  type CollectionCache = {
+    entries: Map<string, ValidatedEntry>;
+    bytes: number;
   };
+  const validated: Record<Collection, CollectionCache> = {
+    applicationAuthorityEnvelopes: { entries: new Map(), bytes: 0 },
+    submissionPreflights: { entries: new Map(), bytes: 0 },
+    submissionExecutionGrants: { entries: new Map(), bytes: 0 },
+    submissionIdempotencyRecords: { entries: new Map(), bytes: 0 },
+    submissionArmedMarkers: { entries: new Map(), bytes: 0 },
+    submissionOutcomeRecords: { entries: new Map(), bytes: 0 },
+    applicationAnswerSnapshots: { entries: new Map(), bytes: 0 },
+  };
+
+  function deleteEntry(cache: CollectionCache, id: string): void {
+    const existing = cache.entries.get(id);
+    if (!existing) return;
+    cache.entries.delete(id);
+    cache.bytes -= existing.bytes;
+  }
+
+  function clearCache(cache: CollectionCache): void {
+    cache.entries.clear();
+    cache.bytes = 0;
+  }
+
+  function clearAllCaches(caches: Record<Collection, CollectionCache>): void {
+    for (const key of Object.keys(caches) as Collection[]) {
+      clearCache(caches[key]);
+    }
+  }
+
+  function evictToBudget(cache: CollectionCache): void {
+    while (cache.entries.size > maxEntries || cache.bytes > maxBytes) {
+      const oldest = cache.entries.keys().next();
+      if (oldest.done) break;
+      deleteEntry(cache, oldest.value);
+    }
+  }
+
+  function touchEntry(
+    cache: CollectionCache,
+    id: string,
+    entry: ValidatedEntry,
+  ): void {
+    cache.entries.delete(id);
+    cache.entries.set(id, entry);
+  }
+
+  function putEntry(
+    cache: CollectionCache,
+    id: string,
+    entry: ValidatedEntry,
+  ): boolean {
+    deleteEntry(cache, id);
+    if (maxEntries === 0 || entry.bytes > maxBytes) {
+      return false;
+    }
+    cache.entries.set(id, entry);
+    cache.bytes += entry.bytes;
+    evictToBudget(cache);
+    return true;
+  }
+
+  function ensureCanonical(
+    cache: CollectionCache,
+    id: string,
+    entry: ValidatedEntry,
+    isCached: boolean,
+  ): string {
+    if (entry.canonical === undefined) {
+      const canonical = JSON.stringify(entry.value);
+      entry.canonical = canonical === entry.raw ? entry.raw : canonical;
+      if (entry.canonical !== entry.raw) {
+        const nextBytes = entryBytes(id, entry.raw, entry.canonical);
+        const delta = nextBytes - entry.bytes;
+        entry.bytes = nextBytes;
+        if (isCached && cache.entries.get(id) === entry) {
+          if (entry.bytes > maxBytes) {
+            deleteEntry(cache, id);
+          } else {
+            cache.bytes += delta;
+            evictToBudget(cache);
+          }
+        }
+      }
+    }
+    return entry.canonical;
+  }
+
+  const cacheRef = new WeakRef(validated);
+  const unsubscribeReset = store.onChange((change) => {
+    const current = cacheRef.deref();
+    if (!current) {
+      unsubscribeReset();
+      return;
+    }
+    if (isResetChange(change)) {
+      clearAllCaches(current);
+    }
+  });
 
   function buildWhereClause(
     key: Collection,
     columns: readonly string[],
     scope?: SendGuardReadScope,
-  ): { where: string; params: string[] } | null {
+  ): { where: string; params: string[]; exactIds?: readonly string[] } | null {
     if (!scope) return null;
     const collectionScope = scope.collections?.[key];
     if (collectionScope) {
@@ -280,11 +440,21 @@ export function createSendGuards(store: JobStore): SendGuards {
         }
       }
       if (conditions.length === 0) return null;
-      return { where: conditions.join(" AND "), params };
+      return {
+        where: conditions.join(" AND "),
+        params,
+        ...(collectionScope.ids?.length && collectionScope.status === undefined
+          ? { exactIds: collectionScope.ids }
+          : {}),
+      };
     }
 
     if (scope.id !== undefined) {
-      return { where: "id = ?", params: [scope.id] };
+      return {
+        where: "id = ?",
+        params: [scope.id],
+        exactIds: [scope.id],
+      };
     }
     if (scope.idempotencyKey !== undefined) {
       if (columns.includes("idempotency_key")) {
@@ -344,6 +514,7 @@ export function createSendGuards(store: JobStore): SendGuards {
     key: K,
     scope: SendGuardReadScope | undefined,
     captureBefore: boolean,
+    onCachedMiss?: (collection: Collection, id: string) => void,
   ): { items: Row<K>[]; before: Map<string, string> } {
     const spec = TABLES[key];
     const clause = buildWhereClause(key, spec.columns, scope);
@@ -359,30 +530,90 @@ export function createSendGuards(store: JobStore): SendGuards {
     const rawRows = (
       clause ? query.all(...clause.params) : query.all()
     ) as Array<{ id: unknown; value: unknown; ordinal: string | number | null }>;
+    if (rawRows.length > 0 && rawRows[0]!.ordinal === null) {
+      throw new Error("A send record has an invalid or ambiguous scope.");
+    }
     const items: Row<K>[] = [];
     const before = new Map<string, string>();
     const cache = validated[key];
+    // Prune deleted/missing IDs before filling the cache on full reads so dead
+    // entries never displace live rows from the LRU budget.
+    if (clause === null && cache.entries.size > 0) {
+      if (rawRows.length === 0) {
+        clearCache(cache);
+      } else {
+        const liveIds = new Set<string>();
+        for (const row of rawRows) {
+          if (row.ordinal === null) {
+            throw new Error("A send record has an invalid or ambiguous scope.");
+          }
+          if (typeof row.id === "string") liveIds.add(row.id);
+        }
+        for (const id of cache.entries.keys()) {
+          if (!liveIds.has(id)) deleteEntry(cache, id);
+        }
+      }
+    }
+    // Outside mutate(), avoid writing uncommitted external-transaction misses
+    // into the cache so rolled-back SQL rows never stay pinned in memory.
+    const allowCacheWrite = captureBefore || !store.db.isTransaction;
     for (const row of rawRows) {
       if (row.ordinal === null)
         throw new Error("A send record has an invalid or ambiguous scope.");
       if (typeof row.id !== "string" || typeof row.value !== "string")
         throw new Error("A send record must have a text id and value.");
-      let entry = cache.get(row.id);
-      if (!entry || entry.raw !== row.value) {
-        const value = spec.parse(JSON.parse(row.value));
+      let entry = cache.entries.get(row.id);
+      let isCached = false;
+      if (entry && entry.raw === row.value) {
+        touchEntry(cache, row.id, entry);
+        isCached = true;
+      } else {
+        if (entry && allowCacheWrite) {
+          deleteEntry(cache, row.id);
+        }
+        const value = deepFreeze(spec.parse(JSON.parse(row.value)));
         if (value.id !== row.id)
           throw new Error("A send record's id does not match its row.");
-        entry = { raw: row.value, value };
-        cache.set(row.id, entry);
+        entry = {
+          raw: row.value,
+          value,
+          bytes: entryBytes(row.id, row.value),
+        };
+        if (allowCacheWrite) {
+          isCached = putEntry(cache, row.id, entry);
+          if (isCached) {
+            onCachedMiss?.(key, row.id);
+          }
+        }
       }
-      // Repository getters already clone their results. Mutations need their
-      // own working copies and the schema-normalized baseline for write().
+      // Repository getters clone their results; cached values are deeply frozen
+      // so accidental plain-read mutations fail loudly. Mutations get their own
+      // mutable working copies and the schema-normalized baseline for write().
+      const rowValue = entry.value as Row<K>;
       if (captureBefore) {
-        entry.canonical ??= JSON.stringify(entry.value);
-        before.set(row.id, entry.canonical);
-        items.push(structuredClone(entry.value));
+        before.set(row.id, ensureCanonical(cache, row.id, entry, isCached));
+        items.push(structuredClone(rowValue));
       } else {
-        items.push(entry.value);
+        items.push(rowValue);
+      }
+    }
+    if (clause?.exactIds && cache.entries.size > 0) {
+      if (rawRows.length === 0) {
+        for (const id of clause.exactIds) deleteEntry(cache, id);
+      } else if (clause.exactIds.length === 1) {
+        const targetId = clause.exactIds[0]!;
+        if (!rawRows.some((row) => row.id === targetId)) {
+          deleteEntry(cache, targetId);
+        }
+      } else {
+        const returnedIds = new Set(
+          rawRows
+            .map((row) => row.id)
+            .filter((id): id is string => typeof id === "string"),
+        );
+        for (const id of clause.exactIds) {
+          if (!returnedIds.has(id)) deleteEntry(cache, id);
+        }
       }
     }
     return { items, before };
@@ -392,13 +623,19 @@ export function createSendGuards(store: JobStore): SendGuards {
   function lazyState(
     loaded: Map<Collection, Map<string, string>> | null,
     scope?: SendGuardReadScope,
+    onCachedMiss?: (collection: Collection, id: string) => void,
   ) {
     const values = new Map<Collection, unknown[]>();
     const state = {} as SendGuardState;
     for (const key of Object.keys(TABLES) as Collection[]) {
       const read = () => {
         if (!values.has(key)) {
-          const { items, before } = load(key, scope, loaded !== null);
+          const { items, before } = load(
+            key,
+            scope,
+            loaded !== null,
+            onCachedMiss,
+          );
           loaded?.set(key, before);
           values.set(key, items);
         }
@@ -420,14 +657,14 @@ export function createSendGuards(store: JobStore): SendGuards {
     key: Collection,
     before: Map<string, string>,
     after: readonly { id: string }[],
-  ): void {
+  ): Array<{ value: ValidatedRow; json: string }> {
     // Each table parses and keys only its own rows.
     const spec = TABLES[key] as unknown as Omit<
       Table<Collection>,
       "parse" | "keys"
     > & {
-      parse(value: unknown): { id: string; status?: string };
-      keys(value: { id: string }): (string | number)[];
+      parse(value: unknown): ValidatedRow;
+      keys(value: ValidatedRow): (string | number)[];
     };
     const ids = new Set<string>();
     for (const value of after) {
@@ -438,7 +675,7 @@ export function createSendGuards(store: JobStore): SendGuards {
       if (!ids.has(id))
         throw new Error("Send records are kept; none may be removed.");
     const changed: Array<{
-      value: { id: string; status?: string };
+      value: ValidatedRow;
       json: string;
     }> = [];
     for (const rawValue of after) {
@@ -451,13 +688,13 @@ export function createSendGuards(store: JobStore): SendGuards {
         throw new Error("A send record written once may not change.");
       changed.push({ value: parsed, json: parsedJson });
     }
-    if (changed.length === 0) return;
+    if (changed.length === 0) return changed;
     // The one active authority is a unique index: the row leaving that
     // status is written before the row taking it.
     changed.sort(
       (left, right) =>
-        Number(left.value.status === "active") -
-        Number(right.value.status === "active"),
+        Number("status" in left.value && left.value.status === "active") -
+        Number("status" in right.value && right.value.status === "active"),
     );
     const columns = ["id", ...spec.columns, "value"];
     const upsert = sql(
@@ -469,6 +706,7 @@ export function createSendGuards(store: JobStore): SendGuards {
     );
     for (const { value, json } of changed)
       upsert.run(value.id, ...spec.keys(value), json);
+    return changed;
   }
 
   const stateStore = {
@@ -477,14 +715,61 @@ export function createSendGuards(store: JobStore): SendGuards {
       operation: (state: SendGuardState) => T,
       scope?: SendGuardReadScope,
     ): T {
-      return store.transaction(() => {
-        const loaded = new Map<Collection, Map<string, string>>();
-        const state = lazyState(loaded, scope);
-        const result = operation(state);
-        for (const [key, before] of loaded)
-          write(key, before, state[key] ?? []);
+      const touched = new Map<Collection, Set<string>>();
+      const written = new Map<
+        Collection,
+        Array<{ value: ValidatedRow; json: string }>
+      >();
+      const outerTransaction = store.db.isTransaction;
+      const markTouched = (key: Collection, id: string) => {
+        let ids = touched.get(key);
+        if (!ids) {
+          ids = new Set();
+          touched.set(key, ids);
+        }
+        ids.add(id);
+      };
+      const prunePending = () => {
+        for (const [key, ids] of touched) {
+          const cache = validated[key];
+          for (const id of ids) deleteEntry(cache, id);
+        }
+        for (const [key, rows] of written) {
+          const cache = validated[key];
+          for (const { value } of rows) deleteEntry(cache, value.id);
+        }
+      };
+      try {
+        const result = store.transaction(() => {
+          const loaded = new Map<Collection, Map<string, string>>();
+          const state = lazyState(loaded, scope, markTouched);
+          const outcome = operation(state);
+          for (const [key, before] of loaded) {
+            const changed = write(key, before, state[key] ?? []);
+            if (changed.length > 0) written.set(key, changed);
+          }
+          return outcome;
+        });
+        if (outerTransaction) {
+          prunePending();
+        } else {
+          for (const [key, rows] of written) {
+            const cache = validated[key];
+            for (const { value, json } of rows) {
+              putEntry(cache, value.id, {
+                raw: json,
+                value: deepFreeze(structuredClone(value)),
+                canonical: json,
+                bytes: entryBytes(value.id, json, json),
+              });
+            }
+          }
+        }
         return result;
-      });
+      } catch (error) {
+        prunePending();
+        throw error;
+      }
     },
   };
   return {

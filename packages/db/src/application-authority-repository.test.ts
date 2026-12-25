@@ -1072,8 +1072,9 @@ describe("send guards in the job store", () => {
     }
   });
 
-  test("isolates cached outcomes and revalidates live SQL edits and rollbacks", async () => {
+  test("isolates cached outcomes, deep-freezes cached values, and revalidates live SQL edits and rollbacks", async () => {
     const store = openJobStore(":memory:");
+    const parseSpy = vi.spyOn(SubmissionOutcomeRecordSchema, "parse");
     try {
       const guards = createSendGuards(store);
       const { preflight } = createAuthorityFixture(
@@ -1085,11 +1086,41 @@ describe("send guards in the job store", () => {
       store
         .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
         .run(receipt.id, receipt.jobId, raw);
+      parseSpy.mockClear();
+
       const [first] = await guards.listSubmissionOutcomeRecords();
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      // The internally cached value is deeply frozen on cache miss so an
+      // accidental plain-read mutation fails loudly.
+      const cachedValue = parseSpy.mock.results[0]?.value as typeof receipt;
+      expect(Object.isFrozen(cachedValue)).toBe(true);
+      expect(Object.isFrozen(cachedValue.evidence)).toBe(true);
+      expect(Object.isFrozen(cachedValue.evidence[0])).toBe(true);
+      expect(() => {
+        (cachedValue as { jobId: string }).jobId = "corrupted";
+      }).toThrow(TypeError);
+      expect(() => {
+        cachedValue.evidence.length = 0;
+      }).toThrow(TypeError);
+
+      // Both listSubmissionOutcomeRecords() and getSubmissionOutcomeRecord()
+      // return isolated mutable clones that cannot corrupt the cache.
+      expect(Object.isFrozen(first)).toBe(false);
       first!.evidence.length = 0;
       expect(receipt.evidence.length).toBeGreaterThan(0);
+
       const get = () => guards.getSubmissionOutcomeRecord(receipt.id);
+      const fromGet = await get();
+      expect(fromGet).toEqual(receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(Object.isFrozen(fromGet)).toBe(false);
+      fromGet!.jobId = "mutated_by_get_caller";
+      fromGet!.evidence[0]!.summary = "mutated_summary";
+      fromGet!.evidence.length = 0;
       expect(await get()).toEqual(receipt);
+      expect(await guards.listSubmissionOutcomeRecords()).toEqual([receipt]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
       const update = store.sql("UPDATE send_outcomes SET value=? WHERE id=?");
       const changed = { ...receipt, jobId: "different" };
       store.db.exec("BEGIN");
@@ -1110,6 +1141,328 @@ describe("send guards in the job store", () => {
       store.sql("DELETE FROM send_outcomes").run();
       expect(await guards.listSubmissionOutcomeRecords()).toEqual([]);
     } finally {
+      parseSpy.mockRestore();
+      store.close();
+    }
+  });
+
+  test("bounds validated cache by entry cap and byte budget and revalidates evicted records", async () => {
+    const store = openJobStore(":memory:");
+    const parseSpy = vi.spyOn(SubmissionOutcomeRecordSchema, "parse");
+    try {
+      const insertOutcome = (suffix: string, summaryExtra = "") => {
+        const { preflight } = createAuthorityFixture(
+          suffix,
+          "autonomous_submit",
+        );
+        const receipt = createOperatorResolution(preflight, "submitted");
+        if (summaryExtra) {
+          receipt.evidence[0]!.summary += summaryExtra;
+        }
+        const raw = JSON.stringify(receipt);
+        store
+          .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+          .run(receipt.id, receipt.jobId, raw);
+        return { preflight, receipt, raw };
+      };
+
+      // 1) Entry-cap LRU eviction + refresh on cache hit + post-eviction raw-SQL detection.
+      const entryGuards = createSendGuards(store, {
+        maxEntriesPerCollection: 3,
+      });
+      const batch = Array.from({ length: 5 }, (_, index) =>
+        insertOutcome(`lru_${index}`),
+      );
+      parseSpy.mockClear();
+
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(batch[0]!.receipt.id),
+      ).toEqual(batch[0]!.receipt);
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(batch[1]!.receipt.id),
+      ).toEqual(batch[1]!.receipt);
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(batch[2]!.receipt.id),
+      ).toEqual(batch[2]!.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+
+      // Refresh batch[0] on cache hit so batch[1] becomes the LRU entry.
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(batch[0]!.receipt.id),
+      ).toEqual(batch[0]!.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+
+      // Reading batch[3] exceeds maxEntriesPerCollection=3 and evicts batch[1].
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(batch[3]!.receipt.id),
+      ).toEqual(batch[3]!.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(4);
+
+      // batch[0] stayed warm because the hit refreshed its recency.
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(batch[0]!.receipt.id),
+      ).toEqual(batch[0]!.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(4);
+
+      // batch[1] was evicted and must revalidate on subsequent read (evicting batch[2]).
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(batch[1]!.receipt.id),
+      ).toEqual(batch[1]!.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(5);
+
+      // Raw-SQL edits to evicted record batch[2] are detected on revalidation.
+      const edited = { ...batch[2]!.receipt, jobId: "raw_sql_edited_job" };
+      store
+        .sql("UPDATE send_outcomes SET value = ? WHERE id = ?")
+        .run(JSON.stringify(edited), batch[2]!.receipt.id);
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(batch[2]!.receipt.id),
+      ).toEqual(edited);
+      expect(parseSpy).toHaveBeenCalledTimes(6);
+
+      // Raw-SQL corruption of an evicted record fails closed on revalidation.
+      store
+        .sql("UPDATE send_outcomes SET value = ? WHERE id = ?")
+        .run(
+          JSON.stringify({ ...batch[3]!.receipt, outcome: "bogus" }),
+          batch[3]!.receipt.id,
+        );
+      await expect(
+        entryGuards.getSubmissionOutcomeRecord(batch[3]!.receipt.id),
+      ).rejects.toThrow();
+
+      // Repeated insert/read/delete cycles stay bounded and never pin deleted rows.
+      store.sql("DELETE FROM send_outcomes").run();
+      expect(await entryGuards.listSubmissionOutcomeRecords()).toEqual([]);
+      parseSpy.mockClear();
+      for (let cycle = 0; cycle < 15; cycle += 1) {
+        const cycled = insertOutcome(`cycle_${cycle}`);
+        parseSpy.mockClear();
+        expect(
+          await entryGuards.getSubmissionOutcomeRecord(cycled.receipt.id),
+        ).toEqual(cycled.receipt);
+        expect(parseSpy).toHaveBeenCalledTimes(1);
+        store
+          .sql("DELETE FROM send_outcomes WHERE id = ?")
+          .run(cycled.receipt.id);
+        expect(
+          await entryGuards.getSubmissionOutcomeRecord(cycled.receipt.id),
+        ).toBeNull();
+      }
+      // Re-inserting an earlier deleted record with identical raw JSON must
+      // re-parse because deletion/pruning removed it from the cache.
+      const replayed = insertOutcome("cycle_0");
+      parseSpy.mockClear();
+      expect(
+        await entryGuards.getSubmissionOutcomeRecord(replayed.receipt.id),
+      ).toEqual(replayed.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // 2) Byte-budget LRU eviction independent of entry count, plus oversized entry handling.
+      store.sql("DELETE FROM send_outcomes").run();
+      const b0 = insertOutcome("bytes_0");
+      const b1 = insertOutcome("bytes_1");
+      const b2 = insertOutcome("bytes_2");
+      const singleBytes = (b0.receipt.id.length + b0.raw.length) * 2;
+      const byteBudget = singleBytes * 2 + 16;
+      const byteGuards = createSendGuards(store, {
+        maxEntriesPerCollection: 100,
+        maxBytesPerCollection: byteBudget,
+      });
+      parseSpy.mockClear();
+
+      expect(await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id)).toEqual(
+        b0.receipt,
+      );
+      expect(await byteGuards.getSubmissionOutcomeRecord(b1.receipt.id)).toEqual(
+        b1.receipt,
+      );
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+
+      // Refresh b0 so b1 is LRU, then load b2 to push past byteBudget.
+      expect(await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id)).toEqual(
+        b0.receipt,
+      );
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(await byteGuards.getSubmissionOutcomeRecord(b2.receipt.id)).toEqual(
+        b2.receipt,
+      );
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+
+      // b0 remained cached; b1 was evicted by byte budget.
+      expect(await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id)).toEqual(
+        b0.receipt,
+      );
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+      expect(await byteGuards.getSubmissionOutcomeRecord(b1.receipt.id)).toEqual(
+        b1.receipt,
+      );
+      expect(parseSpy).toHaveBeenCalledTimes(4);
+
+      // A single record exceeding maxBytesPerCollection is still read and
+      // validated safely without being cached over budget.
+      const huge = insertOutcome("bytes_huge", "x".repeat(byteBudget));
+      parseSpy.mockClear();
+      expect(
+        await byteGuards.getSubmissionOutcomeRecord(huge.receipt.id),
+      ).toEqual(huge.receipt);
+      expect(
+        await byteGuards.getSubmissionOutcomeRecord(huge.receipt.id),
+      ).toEqual(huge.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      parseSpy.mockRestore();
+      store.close();
+    }
+  });
+
+  test("prunes deleted, rolled-back, and reset records from the validated cache", async () => {
+    const store = openJobStore(":memory:");
+    const parseSpy = vi.spyOn(SubmissionOutcomeRecordSchema, "parse");
+    try {
+      const guards = createSendGuards(store);
+      const makeOutcome = (suffix: string) => {
+        const { preflight } = createAuthorityFixture(
+          suffix,
+          "autonomous_submit",
+        );
+        const receipt = createOperatorResolution(preflight, "submitted");
+        return { preflight, receipt, raw: JSON.stringify(receipt) };
+      };
+      const insertRaw = (receipt: ReturnType<typeof makeOutcome>["receipt"], raw: string) => {
+        store
+          .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+          .run(receipt.id, receipt.jobId, raw);
+      };
+
+      // 1) Full-collection read prunes deleted IDs.
+      const fullRec = makeOutcome("prune_full");
+      insertRaw(fullRec.receipt, fullRec.raw);
+      parseSpy.mockClear();
+      expect(
+        await guards.getSubmissionOutcomeRecord(fullRec.receipt.id),
+      ).toEqual(fullRec.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      store
+        .sql("DELETE FROM send_outcomes WHERE id = ?")
+        .run(fullRec.receipt.id);
+      expect(await guards.listSubmissionOutcomeRecords()).toEqual([]);
+      insertRaw(fullRec.receipt, fullRec.raw);
+      expect(
+        await guards.getSubmissionOutcomeRecord(fullRec.receipt.id),
+      ).toEqual(fullRec.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+
+      // 2) Point lookup prunes a missing/deleted ID.
+      const pointRec = makeOutcome("prune_point");
+      insertRaw(pointRec.receipt, pointRec.raw);
+      parseSpy.mockClear();
+      expect(
+        await guards.getSubmissionOutcomeRecord(pointRec.receipt.id),
+      ).toEqual(pointRec.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      store
+        .sql("DELETE FROM send_outcomes WHERE id = ?")
+        .run(pointRec.receipt.id);
+      expect(
+        await guards.getSubmissionOutcomeRecord(pointRec.receipt.id),
+      ).toBeNull();
+      insertRaw(pointRec.receipt, pointRec.raw);
+      expect(
+        await guards.getSubmissionOutcomeRecord(pointRec.receipt.id),
+      ).toEqual(pointRec.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+
+      // 3) External SQL transaction rollback never pins uncommitted records.
+      const rollbackRec = makeOutcome("prune_rollback");
+      parseSpy.mockClear();
+      store.db.exec("BEGIN");
+      insertRaw(rollbackRec.receipt, rollbackRec.raw);
+      expect(
+        await guards.getSubmissionOutcomeRecord(rollbackRec.receipt.id),
+      ).toEqual(rollbackRec.receipt);
+      store.db.exec("ROLLBACK");
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      insertRaw(rollbackRec.receipt, rollbackRec.raw);
+      expect(
+        await guards.getSubmissionOutcomeRecord(rollbackRec.receipt.id),
+      ).toEqual(rollbackRec.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+
+      // 4) Failed mutate() rollback does not leave newly loaded or written rows pinned.
+      const mutateFixture = createAuthorityFixture(
+        "prune_mutate_rb",
+        "confirm_before_submit",
+      );
+      const mutateReceipt = createOperatorResolution(
+        mutateFixture.preflight,
+        "submitted",
+      );
+      const mutateKey = SubmissionIdempotencyRecordSchema.parse({
+        ...mutateFixture.marker,
+        status: "resolved",
+        revision: 3,
+        createdAt: at,
+        updatedAt: verifiedAt,
+        outcomeId: mutateReceipt.id,
+        outcome: "submitted",
+        revokedAt: null,
+      });
+      // Store non-canonical whitespace JSON to also verify canonical baseline
+      // handling with frozen cached objects.
+      const prettyReceiptRaw = JSON.stringify(mutateReceipt, null, 2);
+      insertRaw(mutateReceipt, prettyReceiptRaw);
+      store
+        .sql("INSERT INTO send_keys VALUES (?,?,?,?)")
+        .run(
+          mutateKey.id,
+          mutateKey.idempotencyKey,
+          mutateKey.preflightId,
+          JSON.stringify(mutateKey),
+        );
+      store
+        .sql(
+          `CREATE TRIGGER fail_send_key_update BEFORE UPDATE ON send_keys
+           BEGIN SELECT RAISE(ABORT, 'simulated rollback'); END`,
+        )
+        .run();
+      parseSpy.mockClear();
+      const revised = createOutcome(mutateFixture.preflight, "outcome_uncertain");
+      await expect(
+        guards.resolveSubmissionOutcome({
+          expectedOutcomeId: mutateReceipt.id,
+          expectedIdempotencyRevision: 3,
+          revisedAt: verifiedAt,
+          outcome: revised,
+        }),
+      ).rejects.toThrow("simulated rollback");
+      store.sql("DROP TRIGGER fail_send_key_update").run();
+      expect(await guards.getSubmissionOutcomeRecord(revised.id)).toBeNull();
+      // mutateReceipt was only loaded inside the failed transaction, so it was
+      // pruned on rollback and revalidates cleanly on the next read.
+      const callsBeforeReread = parseSpy.mock.calls.length;
+      expect(
+        await guards.getSubmissionOutcomeRecord(mutateReceipt.id),
+      ).toEqual(mutateReceipt);
+      expect(parseSpy.mock.calls.length).toBe(callsBeforeReread + 1);
+
+      // 5) resetJobStore() clears all cached send records immediately, even
+      // without an intervening full-collection read.
+      const resetRec = makeOutcome("prune_reset");
+      insertRaw(resetRec.receipt, resetRec.raw);
+      parseSpy.mockClear();
+      expect(
+        await guards.getSubmissionOutcomeRecord(resetRec.receipt.id),
+      ).toEqual(resetRec.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      resetJobStore(store);
+      insertRaw(resetRec.receipt, resetRec.raw);
+      expect(
+        await guards.getSubmissionOutcomeRecord(resetRec.receipt.id),
+      ).toEqual(resetRec.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      parseSpy.mockRestore();
       store.close();
     }
   });
