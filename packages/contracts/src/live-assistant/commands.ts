@@ -7,12 +7,10 @@ import type { LiveHistoryQuery, LiveOverview } from "./history";
 import type { LiveDiagnosticBridge } from "./diagnostics";
 import type { LiveSoundBridge } from "./sound";
 import {
+  type LiveInterviewBridge,
   LIVE_CONTEXT_LIMIT,
   LiveInterviewSchema,
-  type LiveInterviewEntry,
   LiveSettingsSectionSchema,
-  type LiveOpenTarget,
-  type LiveSentApplication,
   type LivePrepare,
 } from "./interview";
 import { z } from "zod";
@@ -196,6 +194,7 @@ export interface DesktopLiveAssistantBridge
     LiveSoundBridge,
     LivePictureBridge,
     LivePreparationBridge,
+    LiveInterviewBridge,
     LiveDeveloperBridge {
   suggestionPicture(input: LiveSuggestionPictureInput): Promise<void>;
   /** Takes a screenshot and puts it in the chat box. Nothing is sent. */
@@ -221,13 +220,7 @@ export interface DesktopLiveAssistantBridge
   /** The readable text of a page the person pasted a link to. */
   readLink(url: string): Promise<string>;
   overview(): Promise<LiveOverview>;
-  openPosting(url: string): Promise<void>;
   linkJob(input: LiveLinkJob): Promise<void>;
-  listInterviews(): Promise<LiveInterviewEntry[]>;
-  /** Opens a scheduled interview's meeting link in the default browser. */
-  openMeeting(url: string): Promise<void>;
-  sentApplication(jobId: number): Promise<LiveSentApplication | null>;
-  onOpenRound(listener: (target: LiveOpenTarget) => void): () => void;
   searchJobs(
     input: LiveJobSearch,
   ): Promise<{ rows: LiveJobLink[]; nextCursor: string | null }>;

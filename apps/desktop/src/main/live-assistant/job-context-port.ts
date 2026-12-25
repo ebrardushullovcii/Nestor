@@ -4,6 +4,7 @@ import type {
   LiveJobFacts,
   LiveJobLink,
   LiveJobSearch,
+  LivePosting,
 } from "@nestor/contracts";
 import type { LiveCv } from "@nestor/live-assistant";
 import {
@@ -98,6 +99,19 @@ function preparation(posting: JobDetail) {
     .filter(Boolean)
     .join("\n");
   return { facts, posting: text, openings };
+}
+
+/** For the person to read. The AI is given it by `preparation`. */
+export function readPosting(jobId: number): LivePosting | null {
+  const job = getJobStore().getJob(jobId);
+  if (!job) return null;
+  const { facts, description, summary } = job;
+  return {
+    asks: facts.minimumQualifications,
+    extras: facts.preferredQualifications,
+    duties: facts.responsibilities,
+    text: description.trim() || (summary ?? ""),
+  };
 }
 
 /**

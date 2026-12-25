@@ -51,7 +51,7 @@ export function JobNotes(props: { session: LiveSession; close: () => void }) {
           <LinkCall session={session} />
         </>
       ) : brief ? (
-        <div className="reading-text -mr-2 min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]">
+        <div className="reading-text -mr-2 -ml-2.5 min-h-0 flex-1 overflow-y-auto pl-2.5 scroll-edge-shadow [--scroll-edge-inset:0px]">
           <JobPanel context={session.context} brief={brief} ready={!!ready} />
         </div>
       ) : (

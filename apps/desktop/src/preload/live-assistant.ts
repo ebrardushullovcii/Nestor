@@ -186,6 +186,7 @@ function scheduleBridge(
   | "openMeeting"
   | "readLink"
   | "searchJobs"
+  | "jobPosting"
   | "sentApplication"
   | "onOpenRound"
 > {
@@ -196,6 +197,7 @@ function scheduleBridge(
     openMeeting: (url) => call(CHANNEL.openMeeting, url),
     readLink: (url) => call(CHANNEL.readLink, url),
     searchJobs: (input) => call(CHANNEL.searchJobs, input),
+    jobPosting: (jobId) => call(CHANNEL.jobPosting, jobId),
     sentApplication: (jobId) => call(CHANNEL.sentApplication, jobId),
     onOpenRound: (listener) => listen(ipc, CHANNEL.openRound, listener),
   };

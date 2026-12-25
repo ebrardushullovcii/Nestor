@@ -63,6 +63,9 @@ export { Fit, FitMeter } from "./fit";
 export { besideList, EmptyPane, type BesideList } from "./empty-pane";
 export { ListReadError, readErrorText } from "./list-read-error";
 export { DetailSheetBack, useDetailSheet } from "./use-detail-sheet";
-export { cleanDescription, getCleanedDescription } from "./description";
+export {
+  cleanDescription,
+  getCleanedDescription,
+} from "@renderer/lib/job-description";
 export { countText, countWords } from "./count-text";
 export { CountFigure } from "./count-figure";
