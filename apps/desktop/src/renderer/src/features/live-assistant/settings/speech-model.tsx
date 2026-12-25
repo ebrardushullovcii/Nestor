@@ -60,12 +60,12 @@ export function LicenceWord() {
     <Popover.Root>
       <Popover.Trigger asChild>
         <Button type="button" size="xs" variant="link">
-          Licence
+          License
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
-          aria-label="Speech model licence"
+          aria-label="Speech model license"
           align="start"
           sideOffset={4}
           collisionPadding={8}

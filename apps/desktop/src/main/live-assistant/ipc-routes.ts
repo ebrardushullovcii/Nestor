@@ -182,6 +182,7 @@ const HANDLERS: Record<Routed, Handler> = {
   },
   dismissSuggestion: (host, input) =>
     host.core.dismissSuggestion(NonEmptyStringSchema.parse(input)),
+  holdQuestion: (host) => host.core.holdQuestion(),
   stopAnswers: (host) => host.core.stopAnswers(),
   listSessions: (host, input) =>
     host.core.listSessions(LiveHistoryQuerySchema.optional().parse(input)),

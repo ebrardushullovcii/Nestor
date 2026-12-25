@@ -199,7 +199,7 @@ export function CallControls(props: {
         <ControlButton
           icon={paused ? CirclePlay : CirclePause}
           // One width for both names, so nothing beside it moves.
-          className="min-w-23 justify-start"
+          className="min-w-25 justify-start"
           hint={hint(
             paused ? "Resume listening" : "Pause listening",
             "toggle_pause",

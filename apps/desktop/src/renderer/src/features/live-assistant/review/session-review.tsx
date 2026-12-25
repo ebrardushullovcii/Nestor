@@ -13,7 +13,7 @@ import { ReviewActions } from "./review-actions";
 import { ReviewHeader } from "./review-header";
 import { useReview } from "./use-history";
 
-const TABS = ["Review", "Conversation"] as const;
+const TABS = ["Write-up", "Conversation"] as const;
 type Tab = (typeof TABS)[number];
 
 interface ReviewProps {
@@ -28,7 +28,7 @@ export function SessionReview({ sessionId, workspace }: ReviewProps) {
   if (!record) return <LoadingCall error={error} reload={reload} />;
   return (
     <article
-      className="@container/review grid min-w-0 content-start gap-2 px-4 pt-3 pb-8 [overflow-wrap:anywhere]"
+      className="@container/review grid min-w-0 content-start gap-2 pt-3 pr-2 pb-8 pl-4 [overflow-wrap:anywhere]"
       aria-label={record.session.title}
     >
       <ReviewHeader session={record.session} onLink={workspace.relinked} />
@@ -41,8 +41,8 @@ export function SessionReview({ sessionId, workspace }: ReviewProps) {
 /** Each tab opens where it was left. */
 function useTab() {
   const top = useRef<HTMLDivElement>(null);
-  const [tab, setTab] = useState<Tab>("Review");
-  const left = useRef<Record<Tab, number>>({ Review: 0, Conversation: 0 });
+  const [tab, setTab] = useState<Tab>("Write-up");
+  const left = useRef<Record<Tab, number>>({ "Write-up": 0, Conversation: 0 });
   const [line, openAt] = useState<string | null>(null);
   const select = useCallback(
     (next: Tab, at: string | null = null) => {
@@ -87,7 +87,7 @@ function ReviewTabs(props: {
         <Problem text={problem} />
       </div>
       {/* Kept mounted, so an unsaved draft survives a look at the conversation. */}
-      <div hidden={tab !== "Review"}>
+      <div hidden={tab !== "Write-up"}>
         <CallReview
           record={record}
           nav={workspace.nav}

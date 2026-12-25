@@ -37,6 +37,7 @@ export interface LiveSuggestion {
 /** What pressing Answer asks at this moment, and the card that shows it. */
 export interface LiveCurrentQuestion {
   readonly text: string;
+  readonly heardAt?: string;
   readonly card?: string;
   /** Answer was pressed, and its answer is not on screen yet. */
   readonly pressed?: boolean;

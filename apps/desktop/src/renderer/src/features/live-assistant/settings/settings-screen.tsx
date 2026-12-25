@@ -13,7 +13,6 @@ import {
   Check,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import { cn } from "@renderer/lib/cn";
 import { AnswerStyle } from "./answer-style";
 import { AnswerSettings } from "./answer-settings";
 import {
@@ -179,13 +178,12 @@ export function SettingsScreen(props: SettingsProps) {
           ) : null}
           <SettingsGroup {...props} save={save} />
         </div>
-        <div
-          className={cn(
-            "flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-transparent px-5 py-2 text-xs text-muted-foreground",
-            typed && "border-(--border)",
-          )}
-        >
-          <span>{typed ? "Text saves when you leave the field." : null}</span>
+        <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-(--border) px-5 py-2 text-xs text-muted-foreground">
+          <span>
+            {typed
+              ? "Text saves when you leave the field."
+              : "Changes save by themselves."}
+          </span>
           {status}
         </div>
       </div>

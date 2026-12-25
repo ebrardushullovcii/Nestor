@@ -97,6 +97,8 @@ export interface LiveAssistant
   readonly stopAnswers: () => void;
   /** Dismisses one suggestion, or the newest when none is named. */
   readonly dismissSuggestion: (id?: string) => void;
+  /** Puts what they ask now on a card. */
+  readonly holdQuestion: () => string | null;
   /** The window in front, the connected meeting, or once its full tab whatever the crop setting. */
   readonly screenshotAndAnswer: (
     question: string,

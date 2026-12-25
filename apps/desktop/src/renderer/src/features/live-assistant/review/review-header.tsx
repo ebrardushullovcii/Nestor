@@ -21,9 +21,13 @@ export function ReviewHeader(props: {
     length(session),
   ];
   return (
-    <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+    <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
       <p className="text-(length:--text-small) text-foreground-soft tabular-nums">
         {facts.filter(Boolean).join(" · ")}
+        {session.endedAt && session.job ? (
+          // Only while the job stands on the same line.
+          <span className="hidden @3xl/review:inline"> ·</span>
+        ) : null}
       </p>
       {session.endedAt ? (
         <LinkCall titled session={session} linked={props.onLink} />

@@ -199,3 +199,36 @@ test("a line of thousands of marks is drawn, and fast", () => {
   expect(draw(nested)).toMatch(/^<em>/);
   expect(performance.now() - start).toBeLessThan(5_000);
 });
+
+describe("a table", () => {
+  const TABLE = "| Store | Speed |\n|---|---:|\n| Redis | 1 ms |\n| Disk |";
+  const DRAWN =
+    "<table><thead><tr><th>Store</th><th>Speed</th></tr></thead><tbody>" +
+    "<tr><td>Redis</td><td>1 ms</td></tr><tr><td>Disk</td><td></td></tr></tbody></table>";
+
+  test("is drawn, also right after a sentence", () => {
+    expect(draw(TABLE)).toBe(DRAWN);
+    expect(draw("Compare:\n" + TABLE + "\n\nSo Redis.")).toBe(
+      "Compare:\n" + DRAWN + "\nSo Redis.",
+    );
+  });
+
+  test("keeps bars in code and behind a backslash", () => {
+    expect(draw("| a | b |\n|--|--|\n| `x | y` | 1 \\| 2 |")).toContain(
+      "<td><code>x | y</code></td><td>1 | 2</td>",
+    );
+  });
+
+  test("never shows its bars while it is written", () => {
+    const text = "Compare:\n" + TABLE;
+    for (let end = 1; end <= text.length; end += 1)
+      expect(draw(text.slice(0, end), "writing")).not.toMatch(/\||--/);
+  });
+
+  test("leaves other bars alone", () => {
+    for (const text of ["a | b", "a || b\nc || d", "ls | grep x\n-- done"]) {
+      expect(draw(text)).toBe(text);
+      expect(draw(text, "writing")).toBe(text);
+    }
+  });
+});

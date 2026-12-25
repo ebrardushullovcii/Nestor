@@ -32,7 +32,7 @@ function renderPin(section: HTMLElement, pin: LivePin) {
     section.append(
       element(
         "div",
-        "reading-text grid gap-0.5 rounded-(--radius-small) rounded-l-none border-l-2 border-l-primary bg-muted px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft",
+        "reading-text grid gap-0.5 rounded-(--radius-small) border border-primary/60 bg-muted px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft",
         [
           element("p", "text-xs font-semibold", [pin.asked]),
           element(

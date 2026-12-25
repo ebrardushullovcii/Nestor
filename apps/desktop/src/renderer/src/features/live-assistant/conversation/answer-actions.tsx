@@ -52,13 +52,15 @@ export function AskAgain(props: {
   picture?: boolean;
   /** Left out while no AI could answer, or it would only fail again. */
   retry: (() => void) | undefined;
+  /** Something else is more likely to help. */
+  quiet?: boolean;
   children?: ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       {props.retry ? (
         <Button
-          variant="soft"
+          variant={props.quiet ? "ghost" : "soft"}
           size="xs"
           pending={!!props.busy}
           onClick={props.retry}
@@ -75,7 +77,7 @@ export function AskAgain(props: {
 /** What can put the failure right: the one button for a refused key, else beside another try. */
 function Remedy({ turn }: { turn: LiveTurn }) {
   const openSettings = useOpenSettings();
-  const fix = useTurnFailure(turn)?.fix;
+  const { fix, refused } = useTurnFailure(turn) ?? {};
   if (!fix) return null;
   if (fix === "key")
     return (
@@ -85,9 +87,9 @@ function Remedy({ turn }: { turn: LiveTurn }) {
     );
   return (
     <Button
-      variant="link"
+      variant={refused ? "soft" : "link"}
       size="xs"
-      className="px-0"
+      className={refused ? "" : "px-0"}
       onClick={() =>
         fix === "company" ? openKeyWindow() : openSettings("model")
       }
@@ -109,8 +111,8 @@ export function AnswerActions({
 }) {
   const actions = useActions(turn);
   const { run, busy, error } = actions;
-  const refused = useTurnFailure(turn)?.fix === "key";
-  const able = useLiveValue(canAnswer) && !refused;
+  const failure = useTurnFailure(turn);
+  const able = useLiveValue(canAnswer) && failure?.fix !== "key";
   const { status } = turn;
   const askAgain = status !== "done";
   const action = askAgain ? (
@@ -118,6 +120,7 @@ export function AnswerActions({
       busy={busy}
       picture={turn.attachments.length > 0}
       retry={able ? () => void run("retry") : undefined}
+      quiet={!!failure?.refused}
     >
       <Remedy turn={turn} />
       {status === "streaming" ? <ModelSwitch /> : null}

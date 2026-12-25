@@ -240,6 +240,8 @@ export interface DesktopLiveAssistantBridge
   ask(input: LiveAskInput): Promise<void>;
   sendSuggestion(input: LiveSendSuggestionInput): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;
+  /** Puts what they ask now on a card, to edit or dismiss it. Its id, or null when there is none. */
+  holdQuestion(): Promise<string | null>;
   /** All that are written or on their way. */
   stopAnswers(): Promise<void>;
   listSessions(query?: LiveHistoryQuery): Promise<readonly LiveSession[]>;

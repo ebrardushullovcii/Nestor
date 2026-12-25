@@ -145,7 +145,9 @@ function ScheduledRound({
       <span className="line-clamp-2 min-w-0 flex-1">
         {item.round || "Interview"}
       </span>
-      <span className="shrink-0 tabular-nums">{label}</span>
+      <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
+        {label}
+      </span>
     </button>
   );
 }

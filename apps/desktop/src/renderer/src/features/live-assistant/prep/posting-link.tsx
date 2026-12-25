@@ -1,5 +1,6 @@
 import { ExternalLink } from "lucide-react";
 import { useState } from "react";
+import { TextLink } from "@renderer/components/ui/text-link";
 
 export function PostingLink({
   url,
@@ -11,9 +12,8 @@ export function PostingLink({
   const [failed, setFailed] = useState(false);
   if (!url) return <span>{label}</span>;
   return (
-    <button
-      type="button"
-      className="text-left underline underline-offset-2 focus-ring"
+    <TextLink
+      className="text-left no-underline"
       onClick={() => {
         setFailed(false);
         void window.nestor.liveAssistant
@@ -21,8 +21,10 @@ export function PostingLink({
           .catch(() => setFailed(true));
       }}
     >
-      {failed ? "Couldn’t open listing. Retry" : label}{" "}
-      <ExternalLink className="inline size-3" />
-    </button>
+      <span className="underline decoration-from-font underline-offset-4">
+        {failed ? "Couldn’t open listing. Retry" : label}
+      </span>
+      <ExternalLink className="ml-1 inline size-3 align-baseline" />
+    </TextLink>
   );
 }

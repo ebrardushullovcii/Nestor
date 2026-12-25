@@ -182,10 +182,8 @@ export function HeardQuestion(props: Question) {
           ref={cursorGoesOn}
           data-brief={row || undefined}
           className={cn(
-            "group/heard grid w-full gap-0.5 rounded-(--radius-button) border-0 border-l-2 px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft popup-short:py-1",
-            props.waiting
-              ? "rounded-l-none border-l-primary"
-              : "border-l-transparent",
+            "group/heard grid w-full gap-0.5 rounded-(--radius-button) border px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft popup-short:py-1",
+            props.waiting ? "border-primary/60" : "border-transparent",
             props.answer && !row && "px-3 pt-2 pb-3 popup-short:pb-2",
           )}
         >

@@ -215,6 +215,7 @@ export function currentQuestion(services: LiveServices, from: Sources) {
     const unfinished = within.some((part) => samePhrase(part, open));
     return {
       text: speech.text,
+      heardAt: speech.heardAt,
       ...(card ? { card: card.id } : {}),
       ...(pressed ? { pressed } : {}),
       ...(adds ? { adds } : {}),

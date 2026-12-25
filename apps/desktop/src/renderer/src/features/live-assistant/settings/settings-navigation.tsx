@@ -28,6 +28,7 @@ export function SettingsNavigation<T extends string>(props: {
     <nav
       ref={nav}
       aria-label="Settings sections"
+      data-scroll-gutter="none"
       className="overflow-auto border-r border-(--border) bg-(--sidebar-bg) px-2.5 py-3.5 max-[740px]:border-r-0 max-[740px]:border-b max-[740px]:p-1.5"
     >
       <SegmentedControl

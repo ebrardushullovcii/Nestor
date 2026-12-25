@@ -171,7 +171,12 @@ export function callActions(
     answerNow: () => flow.answerNow(),
     sendSuggestion: (input) =>
       flow.send(input && LiveSendSuggestionInputSchema.parse(input)),
-    dismissSuggestion: (id) => flow.dismiss(id),
+    dismissSuggestion(id) {
+      // In Manual the question they see is on no card.
+      const manual = services.settings().questions.mode === "manual";
+      flow.dismiss(id ?? ((manual && flow.hold()) || undefined));
+    },
+    holdQuestion: () => flow.hold(),
     stopAnswers: () => flow.stop(),
     turnImages: (id) => [...answers.images(id), ...flow.cardImages(id)],
     screenshotAndAnswer: screenshotAction(services, session, {

@@ -1,22 +1,19 @@
 import type { LiveSuggestion } from "@nestor/contracts";
-import { Image, ImageOff, Pencil, X } from "lucide-react";
+import { Image, ImageOff } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { shortcutHint } from "../settings/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
 import { useAttempt } from "../shell/attempt";
-import { pressed } from "../shell/pressed";
-import { QuietButton } from "../shell/quiet-button";
 import { AnswerButton } from "./answer-button";
 import type { QuestionRoom } from "./answer-room";
 import { ADDED, hasInterviewer, heardLabel } from "./asked-by";
+import { CardCorner } from "./card-corner";
 import { useCardWords } from "./current-question";
 import { EditSuggestion } from "./edit-suggestion";
 import { HeardQuestion } from "./heard-question";
 import { SuggestionPicture } from "./suggestion-picture";
 
 const bridge = () => window.nestor.liveAssistant;
-type Attempt = ReturnType<typeof useAttempt>["attempt"];
 
 function suggestionNote(suggestion: LiveSuggestion) {
   // What to do comes first: a narrow popup cuts the end of the line.
@@ -49,34 +46,6 @@ export type SuggestionKeys = {
   sendShortcut?: string | null | undefined;
   dismissShortcut?: string | null | undefined;
 };
-
-/** In the corner, away from Answer: a hurried miss must not throw the question away. */
-function Corner(props: {
-  id: string;
-  attempt: Attempt;
-  edit: () => void;
-  dismissShortcut: SuggestionKeys["dismissShortcut"];
-}) {
-  const { id, attempt } = props;
-  return (
-    <>
-      <QuietButton
-        icon={Pencil}
-        aria-label="Edit question"
-        hint="Edit before answering"
-        onClick={props.edit}
-      />
-      <QuietButton
-        icon={X}
-        aria-label="Dismiss question"
-        hint={shortcutHint("Dismiss", props.dismissShortcut)}
-        onClick={pressed(
-          () => void attempt(() => bridge().dismissSuggestion(id)),
-        )}
-      />
-    </>
-  );
-}
 
 /** Who asked, or that something newer waits above it. */
 const labelOf = (
@@ -134,10 +103,9 @@ export function SuggestionCard(
       aside={editing ? null : more}
       corner={
         editing ? null : (
-          <Corner
-            id={id}
-            attempt={attempt}
+          <CardCorner
             edit={() => setEditing(true)}
+            dismiss={() => void attempt(() => bridge().dismissSuggestion(id))}
             dismissShortcut={props.dismissShortcut}
           />
         )

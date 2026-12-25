@@ -13,8 +13,23 @@ import { useLiveValue } from "../state/live-store";
 import { dragRegion } from "./popup-view";
 import { RecentTranscript } from "./recent-transcript";
 
+/** What has no room goes to the line below, out of sight: never half a name. */
+function CallNames({ names }: { names: readonly string[] }) {
+  return (
+    <span className="flex h-lh flex-wrap overflow-hidden">
+      {names.map((name, index) => (
+        <span key={index} className="max-w-full truncate">
+          {index ? <span className="mx-1">·</span> : null}
+          {name}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 /** The call's name, and whether Nestor is listening: press that to read the last lines. */
-export function PopupHeader({ title }: { title: string }) {
+export function PopupHeader({ names }: { names: readonly string[] }) {
+  const title = names.join(" · ");
   const status = useLiveValue(callStatus);
   const problem = useHearingProblem();
   const mode = useLiveValue((view) => view.settings.questions.mode);
@@ -38,9 +53,9 @@ export function PopupHeader({ title }: { title: string }) {
             <h1
               style={dragRegion}
               // Up to the window's edge, so there is nothing to miss above it.
-              className="-mt-2.5 min-w-0 flex-1 truncate pt-3.5 pb-1 text-(length:--text-small) font-semibold popup-short:-mt-1.5 popup-short:pt-2.5"
+              className="-mt-2.5 min-w-0 flex-1 pt-3.5 pb-1 text-(length:--text-small) font-semibold popup-short:-mt-1.5 popup-short:pt-2.5"
             >
-              {title}
+              <CallNames names={names} />
             </h1>
           </HintTip>
           <HintTip
