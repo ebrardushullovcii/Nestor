@@ -1778,7 +1778,7 @@ async function loadWorkspaceModules() {
     root: repositoryRoot,
     configFile: path.join(repositoryRoot, "vitest.config.ts"),
     logLevel: "silent",
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
     appType: "custom",
   });
   try {

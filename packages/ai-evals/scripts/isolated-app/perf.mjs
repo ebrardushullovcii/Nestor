@@ -181,7 +181,7 @@ async function seed(dataDir, jobs, sites, extra = {}) {
   const server = await createServer({
     root: checkout,
     logLevel: "silent",
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
     appType: "custom",
     resolve: {
       alias: [

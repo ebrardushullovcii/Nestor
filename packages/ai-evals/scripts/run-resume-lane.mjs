@@ -14,7 +14,7 @@ dotenv.config({
 const server = await createServer({
   root: packageRoot,
   logLevel: "silent",
-  server: { middlewareMode: true },
+  server: { middlewareMode: true, watch: null },
   appType: "custom",
 });
 
