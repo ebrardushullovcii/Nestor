@@ -28,6 +28,10 @@ export function answersOnScreen(services: LiveServices, deps: ScreenDeps) {
   const retry = failedRequests(images);
   const written = answersBeingWritten();
   const online = onceOnline(services, deps);
+  services.pictures?.whenAllRemoved(() => {
+    retry.clear();
+    images.clear();
+  });
 
   /**
    * They stay with their question, as in a coding agent. One without a word of

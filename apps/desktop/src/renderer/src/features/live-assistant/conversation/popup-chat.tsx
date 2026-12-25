@@ -104,7 +104,9 @@ function AnswerList(props: {
         <BelowSign
           list={list}
           newest={newest}
-          coming={onTheirWay.some(({ unsure }) => unsure)}
+          coming={onTheirWay.some(
+            ({ unsure, turn }) => unsure && turn !== newest,
+          )}
           {...below}
         />
       </MessageScroller>

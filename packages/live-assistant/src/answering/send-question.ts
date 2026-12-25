@@ -141,7 +141,7 @@ const heardIn = ({ text = "", utteranceId }: Partial<Utterance> = {}) => ({
 function dismissedLast({ read, coming, answers, ...from }: SendDeps) {
   if (read() || coming.list().length || answers.writing()) return;
   const card = from.phrase.slipped();
-  return card && from.suggestions.add(card, { passed: false });
+  return card && from.image.card(card, undefined, { passed: false });
 }
 
 /** Every way a person sends what was asked. */

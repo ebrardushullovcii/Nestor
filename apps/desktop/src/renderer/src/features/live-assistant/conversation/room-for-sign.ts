@@ -1,5 +1,5 @@
 /** Below the last line: "More", with air around it. */
-const SIGN = 38;
+export const SIGN = 38;
 
 /** How much of the pane's end stays empty for the sign, so that a whole line is the last. */
 export function roomForSign(pane: HTMLElement) {

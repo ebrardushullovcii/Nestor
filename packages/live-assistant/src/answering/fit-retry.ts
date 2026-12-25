@@ -15,8 +15,13 @@ export interface Fit {
 const kindOf = (error: unknown) =>
   error instanceof Error && "kind" in error ? error.kind : undefined;
 
-/** Providers word it in many ways, so a refusal without a known reason counts. */
-const REFUSALS: readonly unknown[] = ["too-long", "picture", "refused"];
+/** Providers word it in many ways, so a refusal without a known reason counts. A picture can also trip a content filter. */
+const REFUSALS: readonly unknown[] = [
+  "too-long",
+  "picture",
+  "refused",
+  "blocked",
+];
 export const mayBePictures = (error: unknown) =>
   REFUSALS.includes(kindOf(error));
 

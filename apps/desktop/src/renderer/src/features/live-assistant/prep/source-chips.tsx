@@ -54,7 +54,7 @@ const CV_TIPS: Record<LiveCvKind, string> = {
 function NoCv() {
   const open = useOpenSettings();
   return (
-    <span className="inline-flex h-8 items-center gap-1.5 px-1 text-(length:--text-small) text-foreground-soft">
+    <span className="inline-flex h-8 items-center gap-1.5 text-(length:--text-small) text-foreground-soft">
       No CV saved
       <TextLink onClick={() => open("cv")}>Add your CV</TextLink>
     </span>

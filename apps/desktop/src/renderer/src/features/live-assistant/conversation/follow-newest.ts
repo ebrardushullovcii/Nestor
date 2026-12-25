@@ -7,7 +7,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { roomForSign } from "./room-for-sign";
+import { roomForSign, SIGN } from "./room-for-sign";
 
 type Pane = RefObject<HTMLDivElement | null>;
 const MARGIN = 8;
@@ -63,6 +63,14 @@ function restOf(pane: HTMLElement, id: string | undefined) {
   const own = turn.getBoundingClientRect();
   if (own.top >= top + height / 2 || own.bottom <= bottom) return null;
   return own.bottom > bottom + spare ? "words" : "buttons";
+}
+
+/** Below that answer is a sign's place without covering a word of it. */
+function hasSpare(pane: HTMLElement, id: string | undefined) {
+  const turn = id && pane.querySelector(`[data-turn-id="${CSS.escape(id)}"]`);
+  if (!turn) return false;
+  const { bottom } = pane.getBoundingClientRect();
+  return turn.getBoundingClientRect().bottom <= bottom - SIGN;
 }
 
 /** Its next part. The last lines stay, so the eye finds its place. */
@@ -176,7 +184,7 @@ function restOnOwn(pane: HTMLElement | null, view: View, own: string) {
  * So is an answer they may be reading out when more words came by themselves,
  * and the answer to what they asked
  * themselves when the other side asks meanwhile. `more`: the answer in front of
- * them goes on below the pane.
+ * them goes on below the pane. `spare`: it ends well above the pane's end.
  */
 export function useFollowNewest(
   list: Pane,
@@ -185,6 +193,7 @@ export function useFollowNewest(
 ) {
   const [behind, setBehind] = useState(false);
   const [more, setMore] = useState(false);
+  const [spare, setSpare] = useState(false);
   const view = useRef({ ...START });
   const { id, mine, waits } = comes(newest, asked);
 
@@ -200,9 +209,11 @@ export function useFollowNewest(
       state.seen = id ?? "";
       state.atEnd = place.end - pane.scrollTop < NEAR;
       setMore(paintEdges(pane, place, id));
+      setSpare(hasSpare(pane, id));
       return setBehind(false);
     }
     setMore(paintEdges(pane, place, id));
+    setSpare(hasSpare(pane, id));
     const below = place.offset > pane.clientHeight - NEAR * 2;
     // It has been in view only below the answer that keeps its place.
     if (!below && state.beside !== id) state.seen = id ?? "";
@@ -255,5 +266,5 @@ export function useFollowNewest(
     release(view.current);
     settle();
   }, [settle]);
-  return { behind, catchUp, more };
+  return { behind, catchUp, more, spare };
 }

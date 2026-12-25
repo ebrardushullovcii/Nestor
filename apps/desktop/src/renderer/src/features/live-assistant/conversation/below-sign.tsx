@@ -13,7 +13,7 @@ const Sign = (props: ComponentProps<typeof Button>) => (
   <Button
     type="button"
     size="xs"
-    className="absolute bottom-1 left-1/2 max-w-[min(100%,28rem)] -translate-x-1/2 shadow-sm [&>span]:min-w-0"
+    className="absolute bottom-1 left-1/2 max-w-[min(100%-1rem,28rem)] -translate-x-1/2 shadow-sm [&>span]:min-w-0"
     {...props}
   />
 );
@@ -34,7 +34,7 @@ export function BelowSign(
   props: Below & {
     list: RefObject<HTMLDivElement | null>;
     newest: LiveTurn | undefined;
-    /** Something was asked that may need no answer; the AI decides. */
+    /** Something else was asked that may need no answer; the AI decides. */
     coming: boolean;
   },
 ) {
@@ -49,7 +49,7 @@ export function BelowSign(
         </span>
       </Sign>
     );
-  if (!props.more) return null;
+  if (!props.more && !(props.coming && props.spare)) return null;
   const writing =
     props.coming || (newest?.status === "streaming" && !newest.quiet);
   return (

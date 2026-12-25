@@ -14,6 +14,7 @@ import type { SessionController } from "../session/session-controller";
 import { buildAnswerPrompt, type MayDecline } from "./answer-prompt";
 import { answerFitting, mayBePictures, type Fit } from "./fit-retry";
 import type { createCallHistory, EarlierTurn } from "./call-history";
+import { newestPictures } from "./turn-images";
 
 export type CallHistory = ReturnType<typeof createCallHistory>;
 
@@ -104,7 +105,7 @@ function promptFor(
   );
   const sent = deps.history.window(
     run.turn.sessionId,
-    { lines: read.lines, turns },
+    { lines: read.lines, turns: newestPictures(turns, run.ask.images) },
     {
       fromTurn: scope.fromTurn,
       covered: compaction?.covered,

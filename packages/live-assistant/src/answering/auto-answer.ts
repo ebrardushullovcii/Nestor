@@ -186,6 +186,8 @@ export function autoAnswer(services: LiveServices, options: Options) {
       const same =
         ready?.question.text === question.text &&
         ready.question.visual === question.visual &&
+        // One they saw on a card gets its answer in any case.
+        !!ready.question.seen === !!question.seen &&
         // An answer that came on screen meanwhile keeps its place.
         ready.joins === heldFor(question)?.id;
       if (ready && same) return hold(ready);

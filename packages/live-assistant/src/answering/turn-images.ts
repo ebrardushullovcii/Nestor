@@ -1,6 +1,27 @@
 import type { LiveImageInput } from "@nestor/contracts";
+import type { EarlierTurn } from "./call-history";
 
 const LIMIT = 48 * 1024 * 1024;
+/** Of one request. Base64 makes them a third larger, and some take 32 MB in all. */
+const SENT = 20 * 1024 * 1024;
+
+const sizeOf = (images: readonly LiveImageInput[]) =>
+  images.reduce((sum, { bytes }) => sum + bytes.byteLength, 0);
+
+/** The earlier questions with the newest pictures that go along beside its `own`. */
+export function newestPictures(
+  earlier: readonly EarlierTurn[],
+  own: readonly LiveImageInput[],
+): readonly EarlierTurn[] {
+  let left = SENT - sizeOf(own);
+  return earlier
+    .toReversed()
+    .map((one) => {
+      left -= sizeOf(one.images);
+      return left < 0 ? { ...one, images: [] } : one;
+    })
+    .toReversed();
+}
 
 interface Kept {
   readonly images: readonly LiveImageInput[];
@@ -18,9 +39,7 @@ export function turnImages() {
   /** By model: the questions whose pictures it didn't take again. */
   const refused = new Map<string, Set<string>>();
   const size = () =>
-    Array.from(kept.values())
-      .flatMap(({ images }) => images)
-      .reduce((sum, image) => sum + image.bytes.byteLength, 0);
+    sizeOf(Array.from(kept.values()).flatMap(({ images }) => images));
   return {
     read: (turnId: string) => kept.get(turnId)?.images ?? [],
     version: (turnId: string) => kept.get(turnId)?.version,
