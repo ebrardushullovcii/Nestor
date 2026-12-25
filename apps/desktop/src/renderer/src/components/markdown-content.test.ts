@@ -24,7 +24,7 @@ const draw = (text: string, ending?: MarkdownEnding) =>
       children,
       start: typeof look === "string" ? undefined : look.start,
     }),
-    ending,
+    { ending },
   )
     .map(look)
     .join("\n");
@@ -71,6 +71,31 @@ describe("the text of an answer", () => {
     expect(draw("**use `a**b` and `*c`** now")).toBe(
       "<strong>use <code>a**b</code> and <code>*c</code></strong> now",
     );
+  });
+
+  test("hands code over as it was written", () => {
+    const codeOf = (text: string, ending?: MarkdownEnding) => {
+      const found: string[] = [];
+      markdownContent(text, () => "", {
+        ending,
+        codeBox: ({ content, language }) => {
+          found.push(language + ": " + content);
+          return "";
+        },
+      });
+      return found;
+    };
+    expect(codeOf("```py\na\n\n  b\n```\nend")).toEqual(["py: a\n\n  b"]);
+    // The indent of a fence in a list is the list's.
+    expect(codeOf("1. x\n\n   ```py\n   if a:\n     b\n   ```")).toEqual([
+      "py: if a:\n  b",
+    ]);
+    // The closing fence arrives mark by mark and never shows as code.
+    for (const marks of ["", "`", "``", "```"])
+      expect(codeOf("```py\na\n" + marks, "writing")[0]?.trimEnd()).toBe(
+        "py: a",
+      );
+    expect(codeOf("```py\na\n``", "cut")).toEqual(["py: a\n``"]);
   });
 
   test("keeps the numbers of a list", () => {

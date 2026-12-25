@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { AnswerMarkdown } from "../conversation/answer-markdown";
 import type { LivePractice } from "@nestor/contracts";
 import type { Draft } from "../setup/call-details";
 import { failureText } from "../shell/attempt";
@@ -134,7 +134,7 @@ export function PracticeRound({
       <PracticeIntro draft={draft} history={history} />{" "}
       {prompt ? (
         <>
-          <AssistantMarkdown content={prompt} />
+          <AnswerMarkdown content={prompt} />
           <Textarea
             ref={place.field}
             maxLength={4000}
@@ -155,7 +155,7 @@ export function PracticeRound({
       {review ? (
         <>
           <div ref={place.feedback} tabIndex={-1} className="outline-none">
-            <AssistantMarkdown content={review} />
+            <AnswerMarkdown content={review} />
           </div>
           <Button
             size="sm"

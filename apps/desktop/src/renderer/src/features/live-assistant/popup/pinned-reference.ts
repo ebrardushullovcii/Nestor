@@ -4,6 +4,7 @@ import {
   markdownLayout,
   type ElementLook,
 } from "@renderer/components/markdown-content";
+import { pinCode } from "./pin-code";
 import { installTips } from "./pin-tips";
 import { watchPopupView } from "./popup-view";
 
@@ -60,8 +61,11 @@ function renderPin(section: HTMLElement, pin: LivePin) {
     const answer = element(
       "div",
       markdownLayout +
-        " reading-text text-base leading-6 [&_p:not([class*=mono])]:[font-size:inherit] [&_p:not([class*=mono])]:[line-height:inherit]",
-      markdownContent(pin.answer, element, pin.unfinished ? "cut" : undefined),
+        " reading-text text-base leading-6 [&_p]:[font-size:inherit] [&_p]:[line-height:inherit]",
+      markdownContent(pin.answer, element, {
+        ending: pin.unfinished ? "cut" : undefined,
+        codeBox: pinCode,
+      }),
     );
     answer.dataset.assistantMarkdown = "true";
     section.append(answer);

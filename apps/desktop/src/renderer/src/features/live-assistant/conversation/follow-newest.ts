@@ -7,6 +7,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { roomForSign } from "./room-for-sign";
 
 type Pane = RefObject<HTMLDivElement | null>;
 const MARGIN = 8;
@@ -69,29 +70,6 @@ export const readOn = (pane: HTMLElement | null) =>
   pane?.scrollBy({
     top: Math.max(pane.clientHeight - answerRoom(), answerRoom()),
   });
-
-/** Below the last line: "More", with air around it. */
-const SIGN = 38;
-
-/** How much of the pane's end stays empty for the sign, so that a whole line is the last. */
-function roomForSign(pane: HTMLElement) {
-  const edge = pane.getBoundingClientRect().bottom;
-  const limit = edge - SIGN;
-  const crosses = ({ top, bottom }: DOMRect) => top < limit && bottom > limit;
-  const texts = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT, (node) =>
-    crosses(node.parentElement!.getBoundingClientRect())
-      ? NodeFilter.FILTER_ACCEPT
-      : NodeFilter.FILTER_SKIP,
-  );
-  const range = document.createRange();
-  let end = limit;
-  while (texts.nextNode()) {
-    range.selectNodeContents(texts.currentNode);
-    for (const line of range.getClientRects())
-      if (crosses(line)) end = Math.min(end, line.top);
-  }
-  return edge - end;
-}
 
 /**
  * Lines cut by an edge fade out; a question resting at the top keeps its box
