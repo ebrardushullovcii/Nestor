@@ -96,8 +96,6 @@ function paintEdges(
 }
 
 interface Asked {
-  /** The newest may turn out to need no answer. */
-  readonly unsure: boolean;
   /** They pressed for it, though it was coming by itself. */
   readonly pressed: boolean;
   /** The last question of their own. One that is still on its way can stand below it. */
@@ -109,14 +107,14 @@ interface Asked {
 /** What moves the pane for this one, and what doesn't. */
 function comes(
   newest: LiveTurn | undefined,
-  { unsure, pressed }: Pick<Asked, "unsure" | "pressed">,
+  { pressed }: Pick<Asked, "pressed">,
 ) {
   const alone = newest?.trigger === "detected_question" && !pressed;
   return {
     id: newest?.id,
     // They asked for it, so they want to see it.
     mine: !!newest && !alone,
-    waits: unsure || (alone && !!newest.update),
+    waits: alone && !!newest.update,
   };
 }
 
@@ -176,7 +174,7 @@ function restOnOwn(pane: HTMLElement | null, view: View, own: string) {
  * while text streams in, so the reader never chases moving words. Someone who
  * scrolled away to read is left alone, and `behind` says there is a new answer.
  * So is an answer they may be reading out when more words came by themselves,
- * or something came that may need no answer, and the answer to what they asked
+ * and the answer to what they asked
  * themselves when the other side asks meanwhile. `more`: the answer in front of
  * them goes on below the pane.
  */

@@ -115,8 +115,8 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
           ? "What you say yourself is sent too."
           : "What you say yourself is not sent."}
       </p>
-      <div className="-mx-1">
-        <CompactContext context={context} />
+      <div>
+        <CompactContext look="soft" context={context} />
       </div>
       {compaction ? (
         <SummaryProgress compaction={compaction} used={last?.usedSummary} />

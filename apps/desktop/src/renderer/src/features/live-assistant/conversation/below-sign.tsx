@@ -34,6 +34,8 @@ export function BelowSign(
   props: Below & {
     list: RefObject<HTMLDivElement | null>;
     newest: LiveTurn | undefined;
+    /** Something was asked that may need no answer; the AI decides. */
+    coming: boolean;
   },
 ) {
   const { newest } = props;
@@ -47,8 +49,9 @@ export function BelowSign(
         </span>
       </Sign>
     );
-  if (!props.more) return null;
-  const writing = newest?.status === "streaming" && !newest.quiet;
+  if (!props.more && !props.coming) return null;
+  const writing =
+    props.coming || (newest?.status === "streaming" && !newest.quiet);
   return (
     <HintTip content="Read on">
       <Sign variant="secondary" onClick={() => readOn(props.list.current)}>

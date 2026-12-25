@@ -132,8 +132,21 @@ function useCompacting({ last, compaction }: LiveAnswerContext) {
   };
 }
 
+const SHORTEN = (
+  <span>
+    Shorten<span className="@max-[18rem]:hidden"> call memory</span>
+  </span>
+);
+
 /** Shortens the older part of the call now, instead of near the limit. */
-export function CompactContext({ context }: { context: LiveAnswerContext }) {
+export function CompactContext({
+  context,
+  look = "ghost",
+}: {
+  context: LiveAnswerContext;
+  /** `soft` where it stands alone, so it looks like a button. */
+  look?: "ghost" | "soft";
+}) {
   const { run, failed, busy, done } = useCompacting(context);
   const enough = (context.last?.chars ?? 0) >= ENOUGH;
   const hint = HINTS[done ? "done" : enough ? "ready" : "short"];
@@ -142,22 +155,14 @@ export function CompactContext({ context }: { context: LiveAnswerContext }) {
       <Button
         type="button"
         size="xs"
-        variant="ghost"
-        className={cn("px-1", failed && "text-destructive")}
+        variant={look}
+        className={cn("px-1.5", failed && "text-destructive")}
         disabled={!enough || done}
         pending={busy}
         aria-label="Shorten call memory"
         onClick={run}
       >
-        {failed ? (
-          "Couldn’t shorten"
-        ) : done ? (
-          "Shortened"
-        ) : (
-          <span>
-            Shorten<span className="@max-[18rem]:hidden"> call memory</span>
-          </span>
-        )}
+        {failed ? "Couldn’t shorten" : done ? "Shortened" : SHORTEN}
       </Button>
     </HintTip>
   );

@@ -51,12 +51,12 @@ function AnswerList(props: {
   const entries = useMemo(() => withPassed(turns, passed), [turns, passed]);
   const lines = useLiveValue((view) => view.lines) ?? [];
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
-  const { unsure = false, pressed = false } =
+  const { pressed = false } =
     onTheirWay.find((entry) => entry.turn === newest) ?? {};
   const own = turns.findLast((turn) => askedBy(turn) === "you")?.id;
   const keeps = (id: string) => ownIsRead(turns.find((turn) => turn.id === id));
   const below = useFollowNewest(list, newest, {
-    ...{ unsure, pressed, own, keeps },
+    ...{ pressed, own, keeps },
   });
   return (
     <MessageScrollerProvider>
@@ -101,7 +101,12 @@ function AnswerList(props: {
             )}
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        <BelowSign list={list} newest={newest} {...below} />
+        <BelowSign
+          list={list}
+          newest={newest}
+          coming={onTheirWay.some(({ unsure }) => unsure)}
+          {...below}
+        />
       </MessageScroller>
       <QuestionRail turns={turns} list={list} />
     </MessageScrollerProvider>
@@ -165,6 +170,16 @@ function EmptyChat() {
   );
 }
 
+/** The newest one. Until the AI has decided that another needs an answer, the one they may be reading stays it. */
+function inFront({
+  turns,
+  onTheirWay,
+}: NonNullable<ReturnType<typeof useShownTurns>>) {
+  const unsure = onTheirWay.flatMap((one) => (one.unsure ? one.turn : []));
+  const all = turns.filter(({ status }) => status !== "skipped");
+  return all.findLast((turn) => !unsure.includes(turn)) ?? all.at(-1);
+}
+
 export function AnswerChat(props: {
   /** The meeting's reason that the notice above has. */
   told: string | undefined;
@@ -175,7 +190,7 @@ export function AnswerChat(props: {
   const ending = !!useLiveValue((view) => view.ending);
   const list = useRef<HTMLDivElement>(null);
   const waiting = useRef<HTMLDivElement>(null);
-  const newest = shown?.turns.findLast((turn) => turn.status !== "skipped");
+  const newest = shown ? inFront(shown) : undefined;
   const rooms = useQuestionRoom({ list, waiting, newest, alone });
   if (!shown || !mode) return null;
   const { turns, onTheirWay, replaced } = shown;
