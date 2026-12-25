@@ -1,4 +1,4 @@
-import { useRef, type MouseEvent } from "react";
+import { useRef, type FocusEvent, type MouseEvent } from "react";
 
 /** The cursor is in the question again. */
 export const toQuestion = () =>
@@ -15,8 +15,10 @@ export function keepCursor(event: MouseEvent) {
 export function useBackToQuestion() {
   const typing = useRef(false);
   return {
-    onOpenAutoFocus: () => {
-      typing.current = !!document.activeElement?.matches("textarea[data-ask]");
+    // Where the cursor came from. Moving about inside changes nothing.
+    onFocus: ({ relatedTarget: from, currentTarget }: FocusEvent) => {
+      if (from instanceof Element && !currentTarget.contains(from))
+        typing.current = from.matches("textarea[data-ask]");
     },
     onCloseAutoFocus: (event: Event) => {
       // Its own button is no place they chose.

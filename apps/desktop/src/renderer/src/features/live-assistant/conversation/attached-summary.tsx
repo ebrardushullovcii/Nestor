@@ -55,7 +55,7 @@ export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
           sideOffset={4}
           collisionPadding={8}
           aria-label="Attached"
-          onOpenAutoFocus={back.onOpenAutoFocus}
+          onFocus={back.onFocus}
           onCloseAutoFocus={(event) => {
             // The last one was removed, and the button with it.
             if (!button.current) toQuestion();

@@ -142,8 +142,9 @@ function More({ strip, names, ...props }: Props & Shown) {
           align="end"
           sideOffset={8}
           collisionPadding={8}
+          data-scroll-gutter="none"
           // Back to the question or the button after Escape, but not over what an item opened.
-          onOpenAutoFocus={back.onOpenAutoFocus}
+          onFocus={back.onFocus}
           onCloseAutoFocus={(event) => {
             if (chosen.current) event.preventDefault();
             else back.onCloseAutoFocus(event);
@@ -151,7 +152,7 @@ function More({ strip, names, ...props }: Props & Shown) {
           }}
           className={cn(
             POPOVER_SURFACE_CLASS,
-            "static max-h-(--radix-popover-content-available-height) w-64 [scrollbar-gutter:auto]",
+            "static max-h-(--radix-popover-content-available-height) w-64",
           )}
         >
           <MoreMenu

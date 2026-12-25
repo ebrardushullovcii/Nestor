@@ -99,7 +99,7 @@ export function MoreMenu(props: MenuProps) {
           <span className="flex-1 whitespace-nowrap">{label}</span>
           {shortcut ? (
             // As in the tips.
-            <kbd className="rounded-(--radius-small) border border-(--border-subtle) px-1 text-xs leading-4 text-muted-foreground">
+            <kbd className="rounded-(--radius-small) border border-(--border-subtle) px-1 font-sans text-xs leading-4 text-muted-foreground">
               {shortcutKeys(shortcut).join(" ")}
             </kbd>
           ) : null}

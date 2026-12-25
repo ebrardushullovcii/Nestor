@@ -40,6 +40,7 @@ export function QuestionMode(props: {
       <SegmentedControl
         label="Answer mode"
         className="w-fit max-w-full overflow-x-auto"
+        segmentClassName="focus-visible:-outline-offset-2"
         value={props.mode}
         options={(Object.keys(choices) as Mode[]).map((value) => ({
           value,
