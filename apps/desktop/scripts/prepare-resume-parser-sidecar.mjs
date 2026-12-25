@@ -1,7 +1,16 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import {
+  copyFile,
+  cp,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,8 +43,7 @@ function readCliOption(flag) {
 
 function shouldFailHard() {
   const cliMode = readCliOption("--mode") ?? null;
-  const envMode =
-    process.env.NESTOR_RESUME_PARSER_PREPARE_MODE?.trim() ?? null;
+  const envMode = process.env.NESTOR_RESUME_PARSER_PREPARE_MODE?.trim() ?? null;
   const mode = cliMode ?? envMode ?? "best-effort";
 
   return mode === "required";
@@ -106,6 +114,143 @@ function getManifestPath(filePath) {
 
 function log(message) {
   process.stdout.write(`${message}\n`);
+}
+
+// Building the bundle costs a pip download and a PyInstaller run (about 26 s
+// and 190 MB on a Mac), and every fresh git worktree used to pay it again.
+// One copy per build signature is kept in the user's cache folder, and a
+// worktree that has none takes that copy instead of building.
+// NESTOR_RESUME_PARSER_CACHE_DIR moves the folder; "off" turns it off. CI has
+// no folder that outlives the job, so it does not use one.
+function getSharedCacheRoot() {
+  const override = process.env.NESTOR_RESUME_PARSER_CACHE_DIR?.trim();
+  if (override) {
+    return override.toLowerCase() === "off" ? null : path.resolve(override);
+  }
+  if (process.env.CI) {
+    return null;
+  }
+  if (process.platform === "darwin") {
+    return path.join(
+      os.homedir(),
+      "Library",
+      "Caches",
+      "nestor",
+      "resume-parser-sidecar",
+    );
+  }
+  if (process.platform === "win32") {
+    const localAppData =
+      process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local");
+    return path.join(localAppData, "nestor", "Cache", "resume-parser-sidecar");
+  }
+  const cacheHome =
+    process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache");
+  return path.join(cacheHome, "nestor", "resume-parser-sidecar");
+}
+
+function getSharedCacheEntry(target, signature) {
+  const root = getSharedCacheRoot();
+  return root
+    ? path.join(root, signature, `${target.platform}-${target.arch}`)
+    : null;
+}
+
+// Clones where the disk can (APFS, ReFS, Btrfs), so a restored copy takes no
+// extra space there, and copies everywhere else.
+async function cloneTree(from, to) {
+  await cp(from, to, {
+    recursive: true,
+    force: true,
+    mode: constants.COPYFILE_FICLONE,
+  });
+}
+
+async function restoreFromSharedCache(target, signature, existingManifest) {
+  const entry = getSharedCacheEntry(target, signature);
+  if (!entry || !existsSync(path.join(entry, "target.json"))) {
+    return false;
+  }
+  const pythonRoot = getPythonRootForTarget(target);
+  const binaryDir = getBinaryDirForTarget(target);
+  try {
+    const cachedTarget = JSON.parse(
+      await readFile(path.join(entry, "target.json"), "utf8"),
+    );
+    await rm(pythonRoot, { recursive: true, force: true });
+    await rm(binaryDir, { recursive: true, force: true });
+    await cloneTree(path.join(entry, "python"), pythonRoot);
+    await cloneTree(path.join(entry, "bin"), binaryDir);
+    if (
+      !existsSync(getCopiedScriptPathForTarget(target)) ||
+      !existsSync(getBinaryPathForTarget(target))
+    ) {
+      return false;
+    }
+    await writeFile(
+      manifestPath,
+      JSON.stringify(
+        {
+          generatedAt: new Date().toISOString(),
+          signature,
+          bundledRequirements,
+          targets: {
+            ...(existingManifest?.signature === signature
+              ? existingManifest.targets
+              : {}),
+            [`${target.platform}-${target.arch}`]: {
+              ...cachedTarget,
+              ready: true,
+              platform: target.platform,
+              arch: target.arch,
+              binaryPath: getManifestPath(getBinaryPathForTarget(target)),
+              pythonRoot: getManifestPath(pythonRoot),
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    return true;
+  } catch (error) {
+    log(
+      `[ResumeImport] Could not take the shared sidecar copy, building instead: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  }
+}
+
+// The copy is assembled beside its final place and renamed in, so a reader
+// sees a whole entry or none. target.json is written last inside it.
+async function publishToSharedCache(target, signature, targetManifest) {
+  const entry = getSharedCacheEntry(target, signature);
+  if (!entry || existsSync(path.join(entry, "target.json"))) {
+    return;
+  }
+  const staging = `${entry}.tmp-${process.pid}`;
+  try {
+    await rm(staging, { recursive: true, force: true });
+    await mkdir(staging, { recursive: true });
+    await cloneTree(
+      getPythonRootForTarget(target),
+      path.join(staging, "python"),
+    );
+    await cloneTree(getBinaryDirForTarget(target), path.join(staging, "bin"));
+    await writeFile(
+      path.join(staging, "target.json"),
+      JSON.stringify(targetManifest, null, 2),
+      "utf8",
+    );
+    await rm(entry, { recursive: true, force: true });
+    await rename(staging, entry);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    log(
+      `[ResumeImport] Could not keep a shared sidecar copy: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 function buildPythonCandidates() {
@@ -251,8 +396,21 @@ async function prepareSidecarBundleForTarget(target, signature) {
         "utf8",
       );
     }
+    await publishToSharedCache(target, signature, portableTarget);
     log(
       `Resume parser sidecar already prepared for ${target.platform}-${target.arch} at ${outputRoot}`,
+    );
+    return;
+  }
+
+  // Packaging (`--mode required`) always builds, so a release never ships
+  // dependencies older than its own build.
+  if (
+    !shouldFailHard() &&
+    (await restoreFromSharedCache(target, signature, existingManifest))
+  ) {
+    log(
+      `Resume parser sidecar for ${target.platform}-${target.arch} taken from the shared copy at ${getSharedCacheEntry(target, signature)}`,
     );
     return;
   }
@@ -357,6 +515,11 @@ async function prepareSidecarBundleForTarget(target, signature) {
   };
 
   await writeFile(manifestPath, JSON.stringify(nextManifest, null, 2), "utf8");
+  await publishToSharedCache(
+    target,
+    signature,
+    nextManifest.targets[`${target.platform}-${target.arch}`],
+  );
 
   log(
     `Prepared resume parser sidecar bundle for ${target.platform}-${target.arch} at ${outputRoot}`,
