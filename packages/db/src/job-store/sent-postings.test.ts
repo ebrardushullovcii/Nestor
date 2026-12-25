@@ -283,17 +283,23 @@ it("reads submitted details and the send ledger once across targets and discover
       (statement) => (statement as StatementSync).sourceSQL,
     );
     expect([
+      // Which applications were sent, then the records of those not read yet.
       queries.filter(
         (query) =>
-          query.includes("d.execution_json") &&
-          query.includes("a.submitted_at IS NOT NULL"),
+          query.includes("journal_revision") &&
+          query.includes("a.state = 'submitted' OR a.submitted_at IS NOT NULL"),
+      ).length,
+      queries.filter(
+        (query) =>
+          query.includes("d.execution_json AS execution") &&
+          query.includes("json_each"),
       ).length,
       queries.filter(
         (query) =>
           query.includes("FROM send_outcomes") && !query.includes("job_id = ?"),
       ).length,
       queries.filter((query) => query.includes("FROM send_keys")).length,
-    ]).toEqual([1, 1, 1]);
+    ]).toEqual([1, 1, 1, 1]);
   } finally {
     reads.mockRestore();
   }

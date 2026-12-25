@@ -1,4 +1,8 @@
 import {
+  registeredApplicationJournalSlot,
+  type JournaledValue,
+} from "./application-detail-journal";
+import {
   extractAuthoritativeSendUrl,
   isNonPostingApplyUrl,
   normalizeUrl,
@@ -625,41 +629,110 @@ function sendLedgerRevision(sql: Statements): string | undefined {
   return row && String(row.version);
 }
 
+/** Where one record says it was sent, and the pages it went through, normalized. */
+interface SentAddresses {
+  url: string | null;
+  pages: readonly string[];
+}
+
+function sentAddresses(record: SentRecord): SentAddresses {
+  const url = extractAuthoritativeSendUrl({
+    outcomeJson: record.outcome,
+    executionJson: record.execution,
+    reviewJson: record.review,
+  });
+  return {
+    url: url ? normalizeUrl(url) : null,
+    pages: recordPages(record).map(normalizeUrl),
+  };
+}
+
+/** A ledger row never changes, so what it says is kept with the row. */
+const ledgerAddresses = new WeakMap<EffectiveLedgerOutcome, SentAddresses>();
+
 function buildSentPostingIndex(sql: Statements): {
   jobsByUrl: Map<string, Set<number>>;
   pagesByJob: Map<number, Set<string>>;
 } {
   const jobsByUrl = new Map<string, Set<number>>();
   const pagesByJob = new Map<number, Set<string>>();
-  const add = (id: number, record: SentRecord, includePages: boolean) => {
-    const url = extractAuthoritativeSendUrl({
-      outcomeJson: record.outcome,
-      executionJson: record.execution,
-      reviewJson: record.review,
-    });
+  const add = (
+    id: number,
+    { url, pages: sent }: SentAddresses,
+    includePages: boolean,
+  ) => {
     if (url) {
-      const normalized = normalizeUrl(url);
-      const ids = jobsByUrl.get(normalized) ?? new Set<number>();
+      const ids = jobsByUrl.get(url) ?? new Set<number>();
       ids.add(id);
-      jobsByUrl.set(normalized, ids);
+      jobsByUrl.set(url, ids);
     }
     if (includePages) {
       const pages = pagesByJob.get(id) ?? new Set<string>();
-      for (const page of recordPages(record)) pages.add(normalizeUrl(page));
+      for (const page of sent) pages.add(page);
       pagesByJob.set(id, pages);
     }
   };
-  const rows = sql(
-    `SELECT a.job_id, a.state, a.submission_outcome_json AS outcome,
-            d.execution_json AS execution, d.review_json AS review
-     FROM applications a LEFT JOIN application_details d ON d.application_id = a.id
-     WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL`,
-  ).all() as unknown as (SentRecord & { job_id: number; state: string })[];
-  for (const row of rows) add(row.job_id, row, row.state === "submitted");
+  // An opened store keeps each application's addresses under its journal
+  // stamp and reads the large record columns only for those that changed.
+  const kept = registeredApplicationJournalSlot<
+    SentAddresses & JournaledValue
+  >(sql, "sent-addresses");
+  if (kept) {
+    const rows = sql(
+      `SELECT a.id, a.job_id, a.state, COALESCE(h.revision, 0) AS journal_revision
+       FROM applications a LEFT JOIN temp.history_journals h ON h.id = a.id
+       WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL
+       ORDER BY a.id`,
+    ).all() as {
+      id: number;
+      job_id: number;
+      state: string;
+      journal_revision: number;
+    }[];
+    const changed = new Map<number, number>();
+    for (const row of rows)
+      if (kept.get(row.id)?.revision !== row.journal_revision)
+        changed.set(row.id, row.journal_revision);
+    if (changed.size > 0) {
+      const records = sql(
+        `SELECT a.id, a.submission_outcome_json AS outcome,
+                d.execution_json AS execution, d.review_json AS review
+         FROM applications a LEFT JOIN application_details d ON d.application_id = a.id
+         WHERE a.id IN (SELECT value FROM json_each(?))`,
+      ).all(JSON.stringify([...changed.keys()])) as unknown as (SentRecord & {
+        id: number;
+      })[];
+      for (const record of records)
+        kept.set(record.id, {
+          revision: changed.get(record.id)!,
+          ...sentAddresses(record),
+        });
+    }
+    for (const row of rows)
+      add(row.job_id, kept.get(row.id)!, row.state === "submitted");
+  } else {
+    const rows = sql(
+      `SELECT a.job_id, a.state, a.submission_outcome_json AS outcome,
+              d.execution_json AS execution, d.review_json AS review
+       FROM applications a LEFT JOIN application_details d ON d.application_id = a.id
+       WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL`,
+    ).all() as unknown as (SentRecord & { job_id: number; state: string })[];
+    for (const row of rows)
+      add(row.job_id, sentAddresses(row), row.state === "submitted");
+  }
   for (const row of effectiveSubmittedLedgerOutcomes(sql)) {
     const id = parseCanonicalJobId(row.jobId);
-    if (id !== null)
-      add(id, { outcome: row.value, execution: null, review: null }, true);
+    if (id === null) continue;
+    let addresses = ledgerAddresses.get(row);
+    if (!addresses) {
+      addresses = sentAddresses({
+        outcome: row.value,
+        execution: null,
+        review: null,
+      });
+      ledgerAddresses.set(row, addresses);
+    }
+    add(id, addresses, true);
   }
   return { jobsByUrl, pagesByJob };
 }

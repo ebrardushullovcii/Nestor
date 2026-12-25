@@ -50,6 +50,7 @@ import {
 import { readFitHistory, recordFitChange } from "./fit-history";
 import { selectedFitIds } from "./selected-fit";
 import { registerReviewCache, releaseReviewCache } from "./saved-job-review";
+import { registerApplicationJournal } from "./application-detail-journal";
 import { registerEmployerHold } from "./employer-needs-you";
 import { registerShortlistReads } from "./shortlist-status";
 import { countSentInAll, registerApplicationStatus } from "./status";
@@ -508,6 +509,7 @@ export function openJobStore(
     }
     const statements = createStatements(db);
     registerReviewCache(statements, db);
+    registerApplicationJournal(statements, db);
     registerFitCountsCache(statements, db);
     registerShortlistReads(db);
     registerEmployerHold(db, statements);

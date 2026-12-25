@@ -1,3 +1,5 @@
+import type { DatabaseSync } from "node:sqlite";
+
 import type { JobStore } from "./job-store";
 import type { Statements } from "./statements";
 
@@ -12,6 +14,27 @@ interface JournalState {
 }
 
 const states = new WeakMap<Statements, JournalState>();
+const connections = new WeakMap<Statements, DatabaseSync>();
+
+/** Lets readers that hold only the statements of an opened store keep a slot. */
+export function registerApplicationJournal(
+  sql: Statements,
+  db: DatabaseSync,
+): void {
+  connections.set(sql, db);
+}
+
+/**
+ * The slot for an opened store's statements. Undefined on a raw connection,
+ * which has no journal: its readers read every application each time.
+ */
+export function registeredApplicationJournalSlot<T extends JournaledValue>(
+  sql: Statements,
+  name: string,
+): Map<number, T> | undefined {
+  const db = connections.get(sql);
+  return db ? applicationJournalSlot<T>({ db, sql }, name) : undefined;
+}
 
 function trackJournals(table: string, key: string, columns: string) {
   const mark = (row: string) => `
@@ -40,7 +63,7 @@ function trackJournals(table: string, key: string, columns: string) {
  * one empties every reader's entries.
  */
 export function applicationJournalSlot<T extends JournaledValue>(
-  { db, sql }: JobStore,
+  { db, sql }: Pick<JobStore, "db" | "sql">,
   name: string,
 ): Map<number, T> {
   const { dataVersion, installed } = sql(`SELECT data_version AS dataVersion,
