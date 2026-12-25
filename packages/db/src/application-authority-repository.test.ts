@@ -1041,7 +1041,7 @@ describe("send guards in the job store", () => {
       }
       expect(
         [preflights, keys, outcomes].map((spy) => spy.mock.calls.length),
-      ).toEqual([12, 24, 24]);
+      ).toEqual([12, 12, 12]);
       const { preflight, key, receipt } = fixtures[0]!;
       const revised = createOutcome(preflight, "outcome_uncertain");
       expect(
@@ -1068,6 +1068,48 @@ describe("send guards in the job store", () => {
       preflights.mockRestore();
       keys.mockRestore();
       outcomes.mockRestore();
+      store.close();
+    }
+  });
+
+  test("isolates cached outcomes and revalidates live SQL edits and rollbacks", async () => {
+    const store = openJobStore(":memory:");
+    try {
+      const guards = createSendGuards(store);
+      const { preflight } = createAuthorityFixture(
+        "cache",
+        "autonomous_submit",
+      );
+      const receipt = createOperatorResolution(preflight, "submitted");
+      const raw = JSON.stringify(receipt);
+      store
+        .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+        .run(receipt.id, receipt.jobId, raw);
+      const [first] = await guards.listSubmissionOutcomeRecords();
+      first!.evidence.length = 0;
+      expect(receipt.evidence.length).toBeGreaterThan(0);
+      const get = () => guards.getSubmissionOutcomeRecord(receipt.id);
+      expect(await get()).toEqual(receipt);
+      const update = store.sql("UPDATE send_outcomes SET value=? WHERE id=?");
+      const changed = { ...receipt, jobId: "different" };
+      store.db.exec("BEGIN");
+      update.run(JSON.stringify(changed), receipt.id);
+      expect(await get()).toEqual(changed);
+      store.db.exec("ROLLBACK");
+      expect(await get()).toEqual(receipt);
+      for (const bad of [
+        "{",
+        JSON.stringify({ ...receipt, outcome: "invalid" }),
+        JSON.stringify({ ...receipt, id: "other" }),
+      ]) {
+        update.run(bad, receipt.id);
+        await expect(get()).rejects.toThrow();
+        update.run(raw, receipt.id);
+        expect(await get()).toEqual(receipt);
+      }
+      store.sql("DELETE FROM send_outcomes").run();
+      expect(await guards.listSubmissionOutcomeRecords()).toEqual([]);
+    } finally {
       store.close();
     }
   });
@@ -1510,7 +1552,7 @@ describe("send guards in the job store", () => {
         }),
       ).toEqual([fixtures[123]!.receipt]);
 
-      expect(grantSpy).toHaveBeenCalledTimes(2);
+      expect(grantSpy).toHaveBeenCalledTimes(1);
       expect(markerSpy).toHaveBeenCalledTimes(1);
       expect(outcomeSpy).toHaveBeenCalledTimes(1);
       expect(

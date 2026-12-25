@@ -175,6 +175,23 @@ export type SendGuards = ApplicationAuthorityRepository &
 export function createSendGuards(store: JobStore): SendGuards {
   const { sql } = store;
 
+  // Cache validation only. The live query still determines membership, order
+  // and malformed/duplicate scope errors, including after a rollback.
+  type Validated<K extends Collection> = {
+    raw: string;
+    value: Row<K>;
+    canonical?: string;
+  };
+  const validated: { [K in Collection]: Map<string, Validated<K>> } = {
+    applicationAuthorityEnvelopes: new Map(),
+    submissionPreflights: new Map(),
+    submissionExecutionGrants: new Map(),
+    submissionIdempotencyRecords: new Map(),
+    submissionArmedMarkers: new Map(),
+    submissionOutcomeRecords: new Map(),
+    applicationAnswerSnapshots: new Map(),
+  };
+
   function buildWhereClause(
     key: Collection,
     columns: readonly string[],
@@ -344,15 +361,28 @@ export function createSendGuards(store: JobStore): SendGuards {
     ) as Array<{ id: unknown; value: unknown; ordinal: string | number | null }>;
     const items: Row<K>[] = [];
     const before = new Map<string, string>();
+    const cache = validated[key];
     for (const row of rawRows) {
       if (row.ordinal === null)
         throw new Error("A send record has an invalid or ambiguous scope.");
-      const value = spec.parse(JSON.parse(String(row.value)));
-      if (value.id !== row.id)
-        throw new Error("A send record's id does not match its row.");
-      items.push(value);
+      if (typeof row.id !== "string" || typeof row.value !== "string")
+        throw new Error("A send record must have a text id and value.");
+      let entry = cache.get(row.id);
+      if (!entry || entry.raw !== row.value) {
+        const value = spec.parse(JSON.parse(row.value));
+        if (value.id !== row.id)
+          throw new Error("A send record's id does not match its row.");
+        entry = { raw: row.value, value };
+        cache.set(row.id, entry);
+      }
+      // Repository getters already clone their results. Mutations need their
+      // own working copies and the schema-normalized baseline for write().
       if (captureBefore) {
-        before.set(value.id, JSON.stringify(value));
+        entry.canonical ??= JSON.stringify(entry.value);
+        before.set(row.id, entry.canonical);
+        items.push(structuredClone(entry.value));
+      } else {
+        items.push(entry.value);
       }
     }
     return { items, before };

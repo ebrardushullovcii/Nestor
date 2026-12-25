@@ -3222,7 +3222,8 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
     if (!sourceIds.length) return [];
     // Older reviews can cite an ID in the list of sources even when the
     // primary source is chosen.cN. Only a whole ID is a reference.
-    return sql(`WITH fields AS (
+    // Materialize the fields once so both citation paths share one review scan.
+    return sql(`WITH fields AS MATERIALIZED (
         SELECT d.application_id, x.value AS field
         FROM application_details d, json_each(d.review_json, '$.answers') x
         WHERE d.review_json IS NOT NULL AND

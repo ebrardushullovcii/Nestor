@@ -18,7 +18,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import { fixedPlan, type Statements } from "./statements";
-import { FIT_LOCKED_JOB, READY_FOR_FIT } from "./fit";
+import { FIT_ELIGIBLE } from "./fit";
 import { readEmployerPacingUsageMap } from "./pacing-and-quota";
 import { PREVIOUS_FIT_SCORE } from "./fit-history";
 import { rolePrefix, roleRangeEnd } from "./found-jobs";
@@ -736,7 +736,7 @@ export function getJob(
        d.seniority, d.employment_type, d.salary_min, d.salary_max,
        d.salary_currency, d.facts_json, d.fit_json
      FROM jobs j JOIN job_details d ON d.job_id = j.id WHERE j.id = ?
-     ${forFit ? `AND NOT ${FIT_LOCKED_JOB} AND j.hide_owner IS NOT 'closed_listing' AND ${READY_FOR_FIT}` : ""}`,
+     ${forFit ? `AND ${FIT_ELIGIBLE}` : ""}`,
   ).get(id) as DetailRecord | undefined;
   if (!record) return null;
   const sightings = sql(

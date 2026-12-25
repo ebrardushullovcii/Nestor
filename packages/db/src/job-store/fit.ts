@@ -210,6 +210,25 @@ export function backgroundFitJobIds(sql: Statements, limit: number): number[] {
   ).map((row) => row.id);
 }
 
+/** Shared with getJobForFit. Explicit bulk re-scores stay in its queue. */
+export const FIT_ELIGIBLE = `NOT ${FIT_LOCKED_JOB}
+  AND j.hide_owner IS NOT 'closed_listing' AND ${READY_FOR_FIT}`;
+
+export function filterMergedFitReadyJobIds(
+  sql: Statements,
+  ids: readonly number[],
+): number[] {
+  if (!ids.length) return [];
+  // One bind even for large saves. Keep the caller's order and multiplicity.
+  const rows = sql(
+    `SELECT j.id FROM jobs j JOIN job_details d ON d.job_id = j.id
+     WHERE j.id IN (SELECT value FROM json_each(?))
+       AND ${FIT_ELIGIBLE} AND j.fit_stale <> 5`,
+  ).all(JSON.stringify(ids)) as { id: number }[];
+  const ready = new Set(rows.map((row) => row.id));
+  return ids.filter((id) => ready.has(id));
+}
+
 function roundUsd(value: number): number {
   return Math.round(value * 10_000) / 10_000;
 }
