@@ -29,7 +29,7 @@ export function SkippedQuestion({ run }: { run: Run }) {
   return (
     <div
       key={id}
-      className="popup-picking:hidden flex h-6 min-w-0 items-center rounded-(--radius-button) bg-muted pl-2 dark:bg-accent"
+      className="popup-picking:hidden popup-short:mb-0.5 flex h-6 min-w-0 items-center rounded-(--radius-button) bg-muted pl-2 dark:bg-accent"
     >
       <HintTip content={text}>
         <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
