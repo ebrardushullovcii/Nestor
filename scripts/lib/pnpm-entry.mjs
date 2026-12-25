@@ -4,9 +4,9 @@
 // Corepack stopped shipping beside Node.js in Node >= 25, and Unix layouts
 // differ between bundled prefixes, Homebrew Cellar paths, and version
 // managers, so nothing here may assume `<nodeDir>/node_modules/corepack`
-// exists. Instead every consumer resolves a pnpm JavaScript entry point from
-// the same ordered candidate list and always spawns
-// `process.execPath <entry> ...` as an argument array — never a shell string,
+// exists. Consumers resolve a pnpm entry from the same
+// ordered candidate list and spawn it directly or via Node with an
+// argument array — never a shell string,
 // never a `.cmd` (Node rejects those without a shell on Windows), so paths
 // containing spaces are safe by construction.
 //
@@ -91,10 +91,24 @@ function looksLikePnpmEntry(candidate) {
 }
 
 /**
- * Resolves a shell-free pnpm JavaScript entry point, or returns null when no
+ * @typedef {object} PnpmResolutionOptions
+ * @property {NodeJS.ProcessEnv} [environment]
+ * @property {NodeJS.Platform} [platform]
+ * @property {string} [nodeExecutable]
+ * @property {string} [repositoryRoot]
+ * @property {(file: string) => boolean} [fileExists]
+ * @property {(file: string) => string} [readFirstBytes]
+ * @property {(file: string) => boolean} [isNativeExecutable]
+ * @property {((specifier: string) => string) | null} [resolveFromRoot]
+ * @property {string[]} [corepackCandidates]
+ */
+
+/**
+ * Resolves a shell-free pnpm entry point, or returns null when no
  * candidate exists. All inputs are injectable so tests can simulate Windows,
  * Linux, macOS, Corepack layouts, and hostile PATH values without spawning
  * anything.
+ * @param {PnpmResolutionOptions} [options]
  */
 export function resolveShellFreePnpmInvocation({
   environment = process.env,
@@ -229,6 +243,7 @@ export function resolveShellFreePnpmInvocation({
  * The list is ordered nearest-first; existence is checked by the caller.
  */
 export function corepackEntrypointCandidates(nodeDir) {
+  /** @type {string[]} */
   const candidates = [];
   const pushUnique = (candidate) => {
     if (!candidates.includes(candidate)) candidates.push(candidate);
@@ -347,6 +362,10 @@ function noCandidateMessage(pinned) {
  *   { kind: "direct", command, argsPrefix, entryPoint, source, pinnedVersion }
  *   { kind: "corepack", command, argsPrefix, corepackEntrypoint,
  *     packageManagerSpec, pinnedVersion }
+ * @param {PnpmResolutionOptions & {
+ *   packageManagerString: string,
+ *   readVersion?: (input: {invocation: NonNullable<ReturnType<typeof resolveShellFreePnpmInvocation>>}) => string
+ * }} options
  */
 export function resolveVerifiedPnpmLauncher({
   repositoryRoot,

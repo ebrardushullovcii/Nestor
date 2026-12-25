@@ -572,9 +572,10 @@ describe("run-turbo argument contract", () => {
     const root = makeFixture("turbo-e2e");
     const recordPath = path.join(root, "record.json");
     const fakeEntry = path.join(root, "fake pnpm store", "pnpm.cjs");
-    const pinnedVersion = JSON.parse(
+    const manifest = JSON.parse(
       readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
-    ).packageManager.split("@")[1] as string;
+    ) as { packageManager: string };
+    const pinnedVersion = manifest.packageManager.split("@")[1];
     writeFileEnsuringDir(
       fakeEntry,
       [
