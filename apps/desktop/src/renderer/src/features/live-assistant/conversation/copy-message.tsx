@@ -5,7 +5,7 @@ import { cva } from "class-variance-authority";
 
 /** `reveal` hides the button until its message is hovered or it has focus. */
 const copyMessageVariants = cva(
-  "relative inline-flex min-h-6 min-w-6 w-fit shrink-0 items-center justify-center gap-1 rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-ring",
+  "relative inline-flex min-h-6 min-w-6 w-fit shrink-0 items-center justify-center rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-ring",
   {
     variants: {
       reveal: {
@@ -57,7 +57,7 @@ export function CopyMessage({
         {/* The tick says it: a word would push the buttons beside it away. */}
         <span
           role="status"
-          className={result === "Copied" ? "sr-only" : undefined}
+          className={result === "Copy failed" ? "ml-1" : "sr-only"}
         >
           {result}
         </span>
