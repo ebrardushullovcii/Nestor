@@ -9,8 +9,6 @@
     { "path": "./packages/db" },
     { "path": "./packages/live-assistant" },
     { "path": "./packages/job-finder" },
-    { "path": "./packages/knowledge-base" },
-    { "path": "./packages/os-integration" },
-    { "path": "./packages/testing" }
+    { "path": "./packages/os-integration" }
   ]
 }

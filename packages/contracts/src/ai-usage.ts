@@ -114,7 +114,6 @@ export const AiUsageSearchQuerySchema = z
     searchId: z.string().trim().min(1).max(120),
   })
   .strict();
-export type AiUsageSearchQuery = z.input<typeof AiUsageSearchQuerySchema>;
 
 export const AiUsageSearchSummarySchema = z.object({
   searchId: z.string(),

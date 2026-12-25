@@ -628,7 +628,7 @@ test("both launchers reject a mismatched pnpm before running any task", () => {
   for (const args of [
     ["run-turbo.mjs", "lint"],
     ["validate-package.mjs", "contracts"],
-  ]) {
+  ] as const) {
     const result = spawnSync(
       process.execPath,
       [path.join("scripts", args[0]), args[1]],

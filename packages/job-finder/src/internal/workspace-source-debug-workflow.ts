@@ -453,7 +453,6 @@ export async function runSourceDebugWorkflow(
             locations: searchPreferences.locations,
           },
           targetJobCount: getSourceDebugTargetJobCount(phase),
-          maxSteps: Infinity,
           startingUrls: phaseStartingUrls,
           siteLabel: `${normalizedTarget.label} ${formatStatusLabel(phase)}`,
           navigationHostnames: uniqueStrings([

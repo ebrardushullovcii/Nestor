@@ -7,10 +7,7 @@ import {
   type JobFinderSettings,
 } from "@nestor/contracts";
 import { describe, expect, test } from "vitest";
-import {
-  createCatalogBrowserSessionRuntime,
-  createStubBrowserSessionRuntime,
-} from "./catalog-browser-session-runtime";
+import { createCatalogBrowserSessionRuntime } from "./catalog-browser-session-runtime";
 
 const settings: JobFinderSettings = {
   resumeFormat: "pdf",
@@ -132,55 +129,48 @@ function expectSafeResumeIdentity(result: ApplyExecutionResult) {
 
 describe("catalog apply safety invariant", () => {
   test("keeps every exported catalog runtime entrypoint and mode non-submitting", async () => {
-    const runtimeFactories = [
-      createCatalogBrowserSessionRuntime,
-      createStubBrowserSessionRuntime,
+    const runtime = createCatalogBrowserSessionRuntime({
+      sessions: [
+        {
+          source: "target_site",
+          status: "ready",
+          driver: "catalog_seed",
+          label: "Ready",
+          detail: "Synthetic catalog session is ready.",
+          lastCheckedAt: "2026-07-31T00:00:00.000Z",
+        },
+      ],
+      catalog: [],
+    });
+    const input = {
+      job,
+      resumeArtifact,
+      profile,
+      settings,
+    };
+    // The catalog runtime answers from a fixture and never opens a form, so
+    // the preparer it is handed is never called.
+    const prepareApplicationForm = () => {
+      throw new Error("The catalog runtime must not prepare a real form.");
+    };
+
+    const results = [
+      await runtime.executeEasyApply("target_site", input),
+      await runtime.executeApplicationFlow("target_site", {
+        ...input,
+        mode: "prepare_only",
+        prepareApplicationForm,
+      }),
+      await runtime.executeApplicationFlow("target_site", {
+        ...input,
+        mode: "submit_when_ready",
+        submitAuthorized: true,
+        prepareApplicationForm,
+      }),
     ];
-
-    for (const createRuntime of runtimeFactories) {
-      const runtime = createRuntime({
-        sessions: [
-          {
-            source: "target_site",
-            status: "ready",
-            driver: "catalog_seed",
-            label: "Ready",
-            detail: "Synthetic catalog session is ready.",
-            lastCheckedAt: "2026-07-31T00:00:00.000Z",
-          },
-        ],
-        catalog: [],
-      });
-      const input = {
-        job,
-        resumeArtifact,
-        profile,
-        settings,
-      };
-      // The catalog runtime answers from a fixture and never opens a form, so
-      // the preparer it is handed is never called.
-      const prepareApplicationForm = () => {
-        throw new Error("The catalog runtime must not prepare a real form.");
-      };
-
-      const results = [
-        await runtime.executeEasyApply("target_site", input),
-        await runtime.executeApplicationFlow("target_site", {
-          ...input,
-          mode: "prepare_only",
-          prepareApplicationForm,
-        }),
-        await runtime.executeApplicationFlow("target_site", {
-          ...input,
-          mode: "submit_when_ready",
-          submitAuthorized: true,
-          prepareApplicationForm,
-        }),
-      ];
-      for (const result of results) {
-        expectPreSubmitCheckpoint(result);
-        expectSafeResumeIdentity(result);
-      }
+    for (const result of results) {
+      expectPreSubmitCheckpoint(result);
+      expectSafeResumeIdentity(result);
     }
   });
 });

@@ -59,17 +59,9 @@ const jobFinderResumeIdentityPath = path.resolve(
   currentDir,
   "../../packages/job-finder/src/internal/resume-identity.ts",
 );
-const jobFinderApplicationSubmissionRuntimeMainPath = path.resolve(
-  currentDir,
-  "../../packages/job-finder/src/application-submission-runtime-main.ts",
-);
 const jobFinderPath = path.resolve(
   currentDir,
   "../../packages/job-finder/src/index.ts",
-);
-const knowledgeBasePath = path.resolve(
-  currentDir,
-  "../../packages/knowledge-base/src/index.ts",
 );
 const osIntegrationPath = path.resolve(
   currentDir,
@@ -85,17 +77,9 @@ const workspaceAliases = {
     currentDir,
     "../../packages/job-list-policy/src/job-identity.ts",
   ),
-  "@nestor/job-list-policy/tie-break-reason": path.resolve(
-    currentDir,
-    "../../packages/job-list-policy/src/tie-break-reason.ts",
-  ),
   "@nestor/job-list-policy/ordering": path.resolve(
     currentDir,
     "../../packages/job-list-policy/src/ordering.ts",
-  ),
-  "@nestor/job-list-policy/sources": path.resolve(
-    currentDir,
-    "../../packages/job-list-policy/src/sources.ts",
   ),
   "@nestor/job-list-policy": path.resolve(
     currentDir,
@@ -211,7 +195,6 @@ const workspaceAliases = {
     jobFinderResumeRecordIdentityPath,
   "@nestor/job-finder/resume-identity": jobFinderResumeIdentityPath,
   "@nestor/job-finder": jobFinderPath,
-  "@nestor/knowledge-base": knowledgeBasePath,
   "@nestor/os-integration": osIntegrationPath,
 };
 
@@ -229,8 +212,6 @@ const mainWorkspaceAliases = {
     "../../packages/job-finder/src/resume-computation.ts",
   ),
   ...workspaceAliases,
-  "@nestor/job-finder/application-submission-runtime-main":
-    jobFinderApplicationSubmissionRuntimeMainPath,
 };
 
 const mainConfig = {
@@ -260,7 +241,6 @@ const mainConfig = {
         "playwright-core",
         "chromium-bidi",
         "jsdom",
-        "@mozilla/readability",
         // Bundling ws turns its optional native `bufferutil` require into an
         // empty module, so masked frames over 48 bytes from the CDP client
         // crash main ("bufferUtil.unmask is not a function"). Load it as

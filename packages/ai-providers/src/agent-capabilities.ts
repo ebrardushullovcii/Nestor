@@ -20,7 +20,6 @@ import {
   ProfileCopilotReplySchema,
   resolveProofBankProvenance,
   ResumeDraftPatchSchema,
-  ResumeImportFieldCandidateDraftSchema,
   toModelProofBankProvenance,
   type AgentTaskValidationIssue,
   type CandidateProfile,
@@ -28,11 +27,9 @@ import {
   type ProfileCopilotPatchOperation,
   type ProfileCopilotReply,
   type ResumeDraftPatch,
-  type ResumeImportFieldCandidateDraft,
   type ToolCall,
 } from "@nestor/contracts";
 import { z } from "zod";
-import { buildResumeImportStageInstructions } from "./openai-compatible-resume-import";
 
 import {
   ResumeAssistantReplySchema,
@@ -45,7 +42,6 @@ import {
   type ReviseCandidateProfileInput,
   type ReviseResumeDraftInput,
   type TailoredResumeDraft,
-  type ExtractResumeImportStageTransportInput,
   describeProfileAssistantBehavior,
   PROFILE_RESUME_APPROACH_VOCABULARY,
 } from "./shared";
@@ -60,12 +56,6 @@ import {
 import { compactOpenAiCompatibleUserPayload } from "./openai-compatible-request-compaction";
 import { modelConversationKeys } from "./model-request-identity";
 import type { ModelReasoningTask } from "./openai-compatible-transport";
-import {
-  ResumeImportStageExtractionResultSchema,
-  resumeImportTargetSectionsByStage,
-  sanitizeStageCandidates,
-  type ResumeImportStageExtractionResult,
-} from "./resume-import";
 
 const EmptyInputSchema = z.object({});
 /** The same non-empty prose shapes that parseEvidenceLinkedText reads. */
@@ -159,45 +149,6 @@ const ResumeGenerationProposalInputSchema = z.object({
   templateId: z.string().trim().min(1).optional(),
   reasonForRevision: z.string().trim().min(1).optional(),
 });
-const ResumeImportCandidateSetInputSchema = z.object({
-  candidates: z.array(ResumeImportFieldCandidateDraftSchema),
-  notes: z.array(z.string().trim().min(1)).default([]),
-});
-
-type ResumeImportCandidateSet = z.infer<
-  typeof ResumeImportCandidateSetInputSchema
->;
-
-/**
- * A save revises the candidates it names and keeps the rest. Each save used
- * to replace the whole set, so a model that re-recorded one field (a region,
- * say) wiped the name, email and phone it had recorded a turn earlier, and
- * the import finished with an empty Basics section.
- */
-export function mergeImportCandidateSets(
-  previous: ResumeImportCandidateSet,
-  next: ResumeImportCandidateSet,
-): ResumeImportCandidateSet {
-  const targetOf = (
-    candidate: ResumeImportCandidateSet["candidates"][number],
-  ) =>
-    [
-      candidate.target.section,
-      candidate.target.key,
-      candidate.target.recordId ?? "",
-    ].join("\u0000");
-  const revised = new Set(next.candidates.map(targetOf));
-  return {
-    candidates: [
-      ...previous.candidates.filter(
-        (candidate) => !revised.has(targetOf(candidate)),
-      ),
-      ...next.candidates,
-    ],
-    notes: [...new Set([...previous.notes, ...next.notes])],
-  };
-}
-
 /**
  * What each patch operation must carry to be appliable. The patch schema
  * leaves the target ids nullable because different operations need different
@@ -1638,296 +1589,6 @@ export async function runResumeGenerationAgentTask(input: {
     ...completeTailoredResumeDraft(result.draft, input.request),
     recommendedTemplateId: selectedTemplateId,
   });
-}
-
-export async function runResumeImportStageAgentTask(input: {
-  client: AgentCapableJobFinderAiClient;
-  request: ExtractResumeImportStageTransportInput;
-}): Promise<ResumeImportStageExtractionResult> {
-  type Draft = {
-    candidates: ResumeImportFieldCandidateDraft[];
-    notes: string[];
-  };
-  const initialDraft: Draft = { candidates: [], notes: [] };
-  const systemPrompt = [
-    `You are importing the ${input.request.stage} portion of a resume into typed profile candidates.`,
-    "Read the complete resume with read_resume_document and the saved details with read_existing_profile before recording candidates. Each stage needs the contact header, section boundaries and all descriptions, even when parser section hints are wrong. Use layout or vision evidence to resolve wrapped lines. Populate candidates only from evidence in the document, with exact source block ids, confidence, alternatives, and review notes when ambiguity remains.",
-    "Resolve ambiguity by inspecting more document evidence before finishing. Do not overwrite the saved profile directly; the reconciliation layer will keep genuinely uncertain candidates available for user review.",
-    buildResumeImportStageInstructions(input.request.stage),
-  ].join(" ");
-  const result = await runAgentTask({
-    taskId: `resume_import_${input.request.stage}_${Date.now()}`,
-    capability: "resume_import",
-    systemPrompt,
-    state: input.request,
-    initialDraft,
-    model: createModelAdapter(
-      input.client,
-      modelConversationKeys.resumeImport(
-        input.request.documentBundle.fullText ??
-          input.request.documentBundle.blocks
-            .map((block) => block.text)
-            .join("\n"),
-      ),
-      {
-        preventRuntimeRetries: true,
-        stableSystem: systemPrompt,
-        contentToToolCalls(content) {
-          try {
-            const parsed = JSON.parse(content) as Record<string, unknown>;
-            const candidateSet = {
-              candidates: Array.isArray(parsed.candidates)
-                ? parsed.candidates
-                : [],
-              notes: Array.isArray(parsed.notes) ? parsed.notes : [],
-            };
-            return [
-              {
-                id: `resume_import_candidates_${Date.now()}`,
-                type: "function",
-                function: {
-                  name: "record_import_candidates",
-                  arguments: JSON.stringify(candidateSet),
-                },
-              },
-              {
-                id: `resume_import_finish_${Date.now()}`,
-                type: "function",
-                function: { name: "finish_task", arguments: "{}" },
-              },
-            ];
-          } catch {
-            return null;
-          }
-        },
-      },
-    ),
-    tools: [
-      {
-        name: "read_resume_document",
-        description:
-          "Read the complete parsed resume bundle, including normalized text, structured blocks, pages, parser warnings, and visual evidence references.",
-        inputSchema: EmptyInputSchema,
-        parameters: jsonObject({}),
-        permission: "read",
-        parallelSafe: true,
-        execute(_toolInput, context) {
-          return {
-            summary: "Resume document evidence read",
-            value: context.state.documentBundle,
-            progressMade: false,
-          };
-        },
-      },
-      {
-        name: "inspect_document_layout",
-        description:
-          "Inspect page dimensions, ordered blocks, bounding boxes, parser lineage, OCR and quality warnings, and the document route used to decide whether separate vision evidence is required.",
-        inputSchema: EmptyInputSchema,
-        parameters: jsonObject({}),
-        permission: "read",
-        parallelSafe: true,
-        execute(_toolInput, context) {
-          const bundle = context.state.documentBundle;
-          return {
-            summary: "Resume layout evidence inspected",
-            value: {
-              pages: bundle.pages,
-              blocks: bundle.blocks.map((block) => ({
-                id: block.id,
-                pageNumber: block.pageNumber,
-                readingOrder: block.readingOrder,
-                kind: block.kind,
-                sectionHint: block.sectionHint,
-                bbox: block.bbox,
-                sourceParserKinds: block.sourceParserKinds,
-                sourceConfidence: block.sourceConfidence,
-                parserLineage: block.parserLineage,
-                readingOrderConfidence: block.readingOrderConfidence,
-              })),
-              parserManifest: bundle.parserManifest,
-              route: bundle.route,
-              quality: bundle.quality,
-              warnings: [...bundle.warnings, ...(bundle.qualityWarnings ?? [])],
-            },
-            progressMade: false,
-          };
-        },
-      },
-      {
-        name: "read_existing_profile",
-        description:
-          "Read the existing profile and search preferences so imported values can be marked as new, conflicting, or ambiguous without silently replacing saved data.",
-        inputSchema: EmptyInputSchema,
-        parameters: jsonObject({}),
-        permission: "read",
-        parallelSafe: true,
-        execute(_toolInput, context) {
-          return {
-            summary: "Existing profile context read",
-            value: {
-              profile: withFormattedProofBank(context.state.existingProfile),
-              searchPreferences: context.state.existingSearchPreferences,
-            },
-            progressMade: false,
-          };
-        },
-      },
-      {
-        name: "record_import_candidates",
-        description:
-          "Write or revise the typed candidates extracted for this stage. Candidates are kept per target: a candidate for a target you already recorded replaces it, and targets you leave out keep what you recorded before, so you can correct one field without repeating the others. Every candidate must cite real source block ids from the document.",
-        inputSchema: ResumeImportCandidateSetInputSchema,
-        parameters: jsonObject(
-          {
-            candidates: {
-              type: "array",
-              items: {
-                type: "object",
-                additionalProperties: false,
-                properties: {
-                  target: {
-                    type: "object",
-                    additionalProperties: false,
-                    properties: {
-                      section: {
-                        type: "string",
-                        enum: [
-                          ...resumeImportTargetSectionsByStage[
-                            input.request.stage
-                          ],
-                        ],
-                      },
-                      key: { type: "string" },
-                      recordId: { type: ["string", "null"] },
-                    },
-                    required: ["section", "key"],
-                  },
-                  label: { type: "string" },
-                  value: {},
-                  normalizedValue: {},
-                  valuePreview: { type: ["string", "null"] },
-                  evidenceText: { type: ["string", "null"] },
-                  sourceBlockIds: {
-                    type: "array",
-                    items: { type: "string" },
-                  },
-                  confidence: { type: "number", minimum: 0, maximum: 1 },
-                  notes: { type: "array", items: { type: "string" } },
-                  alternatives: { type: "array", items: {} },
-                  visualEvidence: {
-                    type: "array",
-                    items: {
-                      type: "object",
-                      properties: {
-                        branch: {
-                          type: "string",
-                          enum: ["text", "vision", "adjudication"],
-                        },
-                        sourceFileKind: { type: "string" },
-                        pageNumber: { type: ["integer", "null"], minimum: 1 },
-                        regionHint: { type: ["string", "null"] },
-                        confidence: {
-                          type: ["number", "null"],
-                          minimum: 0,
-                          maximum: 1,
-                        },
-                        uncertaintyNotes: {
-                          type: "array",
-                          items: { type: "string" },
-                        },
-                      },
-                    },
-                  },
-                },
-                required: [
-                  "target",
-                  "label",
-                  "value",
-                  "sourceBlockIds",
-                  "confidence",
-                ],
-              },
-            },
-            notes: { type: "array", items: { type: "string" } },
-          },
-          ["candidates"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = ResumeImportCandidateSetInputSchema.parse(toolInput);
-          const draft = mergeImportCandidateSets(context.draft, parsed);
-          return {
-            draft,
-            summary: `${parsed.candidates.length} import candidate(s) recorded, ${draft.candidates.length} in total`,
-            progressMade:
-              JSON.stringify(context.draft) !== JSON.stringify(draft),
-          };
-        },
-      },
-      {
-        name: "inspect_import_candidates",
-        description:
-          "Inspect the current candidate set after stage and source-block validation. Revise candidates that lost evidence or target the wrong section.",
-        inputSchema: EmptyInputSchema,
-        parameters: jsonObject({}),
-        permission: "read",
-        execute(_toolInput, context) {
-          const candidateResult = ResumeImportStageExtractionResultSchema.parse(
-            {
-              stage: context.state.stage,
-              analysisProviderKind: "openai_compatible",
-              analysisProviderLabel: input.client.getStatus().label,
-              candidates: context.draft.candidates,
-              notes: context.draft.notes,
-            },
-          );
-          return {
-            summary: "Import candidates inspected",
-            value: sanitizeStageCandidates(context.state, candidateResult),
-            progressMade: false,
-          };
-        },
-      },
-      {
-        name: "finish_task",
-        description:
-          "Finish after document inspection and candidate validation are complete.",
-        inputSchema: EmptyInputSchema,
-        parameters: jsonObject({}),
-        permission: "read",
-        execute() {
-          return { summary: "Resume import stage finished", finish: true };
-        },
-      },
-    ],
-    validate: () => [],
-    buildContext: ({ state, draft }) =>
-      compactOpenAiCompatibleUserPayload({
-        operation: "extractResumeImportStage",
-        modelContextWindowTokens: clientContextWindowTokens(input.client),
-        systemPrompt: `Resume import ${state.stage} tool task`,
-        userPayload: jsonSafe({
-          stage: state.stage,
-          existingProfile: withFormattedProofBank(state.existingProfile),
-          existingSearchPreferences: state.existingSearchPreferences,
-          documentBundle: state.documentBundle,
-          currentCandidates: draft,
-        }),
-      }),
-    ...(input.request.signal ? { signal: input.request.signal } : {}),
-  });
-
-  return sanitizeStageCandidates(
-    input.request,
-    ResumeImportStageExtractionResultSchema.parse({
-      stage: input.request.stage,
-      analysisProviderKind: "openai_compatible",
-      analysisProviderLabel: input.client.getStatus().label,
-      candidates: result.draft.candidates,
-      notes: result.draft.notes,
-    }),
-  );
 }
 
 export async function runProfileCopilotAgentTask(input: {

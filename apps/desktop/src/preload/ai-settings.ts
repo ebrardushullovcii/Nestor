@@ -5,11 +5,8 @@ import {
   AI_SETTINGS_TEST_CONNECTION_CHANNEL,
   AI_SETTINGS_UPDATE_CHANNEL,
   AI_SITE_YIELD_METRICS_CHANNEL,
-  AI_USAGE_SEARCH_CHANNEL,
   AI_USAGE_SUMMARY_CHANNEL,
   type AiProviderControlState,
-  type AiUsageSearchQuery,
-  type AiUsageSearchSummary,
   type AiUsageSummary,
   type AiUsageSummaryQuery,
   type ClearAiProviderApiKeyInput,
@@ -53,11 +50,6 @@ export function createAiBridge(ipc: {
         AI_USAGE_SUMMARY_CHANNEL,
         input ?? {},
       ) as Promise<AiUsageSummary>,
-    getSearchUsage: (input: AiUsageSearchQuery) =>
-      ipc.invoke(
-        AI_USAGE_SEARCH_CHANNEL,
-        input,
-      ) as Promise<AiUsageSearchSummary>,
     getSiteYieldMetrics: (input?: JobSiteYieldMetricsQuery) =>
       ipc.invoke(
         AI_SITE_YIELD_METRICS_CHANNEL,

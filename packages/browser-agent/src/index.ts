@@ -70,14 +70,6 @@ export {
   type JobExtractor,
 } from "./agent/contracts";
 
-export {
-  createCatalogSessionAgent,
-  type CatalogSessionApplicationFlowInput,
-  type CatalogSessionAgentDiscoveryOptions,
-  type CatalogSessionEasyApplyInput,
-  type CatalogSessionRuntimePrimitives,
-} from "./catalog-session-agent";
-
 export * from "./apply";
 export {
   runSiteProfileAgent,

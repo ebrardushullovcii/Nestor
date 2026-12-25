@@ -34,7 +34,6 @@ const baseInput = {
   headers: { Authorization: "Bearer test" },
   body: { model: "test-model", messages: [] },
   apiMode: "chat_completions" as const,
-  totalTimeoutMs: 5_000,
   retryBaseDelayMs: 1,
   retryMaxDelayMs: 5,
 };

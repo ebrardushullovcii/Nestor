@@ -189,7 +189,6 @@ export async function readListingInBrowser(
       ...(input.extraInstructions ?? []),
     ],
     targetJobCount: 1,
-    maxSteps: Number.MAX_SAFE_INTEGER,
     signal: input.signal,
     aiClient: deps.aiClient,
   });

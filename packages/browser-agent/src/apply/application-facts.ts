@@ -2,19 +2,15 @@ import {
   formatProofBankForModel,
   normalizeFormQuestionPrompt,
   normalizeProofEntityName,
-  preserveTechnologyTokens,
-  savedQuestionMatches,
   type CandidateReusableAnswer,
 } from "@nestor/contracts";
 import { candidateZoneOffsets } from "../shared-eligibility";
-import { questionLabel, questionPrompt } from "./question-text";
 
 import { currentCountryTimezone } from "./current-timezone";
 import { fieldNamesAnotherPerson, githubUsername } from "./github-username";
 import { requiresSavedNationalityAnswer } from "./person-nationality";
 import {
   phoneCallingCode,
-  phoneCountryPicker,
   phoneLocalNumber,
 } from "./phone-answer";
 import { workEligibilityForModel } from "../search/listing-fit-person";
@@ -699,118 +695,6 @@ export function storedFacts(
     );
   }
   return facts;
-}
-
-/**
- * The answer the person saved for this exact question, when there is one.
- * A radio or checkbox group asks its question in the group label.
- */
-export function savedAnswerForQuestion(
-  control: ApplyFormControl,
-  reusableAnswers: readonly CandidateReusableAnswer[],
-  controls?: readonly ApplyFormControl[],
-): CandidateReusableAnswer | null {
-  if (control.credentialRole) return null;
-  const prompt = questionPrompt;
-  const key = (value: string) =>
-    normalizeFormQuestionPrompt(preserveTechnologyTokens(value));
-  const rawPrompt = prompt(control);
-  const context = `${control.placeholder} ${control.hint ?? ""}`;
-  const target = key(rawPrompt);
-  const usable = reusableAnswers.filter((saved) => !saved.needsConfirmation);
-  const unique = (matches: CandidateReusableAnswer[]) => {
-    const local = matches.filter((saved) =>
-      saved.id.startsWith("application_"),
-    );
-    const answers = local.length ? local : matches;
-    return new Set(answers.map((saved) => saved.answer.trim())).size === 1
-      ? (answers[0] ?? null)
-      : null;
-  };
-  const group = (candidate: ApplyFormControl) =>
-    (candidate.kind === "radio" ||
-      candidate.answerControlType === "multi_choice") &&
-    candidate.choiceGroupKey
-      ? `choice:${candidate.choiceGroupKey}`
-      : candidate.ref;
-  const phonePicker = phoneCountryPicker(control, controls ?? []);
-  const visible = (controls ?? []).filter(
-    (candidate) =>
-      candidate.visible && !candidate.disabled && candidate !== phonePicker,
-  );
-  if (
-    controls &&
-    new Set(
-      visible
-        .filter((candidate) => key(prompt(candidate)) === target)
-        .map(group),
-    ).size !== 1
-  )
-    return null;
-  const exact = usable.filter(
-    (saved) =>
-      key(saved.question) === target &&
-      savedQuestionMatches(saved.question, rawPrompt, saved.answer, context),
-  );
-  if (exact.length || control.repeatedQuestion) return unique(exact);
-  // Extra instructions and outer subjects are part of the saved question.
-  // A shorter legacy label can still be proposed through the independent
-  // whole-question checker; it cannot grant literal reuse here.
-  if (key(rawPrompt) !== key(questionLabel(control))) return null;
-  const semantic = usable.filter((saved) => {
-    if (!savedQuestionMatches(saved.question, rawPrompt, saved.answer, context))
-      return false;
-    if (!controls) return !control.groupLabel.trim();
-    const direct = visible.filter(
-      (candidate) => key(prompt(candidate)) === key(saved.question),
-    );
-    const targets = direct.length
-      ? direct
-      : visible.filter(
-          (candidate) =>
-            !candidate.repeatedQuestion &&
-            savedQuestionMatches(
-              saved.question,
-              prompt(candidate),
-              saved.answer,
-              `${candidate.placeholder} ${candidate.hint ?? ""}`,
-            ),
-        );
-    const groups = new Set(targets.map(group));
-    return groups.size === 1 && groups.has(group(control));
-  });
-  if (semantic.length) return unique(semantic);
-  // Layout ancestors do not change an unambiguous leaf question. Reference
-  // sections and repeated questions never acquire this fallback.
-  if (
-    !control.repeatedQuestion &&
-    !fieldNamesAnotherPerson(control) &&
-    controls
-  )
-    return unique(
-      usable.filter((saved) => {
-        if (
-          !savedQuestionMatches(
-            saved.question,
-            control.label,
-            saved.answer,
-            context,
-          )
-        )
-          return false;
-        const targets = visible.filter((candidate) =>
-          savedQuestionMatches(
-            saved.question,
-            candidate.label,
-            saved.answer,
-            `${candidate.placeholder} ${candidate.hint ?? ""}`,
-          ),
-        );
-        const groups = new Set(targets.map(group));
-        return groups.size === 1 && groups.has(group(control));
-      }),
-    );
-  return null;
 }
 
 /** An explicit answer on the retained application is the person's decision. */

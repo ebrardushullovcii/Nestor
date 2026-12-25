@@ -1,5 +1,5 @@
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtemp, cp, readFile } from "node:fs/promises";
+import { mkdtemp, cp, readFile, rm } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -29,6 +29,11 @@ await build({
       name: "external-runtime-dependencies",
       enforce: "pre",
       resolveId(source, importer) {
+        if (source === "transcribe-cpp")
+          return {
+            id: fileURLToPath(import.meta.resolve(source)),
+            external: true,
+          };
         if (isBuiltin(source) || source === "electron")
           return { id: source, external: true };
         if (
@@ -113,6 +118,18 @@ child.once("error", (error) => {
 child.once("exit", async (code) => {
   clearTimeout(timeout);
   process.exitCode = code ?? 1;
+  for (const folder of ["user-data", "import-home"]) {
+    const dir = join(output, folder);
+    try {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.warn(
+        "Could not remove embedded browser fixture directory",
+        dir,
+        error,
+      );
+    }
+  }
   if (fieldResults || applyFacts) {
     try {
       const result = JSON.parse(

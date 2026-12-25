@@ -2417,6 +2417,7 @@ export function ShortlistedScreen() {
                 <Input
                   aria-label="Find a shortlisted job"
                   className="h-8 min-w-28 flex-1"
+                  data-list-search
                   id={FILTER_ID}
                   onChange={(event) => setText(event.target.value)}
                   placeholder="Find a job  /"

@@ -17,7 +17,6 @@ import {
   ResumeExportArtifactSchema,
   ResumeCoverageComparisonSchema,
   ResumeValidationResultSchema,
-  TailoredAssetSchema,
   applyResumeIssueApprovals,
   type ResumeProposalApprovalBlocker,
   isGeneratedResumeClaimOrigin as isGeneratedResumeClaimOriginContract,
@@ -1251,82 +1250,6 @@ export function validateResumeDraft(input: {
   });
 }
 
-/**
- * Which proposed change a flagged line belongs to. An inserted bullet gets
- * its id only when applied, so it matched no patch by target and fell to the
- * first change in the same section: a skill move was blamed for the new
- * "Performance" skill while the insert itself read as clean. Matching the
- * flagged text to the change that wrote it comes before that fallback.
- */
-export function findResumeProposalPatchForBlocker(
-  patches: readonly ResumeDraftPatch[],
-  blocker: {
-    sectionId: string | null;
-    entryId: string | null;
-    bulletId: string | null;
-    flaggedText?: string | null;
-  },
-): string | null {
-  const sameTarget = patches.find(
-    (patch) =>
-      patch.targetSectionId === blocker.sectionId &&
-      (patch.targetEntryId ?? null) === blocker.entryId &&
-      (patch.targetBulletId ?? null) === blocker.bulletId,
-  );
-  if (sameTarget) {
-    return sameTarget.id;
-  }
-  const flagged = normalizeText(blocker.flaggedText ?? "");
-  const wroteFlaggedText = flagged
-    ? patches.find(
-        (patch) =>
-          patch.targetSectionId === blocker.sectionId &&
-          normalizeText(patch.newText ?? "") === flagged,
-      )
-    : undefined;
-  return (
-    wroteFlaggedText?.id ??
-    patches.find((patch) => patch.targetSectionId === blocker.sectionId)?.id ??
-    null
-  );
-}
-
-/** Older proposals can carry findings. Preserve the writer's explanation
- * and name the affected text without inventing a second approval step. */
-export function buildResumeProposalReplyContent(input: {
-  approvalBlockers: readonly ResumeProposalApprovalBlocker[];
-  changeCount: number;
-  scopeLabel?: string | null;
-  /**
-   * The model's own note about the request, kept when it says something the
-   * standard line does not: typically which part of the request it did not
-   * do and why ("no evidence for a 60% AWS saving"). The user asked for that
-   * part and deserves the answer, not silence.
-   */
-  assistantNote?: string | null;
-}): string {
-  const scope = input.scopeLabel
-    ? ` for the '${input.scopeLabel}' section`
-    : "";
-  const plural = input.changeCount === 1 ? "" : "s";
-  const lines = [
-    `I prepared ${input.changeCount} resume edit${plural}${scope}. Nothing changed yet.`,
-  ];
-  for (const finding of input.approvalBlockers) {
-    if (!finding.flaggedText) {
-      lines.push("The earlier check also flagged the resume as a whole.");
-    } else if (finding.kind === "needs_confirmation") {
-      lines.push(`“${finding.flaggedText}” goes beyond the saved wording.`);
-    } else {
-      lines.push(
-        `The earlier check found no saved evidence for “${finding.flaggedText}”.`,
-      );
-    }
-  }
-  if (input.assistantNote?.trim()) lines.push(input.assistantNote.trim());
-  return lines.join(" ");
-}
-
 function compareResumeTextSets(
   baseline: readonly string[],
   current: readonly string[],
@@ -1907,103 +1830,6 @@ export function resolveTailoredAssetLabel(input: {
   }
 
   return existingLabel;
-}
-
-export function buildTailoredAssetBridge(input: {
-  draft: ResumeDraft;
-  job: SavedJob;
-  profile: CandidateProfile;
-  existingAsset?: TailoredAsset | null;
-  storagePath?: string | null;
-  clearStoragePath?: boolean;
-  pageCount?: number | null;
-  notes?: readonly string[];
-  compatibilityScore?: number | null;
-  templates?: readonly ResumeTemplateDefinition[];
-}): TailoredAsset {
-  const updatedAt = input.draft.updatedAt;
-  const shouldClearStoragePath =
-    (input.clearStoragePath ?? false) || input.draft.status === "stale";
-  const resolvedStoragePath = shouldClearStoragePath
-    ? null
-    : (input.storagePath ?? input.existingAsset?.storagePath ?? null);
-  // A cleared or missing export file is a review state, not a generation
-  // outcome: the tailored draft still exists, so the nearest recovery is a
-  // fresh review plus export, never an invented "failed" claim. Real
-  // generation failures stay owned by generateResume's failure handler, which
-  // writes status "failed" together with a sanitized failureMessage; such a
-  // durable failure row is carried forward unchanged until a successful
-  // generation or export supersedes it.
-  const preservedFailure =
-    resolvedStoragePath === null && input.existingAsset?.status === "failed"
-      ? input.existingAsset
-      : null;
-  const generationMethod =
-    input.draft.generationMethod === "ai" ? "ai_assisted" : "deterministic";
-  const generationReason =
-    input.draft.generationMethod === "ai"
-      ? null
-      : (input.existingAsset?.generationReason ?? null);
-
-  return TailoredAssetSchema.parse({
-    id: input.existingAsset?.id ?? `resume_${input.job.id}`,
-    jobId: input.job.id,
-    kind: "resume",
-    status: preservedFailure ? "failed" : "ready",
-    label: resolveTailoredAssetLabel({
-      existingLabel: input.existingAsset?.label ?? null,
-      generationMethod,
-      generationReason,
-    }),
-    version: input.existingAsset?.version ?? "v1",
-    templateName: resolveResumeTemplateLabel({
-      templateId: input.draft.templateId,
-      templates: input.templates,
-      fallbackLabel: input.existingAsset?.templateName ?? null,
-    }),
-    compatibilityScore:
-      input.compatibilityScore ??
-      input.existingAsset?.compatibilityScore ??
-      input.job.matchAssessment.score,
-    progressPercent: preservedFailure
-      ? (input.existingAsset?.progressPercent ?? 0)
-      : 100,
-    updatedAt,
-    storagePath: resolvedStoragePath,
-    contentText: buildTailoredResumeTextFromResumeDraft(
-      input.profile,
-      input.job,
-      input.draft,
-    ),
-    previewSections: buildPreviewSectionsFromResumeDraft(input.draft),
-    generationMethod,
-    // The structured reason and detail describe how the *first* draft was
-    // written. Every save, patch, and export rebuilds the asset through this
-    // bridge, and dropping them here made the studio's disclosure degrade
-    // from the specific, debuggable verifier sentence to the generic
-    // note-derived fallback line the moment the user touched the draft.
-    // They are carried forward while the draft is still deterministic and
-    // cleared once the draft itself becomes AI-written.
-    ...(input.draft.generationMethod === "ai"
-      ? { generationReason: null, generationDetail: null }
-      : {
-          generationReason,
-          generationDetail: input.existingAsset?.generationDetail ?? null,
-        }),
-    // Edits, exports and approvals keep the level the text was written at.
-    tailoringMode: input.existingAsset?.tailoringMode ?? null,
-    notes: uniqueStrings([
-      ...(input.existingAsset?.notes ?? []),
-      ...(input.notes ?? []),
-      ...(input.pageCount
-        ? [`Generated PDF page count: ${input.pageCount}.`]
-        : []),
-    ]),
-    // A ready or review-pending asset supersedes any earlier failure detail,
-    // mirroring the authoritative clear after a successful generation.
-    failureMessage: preservedFailure?.failureMessage ?? null,
-    failedAt: preservedFailure?.failedAt ?? null,
-  });
 }
 
 export { buildResumeRenderDocument } from "./resume-workspace-structure";

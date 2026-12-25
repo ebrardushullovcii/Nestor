@@ -738,6 +738,7 @@ export function ApplicationsScreen() {
     <Input
       aria-label="Find an application"
       className="min-w-20 flex-1"
+      data-list-search
       id={FILTER_ID}
       onChange={(event) =>
         setFilter((f) => ({ ...f, text: event.target.value }))

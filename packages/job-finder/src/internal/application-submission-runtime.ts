@@ -365,7 +365,3 @@ export async function runApplicationSubmissionRuntime(
     },
   });
 }
-
-/** Alias that emphasizes this module's composition role for local callers. */
-export const composeApplicationSubmissionRuntime =
-  runApplicationSubmissionRuntime;

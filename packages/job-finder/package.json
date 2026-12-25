@@ -23,7 +23,6 @@
     "./discovery-result-bands": "./src/discovery-result-bands.ts",
     "./resume-record-identity": "./src/resume-record-identity.ts",
     "./resume-identity": "./src/internal/resume-identity.ts",
-    "./application-submission-runtime-main": "./src/application-submission-runtime-main.ts",
     "./source-instruction-review": "./src/source-instruction-review.ts"
   },
   "scripts": {
@@ -42,11 +41,7 @@
     "@nestor/core": "workspace:*",
     "@nestor/db": "workspace:*",
     "@nestor/job-list-policy": "workspace:*",
-    "@nestor/knowledge-base": "workspace:*",
     "zod": "^3.24.2",
     "zod-to-json-schema": "3.24.6"
-  },
-  "devDependencies": {
-    "playwright": "^1.63.0"
   }
 }

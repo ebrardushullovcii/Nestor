@@ -15,17 +15,9 @@ export default defineConfig({
         currentDir,
         "packages/job-list-policy/src/job-identity.ts",
       ),
-      "@nestor/job-list-policy/tie-break-reason": path.resolve(
-        currentDir,
-        "packages/job-list-policy/src/tie-break-reason.ts",
-      ),
       "@nestor/job-list-policy/ordering": path.resolve(
         currentDir,
         "packages/job-list-policy/src/ordering.ts",
-      ),
-      "@nestor/job-list-policy/sources": path.resolve(
-        currentDir,
-        "packages/job-list-policy/src/sources.ts",
       ),
       "@nestor/job-list-policy": path.resolve(
         currentDir,
@@ -93,10 +85,6 @@ export default defineConfig({
         currentDir,
         "packages/db/src/launch-context.ts",
       ),
-      "@nestor/db/workspace-commits": path.resolve(
-        currentDir,
-        "packages/db/src/workspace-commits.ts",
-      ),
       "@nestor/db": path.resolve(currentDir, "packages/db/src/index.ts"),
       "@nestor/job-finder/job-commands": path.resolve(
         currentDir,
@@ -162,33 +150,13 @@ export default defineConfig({
         currentDir,
         "packages/job-finder/src/resume-record-identity.ts",
       ),
-      "@nestor/job-finder/plan-safeguard-pauses": path.resolve(
-        currentDir,
-        "packages/job-finder/src/plan-safeguard-pauses.ts",
-      ),
       "@nestor/job-finder/resume-identity": path.resolve(
         currentDir,
         "packages/job-finder/src/internal/resume-identity.ts",
       ),
-      "@nestor/job-finder/apply-run-recovery": path.resolve(
-        currentDir,
-        "packages/job-finder/src/internal/workspace-apply-run-recovery.ts",
-      ),
-      "@nestor/job-finder/source-health": path.resolve(
-        currentDir,
-        "packages/job-finder/src/source-health.ts",
-      ),
-      "@nestor/job-finder/application-submission-runtime-main": path.resolve(
-        currentDir,
-        "packages/job-finder/src/application-submission-runtime-main.ts",
-      ),
       "@nestor/job-finder": path.resolve(
         currentDir,
         "packages/job-finder/src/index.ts",
-      ),
-      "@nestor/knowledge-base": path.resolve(
-        currentDir,
-        "packages/knowledge-base/src/index.ts",
       ),
     },
   },

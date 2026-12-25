@@ -149,12 +149,6 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
     },
   );
 
-  ipcMain.handle("job-finder:reset-browser", async () => {
-    const { resetJobFinderBrowser } = await import(
-      "../services/job-finder/reset-workspace"
-    );
-    return resetJobFinderBrowser();
-  });
   ipcMain.handle("job-finder:reset-workspace", async () => {
     const { resetJobFinderWorkspace } = await import(
       "../services/job-finder/reset-workspace"

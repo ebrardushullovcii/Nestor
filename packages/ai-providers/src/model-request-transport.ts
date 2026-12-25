@@ -178,8 +178,6 @@ export interface PerformModelRequestInput extends ModelRequestResilienceOptions 
   apiMode: ModelApiMode;
   purpose?: string | undefined;
   onUsage?: ((usage: ModelRequestUsage) => void) | undefined;
-  /** @deprecated Ignored per ADR 0079: working streams have no total timeout budget. */
-  totalTimeoutMs?: number | undefined;
   signal?: AbortSignal | undefined;
   fetchImpl?: typeof fetch | undefined;
   onEvent?: ((event: ModelRequestEvent) => void) | undefined;

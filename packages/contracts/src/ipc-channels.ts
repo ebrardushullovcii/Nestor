@@ -37,5 +37,4 @@ export const AI_SETTINGS_SAVE_KEY_CHANNEL = "ai:save-api-key";
 export const AI_SETTINGS_CLEAR_KEY_CHANNEL = "ai:clear-api-key";
 export const AI_SETTINGS_TEST_CONNECTION_CHANNEL = "ai:test-connection";
 export const AI_USAGE_SUMMARY_CHANNEL = "ai:usage-summary";
-export const AI_USAGE_SEARCH_CHANNEL = "ai:usage-search";
 export const AI_SITE_YIELD_METRICS_CHANNEL = "ai:site-yield-metrics";

@@ -29,8 +29,6 @@ import type {
   ApplicationDetails,
   NeedsYouListQuery,
   NeedsYouPage,
-  AnswerNeedsYouInput,
-  AnswerNeedsYouResult,
   ApplyJobsInput,
   ApplyJobsQueueResult,
   JobChange,
@@ -62,9 +60,7 @@ import type {
   CandidateProfile,
   DesktopAssistantBridge,
   DesktopBrowserBridge,
-  DesktopContextMenuInput,
   DesktopLiveAssistantBridge,
-  DesktopContextMenuResult,
   DesktopPlatformPing,
   LaunchContext,
   DesktopWindowCloseGuardState,
@@ -105,9 +101,6 @@ declare global {
       launchContext: () => Promise<LaunchContext>;
       window: {
         close: () => Promise<{ ok: true }>;
-        showContextMenu: (
-          input: DesktopContextMenuInput,
-        ) => Promise<DesktopContextMenuResult>;
         getControlsState: () => Promise<DesktopWindowControlsState>;
         onControlsStateChange: (
           listener: (state: DesktopWindowControlsState) => void,
@@ -188,13 +181,9 @@ declare global {
           input: ApplicationTarget,
         ) => Promise<CheckUncertainSendResult>;
         listNeedsYou: (input?: NeedsYouListQuery) => Promise<NeedsYouPage>;
-        answerNeedsYou: (
-          input: AnswerNeedsYouInput,
-        ) => Promise<AnswerNeedsYouResult>;
         onApplicationsChange: (
           listener: (change: JobChange) => void,
         ) => () => void;
-        onOpenRoute: (listener: (route: string) => void) => () => void;
         listCandidateAssets: (
           input?: CandidateAssetListInput,
         ) => Promise<CandidateAssetListResult>;

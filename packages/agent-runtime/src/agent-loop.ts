@@ -183,12 +183,6 @@ export const NO_TOOL_CALL_REMINDER =
   "Your last reply called no tool, so nothing was done and the page is unchanged since the last tool result. Reply with your next tool call, or call finish if there is nothing left to do.";
 
 export interface AgentLoopCeilings {
-  /** @deprecated Ignored. Runs have no step ceiling (ADR 0079). */
-  maxSteps?: number;
-  /** @deprecated Ignored. The model decides whether it is stuck. */
-  noProgressStepLimit?: number;
-  /** @deprecated Ignored. Browser failures go back to the model. */
-  browserFailureLimit?: number;
   /** Silence between stream events for a model without its own connection clock. */
   modelIdleTimeoutMs?: number;
   /** Silence in a tool that reports no progress. */
@@ -212,8 +206,6 @@ export interface AgentLoopOptions extends RuntimeObservers {
     progressSteps: number;
     elapsedMs: number;
   }) => void | Promise<void>;
-  /** @deprecated Ignored. The model decides when it is stuck. */
-  describeStall?: () => string | null;
   /** Rough size at which older turns are trimmed. */
   compactionMaxChars?: number;
   /** Keep exact compacted messages accessible through read_context_history. */

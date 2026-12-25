@@ -21,7 +21,6 @@ import type {
   CatalogBrowserSessionRuntimeSeed,
   ExecuteApplicationFlowInput,
   ExecuteEasyApplyInput,
-  StubBrowserSessionRuntimeSeed,
 } from "./runtime-types";
 import { createInconclusiveSourceAccessProbeResult } from "./source-access-probe";
 import {
@@ -1080,10 +1079,4 @@ export function createCatalogBrowserSessionRuntime(
       );
     },
   };
-}
-
-export function createStubBrowserSessionRuntime(
-  seed: StubBrowserSessionRuntimeSeed,
-): BrowserSessionRuntime {
-  return createCatalogBrowserSessionRuntime(seed);
 }

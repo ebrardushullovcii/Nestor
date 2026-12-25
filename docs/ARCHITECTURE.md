@@ -7,7 +7,6 @@
 - `packages/contracts`: schemas, DTOs, typed IPC
 - `packages/core`: small shared helpers and result types
 - `packages/db`: persistence and repository boundaries
-- `packages/knowledge-base`: ingestion, chunking, retrieval
 - `packages/browser-runtime`: browser lifecycle and generic automation primitives
 - `packages/browser-agent`: browser workflow policy, prompts, tool use, structured outputs
 - `packages/job-finder`: discovery, source-debug, resume, apply orchestration
@@ -16,7 +15,6 @@
 - `packages/agent-runtime`: product-neutral agent and conversation loops
 - `packages/ai-providers`: provider interfaces and adapters for chat, vision, STT, and embeddings
 - `packages/os-integration`: native helpers Electron cannot provide (today: Windows DPAPI)
-- `packages/testing`: fixtures, fakes, harness helpers
 
 ## Boundary Rules
 

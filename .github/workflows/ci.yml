@@ -34,6 +34,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm source-generic:check
       - run: pnpm structure:check
+      - run: pnpm knip
       - run: pnpm lint
       - run: pnpm typecheck
 

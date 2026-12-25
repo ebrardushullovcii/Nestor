@@ -4,21 +4,51 @@
     ".": {
       "entry": ["scripts/**/*.{js,mjs,ts}"],
       "project": ["scripts/**/*.{js,mjs,ts}"],
-      "ignoreDependencies": ["dotenv"]
+      "ignoreDependencies": ["turbo"],
+      "ignoreBinaries": ["playwright"]
     },
     "apps/desktop": {
       "entry": [
         "electron.vite.config.ts",
-        "src/main/index.ts",
+        "src/main/bootstrap.ts",
+        "src/main/live-assistant/transcription/speech-worker.ts",
+        "src/main/services/job-finder/discovery-cpu-worker.ts",
+        "src/main/adapters/resume-computation-worker.ts",
+        "src/preload/pin.ts",
+        "src/preload/popup.ts",
+        "src/renderer/src/pin.ts",
+        "src/renderer/src/popup.tsx",
         "src/preload/index.ts",
         "src/preload/browser-page.ts",
         "src/renderer/src/main.tsx",
-        "scripts/**/*.{js,mjs,ts}"
+        "scripts/**/*.{js,mjs,ts}",
+        "src/preload/windows/{popup,pin}/window.ts"
       ],
-      "project": ["src/**/*.{ts,tsx}", "scripts/**/*.{js,mjs,ts}"]
+      "project": ["src/**/*.{ts,tsx}", "scripts/**/*.{js,mjs,ts}"],
+      "ignoreDependencies": [
+        "@fontsource-variable/newsreader",
+        "tailwindcss",
+        "chromium-bidi",
+        "esbuild",
+        "transcribe-cpp"
+      ],
+      "ignoreUnresolved": ["./resume-computation-worker.cjs"]
     },
     "packages/*": {
       "project": ["src/**/*.ts"]
+    },
+    "packages/ai-evals": {
+      "entry": [
+        "src/cli.ts",
+        "src/{assistant-lane,resume-lane,search-relevance}/cli.ts",
+        "src/assistant-outcomes/{run,merge}.ts",
+        "scripts/**/*.{cjs,mjs}",
+        "src/index.ts",
+        "scripts/scoreboard/**/*.ts"
+      ],
+      "project": ["src/**/*.ts", "scripts/**/*.{cjs,mjs}"],
+      "ignoreDependencies": ["electron"]
     }
-  }
+  },
+  "includeEntryExports": true
 }

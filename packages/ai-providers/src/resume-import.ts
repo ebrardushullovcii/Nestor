@@ -1,7 +1,6 @@
 import type {
   CandidateProfile,
   JobSearchPreferences,
-  ResumeDocumentBlock,
   ResumeDocumentBundle,
   ResumeImportFieldCandidate,
   ResumeImportTargetSection,
@@ -14,10 +13,6 @@ import {
 } from "@nestor/contracts";
 import { z } from "zod";
 
-import {
-  experienceSectionHeadingPattern,
-  nonExperienceSectionHeadingPattern,
-} from "./deterministic/constants";
 import { buildCandidateConfidenceBreakdown } from "./resume-import-helpers";
 
 export const resumeImportExtractionStageValues = [
@@ -77,105 +72,6 @@ export interface ExtractResumeImportStageInput {
   documentBundle: ResumeDocumentBundle;
 }
 
-const stageSectionHints: Record<
-  ResumeImportExtractionStage,
-  readonly ResumeDocumentBlock["sectionHint"][]
-> = {
-  identity_summary: ["identity", "summary", "contact"],
-  experience: ["experience"],
-  background: [
-    "skills",
-    "education",
-    "certifications",
-    "projects",
-    "languages",
-  ],
-  shared_memory: ["summary", "experience", "projects", "skills", "contact"],
-};
-
-function matchesAnyPattern(
-  value: string,
-  patterns: readonly RegExp[],
-): boolean {
-  return patterns.some((pattern) => pattern.test(value));
-}
-
-function findHeadingIndex(
-  blocks: readonly ResumeDocumentBlock[],
-  startIndex: number,
-  patterns: readonly RegExp[],
-): number {
-  for (let index = startIndex; index < blocks.length; index += 1) {
-    const block = blocks[index];
-
-    if (!block) {
-      continue;
-    }
-
-    if (matchesAnyPattern(block.text.trim(), patterns)) {
-      return index;
-    }
-  }
-
-  return -1;
-}
-
-function sliceHeadingRange(
-  blocks: readonly ResumeDocumentBlock[],
-  startPatterns: readonly RegExp[],
-  stopPatterns: readonly RegExp[],
-): ResumeDocumentBlock[] {
-  const startIndex = findHeadingIndex(blocks, 0, startPatterns);
-
-  if (startIndex === -1) {
-    return [];
-  }
-
-  const stopIndex = findHeadingIndex(blocks, startIndex + 1, stopPatterns);
-  return blocks.slice(startIndex, stopIndex === -1 ? undefined : stopIndex);
-}
-
-function dedupeBlocks(
-  blocks: readonly ResumeDocumentBlock[],
-): ResumeDocumentBlock[] {
-  const seen = new Set<string>();
-
-  return blocks.filter((block) => {
-    if (seen.has(block.id)) {
-      return false;
-    }
-
-    seen.add(block.id);
-    return true;
-  });
-}
-
-function sortBlocksForStructuredExtraction(
-  blocks: readonly ResumeDocumentBlock[],
-): ResumeDocumentBlock[] {
-  return [...blocks].sort((left, right) => {
-    if (left.pageNumber !== right.pageNumber) {
-      return left.pageNumber - right.pageNumber;
-    }
-
-    const topDelta =
-      (left.bbox?.top ?? left.readingOrder) -
-      (right.bbox?.top ?? right.readingOrder);
-    if (Math.abs(topDelta) > 1) {
-      return topDelta;
-    }
-
-    const leftColumn = left.bbox?.left ?? 0;
-    const rightColumn = right.bbox?.left ?? 0;
-
-    if (Math.abs(leftColumn - rightColumn) > 14) {
-      return leftColumn - rightColumn;
-    }
-
-    return left.readingOrder - right.readingOrder;
-  });
-}
-
 export const resumeImportTargetSectionsByStage: Record<
   ResumeImportExtractionStage,
   readonly ResumeImportTargetSection[]
@@ -232,90 +128,6 @@ export function buildValuePreview(value: unknown): string | null {
   }
 
   return null;
-}
-
-export function selectBlocksForResumeImportStage(
-  documentBundle: ResumeDocumentBundle,
-  stage: ResumeImportExtractionStage,
-): ResumeDocumentBlock[] {
-  const blocks = sortBlocksForStructuredExtraction(documentBundle.blocks);
-  const experienceBlocks = sliceHeadingRange(
-    blocks,
-    [experienceSectionHeadingPattern],
-    [nonExperienceSectionHeadingPattern],
-  );
-  const skillsBlocks = sliceHeadingRange(
-    blocks,
-    [/^skills$/i, /^technical skills$/i, /^core skills$/i, /^key skills$/i],
-    [experienceSectionHeadingPattern],
-  );
-  const educationBlocks = sliceHeadingRange(
-    blocks,
-    [/^education(?: and training)?$/i, /^education$/i],
-    [/^language skills$/i, /^certifications?$/i],
-  );
-  const languageBlocks = sliceHeadingRange(
-    blocks,
-    [/^language skills$/i],
-    [/^certifications?$/i],
-  );
-  const preSkillsCutoff = findHeadingIndex(blocks, 0, [
-    /^skills$/i,
-    experienceSectionHeadingPattern,
-  ]);
-  const introBlocks = blocks.slice(
-    0,
-    preSkillsCutoff === -1 ? Math.min(blocks.length, 16) : preSkillsCutoff,
-  );
-
-  if (stage === "identity_summary") {
-    const selected = dedupeBlocks([
-      ...introBlocks,
-      ...blocks.filter((block) => block.kind === "contact"),
-    ]);
-
-    if (selected.length > 0) {
-      return selected;
-    }
-  }
-
-  if (stage === "experience" && experienceBlocks.length > 0) {
-    return experienceBlocks;
-  }
-
-  if (stage === "background") {
-    const selected = dedupeBlocks([
-      ...skillsBlocks,
-      ...educationBlocks,
-      ...languageBlocks,
-    ]);
-
-    if (selected.length > 0) {
-      return selected;
-    }
-  }
-
-  if (stage === "shared_memory") {
-    const selected = dedupeBlocks([
-      ...introBlocks,
-      ...experienceBlocks.slice(0, 28),
-    ]);
-
-    if (selected.length > 0) {
-      return selected;
-    }
-  }
-
-  const preferredHints = new Set(stageSectionHints[stage]);
-  const preferredBlocks = blocks.filter((block) =>
-    preferredHints.has(block.sectionHint),
-  );
-
-  if (preferredBlocks.length > 0) {
-    return preferredBlocks;
-  }
-
-  return blocks.slice(0, 40);
 }
 
 export function sanitizeStageCandidates(

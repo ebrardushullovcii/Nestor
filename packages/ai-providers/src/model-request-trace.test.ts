@@ -42,7 +42,6 @@ test("transport records the effective streamed request and reported model withou
         messages: [{ role: "system", content: "exact system" }],
         tools: [],
       },
-      totalTimeoutMs: 5000,
       fetchImpl: vi.fn(
         (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
           sent = typeof init?.body === "string" ? init.body : "";
@@ -318,3 +317,38 @@ test.each<SearchConnectionScenario>([
     }
   },
 );
+
+test("transport propagates the original fetch AbortError unchanged", async () => {
+  const abort = new DOMException("Request cancelled", "AbortError");
+  await expect(
+    performModelRequest({
+      url: "https://provider.invalid/v1/chat/completions",
+      apiMode: "chat_completions",
+      headers: {},
+      body: { model: "fixture", messages: [] },
+      fetchImpl: () => fetch("data:,", { signal: AbortSignal.abort(abort) }),
+    }),
+  ).rejects.toBe(abort);
+});
+
+test("vision providers do not advertise a total deadline for a working connection", async () => {
+  const { createResumeVisionProviderFromEnvironment } =
+    await import("./resume-vision");
+  const { createBrowserVisualAnalysisProviderFromEnvironment } =
+    await import("./browser-visual-analysis");
+  const env = {
+    NESTOR_AI_API_KEY: "synthetic",
+    NESTOR_BROWSER_VISION_TIMEOUT_MS: "2000",
+    NESTOR_RESUME_VISION_TIMEOUT_MS: "2000",
+    NESTOR_AI_IDLE_TIMEOUT_MS: "5000",
+  };
+  for (const provider of [
+    createResumeVisionProviderFromEnvironment(env),
+    createBrowserVisualAnalysisProviderFromEnvironment(env),
+  ]) {
+    expect(provider.getStatus()).toMatchObject({
+      ready: true,
+      requestTimeoutMs: null,
+    });
+  }
+});

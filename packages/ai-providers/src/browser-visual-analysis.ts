@@ -1,3 +1,4 @@
+import { toStringArray } from "./model-response-values";
 import {
   AgentProviderStatusSchema,
   BrowserVisualAnalysisInputSchema,
@@ -24,7 +25,6 @@ import {
   parseModelReasoningEffort,
 } from "./openai-compatible-transport";
 import {
-  ModelRequestTimeoutError,
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
   performModelRequest,
@@ -45,7 +45,6 @@ export const OpenAiCompatibleBrowserVisualProviderOptionsSchema = z.object({
   label: z.string().trim().min(1).optional(),
   apiMode: z.enum(modelApiModes).optional(),
   reasoningEffort: z.enum(modelReasoningEfforts).optional(),
-  requestTimeoutMs: z.number().int().min(1_000).optional(),
   idleTimeoutMs: z.number().int().min(1_000).optional(),
 
   streaming: z.boolean().optional(),
@@ -63,31 +62,6 @@ export interface BrowserVisualAnalysisProvider {
 }
 
 type StringMap = Record<string, string | undefined>;
-
-function parseConfiguredNumber(value: string | undefined): number | undefined {
-  const parsed = Number.parseInt(value ?? "", 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function toStringArray(value: unknown): string[] {
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    return trimmed ? [trimmed] : [];
-  }
-
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value.flatMap((entry) => {
-    if (typeof entry !== "string") {
-      return [];
-    }
-
-    const trimmed = entry.trim();
-    return trimmed ? [trimmed] : [];
-  });
-}
 
 function uniqueBy<T>(values: readonly T[], getKey: (value: T) => string): T[] {
   const seen = new Set<string>();
@@ -124,47 +98,6 @@ function visualQuestionContextKey(value: BrowserVisualQuestionContext): string {
     value.promptHint,
     value.fieldKindHint ?? "",
   ].join("\u0000");
-}
-
-function normalizeTimeoutLikeError(
-  error: unknown,
-  timeoutMs: number | undefined,
-): Error {
-  if (timeoutMs === undefined)
-    return error instanceof Error ? error : new Error(String(error));
-  if (error instanceof ModelRequestTimeoutError) {
-    return error;
-  }
-  const message = error instanceof Error ? error.message.trim() : "";
-  const isAbortLikeMessage =
-    message === "This operation was aborted" ||
-    message === "The operation was aborted" ||
-    message === "signal is aborted without reason";
-
-  if (error instanceof DOMException && error.name === "AbortError") {
-    return new DOMException(
-      `Browser visual analysis timed out after ${Math.floor(timeoutMs / 1000)}s`,
-      "AbortError",
-    );
-  }
-
-  if (error instanceof Error && error.name === "AbortError") {
-    const abortError = new Error(
-      `Browser visual analysis timed out after ${Math.floor(timeoutMs / 1000)}s`,
-    );
-    abortError.name = "AbortError";
-    return abortError;
-  }
-
-  if (isAbortLikeMessage) {
-    const abortError = new Error(
-      `Browser visual analysis timed out after ${Math.floor(timeoutMs / 1000)}s`,
-    );
-    abortError.name = "AbortError";
-    return abortError;
-  }
-
-  return error instanceof Error ? error : new Error(String(error));
 }
 
 function createObservationSetId(snapshotId: string): string {
@@ -493,7 +426,6 @@ export function createOpenAiCompatibleBrowserVisualAnalysisProvider(
   const validatedOptions = configuredOptions.success
     ? configuredOptions.data
     : null;
-  const timeoutMs = validatedOptions?.requestTimeoutMs;
   const status = AgentProviderStatusSchema.parse({
     kind: "openai_compatible_vision",
     role: "vision",
@@ -503,7 +435,7 @@ export function createOpenAiCompatibleBrowserVisualAnalysisProvider(
     baseUrl: validatedOptions?.baseUrl ?? null,
     modelContextWindowTokens: null,
     reservedHeadroomTokens: null,
-    requestTimeoutMs: configuredOptions.success ? (timeoutMs ?? null) : null,
+    requestTimeoutMs: null,
     detail: configuredOptions.success
       ? "The configured vision provider classifies bounded browser screenshots into schema-validated observations only."
       : "The configured browser vision provider settings are invalid; deterministic visual fallback will be used.",
@@ -525,101 +457,97 @@ export function createOpenAiCompatibleBrowserVisualAnalysisProvider(
       Boolean(input.snapshot.dataUrl) &&
       input.snapshot.retention.redactionLevel !== "sensitive";
 
-    try {
-      const apiMode = validatedOptions.apiMode ?? "chat_completions";
-      const payload = await performModelRequest({
-        purpose: "browser_visual_analysis",
-        url: buildModelUrl(validatedOptions.baseUrl, apiMode),
-        headers: buildModelRequestHeaders({
-          apiKey: validatedOptions.apiKey,
-          baseUrl: validatedOptions.baseUrl,
-          conversationKey: modelConversationKeys.pageExtraction(
-            input.snapshot.url ?? "",
-          ),
-        }),
-        body: buildModelRequestBody({
-          apiMode,
-          model: validatedOptions.model,
-          reasoningEffort: validatedOptions.reasoningEffort,
-          reasoningSummary: validatedOptions.streaming !== false,
-          jsonOutput: true,
-          messages: [
-            {
-              role: "system",
-              content: [
-                "You classify a browser screenshot into safe structured observations.",
-                "Return JSON only. Do not provide browser actions, selectors, generated answers, saved jobs, final submit advice, or site-specific workflow rules.",
-                "Allowed content: blockers, visibleControls, jobCardClues, applyPathClues, fieldControls, validationErrors, buttonStates, questionContexts, recoveryNotes, uncertainty, observations, and reconciliations.",
-                "Keep findings generic and descriptive; no CSS selectors, no click/fill/navigate instructions, and no final-submit guidance.",
-              ].join(" "),
-            },
-            {
-              role: "user",
-              content: [
-                {
-                  type: "text",
-                  text: JSON.stringify({
-                    snapshot: {
-                      id: input.snapshot.id,
-                      purpose: input.snapshot.purpose,
-                      mode: input.snapshot.mode,
-                      url: input.snapshot.url,
-                      pageTitle: input.snapshot.pageTitle,
-                      label: input.snapshot.label,
-                      warnings: input.snapshot.warnings,
-                    },
-                    context: input.context,
-                    outputContract: {
-                      summary: "short descriptive text or null",
-                      blockers: "string[]",
-                      visibleControls: "string[]",
-                      jobCardClues: "string[]",
-                      applyPathClues: "string[]",
-                      fieldControls: "string[]",
-                      validationErrors: "string[]",
-                      buttonStates: "string[]",
-                      recoveryNotes: "string[]",
-                      uncertainty: "string[]",
-                      observations:
-                        "array of {label,description,kind,confidence,severity,tags}; kind must be blocker, visible_control, job_card_clue, apply_path_clue, field_control, validation_error, button_state, upload_control, question_context, recovery_note, or uncertainty; severity must be info, warning, or critical; no selectors/actions",
-                      reconciliations:
-                        "Return an empty array; DOM reconciliation is performed locally.",
-                    },
-                  }),
-                },
-                ...(includeImagePayload
-                  ? [
-                      {
-                        type: "image_url",
-                        image_url: {
-                          url: input.snapshot.dataUrl!,
-                          detail:
-                            input.snapshot.mode === "full_page"
-                              ? "high"
-                              : "auto",
-                        },
-                      },
-                    ]
-                  : []),
-              ],
-            },
-          ],
-        }),
+    const apiMode = validatedOptions.apiMode ?? "chat_completions";
+    const payload = await performModelRequest({
+      purpose: "browser_visual_analysis",
+      url: buildModelUrl(validatedOptions.baseUrl, apiMode),
+      headers: buildModelRequestHeaders({
+        apiKey: validatedOptions.apiKey,
+        baseUrl: validatedOptions.baseUrl,
+        conversationKey: modelConversationKeys.pageExtraction(
+          input.snapshot.url ?? "",
+        ),
+      }),
+      body: buildModelRequestBody({
         apiMode,
-        totalTimeoutMs: timeoutMs,
+        model: validatedOptions.model,
+        reasoningEffort: validatedOptions.reasoningEffort,
+        reasoningSummary: validatedOptions.streaming !== false,
+        jsonOutput: true,
+        messages: [
+          {
+            role: "system",
+            content: [
+              "You classify a browser screenshot into safe structured observations.",
+              "Return JSON only. Do not provide browser actions, selectors, generated answers, saved jobs, final submit advice, or site-specific workflow rules.",
+              "Allowed content: blockers, visibleControls, jobCardClues, applyPathClues, fieldControls, validationErrors, buttonStates, questionContexts, recoveryNotes, uncertainty, observations, and reconciliations.",
+              "Keep findings generic and descriptive; no CSS selectors, no click/fill/navigate instructions, and no final-submit guidance.",
+            ].join(" "),
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  snapshot: {
+                    id: input.snapshot.id,
+                    purpose: input.snapshot.purpose,
+                    mode: input.snapshot.mode,
+                    url: input.snapshot.url,
+                    pageTitle: input.snapshot.pageTitle,
+                    label: input.snapshot.label,
+                    warnings: input.snapshot.warnings,
+                  },
+                  context: input.context,
+                  outputContract: {
+                    summary: "short descriptive text or null",
+                    blockers: "string[]",
+                    visibleControls: "string[]",
+                    jobCardClues: "string[]",
+                    applyPathClues: "string[]",
+                    fieldControls: "string[]",
+                    validationErrors: "string[]",
+                    buttonStates: "string[]",
+                    recoveryNotes: "string[]",
+                    uncertainty: "string[]",
+                    observations:
+                      "array of {label,description,kind,confidence,severity,tags}; kind must be blocker, visible_control, job_card_clue, apply_path_clue, field_control, validation_error, button_state, upload_control, question_context, recovery_note, or uncertainty; severity must be info, warning, or critical; no selectors/actions",
+                    reconciliations:
+                      "Return an empty array; DOM reconciliation is performed locally.",
+                  },
+                }),
+              },
+              ...(includeImagePayload
+                ? [
+                    {
+                      type: "image_url",
+                      image_url: {
+                        url: input.snapshot.dataUrl!,
+                        detail:
+                          input.snapshot.mode === "full_page"
+                            ? "high"
+                            : "auto",
+                      },
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
+      }),
+      apiMode,
+      idleTimeoutMs: validatedOptions.idleTimeoutMs,
+      modelProgressIdleTimeoutMs: resolveModelProgressIdleTimeoutMs({
+        reasoningSummary: validatedOptions.streaming !== false,
         idleTimeoutMs: validatedOptions.idleTimeoutMs,
-        modelProgressIdleTimeoutMs: resolveModelProgressIdleTimeoutMs({
-          reasoningSummary: validatedOptions.streaming !== false,
-          idleTimeoutMs: validatedOptions.idleTimeoutMs,
-        }),
-        streaming: validatedOptions.streaming,
-        retryBaseDelayMs: validatedOptions.retryBaseDelayMs,
-      });
+      }),
+      streaming: validatedOptions.streaming,
+      retryBaseDelayMs: validatedOptions.retryBaseDelayMs,
+    });
 
-      return extractModelJsonFromPayload(payload);
-    } catch (error) {
-      throw normalizeTimeoutLikeError(error, timeoutMs);
-    }
+    return extractModelJsonFromPayload(payload);
+
   }
 
   return {
@@ -775,10 +703,7 @@ export function createBrowserVisualAnalysisProviderFromEnvironment(
           env.NESTOR_AI_VISION_REASONING_EFFORT,
       ) ?? DEFAULT_VISION_MODEL_REASONING_EFFORT,
     label: "Browser visual analysis",
-    requestTimeoutMs: parseConfiguredNumber(
-      env.NESTOR_BROWSER_VISION_TIMEOUT_MS,
-    ),
-    idleTimeoutMs: parseConfiguredNumber(env.NESTOR_AI_IDLE_TIMEOUT_MS),
+    idleTimeoutMs: parseConfiguredPositiveInteger(env.NESTOR_AI_IDLE_TIMEOUT_MS),
 
     streaming: parseConfiguredBoolean(env.NESTOR_AI_STREAMING),
     retryBaseDelayMs: parseConfiguredPositiveInteger(

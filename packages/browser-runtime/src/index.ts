@@ -11,7 +11,6 @@ export type {
   ExecuteApplicationFlowInput,
   ExecuteEasyApplyInput,
   OpenBrowserSessionOptions,
-  StubBrowserSessionRuntimeSeed,
 } from "./runtime-types";
 export type {
   BrowserVisualSnapshotRef,
@@ -20,7 +19,6 @@ export type {
 
 export {
   createCatalogBrowserSessionRuntime,
-  createStubBrowserSessionRuntime,
 } from "./catalog-browser-session-runtime";
 
 export {

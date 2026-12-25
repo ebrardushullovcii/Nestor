@@ -1,9 +1,6 @@
-import { BrowserWindow, Menu, type IpcMain } from "electron";
+import { BrowserWindow, type IpcMain } from "electron";
 import {
   AppearanceThemeSchema,
-  DesktopContextMenuInputSchema,
-  DesktopContextMenuResultSchema,
-  type DesktopContextMenuResult,
   DesktopWindowCloseGuardStateSchema,
   DesktopWindowCloseResolutionSchema,
 } from "@nestor/contracts";
@@ -12,41 +9,6 @@ import { setWindowTheme } from "../setup/window-colour";
 import { getMainWindowCloseGuard } from "../setup/main-window-close-guard";
 
 export function registerWindowRouteHandlers(ipcMain: IpcMain) {
-  // A row's right-click menu, shown as the system's own menu at the pointer.
-  ipcMain.handle("window:show-context-menu", (event, payload: unknown) => {
-    const { items } = DesktopContextMenuInputSchema.parse(payload);
-    const targetWindow = BrowserWindow.fromWebContents(event.sender);
-
-    if (!targetWindow) {
-      throw new Error(
-        "Unable to resolve the desktop window for a context menu.",
-      );
-    }
-
-    return new Promise<DesktopContextMenuResult>((resolve) => {
-      let chosen: string | null = null;
-      const menu = Menu.buildFromTemplate(
-        items.map((item) =>
-          "type" in item
-            ? { type: "separator" as const }
-            : {
-                label: item.label,
-                enabled: item.enabled ?? true,
-                click: () => {
-                  chosen = item.id;
-                },
-              },
-        ),
-      );
-      menu.popup({
-        window: targetWindow,
-        // The click runs before the menu closes.
-        callback: () =>
-          resolve(DesktopContextMenuResultSchema.parse({ id: chosen })),
-      });
-    });
-  });
-
   ipcMain.handle("window:get-controls-state", (event) => {
     const targetWindow = BrowserWindow.fromWebContents(event.sender);
 
