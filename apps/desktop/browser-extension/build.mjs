@@ -126,10 +126,11 @@ async function copyStatic() {
 // leave missing or stale bundles behind a matching build-info.json.
 const stamp = path.join(root, "../node_modules/.cache/browser-extension.sha256")
 
-async function companionFingerprint(buildInfo, esbuildVersion) {
+async function companionFingerprint(buildInfo, esbuildVersion, inputs) {
   const hash = createHash("sha256").update(JSON.stringify([buildInfo, esbuildVersion]))
   const files = [
     "build.mjs", "tsconfig.json", "LICENSE",
+    ...inputs,
     ...(await listSourceFiles(path.join(root, "icons"), root)).map((file) => file.rel),
     ...(await listSourceFiles(dist, root)).map((file) => file.rel),
   ]
@@ -139,13 +140,23 @@ async function companionFingerprint(buildInfo, esbuildVersion) {
   return hash.digest("hex")
 }
 
+async function isCompanionCurrent(buildInfo, esbuildVersion) {
+  try {
+    const { hash, inputs } = JSON.parse(await readFile(stamp, "utf8"))
+    if (!Array.isArray(inputs) || !inputs.length || typeof hash !== "string") return false
+    return hash === await companionFingerprint(buildInfo, esbuildVersion, inputs)
+  } catch {
+    // An old or incomplete stamp, or a removed import, needs a fresh bundle.
+    return false
+  }
+}
+
 async function runBuild() {
   const watch = process.argv.includes("--watch")
   const esbuild = await loadEsbuild()
   const buildInfo = await computeCompanionBuildInfo(root)
   if (!watch && !process.env.CI && !process.argv.includes("--force")) {
-    const previous = await readFile(stamp, "utf8").catch(() => null)
-    if (previous && previous === await companionFingerprint(buildInfo, esbuild.version)) {
+    if (await isCompanionCurrent(buildInfo, esbuild.version)) {
       console.log(
         `Nestor Browser Companion already up to date in ${path.relative(process.cwd(), dist) || "."} (buildId ${buildInfo.buildId})`,
       )
@@ -187,10 +198,13 @@ async function runBuild() {
       `Watching for changes (buildId ${buildInfo.buildId}); static files and build-info.json were written once (re-run to refresh them).`,
     )
   } else {
-    await Promise.all(builds.map((options) => esbuild.build(options)))
+    const results = await Promise.all(builds.map((options) => esbuild.build({ ...options, metafile: true })))
     if (!process.env.CI) {
+      // esbuild reports inputs relative to absWorkingDir (root), including imports outside src/.
+      const inputs = [...new Set(results.flatMap(({ metafile }) => Object.keys(metafile.inputs)))].sort()
+      const hash = await companionFingerprint(buildInfo, esbuild.version, inputs)
       await mkdir(path.dirname(stamp), { recursive: true })
-      await writeFile(stamp, await companionFingerprint(buildInfo, esbuild.version))
+      await writeFile(stamp, JSON.stringify({ hash, inputs }))
     }
     console.log(
       `Nestor Browser Companion built into ${path.relative(process.cwd(), dist) || "."} (buildId ${buildInfo.buildId})`,

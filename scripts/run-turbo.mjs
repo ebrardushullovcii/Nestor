@@ -77,22 +77,25 @@ if (concurrency) {
 
 // Every package's `vitest run` starts one fork per core less one. Under turbo
 // that multiplied to about 70 processes on eight cores. Share the cores
-// between the packages running at once instead. A --maxWorkers the caller
-// forwards to vitest is left alone, since VITEST_MAX_FORKS would override it.
+// between the packages running at once instead. Vitest's native fork
+// variables work without a root config and take precedence over CLI flags.
+// Let Vitest derive the minimum from the cap: shrinking the pool while
+// non-isolated contracts workers recycle can race Tinypool's teardown.
 const vitestForks = {};
 const concurrentTasks = Number.parseInt(concurrency ?? "", 10);
 if (
   Number.isInteger(concurrentTasks) &&
   concurrentTasks > 0 &&
   !process.env.VITEST_MAX_FORKS &&
-  !turboArguments.some((argument) => argument.includes("maxWorkers"))
+  !turboArguments.some((argument) =>
+    /^--max(?:Workers|-workers)(?:=|$)/.test(argument),
+  )
 ) {
   const forks = Math.max(
     1,
     Math.floor(os.availableParallelism() / concurrentTasks),
   );
   vitestForks.VITEST_MAX_FORKS = String(forks);
-  vitestForks.VITEST_MIN_FORKS = "1";
 }
 
 const pnpmArguments = ["exec", "turbo", ...turboArguments];
