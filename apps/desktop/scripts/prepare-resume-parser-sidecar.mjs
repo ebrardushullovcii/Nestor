@@ -9,7 +9,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { constants, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,14 +121,16 @@ function log(message) {
 // One copy per build signature is kept in the user's cache folder, and a
 // worktree that has none takes that copy instead of building.
 // NESTOR_RESUME_PARSER_CACHE_DIR moves the folder; "off" turns it off. CI has
-// no folder that outlives the job, so it does not use one.
+// no persistent cache and always builds from scratch.
+function mustBuildFresh() {
+  return shouldFailHard() || Boolean(process.env.CI);
+}
+
 function getSharedCacheRoot() {
+  if (mustBuildFresh()) return null;
   const override = process.env.NESTOR_RESUME_PARSER_CACHE_DIR?.trim();
   if (override) {
     return override.toLowerCase() === "off" ? null : path.resolve(override);
-  }
-  if (process.env.CI) {
-    return null;
   }
   if (process.platform === "darwin") {
     return path.join(
@@ -156,14 +158,19 @@ function getSharedCacheEntry(target, signature) {
     : null;
 }
 
-// Clones where the disk can (APFS, ReFS, Btrfs), so a restored copy takes no
-// extra space there, and copies everywhere else.
+// On APFS clone the entire tree in one process. A failed clone may leave
+// partial files, so start the portable copy with an empty destination.
 async function cloneTree(from, to) {
-  await cp(from, to, {
-    recursive: true,
-    force: true,
-    mode: constants.COPYFILE_FICLONE,
-  });
+  await mkdir(path.dirname(to), { recursive: true });
+  if (process.platform === "darwin") {
+    try {
+      await runCommand("/bin/cp", ["-cR", from, to]);
+      return;
+    } catch {
+      await rm(to, { recursive: true, force: true });
+    }
+  }
+  await cp(from, to, { recursive: true });
 }
 
 async function restoreFromSharedCache(target, signature, existingManifest) {
@@ -243,10 +250,11 @@ async function publishToSharedCache(target, signature, targetManifest) {
       JSON.stringify(targetManifest, null, 2),
       "utf8",
     );
-    await rm(entry, { recursive: true, force: true });
+    // A concurrent worktree may have published first. Never remove its copy.
     await rename(staging, entry);
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => {});
+    if (existsSync(path.join(entry, "target.json"))) return;
     log(
       `[ResumeImport] Could not keep a shared sidecar copy: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -348,6 +356,8 @@ async function computeBuildSignature() {
   const scriptSource = await readFile(sourceScriptPath, "utf8");
   return createHash("sha256")
     .update(scriptSource)
+    .update(await readFile(fileURLToPath(import.meta.url)))
+    .update(process.env.NESTOR_RESUME_PARSER_PYTHON?.trim() ?? "")
     .update(JSON.stringify(bundledRequirements))
     .update(process.platform)
     .update(process.arch)
@@ -369,6 +379,7 @@ async function prepareSidecarBundleForTarget(target, signature) {
     existingManifest?.targets?.[`${target.platform}-${target.arch}`];
 
   if (
+    !mustBuildFresh() &&
     existingManifest?.signature === signature &&
     existingTarget?.ready &&
     existsSync(copiedScriptPath) &&
@@ -403,12 +414,7 @@ async function prepareSidecarBundleForTarget(target, signature) {
     return;
   }
 
-  // Packaging (`--mode required`) always builds, so a release never ships
-  // dependencies older than its own build.
-  if (
-    !shouldFailHard() &&
-    (await restoreFromSharedCache(target, signature, existingManifest))
-  ) {
+  if (await restoreFromSharedCache(target, signature, existingManifest)) {
     log(
       `Resume parser sidecar for ${target.platform}-${target.arch} taken from the shared copy at ${getSharedCacheEntry(target, signature)}`,
     );
