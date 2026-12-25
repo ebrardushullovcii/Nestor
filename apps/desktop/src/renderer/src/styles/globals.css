@@ -115,14 +115,6 @@
 }
 /* The list of windows is open: a waiting question and quiet lines step aside. */
 @custom-variant popup-picking (.call-popup:has([data-popup-area="window-list"]) &);
-/* A question the AI left out stands under the chat box: in a narrow window it has that row to itself. */
-@custom-variant beside-left-out {
-  @container (max-width: 36rem) {
-    [data-left-out] & {
-      @slot;
-    }
-  }
-}
 @custom-variant popup-tight {
   @media (max-height: 460px) {
     .call-popup & {

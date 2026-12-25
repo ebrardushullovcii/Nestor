@@ -109,8 +109,7 @@ function Trigger(props: {
           type="button"
           size="xs"
           variant="ghost"
-          // Not while its list is open.
-          className="-ml-1 beside-left-out:not-aria-expanded:hidden max-w-52 min-w-0 shrink gap-1 px-1 text-xs font-medium text-foreground-soft [&>span]:min-w-0"
+          className="-ml-1 max-w-52 min-w-0 shrink gap-1 px-1 text-xs font-medium text-foreground-soft [&>span]:min-w-0"
         >
           {props.note ? (
             <TriangleAlert

@@ -151,7 +151,7 @@ export function AnswerContext() {
     ? "Shortening the older part of the call"
     : `${share}% of the context used. Click for details`;
   return (
-    <div className="ml-auto flex shrink-0 items-center beside-left-out:hidden">
+    <div className="ml-auto flex shrink-0 items-center">
       <HintTip content={label} side="top">
         <Button
           type="button"

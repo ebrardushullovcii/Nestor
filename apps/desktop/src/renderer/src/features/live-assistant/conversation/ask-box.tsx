@@ -14,7 +14,7 @@ import { AnswerContext } from "./answer-context";
 import { canAnswer } from "../settings/answer-route";
 import { useLiveValue } from "../state/live-store";
 import { SendButton } from "./send-button";
-import { leftOut, SkippedQuestion } from "./skipped-question";
+import { SkippedQuestion } from "./skipped-question";
 import { isAnswering, stopsAbove } from "./shown-turns";
 import { ModelSwitch } from "../models/model-switch";
 import {
@@ -126,33 +126,6 @@ function placeholder(attached: readonly Attached[]) {
     : "Ask about the file";
 }
 
-/**
- * What answers, what it is given, and between them a question it left out. Its
- * container is the whole column: were it this row, Chromium would leave the row
- * empty when a card comes in the same update.
- */
-function UnderBox(props: {
-  attached: readonly Attached[];
-  onRemove: (id: number) => void;
-  run: (action: () => Promise<unknown>) => void;
-}) {
-  const { attached, onRemove, run } = props;
-  const skipped = useLiveValue(leftOut);
-  return (
-    <div
-      data-left-out={skipped ? "" : undefined}
-      className="flex min-w-0 items-center gap-1"
-    >
-      <AttachedSummary attached={attached} onRemove={onRemove} />
-      <ModelSwitch />
-      {skipped ? (
-        <SkippedQuestion key={skipped.id} question={skipped} run={run} />
-      ) : null}
-      <AnswerContext />
-    </div>
-  );
-}
-
 export function AskBox() {
   const draft = useQuestion();
   const { attached, error, blocked, submit } = draft;
@@ -186,6 +159,7 @@ export function AskBox() {
           {error}
         </p>
       ) : null}
+      <SkippedQuestion run={draft.run} />
       <InputGroup size="composer" className="relative">
         {over ? (
           <div
@@ -222,7 +196,12 @@ export function AskBox() {
           />
         </InputGroupAddon>
       </InputGroup>
-      <UnderBox attached={attached} onRemove={remove} run={draft.run} />
+      {/* Its container is the whole column: were it this row, Chromium could leave the row empty when a card comes. */}
+      <div className="flex min-w-0 items-center gap-1">
+        <AttachedSummary attached={attached} onRemove={remove} />
+        <ModelSwitch />
+        <AnswerContext />
+      </div>
     </form>
   );
 }
