@@ -28,6 +28,8 @@ interface Options extends Omit<PrepareDeps, "services"> {
   /** It can't be answered on its own right now; let the person send it. */
   readonly toCard: (question: Question) => void;
   readonly shown: (question: Question) => void;
+  /** The AI says that it needs no answer. */
+  readonly skipped: (question: Question) => void;
 }
 
 /** Milliseconds until this verdict may be acted on. */
@@ -77,10 +79,11 @@ function heldAnswer(
       advance();
     });
   }
-  function toCard() {
+  function leave(to: (question: Question) => void) {
     const item = release();
-    if (item) on.toCard(item.question);
+    if (item) to(item.question);
   }
+  const toCard = () => leave(on.toCard);
   function advance() {
     clearTimeout(timer);
     const item = held;
@@ -93,7 +96,7 @@ function heldAnswer(
       return hold(prepare({ ...question, visual: true }, { id }));
     const ms = remaining(item, services.clock(), talking);
     if (ms > 0) timer = setTimeout(advance, ms + 20);
-    else if (verdict === "ignore") release();
+    else if (verdict === "ignore") leave(on.skipped);
     else if (verdict === "wait")
       hold(prepare(question, { id, trigger: "suggestion" }));
     else

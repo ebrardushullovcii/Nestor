@@ -1,4 +1,3 @@
-import { CirclePlay } from "lucide-react";
 import { memo, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import {
   MessageScroller,
@@ -7,26 +6,23 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@renderer/components/ui/message-scroller";
-import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
 import type {
   LiveComingAnswer,
   LiveSuggestion,
   LiveTurn,
 } from "@nestor/contracts";
-import { callStatus, hearsThem, pausedNote } from "../session/hearing";
-import { canAnswer } from "../settings/answer-route";
 import { askedBy, hasInterviewer, heardLine, ownIsRead } from "./asked-by";
 import { useQuestionRoom } from "./answer-room";
 import { BelowSign } from "./below-sign";
-import { Problem, useAttempt } from "../shell/attempt";
-import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { AskBox } from "./ask-box";
+import { EmptyChat } from "./empty-chat";
 import { PassedQuestion, withPassed } from "./passed-question";
 import { TurnCard } from "./turn-card";
 import { useFollowNewest } from "./follow-newest";
 import { useShownTurns } from "./shown-turns";
+import { SkippedQuestion } from "./skipped-question";
 import { QuestionRail } from "./question-rail";
 import { CallNotices } from "./call-notices";
 import { useWaiting, WaitingQuestions } from "./waiting-questions";
@@ -115,63 +111,6 @@ function AnswerList(props: {
   );
 }
 
-const STILL = " You can still type a question or add a screenshot.";
-/** Nothing is heard, so nothing can appear by itself. */
-function notHearing(view: LiveViewState) {
-  const status = callStatus(view);
-  if (status === "Paused") return pausedNote(view) + STILL;
-  return status === "Audio off" ? "Nestor isn’t listening." + STILL : null;
-}
-const MIC_ONLY =
-  "Only your microphone is on, so Nestor can’t hear their questions. You can type one.";
-const ASKS = "Their questions appear here, each with an Answer button.";
-const EMPTY = {
-  automatic: "Answers appear here by themselves when they ask something.",
-  suggest: ASKS,
-  manual: ASKS,
-} as const;
-
-/** An empty chat: what will appear. What has to be set up first stands above it. */
-function EmptyChat() {
-  const mode = useLiveValue((view) => view.settings.questions.mode);
-  const deaf = useLiveValue(notHearing);
-  const paused = useLiveValue((view) => view.session?.status === "paused");
-  const { attempt, problem } = useAttempt();
-  const { systemAudio } = useLiveValue((view) => view.settings.capture) ?? {};
-  const hears = useLiveValue(hearsThem);
-  const ready = useLiveValue(canAnswer);
-  if (!mode || !ready) return null;
-  const line =
-    deaf ??
-    (systemAudio
-      ? // What the notice above says is not heard can't appear here either.
-        hears && EMPTY[mode]
-      : MIC_ONLY);
-  if (!line) return null;
-  return (
-    <div className="grid justify-items-start gap-2">
-      <p className="text-sm text-muted-foreground">{line}</p>
-      {/* The popup's strip has only a sign for it; the call page has the word. */}
-      {paused ? (
-        <Button
-          size="xs"
-          variant="soft"
-          className="hidden in-[.call-popup]:inline-flex"
-          onClick={() =>
-            void attempt(() =>
-              window.nestor.liveAssistant.runAction("toggle_pause"),
-            )
-          }
-        >
-          <CirclePlay />
-          Resume
-        </Button>
-      ) : null}
-      <Problem text={problem} />
-    </div>
-  );
-}
-
 /** The newest one. Until the AI has decided that another needs an answer, the one they may be reading stays it. */
 function inFront({
   turns,
@@ -188,7 +127,7 @@ export function AnswerChat(props: {
 }) {
   const mode = useLiveValue((view) => view.settings.questions.mode);
   const shown = useShownTurns();
-  const { inUse, waits, passed, empty, alone } = useWaiting(shown);
+  const { inUse, waits, passed, skipped, empty, alone } = useWaiting(shown);
   const ending = !!useLiveValue((view) => view.ending);
   const list = useRef<HTMLDivElement>(null);
   const waiting = useRef<HTMLDivElement>(null);
@@ -229,6 +168,9 @@ export function AnswerChat(props: {
           waits={waits}
           inUse={inUse}
         />
+        {skipped && !ending ? (
+          <SkippedQuestion key={skipped.id} question={skipped} />
+        ) : null}
         <Composer />
       </fieldset>
     </>

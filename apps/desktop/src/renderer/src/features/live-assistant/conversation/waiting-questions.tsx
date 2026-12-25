@@ -74,7 +74,7 @@ export function useWaiting(shown: ReturnType<typeof useShownTurns>) {
   const [waits, passed] = useMemo(() => {
     const stays = ({ id, passed: over }: LiveSuggestion) =>
       !over || id === editing || id === before || !!held?.ids.includes(id);
-    const list = suggestions ?? [];
+    const list = suggestions?.filter(({ skipped }) => !skipped) ?? [];
     return [list.filter(stays), list.filter((entry) => !stays(entry))];
   }, [suggestions, editing, held, before]);
   // Heard only, without a card.
@@ -85,6 +85,7 @@ export function useWaiting(shown: ReturnType<typeof useShownTurns>) {
     inUse,
     waits,
     passed,
+    skipped: suggestions?.find((entry) => entry.skipped),
     empty: !above && !asked,
     alone: !above && asked,
   };

@@ -1,5 +1,6 @@
 import type { LiveSuggestion } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
+import { soundsLikeRequest } from "../transcription/phrase-end";
 import type { Utterance } from "../transcription/their-phrases";
 import type { AutoAnswer } from "./auto-answer";
 import type { CurrentQuestion } from "./current-question";
@@ -153,6 +154,9 @@ function deciding({
       early.drop(speech);
       image.auto.dropEarly(speech);
     }
+    // It sounded like a question, and only the check said that it is none.
+    if (nothing && !manual(speech) && soundsLikeRequest(speech.text))
+      image.skipped(combine(speech, intent, null));
     if (nothing) return;
     if (alone) present(combine(speech, intent, null), undefined, true);
     else keep(speech, intent, { topic, waits });

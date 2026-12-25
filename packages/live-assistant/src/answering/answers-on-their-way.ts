@@ -52,26 +52,38 @@ function goingAnswers() {
   };
 }
 
+interface Unanswered {
+  readonly toCard: (question: Question) => void;
+  readonly skipped: (question: Question) => void;
+}
+/** On screen before the AI began, which then had no answer for it as it is. */
+function shownEarly(
+  on: Unanswered,
+  question: Question,
+  verdict: Verdict | undefined,
+) {
+  if (verdict === "look") on.toCard({ ...question, visual: true });
+  if (verdict === "wait") on.toCard(question);
+  if (verdict === "ignore") on.skipped(question);
+}
+
 /**
  * Answers that wait for nothing but their first words: the person pressed
  * Answer, or they went on with a question of its own.
  */
-export function answersOnTheirWay(on: {
-  readonly shown: (question: Question) => void;
-  readonly toCard: (question: Question) => void;
-  readonly answers: Pick<AnswerPipeline, "replace">;
-  readonly awake: () => boolean;
-}) {
+export function answersOnTheirWay(
+  on: Unanswered & {
+    readonly shown: (question: Question) => void;
+    readonly answers: Pick<AnswerPipeline, "replace">;
+    readonly awake: () => boolean;
+  },
+) {
   const going = goingAnswers();
   function onScreen({ question, shown }: Prepared, run: AnswerRun): Outcome {
     run.show();
     shown();
     on.shown(question);
-    // Shown before the AI began, which then had no answer for it as it is.
-    void run.verdict.then((verdict) => {
-      if (verdict === "look") on.toCard({ ...question, visual: true });
-      if (verdict === "wait") on.toCard(question);
-    });
+    void run.verdict.then((verdict) => shownEarly(on, question, verdict));
     return { question, turn: run.done };
   }
   async function show(one: Going) {
@@ -98,6 +110,7 @@ export function answersOnTheirWay(on: {
     const ends = why === "paused";
     // A press goes on some other way. Otherwise the person decides.
     if (ends || (!pressed && why !== "ignore")) on.toCard(question);
+    else if (!pressed) on.skipped(question);
     tell({ question, ...(ends ? { turn: Promise.resolve(null) } : {}) });
   }
   const add = (item: Prepared, pressed: boolean) =>

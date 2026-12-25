@@ -14,7 +14,7 @@ import type { Question } from "./topic-list";
 import type { Suggestions } from "./suggestions";
 
 /** Waiting in front, or among those the call left behind. */
-type Place = Pick<LiveSuggestion, "passed">;
+type Place = Pick<LiveSuggestion, "passed" | "skipped">;
 
 /** Spoken and on-screen questions follow one answer mode; only the picture differs. */
 export function visualQuestion(
@@ -48,6 +48,9 @@ export function visualQuestion(
     if (q.visual && pictures.enabled()) cards.add(id, q);
     return id;
   }
+  /** The AI says nothing to it. A quiet line shows that, for when the person thinks otherwise. */
+  const skipped = (q: Question) =>
+    void card(q, undefined, { passed: true, skipped: true });
   /** Not while a picture the person asked for is on its way. Typing changes nothing. */
   const automatic = () => mode() === "automatic" && awake() && !priority.busy();
   const auto = autoAnswer(services, {
@@ -57,6 +60,7 @@ export function visualQuestion(
     awake,
     automatic,
     shown: on.shown,
+    skipped,
     toCard: (question) => on.toCard(question, card(question)),
   });
   return {
@@ -67,6 +71,7 @@ export function visualQuestion(
     },
     auto,
     card,
+    skipped,
     /** They went on, and it was no question after all. */
     withdraw(id: string) {
       priority.cancelCard(id);

@@ -38,14 +38,23 @@ const lateness = (services: LiveServices, utterance: Utterance) => ({
   ...(isLate(services, utterance) ? { late: true } : {}),
   ...(isLate(services, utterance, TOO_LATE_MS) ? { passed: true } : {}),
 });
-/** One question is on one card. */
+/** Without the one it had. */
+function withPicture(entry: LiveSuggestion, picture?: LiveSuggestionPicture) {
+  const next = { ...entry };
+  delete next.picture;
+  return picture ? { ...next, picture } : next;
+}
+/** One question is on one card, and one the AI left out is offered until the next. */
 const without = (
   entries: readonly LiveSuggestion[],
   { id, text }: LiveSuggestion,
   replace?: string,
 ) =>
   entries.filter(
-    (entry) => ![id, replace].includes(entry.id) && entry.text !== text,
+    (entry) =>
+      ![id, replace].includes(entry.id) &&
+      entry.text !== text &&
+      !entry.skipped,
   );
 /** Words that come late never go in front of a newer question. */
 const newestFirst = (next: LiveSuggestion, others: readonly LiveSuggestion[]) =>
@@ -64,6 +73,10 @@ export function createSuggestions(
     entries = next;
     changed();
   };
+  function keep(which: (entry: LiveSuggestion) => boolean) {
+    const left = entries.filter(which);
+    if (left.length < entries.length) publish(left);
+  }
   const waiting = () => entries.filter((entry) => !entry.passed);
   const find = (id?: string) =>
     id ? entries.find((entry) => entry.id === id) : waiting()[0];
@@ -91,7 +104,7 @@ export function createSuggestions(
       pass(({ id, heardAt }) => id !== asking && answered(heardAt)),
     add(
       utterance: Utterance,
-      flags: Pick<LiveSuggestion, "closing" | "passed"> = {},
+      flags: Pick<LiveSuggestion, "closing" | "passed" | "skipped"> = {},
       replace?: string,
     ) {
       const id = replace && !find(replace)?.passed ? replace : services.newId();
@@ -109,24 +122,21 @@ export function createSuggestions(
     picture(id: string, picture?: LiveSuggestionPicture) {
       if (!find(id)) return;
       publish(
-        entries.map((entry) => {
-          if (entry.id !== id) return entry;
-          const next = { ...entry };
-          delete next.picture;
-          return picture ? { ...next, picture } : next;
-        }),
+        entries.map((entry) =>
+          entry.id === id ? withPicture(entry, picture) : entry,
+        ),
       );
     },
     /** These words went out, maybe from a card. */
     answered({ text }: Pick<Utterance, "text">, card?: string) {
-      const left = entries.filter(
-        ({ id, text: words }) => id !== card && !text.includes(words),
-      );
-      if (left.length < entries.length) publish(left);
+      keep(({ id, text: words }) => id !== card && !text.includes(words));
     },
     /** Answering a newer question leaves the ones before it behind. */
-    passBefore: ({ heardAt }: Pick<LiveSuggestion, "heardAt">) =>
-      pass((entry) => entry.heardAt < heardAt),
+    passBefore({ heardAt }: Pick<LiveSuggestion, "heardAt">) {
+      const over = (entry: LiveSuggestion) => entry.heardAt < heardAt;
+      keep((entry) => !(entry.skipped && over(entry)));
+      pass(over);
+    },
     take(id?: string) {
       const found = find(id);
       if (found) publish(entries.filter((entry) => entry !== found));
