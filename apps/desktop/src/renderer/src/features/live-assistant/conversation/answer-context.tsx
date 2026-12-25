@@ -25,6 +25,7 @@ const counted = (what: string, count: number) =>
 const usedSources = (last: NonNullable<LiveAnswerContext["last"]>) => [
   last.posting && "Job posting",
   last.cv && CV_NAMES[last.cv],
+  last.projects && counted("project", last.projects) + " of yours",
   last.prep && counted("prep answer", last.prep),
   last.examples && counted("example", last.examples) + " of yours",
   last.summaries && counted("earlier round", last.summaries),
@@ -34,6 +35,9 @@ const usedSources = (last: NonNullable<LiveAnswerContext["last"]>) => [
 const chosenSources = (now: LiveAnswerContext) => [
   now.posting && "Job posting",
   now.resume && now.facts.cv && CV_NAMES[now.facts.cv],
+  now.projects &&
+    now.facts.projects &&
+    counted("project", now.facts.projects) + " of yours",
   now.prep && "Recent prep chat",
   now.examples && "Your examples",
   now.summaries &&

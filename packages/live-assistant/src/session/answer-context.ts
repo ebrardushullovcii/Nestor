@@ -24,13 +24,20 @@ type Job = Pick<ReturnType<ResolveJob>, "job" | "prep"> | undefined;
 type Input = typeof LiveStartSessionInputSchema._output;
 type Request = Omit<
   NonNullable<LiveAnswerContext["last"]>,
-  "posting" | "cv" | "examples" | "prep" | "summaries" | "usedSummary"
+  | "posting"
+  | "cv"
+  | "projects"
+  | "examples"
+  | "prep"
+  | "summaries"
+  | "usedSummary"
 >;
 
 /** What was chosen before the call. A posting and earlier rounds need a job. */
 const chosen = (input: Input, linked: boolean): LiveSources => ({
   posting: linked && input.includePosting,
   resume: input.includeResume,
+  projects: input.includeProjects,
   prep: input.includePrep,
   examples: input.includeExamples,
   summaries: linked && input.includeSummaries,
@@ -40,6 +47,7 @@ const changed = (now: LiveAnswerContext, patch: LiveSourcesPatch) => ({
   ...now,
   posting: patch.posting ?? now.posting,
   resume: patch.resume ?? now.resume,
+  projects: patch.projects ?? now.projects,
   prep: patch.prep ?? now.prep,
   examples: patch.examples ?? now.examples,
   summaries: patch.summaries ?? now.summaries,
@@ -49,6 +57,7 @@ const changed = (now: LiveAnswerContext, patch: LiveSourcesPatch) => ({
 const counts = (material: Material) => ({
   posting: !!material.posting,
   cv: material.cv?.kind ?? null,
+  projects: material.projects.length,
   examples: material.examples.length,
   prep: material.prep.length,
   summaries: material.summaries.length,

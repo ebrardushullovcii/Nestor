@@ -3,6 +3,7 @@ import {
   LiveSourceDefaults,
   LiveSourcesFor,
   LiveSourcesSchema,
+  type LiveCallPlan,
   type LiveInterviewEntry,
   type LiveJobLink,
   type LiveSession,
@@ -27,13 +28,19 @@ const without = <T>(all: Record<string, T>, key: string) =>
 
 export type CallWorkspace = ReturnType<typeof useCallWorkspace>;
 
-function initialDraft(entry?: LiveInterviewEntry): Draft {
+/** What is set for a call. The rest is as Nestor offers it, with its job or without. */
+function draftOf(
+  entry: LiveInterviewEntry | undefined,
+  plan: LiveCallPlan = {},
+): Draft {
+  const { job = entry?.job } = plan;
   return {
     title: entry?.round?.slice(0, 200) ?? "",
     context: "",
-    job: entry?.job ?? null,
     interview: entry ? callType(entry.round) : "general",
-    ...LiveSourceDefaults(!!entry),
+    ...LiveSourceDefaults(!!job),
+    ...plan,
+    job: job ?? null,
   };
 }
 
@@ -73,7 +80,7 @@ function useRoundDraft(
     () => (choice?.localKey ? choice : resolveRound(choice, schedule.entries)),
     [choice, schedule.entries],
   );
-  const draft = { ...initialDraft(entry ?? choice), ...drafts[key] };
+  const draft = draftOf(entry ?? choice, drafts[key]);
   useEffect(() => {
     // A job awaiting its first date has just acquired a tracker event.
     if (choice && entry && choice.eventId !== entry.eventId) choose(entry);

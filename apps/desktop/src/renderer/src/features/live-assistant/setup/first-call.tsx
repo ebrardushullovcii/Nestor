@@ -39,7 +39,8 @@ export function FirstCall(props: {
         <li>Speech is turned into text on this computer.</li>
         <li>
           To answer, your AI provider receives that text, your notes for the
-          call, and any pictures you send or allow.
+          call, what is switched on in Prep, such as your CV and projects, and
+          any pictures you send or allow.
         </li>
         <li>
           {props.ownSpeech

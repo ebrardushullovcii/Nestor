@@ -1,5 +1,6 @@
 export type ProfileDeepLinkFocus =
   | "job-sources"
+  | "projects"
   | "target-roles"
   | "work-eligibility"
   | "work-modes";
@@ -81,6 +82,10 @@ const profileFocusTargets: Record<
   "job-sources": {
     headingId: "profile-job-sources-heading",
     sectionId: "profile-job-sources",
+  },
+  projects: {
+    headingId: "profile-projects-heading",
+    sectionId: "profile-projects",
   },
   "target-roles": {
     headingId: "profile-target-roles-heading",

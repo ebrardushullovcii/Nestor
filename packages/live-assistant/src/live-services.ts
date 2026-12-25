@@ -12,7 +12,7 @@ import {
   type PictureFiles,
   type SavedPictures,
 } from "./review/saved-pictures";
-import type { ReadCv } from "./session/call-sources";
+import type { ReadCv, ReadProjects } from "./session/call-sources";
 import type { ResolveJob } from "./session/session-controller";
 
 interface MeetingSource {
@@ -45,6 +45,7 @@ export interface LiveAssistantDeps {
   readonly pictures?: PictureFiles;
   readonly resolveJob?: ResolveJob;
   readonly readCv?: ReadCv;
+  readonly readProjects?: ReadProjects;
   readonly routes: LiveRouteFactories;
   /** The window in front of them. It goes out at once, so never more than that. */
   readonly captureScreen: () => Promise<LiveImageInput>;
@@ -60,6 +61,7 @@ export interface LiveServices {
   readonly store: LiveAssistantStore;
   readonly pictures?: SavedPictures | undefined;
   readonly readCv: ReadCv;
+  readonly readProjects: ReadProjects;
   readonly emit: (event: LiveAssistantEvent) => void;
   readonly settings: () => LiveAssistantSettings;
   readonly online: () => boolean;
@@ -73,7 +75,14 @@ export const isoAt = (ms: number): string => new Date(ms).toISOString();
 export function servicesFor(
   deps: Pick<
     LiveAssistantDeps,
-    "store" | "clock" | "newId" | "meeting" | "online" | "pictures" | "readCv"
+    | "store"
+    | "clock"
+    | "newId"
+    | "meeting"
+    | "online"
+    | "pictures"
+    | "readCv"
+    | "readProjects"
   >,
   listeners: ReadonlySet<(event: LiveAssistantEvent) => void>,
   settings: () => LiveAssistantSettings,
@@ -82,6 +91,7 @@ export function servicesFor(
     store: deps.store,
     meeting: deps.meeting,
     readCv: deps.readCv ?? (() => null),
+    readProjects: deps.readProjects ?? (() => []),
     // A window that can't show something must not stop the call itself.
     emit: (event: LiveAssistantEvent) =>
       listeners.forEach((listener) => {

@@ -8,6 +8,7 @@ import {
 import type { LiveRoutes } from "../live-routes";
 import type { LiveServices } from "../live-services";
 import type { ResolveJob } from "../session/session-controller";
+import { projectsFrom } from "../session/call-sources";
 import { callRuns } from "./call-runs";
 import { readCall, type CallPart } from "./call-parts";
 import { reviewMessage, reviewPrompt, type ReviewFacts } from "./review-prompt";
@@ -72,19 +73,33 @@ function attempt(read: () => string | false | null | undefined) {
   }
 }
 
+const oneProject = (project: ReturnType<typeof projectsFrom>[number]) =>
+  Object.entries(project)
+    .map(([name, value]) => name + ": " + [value].flat().join(", "))
+    .join("\n");
+
+/** What a call from before the choices were kept could use. */
+const before = (linked: boolean) => ({
+  ...LiveSourceDefaults(linked),
+  projects: false,
+});
+
 /** Only what the call itself was allowed to use. */
 function factsFor(
-  { settings, store, readCv }: LiveServices,
+  { settings, store, readCv, readProjects }: LiveServices,
   resolveJob: ResolveJob | undefined,
   { id, job }: LiveSessionRecord["session"],
 ): ReviewFacts {
-  const use = store.sources.read(id) ?? LiveSourceDefaults(!!job);
+  const use = store.sources.read(id) ?? before(!!job);
   const { stories } = settings().interviewTools;
   return {
     posting: attempt(
       () => use.posting && job && resolveJob?.(job.id, false).context,
     ),
     cv: attempt(() => use.resume && readCv(job?.id)?.text),
+    projects: (use.projects ? projectsFrom(readProjects()) : [])
+      .map(oneProject)
+      .join("\n\n"),
     examples: (use.examples ? stories : [])
       .map(({ title, body }) => title + "\n" + body)
       .join("\n\n"),
