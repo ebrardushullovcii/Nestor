@@ -19,6 +19,7 @@ import {
   replacementFor,
   type useModelChoices,
 } from "./model-choices";
+import { MakerIcon } from "./maker-icon";
 import type { useModelActions } from "./use-model-actions";
 import { ModelList } from "./model-list";
 import { ModelRail } from "./model-rail";
@@ -91,6 +92,7 @@ function RetiredNotice(props: {
 function Trigger(props: {
   /** The model's name, or that none can answer yet. */
   label: string;
+  maker: string;
   /** Null for a model that doesn't reason. */
   effort: AiReasoningEffort | null;
   note: string | undefined;
@@ -109,7 +111,7 @@ function Trigger(props: {
           type="button"
           size="xs"
           variant="ghost"
-          className="-ml-1 max-w-52 min-w-0 shrink gap-1 px-1 text-xs font-medium text-foreground-soft [&>span]:min-w-0"
+          className="-ml-1 max-w-52 min-w-0 shrink gap-1 beside-left-out:not-first:ml-0 px-1 text-xs font-medium text-foreground-soft [&>span]:min-w-0"
         >
           {props.note ? (
             <TriangleAlert
@@ -117,9 +119,16 @@ function Trigger(props: {
               className="size-3 shrink-0 text-warning"
             />
           ) : null}
-          <span className="truncate">{props.label}</span>
+          {/* Its logo stands for it while a question that was left out needs the room. */}
+          <MakerIcon
+            maker={props.maker}
+            className="hidden size-3.5 shrink-0 beside-left-out:block"
+          />
+          <span className="truncate beside-left-out:sr-only">
+            {props.label}
+          </span>
           {effort ? (
-            <span className="shrink-0 font-normal text-muted-foreground">
+            <span className="shrink-0 font-normal text-muted-foreground beside-left-out:hidden">
               {effort.label}
             </span>
           ) : null}
@@ -167,6 +176,7 @@ export function ModelMenu(props: Props) {
       ) : (
         <Trigger
           label={label}
+          maker={saved?.maker ?? ""}
           effort={ready && efforts.reasoning ? current.reasoningEffort : null}
           note={notice?.note}
         />

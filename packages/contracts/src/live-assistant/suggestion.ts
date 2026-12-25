@@ -19,6 +19,8 @@ export interface LiveSuggestion {
   readonly picture?: LiveSuggestionPicture;
   /** Answered aloud, followed by a newer question, or old: a quiet line now. */
   readonly passed?: boolean;
+  /** The AI decided that it needs no answer. Offered until they ask something else. */
+  readonly skipped?: boolean;
   readonly update?: boolean;
   readonly continued?: boolean;
   /** The task changed while the person was already answering it. */

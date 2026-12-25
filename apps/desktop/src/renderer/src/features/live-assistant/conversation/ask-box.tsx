@@ -14,6 +14,7 @@ import { AnswerContext } from "./answer-context";
 import { canAnswer } from "../settings/answer-route";
 import { useLiveValue } from "../state/live-store";
 import { SendButton } from "./send-button";
+import { leftOut, SkippedQuestion } from "./skipped-question";
 import { isAnswering, stopsAbove } from "./shown-turns";
 import { ModelSwitch } from "../models/model-switch";
 import {
@@ -59,7 +60,7 @@ function useQuestion() {
   // What is missing stands above the answers; the words stay until it is there.
   const ready = useLiveValue(canAnswer);
 
-  const run = (action: () => Promise<void>) => {
+  const run = (action: () => Promise<unknown>) => {
     setFailure("");
     action().catch((reason: unknown) => setFailure(failureText(reason)));
   };
@@ -123,6 +124,33 @@ function placeholder(attached: readonly Attached[]) {
   return attached.every(isImage)
     ? "Ask about the picture"
     : "Ask about the file";
+}
+
+/**
+ * What answers, what it is given, and between them a question it left out. Its
+ * container is the whole column: were it this row, Chromium would leave the row
+ * empty when a card comes in the same update.
+ */
+function UnderBox(props: {
+  attached: readonly Attached[];
+  onRemove: (id: number) => void;
+  run: (action: () => Promise<unknown>) => void;
+}) {
+  const { attached, onRemove, run } = props;
+  const skipped = useLiveValue(leftOut);
+  return (
+    <div
+      data-left-out={skipped ? "" : undefined}
+      className="flex min-w-0 items-center gap-1"
+    >
+      <AttachedSummary attached={attached} onRemove={onRemove} />
+      <ModelSwitch />
+      {skipped ? (
+        <SkippedQuestion key={skipped.id} question={skipped} run={run} />
+      ) : null}
+      <AnswerContext />
+    </div>
+  );
 }
 
 export function AskBox() {
@@ -194,11 +222,7 @@ export function AskBox() {
           />
         </InputGroupAddon>
       </InputGroup>
-      <div className="@container flex min-w-0 items-center gap-1">
-        <AttachedSummary attached={attached} onRemove={remove} />
-        <ModelSwitch />
-        <AnswerContext />
-      </div>
+      <UnderBox attached={attached} onRemove={remove} run={draft.run} />
     </form>
   );
 }

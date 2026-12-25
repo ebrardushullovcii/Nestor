@@ -132,7 +132,7 @@ function AnswerPane({ told }: { told: string | undefined }) {
         </h2>
       </header>
       {/* One column, so the question, its answer and the box share both edges. */}
-      <div className="mx-auto flex min-h-96 w-full max-w-200 flex-1 flex-col gap-2 px-5 py-4 min-[760px]:min-h-0">
+      <div className="@container mx-auto flex min-h-96 w-full max-w-200 flex-1 flex-col gap-2 px-5 py-4 min-[760px]:min-h-0">
         <AnswerChat told={told} />
       </div>
     </section>
