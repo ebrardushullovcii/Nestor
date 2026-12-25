@@ -2,7 +2,6 @@ import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { Disclosure } from "@renderer/components/ui/disclosure";
 import {
   PinButton,
   briefSnapshot,
@@ -12,6 +11,7 @@ import {
 import { BriefPart } from "./brief-part";
 import { JobFacts } from "./job-facts";
 import { OtherRoles } from "./other-roles";
+import { SavedPosting } from "./saved-posting";
 
 interface JobProps {
   brief: LiveInterviewBrief;
@@ -58,6 +58,7 @@ export function TheJob(props: JobProps) {
         <RolePart {...props} />
         <CompanyPart {...props} />
       </div>
+      <SavedPosting facts={brief.facts} />
       {brief.error ? (
         <p role="alert" className="text-(length:--text-small) text-destructive">
           {brief.error}
@@ -67,7 +68,7 @@ export function TheJob(props: JobProps) {
         type="button"
         size="sm"
         variant="ghost"
-        className="-ml-3 max-w-full justify-self-start [&>span]:min-w-0"
+        className="-ml-2 max-w-full justify-self-start px-2 [&>span]:min-w-0"
         onClick={() => show(true)}
       >
         <span className="truncate" title={"Other roles at " + company}>
@@ -105,13 +106,6 @@ function RolePart({ brief, context, ready, run }: JobProps) {
           <p className="max-w-[75ch] text-sm leading-6">{facts.overview}</p>
         ) : null}
       </BriefPart>
-      {summary && facts.overview ? (
-        <Disclosure className="-ml-2" summary="From the posting">
-          <p className="max-w-[75ch] px-2 text-sm leading-6 text-foreground-soft">
-            {facts.overview}
-          </p>
-        </Disclosure>
-      ) : null}
     </div>
   );
 }

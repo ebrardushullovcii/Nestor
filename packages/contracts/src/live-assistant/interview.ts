@@ -115,6 +115,16 @@ export interface LiveInterviewBrief {
   };
 }
 
+/** What the employer wrote, as Job Finder saved it. It stays when they take the page down. */
+export interface LivePosting {
+  /** What they ask for. */
+  asks: string[];
+  /** Nice to have. */
+  extras: string[];
+  duties: string[];
+  text: string;
+}
+
 /** What an application sent to the employer, as Job Finder recorded it at the send. */
 export interface LiveSentApplication {
   sentAt: string | null;
@@ -165,4 +175,15 @@ export interface LiveInterviewEntry {
   place: string | null;
   /** Ticked off in Job Finder, or held with Nestor. */
   done: boolean;
+}
+
+/** The job behind an interview, and its rounds, as Job Finder has them. */
+export interface LiveInterviewBridge {
+  openPosting(url: string): Promise<void>;
+  listInterviews(): Promise<LiveInterviewEntry[]>;
+  /** Opens a scheduled interview's meeting link in the default browser. */
+  openMeeting(url: string): Promise<void>;
+  jobPosting(jobId: number): Promise<LivePosting | null>;
+  sentApplication(jobId: number): Promise<LiveSentApplication | null>;
+  onOpenRound(listener: (target: LiveOpenTarget) => void): () => void;
 }

@@ -2691,6 +2691,27 @@ export async function seedDogfoodWorkspace(input: {
         }
       }
 
+      // What the employer asks for, read before an interview (Live Assistant › The job)
+      const saveFacts = store.sql(
+        `UPDATE job_details SET facts_json = ? WHERE job_id = ?`,
+      );
+      for (const jobId of scheduleSlotJobIds)
+        saveFacts.run(
+          JSON.stringify({
+            minimumQualifications: [
+              "4+ years building web products with TypeScript and React",
+              "Strong SQL, including reading query plans and choosing the right indexes for tables with many millions of rows",
+              "Experience running services in production",
+            ],
+            preferredQualifications: ["Experience with event queues"],
+            responsibilities: [
+              "Own the order import service from design to operation",
+              "Review code and help two junior engineers grow",
+            ],
+          }),
+          jobId,
+        );
+
       // Count active undated interview/assessment/offer roles (exact 3 on `scale` & `quick`)
       seededScheduleUndated = Number(
         (

@@ -2,7 +2,7 @@ import type { JobDetail } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
-import { getCleanedDescription } from "./description";
+import { getCleanedDescription } from "@renderer/lib/job-description";
 import { readErrorText } from "./list-read-error";
 
 const DETAIL_CACHE_MAX = 32;

@@ -44,7 +44,7 @@ import { testModel } from "./answering/test-model";
 import { developerRoutes } from "./answering/developer-routes";
 import { pictureRoutes } from "./review/picture-routes";
 import { providerRoutes } from "./answering/provider-keys";
-import { searchJobs } from "./job-context-port";
+import { readPosting, searchJobs } from "./job-context-port";
 import { roundRoutes } from "./round-routes";
 import { openMeeting, readLink } from "./web-links";
 import { readSentApplication, refreshed } from "./sent-application";
@@ -125,6 +125,7 @@ const HANDLERS: Record<Routed, Handler> = {
   ...roundRoutes,
   openMeeting: (_host, input) => openMeeting(input),
   searchJobs: (_host, input) => searchJobs(LiveJobSearchSchema.parse(input)),
+  jobPosting: (_host, input) => readPosting(JobIdSchema.parse(input)),
   sentApplication: (_host, input) =>
     readSentApplication(JobIdSchema.parse(input)),
   summarize: (host, input) =>
