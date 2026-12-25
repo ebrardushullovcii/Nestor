@@ -230,6 +230,8 @@ export function useFollowNewest(
     arrive(state, { id, mine, waits }, keeps);
     settle();
   }, [list, id, mine, waits, own, settle]);
+  // Its last line may be out of the sign's way now, with no change of size.
+  useLayoutEffect(settle, [settle, newest?.status]);
 
   useEffect(() => {
     const pane = list.current;
