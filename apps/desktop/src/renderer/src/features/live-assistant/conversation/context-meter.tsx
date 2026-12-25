@@ -156,10 +156,7 @@ export function CompactContext({
         type="button"
         size="xs"
         variant={look}
-        className={cn(
-          "px-1.5 beside-left-out:hidden",
-          failed && "text-destructive",
-        )}
+        className={cn("px-1.5", failed && "text-destructive")}
         disabled={!enough || done}
         pending={busy}
         aria-label="Shorten call memory"

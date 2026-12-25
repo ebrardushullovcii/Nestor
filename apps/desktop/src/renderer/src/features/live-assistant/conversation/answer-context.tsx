@@ -151,7 +151,7 @@ export function AnswerContext() {
     ? "Shortening the older part of the call"
     : `${share}% of the context used. Click for details`;
   return (
-    <div className="ml-auto flex shrink-0 items-center">
+    <div className="ml-auto flex shrink-0 items-center beside-left-out:hidden">
       <HintTip content={label} side="top">
         <Button
           type="button"
@@ -169,9 +169,7 @@ export function AnswerContext() {
           onClick={() => show(true)}
         >
           <ContextRing share={share} busy={busy} />
-          {full ? (
-            <span className="beside-left-out:hidden">{share}%</span>
-          ) : null}
+          {full ? share + "%" : null}
         </Button>
       </HintTip>
       {full ? <CompactContext context={context} /> : null}
