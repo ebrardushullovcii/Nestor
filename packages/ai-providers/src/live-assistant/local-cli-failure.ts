@@ -57,9 +57,15 @@ export function localCliFailure(
   const kind = slow ? "slow" : SAID.find(([, sign]) => sign.test(said))?.[0];
   console.error(`[Live Assistant] ${name} failed:`, kind ?? "unknown");
   if (kind) return new Error(words[kind](name, tool));
-  return new Error(
-    pictures
-      ? `${name} couldn’t read the pictures. Choose another model, or ask without them.`
-      : `${name} couldn’t answer. Try again, or test it in settings.`,
+  if (!pictures)
+    return new Error(
+      `${name} couldn’t answer. Try again, or test it in settings.`,
+    );
+  // Named like a provider's, so it is asked again without earlier pictures.
+  return Object.assign(
+    new Error(
+      `${name} couldn’t read the pictures. Choose another model, or ask without them.`,
+    ),
+    { kind: "picture" },
   );
 }

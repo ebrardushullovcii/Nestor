@@ -135,6 +135,7 @@ export function createAnswerPipeline(
         session,
         history,
         written: written.read,
+        earlier: shown.earlier,
         inFull: deps.inFull,
         began: deps.changed,
         again: () => retry.kept(ask, version),
@@ -149,7 +150,6 @@ export function createAnswerPipeline(
   async function ask(next: AnswerAsk, press?: Sent) {
     const run = draft(next, press?.at);
     written.replace(next);
-    retry.forget();
     run.show();
     press?.accepted();
     return run.done;

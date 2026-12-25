@@ -17,7 +17,8 @@ function* claudeInput(
   images: NonNullable<Request["messages"][number]["images"]>,
 ) {
   yield '{"type":"user","message":{"role":"user","content":[';
-  for (const image of images) {
+  for (const [index, image] of images.entries()) {
+    yield JSON.stringify({ type: "text", text: `Picture ${index + 1}:` }) + ",";
     const { buffer, byteOffset, byteLength } = image.bytes;
     const source = {
       type: "base64",
@@ -29,14 +30,27 @@ function* claudeInput(
   yield JSON.stringify({ type: "text", text }) + "]}}\n";
 }
 
+/** Pictures go beside the text, so each message names its own by number. */
+function conversation({ system, messages }: Request) {
+  let count = 0;
+  const told = messages.map(({ role, text, images = [] }) => ({
+    role,
+    text,
+    ...(images.length ? { pictures: images.map(() => ++count) } : {}),
+  }));
+  const note = count
+    ? "\nPictures are numbered in the order they are attached. Each message lists those sent with it."
+    : "";
+  return system + note + "\n" + JSON.stringify(told);
+}
+
 export async function localCliInput(
   tool: "claude" | "codex",
   request: Request,
   cwd: string,
 ) {
   const images = request.messages.flatMap((m) => m.images ?? []);
-  const messages = request.messages.map(({ role, text }) => ({ role, text }));
-  const text = request.system + "\n" + JSON.stringify(messages);
+  const text = conversation(request);
   if (!images.length) return { flags: [], input: [text] };
   if (images.some((image) => !extensions.has(image.mimeType)))
     throw new Error("Choose PNG, JPEG or WebP images.");

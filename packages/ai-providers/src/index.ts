@@ -24,6 +24,7 @@ export { modelOutputLimit } from "./model-output-limit";
 export {
   catalogContextWindow,
   catalogModel,
+  catalogTextOnly,
   catalogShrank,
   MODEL_MAKERS,
   MODELS_DEV_URL,

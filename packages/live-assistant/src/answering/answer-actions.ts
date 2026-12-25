@@ -8,37 +8,31 @@ import type { LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
 import type { AnswerPipeline, AnswerAsk } from "./answer-pipeline";
 import { questionParts } from "./question-parts";
+import type { TurnImages } from "./turn-images";
 
 const gone = () =>
   new Error(
     "The picture for this answer is no longer kept. Take a new screenshot to ask again.",
   );
 
-// Only the latest failed or stopped vision request is repeatable. No screenshot is
-// taken on retry and the images wait in memory only.
-export function failedRequests() {
+// No screenshot is taken on retry: it goes out with the pictures it had.
+export function failedRequests(images: Pick<TurnImages, "read" | "version">) {
   // Keep only action IDs for revisions. Re-read the selected turn under the
   // current speech scope on retry, never a cached copy of its answer.
   const revisions = new Map<string, LiveAnswerAction>();
   let generation = 0;
-  let saved: { id: string; images: readonly LiveImageInput[] } | undefined;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  function forget() {
-    clearTimeout(timeout);
-    saved = undefined;
-  }
-  /** Also those of answers still being written. */
-  function clear() {
-    generation++;
-    forget();
-  }
+  /** Also for answers still being written. */
+  const clear = () => void generation++;
   /** Not with a picture from before they were cleared. */
   const kept = ({ images }: Pick<AnswerAsk, "images">, version: number) =>
     !images.length || generation === version;
+  /** The pictures it may go out with once more. */
+  const repeatable = (turnId: string): readonly LiveImageInput[] =>
+    images.version(turnId) === generation ? images.read(turnId) : [];
   return {
     clear,
-    forget,
     kept,
+    repeatable,
     reset() {
       clear();
       revisions.clear();
@@ -49,23 +43,13 @@ export function failedRequests() {
       if (!kept(ask, version)) throw gone();
       return ask;
     },
-    remember(turn: LiveTurn, ask: AnswerAsk, version: number) {
-      if (ask.revision) revisions.set(turn.id, ask.revision);
-      const { images } = ask;
-      if (
-        !images.length ||
-        !kept(ask, version) ||
-        images.reduce((n, i) => n + i.bytes.byteLength, 0) > 12 * 1024 * 1024
-      )
-        return;
-      forget();
-      saved = { id: turn.id, images };
-      timeout = setTimeout(forget, 90000);
+    remember(turn: LiveTurn, { revision }: AnswerAsk) {
+      if (revision) revisions.set(turn.id, revision);
     },
     read(turn: LiveTurn) {
-      if (!turn.attachments.length) return [];
-      if (saved?.id !== turn.id) throw gone();
-      return saved.images;
+      const pictures = repeatable(turn.id);
+      if (turn.attachments.length && !pictures.length) throw gone();
+      return pictures;
     },
   };
 }

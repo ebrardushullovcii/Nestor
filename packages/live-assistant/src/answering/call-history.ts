@@ -1,13 +1,20 @@
 import {
   type LiveAnswerWindow,
+  type LiveImageInput,
   type LiveTranscriptLine,
   type LiveTurn,
 } from "@nestor/contracts";
 
-/** One answered question with the transcript that came before it. */
-export interface HistoryEntry {
-  readonly lines: readonly LiveTranscriptLine[];
+/** One answered question with the pictures it is sent with again. */
+export interface EarlierTurn {
   readonly turn: LiveTurn;
+  /** None when they are gone, or the model doesn't take them. */
+  readonly images: readonly LiveImageInput[];
+}
+
+/** The same with the transcript that came before it. */
+export interface HistoryEntry extends EarlierTurn {
+  readonly lines: readonly LiveTranscriptLine[];
 }
 
 /** Where live context starts: the first line and answer still sent. */
@@ -29,8 +36,11 @@ interface Scope {
 
 interface Read {
   readonly lines: readonly LiveTranscriptLine[];
-  readonly turns: readonly LiveTurn[];
+  readonly turns: readonly EarlierTurn[];
 }
+
+/** 1,500 tokens for a picture, as OpenCode estimates, at four characters each. */
+const PICTURE_CHARS = 6_000;
 
 const beyond = (a: Floor, b: Floor) => a.line > b.line || a.turn > b.turn;
 const lineSize = (line: LiveTranscriptLine) => line.text.length + 16;
@@ -38,10 +48,10 @@ const fileSize = ({ files = [] }: LiveTurn) =>
   files.reduce((sum, { text }) => sum + text.length, 0);
 const turnSize = (turn: LiveTurn) =>
   turn.question.length + turn.answer.length + fileSize(turn) + 64;
-const entrySize = (entry: HistoryEntry) =>
-  turnSize(entry.turn) + entry.lines.reduce((sum, l) => sum + lineSize(l), 0);
 const linesSize = (lines: readonly LiveTranscriptLine[]) =>
   lines.reduce((sum, line) => sum + lineSize(line), 0);
+const entrySize = ({ turn, images, lines }: HistoryEntry) =>
+  turnSize(turn) + images.length * PICTURE_CHARS + linesSize(lines);
 
 /**
  * Groups lines under the answer they preceded. `seen` is the last line each
@@ -50,11 +60,11 @@ const linesSize = (lines: readonly LiveTranscriptLine[]) =>
  */
 function group(read: Read, seen: (turn: LiveTurn) => number) {
   let index = 0;
-  const history = read.turns.map((turn) => {
-    const upTo = seen(turn);
+  const history = read.turns.map((earlier) => {
+    const upTo = seen(earlier.turn);
     const start = index;
     while (index < read.lines.length && read.lines[index]!.seq <= upTo) index++;
-    return { lines: read.lines.slice(start, index), turn };
+    return { lines: read.lines.slice(start, index), ...earlier };
   });
   return { history, rest: read.lines.slice(index) };
 }
@@ -111,7 +121,7 @@ export function createCallHistory(
     -1;
   const since = (read: Read, from: Floor): Read => ({
     lines: read.lines.filter((line) => line.seq >= from.line),
-    turns: read.turns.filter((turn) => turn.seq >= from.turn),
+    turns: read.turns.filter(({ turn }) => turn.seq >= from.turn),
   });
   const reset = (id: string) => {
     sessionId = id;

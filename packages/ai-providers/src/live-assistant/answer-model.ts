@@ -34,6 +34,8 @@ interface LiveAnswerRoute {
   readonly maxOutputTokens?: number | undefined;
   /** The catalog says it thinks before answering, so the effort is always sent. */
   readonly reasoning?: boolean | undefined;
+  /** The catalog says it reads no pictures. */
+  readonly textOnly?: boolean | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
 }
 
@@ -66,6 +68,8 @@ export interface LiveAnswerModel {
   readonly reasoningEffort: string;
   /** Tokens the model accepts; unknown models get the conservative default. */
   readonly contextWindowTokens?: number;
+  /** Known to read no pictures, so it isn't sent those of earlier questions. */
+  readonly textOnly?: boolean | undefined;
   answer(request: LiveAnswerRequest): Promise<string>;
   /** Whether its address answers at all. Nothing of the call is sent. */
   readonly reachable?: () => Promise<boolean>;
@@ -179,6 +183,7 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
   return {
     model: route.model,
     reasoningEffort: route.reasoningEffort,
+    textOnly: route.textOnly,
     // Routers prefix the model with its maker ("meta/muse-ember-1.1").
     contextWindowTokens:
       route.contextWindowTokens ??

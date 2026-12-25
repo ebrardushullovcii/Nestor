@@ -182,7 +182,8 @@ async function run(
 /** Development only: one of the developer's own command line tools answers. */
 export function createLocalCliAnswerModel(
   cli: LocalCli,
-  choice: LocalCliChoice & { contextWindowTokens?: number },
+  choice: LocalCliChoice &
+    Pick<LiveAnswerModel, "contextWindowTokens" | "textOnly">,
 ): LiveAnswerModel {
   return {
     ...choice,

@@ -143,7 +143,7 @@ export function callActions(
       flow.sourceChanged();
       const before = connected;
       connected = !!services.meeting?.selected();
-      // Pictures of a meeting that was closed aren't sent any more.
+      // A question about a meeting that was closed isn't asked again with its picture.
       if (before && !connected) answers.retry.clear();
     },
     receiveAudio(chunk) {

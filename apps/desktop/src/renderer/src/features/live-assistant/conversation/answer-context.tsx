@@ -51,7 +51,7 @@ function ContextSources({ context }: { context: LiveAnswerContext }) {
     notes && "About this call",
     (last?.instructions ?? instructions) && "Standing instructions",
     ...(last ? usedSources(last) : chosenSources(context)),
-    last?.images ? "Images (" + last.images + ")" : null,
+    last?.images ? counted("picture", last.images) : null,
   ].filter(Boolean);
   return (
     <p className="text-foreground-soft">
@@ -120,8 +120,8 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
         <ContextSources context={context} />
       </div>
       <p className="text-xs text-muted-foreground">
-        Only images attached to this question are sent. Attach them again to
-        reuse them.
+        Pictures you sent earlier go along, if the model reads pictures, until
+        the older part is shortened.
       </p>
     </div>
   );

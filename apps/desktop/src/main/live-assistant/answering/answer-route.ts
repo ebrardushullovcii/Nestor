@@ -58,6 +58,7 @@ export function buildAnswerRoute(
       contextWindowTokens: connection.contextWindowTokens,
       maxOutputTokens: connection.maxOutputTokens,
       reasoning: connection.reasoning,
+      textOnly: connection.textOnly,
     }),
   };
 }
