@@ -54,7 +54,7 @@ export function SetupAudio({
       <p className="pb-2 text-sm text-muted-foreground last:pb-0">
         {ready
           ? "Nothing is heard until you start the call or run a test."
-          : "Nestor hears calls once its speech model is here. Without it you can still type questions."}
+          : "Without the speech model you can still type questions."}
       </p>
       {ready ? (
         <AudioSources settings={settings} save={save} canTest />

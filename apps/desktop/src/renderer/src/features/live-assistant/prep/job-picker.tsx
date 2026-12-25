@@ -136,7 +136,7 @@ function PickJob(props: {
     <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger asChild>
         {job ? (
-          <Button ref={button} type="button" size="xs" variant="ghost">
+          <Button ref={button} type="button" size="xs" variant="soft">
             Change
           </Button>
         ) : (
@@ -202,13 +202,13 @@ export function JobPicker(props: {
           {job.title}
         </p>
       ) : null}
-      <div className="flex shrink-0 items-center">
+      <div className="flex shrink-0 items-center gap-1.5">
         <PickJob button={button} job={job} select={select} />
         {job ? (
           <Button
             type="button"
             size="xs"
-            variant="ghost"
+            variant="soft"
             onClick={() => {
               button.current?.focus();
               select(null);

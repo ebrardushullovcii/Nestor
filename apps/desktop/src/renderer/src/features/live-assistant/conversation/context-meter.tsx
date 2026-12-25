@@ -39,7 +39,7 @@ export function ContextRing({ share, busy }: { share: number; busy: boolean }) {
         r={r}
         fill="none"
         stroke="currentColor"
-        strokeOpacity="0.45"
+        strokeOpacity="0.65"
         strokeWidth="1.5"
       />
       {filled > 0 ? (

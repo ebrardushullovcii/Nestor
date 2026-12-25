@@ -22,7 +22,7 @@ const stripButton = cva("[&_svg]:size-4.5", {
 
 const VARIANT = {
   main: "primary",
-  second: "soft",
+  second: "ghost",
   quiet: "ghost",
   end: "ghost",
 } as const;

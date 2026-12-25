@@ -18,7 +18,7 @@ const Sign = (props: ComponentProps<typeof Button>) => (
   <Button
     type="button"
     size="xs"
-    className="absolute bottom-1 left-1/2 max-w-[min(100%-1rem,28rem)] -translate-x-1/2 shadow-sm [&>span]:min-w-0"
+    className="absolute bottom-1 left-[calc(50%-0.25rem)] max-w-[min(100%-1rem,28rem)] -translate-x-1/2 shadow-sm [&>span]:min-w-0"
     {...props}
   />
 );
@@ -86,7 +86,7 @@ export function BelowSign(
     );
   if (!props.more)
     return slow && props.spare ? (
-      <div className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2">
+      <div className="pointer-events-none absolute bottom-1 left-[calc(50%-0.25rem)] -translate-x-1/2">
         <Writing says="Thinking…" />
       </div>
     ) : null;

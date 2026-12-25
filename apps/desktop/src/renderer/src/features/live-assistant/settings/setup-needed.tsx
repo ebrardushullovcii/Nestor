@@ -160,6 +160,16 @@ function LaterStep({ step }: { step: Step }) {
   );
 }
 
+const MISSING = {
+  variant: "warning",
+  className: "w-auto shrink-0 border border-warning/60 bg-accent pb-2.5",
+} as const;
+/** Nothing is wrong while it downloads. */
+const COMING = {
+  variant: "default",
+  className: "w-auto shrink-0 pb-2.5",
+} as const;
+
 /**
  * What has to be set up before Nestor can hear a call and answer in it: the
  * next step with its button, and what comes after it in a few words. One
@@ -178,12 +188,7 @@ export function SetupNeeded(
   if (!needed) return null;
   const [next, ...later] = stepsOf(needed, downloading);
   return (
-    <Alert
-      // Nothing is wrong while it downloads.
-      variant={downloading ? "default" : "warning"}
-      size="compact"
-      className="w-auto shrink-0 pb-2.5 dark:bg-accent"
-    >
+    <Alert {...(downloading ? COMING : MISSING)} size="compact">
       <AlertDescription className="gap-y-2">
         {needed.deaf && downloading ? <SpeechDownload /> : null}
         {/* After a failed download the button says why itself. */}

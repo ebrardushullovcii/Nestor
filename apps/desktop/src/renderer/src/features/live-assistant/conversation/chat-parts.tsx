@@ -21,7 +21,7 @@ export function ChatQuestion({ text }: { text: string }) {
       <Bubble
         align="end"
         variant="muted"
-        className="max-w-[92%] dark:data-[variant=muted]:*:data-[slot=bubble-content]:bg-accent"
+        className="max-w-[92%] data-[variant=muted]:*:data-[slot=bubble-content]:bg-accent"
       >
         <BubbleContent className="reading-text whitespace-pre-wrap rounded-2xl rounded-br-sm text-(length:--text-small) leading-5">
           <span className="sr-only">You asked: </span>
@@ -98,7 +98,7 @@ export function ReplyFooter({
         className={cn(
           "-ml-1 flex min-w-0 flex-wrap items-center gap-0.5 opacity-0 transition-opacity group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 has-[[aria-expanded=true]]:opacity-100",
           writing &&
-            "ml-0 w-0 flex-nowrap overflow-hidden group-focus-within/turn:-ml-1 group-focus-within/turn:w-auto group-focus-within/turn:overflow-visible group-hover/turn:-ml-1 group-hover/turn:w-auto group-hover/turn:overflow-visible",
+            "-mr-1 ml-0 w-0 flex-nowrap overflow-hidden group-focus-within/turn:mr-0 group-focus-within/turn:-ml-1 group-focus-within/turn:w-auto group-focus-within/turn:overflow-visible group-hover/turn:mr-0 group-hover/turn:-ml-1 group-hover/turn:w-auto group-hover/turn:overflow-visible",
         )}
       >
         <CopyMessage text={answer} kind="reply" />

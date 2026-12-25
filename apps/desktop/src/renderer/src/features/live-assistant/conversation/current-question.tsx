@@ -8,6 +8,7 @@ import { AnswerButton } from "./answer-button";
 import type { QuestionRoom } from "./answer-room";
 import { hearsThem } from "../session/hearing";
 import { hasInterviewer, heardLabel } from "./asked-by";
+import { CardCorner } from "./card-corner";
 import { HeardQuestion } from "./heard-question";
 
 /** A card shows its own words, and one being answered stands in the chat. */
@@ -50,15 +51,31 @@ export function useCardWords(card: LiveSuggestion) {
   };
 }
 
+const bridge = () => window.nestor.liveAssistant;
+
 /** What they are saying right now: what "Answer" would answer. */
-export function CurrentQuestion(props: { room: QuestionRoom }) {
+export function CurrentQuestion(props: {
+  room: QuestionRoom;
+  dismissShortcut: string | null | undefined;
+  setEditing: (id: string) => void;
+}) {
   const speaker = useLiveValue(captionSpeaker);
   const interviewer = !!useLiveValue((view) => hasInterviewer(view.session));
   const unfinished = useLiveValue(goesOn);
   const question = useLiveValue((view) => view.currentQuestion);
   const shortcut = useLiveValue((view) => activeShortcut(view, "answer_now"));
+  // In the other modes it gets its own card in a moment.
+  const stays = useLiveValue(
+    ({ settings }) => settings.questions.mode === "manual",
+  );
   const { attempt, problem } = useAttempt();
   if (!question) return null;
+  /** It gets a card first, which can be edited and dismissed. */
+  const onCard = (then: (id: string) => unknown) =>
+    void attempt(async () => {
+      const id = await bridge().holdQuestion();
+      if (id) await then(id);
+    });
   return (
     <HeardQuestion
       waiting
@@ -69,15 +86,21 @@ export function CurrentQuestion(props: { room: QuestionRoom }) {
         interviewer,
         unfinished,
       )}
+      at={unfinished ? undefined : question.heardAt}
       text={question.text}
+      corner={
+        stays && !unfinished ? (
+          <CardCorner
+            edit={() => onCard(props.setEditing)}
+            dismiss={() => onCard((id) => bridge().dismissSuggestion(id))}
+            dismissShortcut={props.dismissShortcut}
+          />
+        ) : null
+      }
       answer={
         <AnswerButton
           shortcut={shortcut}
-          onClick={() =>
-            void attempt(() =>
-              window.nestor.liveAssistant.runAction("answer_now"),
-            )
-          }
+          onClick={() => void attempt(() => bridge().runAction("answer_now"))}
         />
       }
     />

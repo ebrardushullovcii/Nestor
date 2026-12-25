@@ -63,12 +63,15 @@ export function useTurnFailure(turn: Failed) {
         ? "This wasn’t answered. Your old AI key was refused."
         : "This wasn’t answered. No AI was set up.",
       over: true,
+      refused: false,
       fix: null,
     };
   // The button below goes there.
   return {
     text: error.replace(LIVE_KEY_PLACE, ""),
     over: false,
+    /** Asked again it would be refused again. */
+    refused: error.endsWith(LIVE_KEY_REFUSED),
     fix: remedy(error, !!ownAddress),
   };
 }

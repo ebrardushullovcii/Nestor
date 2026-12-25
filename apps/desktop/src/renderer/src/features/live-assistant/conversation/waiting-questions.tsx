@@ -49,7 +49,11 @@ export function WaitingQuestions(props: {
       className="-mr-2 flex min-w-0 min-h-11 flex-col gap-2 overflow-y-auto *:shrink-0 overscroll-contain empty:hidden scroll-edge-shadow [--scroll-edge-inset:0px] after:-mt-2 [overflow-wrap:anywhere] popup-short:gap-1 popup-short:after:-mt-1 popup-short:[overflow-anchor:none] popup-picking:hidden"
     >
       {saying ? (
-        <CurrentQuestion room={waits.length ? rooms.newest : rooms.one} />
+        <CurrentQuestion
+          room={waits.length ? rooms.newest : rooms.one}
+          dismissShortcut={dismissShortcut}
+          setEditing={props.inUse.setEditing}
+        />
       ) : null}
       {ending ? null : (
         <Suggestions

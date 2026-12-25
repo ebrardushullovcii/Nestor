@@ -158,6 +158,8 @@ export function pressing(deps: SendDeps) {
   }
   return {
     ...onWay,
+    /** In Manual it is on no card. As after a press that couldn't go out, it is now. */
+    toCard: (now: CurrentQuestion) => ofAll(now).failed(),
     ofCard: (press: Press, card: LiveSuggestion) =>
       follow(press, card, ofCard(card)),
     ofAll: (press: Press, now: CurrentQuestion) =>

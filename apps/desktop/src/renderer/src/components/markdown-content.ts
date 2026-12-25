@@ -1,4 +1,5 @@
 import { emphasis } from "./markdown-emphasis";
+import { tableAt, type MarkdownTable } from "./markdown-table";
 
 type MarkdownBlock =
   | { type: "paragraph"; content: string }
@@ -7,7 +8,8 @@ type MarkdownBlock =
   | { type: "ordered-list"; items: string[]; start: number }
   | { type: "blockquote"; content: string }
   | ({ type: "code"; indent: number } & CodeBlock)
-  | { type: "divider" };
+  | { type: "divider" }
+  | MarkdownTable;
 
 export interface CodeBlock {
   content: string;
@@ -52,6 +54,14 @@ function parseMarkdownBlocks(
 
     if (line.trim().length === 0) {
       index += 1;
+      continue;
+    }
+
+    const table = tableAt(lines, index, ending === "writing");
+    if (table === "coming") break;
+    if (table) {
+      blocks.push(table.table);
+      index += table.lines;
       continue;
     }
 
@@ -188,6 +198,7 @@ function parseMarkdownBlocks(
       if (
         nextLine.trim().length === 0 ||
         isBlockStarter(nextLine) ||
+        tableAt(lines, index, ending === "writing") ||
         (writing() && bareMark.test(nextLine))
       ) {
         break;
@@ -337,6 +348,52 @@ function inline<T>(
   );
 }
 
+function tableBlock<T>(
+  { head, rows, right }: MarkdownTable,
+  element: ElementBuilder<T>,
+  ending?: MarkdownEnding,
+): T {
+  const row = (tag: "th" | "td", texts: readonly string[], last: boolean) =>
+    element(
+      "tr",
+      "border-b border-border/35 last:border-b-0",
+      texts.map((text, column) =>
+        element(
+          tag,
+          [
+            "py-1.5 pr-4 last:pr-0",
+            tag === "th" ? "align-bottom font-semibold" : "align-top",
+            right[column] ? "text-right tabular-nums" : "text-left",
+          ].join(" "),
+          inline(
+            text,
+            element,
+            last && column === texts.length - 1 ? ending : undefined,
+          ),
+        ),
+      ),
+    );
+  // Whole words where they fit: a column must not end up one letter wide.
+  return element("div", "overflow-x-auto", [
+    element(
+      "table",
+      "w-full border-collapse text-foreground [overflow-wrap:break-word]",
+      [
+        element("thead", "border-b border-border", [
+          row("th", head, !rows.length),
+        ]),
+        element(
+          "tbody",
+          "",
+          rows.map((texts, index) =>
+            row("td", texts, index === rows.length - 1),
+          ),
+        ),
+      ],
+    ),
+  ]);
+}
+
 function renderBlock<T>(
   block: MarkdownBlock,
   element: ElementBuilder<T>,
@@ -398,6 +455,8 @@ function renderBlock<T>(
       );
       return element("div", "grid gap-2", children);
     }
+    case "table":
+      return tableBlock(block, element, ending);
     case "divider":
       return element("hr", "border-0 border-t border-border/35", []);
     case "paragraph":

@@ -74,7 +74,7 @@ export function SettingsRow(props: {
             </div>
           ) : null}
           {props.footer ? (
-            <div className="mt-1 grid gap-2">{props.footer}</div>
+            <div className="mt-1 grid gap-2 empty:hidden">{props.footer}</div>
           ) : null}
         </div>
         {/* Beside its text, flush to the row's right edge, so those controls share one vertical rail. */}

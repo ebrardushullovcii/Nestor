@@ -28,6 +28,9 @@ const readingRoom = (item: Element) => askedHeight(item) + answerRoom();
 /**
  * Where the pane rests: the newest question at the top. Its message is made at
  * least as tall as the pane, so it can be there before the answer has any length.
+ * That height is the pane's own in CSS (`100cqh`), never one measured before: a
+ * card that is gone for a moment makes the pane taller, and with too little
+ * below, the browser would move it, which looks as if they had scrolled.
  */
 function restingPlace(pane: HTMLElement, id: string | undefined) {
   const item = id
@@ -42,10 +45,7 @@ function restingPlace(pane: HTMLElement, id: string | undefined) {
   // Too small for both: the answer is what they need to see.
   const start =
     readingRoom(item) > pane.clientHeight ? askedHeight(item) + MARGIN : 0;
-  pane.style.setProperty(
-    "--rest",
-    pane.clientHeight + start - 2 * MARGIN + "px",
-  );
+  pane.style.setProperty("--rest", start - 2 * MARGIN + "px");
   const end = pane.scrollHeight - pane.clientHeight;
   const target = Math.min(offset + start + pane.scrollTop - MARGIN, end);
   return { end, target: Math.max(0, target), offset, resting: true };

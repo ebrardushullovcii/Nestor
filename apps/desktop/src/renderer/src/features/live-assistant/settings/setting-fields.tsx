@@ -31,7 +31,7 @@ export const needs = (what: string): SettingTag => ({
 });
 const tagLook = {
   ai: { Icon: Sparkles, variant: "default" },
-  needs: { Icon: Link2, variant: "secondary" },
+  needs: { Icon: Link2, variant: "outline" },
 } as const;
 
 function Tags({ tags }: { tags?: readonly SettingTag[] | undefined }) {

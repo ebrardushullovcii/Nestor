@@ -77,6 +77,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   sendAudio: "live-assistant:send-audio",
   sendSuggestion: "live-assistant:send-suggestion",
   dismissSuggestion: "live-assistant:dismiss-suggestion",
+  holdQuestion: "live-assistant:hold-question",
   stopAnswers: "live-assistant:stop-answers",
   listSessions: "live-assistant:list-sessions",
   getSession: "live-assistant:get-session",

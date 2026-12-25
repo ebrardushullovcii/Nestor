@@ -144,7 +144,7 @@ function JobGroup({
 }
 function SearchCalendar({ nav }: { nav: JobNavigation }) {
   return (
-    <div className="flex min-w-0 items-center gap-1 px-1">
+    <div className="flex min-w-0 items-center gap-1">
       <InterviewSearch schedule={nav.schedule} />
       <Button
         size="icon-sm"

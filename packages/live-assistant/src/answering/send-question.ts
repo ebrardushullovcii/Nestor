@@ -144,6 +144,13 @@ function dismissedLast({ read, coming, answers, ...from }: SendDeps) {
   return card && from.image.card(card, undefined, { passed: false });
 }
 
+/** What they ask now, put on a card when it is on none. */
+function onCard({ read }: SendDeps, pressed: ReturnType<typeof pressing>) {
+  const now = read();
+  if (now && !now.card && !now.held) pressed.toCard(now);
+  return read()?.card?.id ?? null;
+}
+
 /** Every way a person sends what was asked. */
 export function questionSender(deps: SendDeps) {
   const { suggestions, image, phrase, thread, read, coming } = deps;
@@ -195,6 +202,7 @@ export function questionSender(deps: SendDeps) {
         ? coming.press((press) => answer(press, { one: true, about: seq }))
         : null;
     },
+    hold: () => onCard(deps, pressed),
     /** Pressing Answer now is the same press once more. */
     repeats: (now: CurrentQuestion) => !!pressed.twice(now.speech, false),
     send: (input?: LiveSendSuggestionInput) =>
