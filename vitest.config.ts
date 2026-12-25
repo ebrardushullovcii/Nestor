@@ -193,6 +193,11 @@ export default defineConfig({
     },
   },
   test: {
+    // A bare `vitest run` forks one worker per core less one. Several agents
+    // doing that at once is what made five-second tests time out under load.
+    // Half the cores unless the command line says otherwise.
+    maxWorkers: process.env.NESTOR_VITEST_MAX_WORKERS ?? "50%",
+    minWorkers: 1,
     setupFiles: [path.resolve(currentDir, "apps/desktop/src/test/setup.ts")],
     include: ["**/*.test.{ts,tsx}"],
     exclude: [
