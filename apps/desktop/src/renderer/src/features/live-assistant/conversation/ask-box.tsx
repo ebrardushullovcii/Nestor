@@ -195,7 +195,7 @@ export function AskBox() {
           />
         </InputGroupAddon>
       </InputGroup>
-      <div className="group/under @container flex min-w-0 items-center gap-1">
+      <div className="live-under @container flex min-w-0 items-center gap-1">
         <AttachedSummary attached={attached} onRemove={remove} />
         <ModelSwitch />
         <SkippedQuestion run={draft.run} />

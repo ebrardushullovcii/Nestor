@@ -169,7 +169,9 @@ export function AnswerContext() {
           onClick={() => show(true)}
         >
           <ContextRing share={share} busy={busy} />
-          {full ? share + "%" : null}
+          {full ? (
+            <span className="beside-left-out:hidden">{share}%</span>
+          ) : null}
         </Button>
       </HintTip>
       {full ? <CompactContext context={context} /> : null}

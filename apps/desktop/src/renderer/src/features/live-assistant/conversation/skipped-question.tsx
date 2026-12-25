@@ -28,7 +28,7 @@ function Line({ question, run }: { question: LiveSuggestion; run: Run }) {
     >
       <HintTip content={text}>
         <p className="min-w-0 truncate text-xs text-muted-foreground">
-          <span className="@max-[18rem]:hidden">Not answered · </span>“{text}”
+          <span className="@max-[19rem]:hidden">Not answered · </span>“{text}”
         </p>
       </HintTip>
       <Button
