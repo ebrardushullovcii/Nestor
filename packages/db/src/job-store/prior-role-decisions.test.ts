@@ -195,6 +195,17 @@ describe("createPriorRoleDecisions", () => {
         insNY.run(40, "ak_other", "https://boards.ats.example.test", "OtherCorp Q?", "othercorp q", baseAt, baseAt + 3000, "Secret");
         insLink.run(4, "f40", 40);
 
+        // Two links for one role. The first matches the employer but has a
+        // different scope. The later compatible link must not replace it.
+        insJob.run(5, baseAt, "Architect", "Northwind Cloud", baseAt, baseAt, "https://board.test/jobs/nw-5", null);
+        insJob.run(6, baseAt, "Architect", "Northwind Cloud", baseAt, baseAt, "https://board.test/jobs/nw-6", null);
+        insApp.run(5, 5, baseAt, baseAt, baseAt);
+        insApp.run(6, 6, baseAt, baseAt, baseAt);
+        insNY.run(50, "ak_shared", "https://boards.ats.example.test", "Team?", "team", baseAt, baseAt + 3500, "Infrastructure");
+        insLink.run(5, "f50a", 50);
+        insLink.run(6, "f50b", 50);
+        sql(`UPDATE application_needs_you SET question_context_json = '{"siteOrigin":""}' WHERE application_id = 5`).run();
+
         // Own task on app 1 -> must be excluded.
         insNY.run(10, "ak_own", "https://boards.ats.example.test", "Own Q?", "own q", baseAt, baseAt + 4000, "Own");
         insLink.run(1, "f10", 10);

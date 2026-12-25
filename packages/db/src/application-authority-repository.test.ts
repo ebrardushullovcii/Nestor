@@ -1318,6 +1318,64 @@ describe("send guards in the job store", () => {
     }
   });
 
+  test("rejects duplicate send scope keys on writes and finds legacy duplicates outside the requested scope", async () => {
+    const file = storeFile(directories, "nestor-guard-duplicates-");
+    try {
+      const guards = file.open();
+      const fixture = createAuthorityFixture("duplicate", "confirm_before_submit");
+      await persistAuthorityFixture(guards, fixture);
+      const { preflight, marker } = fixture;
+      const armed = await guards.authorizeAndArmSubmissionAttempt({
+        preflight,
+        expectedIdempotencyRevision: 1,
+        mode: "confirm_before_submit",
+        marker,
+        executionGrantId: fixture.grant!.id,
+        now: later,
+      });
+      expect(armed.status).toBe("armed");
+      const { db, sql } = file.store;
+      const key = String(sql("SELECT value FROM send_keys").get()!.value);
+      const duplicateStatus = key.replace(
+        '"status":"armed"',
+        '"status":"available","status":"armed"',
+      );
+      const receipt = createOperatorResolution(preflight, "submitted");
+      const duplicateKey = JSON.stringify(receipt).replace(
+        '"idempotencyKey":',
+        '"idempotencyKey":"other","idempotencyKey":',
+      );
+      const update = () => sql("UPDATE send_keys SET value=?").run(duplicateStatus);
+      const insert = () => sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+        .run(receipt.id, receipt.jobId, duplicateKey);
+      expect(update).toThrow(/Duplicate send scope key/);
+      expect(insert).toThrow(/Duplicate send scope key/);
+
+      // Simulate a database from before the new triggers and exception indexes.
+      db.exec(`
+        DROP TRIGGER send_keys_scope_update;
+        DROP TRIGGER send_outcomes_scope_insert;
+        DROP INDEX send_keys_malformed_v2;
+        DROP INDEX send_outcomes_malformed_v2;
+        CREATE INDEX send_keys_malformed ON send_keys(id) WHERE NOT json_valid(value);
+      `);
+      update();
+      insert();
+      const reopened = file.open();
+      await expect(reopened.recoverArmedSubmissionAttempts({ now: later }))
+        .rejects.toThrow(/ambiguous scope/);
+      await expect(reopened.getSubmissionIdempotencyRecord("unrelated"))
+        .rejects.toThrow(/ambiguous scope/);
+      await expect(reopened.listSubmissionOutcomeRecords({
+        idempotencyKey: receipt.idempotencyKey,
+      })).rejects.toThrow(/ambiguous scope/);
+      await expect(reopened.listSubmissionOutcomeRecords())
+        .rejects.toThrow(/ambiguous scope/);
+    } finally {
+      file.close();
+    }
+  });
+
   test.each(["{", "null"])(
     "fails closed on unscopable guard records (%s) after upgrade",
     async (value) => {
@@ -1329,9 +1387,9 @@ describe("send guards in the job store", () => {
           DROP INDEX send_grants_active;
           DROP INDEX send_keys_armed;
           DROP INDEX send_outcomes_by_idem;
-          DROP INDEX send_grants_malformed;
-          DROP INDEX send_keys_malformed;
-          DROP INDEX send_outcomes_malformed;
+          DROP INDEX send_grants_malformed_v2;
+          DROP INDEX send_keys_malformed_v2;
+          DROP INDEX send_outcomes_malformed_v2;
         `);
         sql("INSERT INTO send_grants VALUES ('bad','pf','key',?)").run(value);
         sql("INSERT INTO send_keys VALUES ('bad','key','pf',?)").run(value);
@@ -1518,7 +1576,7 @@ describe("send guards in the job store", () => {
       for (const [table, predicate, index] of [
         ["send_grants", "= 'active'", "send_grants_active"],
         ["send_keys", "= 'armed'", "send_keys_armed"],
-        ["send_outcomes", "$.idempotencyKey", "send_outcomes_by_idem"],
+        ["send_outcomes", "json_extract(value, '$.idempotencyKey') END = ?", "send_outcomes_by_idem"],
       ] as const) {
         const query = queries.find(
           (text) =>
@@ -1531,7 +1589,7 @@ describe("send guards in the job store", () => {
           .map((row) => row.detail)
           .join(" | ");
         expect(plan).toContain(`USING INDEX ${index}`);
-        expect(plan).toContain(`USING INDEX ${table}_malformed`);
+        expect(plan).toContain(`USING INDEX ${table}_malformed_v2`);
       }
     } finally {
       reads.mockRestore();

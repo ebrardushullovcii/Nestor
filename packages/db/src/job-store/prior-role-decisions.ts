@@ -258,7 +258,9 @@ export function createPriorRoleDecisions(store: JobStore) {
             });
           // Equal names still need the existing origin and tenant checks.
           // An exact observed form can establish identity if those fail.
-          if (!strictKey || key !== strictKey || !compatible(false)) {
+          const sameEmployer = !!strictKey && key === strictKey;
+          let accepted = sameEmployer && compatible(false);
+          if (!accepted) {
             const needObservedUrls =
               mayContainTargetUrl(answer.execution_json, targetFingerprints) ||
               mayContainTargetUrl(answer.review_json, targetFingerprints) ||
@@ -289,12 +291,15 @@ export function createPriorRoleDecisions(store: JobStore) {
                 { urls: answerUrls, strictKeys: [key] },
                 { urls, strictKeys: [strictKey] },
               );
-            if (!samePostingUrl || !compatible(true)) return false;
+            if (!samePostingUrl && !sameEmployer) return false;
+            accepted = samePostingUrl && compatible(true);
           }
+          // The first link matching the employer or posting owns this role,
+          // even when its origin makes the answer incompatible.
           const role = JSON.stringify([answer.task_id, answer.company, answer.title]);
           if (seen.has(role)) return false;
           seen.add(role);
-          return true;
+          return accepted;
         })
         .reverse()
         .map((answer) => ({

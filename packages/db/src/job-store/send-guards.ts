@@ -29,8 +29,18 @@ import { isOwnApplicationAttemptLineage } from "./application-send-review";
 import type { JobStore } from "./job-store";
 import { confirmedSendTimestampMs } from "./sent-postings";
 
-// Keep rows whose scope cannot be determined in a small exception index.
-// CASE also makes building these indexes safe on a damaged existing database.
+// SQLite extracts the first occurrence of a key, JSON.parse the last.
+// Removing all scope keys a second time changes the JSON only if a key
+// occurred twice, including escaped names. Nested fields are untouched.
+const scopePaths = "'$.id','$.status','$.idempotencyKey','$.preflightId','$.jobId'";
+function duplicateScope(value: string) {
+  return `CASE WHEN json_valid(${value}) THEN
+    json_remove(${value},${scopePaths}) <> json_remove(${value},${scopePaths},${scopePaths})
+    END`;
+}
+
+// Keep unscopable rows in a small exception index, including rows already
+// present on upgrade. CASE keeps index creation safe on damaged databases.
 function malformedStatus(statuses: readonly string[]) {
   return `CASE WHEN json_valid(value) THEN json_extract(value, '$.status') IN ('${statuses.join("','")}') END IS NOT 1`;
 }
@@ -41,6 +51,25 @@ const malformedScope: Partial<Record<Collection, string>> = {
     "CASE WHEN json_valid(value) THEN json_type(value, '$.idempotencyKey') = 'text' AND length(trim(json_extract(value, '$.idempotencyKey'))) > 0 END IS NOT 1",
 };
 
+function scopeException(key: Collection) {
+  const malformed = malformedScope[key];
+  const duplicate = duplicateScope("value");
+  return malformed ? `(${malformed} OR ${duplicate})` : duplicate;
+}
+
+function scopeSchema(table: string, key: Collection) {
+  return `
+DROP INDEX IF EXISTS ${table}_malformed;
+CREATE INDEX IF NOT EXISTS ${table}_malformed_v2 ON ${table}(id) WHERE ${scopeException(key)};
+CREATE TRIGGER IF NOT EXISTS ${table}_scope_insert BEFORE INSERT ON ${table}
+  WHEN ${duplicateScope("NEW.value")}
+  BEGIN SELECT RAISE(ABORT, 'Duplicate send scope key'); END;
+CREATE TRIGGER IF NOT EXISTS ${table}_scope_update BEFORE UPDATE OF value ON ${table}
+  WHEN ${duplicateScope("NEW.value")}
+  BEGIN SELECT RAISE(ABORT, 'Duplicate send scope key'); END;
+`;
+}
+
 /**
  * What the send guards decide from: who may send what (authorities), each
  * send's preflight, grant, once-only key, armed marker and outcome, and the
@@ -49,19 +78,16 @@ const malformedScope: Partial<Record<Collection, string>> = {
  * never deleted, preflights, markers, outcomes and approved answers never
  * change, and the rest change only through the guards' own transitions.
  */
-export const SEND_GUARDS_SCHEMA = `
+const SEND_GUARD_TABLES = `
 CREATE TABLE IF NOT EXISTS send_authorities(id TEXT PRIMARY KEY,status TEXT NOT NULL,value TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS send_authorities_one_active ON send_authorities(status) WHERE status='active';
 CREATE TABLE IF NOT EXISTS send_preflights(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS send_grants(id TEXT PRIMARY KEY,preflight_id TEXT NOT NULL UNIQUE,idempotency_key TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS send_grants_malformed ON send_grants(id) WHERE ${malformedScope.submissionExecutionGrants};
 CREATE INDEX IF NOT EXISTS send_grants_active ON send_grants(id) WHERE json_valid(value) AND json_extract(value, '$.status') = 'active';
 CREATE TABLE IF NOT EXISTS send_keys(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,preflight_id TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS send_keys_malformed ON send_keys(id) WHERE ${malformedScope.submissionIdempotencyRecords};
 CREATE INDEX IF NOT EXISTS send_keys_armed ON send_keys(id) WHERE json_valid(value) AND json_extract(value, '$.status') = 'armed';
 CREATE TABLE IF NOT EXISTS send_markers(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,preflight_id TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS send_outcomes(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,value TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS send_outcomes_malformed ON send_outcomes(id) WHERE ${malformedScope.submissionOutcomeRecords};
 CREATE INDEX IF NOT EXISTS send_outcomes_by_job ON send_outcomes(job_id,id);
 CREATE INDEX IF NOT EXISTS send_outcomes_by_idem ON send_outcomes(CASE WHEN json_valid(value) THEN json_extract(value, '$.idempotencyKey') END) WHERE json_valid(value);
 CREATE TABLE IF NOT EXISTS answer_approvals(id TEXT PRIMARY KEY,profile_id TEXT NOT NULL,revision INTEGER NOT NULL,value TEXT NOT NULL,UNIQUE(profile_id,revision));
@@ -130,6 +156,12 @@ const TABLES: { [K in Collection]-?: Table<K> } = {
     columns: ["profile_id", "revision"],
   }),
 };
+
+export const SEND_GUARDS_SCHEMA =
+  SEND_GUARD_TABLES +
+  (Object.keys(TABLES) as Collection[])
+    .map((key) => scopeSchema(TABLES[key].name, key))
+    .join("");
 
 export type SendGuards = ApplicationAuthorityRepository &
   ApplicationAnswerSnapshotRepository;
@@ -301,18 +333,20 @@ export function createSendGuards(store: JobStore): SendGuards {
     const order = key === "submissionOutcomeRecords" ? "rowid" : "id";
     // Validate unscopable rows in the same snapshot, even on point lookups.
     // NULL sorts them first and avoids a full rowid-order scan of outcomes.
-    const malformed = clause && malformedScope[key];
+    const malformed = scopeException(key);
     const query = sql(
       `SELECT id,value,${order} AS ordinal FROM ${spec.name}${clause ? ` WHERE ${clause.where}` : ""}
-       ${malformed ? `UNION ALL SELECT id,value,NULL FROM ${spec.name} WHERE ${malformed}` : ""}
+       UNION ALL SELECT id,value,NULL FROM ${spec.name} WHERE ${malformed}
        ORDER BY ordinal`,
     );
     const rawRows = (
       clause ? query.all(...clause.params) : query.all()
-    ) as Array<{ id: unknown; value: unknown }>;
+    ) as Array<{ id: unknown; value: unknown; ordinal: string | number | null }>;
     const items: Row<K>[] = [];
     const before = new Map<string, string>();
     for (const row of rawRows) {
+      if (row.ordinal === null)
+        throw new Error("A send record has an invalid or ambiguous scope.");
       const value = spec.parse(JSON.parse(String(row.value)));
       if (value.id !== row.id)
         throw new Error("A send record's id does not match its row.");

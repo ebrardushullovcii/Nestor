@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  existsSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -55,7 +54,7 @@ export interface RebasePathBatchContext {
   readonly dataDir: string;
   readonly resolvedDataDir: string;
   readonly realDataDir: string | null;
-  readonly existsCache: Map<string, boolean>;
+  readonly existsCache: Map<string, boolean | null>;
   readonly containedFileCache: Map<string, boolean>;
   readonly fileSha256Cache: Map<string, { version: string; digest: string }>;
   incomplete: boolean;
@@ -96,6 +95,8 @@ export interface RebaseProfileDocumentPathOptions {
    * cross-wiring to a different file that happens to share the same basename.
    */
   sha256?: string | null | undefined;
+  /** Cleanup only: keep both paths while the original is inaccessible. */
+  pathsInUse?: Set<string> | undefined;
   /** Override platform detection (primarily for cross-OS unit tests). */
   platform?: NodeJS.Platform | undefined;
   /** Optional per-batch cache sharing directory/realpath/SHA-256 work across rows. */
@@ -177,18 +178,29 @@ function isExistingRegularFile(
 function cachedExistsSync(
   filePath: string,
   batch?: RebasePathBatchContext,
-): boolean {
-  if (!batch) return existsSync(filePath);
-  const hit = batch.existsCache.get(filePath);
+): boolean | null {
+  const hit = batch?.existsCache.get(filePath);
   if (hit !== undefined) return hit;
+  let exists: boolean | null;
   try {
-    const exists = statSync(filePath, { throwIfNoEntry: false }) !== undefined;
-    batch.existsCache.set(filePath, exists);
-    return exists;
+    exists = statSync(filePath, { throwIfNoEntry: false }) !== undefined;
   } catch (error) {
-    // Do not redirect an original path that may only be temporarily inaccessible.
-    return recordReadFailure(error, batch);
+    exists = recordReadFailure(error) ? null : false;
   }
+  batch?.existsCache.set(filePath, exists);
+  return exists;
+}
+
+function originalExists(
+  storedPath: string,
+  expected: ExpectedSha256,
+  batch?: RebasePathBatchContext,
+): boolean | null {
+  const exists = cachedExistsSync(storedPath, batch);
+  // A copied profile may point into another account. A valid digest can
+  // still prove identity without access to the original.
+  if (exists === null && !expected.valid && batch) batch.incomplete = true;
+  return exists;
 }
 
 function isExistingContainedFile(
@@ -197,10 +209,9 @@ function isExistingContainedFile(
   batch?: RebasePathBatchContext,
 ): boolean {
   const activeBatch = batch && batch.dataDir === rootDir ? batch : undefined;
-  if (activeBatch) {
-    const hit = activeBatch.containedFileCache.get(candidate);
-    if (hit !== undefined) return hit;
-  }
+  // A positive match may have been deleted or replaced by a symlink.
+  const hit = activeBatch?.containedFileCache.get(candidate);
+  if (hit === false) return false;
   const contained =
     isPathInsideDirectory(
       rootDir,
@@ -210,6 +221,7 @@ function isExistingContainedFile(
     isExistingRegularFile(candidate, activeBatch) &&
     isRealPathInsideDirectory(rootDir, candidate, activeBatch);
   if (activeBatch) {
+    if (hit && !contained) activeBatch.incomplete = true;
     activeBatch.containedFileCache.set(candidate, contained);
   }
   return contained;
@@ -476,7 +488,12 @@ export function rebaseProfileDocumentPath(
     const rebased = path.join(dataDir, root, ...segments);
     if (!isPathInsideDirectory(dataDir, rebased, resolvedDataDir))
       return storedPath;
-    if (cachedExistsSync(rebased, batch)) {
+    const exists = cachedExistsSync(rebased, batch);
+    if (exists === null) {
+      if (batch) batch.incomplete = true;
+      return storedPath;
+    }
+    if (exists) {
       if (!isRealPathInsideDirectory(dataDir, rebased, batch))
         return storedPath;
       if (!matchesExpectedSha256(rebased, expectedSha, batch))
@@ -488,6 +505,23 @@ export function rebaseProfileDocumentPath(
   }
 
   const foreignOs = isForeignOsAbsolutePath(storedPath, platform);
+  // Check lazily: active-profile paths need no stat of the original.
+  let exists: boolean | null | undefined = foreignOs ? false : undefined;
+  const canSearch = () => {
+    if (exists === undefined)
+      exists = originalExists(storedPath, expectedSha, batch);
+    if (exists !== null) return !exists;
+    options.pathsInUse?.add(storedPath);
+    return !!expectedSha.valid || !!options.pathsInUse;
+  };
+  const matchesCandidate = (candidate: string) => {
+    if (!isExistingContainedFile(dataDir, candidate, batch)) return false;
+    if (exists === null) {
+      options.pathsInUse?.add(candidate);
+      if (!expectedSha.valid) return false;
+    }
+    return matchesExpectedSha256(candidate, expectedSha, batch);
+  };
   const matches = findRootMarkerMatches(normalized);
   let matchedStructuredRoot = false;
 
@@ -500,13 +534,7 @@ export function rebaseProfileDocumentPath(
     if (!foreignOs && path.resolve(storedPath) === path.resolve(rebased)) {
       return storedPath;
     }
-    if (
-      (foreignOs || !cachedExistsSync(storedPath, batch)) &&
-      isExistingContainedFile(dataDir, rebased, batch) &&
-      matchesExpectedSha256(rebased, expectedSha, batch)
-    ) {
-      return rebased;
-    }
+    if (canSearch() && matchesCandidate(rebased)) return rebased;
   }
 
   if (matchedStructuredRoot) return storedPath;
@@ -515,17 +543,13 @@ export function rebaseProfileDocumentPath(
   if (
     fallbackSubdirs.length > 0 &&
     isAbsoluteAnyOs(storedPath) &&
-    (foreignOs || !cachedExistsSync(storedPath, batch))
+    canSearch()
   ) {
-    if (expectedSha.provided && !expectedSha.valid) return storedPath;
     const baseName = extractSafeFileName(normalized);
     if (baseName) {
       for (const subdir of fallbackSubdirs) {
         const candidate = path.join(dataDir, ...subdir.split("/"), baseName);
-        if (!isExistingContainedFile(dataDir, candidate, batch)) continue;
-        if (matchesExpectedSha256(candidate, expectedSha, batch)) {
-          return candidate;
-        }
+        if (matchesCandidate(candidate)) return candidate;
       }
     }
     if (expectedSha.valid) {
@@ -552,11 +576,12 @@ export function rebaseResumePdfPath(
   dataDir: string | null,
   options: Pick<
     RebaseProfileDocumentPathOptions,
-    "platform" | "sha256" | "batch"
+    "platform" | "sha256" | "batch" | "pathsInUse"
   > = {},
 ): string {
   return rebaseProfileDocumentPath(storedPath, dataDir, {
     fallbackSubdirs: RESUME_PDF_FALLBACK_SUBDIRS,
+    pathsInUse: options.pathsInUse,
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     ...(options.platform ? { platform: options.platform } : {}),
     ...(options.batch ? { batch: options.batch } : {}),
@@ -595,7 +620,10 @@ export function rebaseProfileResumeSourcePath(
 
   if (!isAbsoluteAnyOs(storedPath)) return storedPath;
   const foreignOs = isForeignOsAbsolutePath(storedPath, platform);
-  if (!foreignOs && cachedExistsSync(storedPath, batch)) return storedPath;
+  if (!foreignOs) {
+    const exists = originalExists(storedPath, expectedSha, batch);
+    if (exists || (exists === null && !expectedSha.valid)) return storedPath;
+  }
 
   // Preserve missing-file behavior when an already-structured profile path is absent.
   const matches = findRootMarkerMatches(normalized);

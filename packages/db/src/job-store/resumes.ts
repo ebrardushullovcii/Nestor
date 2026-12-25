@@ -723,7 +723,13 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const key = JSON.stringify([rawPath, sha256]);
         if (seenPathSha.has(key)) return;
         seenPathSha.add(key);
-        paths.add(rebaseResumePdfPath(rawPath, dataDir, { sha256, batch }));
+        paths.add(
+          rebaseResumePdfPath(rawPath, dataDir, {
+            sha256,
+            batch,
+            pathsInUse: paths,
+          }),
+        );
       };
       for (const asset of assetsRows) {
         if (asset.approved_at !== null) {
@@ -759,6 +765,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
       for (const ref of appArchiveRefs) addPath(ref.path, ref.sha256);
 
       const resolved = [...paths];
+      if (batch?.incomplete) return resolved;
       pdfPathsInUseCaches.set(sql, {
         dataDir,
         dataVersion: revs.data_version,
