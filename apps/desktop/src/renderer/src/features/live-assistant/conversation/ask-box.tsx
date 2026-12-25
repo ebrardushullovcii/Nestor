@@ -126,7 +126,11 @@ function placeholder(attached: readonly Attached[]) {
     : "Ask about the file";
 }
 
-/** What answers, what it is given, and between them a question it left out. */
+/**
+ * What answers, what it is given, and between them a question it left out. Its
+ * container is the whole column: were it this row, Chromium would leave the row
+ * empty when a card comes in the same update.
+ */
 function UnderBox(props: {
   attached: readonly Attached[];
   onRemove: (id: number) => void;
@@ -137,7 +141,7 @@ function UnderBox(props: {
   return (
     <div
       data-left-out={skipped ? "" : undefined}
-      className="@container flex min-w-0 items-center gap-1"
+      className="flex min-w-0 items-center gap-1"
     >
       <AttachedSummary attached={attached} onRemove={onRemove} />
       <ModelSwitch />
