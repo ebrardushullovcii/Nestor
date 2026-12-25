@@ -146,18 +146,18 @@ describe("getDiscoveryListingRecencyKey", () => {
     });
   });
 
-  it("is a pure function of its input", () => {
+  it("does not mutate the caller's input fields", () => {
     const input = {
-      postedAt: "2026-08-01T10:00:00.000Z",
-      postedAtText: "Aug 1, 2026",
+      postedAt: null,
+      postedAtText: " Aug 1, 2026 ",
       providerUpdatedAt: "2026-08-05T10:00:00.000Z",
     };
 
-    expect(getDiscoveryListingRecencyKey(input)).toEqual(
-      getDiscoveryListingRecencyKey(input),
-    );
-    // The caller's object is not mutated.
-    expect(input.postedAtText).toBe("Aug 1, 2026");
+    expect(getDiscoveryListingRecencyKey(input)).toEqual({
+      basis: "postedAtText",
+      timestamp: Date.parse("Aug 1, 2026"),
+    });
+    expect(input.postedAtText).toBe(" Aug 1, 2026 ");
   });
 
   it("keeps toSortableListingTime semantics as the underlying parser", () => {

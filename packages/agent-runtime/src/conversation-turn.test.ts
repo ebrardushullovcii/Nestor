@@ -371,7 +371,7 @@ describe("runConversationTurn", () => {
         ),
       ],
       assembleMessages: async (turn) => [...turn],
-      ceilings: { toolIdleTimeoutMs: 1_000 },
+      ceilings: { toolIdleTimeoutMs: 50 },
     });
     expect(sawAbort).toBe(true);
     expect(result.ending).toBe("replied");

@@ -2,8 +2,8 @@ import { describe, expect, test } from "vitest";
 
 import {
   JobFinderResumeTimelineRepairActionInputSchema,
-  ResumeTimelineRepairProposalSchema,
   ResumeImportRunSchema,
+  ResumeTimelineRepairProposalSchema,
 } from "./index";
 
 const experience = {
@@ -27,60 +27,30 @@ const experience = {
 };
 
 describe("resume timeline repair contracts", () => {
-  test("parses evidence-cited reversible proposals and action history", () => {
-    const proposal = ResumeTimelineRepairProposalSchema.parse({
-      id: "timeline_repair_reversed_experience_1",
-      runId: "resume_import_run_1",
-      issueKind: "reversed_dates",
-      status: "accepted",
-      certainty: "deterministic_normalization",
-      title: "Review reversed dates for Engineer at Acme",
-      explanation: "The extracted start date is later than the extracted end date.",
-      affectedExperienceIds: ["experience_1"],
-      beforeExperiences: [experience],
-      proposedExperiences: [
-        { ...experience, startDate: "2023-01", endDate: "2024-06" },
-      ],
-      evidence: [
-        {
-          candidateId: "candidate_experience_1",
-          sourceBlockIds: ["block_7"],
-          excerpt: "Engineer, Acme | Jun 2024 - Jan 2023",
-        },
-      ],
-      createdAt: "2026-07-31T10:00:00.000Z",
-      resolvedAt: "2026-07-31T10:01:00.000Z",
-      actionHistory: [
-        { action: "accept", occurredAt: "2026-07-31T10:01:00.000Z" },
-      ],
-    });
-
-    expect(proposal.proposedExperiences[0]?.startDate).toBe("2023-01");
-    expect(proposal.evidence[0]?.sourceBlockIds).toEqual(["block_7"]);
-  });
-
-  test("parses only typed workspace actions", () => {
-    expect(
-      JobFinderResumeTimelineRepairActionInputSchema.parse({
-        runId: "resume_import_run_1",
-        proposalId: "timeline_repair_reversed_experience_1",
-        action: "accept",
-      }),
-    ).toEqual({
+  test("parses allow-listed workspace actions and rejects non-allow-listed actions", () => {
+    const validAction = {
       runId: "resume_import_run_1",
       proposalId: "timeline_repair_reversed_experience_1",
-      action: "accept",
+      action: "accept" as const,
+    };
+
+    expect(
+      JobFinderResumeTimelineRepairActionInputSchema.parse(validAction),
+    ).toEqual(validAction);
+
+    const rejected = JobFinderResumeTimelineRepairActionInputSchema.safeParse({
+      ...validAction,
+      action: "submit",
     });
-    expect(() =>
-      JobFinderResumeTimelineRepairActionInputSchema.parse({
-        runId: "resume_import_run_1",
-        proposalId: "timeline_repair_reversed_experience_1",
-        action: "submit",
-      }),
-    ).toThrow();
+    expect(rejected.success).toBe(false);
+    if (!rejected.success) {
+      expect(rejected.error.issues.map((issue) => issue.path)).toEqual([
+        ["action"],
+      ]);
+    }
   });
 
-  test("defaults legacy import runs to an empty proposal ledger", () => {
+  test("parses legacy import runs with omitted timelineRepairProposals and empty candidateCounts", () => {
     const run = ResumeImportRunSchema.parse({
       id: "resume_import_run_legacy",
       sourceResumeId: "resume_1",
@@ -96,27 +66,52 @@ describe("resume timeline repair contracts", () => {
       candidateCounts: {},
     });
 
-    expect(run.timelineRepairProposals ?? []).toEqual([]);
+    expect(run.timelineRepairProposals).toBeUndefined();
+    expect(run.candidateCounts).toEqual({
+      total: 0,
+      autoApplied: 0,
+      needsReview: 0,
+      rejected: 0,
+    });
   });
 
   test("rejects proposals without source evidence", () => {
-    expect(() =>
-      ResumeTimelineRepairProposalSchema.parse({
-        id: "timeline_repair_missing_evidence",
-        runId: "resume_import_run_1",
-        issueKind: "missing_employer",
-        status: "pending",
-        certainty: "review_only",
-        title: "Review missing employer",
-        explanation: "The employer was not extracted.",
-        affectedExperienceIds: ["experience_1"],
-        beforeExperiences: [experience],
-        proposedExperiences: [experience],
-        evidence: [],
-        createdAt: "2026-07-31T10:00:00.000Z",
-        resolvedAt: null,
-        actionHistory: [],
-      }),
-    ).toThrow();
+    const validProposal = {
+      id: "timeline_repair_missing_evidence",
+      runId: "resume_import_run_1",
+      issueKind: "missing_employer" as const,
+      status: "pending" as const,
+      certainty: "review_only" as const,
+      title: "Review missing employer",
+      explanation: "The employer was not extracted.",
+      affectedExperienceIds: ["experience_1"],
+      beforeExperiences: [experience],
+      proposedExperiences: [experience],
+      evidence: [
+        {
+          candidateId: "candidate_experience_1",
+          sourceBlockIds: ["block_7"],
+          excerpt: "Engineer, Acme | Jun 2024 - Jan 2023",
+        },
+      ],
+      createdAt: "2026-07-31T10:00:00.000Z",
+      resolvedAt: null,
+      actionHistory: [],
+    };
+
+    expect(
+      ResumeTimelineRepairProposalSchema.safeParse(validProposal).success,
+    ).toBe(true);
+
+    const missingEvidence = ResumeTimelineRepairProposalSchema.safeParse({
+      ...validProposal,
+      evidence: [],
+    });
+    expect(missingEvidence.success).toBe(false);
+    if (!missingEvidence.success) {
+      expect(missingEvidence.error.issues.map((issue) => issue.path)).toEqual([
+        ["evidence"],
+      ]);
+    }
   });
 });

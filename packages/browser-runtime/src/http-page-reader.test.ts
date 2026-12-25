@@ -245,7 +245,12 @@ test("a landing read returns where a link's redirects end without reading the pa
   };
   const request = vi
     .fn<typeof fetch>()
-    .mockResolvedValueOnce(new Response("slow down", { status: 429 }))
+    .mockResolvedValueOnce(
+      new Response("slow down", {
+        status: 429,
+        headers: { "retry-after": "0" },
+      }),
+    )
     .mockResolvedValueOnce(landed(200))
     .mockResolvedValueOnce(landed(403))
     .mockResolvedValueOnce(landed(404))
