@@ -1215,4 +1215,67 @@ describe("SQLite startup and read-time rebasing across all stored document colum
       archivedDocx,
     ]);
   });
+
+  it("rebases relocated and missing resume paths in O(N + M) without re-hashing fallback subdirs per row", () => {
+    const profileDir = createTempProfileDir("nestor-profile-batch-rebase-");
+    const dbPath = path.join(profileDir, "job-finder.sqlite");
+    const pdfShas: string[] = [];
+    const expectedPaths: string[] = [];
+    for (let i = 0; i < 80; i += 1) {
+      const content = `%PDF-1.4 batch-resume-${i}\n${String(i % 10).repeat(16 * 1024)}`;
+      pdfShas.push(sha256(content));
+      expectedPaths.push(
+        writeProfileFile(
+          profileDir,
+          `documents/resumes/generated/gen-${String(i).padStart(3, "0")}.pdf`,
+          content,
+        ),
+      );
+    }
+
+    const seed = openJobStore(dbPath);
+    stores.push(seed);
+    seed.transaction(() => {
+      const insJob = seed.sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES(?,'resume',100,?,'Acme','Remote',1,1,'Board',?)`,
+      );
+      const insRes = seed.sql(
+        `INSERT INTO resumes(job_id,level,state,updated_at,approved_at,pdf_path)
+         VALUES(?,'tailored','ready',200,200,?)`,
+      );
+      const insAsset = seed.sql(
+        `INSERT INTO resume_pdf_assets(job_id,path,approved_at,sha256)
+         VALUES(?,?,200,?)`,
+      );
+      for (let i = 0; i < 120; i += 1) {
+        const jobId = i + 1;
+        const deadPath = `/tmp/old-profile/unstructured-${i}.pdf`;
+        const digest =
+          i < 80
+            ? pdfShas[i]!
+            : sha256(Buffer.from(`missing-resume-${i}`, "utf8"));
+        insJob.run(jobId, `Role ${jobId}`, `https://synthetic.test/jobs/${jobId}`);
+        insRes.run(jobId, deadPath);
+        insAsset.run(jobId, deadPath, digest);
+      }
+    });
+    seed.close();
+    stores.pop();
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    const resumes = createResumeStore(reopened);
+    const pathsInUse = new Set(resumes.pdfPathsInUse());
+
+    for (let i = 0; i < 80; i += 1) {
+      expect(resumes.get(i + 1)?.pdfPath).toBe(expectedPaths[i]);
+      expect(pathsInUse.has(expectedPaths[i]!)).toBe(true);
+    }
+    for (let i = 80; i < 120; i += 1) {
+      const deadPath = `/tmp/old-profile/unstructured-${i}.pdf`;
+      expect(resumes.get(i + 1)?.pdfPath).toBe(deadPath);
+      expect(pathsInUse.has(deadPath)).toBe(true);
+    }
+  });
 });

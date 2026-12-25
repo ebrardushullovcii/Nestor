@@ -50,6 +50,36 @@ const rebasedArtifactStores = new WeakSet<JobStore>();
 const rebasedProfileStores = new WeakSet<JobStore>();
 const rebasedProfileHistoryStores = new WeakSet<JobStore>();
 
+export interface RebasePathBatchContext {
+  readonly dataDir: string;
+  readonly resolvedDataDir: string;
+  readonly realDataDir: string | null;
+  readonly existsCache: Map<string, boolean>;
+  readonly containedFileCache: Map<string, boolean>;
+  readonly fileSha256Cache: Map<string, string | null>;
+  readonly subdirShaIndexCache: Map<string, Map<string, string>>;
+}
+
+export function createRebasePathBatchContext(
+  dataDir: string,
+): RebasePathBatchContext {
+  let realDataDir: string | null = null;
+  try {
+    realDataDir = realpathSync(dataDir);
+  } catch {
+    realDataDir = null;
+  }
+  return {
+    dataDir,
+    resolvedDataDir: path.resolve(dataDir),
+    realDataDir,
+    existsCache: new Map(),
+    containedFileCache: new Map(),
+    fileSha256Cache: new Map(),
+    subdirShaIndexCache: new Map(),
+  };
+}
+
 export interface RebaseProfileDocumentPathOptions {
   /**
    * Relative subdirectories under `dataDir` to search by basename when a dead
@@ -65,6 +95,8 @@ export interface RebaseProfileDocumentPathOptions {
   sha256?: string | null | undefined;
   /** Override platform detection (primarily for cross-OS unit tests). */
   platform?: NodeJS.Platform | undefined;
+  /** Optional per-batch cache sharing directory/realpath/SHA-256 work across rows. */
+  batch?: RebasePathBatchContext | undefined;
 }
 
 export interface ProfileResumeSourcePathMetadata {
@@ -73,6 +105,8 @@ export interface ProfileResumeSourcePathMetadata {
   sha256?: string | null | undefined;
   /** Override platform detection (primarily for cross-OS unit tests). */
   platform?: NodeJS.Platform | undefined;
+  /** Optional per-batch cache sharing directory/realpath/SHA-256 work across rows. */
+  batch?: RebasePathBatchContext | undefined;
 }
 
 export function profileDataDirectory(store: JobStore): string | null {
@@ -84,8 +118,11 @@ export function profileDataDirectory(store: JobStore): string | null {
   return mainFile ? path.dirname(mainFile) : null;
 }
 
-function isPathInsideDirectory(rootDir: string, targetPath: string): boolean {
-  const resolvedRoot = path.resolve(rootDir);
+function isPathInsideDirectory(
+  rootDir: string,
+  targetPath: string,
+  resolvedRoot = path.resolve(rootDir),
+): boolean {
   const resolvedTarget = path.resolve(targetPath);
   const relative = path.relative(resolvedRoot, resolvedTarget);
   return (
@@ -99,12 +136,15 @@ function isPathInsideDirectory(rootDir: string, targetPath: string): boolean {
 function isRealPathInsideDirectory(
   rootDir: string,
   targetPath: string,
+  batch?: RebasePathBatchContext,
 ): boolean {
   try {
-    return isPathInsideDirectory(
-      realpathSync(rootDir),
-      realpathSync(targetPath),
-    );
+    const realRoot =
+      batch && batch.dataDir === rootDir
+        ? batch.realDataDir
+        : realpathSync(rootDir);
+    if (!realRoot) return false;
+    return isPathInsideDirectory(realRoot, realpathSync(targetPath), realRoot);
   } catch {
     return false;
   }
@@ -118,12 +158,40 @@ function isExistingRegularFile(filePath: string): boolean {
   }
 }
 
-function isExistingContainedFile(rootDir: string, candidate: string): boolean {
-  return (
-    isPathInsideDirectory(rootDir, candidate) &&
+function cachedExistsSync(
+  filePath: string,
+  batch?: RebasePathBatchContext,
+): boolean {
+  if (!batch) return existsSync(filePath);
+  const hit = batch.existsCache.get(filePath);
+  if (hit !== undefined) return hit;
+  const exists = existsSync(filePath);
+  batch.existsCache.set(filePath, exists);
+  return exists;
+}
+
+function isExistingContainedFile(
+  rootDir: string,
+  candidate: string,
+  batch?: RebasePathBatchContext,
+): boolean {
+  const activeBatch = batch && batch.dataDir === rootDir ? batch : undefined;
+  if (activeBatch) {
+    const hit = activeBatch.containedFileCache.get(candidate);
+    if (hit !== undefined) return hit;
+  }
+  const contained =
+    isPathInsideDirectory(
+      rootDir,
+      candidate,
+      activeBatch ? activeBatch.resolvedDataDir : undefined,
+    ) &&
     isExistingRegularFile(candidate) &&
-    isRealPathInsideDirectory(rootDir, candidate)
-  );
+    isRealPathInsideDirectory(rootDir, candidate, activeBatch);
+  if (activeBatch) {
+    activeBatch.containedFileCache.set(candidate, contained);
+  }
+  return contained;
 }
 
 function hasUnsafeTraversal(normalizedPath: string): boolean {
@@ -239,27 +307,78 @@ function parseExpectedSha256(
 function matchesExpectedSha256(
   filePath: string,
   expected: ExpectedSha256,
+  batch?: RebasePathBatchContext,
 ): boolean {
   if (!expected.provided) return true;
   if (!expected.valid) return false;
-  return sha256OfFile(filePath) === expected.valid;
+  return sha256OfFile(filePath, batch) === expected.valid;
 }
 
-function sha256OfFile(filePath: string): string | null {
-  try {
-    return createHash("sha256").update(readFileSync(filePath)).digest("hex");
-  } catch {
-    return null;
+function sha256OfFile(
+  filePath: string,
+  batch?: RebasePathBatchContext,
+): string | null {
+  if (batch) {
+    const hit = batch.fileSha256Cache.get(filePath);
+    if (hit !== undefined) return hit;
   }
+  let digest: string | null;
+  try {
+    digest = createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  } catch {
+    digest = null;
+  }
+  if (batch) {
+    batch.fileSha256Cache.set(filePath, digest);
+  }
+  return digest;
 }
 
 function findFileBySha256InSubdirs(
   dataDir: string,
   subdirs: readonly string[],
   expectedSha256: string,
+  batch?: RebasePathBatchContext,
 ): string | null {
   const targetDigest = expectedSha256.toLowerCase();
+  const activeBatch = batch && batch.dataDir === dataDir ? batch : undefined;
   for (const subdir of subdirs) {
+    if (activeBatch) {
+      let subdirIndex = activeBatch.subdirShaIndexCache.get(subdir);
+      if (!subdirIndex) {
+        subdirIndex = new Map<string, string>();
+        const folder = path.join(dataDir, ...subdir.split("/"));
+        if (
+          isPathInsideDirectory(dataDir, folder, activeBatch.resolvedDataDir)
+        ) {
+          let entries: Dirent[] = [];
+          try {
+            entries = readdirSync(folder, { withFileTypes: true });
+          } catch {
+            entries = [];
+          }
+          const fileNames = entries
+            .filter((entry) => entry.isFile() && !entry.isSymbolicLink())
+            .map((entry) => entry.name)
+            .sort();
+          for (const name of fileNames) {
+            const candidate = path.join(folder, name);
+            if (!isExistingContainedFile(dataDir, candidate, activeBatch)) {
+              continue;
+            }
+            const digest = sha256OfFile(candidate, activeBatch);
+            if (digest && !subdirIndex.has(digest)) {
+              subdirIndex.set(digest, candidate);
+            }
+          }
+        }
+        activeBatch.subdirShaIndexCache.set(subdir, subdirIndex);
+      }
+      const match = subdirIndex.get(targetDigest);
+      if (match) return match;
+      continue;
+    }
+
     const folder = path.join(dataDir, ...subdir.split("/"));
     if (!isPathInsideDirectory(dataDir, folder)) continue;
     let entries: Dirent[];
@@ -306,6 +425,11 @@ export function rebaseProfileDocumentPath(
   if (hasUnsafeTraversal(normalized)) return storedPath;
 
   const platform = options.platform ?? process.platform;
+  const batch =
+    options.batch && options.batch.dataDir === dataDir
+      ? options.batch
+      : undefined;
+  const resolvedDataDir = batch?.resolvedDataDir;
   const expectedSha = parseExpectedSha256(options.sha256);
   const relativeCandidate = normalized.replace(/^(?:\.\/)+/u, "");
   const loweredRelative = relativeCandidate.toLowerCase();
@@ -318,10 +442,13 @@ export function rebaseProfileDocumentPath(
     );
     if (!segments) return storedPath;
     const rebased = path.join(dataDir, root, ...segments);
-    if (!isPathInsideDirectory(dataDir, rebased)) return storedPath;
-    if (existsSync(rebased)) {
-      if (!isRealPathInsideDirectory(dataDir, rebased)) return storedPath;
-      if (!matchesExpectedSha256(rebased, expectedSha)) return storedPath;
+    if (!isPathInsideDirectory(dataDir, rebased, resolvedDataDir))
+      return storedPath;
+    if (cachedExistsSync(rebased, batch)) {
+      if (!isRealPathInsideDirectory(dataDir, rebased, batch))
+        return storedPath;
+      if (!matchesExpectedSha256(rebased, expectedSha, batch))
+        return storedPath;
     } else if (expectedSha.provided && !expectedSha.valid) {
       return storedPath;
     }
@@ -337,14 +464,14 @@ export function rebaseProfileDocumentPath(
     const segments = extractSafeSegments(match.subpath);
     if (!segments) continue;
     const rebased = path.join(dataDir, match.root, ...segments);
-    if (!isPathInsideDirectory(dataDir, rebased)) continue;
+    if (!isPathInsideDirectory(dataDir, rebased, resolvedDataDir)) continue;
     if (!foreignOs && path.resolve(storedPath) === path.resolve(rebased)) {
       return storedPath;
     }
     if (
-      (foreignOs || !existsSync(storedPath)) &&
-      isExistingContainedFile(dataDir, rebased) &&
-      matchesExpectedSha256(rebased, expectedSha)
+      (foreignOs || !cachedExistsSync(storedPath, batch)) &&
+      isExistingContainedFile(dataDir, rebased, batch) &&
+      matchesExpectedSha256(rebased, expectedSha, batch)
     ) {
       return rebased;
     }
@@ -356,15 +483,15 @@ export function rebaseProfileDocumentPath(
   if (
     fallbackSubdirs.length > 0 &&
     isAbsoluteAnyOs(storedPath) &&
-    (foreignOs || !existsSync(storedPath))
+    (foreignOs || !cachedExistsSync(storedPath, batch))
   ) {
     if (expectedSha.provided && !expectedSha.valid) return storedPath;
     const baseName = extractSafeFileName(normalized);
     if (baseName) {
       for (const subdir of fallbackSubdirs) {
         const candidate = path.join(dataDir, ...subdir.split("/"), baseName);
-        if (!isExistingContainedFile(dataDir, candidate)) continue;
-        if (matchesExpectedSha256(candidate, expectedSha)) {
+        if (!isExistingContainedFile(dataDir, candidate, batch)) continue;
+        if (matchesExpectedSha256(candidate, expectedSha, batch)) {
           return candidate;
         }
       }
@@ -374,6 +501,7 @@ export function rebaseProfileDocumentPath(
         dataDir,
         fallbackSubdirs,
         expectedSha.valid,
+        batch,
       );
       if (shaMatch) return shaMatch;
     }
@@ -390,12 +518,16 @@ export function rebaseProfileDocumentPath(
 export function rebaseResumePdfPath(
   storedPath: string,
   dataDir: string | null,
-  options: Pick<RebaseProfileDocumentPathOptions, "platform" | "sha256"> = {},
+  options: Pick<
+    RebaseProfileDocumentPathOptions,
+    "platform" | "sha256" | "batch"
+  > = {},
 ): string {
   return rebaseProfileDocumentPath(storedPath, dataDir, {
     fallbackSubdirs: RESUME_PDF_FALLBACK_SUBDIRS,
     ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.batch ? { batch: options.batch } : {}),
   });
 }
 
@@ -416,17 +548,22 @@ export function rebaseProfileResumeSourcePath(
   if (hasUnsafeTraversal(normalized)) return storedPath;
 
   const platform = metadata.platform ?? process.platform;
+  const batch =
+    metadata.batch && metadata.batch.dataDir === dataDir
+      ? metadata.batch
+      : undefined;
   const expectedSha = parseExpectedSha256(metadata.sha256);
   const direct = rebaseProfileDocumentPath(storedPath, dataDir, {
     fallbackSubdirs: [],
     platform,
     ...(metadata.sha256 !== undefined ? { sha256: metadata.sha256 } : {}),
+    ...(batch ? { batch } : {}),
   });
   if (direct !== storedPath) return direct;
 
   if (!isAbsoluteAnyOs(storedPath)) return storedPath;
   const foreignOs = isForeignOsAbsolutePath(storedPath, platform);
-  if (!foreignOs && existsSync(storedPath)) return storedPath;
+  if (!foreignOs && cachedExistsSync(storedPath, batch)) return storedPath;
 
   // Preserve missing-file behavior when an already-structured profile path is absent.
   const matches = findRootMarkerMatches(normalized);
@@ -440,7 +577,7 @@ export function rebaseProfileResumeSourcePath(
     const resolved = path.resolve(candidate);
     if (seen.has(resolved)) return;
     seen.add(resolved);
-    if (isExistingContainedFile(dataDir, candidate)) {
+    if (isExistingContainedFile(dataDir, candidate, batch)) {
       candidates.push(candidate);
     }
   };
@@ -474,13 +611,15 @@ export function rebaseProfileResumeSourcePath(
 
   if (expectedSha.valid) {
     for (const candidate of candidates) {
-      if (sha256OfFile(candidate) === expectedSha.valid) return candidate;
+      if (sha256OfFile(candidate, batch) === expectedSha.valid)
+        return candidate;
     }
     return (
       findFileBySha256InSubdirs(
         dataDir,
         RESUME_SOURCE_FALLBACK_SUBDIRS,
         expectedSha.valid,
+        batch,
       ) ?? storedPath
     );
   }
@@ -498,6 +637,7 @@ function rebaseResumeBeforeJson(
   rawJson: string,
   dataDir: string,
   lookupAssetSha256?: AssetSha256Lookup,
+  batch?: RebasePathBatchContext,
 ): string {
   try {
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
@@ -517,6 +657,7 @@ function rebaseResumeBeforeJson(
           : (lookupAssetSha256?.(jobId, parsed.pdf_path, approvedAt) ?? null);
       const rebased = rebaseResumePdfPath(parsed.pdf_path, dataDir, {
         sha256: pdfSha256,
+        ...(batch ? { batch } : {}),
       });
       if (rebased !== parsed.pdf_path) {
         parsed.pdf_path = rebased;
@@ -542,6 +683,7 @@ function rebaseResumeBeforeJson(
                 null);
           const rebasedPrev = rebaseResumePdfPath(previous.pdfPath, dataDir, {
             sha256: prevSha256,
+            ...(batch ? { batch } : {}),
           });
           if (rebasedPrev !== previous.pdfPath) {
             previous.pdfPath = rebasedPrev;
@@ -562,6 +704,7 @@ function rebaseResumeBeforeJson(
 export function rebaseProfileRevisionJson(
   rawJson: string,
   dataDir: string | null,
+  batch?: RebasePathBatchContext,
 ): string {
   if (!dataDir) return rawJson;
   try {
@@ -590,6 +733,7 @@ export function rebaseProfileRevisionJson(
             typeof resumeObj.fileName === "string" ? resumeObj.fileName : null,
           sha256:
             typeof resumeObj.sha256 === "string" ? resumeObj.sha256 : null,
+          ...(batch ? { batch } : {}),
         },
       );
       if (rebased !== resumeObj.storagePath) {
@@ -636,7 +780,10 @@ function writeRebasedDataDir(store: JobStore, dataDir: string): void {
  * Re-homes relocated paths in `resumes` (`pdf_path`, `previous_json`),
  * `resume_pdf_assets` (`path`), and `resume_changes` (`before_json`).
  */
-export function rebaseResumeTablePaths(store: JobStore): void {
+export function rebaseResumeTablePaths(
+  store: JobStore,
+  batch?: RebasePathBatchContext,
+): void {
   const dataDir = profileDataDirectory(store);
   if (!dataDir || rebasedResumeStores.has(store)) return;
   if (readRebasedDataDir(store) === dataDir) {
@@ -644,6 +791,10 @@ export function rebaseResumeTablePaths(store: JobStore): void {
     return;
   }
   rebasedResumeStores.add(store);
+  const activeBatch =
+    batch && batch.dataDir === dataDir
+      ? batch
+      : createRebasePathBatchContext(dataDir);
   const { sql } = store;
 
   const assetRows = sql(
@@ -657,7 +808,10 @@ export function rebaseResumeTablePaths(store: JobStore): void {
   const assetUpdates = assetRows
     .map((row) => ({
       row,
-      rebased: rebaseResumePdfPath(row.path, dataDir, { sha256: row.sha256 }),
+      rebased: rebaseResumePdfPath(row.path, dataDir, {
+        sha256: row.sha256,
+        batch: activeBatch,
+      }),
     }))
     .filter(({ row, rebased }) => rebased !== row.path);
 
@@ -675,6 +829,7 @@ export function rebaseResumeTablePaths(store: JobStore): void {
       row,
       rebased: rebaseResumePdfPath(row.pdf_path, dataDir, {
         sha256: row.pdf_sha256,
+        batch: activeBatch,
       }),
     }))
     .filter(({ row, rebased }) => rebased !== row.pdf_path);
@@ -706,6 +861,7 @@ export function rebaseResumeTablePaths(store: JobStore): void {
       row,
       rebased: rebaseResumePdfPath(row.pdf_path, dataDir, {
         sha256: row.pdf_sha256,
+        batch: activeBatch,
       }),
     }))
     .filter(({ row, rebased }) => rebased !== row.pdf_path);
@@ -748,6 +904,7 @@ export function rebaseResumeTablePaths(store: JobStore): void {
         dataDir,
         (parsedJobId, pdfPath, approvedAt) =>
           lookupAssetSha256(parsedJobId ?? row.job_id, pdfPath, approvedAt),
+        activeBatch,
       ),
     }))
     .filter(({ row, rebased }) => rebased !== row.before_json);
@@ -794,10 +951,17 @@ export function rebaseResumeTablePaths(store: JobStore): void {
  * Re-homes relocated paths inside `application_details.resume_artifact_json`
  * and `application_resume_archive.resume_artifact_json`, preserving valid JSON.
  */
-export function rebaseApplicationResumeArtifacts(store: JobStore): void {
+export function rebaseApplicationResumeArtifacts(
+  store: JobStore,
+  batch?: RebasePathBatchContext,
+): void {
   const dataDir = profileDataDirectory(store);
   if (!dataDir || rebasedArtifactStores.has(store)) return;
   rebasedArtifactStores.add(store);
+  const activeBatch =
+    batch && batch.dataDir === dataDir
+      ? batch
+      : createRebasePathBatchContext(dataDir);
   const { sql } = store;
 
   const detailRows = sql(
@@ -825,6 +989,7 @@ export function rebaseApplicationResumeArtifacts(store: JobStore): void {
         typeof row.file_path === "string"
           ? rebaseResumePdfPath(row.file_path, dataDir, {
               sha256: typeof row.sha256 === "string" ? row.sha256 : null,
+              batch: activeBatch,
             })
           : null;
       const rebasedDocxPath =
@@ -832,6 +997,7 @@ export function rebaseApplicationResumeArtifacts(store: JobStore): void {
           ? rebaseResumePdfPath(row.docx_file_path, dataDir, {
               sha256:
                 typeof row.docx_sha256 === "string" ? row.docx_sha256 : null,
+              batch: activeBatch,
             })
           : null;
       return {
@@ -873,6 +1039,7 @@ export function rebaseApplicationResumeArtifacts(store: JobStore): void {
         typeof row.file_path === "string"
           ? rebaseResumePdfPath(row.file_path, dataDir, {
               sha256: typeof row.sha256 === "string" ? row.sha256 : null,
+              batch: activeBatch,
             })
           : null;
       const rebasedDocxPath =
@@ -880,6 +1047,7 @@ export function rebaseApplicationResumeArtifacts(store: JobStore): void {
           ? rebaseResumePdfPath(row.docx_file_path, dataDir, {
               sha256:
                 typeof row.docx_sha256 === "string" ? row.docx_sha256 : null,
+              batch: activeBatch,
             })
           : null;
       return {
@@ -956,7 +1124,10 @@ export function rebaseApplicationResumeArtifacts(store: JobStore): void {
  * Re-homes `profile_resume_source.storage_path` inside the active profile
  * directory without invalidating existing tailored resumes.
  */
-export function rebaseProfileResumeSource(store: JobStore): void {
+export function rebaseProfileResumeSource(
+  store: JobStore,
+  batch?: RebasePathBatchContext,
+): void {
   const dataDir = profileDataDirectory(store);
   if (!dataDir || rebasedProfileStores.has(store)) return;
   rebasedProfileStores.add(store);
@@ -982,6 +1153,7 @@ export function rebaseProfileResumeSource(store: JobStore): void {
     sourceId: row.source_id,
     fileName: row.file_name,
     sha256: row.sha256,
+    ...(batch ? { batch } : {}),
   });
   if (rebased === row.storage_path) return;
 
@@ -996,10 +1168,17 @@ export function rebaseProfileResumeSource(store: JobStore): void {
  * Re-homes `baseResume.storagePath` inside `profile_history` revision snapshots
  * so restoring a prior revision never reverts to a dead cross-OS path.
  */
-export function rebaseProfileHistoryPaths(store: JobStore): void {
+export function rebaseProfileHistoryPaths(
+  store: JobStore,
+  batch?: RebasePathBatchContext,
+): void {
   const dataDir = profileDataDirectory(store);
   if (!dataDir || rebasedProfileHistoryStores.has(store)) return;
   rebasedProfileHistoryStores.add(store);
+  const activeBatch =
+    batch && batch.dataDir === dataDir
+      ? batch
+      : createRebasePathBatchContext(dataDir);
   const { sql } = store;
 
   const rows = sql(
@@ -1014,7 +1193,7 @@ export function rebaseProfileHistoryPaths(store: JobStore): void {
   const updates = rows
     .map((row) => ({
       row,
-      rebased: rebaseProfileRevisionJson(row.value, dataDir),
+      rebased: rebaseProfileRevisionJson(row.value, dataDir, activeBatch),
     }))
     .filter(({ row, rebased }) => rebased !== row.value);
 
@@ -1045,11 +1224,12 @@ export function rebaseStoredDocumentPaths(store: JobStore): void {
     rebasedProfileHistoryStores.add(store);
     return;
   }
+  const batch = createRebasePathBatchContext(dataDir);
   // Each helper opens a write transaction only when it actually has rows to
   // update, avoiding unnecessary write locks/fsyncs on steady-state opens.
-  rebaseResumeTablePaths(store);
-  rebaseApplicationResumeArtifacts(store);
-  rebaseProfileResumeSource(store);
-  rebaseProfileHistoryPaths(store);
+  rebaseResumeTablePaths(store, batch);
+  rebaseApplicationResumeArtifacts(store, batch);
+  rebaseProfileResumeSource(store, batch);
+  rebaseProfileHistoryPaths(store, batch);
   writeRebasedDataDir(store, dataDir);
 }

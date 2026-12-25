@@ -39,6 +39,7 @@ import {
   applicationStatusFrom,
 } from "./status";
 import {
+  createRebasePathBatchContext,
   profileDataDirectory,
   rebaseApplicationResumeArtifacts,
   rebaseResumePdfPath,
@@ -716,8 +717,13 @@ export function createResumeStore(store: JobStore): ResumeStore {
 
       const assetShaByKey = new Map<string, string | null>();
       const paths = new Set<string>();
+      const seenPathSha = new Set<string>();
+      const batch = dataDir ? createRebasePathBatchContext(dataDir) : undefined;
       const addPath = (rawPath: string, sha256: string | null) => {
-        paths.add(rebaseResumePdfPath(rawPath, dataDir, { sha256 }));
+        const key = `${rawPath}\0${sha256 ?? ""}`;
+        if (seenPathSha.has(key)) return;
+        seenPathSha.add(key);
+        paths.add(rebaseResumePdfPath(rawPath, dataDir, { sha256, batch }));
       };
       for (const asset of assetsRows) {
         if (asset.approved_at !== null) {
