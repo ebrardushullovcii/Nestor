@@ -4,6 +4,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { Problem, useAttempt } from "../shell/attempt";
 import { pressed } from "../shell/pressed";
 import { useAddedWords } from "./current-question";
+import { cursorGoesOn } from "./cursor";
 import { OneLine } from "./cut-text";
 
 type Entry = { turn: LiveTurn } | { passed: LiveSuggestion };
@@ -29,7 +30,7 @@ export function PassedQuestion({ question }: { question: LiveSuggestion }) {
   const { id, text } = question;
   const added = useAddedWords(question, question.heardAt);
   return (
-    <div className="min-w-0" data-asked-by="passed">
+    <div ref={cursorGoesOn} className="min-w-0" data-asked-by="passed">
       <div className="flex min-w-0 items-center gap-1">
         <HintTip content={text}>
           <p className="flex min-w-0 flex-1 px-1 text-xs text-muted-foreground">

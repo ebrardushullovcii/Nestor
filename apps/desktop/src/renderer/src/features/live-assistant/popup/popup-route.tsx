@@ -14,6 +14,7 @@ import { LoadingNote } from "../shell/loading-note";
 import { useLiveValue } from "../state/live-store";
 import { JobNotes } from "./job-notes";
 import { AnswerChat } from "../conversation/popup-chat";
+import { keepCursor } from "../conversation/cursor";
 import { PopupHeader } from "./popup-header";
 import { PopupToolbar } from "./popup-toolbar";
 import { popupCommand, watchPopupProblem } from "./popup-view";
@@ -98,7 +99,10 @@ function LivePopup({ session }: { session: LiveSession }) {
   if (!settings || !status) return null;
   const alone = route === "settings";
   return (
-    <main className="relative flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) own-edge:h-[calc(100vh-1px)] own-edge:w-[calc(100vw-1px)] own-edge:border-(--control-border) bg-(--surface-panel) text-foreground">
+    <main
+      onMouseDown={keepCursor}
+      className="relative flex h-screen overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) own-edge:h-[calc(100vh-1px)] own-edge:w-[calc(100vw-1px)] own-edge:border-(--control-border) bg-(--surface-panel) text-foreground"
+    >
       {alone ? (
         <SettingsPanel
           settings={settings}

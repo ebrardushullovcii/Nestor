@@ -5,6 +5,7 @@ import { pressed } from "../shell/pressed";
 import { QuietButton } from "../shell/quiet-button";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
+import { cursorGoesOn } from "./cursor";
 
 const bridge = () => window.nestor.liveAssistant;
 type Run = (action: () => Promise<unknown>) => void;
@@ -29,6 +30,7 @@ export function SkippedQuestion({ run }: { run: Run }) {
   return (
     <div
       key={id}
+      ref={cursorGoesOn}
       className="popup-picking:hidden popup-short:mb-0.5 flex h-6 min-w-0 items-center rounded-(--radius-button) bg-muted pl-2 dark:bg-accent"
     >
       <HintTip content={text}>

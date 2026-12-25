@@ -175,6 +175,7 @@ export function AskBox() {
         <InputGroupTextarea
           ref={draft.field}
           aria-label="Question"
+          data-ask
           maxLength={16000}
           rows={1}
           // As near to the button before it as a word to its icon, at every text size.

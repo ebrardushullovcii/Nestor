@@ -5,6 +5,26 @@ import { Button } from "@renderer/components/ui/button";
 import { canAnswer } from "../settings/answer-route";
 import { useLiveValue } from "../state/live-store";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { cursorGoesOn } from "./cursor";
+
+/** The words to add or mend are most often the last ones. */
+const atItsEnd = (field: HTMLTextAreaElement | null) =>
+  field?.setSelectionRange(field.value.length, field.value.length);
+
+const NewWording = ({ use }: { use: () => void }) => (
+  <p className="text-xs">
+    They said more. Your edit is kept.{" "}
+    <Button
+      type="button"
+      variant="link"
+      size="xs"
+      className="px-0"
+      onClick={use}
+    >
+      Use the new wording
+    </Button>
+  </p>
+);
 
 /** A waiting question being reworded before it is answered. */
 export function EditSuggestion(props: {
@@ -39,23 +59,18 @@ export function EditSuggestion(props: {
     }
   };
   return (
-    <div data-wide className="grid min-w-0 flex-1 gap-1.5 font-normal">
+    <div
+      ref={cursorGoesOn}
+      data-wide
+      className="grid min-w-0 flex-1 gap-1.5 font-normal"
+    >
       {original !== props.suggestion.text ? (
-        <p className="text-xs">
-          They said more. Your edit is kept.{" "}
-          <Button
-            type="button"
-            variant="link"
-            size="xs"
-            className="px-0"
-            onClick={() => {
-              setDraft(props.suggestion.text);
-              setOriginal(props.suggestion.text);
-            }}
-          >
-            Use the new wording
-          </Button>
-        </p>
+        <NewWording
+          use={() => {
+            setDraft(props.suggestion.text);
+            setOriginal(props.suggestion.text);
+          }}
+        />
       ) : null}
       {problem ? (
         <p role="alert" className="text-xs text-destructive">
@@ -64,6 +79,7 @@ export function EditSuggestion(props: {
       ) : null}
       <Textarea
         autoFocus
+        ref={atItsEnd}
         aria-label="Edit question"
         className="reading-text field-sizing-content max-h-28 min-h-14 text-sm popup-short:max-h-14"
         value={draft}

@@ -11,6 +11,7 @@ import {
 } from "./hearing";
 
 import { AnswerChat } from "../conversation/popup-chat";
+import { keepCursor } from "../conversation/cursor";
 
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
 import { answerRoute } from "../settings/answer-route";
@@ -71,7 +72,10 @@ function CallView(props: {
   const status = callStatus(view);
   const silent = status === "Audio off";
   return (
-    <div className="flex min-h-full flex-col min-[760px]:h-full">
+    <div
+      className="flex min-h-full flex-col min-[760px]:h-full"
+      onMouseDown={keepCursor}
+    >
       <CallHeader view={view} rail={props.rail} status={status} />
       <CallProblem notice={notice} className="mx-4 my-2" />
       <div className="grid min-h-0 flex-1 min-[760px]:grid-cols-[minmax(18rem,34fr)_minmax(0,66fr)]">
