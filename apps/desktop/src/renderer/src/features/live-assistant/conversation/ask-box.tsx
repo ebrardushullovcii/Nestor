@@ -14,7 +14,7 @@ import { AnswerContext } from "./answer-context";
 import { canAnswer } from "../settings/answer-route";
 import { useLiveValue } from "../state/live-store";
 import { SendButton } from "./send-button";
-import { SkippedQuestion } from "./skipped-question";
+import { leftOut, SkippedQuestion } from "./skipped-question";
 import { isAnswering, stopsAbove } from "./shown-turns";
 import { ModelSwitch } from "../models/model-switch";
 import {
@@ -126,6 +126,29 @@ function placeholder(attached: readonly Attached[]) {
     : "Ask about the file";
 }
 
+/** What answers, what it is given, and between them a question it left out. */
+function UnderBox(props: {
+  attached: readonly Attached[];
+  onRemove: (id: number) => void;
+  run: (action: () => Promise<unknown>) => void;
+}) {
+  const { attached, onRemove, run } = props;
+  const skipped = useLiveValue(leftOut);
+  return (
+    <div
+      data-left-out={skipped ? "" : undefined}
+      className="@container flex min-w-0 items-center gap-1"
+    >
+      <AttachedSummary attached={attached} onRemove={onRemove} />
+      <ModelSwitch />
+      {skipped ? (
+        <SkippedQuestion key={skipped.id} question={skipped} run={run} />
+      ) : null}
+      <AnswerContext />
+    </div>
+  );
+}
+
 export function AskBox() {
   const draft = useQuestion();
   const { attached, error, blocked, submit } = draft;
@@ -195,12 +218,7 @@ export function AskBox() {
           />
         </InputGroupAddon>
       </InputGroup>
-      <div className="live-under @container flex min-w-0 items-center gap-1">
-        <AttachedSummary attached={attached} onRemove={remove} />
-        <ModelSwitch />
-        <SkippedQuestion run={draft.run} />
-        <AnswerContext />
-      </div>
+      <UnderBox attached={attached} onRemove={remove} run={draft.run} />
     </form>
   );
 }

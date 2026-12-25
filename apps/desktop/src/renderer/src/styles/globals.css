@@ -118,7 +118,7 @@
 /* A question the AI left out stands under the chat box: what is beside it makes room. */
 @custom-variant beside-left-out {
   @container (max-width: 36rem) {
-    .live-under:has([data-left-out]) & {
+    [data-left-out] & {
       @slot;
     }
   }
