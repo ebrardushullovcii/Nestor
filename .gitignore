@@ -23,6 +23,7 @@ apps/desktop/.tmp/
 apps/desktop/.vite/
 apps/desktop/test-artifacts/
 apps/desktop/evidence-*/
+apps/desktop/state-*/
 /test-artifacts/
 **/test-artifacts/
 *.tsbuildinfo

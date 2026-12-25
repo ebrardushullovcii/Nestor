@@ -26,7 +26,7 @@ import {
   createDeterministicJobFinderAiClient,
   resolveAssistantModelRouteFromEnvironment,
 } from "@nestor/ai-providers";
-import { createStubBrowserSessionRuntime } from "@nestor/browser-runtime";
+import { createCatalogBrowserSessionRuntime } from "@nestor/browser-runtime";
 import {
   TRACKER_COMMANDS,
   PROFILE_COMMANDS,
@@ -2313,7 +2313,7 @@ export async function createAssistantLaneWorld(
     aiClient: createDeterministicJobFinderAiClient(
       "The assistant lane uses the deterministic Job Finder client.",
     ),
-    browserRuntime: createStubBrowserSessionRuntime({
+    browserRuntime: createCatalogBrowserSessionRuntime({
       sessions: [],
       catalog: [],
     }),

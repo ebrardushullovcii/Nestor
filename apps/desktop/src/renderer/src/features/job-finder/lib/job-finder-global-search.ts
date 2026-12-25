@@ -1,4 +1,18 @@
-import { matchesCollectionSearch } from "../components/collection-search-toolbar";
+function normalizeCollectionSearch(value: string): string {
+  return value.trim().toLocaleLowerCase();
+}
+
+function matchesCollectionSearch(
+  query: string,
+  values: readonly (string | null | undefined)[],
+): boolean {
+  const normalizedQuery = normalizeCollectionSearch(query);
+  if (!normalizedQuery) return true;
+
+  return values.some((value) =>
+    value?.toLocaleLowerCase().includes(normalizedQuery),
+  );
+}
 
 export type JobFinderGlobalSearchKind = "application" | "job" | "screen";
 

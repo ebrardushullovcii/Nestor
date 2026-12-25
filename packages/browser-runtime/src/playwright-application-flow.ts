@@ -150,13 +150,6 @@ export function markPrepareOnlyPickerChoice(
   return Promise.resolve();
 }
 
-export function getLatestBlockedPrepareOnlyAttempt(
-  page: Page,
-): Promise<ApplyBlockedAttempt | null> {
-  void page;
-  return Promise.resolve(null);
-}
-
 export function getBlockedPrepareOnlyAttempts(
   page: Page,
 ): Promise<ApplyBlockedAttempt[]> {

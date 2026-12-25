@@ -79,7 +79,7 @@ import {
 import { useJobFinderShellShortcuts } from "../lib/use-job-finder-shell-shortcuts";
 import { useHistoryNavigationShortcuts } from "../lib/use-history-navigation-shortcuts";
 import { getDefaultProfileRoute } from "../lib/job-finder-utils";
-import { JobFinderShellBrand } from "./job-finder-shell-brand";
+import { WorkspaceBrand } from "@renderer/components/brand/workspace-brand";
 import { installScrollActivity } from "@renderer/lib/scroll-activity";
 import {
   HEADER_TOOL_ACTIVE_CLASS,
@@ -1135,13 +1135,6 @@ export function JobFinderShell({
   useHistoryNavigationShortcuts(stepHistory);
   // Scroll areas show their thumb while they scroll (styles/globals.css).
   useEffect(() => installScrollActivity(), []);
-  useEffect(
-    // A clicked "Search finished" notice opens the screen it is about.
-    () =>
-      window.nestor?.jobFinder?.onOpenRoute?.((route) => void navigate(route)),
-    [navigate],
-  );
-
   const sideWidth = isRail ? SIDEBAR_RAIL_WIDTH : SIDEBAR_EXPANDED_WIDTH;
   useLayoutEffect(() => {
     const updateSideWidth = () => {
@@ -1218,7 +1211,7 @@ export function JobFinderShell({
               className="flex min-w-0 items-center"
               data-desktop-brand-region
             >
-              <JobFinderShellBrand
+              <WorkspaceBrand
                 moduleSwitch={{
                   onSelectModule: handleModuleSelect,
                   style: noDragRegionStyle,

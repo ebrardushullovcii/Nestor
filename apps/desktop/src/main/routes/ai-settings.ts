@@ -5,9 +5,7 @@ import {
   AI_SETTINGS_TEST_CONNECTION_CHANNEL,
   AI_SETTINGS_UPDATE_CHANNEL,
   AI_SITE_YIELD_METRICS_CHANNEL,
-  AI_USAGE_SEARCH_CHANNEL,
   AI_USAGE_SUMMARY_CHANNEL,
-  AiUsageSearchQuerySchema,
   AiUsageSummaryQuerySchema,
   ClearAiProviderApiKeyInputSchema,
   JobSiteYieldMetricsQuerySchema,
@@ -41,24 +39,30 @@ export function registerAiSettingsRoutes(ipcMain: IpcMain): void {
     );
   });
 
-  ipcMain.handle(AI_SETTINGS_SAVE_KEY_CHANNEL, async (event, input: unknown) => {
-    if (!fromMainFrame(event)) throw new Error("Not allowed.");
-    // Never let a Zod error echo a raw API key back in a stack/message.
-    const parsed = SaveAiProviderApiKeyInputSchema.safeParse(input);
-    if (!parsed.success) {
-      throw new Error("Enter a valid provider and API key.");
-    }
-    const { saveAiProviderApiKey } = await loadAiProviderControl();
-    return saveAiProviderApiKey(parsed.data);
-  });
+  ipcMain.handle(
+    AI_SETTINGS_SAVE_KEY_CHANNEL,
+    async (event, input: unknown) => {
+      if (!fromMainFrame(event)) throw new Error("Not allowed.");
+      // Never let a Zod error echo a raw API key back in a stack/message.
+      const parsed = SaveAiProviderApiKeyInputSchema.safeParse(input);
+      if (!parsed.success) {
+        throw new Error("Enter a valid provider and API key.");
+      }
+      const { saveAiProviderApiKey } = await loadAiProviderControl();
+      return saveAiProviderApiKey(parsed.data);
+    },
+  );
 
-  ipcMain.handle(AI_SETTINGS_CLEAR_KEY_CHANNEL, async (event, input: unknown) => {
-    if (!fromMainFrame(event)) throw new Error("Not allowed.");
-    const { clearAiProviderApiKey } = await loadAiProviderControl();
-    return clearAiProviderApiKey(
-      ClearAiProviderApiKeyInputSchema.parse(input ?? {}),
-    );
-  });
+  ipcMain.handle(
+    AI_SETTINGS_CLEAR_KEY_CHANNEL,
+    async (event, input: unknown) => {
+      if (!fromMainFrame(event)) throw new Error("Not allowed.");
+      const { clearAiProviderApiKey } = await loadAiProviderControl();
+      return clearAiProviderApiKey(
+        ClearAiProviderApiKeyInputSchema.parse(input ?? {}),
+      );
+    },
+  );
 
   ipcMain.handle(
     AI_SETTINGS_TEST_CONNECTION_CHANNEL,
@@ -77,12 +81,6 @@ export function registerAiSettingsRoutes(ipcMain: IpcMain): void {
     if (!fromMainFrame(event)) throw new Error("Not allowed.");
     const query = AiUsageSummaryQuerySchema.parse(input ?? {});
     return createAiUsageStore(getJobStore()).summary(query);
-  });
-
-  ipcMain.handle(AI_USAGE_SEARCH_CHANNEL, (event, input: unknown) => {
-    if (!fromMainFrame(event)) throw new Error("Not allowed.");
-    const query = AiUsageSearchQuerySchema.parse(input ?? {});
-    return createAiUsageStore(getJobStore()).bySearchId(query.searchId);
   });
 
   ipcMain.handle(AI_SITE_YIELD_METRICS_CHANNEL, (event, input: unknown) => {

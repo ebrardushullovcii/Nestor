@@ -1,2 +1,0 @@
-export const testingPackageReady = true
-

@@ -1,7 +1,5 @@
 import { z } from "zod";
 import type {
-  AiUsageSearchQuery,
-  AiUsageSearchSummary,
   AiUsageSummary,
   AiUsageSummaryQuery,
   JobSiteYieldMetricsQuery,
@@ -638,7 +636,6 @@ export interface DesktopAiBridge {
     input?: TestAiConnectionInput,
   ): Promise<TestAiConnectionResult>;
   getUsageSummary(input?: AiUsageSummaryQuery): Promise<AiUsageSummary>;
-  getSearchUsage(input: AiUsageSearchQuery): Promise<AiUsageSearchSummary>;
   getSiteYieldMetrics(
     input?: JobSiteYieldMetricsQuery,
   ): Promise<JobSiteYieldMetricsResponse>;

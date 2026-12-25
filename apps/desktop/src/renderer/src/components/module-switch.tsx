@@ -92,16 +92,12 @@ export const MODULE_SWITCH_ITEM_INACTIVE_CLASS = "text-foreground";
 export interface ModuleSwitchProps {
   activeModule: SuiteModule;
   className?: string;
-  /** Kept for call-site compatibility; the caption never hides its label. */
-  labelClassName?: string;
   onSelectModule: (moduleName: SuiteModule) => void;
   /**
    * Rendered inside the trigger before the module name, so the wordmark and
    * the switch read as one control with one hover state.
    */
   leading?: ReactNode;
-  /** Kept for call-site compatibility; icons are decided by the variant. */
-  showIcons?: boolean;
   style?: CSSProperties;
   variant?: ModuleSwitchVariant;
 }

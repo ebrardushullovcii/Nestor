@@ -83,11 +83,6 @@ export interface AgentConfig extends BrowserPermissionPolicy {
   /** True only for a complete authoritative inventory of this source. */
   sourceCatalogComplete?: boolean;
   source: JobSource;
-  maxSteps: number;
-  /** Legacy-compatible emergency ceiling. Normal completion is progress based. */
-  runControl?: {
-    noProgressStepLimit?: number;
-  };
   targetJobCount: number;
   userProfile: CandidateProfile;
   searchPreferences: AgentSearchPreferences;

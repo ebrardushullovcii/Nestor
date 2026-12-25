@@ -386,8 +386,6 @@ export function buildAgentDiscoveryConfig(
         }
       : {}),
     ...(agentOptions.retainAllFound ? { retainAllFound: true } : {}),
-    maxSteps: agentOptions.maxSteps,
-    ...(agentOptions.runControl ? { runControl: agentOptions.runControl } : {}),
     ...(agentOptions.resumeCheckpoint
       ? { resumeCheckpoint: agentOptions.resumeCheckpoint }
       : {}),

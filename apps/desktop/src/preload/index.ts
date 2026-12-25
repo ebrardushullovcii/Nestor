@@ -8,8 +8,6 @@ import { createDailyRunBridge } from "./daily-run";
 import { createAiBridge } from "./ai-settings";
 import { createLiveAssistantBridge } from "./live-assistant";
 import type {
-  AnswerNeedsYouInput,
-  AnswerNeedsYouResult,
   ApplicationDetails,
   ApplicationListPage,
   ApplicationListQuery,
@@ -63,8 +61,6 @@ import type {
   CandidateAssetUpdateKindResult,
   CandidateProfile,
   DesktopPlatformPing,
-  DesktopContextMenuInput,
-  DesktopContextMenuResult,
   DesktopWindowCloseGuardState,
   DesktopWindowCloseResolution,
   DesktopWindowCloseRequest,
@@ -232,11 +228,6 @@ const desktopApi = {
     ipcRenderer.invoke(LAUNCH_CONTEXT_CHANNEL) as Promise<LaunchContext>,
   window: {
     close: () => ipcRenderer.invoke("window:close") as Promise<{ ok: true }>,
-    showContextMenu: (input: DesktopContextMenuInput) =>
-      ipcRenderer.invoke(
-        "window:show-context-menu",
-        input,
-      ) as Promise<DesktopContextMenuResult>,
     getControlsState: () =>
       ipcRenderer.invoke(
         "window:get-controls-state",
@@ -417,28 +408,12 @@ const desktopApi = {
         "job-finder:list-needs-you",
         input,
       ) as Promise<NeedsYouPage>,
-    answerNeedsYou: (input: AnswerNeedsYouInput) =>
-      ipcRenderer.invoke(
-        "job-finder:answer-needs-you",
-        input,
-      ) as Promise<AnswerNeedsYouResult>,
     onApplicationsChange: (listener: (change: JobChange) => void) => {
       const handler = (_event: unknown, value: unknown) =>
         listener(value as JobChange);
       ipcRenderer.on("job-finder:applications-changed", handler);
       return () =>
         ipcRenderer.removeListener("job-finder:applications-changed", handler);
-    },
-    // A clicked "Search finished" notice opens the screen it is about.
-    onOpenRoute: (listener: (route: string) => void) => {
-      const handler = (_event: unknown, route: unknown) => {
-        if (typeof route === "string" && route.startsWith("/job-finder/"))
-          listener(route);
-      };
-      ipcRenderer.on("job-finder:open-route", handler);
-      return () => {
-        ipcRenderer.removeListener("job-finder:open-route", handler);
-      };
     },
     listCandidateAssets: (
       input: CandidateAssetListInput = { includeDeleted: false },

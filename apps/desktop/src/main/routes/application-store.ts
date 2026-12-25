@@ -19,8 +19,6 @@ import {
   ApplicationCommandResultSchema,
   NeedsYouListQuerySchema,
   NeedsYouPageSchema,
-  AnswerNeedsYouInputSchema,
-  AnswerNeedsYouResultSchema,
   ResolveUncertainSendInputSchema,
   ReopenConfirmedSendInputSchema,
   ReopenConfirmedSendResultSchema,
@@ -405,10 +403,6 @@ export async function executeApplicationStoreCommand(
       return NeedsYouPageSchema.parse(
         store.needsYou.list(NeedsYouListQuerySchema.parse(input ?? {})),
       );
-    case "answer-needs-you":
-      return AnswerNeedsYouResultSchema.parse(
-        store.needsYou.answer(AnswerNeedsYouInputSchema.parse(input)),
-      );
     default:
       throw new Error("Unknown application command.");
   }
@@ -439,7 +433,6 @@ export function registerApplicationStoreRoutes(ipcMain: IpcMain): void {
     "reopen-confirmed-send",
     "check-uncertain-send",
     "list-needs-you",
-    "answer-needs-you",
   ]) {
     ipcMain.handle(`job-finder:${action}`, (_event, input: unknown) =>
       executeApplicationStoreCommand(action, input),

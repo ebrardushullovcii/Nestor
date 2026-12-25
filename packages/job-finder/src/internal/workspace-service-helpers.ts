@@ -1,8 +1,4 @@
 export {
-  createBrowserSessionSnapshot,
-  mergeSessionStates,
-} from "./workspace-discovery-state-helpers";
-export {
   buildSourceDebugPhasePacket,
   buildSourceDebugPhaseSummary,
   classifySourceDebugAttemptOutcome,

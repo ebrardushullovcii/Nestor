@@ -1,8 +1,6 @@
 import {
   normalizeProfileSetupStep,
   getProfileSetupReadinessBlockers,
-  hasProfileSetupPlaceholderValue,
-  isFreshStartCandidateProfile,
   type CandidateProfile,
   savedCurrencyForResumeImport,
   type JobSearchPreferences,
@@ -888,79 +886,6 @@ export function buildStepEditorContext(
     surface: "setup",
     step,
   };
-}
-
-function formatRequirementList(values: readonly string[]): string {
-  if (values.length <= 1) {
-    return values[0] ?? "";
-  }
-
-  return `${values.slice(0, -1).join(", ")}, and ${
-    values[values.length - 1] as string
-  }`;
-}
-
-/**
- * One honest identity-blocker sentence for every surface that shows why the
- * essentials step still blocks setup. It names exactly what is missing — full
- * name, headline, location, contact, and years of experience only for
- * fresh-start profiles — instead of hiding behind a generic "identity" label
- * or listing requirements that are already satisfied.
- */
-export function buildProfileSetupIdentityBlockerReason(
-  profile: CandidateProfile,
-): string {
-  const missingRequirements: string[] = [];
-
-  if (
-    !hasMeaningfulText(profile.fullName) ||
-    hasProfileSetupPlaceholderValue("fullName", profile.fullName)
-  ) {
-    missingRequirements.push("your full name");
-  }
-
-  // Same canonical placeholder-aware rule readiness uses: a missing or
-  // first-run placeholder headline still blocks core identity.
-  if (
-    !hasMeaningfulText(profile.headline) ||
-    hasProfileSetupPlaceholderValue("headline", profile.headline)
-  ) {
-    missingRequirements.push("a headline");
-  }
-
-  // Either place the app offers counts: guided setup writes one compact line,
-  // Profile Basics writes city, region and country. Reading only the compact
-  // line kept "Add your current location" on screen for someone who had
-  // already filled in the structured fields.
-  if (
-    (!hasMeaningfulText(profile.currentLocation) ||
-      hasProfileSetupPlaceholderValue(
-        "currentLocation",
-        profile.currentLocation,
-      )) &&
-    !hasMeaningfulText(profile.currentCity) &&
-    !hasMeaningfulText(profile.currentRegion) &&
-    !hasMeaningfulText(profile.currentCountry)
-  ) {
-    missingRequirements.push("your location");
-  }
-
-  if (!hasMeaningfulText(profile.email) && !hasMeaningfulText(profile.phone)) {
-    missingRequirements.push("at least one contact method");
-  }
-
-  if (
-    isFreshStartCandidateProfile(profile) &&
-    profile.yearsExperience === null
-  ) {
-    missingRequirements.push("your years of experience");
-  }
-
-  if (missingRequirements.length === 0) {
-    return "Add a real identity, location, and at least one contact method.";
-  }
-
-  return `Add ${formatRequirementList(missingRequirements)} before discovery and applications rely on your identity.`;
 }
 
 /**

@@ -62,16 +62,11 @@ export class BrowserPasswords {
         ),
         safeStorage,
       ),
-    // Retained as an optional no-op parameter for older test call sites;
-    // ADR 0079 removes code-level sign-in permission gates while keeping
-    // vault encryption and origin/form security intact.
-    _legacyAgentSignInAllowed?: () => boolean,
     private readonly profileSignInEmail = (): string | null => {
       const profile = createProfileStore(getJobStore()).read();
       return profile.applicationIdentity.preferredEmail ?? profile.email;
     },
   ) {
-    void _legacyAgentSignInAllowed;
     this.expiryTimer = setInterval(() => {
       let changed = false;
       for (const [id, value] of this.pending)

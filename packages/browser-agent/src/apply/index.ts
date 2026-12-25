@@ -26,7 +26,6 @@ export {
   createApplyUserPrompt,
   describeObservation,
 } from "./apply-prompts";
-export { matchOption } from "./option-match";
 export {
   inferActionKind,
   inferQuestionKind,
@@ -100,7 +99,6 @@ export { applicationFacts } from "./application-facts";
 export { isSameEmployer } from "./model-facts";
 export { requiresSavedNationalityAnswer } from "./person-nationality";
 
-export { replaceApprovedApplicationLetter } from "./approved-letter";
 export {
   compactAfterPressObservations,
   retainAfterPressObservations,

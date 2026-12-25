@@ -836,7 +836,6 @@ export async function runResumeVisionSystemCase(input: {
     model: input.lane.model,
     apiMode: "responses",
     reasoningEffort: input.lane.reasoningEffort,
-    requestTimeoutMs: input.environment.requestTimeoutMs,
     maxPagesPerBatch: 1,
     label: `AI eval ${input.lane.id}`,
   });
@@ -999,7 +998,6 @@ export async function runBrowserVisualSystemCase(input: {
     model: input.lane.model,
     apiMode: "responses",
     reasoningEffort: input.lane.reasoningEffort,
-    requestTimeoutMs: input.environment.requestTimeoutMs,
     label: `AI eval ${input.lane.id}`,
   });
   try {
@@ -1248,10 +1246,6 @@ export async function runBrowserAgentSystemCase(input: {
     const client = createPrimaryClient(input.lane, input.environment);
     const config: AgentConfig = {
       source: "target_site",
-      maxSteps: isSourceDebug ? 7 : 6,
-      runControl: {
-        noProgressStepLimit: isSourceDebug ? 10 : 8,
-      },
       targetJobCount,
       userProfile: createSyntheticCandidateProfile(),
       searchPreferences: {

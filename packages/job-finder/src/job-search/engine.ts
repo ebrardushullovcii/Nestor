@@ -568,7 +568,6 @@ export function createListingSearchEngine(deps: {
               sourceIds: [target.id],
             },
             targetJobCount: Number.MAX_SAFE_INTEGER,
-            maxSteps: Number.MAX_SAFE_INTEGER,
             signal,
             onProgress: (progress) => {
               if (progress.message) input.message(progress.message);

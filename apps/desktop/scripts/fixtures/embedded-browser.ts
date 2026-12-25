@@ -1,22 +1,16 @@
 import { app, BrowserWindow } from "electron";
 import { getEmbeddedBrowser } from "../../src/main/services/browser/embedded-browser";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { createDesktopBrowserRuntime } from "../../src/main/services/job-finder/create-workspace-service";
+import { createDesktopBrowserRuntime } from "../../src/main/services/job-finder/runtime";
 import {
   importSignInsFromBrowser,
   listBrowserImportSources,
 } from "../../src/main/services/browser/browser-profile-import";
 import { DatabaseSync } from "node:sqlite";
 import { createDeterministicJobFinderAiClient } from "@nestor/ai-providers";
-import {
-  ensurePrepareOnlyMutationGuard,
-  getLatestBlockedPrepareOnlyAttempt,
-  registerPrepareOnlyPreparedValue,
-} from "../../../../packages/browser-runtime/src/playwright-application-flow";
 async function main() {
   const out = process.env.EMBEDDED_BROWSER_TEST_OUTPUT;
   if (!out) throw new Error("Missing isolated test output directory");
@@ -24,10 +18,7 @@ async function main() {
   const writes: string[] = [];
   const host = getEmbeddedBrowser();
   let server: ReturnType<typeof createServer>;
-  app.setPath(
-    "userData",
-    await mkdtemp(join(tmpdir(), "nestor-scoped-browser-")),
-  );
+  app.setPath("userData", join(out, "user-data"));
   await app.whenReady();
   const mainWindow = new BrowserWindow({
     show: false,
@@ -47,9 +38,9 @@ async function main() {
         return res.end(
           '<title>Popup works</title><h1>Popup</h1><script>window.opener?.postMessage("popup-alive", "*")</script>',
         );
-      if (req.url === "/guard")
+      if (req.url === "/form")
         return res.end(
-          '<title>Guard fixture</title><form action="/final-submit" method="POST" id="f"><label>Email<input name="email" id="email"></label><button>Submit application</button></form><script>document.getElementById("f").submit();document.getElementById("email").addEventListener("change",()=>fetch("/autosave",{method:"POST",body:"synthetic"}).catch(()=>{}));</script>',
+          '<title>Local application</title><form action="/final-submit" method="POST" id="f"><label>Email<input name="email" id="email"></label><button>Submit application</button></form><script>document.getElementById("email").addEventListener("change",()=>fetch("/autosave",{method:"POST",body:"synthetic"}).catch(()=>{}));</script>',
         );
       res.end(
         '<title>Browser fixture</title><label>Name<input id="name"></label><button onclick="document.querySelector(\'#result\').textContent=document.querySelector(\'#name\').value">Apply locally</button><div id="result"></div><label>Resume<input type="file"></label><iframe src="/frame"></iframe><button onclick="window.open(\'/popup\',\'auth-fixture\')">Open popup</button><script>window.ticks=0;setInterval(()=>window.ticks++,100)</script>',
@@ -132,29 +123,22 @@ async function main() {
         require: typeof (globalThis as Record<string, unknown>).require,
         bridge: typeof (globalThis as Record<string, unknown>).nestor,
       }));
-      const guarded = await context.newPage();
-      guarded.setDefaultTimeout(5000);
-      await ensurePrepareOnlyMutationGuard(guarded, false);
-      await guarded.goto(url + "/guard");
-      await registerPrepareOnlyPreparedValue(guarded, "synthetic@example.test");
-      await guarded
-        .getByLabel("Email", { exact: true })
-        .fill("synthetic@example.test");
-      await guarded.getByLabel("Email", { exact: true }).blur();
-      result.guardVisibility = await guarded.evaluate(() => ({
-        visibility: document.visibilityState,
-        focus: document.hasFocus(),
-      }));
-      await guarded
-        .getByRole("button", { name: "Submit application", exact: true })
-        .click();
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      result.blockedMutation =
-        await getLatestBlockedPrepareOnlyAttempt(guarded);
-      result.externalWrites = writes;
-      assert.deepEqual(writes, []);
-      assert.ok(result.blockedMutation);
-      await guarded.close();
+      // ADR 0079 allows ordinary site writes. Exercise both paths on loopback.
+      const form = await context.newPage();
+      await form.goto(url + "/form");
+      const email = form.getByLabel("Email", { exact: true });
+      await email.fill("synthetic@example.test");
+      await Promise.all([
+        form.waitForResponse(url + "/autosave"),
+        email.blur(),
+      ]);
+      await Promise.all([
+        form.waitForResponse(url + "/final-submit"),
+        form.getByRole("button", { name: "Submit application" }).click(),
+      ]);
+      assert.deepEqual(writes, ["/autosave", "/final-submit"]);
+      result.localWrites = writes;
+      await form.close();
       await host.getSession().cookies.set({
         url,
         name: "synthetic-session",
@@ -162,13 +146,23 @@ async function main() {
         expirationDate: Date.now() / 1000 + 86400,
       });
     });
-    await host.close(true);
+    // Closing during a run stops automation until a deliberate resume.
+    const running = host.runAutomation(
+      "Close during work",
+      undefined,
+      (signal) =>
+        new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        ),
+    );
+    await host.close("requested");
+    await running;
     result.closed = host.getState();
     result.cookieRetained =
       (await host.getSession().cookies.get({ name: "synthetic-session" }))
         .length === 1;
     // A synthetic Firefox profile stands in for the user's real browsers.
-    const home = await mkdtemp(join(tmpdir(), "nestor-import-home-"));
+    const home = join(out, "import-home");
     const profile = join(
       home,
       "Library/Application Support/Firefox/Profiles/abc.synthetic",
@@ -198,7 +192,7 @@ async function main() {
     assert.equal(sources.sources[0]?.browser, "firefox");
     const imported = await importSignInsFromBrowser(
       host,
-      { sourceId: sources.sources[0]!.id },
+      { sourceId: sources.sources[0].id },
       importEnv,
     );
     result.importMessage = imported.message;
@@ -255,30 +249,20 @@ async function main() {
       });
       result.reopenedScreenshot = true;
     });
-    let operation!: Promise<void>;
-    host.setActivityHooks({
-      pause: async () => {
-        await Promise.allSettled([operation]);
-        await host.releaseAutomationSession();
+    await host.runAutomation(
+      "Cancelable work",
+      undefined,
+      async (signal, _update, claimPage, claimedTabs) => {
+        const page = (await host.connect()).contexts()[0]!.pages()[0]!;
+        claimPage(page);
+        assert.equal((await claimedTabs()).length, 1);
+        await host.command({ type: "take_control" });
+        assert.equal(signal.aborted, true);
       },
-      resume: () => Promise.resolve(),
-    });
-    operation = host
-      .runAutomation(
-        "Cancelable work",
-        undefined,
-        (signal) =>
-          new Promise<void>((resolve) =>
-            signal.addEventListener("abort", () => resolve(), { once: true }),
-          ),
-      )
-      .catch((error: unknown) => {
-        assert.equal(error instanceof Error ? error.name : null, "AbortError");
-      });
-    await host.takeControl();
+    );
     result.handover = host.getState();
     assert.equal(result.handover && host.getState().tabs.length, 1);
-    await host.close(true);
+    await host.close("requested");
     result.closedDuringCleanup = host.getState().phase;
     assert.equal(result.closedDuringCleanup, "closed");
     assert.equal(result.screenshot, true);
@@ -297,7 +281,7 @@ async function main() {
   } catch (error) {
     result.error = error instanceof Error ? error.stack : String(error);
   }
-  await host.close(false);
+  await host.close("window_closed");
   await writeFile(
     join(out, "scoped-result.json"),
     JSON.stringify(result, null, 2),

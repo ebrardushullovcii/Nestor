@@ -687,10 +687,6 @@ export interface AgentDiscoveryOptions extends BrowserPageHost {
   /** The saved AI search behavior (Settings): selectivity and remote handling. */
   searchGuidance?: AiJobSearchBehavior;
   targetJobCount: number;
-  maxSteps: number;
-  runControl?: {
-    noProgressStepLimit?: number;
-  };
   resumeCheckpoint?: BrowserAgentRunCheckpoint;
   onCheckpoint?: (
     checkpoint: BrowserAgentRunCheckpoint,
@@ -731,5 +727,3 @@ export interface CatalogBrowserSessionRuntimeSeed {
   sessions: BrowserSessionState[];
   catalog: JobPosting[];
 }
-
-export type StubBrowserSessionRuntimeSeed = CatalogBrowserSessionRuntimeSeed;

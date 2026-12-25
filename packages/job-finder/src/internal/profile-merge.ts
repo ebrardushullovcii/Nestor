@@ -8,9 +8,7 @@ import type {
 } from "@nestor/ai-providers";
 import {
   CandidateProfileSchema,
-  JobSearchPreferencesSchema,
   type CandidateProfile,
-  type JobSearchPreferences,
   type SavedJob,
 } from "@nestor/contracts";
 import {
@@ -24,7 +22,6 @@ import {
   inferAdministrativeAreaCountry,
   resolveCountryName,
 } from "./location-normalization";
-import { partitionStrengthsAndSkills } from "./profile-setup-strengths-partition";
 import { normalizeText, uniqueStrings } from "./shared";
 
 const KNOWN_COUNTRY_LIKE_LOCATION_PARTS = new Set([
@@ -697,171 +694,4 @@ export function mergeLanguageRecords(
   });
 
   return next;
-}
-
-export function mergeResumeExtractionIntoWorkspace(
-  profile: CandidateProfile,
-  searchPreferences: JobSearchPreferences,
-  extraction: ResumeProfileExtraction,
-): {
-  profile: CandidateProfile;
-  searchPreferences: JobSearchPreferences;
-} {
-  const profileTargetRoles =
-    extraction.targetRoles.length > 0
-      ? uniqueStrings(extraction.targetRoles)
-      : profile.targetRoles;
-  const locationFallback =
-    extraction.currentLocation ?? profile.currentLocation;
-  const profileLocations =
-    extraction.preferredLocations.length > 0
-      ? uniqueStrings(extraction.preferredLocations)
-      : profile.locations.length > 0
-        ? profile.locations
-        : locationFallback
-          ? uniqueStrings([locationFallback])
-          : [];
-  const preferenceLocations =
-    extraction.preferredLocations.length > 0
-      ? uniqueStrings(extraction.preferredLocations)
-      : searchPreferences.locations.length > 0
-        ? searchPreferences.locations
-        : profileLocations;
-  const locationParts = parseLocationParts(extraction.currentLocation);
-  const extractedSkills = uniqueStrings([
-    ...extraction.skills,
-    ...extraction.skillGroups.coreSkills,
-    ...extraction.skillGroups.tools,
-    ...extraction.skillGroups.languagesAndFrameworks,
-    ...extraction.skillGroups.highlightedSkills,
-    ...extraction.skillGroups.softSkills,
-  ]);
-  const mergedStrengths = extraction.professionalSummary.strengths;
-  // Named technologies belong in Skills, which is what the profile tells the
-  // user; relocate them instead of leaving the imported data contradicting
-  // its own helper text.
-  const partitionedSkills = partitionStrengthsAndSkills({
-    skillGroupValues: [
-      ...extraction.skillGroups.coreSkills,
-      ...extraction.skillGroups.tools,
-      ...extraction.skillGroups.languagesAndFrameworks,
-      ...extraction.skillGroups.highlightedSkills,
-      ...profile.skills,
-    ],
-    skills: extractedSkills,
-    strengths: mergedStrengths,
-  });
-  const mergedSkills = uniqueStrings([
-    ...profile.skills,
-    ...partitionedSkills.skills,
-  ]);
-
-  return {
-    profile: CandidateProfileSchema.parse({
-      ...profile,
-      firstName: extraction.firstName ?? profile.firstName,
-      lastName: extraction.lastName ?? profile.lastName,
-      middleName: extraction.middleName ?? profile.middleName,
-      fullName: extraction.fullName ?? profile.fullName,
-      headline: extraction.headline ?? profile.headline,
-      summary: extraction.summary ?? profile.summary,
-      currentLocation: extraction.currentLocation ?? profile.currentLocation,
-      currentCity: locationParts.currentCity ?? profile.currentCity,
-      currentRegion: locationParts.currentRegion ?? profile.currentRegion,
-      currentCountry: locationParts.currentCountry ?? profile.currentCountry,
-      timeZone: extraction.timeZone ?? profile.timeZone,
-      yearsExperience: extraction.yearsExperience ?? profile.yearsExperience,
-      email: extraction.email ?? profile.email,
-      phone: extraction.phone ?? profile.phone,
-      portfolioUrl: extraction.portfolioUrl ?? profile.portfolioUrl,
-      linkedinUrl: extraction.linkedinUrl ?? profile.linkedinUrl,
-      githubUrl: extraction.githubUrl ?? profile.githubUrl,
-      personalWebsiteUrl:
-        extraction.personalWebsiteUrl ?? profile.personalWebsiteUrl,
-      professionalSummary: {
-        ...profile.professionalSummary,
-        shortValueProposition:
-          extraction.professionalSummary.shortValueProposition ??
-          profile.professionalSummary.shortValueProposition,
-        fullSummary:
-          extraction.professionalSummary.fullSummary ??
-          extraction.summary ??
-          profile.professionalSummary.fullSummary,
-        careerThemes: uniqueStrings([
-          ...profile.professionalSummary.careerThemes,
-          ...extraction.professionalSummary.careerThemes,
-        ]),
-        leadershipSummary:
-          extraction.professionalSummary.leadershipSummary ??
-          profile.professionalSummary.leadershipSummary,
-        domainFocusSummary:
-          extraction.professionalSummary.domainFocusSummary ??
-          profile.professionalSummary.domainFocusSummary,
-        strengths: uniqueStrings([
-          ...profile.professionalSummary.strengths,
-          ...partitionedSkills.strengths,
-        ]),
-      },
-      skillGroups: {
-        coreSkills: uniqueStrings([
-          ...profile.skillGroups.coreSkills,
-          ...extraction.skillGroups.coreSkills,
-        ]),
-        tools: uniqueStrings([
-          ...profile.skillGroups.tools,
-          ...extraction.skillGroups.tools,
-        ]),
-        languagesAndFrameworks: uniqueStrings([
-          ...profile.skillGroups.languagesAndFrameworks,
-          ...extraction.skillGroups.languagesAndFrameworks,
-        ]),
-        softSkills: uniqueStrings([
-          ...profile.skillGroups.softSkills,
-          ...extraction.skillGroups.softSkills,
-        ]),
-        highlightedSkills: uniqueStrings([
-          ...profile.skillGroups.highlightedSkills,
-          ...extraction.skillGroups.highlightedSkills,
-        ]),
-      },
-      targetRoles: profileTargetRoles,
-      locations: profileLocations,
-      skills: mergedSkills.length > 0 ? mergedSkills : profile.skills,
-      experiences: mergeExperienceRecords(
-        profile.experiences,
-        extraction.experiences,
-      ),
-      education: mergeEducationRecords(profile.education, extraction.education),
-      certifications: mergeCertificationRecords(
-        profile.certifications,
-        extraction.certifications,
-      ),
-      links: mergeLinkRecords(profile.links, extraction.links),
-      projects: mergeProjectRecords(profile.projects, extraction.projects),
-      spokenLanguages: mergeLanguageRecords(
-        profile.spokenLanguages,
-        extraction.spokenLanguages,
-      ),
-      baseResume: {
-        ...profile.baseResume,
-        extractionStatus: "ready",
-        lastAnalyzedAt: new Date().toISOString(),
-        analysisProviderKind: extraction.analysisProviderKind,
-        analysisProviderLabel: extraction.analysisProviderLabel,
-        analysisWarnings: uniqueStrings(extraction.notes),
-      },
-    }),
-    searchPreferences: JobSearchPreferencesSchema.parse({
-      ...searchPreferences,
-      targetRoles:
-        extraction.targetRoles.length > 0
-          ? uniqueStrings(extraction.targetRoles)
-          : searchPreferences.targetRoles.length > 0
-            ? searchPreferences.targetRoles
-            : profileTargetRoles,
-      locations: preferenceLocations,
-      salaryCurrency:
-        extraction.salaryCurrency ?? searchPreferences.salaryCurrency,
-    }),
-  };
 }

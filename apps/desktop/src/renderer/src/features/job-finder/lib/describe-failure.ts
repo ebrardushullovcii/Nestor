@@ -99,8 +99,7 @@ export type FailureDescription = {
   sentence: string;
   /**
    * The complete user-visible copy: headline then sentence. Deliberately not
-   * called `message`, so it can never be mistaken for `Error.message` by a
-   * reader or by the guard in `user-copy.test.ts`.
+   * called `message`, so it can never be mistaken for `Error.message` by a reader.
    */
   userMessage: string;
   /**

@@ -26,7 +26,6 @@ function setup() {
     decryptString: (value) => value.toString(),
   });
   let url = "https://example.test/login",
-    allowed = true,
     profileEmail: string | null = null;
   const listeners = new Map<
     string,
@@ -56,7 +55,6 @@ function setup() {
   const manager = new BrowserPasswords(
     host,
     () => vault,
-    () => allowed,
     () => profileEmail,
   );
   manager.attach({
@@ -91,9 +89,6 @@ function setup() {
       frame.url = next;
     },
     host,
-    permit: (value: boolean) => {
-      allowed = value;
-    },
     profileEmail: (value: string | null) => {
       profileEmail = value;
     },
@@ -265,9 +260,8 @@ it("rechecks live tab origin after awaiting form inspection", async () => {
   expect(frame.send.mock.calls.length).toBe(0);
 });
 it("agent use requires one account and an existing-account login form without legacy sign-in gating", async () => {
-  const { manager, vault, capture, frame, permit, host } = setup();
+  const { manager, vault, capture, frame, host } = setup();
   vault.save(capture);
-  permit(false);
   frame.executeJavaScript.mockResolvedValue([
     { action: capture.action, login: false },
   ]);
@@ -330,14 +324,13 @@ it("never combines profile email with a named login, multiple accounts, registra
 });
 
 it("fills a model-selected account and password field among multiple saved logins without semantic login vetoes", async () => {
-  const { manager, vault, capture, frame, permit } = setup();
+  const { manager, vault, capture, frame } = setup();
   vault.save(capture);
   const chosen = vault.save({
     ...capture,
     username: "selected@example.test",
     password: "synthetic-selected-secret",
   });
-  permit(false);
   frame.executeJavaScript.mockResolvedValue([
     { action: capture.action, login: false },
   ]);

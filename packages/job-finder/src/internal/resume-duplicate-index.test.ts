@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { ResumeDraftBulletSchema } from "@nestor/contracts";
-import { createSeed } from "../profile-service.test-support";
+import { createSeed } from "../test-fixtures";
 import { seedResumeDraft } from "./resume-workspace-structure";
 import {
   areNearDuplicateResumeLines,

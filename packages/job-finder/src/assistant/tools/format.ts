@@ -19,7 +19,6 @@ export const JOB_ROUTE = (jobId: string) =>
   `/job-finder/discovery?jobId=${encodeURIComponent(jobId)}`;
 export const SHORTLIST_ROUTE = (jobId: string) =>
   `/job-finder/review-queue?jobId=${encodeURIComponent(jobId)}`;
-export const RESUME_ROUTE = SHORTLIST_ROUTE;
 export const APPLICATION_ROUTE = (recordId: string) =>
   `/job-finder/applications?applicationRecordId=${encodeURIComponent(recordId)}`;
 
