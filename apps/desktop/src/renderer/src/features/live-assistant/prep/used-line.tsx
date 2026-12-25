@@ -22,7 +22,7 @@ function AddMissing({ parts }: { parts: (ReactElement | false)[] }) {
   if (!missing.length) return null;
   const last = missing.length - 1;
   return (
-    <span className="px-1 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft">
+    <span className="px-1 text-(length:--text-small) leading-5 text-foreground-soft">
       Add{" "}
       {missing.map((part, i) => (
         <Fragment key={part.key}>
@@ -34,6 +34,8 @@ function AddMissing({ parts }: { parts: (ReactElement | false)[] }) {
   );
 }
 
+/** Taller than its words, without moving the line. */
+const EASY_TO_HIT = "py-1.5";
 const PROJECTS = "/job-finder/profile?section=background&focus=projects";
 
 /** The line above the prep chat. */
@@ -67,7 +69,11 @@ export function UsedLine(props: ChipProps) {
           <AddMissing
             parts={[
               facts?.cv === null && (
-                <TextLink key="cv" onClick={() => openSettings("cv")}>
+                <TextLink
+                  key="cv"
+                  className={EASY_TO_HIT}
+                  onClick={() => openSettings("cv")}
+                >
                   your CV
                 </TextLink>
               ),
@@ -76,7 +82,7 @@ export function UsedLine(props: ChipProps) {
                   key="projects"
                   content="Answers can use them, also when they aren’t in your CV."
                 >
-                  <TextLink asChild>
+                  <TextLink asChild className={EASY_TO_HIT}>
                     <Link to={PROJECTS}>your projects</Link>
                   </TextLink>
                 </HintTip>
@@ -86,7 +92,11 @@ export function UsedLine(props: ChipProps) {
                   key="example"
                   content="Stories from your work that answers can use."
                 >
-                  <TextLink ref={button} onClick={() => show(true)}>
+                  <TextLink
+                    ref={button}
+                    className={EASY_TO_HIT}
+                    onClick={() => show(true)}
+                  >
                     an example
                   </TextLink>
                 </HintTip>
