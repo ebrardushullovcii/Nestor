@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { describe, expect, it } from "vitest";
 import {
   createAiProviderSettingsStore,
@@ -5,6 +9,7 @@ import {
   createJobSitesStore,
   openJobStore,
 } from "./job-store";
+import { resetJobStore } from "./reset";
 
 const DAY_MS = 86_400_000;
 
@@ -642,6 +647,97 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
       });
     } finally {
       explicit.close();
+    }
+  });
+
+  it("tracks ai_usage summary cache in O(1) across inserts, updates, deletes, resets, external writes, and 20k rows", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-ai-usage-rev-"));
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const store = openJobStore(dbPath);
+    const other = openJobStore(dbPath);
+    try {
+      const usage = createAiUsageStore(store);
+      const otherUsage = createAiUsageStore(other);
+      const nowMs = new Date(2026, 11, 20, 12, 0, 0).getTime();
+
+      store.transaction(() => {
+        const insert = store.sql(
+          `INSERT INTO ai_usage (
+             request_id, attempt, created_at, purpose, provider, model,
+             input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
+             estimated_cost_usd, site_id, status
+           ) VALUES (?, 1, ?, 'fit_batch', 'opencode_go', 'muse-ember-1.1', 1000, 500, 100, 20, 0.001, ?, 'ok')`,
+        );
+        for (let i = 1; i <= 20_000; i++) {
+          insert.run(`bulk-${i}`, nowMs - ((i % 25) + 1) * DAY_MS, (i % 20) + 1);
+        }
+      });
+
+      const initial = usage.summary({ windowDays: 30, nowMs });
+      expect(initial.last30d.calls).toBe(20_000);
+
+      // Warm cache hits read the 1-row revision trigger table + pragma_data_version (O(1)).
+      const warmStart = performance.now();
+      for (let i = 0; i < 20; i++) {
+        const hit = usage.summary({ windowDays: 30, nowMs: nowMs + i });
+        expect(hit.last30d.calls).toBe(20_000);
+      }
+      const avgWarmMs = (performance.now() - warmStart) / 20;
+      expect(avgWarmMs).toBeLessThan(2);
+
+      // Same-connection INSERT invalidates immediately.
+      usage.record({
+        requestId: "fresh-insert",
+        attempt: 1,
+        createdAt: nowMs - 1_000,
+        purpose: "search",
+        provider: "opencode_go",
+        model: "muse-ember-1.1",
+        inputTokens: 500,
+        cachedInputTokens: 0,
+        outputTokens: 50,
+        reasoningTokens: 0,
+        estimatedCostUsd: 0.01,
+        status: "ok",
+      });
+      expect(usage.summary({ windowDays: 30, nowMs }).last30d.calls).toBe(20_001);
+
+      // Same-connection UPDATE invalidates immediately.
+      store
+        .sql("UPDATE ai_usage SET estimated_cost_usd = 1.0 WHERE request_id = 'fresh-insert'")
+        .run();
+      expect(
+        usage.summary({ windowDays: 30, nowMs }).today.estimatedCostUsd,
+      ).toBeCloseTo(1.0, 6);
+
+      // Same-connection DELETE invalidates immediately.
+      store.sql("DELETE FROM ai_usage WHERE request_id = 'fresh-insert'").run();
+      expect(usage.summary({ windowDays: 30, nowMs }).last30d.calls).toBe(20_000);
+
+      // External-connection commit invalidates via pragma_data_version.
+      otherUsage.record({
+        requestId: "external-insert",
+        attempt: 1,
+        createdAt: nowMs - 500,
+        purpose: "apply",
+        provider: "opencode_go",
+        model: "muse-ember-1.1",
+        inputTokens: 100,
+        cachedInputTokens: 0,
+        outputTokens: 10,
+        reasoningTokens: 0,
+        estimatedCostUsd: 0.02,
+        status: "ok",
+      });
+      expect(usage.summary({ windowDays: 30, nowMs }).last30d.calls).toBe(20_001);
+
+      // Reset clears table and reinstalls temp revision triggers cleanly.
+      resetJobStore(store);
+      expect(usage.summary({ windowDays: 30, nowMs }).last30d.calls).toBe(0);
+    } finally {
+      other.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

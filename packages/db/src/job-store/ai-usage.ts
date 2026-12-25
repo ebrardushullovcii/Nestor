@@ -244,9 +244,7 @@ type CombinedBreakdownRow = {
 };
 
 interface CachedAiUsageSummary {
-  maxId: number;
-  rowCount: number;
-  dataVersion: number;
+  revision: string;
   todayStartMs: number;
   computedAtMs: number;
   validUntilMs: number;
@@ -257,6 +255,40 @@ const summaryCaches = new WeakMap<
   JobStore["sql"],
   Map<number, CachedAiUsageSummary>
 >();
+const aiUsageRevisionEpochs = new WeakMap<JobStore["sql"], number>();
+let nextAiUsageRevisionEpoch = 1;
+
+function aiUsageRevision(store: JobStore): string {
+  const { sql, db } = store;
+  if (
+    !sql(
+      "SELECT 1 FROM sqlite_temp_master WHERE type='trigger' AND name='ai_usage_rev_delete'",
+    ).get()
+  ) {
+    db.exec(`
+      CREATE TEMP TABLE IF NOT EXISTS ai_usage_revision (revision INTEGER NOT NULL);
+      DELETE FROM temp.ai_usage_revision;
+      INSERT INTO temp.ai_usage_revision VALUES (total_changes() + 1);
+
+      DROP TRIGGER IF EXISTS temp.ai_usage_rev_insert;
+      DROP TRIGGER IF EXISTS temp.ai_usage_rev_update;
+      DROP TRIGGER IF EXISTS temp.ai_usage_rev_delete;
+      CREATE TEMP TRIGGER ai_usage_rev_insert AFTER INSERT ON main.ai_usage
+        BEGIN UPDATE ai_usage_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER ai_usage_rev_update AFTER UPDATE ON main.ai_usage
+        BEGIN UPDATE ai_usage_revision SET revision = total_changes() + 1; END;
+      CREATE TEMP TRIGGER ai_usage_rev_delete AFTER DELETE ON main.ai_usage
+        BEGIN UPDATE ai_usage_revision SET revision = total_changes() + 1; END;
+    `);
+    aiUsageRevisionEpochs.set(sql, nextAiUsageRevisionEpoch++);
+  }
+  const row = sql(
+    `SELECT r.revision || ':' || d.data_version AS version
+     FROM temp.ai_usage_revision r, pragma_data_version d`,
+  ).get() as { version: string } | undefined;
+  const epoch = aiUsageRevisionEpochs.get(sql) ?? 0;
+  return `${epoch}:${row?.version ?? ""}`;
+}
 
 function cloneAiUsageSummary(
   summary: AiUsageSummary,
@@ -709,15 +741,7 @@ export function createAiUsageStore(store: JobStore) {
       });
       const nowMs = options.nowMs ?? Date.now();
       const todayStartMs = startOfLocalDayMs(nowMs);
-      const stateRow = sql(
-        `SELECT COALESCE(MAX(id), 0) AS maxId, COUNT(*) AS rowCount, data_version AS dataVersion
-         FROM ai_usage, pragma_data_version`,
-      ).get() as
-        | { maxId: number; rowCount: number; dataVersion: number }
-        | undefined;
-      const maxId = Number(stateRow?.maxId ?? 0);
-      const rowCount = Number(stateRow?.rowCount ?? 0);
-      const dataVersion = Number(stateRow?.dataVersion ?? 0);
+      const revision = aiUsageRevision(store);
 
       let byWindow = summaryCaches.get(sql);
       if (!byWindow) {
@@ -727,9 +751,7 @@ export function createAiUsageStore(store: JobStore) {
       const cached = byWindow.get(windowDays);
       if (
         cached &&
-        cached.maxId === maxId &&
-        cached.rowCount === rowCount &&
-        cached.dataVersion === dataVersion &&
+        cached.revision === revision &&
         cached.todayStartMs === todayStartMs &&
         nowMs >= cached.computedAtMs &&
         nowMs <= cached.validUntilMs
@@ -793,9 +815,7 @@ export function createAiUsageStore(store: JobStore) {
         bySite,
       };
       byWindow.set(windowDays, {
-        maxId,
-        rowCount,
-        dataVersion,
+        revision,
         todayStartMs,
         computedAtMs: nowMs,
         validUntilMs,
