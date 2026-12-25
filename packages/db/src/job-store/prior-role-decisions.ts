@@ -21,6 +21,7 @@ import {
   samePostingForEmployers,
   strictEmployerKey,
 } from "./employer-needs-you";
+import { isSpecificApplyUrl, normalizeUrl } from "./found-jobs";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
 import { extractObservedApplicationTargetUrls } from "./observed-apply-urls";
@@ -71,10 +72,16 @@ export function createPriorRoleDecisions(store: JobStore) {
   const { sql } = store;
 
   /** Every answered question kept to its roles, newest first. */
-  function oneRoleAnswers(): OneRoleRow[] {
+  function oneRoleAnswers(includeApplicationDetails = true): OneRoleRow[] {
+    const detailColumns = includeApplicationDetails
+      ? "a.submission_outcome_json, d.execution_json, d.review_json,"
+      : "NULL AS submission_outcome_json, NULL AS execution_json, NULL AS review_json,";
+    const detailJoin = includeApplicationDetails
+      ? "LEFT JOIN application_details d ON d.application_id = a.id"
+      : "";
     return sql(
       `SELECT t.id AS task_id, n.application_id, j.company, j.title, j.url, j.apply_url,
-         a.submission_outcome_json, d.execution_json, d.review_json,
+         ${detailColumns}
          t.answer_key, t.prompt_key, COALESCE(t.fact_key, '') AS fact_key,
          t.input, COALESCE(t.multiple, 0) AS multiple, t.resolved_at,
          ${EFFECTIVE_ANSWER} AS answer, t.answer AS given, e.updated_at AS edited_at,
@@ -84,7 +91,7 @@ export function createPriorRoleDecisions(store: JobStore) {
          COALESCE(json_extract(n.question_context_json, '$.options'), t.options_json) AS options_json
        FROM needs_you t JOIN application_needs_you n ON n.task_id = t.id
        JOIN applications a ON a.id = n.application_id JOIN jobs j ON j.id = a.job_id
-       LEFT JOIN application_details d ON d.application_id = a.id
+       ${detailJoin}
        ${EMPLOYER_ANSWER_EDIT_JOIN}
        WHERE t.kind = 'question' AND t.input <> 'file'
          AND NOT EXISTS (SELECT 1 FROM forgotten_form_answer_sources w WHERE w.task_id=t.id)
@@ -101,14 +108,68 @@ export function createPriorRoleDecisions(store: JobStore) {
     ).all(STEP_PRESSED_ANSWER, UPLOAD_ATTACHED_ANSWER) as OneRoleRow[];
   }
 
-  const sameChoices = (a: string, b: string) => {
-    const left = JSON.parse(a) as string[];
-    const right = JSON.parse(b) as string[];
-    return (
-      left.length >= EMPLOYER_CHOICES_MIN &&
-      left.length === right.length &&
-      left.every((option, index) => option === right[index])
-    );
+  type TargetUrlFingerprint = {
+    host: string;
+    literalSegments: string[];
+  };
+
+  const buildTargetFingerprints = (
+    urls: readonly (string | null | undefined)[],
+  ): TargetUrlFingerprint[] => {
+    const seen = new Set<string>();
+    const result: TargetUrlFingerprint[] = [];
+    for (const raw of urls) {
+      const trimmed = raw?.trim();
+      if (!trimmed || !isSpecificApplyUrl(trimmed)) continue;
+      const norm = normalizeUrl(trimmed);
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      const qIdx = norm.indexOf("?");
+      const hIdx = norm.indexOf("#");
+      const end =
+        qIdx >= 0 && hIdx >= 0
+          ? Math.min(qIdx, hIdx)
+          : qIdx >= 0
+            ? qIdx
+            : hIdx >= 0
+              ? hIdx
+              : norm.length;
+      const hostAndPath = norm.slice(0, end);
+      const slash = hostAndPath.indexOf("/");
+      const host = (slash >= 0 ? hostAndPath.slice(0, slash) : hostAndPath).toLowerCase();
+      if (!host) continue;
+      const pathPart = slash >= 0 ? hostAndPath.slice(slash + 1) : "";
+      const literalSegments = pathPart
+        .split("/")
+        .filter((seg) => seg.length > 0 && !seg.includes("%"))
+        .map((seg) => seg.toLowerCase());
+      result.push({ host, literalSegments });
+    }
+    return result;
+  };
+
+  const mayContainTargetUrl = (
+    raw: string | null,
+    fingerprints: readonly TargetUrlFingerprint[],
+  ): boolean => {
+    if (!raw || fingerprints.length === 0) return false;
+    if (raw.includes("\\u")) return true;
+    const lower = raw.toLowerCase();
+    const hasPercent = lower.includes("%");
+    for (const fp of fingerprints) {
+      if (fp.host.includes("xn--")) return true;
+      if (!lower.includes(fp.host)) continue;
+      if (hasPercent) return true;
+      let allMatch = true;
+      for (const seg of fp.literalSegments) {
+        if (!lower.includes(seg)) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) return true;
+    }
+    return false;
   };
 
   return {
@@ -146,6 +207,7 @@ export function createPriorRoleDecisions(store: JobStore) {
         }),
       ];
       if (!strictKey && !urls.filter(Boolean).length) return [];
+      const targetFingerprints = buildTargetFingerprints(urls);
       const own = new Set(
         (
           sql(`SELECT task_id FROM application_needs_you WHERE application_id = ?`).all(
@@ -155,26 +217,44 @@ export function createPriorRoleDecisions(store: JobStore) {
       );
       const seen = new Set<string>();
       const targetStrictKeys = new Set(strictKey ? [strictKey] : []);
-      return oneRoleAnswers()
+      const companyKeyCache = new Map<string, string | null>();
+      const getStrictKey = (company: string): string | null => {
+        if (companyKeyCache.has(company)) return companyKeyCache.get(company)!;
+        const computed = strictEmployerKey(company);
+        companyKeyCache.set(company, computed);
+        return computed;
+      };
+      return oneRoleAnswers(true)
         .filter((answer) => {
           if (own.has(answer.task_id)) return false;
-          const key = strictEmployerKey(answer.company);
-          const answerUrls = [
-            answer.apply_url,
-            answer.url,
-            ...extractObservedApplicationTargetUrls({
-              executionJson: answer.execution_json,
-              reviewJson: answer.review_json,
-              outcomeJson: answer.submission_outcome_json,
-            }),
-          ];
+          const key = getStrictKey(answer.company);
+          const needObservedUrls =
+            mayContainTargetUrl(answer.execution_json, targetFingerprints) ||
+            mayContainTargetUrl(answer.review_json, targetFingerprints) ||
+            mayContainTargetUrl(answer.submission_outcome_json, targetFingerprints);
+          const answerUrls = needObservedUrls
+            ? [
+                answer.apply_url,
+                answer.url,
+                ...extractObservedApplicationTargetUrls({
+                  executionJson: answer.execution_json,
+                  reviewJson: answer.review_json,
+                  outcomeJson: answer.submission_outcome_json,
+                }),
+              ]
+            : [answer.apply_url, answer.url];
           // A shared form shows the same posting only for one employer: an
           // agency or regional intake never carries another company's
           // decision here.
-          const samePostingUrl = samePostingForEmployers(
-            { urls: answerUrls, strictKeys: [key] },
-            { urls, strictKeys: [strictKey] },
-          );
+          const samePostingUrl =
+            targetFingerprints.length > 0 &&
+            (needObservedUrls ||
+              mayContainTargetUrl(answer.apply_url, targetFingerprints) ||
+              mayContainTargetUrl(answer.url, targetFingerprints)) &&
+            samePostingForEmployers(
+              { urls: answerUrls, strictKeys: [key] },
+              { urls, strictKeys: [strictKey] },
+            );
           if (!samePostingUrl && (!strictKey || key !== strictKey)) return false;
           const role = JSON.stringify([answer.task_id, answer.company, answer.title]);
           if (seen.has(role)) return false;
@@ -216,33 +296,144 @@ export function createPriorRoleDecisions(store: JobStore) {
       const result = new Map<number, NeedsYouPriorDecision[]>();
       const questions = targets.filter((target) => target.input !== "file");
       if (!questions.length) return result;
-      const answers = oneRoleAnswers();
+      const answers = oneRoleAnswers(false);
       if (!answers.length) return result;
-      for (const target of questions) {
-        const employers = new Set(
-          target.fields.flatMap((field) => strictEmployerKey(field.company) ?? []),
+
+      type IndexedAnswer = {
+        index: number;
+        row: OneRoleRow;
+        parsedOptions: string[];
+      };
+
+      const optionsCache = new Map<
+        string,
+        { parsed: string[]; canonical: string | null }
+      >();
+      const parseOptions = (raw: string) => {
+        const cached = optionsCache.get(raw);
+        if (cached) return cached;
+        const parsed = JSON.parse(raw) as string[];
+        const entry = {
+          parsed,
+          canonical:
+            parsed.length >= EMPLOYER_CHOICES_MIN
+              ? JSON.stringify(parsed)
+              : null,
+        };
+        optionsCache.set(raw, entry);
+        return entry;
+      };
+
+      const companyKeyCache = new Map<string, string | null>();
+      const getStrictKey = (company: string): string | null => {
+        if (companyKeyCache.has(company)) return companyKeyCache.get(company)!;
+        const computed = strictEmployerKey(company);
+        companyKeyCache.set(company, computed);
+        return computed;
+      };
+
+      const byAnswerKey = new Map<string, IndexedAnswer[]>();
+      const byPromptKey = new Map<string, IndexedAnswer[]>();
+      const byFactKey = new Map<string, IndexedAnswer[]>();
+      const byEmployerChoices = new Map<string, IndexedAnswer[]>();
+      const pushTo = (
+        map: Map<string, IndexedAnswer[]>,
+        key: string,
+        item: IndexedAnswer,
+      ) => {
+        const list = map.get(key);
+        if (list) list.push(item);
+        else map.set(key, [item]);
+      };
+
+      for (let index = 0; index < answers.length; index += 1) {
+        const row = answers[index]!;
+        const { parsed: parsedOptions, canonical } = parseOptions(
+          row.options_json,
         );
-        const choices = new Set([
-          target.options_json,
-          ...target.fields.flatMap((field) => field.options_json ?? []),
-        ]);
+        const item: IndexedAnswer = { index, row, parsedOptions };
+        pushTo(byAnswerKey, row.answer_key, item);
+        if (row.prompt_key) pushTo(byPromptKey, row.prompt_key, item);
+        if (row.fact_key) pushTo(byFactKey, row.fact_key, item);
+        if (canonical !== null) {
+          const employerKey = getStrictKey(row.company);
+          if (employerKey) {
+            pushTo(
+              byEmployerChoices,
+              `${row.input}\0${row.multiple}\0${employerKey}\0${canonical}`,
+              item,
+            );
+          }
+        }
+      }
+
+      const matchRank: Record<NeedsYouPriorDecision["match"], number> = {
+        same_question: 3,
+        same_fact: 2,
+        same_employer_choices: 1,
+      };
+
+      for (const target of questions) {
+        const matched = new Map<
+          number,
+          { item: IndexedAnswer; match: NeedsYouPriorDecision["match"] }
+        >();
+        const recordMatches = (
+          items: readonly IndexedAnswer[] | undefined,
+          match: NeedsYouPriorDecision["match"],
+        ) => {
+          if (!items) return;
+          const rank = matchRank[match];
+          for (const item of items) {
+            const existing = matched.get(item.index);
+            if (!existing || rank > matchRank[existing.match]) {
+              matched.set(item.index, { item, match });
+            }
+          }
+        };
+
+        recordMatches(byAnswerKey.get(target.answer_key), "same_question");
+        if (target.prompt_key) {
+          recordMatches(byPromptKey.get(target.prompt_key), "same_question");
+        }
+        if (target.fact_key) {
+          recordMatches(byFactKey.get(target.fact_key), "same_fact");
+        }
+
+        const employers = new Set<string>();
+        for (const field of target.fields) {
+          const key = getStrictKey(field.company);
+          if (key) employers.add(key);
+        }
+        if (employers.size > 0) {
+          const canonicalChoices = new Set<string>();
+          const addChoice = (raw: string | null | undefined) => {
+            if (!raw) return;
+            const { canonical } = parseOptions(raw);
+            if (canonical !== null) canonicalChoices.add(canonical);
+          };
+          addChoice(target.options_json);
+          for (const field of target.fields) addChoice(field.options_json);
+          const multiple = target.multiple ?? 0;
+          for (const employerKey of employers) {
+            for (const canonical of canonicalChoices) {
+              recordMatches(
+                byEmployerChoices.get(
+                  `${target.input}\0${multiple}\0${employerKey}\0${canonical}`,
+                ),
+                "same_employer_choices",
+              );
+            }
+          }
+        }
+
+        if (matched.size === 0) continue;
+        const ordered = [...matched.values()].sort(
+          (left, right) => left.item.index - right.item.index,
+        );
         const byTask = new Map<number, NeedsYouPriorDecision>();
-        for (const answer of answers) {
-          const match =
-            answer.answer_key === target.answer_key ||
-            (!!answer.prompt_key && answer.prompt_key === target.prompt_key)
-              ? "same_question"
-              : answer.fact_key && answer.fact_key === target.fact_key
-                ? "same_fact"
-                : answer.input === target.input &&
-                    answer.multiple === (target.multiple ?? 0) &&
-                    employers.has(strictEmployerKey(answer.company) ?? "") &&
-                    [...choices].some((options) =>
-                      sameChoices(answer.options_json, options),
-                    )
-                  ? "same_employer_choices"
-                  : null;
-          if (!match) continue;
+        for (const { item, match } of ordered) {
+          const answer = item.row;
           const role = {
             applicationId: answer.application_id,
             company: answer.company,
@@ -250,7 +441,11 @@ export function createPriorRoleDecisions(store: JobStore) {
           };
           const existing = byTask.get(answer.task_id);
           if (existing) {
-            if (!existing.roles.some((r) => r.applicationId === role.applicationId))
+            if (
+              !existing.roles.some(
+                (r) => r.applicationId === role.applicationId,
+              )
+            )
               existing.roles.push(role);
             continue;
           }
@@ -261,7 +456,7 @@ export function createPriorRoleDecisions(store: JobStore) {
             roles: [role],
             prompt: answer.prompt,
             answer: answer.answer,
-            options: JSON.parse(answer.options_json) as string[],
+            options: [...item.parsedOptions],
             resolvedAt: toIso(answer.resolved_at),
           });
         }
