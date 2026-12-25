@@ -155,4 +155,30 @@ describe("contracts profile copilot schemas", () => {
     expect(ProfileIdentityPatchFieldsSchema.safeParse({}).success).toBe(false);
     expect(ProfileCoreListPatchFieldsSchema.safeParse({}).success).toBe(false);
   });
+
+  test("keeps omitted search-preference fields out of partial patches", () => {
+    const patchGroup = ProfileCopilotPatchGroupSchema.parse({
+      id: "profile_patch_group_approval_mode",
+      summary: "Update approval mode",
+      applyMode: "needs_review",
+      operations: [
+        {
+          operation: "replace_search_preferences_fields",
+          value: {
+            approvalMode: "full_auto",
+          },
+        },
+      ],
+      createdAt: "2026-04-15T11:00:00.000Z",
+    });
+
+    const operation = patchGroup.operations[0];
+    expect(operation).toEqual({
+      operation: "replace_search_preferences_fields",
+      value: { approvalMode: "full_auto" },
+    });
+    if (operation?.operation === "replace_search_preferences_fields") {
+      expect(operation.value).toEqual({ approvalMode: "full_auto" });
+    }
+  });
 });

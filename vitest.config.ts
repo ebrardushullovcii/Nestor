@@ -188,6 +188,7 @@ export default defineConfig({
               test: {
                 name: "contracts",
                 include: [contractsTestGlob],
+                exclude: defaultExclude,
                 isolate: false,
                 poolOptions: {
                   forks: {
@@ -202,7 +203,7 @@ export default defineConfig({
               test: {
                 name: "workspace",
                 include: ["**/*.test.{ts,tsx,mts,cts}"],
-                exclude: [contractsTestGlob],
+                exclude: [...defaultExclude, contractsTestGlob],
               },
             },
           ],

@@ -218,64 +218,88 @@ describe("contracts source-debug schemas", () => {
   });
 
   test("rejects impossible validated source-instruction lifecycle states", () => {
-    expect(() =>
-      SourceInstructionArtifactSchema.parse({
-        id: "source_instruction_invalid",
-        targetId: "target_1",
-        status: "validated",
-        createdAt: "2026-03-20T10:01:00.000Z",
-        updatedAt: "2026-03-20T10:02:00.000Z",
-        acceptedAt: null,
-        basedOnRunId: "source_debug_run_1",
-        basedOnAttemptIds: ["source_debug_attempt_1"],
-        notes: null,
-        navigationGuidance: ["Use the jobs route first."],
-        searchGuidance: [],
-        detailGuidance: [],
-        applyGuidance: [],
-        warnings: [],
-        intelligence: {
-          provider: null,
-          collection: {
-            preferredMethod: "listing_route",
-            rankedMethods: ["listing_route"],
-            startingRoutes: [],
-            searchRouteTemplates: [],
-            detailRoutePatterns: [],
-            listingMarkers: [],
-          },
-          apply: {
-            applyPath: "unknown",
-            authMarkers: [],
-            consentMarkers: [],
-            questionSurfaceHints: [],
-            resumeUploadHints: [],
-          },
-          reliability: {
-            selectorFingerprints: [],
-            stableControlNames: [],
-            failureFingerprints: [],
-            verifiedAt: null,
-            freshnessNotes: [],
-          },
-          overrides: {
-            forceMethod: null,
-            deniedRoutePatterns: [],
-            extraStartingRoutes: [],
-          },
+    const validArtifact = {
+      id: "source_instruction_valid",
+      targetId: "target_1",
+      status: "validated" as const,
+      createdAt: "2026-03-20T10:01:00.000Z",
+      updatedAt: "2026-03-20T10:02:00.000Z",
+      acceptedAt: "2026-03-20T10:02:00.000Z",
+      basedOnRunId: "source_debug_run_1",
+      basedOnAttemptIds: ["source_debug_attempt_1"],
+      notes: null,
+      navigationGuidance: ["Use the jobs route first."],
+      searchGuidance: [],
+      detailGuidance: [],
+      applyGuidance: [],
+      warnings: [],
+      intelligence: {
+        provider: null,
+        collection: {
+          preferredMethod: "listing_route" as const,
+          rankedMethods: ["listing_route" as const],
+          startingRoutes: [],
+          searchRouteTemplates: [],
+          detailRoutePatterns: [],
+          listingMarkers: [],
         },
-        versionInfo: sourceDebugVersionInfo,
-        verification: {
-          id: "source_instruction_verification_invalid",
-          replayRunId: null,
+        apply: {
+          applyPath: "unknown" as const,
+          authMarkers: [],
+          consentMarkers: [],
+          questionSurfaceHints: [],
+          resumeUploadHints: [],
+        },
+        reliability: {
+          selectorFingerprints: [],
+          stableControlNames: [],
+          failureFingerprints: [],
           verifiedAt: null,
-          outcome: "unverified",
-          proofSummary: null,
-          reason: null,
-          versionInfo: sourceDebugVersionInfo,
+          freshnessNotes: [],
         },
-      }),
-    ).toThrow();
+        overrides: {
+          forceMethod: null,
+          deniedRoutePatterns: [],
+          extraStartingRoutes: [],
+        },
+      },
+      versionInfo: sourceDebugVersionInfo,
+      verification: {
+        id: "source_instruction_verification_valid",
+        replayRunId: "source_debug_run_1",
+        verifiedAt: "2026-03-20T10:02:00.000Z",
+        outcome: "passed" as const,
+        proofSummary: "Replay verification reached jobs again.",
+        reason: null,
+        versionInfo: sourceDebugVersionInfo,
+      },
+    };
+
+    expect(SourceInstructionArtifactSchema.safeParse(validArtifact).success).toBe(
+      true,
+    );
+
+    const invalid = SourceInstructionArtifactSchema.safeParse({
+      ...validArtifact,
+      id: "source_instruction_invalid",
+      acceptedAt: null,
+      verification: {
+        id: "source_instruction_verification_invalid",
+        replayRunId: null,
+        verifiedAt: null,
+        outcome: "unverified",
+        proofSummary: null,
+        reason: null,
+        versionInfo: sourceDebugVersionInfo,
+      },
+    });
+    expect(invalid.success).toBe(false);
+    if (!invalid.success) {
+      expect(invalid.error.issues.map((issue) => issue.path)).toEqual([
+        ["acceptedAt"],
+        ["verification"],
+      ]);
+    }
   });
 
   test("rejects impossible source-debug run lifecycle states", () => {
