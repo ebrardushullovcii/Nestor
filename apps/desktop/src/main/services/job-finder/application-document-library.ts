@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ApplicationDocumentListResultSchema,
@@ -494,6 +494,7 @@ function safeFileSegment(value: string) {
 }
 
 export class ApplicationDocumentLibrary {
+  private cachedIndex: { key: string; index: ApplicationDocumentIndex } | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -568,7 +569,7 @@ export class ApplicationDocumentLibrary {
       .sort((left, right) =>
         (right.approvedAt ?? "").localeCompare(left.approvedAt ?? ""),
       );
-    return latestEdit ?? own ?? jobLetter ?? approved[0] ?? null;
+    return structuredClone(latestEdit ?? own ?? jobLetter ?? approved[0] ?? null);
   }
 
   /** The job's own letter from Shortlisted: its latest saved revision. */
@@ -757,7 +758,7 @@ export class ApplicationDocumentLibrary {
             "This document belongs to another application.",
           );
         }
-        return latest;
+        return structuredClone(latest);
       }
       if (input.documentId) {
         if (!latest || latest.revision !== input.expectedRevision) {
@@ -860,7 +861,7 @@ export class ApplicationDocumentLibrary {
       const index = await this.readIndex();
       const document = this.getCurrent(index, documentId, expectedRevision);
       if (document.status !== "proposed") {
-        return document;
+        return structuredClone(document);
       }
       return this.storeApproved(index, document);
     });
@@ -976,7 +977,7 @@ export class ApplicationDocumentLibrary {
         "Approve this exact revision before exporting it.",
       );
     }
-    return document;
+    return structuredClone(document);
   }
 
   recordExport(documentId: string, expectedRevision: number) {
@@ -1040,18 +1041,27 @@ export class ApplicationDocumentLibrary {
   }
 
   private async readIndex(): Promise<ApplicationDocumentIndex> {
-    await mkdir(this.rootDirectory, { recursive: true, mode: 0o700 });
     const indexPath = path.join(this.rootDirectory, "index.json");
-    const raw = await readFile(indexPath, "utf8").catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return null;
-        throw error;
-      },
-    );
+    const missing = (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      this.cachedIndex = null;
+      return null;
+    };
+    const info = await stat(indexPath, { bigint: true }).catch(missing);
+    if (!info) return { version: 1, revisions: [] };
+    const key = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+    if (this.cachedIndex?.key === key) {
+      // Writers append or replace whole revisions, never edit them in place.
+      return { version: 1, revisions: [...this.cachedIndex.index.revisions] };
+    }
+    const raw = await readFile(indexPath, "utf8").catch(missing);
     if (raw === null) return { version: 1, revisions: [] };
     try {
-      return parseIndex(JSON.parse(raw));
+      const index = parseIndex(JSON.parse(raw));
+      this.cachedIndex = { key, index };
+      return { version: 1, revisions: [...index.revisions] };
     } catch {
+      this.cachedIndex = null;
       throw new ApplicationDocumentLibraryError(
         "The application document index is invalid.",
       );
@@ -1060,6 +1070,7 @@ export class ApplicationDocumentLibrary {
 
   private async writeIndex(index: ApplicationDocumentIndex) {
     const parsed = parseIndex(index);
+    await mkdir(this.rootDirectory, { recursive: true, mode: 0o700 });
     const temporaryPath = path.join(
       this.rootDirectory,
       `index.${randomUUID()}.tmp`,
@@ -1070,6 +1081,8 @@ export class ApplicationDocumentLibrary {
         mode: 0o600,
       });
       await rename(temporaryPath, path.join(this.rootDirectory, "index.json"));
+      // A post-rename stat could already belong to another writer's file.
+      this.cachedIndex = null;
     } catch (error) {
       await rm(temporaryPath, { force: true }).catch(() => undefined);
       throw error;

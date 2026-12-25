@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,6 +59,59 @@ describe("ApplicationDocumentLibrary", () => {
     });
     return { profile: state.profile, job, applicationRecord, question };
   }
+
+  it("reads outside edits, rejects invalid data and recovers after deletion", async () => {
+    const { job } = createGrounding();
+    const root = path.join(temporaryDirectory, "documents");
+    const file = path.join(root, "index.json");
+    const read = () => library.getJobCoverLetter(job.id);
+    expect(await read()).toBeNull();
+    await expect(stat(root)).rejects.toMatchObject({ code: "ENOENT" });
+    await library.saveJobCoverLetter({ job, text: "First version" });
+    expect((await read())?.text).toBe("First version");
+    const original = await readFile(file, "utf8");
+    // Different byte lengths keep this independent of timestamp granularity.
+    await writeFile(
+      file,
+      original.replace("First version", "Longer outside version"),
+    );
+    expect((await read())?.text).toBe("Longer outside version");
+    await writeFile(file, "{");
+    await expect(read()).rejects.toThrow("index is invalid");
+    await writeFile(file, original);
+    expect((await read())?.text).toBe("First version");
+    await rm(file);
+    expect(await read()).toBeNull();
+    await library.saveJobCoverLetter({ job, text: "Recreated" });
+    expect(await read()).toMatchObject({ text: "Recreated", revision: 1 });
+  });
+
+  it("keeps cached revisions private across reads, repeated approvals and writes", async () => {
+    const grounding = createGrounding();
+    const input = {
+      kind: "cover_letter" as const,
+      grounding,
+      createDocumentId: "application_document_cached",
+      writtenContent: "Exact wording",
+    };
+    const draft = await library.propose(input);
+    (await library.propose(input)).job.title = "Outside edit";
+    const approved = await library.approve(draft.id, 1);
+    expect(approved.job.title).toBe(draft.job.title);
+    const read = () => library.getApproved(draft.id, 1);
+    (await read()).job.title = "Modified";
+    (await library.approve(draft.id, 1)).content = "Modified";
+    const latest = await library.getLatestApprovedCoverLetter(grounding.job.id);
+    latest!.evidence.length = 0;
+    const result = await library.list({
+      jobId: grounding.job.id,
+      applicationRecordId: grounding.applicationRecord.id,
+    });
+    result.documents[0]!.job.company = "Modified";
+    expect(await read()).toEqual(approved);
+    await library.recordExport(draft.id, 1);
+    expect((await read()).status).toBe("exported");
+  });
 
   it("selects the latest approved letter for this application, including after a new proposal", async () => {
     const grounding = createGrounding();
