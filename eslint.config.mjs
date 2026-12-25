@@ -77,7 +77,7 @@ export default tseslint.config(
     files: ['**/*.{js,mjs,cjs}']
   })),
   {
-    files: ['apps/desktop/scripts/**', 'scripts/**'],
+    files: ['apps/desktop/scripts/**', 'scripts/**', 'packages/ai-evals/scripts/**/*.mjs'],
     languageOptions: {
       globals: {
         ...globals.node,

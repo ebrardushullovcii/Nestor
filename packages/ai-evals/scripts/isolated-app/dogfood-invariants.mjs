@@ -1058,10 +1058,10 @@ export function settleAndProbeEvidenceInPage(opts = {}) {
   }
 
   const settleStarted = performance.now();
-  const hasDocumentTimeline = typeof DocumentTimeline === "function";
+  const hasDocumentTimeline = typeof globalThis.DocumentTimeline === "function";
   const isSettleRelevant = (anim) => {
     if (!anim || anim.playState !== "running") return false;
-    if (hasDocumentTimeline && !(anim.timeline instanceof DocumentTimeline)) {
+    if (hasDocumentTimeline && !(anim.timeline instanceof globalThis.DocumentTimeline)) {
       return false;
     }
     const effect = anim.effect;
@@ -4257,7 +4257,7 @@ const RAW_DEV_TEXT_PATTERNS = [
   },
   {
     name: "standalone_null_or_undefined_value",
-    re: /(?:[:|·–—(\[]\s*)(?:undefined|null)(?=\s*(?:$|\n|[|·–—)\],]))/gm,
+    re: /(?:[:|·–—([]\s*)(?:undefined|null)(?=\s*(?:$|\n|[|·–—)\],]))/gm,
   },
   {
     name: "internal_resume_field_key",
@@ -17968,7 +17968,9 @@ export async function runGateC_GeometryVisual({
           .evaluate(() => Math.round(document.querySelector("main")?.scrollTop ?? 0))
           .catch(() => 0);
         if (arrivalScrollTop > 2) {
-          scrollVoidFindings.push({
+          scrollVoidChecks.push({
+            found: true,
+            ok: false,
             screen: `${postScreen}:after-Settings`,
             kind: "route_scroll_carryover",
             scrollTop: arrivalScrollTop,
@@ -18923,9 +18925,11 @@ export async function runGateC_GeometryVisual({
             ? `Scroll-void evaluation error(s): ${scrollVoidEvalErrors.map((e) => `${e.screen}:${e.error}`).join(" | ")}`
             : scrollVoidChecks
                 .map((c) =>
-                  c.found
-                    ? `${c.screen}:void=${c.voidPx}px/${c.limitPx}px(scrollH=${c.scrollHeight},maxBottom=${c.maxVisibleDescendantBottom})`
-                    : `${c.screen}:no_main`,
+                  c.kind === "route_scroll_carryover"
+                    ? `${c.screen}:scrollTop=${c.scrollTop}px after navigation`
+                    : c.found
+                      ? `${c.screen}:void=${c.voidPx}px/${c.limitPx}px(scrollH=${c.scrollHeight},maxBottom=${c.maxVisibleDescendantBottom})`
+                      : `${c.screen}:no_main`,
                 )
                 .join("; "),
       }),
