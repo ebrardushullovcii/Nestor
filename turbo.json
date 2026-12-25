@@ -22,7 +22,8 @@
     },
     "test": {
       "dependsOn": ["transit"],
-      "outputs": []
+      "outputs": [],
+      "passThroughEnv": ["VITEST_MAX_FORKS", "VITEST_MIN_FORKS"]
     }
   }
 }

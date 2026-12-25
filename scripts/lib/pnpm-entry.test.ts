@@ -605,13 +605,55 @@ describe("run-turbo argument contract", () => {
           npm_execpath: fakeEntry,
           FAKE_PNPM_RECORD: recordPath,
           FAKE_PNPM_VERSION: pinnedVersion,
+          NESTOR_TURBO_CONCURRENCY: "2",
         },
         encoding: "utf8",
       },
     );
 
     expect(JSON.parse(readFileSync(recordPath, "utf8"))).toEqual({
-      argv: ["exec", "turbo", "lint", "typecheck", "--dry"],
+      argv: ["exec", "turbo", "lint", "typecheck", "--dry", "--concurrency=2"],
+    });
+
+    // The caller's own --concurrency stays, and arguments meant for the
+    // package scripts stay behind the separator.
+    execFileSync(
+      process.execPath,
+      [runTurboScript, "test", "--concurrency=1", "--", "--maxWorkers=1"],
+      {
+        env: {
+          ...process.env,
+          npm_execpath: fakeEntry,
+          FAKE_PNPM_RECORD: recordPath,
+          FAKE_PNPM_VERSION: pinnedVersion,
+          NESTOR_TURBO_CONCURRENCY: "2",
+        },
+        encoding: "utf8",
+      },
+    );
+    expect(JSON.parse(readFileSync(recordPath, "utf8"))).toEqual({
+      argv: [
+        "exec",
+        "turbo",
+        "test",
+        "--concurrency=1",
+        "--",
+        "--maxWorkers=1",
+      ],
+    });
+
+    execFileSync(process.execPath, [runTurboScript, "test", "--", "--bail"], {
+      env: {
+        ...process.env,
+        npm_execpath: fakeEntry,
+        FAKE_PNPM_RECORD: recordPath,
+        FAKE_PNPM_VERSION: pinnedVersion,
+        NESTOR_TURBO_CONCURRENCY: "2",
+      },
+      encoding: "utf8",
+    });
+    expect(JSON.parse(readFileSync(recordPath, "utf8"))).toEqual({
+      argv: ["exec", "turbo", "test", "--concurrency=2", "--", "--bail"],
     });
   });
 });
