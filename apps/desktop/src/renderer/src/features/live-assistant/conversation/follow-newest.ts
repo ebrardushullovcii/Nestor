@@ -56,13 +56,15 @@ function restOf(pane: HTMLElement, id: string | undefined) {
   const turn =
     id && pane.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(id)}"]`);
   if (!turn) return null;
-  // Once it is written, only its buttons may be out of view.
-  const spare =
-    turn.dataset.turnStatus === "streaming" ? MARGIN : MARGIN + NEAR;
+  // While it is written, no line shows where the sign comes a moment later.
+  // After that, only its buttons may be out of view.
+  const written = turn.dataset.turnStatus !== "streaming";
+  const spare = written ? MARGIN + NEAR : NEAR - SIGN;
   const { top, height, bottom } = pane.getBoundingClientRect();
   const own = turn.getBoundingClientRect();
-  if (own.top >= top + height / 2 || own.bottom <= bottom) return null;
-  return own.bottom > bottom + spare ? "words" : "buttons";
+  const over = own.bottom - bottom;
+  if (own.top >= top + height / 2 || over <= Math.min(spare, 0)) return null;
+  return over > spare ? "words" : "buttons";
 }
 
 /** Below that answer is a sign's place without covering a word of it. */

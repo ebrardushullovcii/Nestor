@@ -69,14 +69,14 @@ export function Stopped({
 }
 
 /** Under an answer whose words are still coming, in the row its buttons get. */
-export function Writing() {
+export function Writing({ says = "Writing…" }: { says?: string }) {
   return (
     <span className="flex min-h-6 shrink-0 items-center gap-1.5 text-(length:--text-small) text-foreground-soft">
       <span
         aria-hidden
         className="size-2 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
       />
-      Writing…
+      {says}
     </span>
   );
 }

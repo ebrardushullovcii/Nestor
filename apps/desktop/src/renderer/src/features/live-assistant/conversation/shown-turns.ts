@@ -29,20 +29,20 @@ const isReplaced = (
 const isElsewhere = (turn: LiveTurn, replaced: boolean) =>
   !turn.answer && (replaced || (turn.status === "cancelled" && !!turn.heard));
 
+/** What came by itself over an earlier answer is seen only once the AI answers it. */
+const onItsWay = ({ coming, turns }: LiveViewState) =>
+  !!coming?.some(({ unsure }) => !unsure || !turns?.length);
+
 /** An answer is written or on its way, so there is something to stop. */
-export const isAnswering = ({
-  turns,
-  coming,
-  currentQuestion,
-}: LiveViewState) =>
-  !!coming?.length ||
-  !!currentQuestion?.pressed ||
-  !!turns?.some(({ status }) => status === "streaming");
+export const isAnswering = (view: LiveViewState) =>
+  onItsWay(view) ||
+  !!view.currentQuestion?.pressed ||
+  !!view.turns?.some(({ status }) => status === "streaming");
 
 /** What Stop would end is an older answer, above the newest. */
 export const stopsAbove = (view: LiveViewState) =>
   isAnswering(view) &&
-  !view.coming?.length &&
+  !onItsWay(view) &&
   !view.currentQuestion?.pressed &&
   view.turns.findLast(({ status }) => status !== "skipped")?.status !==
     "streaming";
@@ -67,6 +67,7 @@ const helpsNow = (view: LiveViewState) =>
   canAnswer(view) &&
   view.session?.status !== "paused" &&
   !isAnswering(view) &&
+  !view.coming?.length &&
   !keyFails(view);
 
 /** Answer now is the one filled button: no question has its own. */
