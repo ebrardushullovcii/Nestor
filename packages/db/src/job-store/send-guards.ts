@@ -216,6 +216,46 @@ function normalizeBudget(value: number | undefined, fallback: number): number {
   return Math.max(0, Math.floor(value));
 }
 
+type ValidatedRow = Row<Collection>;
+type ValidatedEntry = {
+  raw: string;
+  value: ValidatedRow;
+  canonical?: string;
+  bytes: number;
+};
+type CollectionCache = {
+  entries: Map<string, ValidatedEntry>;
+  bytes: number;
+};
+type ValidatedCaches = Record<Collection, CollectionCache>;
+
+function clearCache(cache: CollectionCache): void {
+  cache.entries.clear();
+  cache.bytes = 0;
+}
+
+function clearAllCaches(caches: ValidatedCaches): void {
+  for (const key of Object.keys(caches) as Collection[]) {
+    clearCache(caches[key]);
+  }
+}
+
+function subscribeResetCache(
+  store: JobStore,
+  cacheRef: WeakRef<ValidatedCaches>,
+): void {
+  const unsubscribeReset = store.onChange((change) => {
+    const current = cacheRef.deref();
+    if (!current) {
+      unsubscribeReset();
+      return;
+    }
+    if (isResetChange(change)) {
+      clearAllCaches(current);
+    }
+  });
+}
+
 /**
  * The send guards over the job store. Each collection is read when the
  * guard first asks for it, every row checked against its schema, so a
@@ -243,18 +283,7 @@ export function createSendGuards(
 
   // Cache validation only. The live query still determines membership, order
   // and malformed/duplicate scope errors, including after a rollback.
-  type ValidatedRow = Row<Collection>;
-  type ValidatedEntry = {
-    raw: string;
-    value: ValidatedRow;
-    canonical?: string;
-    bytes: number;
-  };
-  type CollectionCache = {
-    entries: Map<string, ValidatedEntry>;
-    bytes: number;
-  };
-  const validated: Record<Collection, CollectionCache> = {
+  const validated: ValidatedCaches = {
     applicationAuthorityEnvelopes: { entries: new Map(), bytes: 0 },
     submissionPreflights: { entries: new Map(), bytes: 0 },
     submissionExecutionGrants: { entries: new Map(), bytes: 0 },
@@ -269,17 +298,6 @@ export function createSendGuards(
     if (!existing) return;
     cache.entries.delete(id);
     cache.bytes -= existing.bytes;
-  }
-
-  function clearCache(cache: CollectionCache): void {
-    cache.entries.clear();
-    cache.bytes = 0;
-  }
-
-  function clearAllCaches(caches: Record<Collection, CollectionCache>): void {
-    for (const key of Object.keys(caches) as Collection[]) {
-      clearCache(caches[key]);
-    }
   }
 
   function evictToBudget(cache: CollectionCache): void {
@@ -326,31 +344,24 @@ export function createSendGuards(
       if (entry.canonical !== entry.raw) {
         const nextBytes = entryBytes(id, entry.raw, entry.canonical);
         const delta = nextBytes - entry.bytes;
-        entry.bytes = nextBytes;
         if (isCached && cache.entries.get(id) === entry) {
-          if (entry.bytes > maxBytes) {
+          if (nextBytes > maxBytes) {
             deleteEntry(cache, id);
+            entry.bytes = nextBytes;
           } else {
+            entry.bytes = nextBytes;
             cache.bytes += delta;
             evictToBudget(cache);
           }
+        } else {
+          entry.bytes = nextBytes;
         }
       }
     }
     return entry.canonical;
   }
 
-  const cacheRef = new WeakRef(validated);
-  const unsubscribeReset = store.onChange((change) => {
-    const current = cacheRef.deref();
-    if (!current) {
-      unsubscribeReset();
-      return;
-    }
-    if (isResetChange(change)) {
-      clearAllCaches(current);
-    }
-  });
+  subscribeResetCache(store, new WeakRef(validated));
 
   function buildWhereClause(
     key: Collection,

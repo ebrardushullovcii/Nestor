@@ -1316,6 +1316,109 @@ describe("send guards in the job store", () => {
     }
   });
 
+  test("keeps validated cache byte accounting exact when ensureCanonical overflows maxBytes", async () => {
+    const store = openJobStore(":memory:");
+    const parseSpy = vi.spyOn(SubmissionOutcomeRecordSchema, "parse");
+    try {
+      const insertRawOutcome = (suffix: string, pretty: boolean) => {
+        const { preflight } = createAuthorityFixture(
+          suffix,
+          "autonomous_submit",
+        );
+        const receipt = createOperatorResolution(preflight, "submitted");
+        const canonical = JSON.stringify(receipt);
+        const raw = pretty ? JSON.stringify(receipt, null, 2) : canonical;
+        store
+          .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+          .run(receipt.id, receipt.jobId, raw);
+        return { receipt, raw, canonical };
+      };
+
+      const pretty = insertRawOutcome("canon_overflow_pretty", true);
+      const compactA = insertRawOutcome("canon_overflow_a", false);
+      const compactB = insertRawOutcome("canon_overflow_b", false);
+
+      const rawBytes = (pretty.receipt.id.length + pretty.raw.length) * 2;
+      const canonicalBytes = rawBytes + pretty.canonical.length * 2;
+      const compactBytes =
+        (compactA.receipt.id.length + compactA.raw.length) * 2;
+      const maxBytes = rawBytes;
+
+      expect(pretty.raw).not.toBe(pretty.canonical);
+      expect(rawBytes).toBeLessThanOrEqual(maxBytes);
+      expect(canonicalBytes).toBeGreaterThan(maxBytes);
+      expect(compactBytes).toBeLessThanOrEqual(maxBytes);
+      expect(compactBytes * 2).toBeGreaterThan(maxBytes);
+
+      const guards = createSendGuards(store, {
+        maxEntriesPerCollection: 100,
+        maxBytesPerCollection: maxBytes,
+      });
+
+      // Plain read caches the non-canonical row because entryBytes(id, raw) <= maxBytes.
+      parseSpy.mockClear();
+      expect(
+        await guards.getSubmissionOutcomeRecord(pretty.receipt.id),
+      ).toEqual(pretty.receipt);
+      expect(
+        await guards.getSubmissionOutcomeRecord(pretty.receipt.id),
+      ).toEqual(pretty.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // mutate() loads the cached row and calls ensureCanonical(), which pushes
+      // nextBytes past maxBytes and must evict it using its previously charged bytes.
+      expect(
+        await guards.commitSubmissionOutcome({
+          outcome: pretty.receipt,
+          expectedIdempotencyRevision: 1,
+        }),
+      ).toMatchObject({ status: "missing" });
+
+      // Subsequent entries must still respect maxBytes (no negative cache.bytes underflow):
+      // compactA + compactB > maxBytes, so reading compactB must evict compactA.
+      parseSpy.mockClear();
+      expect(
+        await guards.getSubmissionOutcomeRecord(compactA.receipt.id),
+      ).toEqual(compactA.receipt);
+      expect(
+        await guards.getSubmissionOutcomeRecord(compactB.receipt.id),
+      ).toEqual(compactB.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(
+        await guards.getSubmissionOutcomeRecord(compactB.receipt.id),
+      ).toEqual(compactB.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(
+        await guards.getSubmissionOutcomeRecord(compactA.receipt.id),
+      ).toEqual(compactA.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+
+      // Confirm ensureCanonical() itself evicted the oversized canonical entry.
+      parseSpy.mockClear();
+      expect(
+        await guards.getSubmissionOutcomeRecord(pretty.receipt.id),
+      ).toEqual(pretty.receipt);
+      expect(
+        await guards.getSubmissionOutcomeRecord(pretty.receipt.id),
+      ).toEqual(pretty.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(
+        await guards.commitSubmissionOutcome({
+          outcome: pretty.receipt,
+          expectedIdempotencyRevision: 1,
+        }),
+      ).toMatchObject({ status: "missing" });
+      parseSpy.mockClear();
+      expect(
+        await guards.getSubmissionOutcomeRecord(pretty.receipt.id),
+      ).toEqual(pretty.receipt);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseSpy.mockRestore();
+      store.close();
+    }
+  });
+
   test("prunes deleted, rolled-back, and reset records from the validated cache", async () => {
     const store = openJobStore(":memory:");
     const parseSpy = vi.spyOn(SubmissionOutcomeRecordSchema, "parse");
