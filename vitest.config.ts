@@ -3,6 +3,18 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const defaultExclude = [
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/coverage/**",
+  "**/.tmp/**",
+  "**/apps/desktop/.tmp/**",
+];
+const contractsTestGlob = "packages/contracts/src/**/*.test.{ts,tsx,mts,cts}";
+// Vitest CLI `--dir` only narrows the root project, not explicit `projects`.
+const hasCliDirFlag = process.argv.some(
+  (arg) => arg === "--dir" || arg.startsWith("--dir="),
+);
 
 export default defineConfig({
   resolve: {
@@ -166,14 +178,35 @@ export default defineConfig({
     // cores. Leave the minimum to Vitest so it follows the effective cap.
     maxWorkers: "50%",
     setupFiles: [path.resolve(currentDir, "apps/desktop/src/test/setup.ts")],
-    include: ["**/*.test.{ts,tsx,mts,cts}"],
-    exclude: [
-      "**/node_modules/**",
-      "**/dist/**",
-      "**/coverage/**",
-      "**/.tmp/**",
-      "**/apps/desktop/.tmp/**",
-    ],
+    exclude: defaultExclude,
+    ...(hasCliDirFlag
+      ? { include: ["**/*.test.{ts,tsx,mts,cts}"] }
+      : {
+          projects: [
+            {
+              extends: true,
+              test: {
+                name: "contracts",
+                include: [contractsTestGlob],
+                isolate: false,
+                poolOptions: {
+                  forks: {
+                    singleFork: true,
+                    isolate: false,
+                  },
+                },
+              },
+            },
+            {
+              extends: true,
+              test: {
+                name: "workspace",
+                include: ["**/*.test.{ts,tsx,mts,cts}"],
+                exclude: [contractsTestGlob],
+              },
+            },
+          ],
+        }),
     coverage: {
       provider: "v8",
       reporter: ["text", "html"],

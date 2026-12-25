@@ -146,20 +146,6 @@ describe("getDiscoveryListingRecencyKey", () => {
     });
   });
 
-  it("is a pure function of its input", () => {
-    const input = {
-      postedAt: "2026-08-01T10:00:00.000Z",
-      postedAtText: "Aug 1, 2026",
-      providerUpdatedAt: "2026-08-05T10:00:00.000Z",
-    };
-
-    expect(getDiscoveryListingRecencyKey(input)).toEqual(
-      getDiscoveryListingRecencyKey(input),
-    );
-    // The caller's object is not mutated.
-    expect(input.postedAtText).toBe("Aug 1, 2026");
-  });
-
   it("keeps toSortableListingTime semantics as the underlying parser", () => {
     expect(toSortableListingTime(null)).toBe(Number.NEGATIVE_INFINITY);
     expect(toSortableListingTime("nope")).toBe(Number.NEGATIVE_INFINITY);

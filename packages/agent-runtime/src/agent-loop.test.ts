@@ -574,7 +574,7 @@ describe("runAgentLoop", () => {
       ]),
       tools: [hang, finishTool],
       subjectLabel: "the site",
-      ceilings: { toolIdleTimeoutMs: 1_000 },
+      ceilings: { toolIdleTimeoutMs: 50 },
     }).finally(() => {
       if (previousTraceDir === undefined)
         delete process.env.NESTOR_RUN_TRACE_DIR;
@@ -592,7 +592,7 @@ describe("runAgentLoop", () => {
         toolCallId: "call_read_1_0",
         by: "packages/agent-runtime/src/agent-loop.ts:runAgentLoop/tool",
         kind: "timed_out",
-        reason: "read stopped reporting progress (idle=1000)",
+        reason: "read stopped reporting progress (idle=50)",
       }),
     ]);
     const gaveUp = result.messages.find(
