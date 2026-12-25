@@ -145,6 +145,7 @@ async function makeProbe(options) {
       const value = row && Object.values(row)[0];
       if (value == null) return false;
       if (options.expect !== undefined) return String(value) === options.expect;
+      if (typeof value === "string" && !value.trim()) return false;
       const n = Number(value);
       if (!Number.isFinite(n)) return false;
       if (!options.bounds) return n > 0;
@@ -155,7 +156,8 @@ async function makeProbe(options) {
     } catch (error) {
       // The database or schema may still be starting up.
       if (
-        [5, 6, 14].includes(error.errcode) ||
+        (typeof error.errcode === "number" &&
+          [5, 6, 14].includes(error.errcode & 0xff)) ||
         error.message.startsWith("no such table:")
       )
         return false;
@@ -172,7 +174,8 @@ async function main() {
   const probe = await makeProbe(options);
   const start = performance.now();
   let interval = 50;
-  do {
+  // Always probe after sleeping, including at the deadline.
+  for (;;) {
     if (probe()) {
       console.log(
         `Condition met after ${((performance.now() - start) / 1000).toFixed(2)}s`,
@@ -183,7 +186,7 @@ async function main() {
     if (remaining <= 0) break;
     await delay(Math.min(interval, remaining));
     interval = Math.min(interval * 2, options.interval);
-  } while (performance.now() - start < options.timeout);
+  }
   console.error(`Timed out after ${options["timeout-s"]}s`);
   process.exitCode = 124;
 }

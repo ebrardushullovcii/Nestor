@@ -198,7 +198,7 @@ export default defineConfig({
     // cores. Leave the minimum to Vitest so it follows the effective cap.
     maxWorkers: "50%",
     setupFiles: [path.resolve(currentDir, "apps/desktop/src/test/setup.ts")],
-    include: ["**/*.test.{ts,tsx}"],
+    include: ["**/*.test.{ts,tsx,mts,cts}"],
     exclude: [
       "**/node_modules/**",
       "**/dist/**",

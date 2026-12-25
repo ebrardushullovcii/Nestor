@@ -8,8 +8,8 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { isBuiltin } from "node:module";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 // Keep fixtures under the ignored root so the CLIs resolve the same TypeScript
@@ -57,7 +57,7 @@ function copyScript(name: string) {
   return dest;
 }
 
-test("changed plan includes renamed-away owners, dependents, untracked tests and vault changes", () => {
+function createWorkspace() {
   git("init", "-q");
   const changed = copyScript("check-changed.mjs");
   write(
@@ -92,18 +92,37 @@ test("changed plan includes renamed-away owners, dependents, untracked tests and
     "fixture",
   );
   git("update-ref", "refs/remotes/origin/main", "HEAD");
+  return changed;
+}
+
+test("changed plan typechecks consumers after deleting their workspace dependency", () => {
+  const changed = createWorkspace();
+  git("rm", "-r", "packages/a");
+  const plan = run(changed, "--list");
+  expect(plan.status).toBe(0);
+  expect(plan.stdout).toContain("typecheck b ");
+  expect(plan.stdout).toContain("typecheck c ");
+  expect(plan.stdout).not.toContain("typecheck a ");
+});
+
+test("changed plan includes renamed-away owners, dependents, untracked tests and vault changes", () => {
+  const changed = createWorkspace();
   expect(run(changed, "--list").stdout).toContain("Nothing to check");
   git("rm", "packages/a/src/old.ts");
   write("packages/d/src/new name.ts", "export const a = true;");
   write("apps/desktop/src/main/services/browser/password-vault.ts", "");
   write("scripts/example.test.mjs", "");
+  write("scripts/example.test.js", "");
+  write("packages/d/example.test.mts", "");
+  write("packages/d/example.test.cts", "");
   const plan = run(changed, "--list");
   expect(plan.status).toBe(0);
   expect(plan.stdout).toContain("typecheck a (changed)");
   expect(plan.stdout).toContain("typecheck c (depends on a change)");
   expect(plan.stdout).toContain("typecheck d (changed)");
-  expect(plan.stdout).toContain("lint 2 changed file");
-  expect(plan.stdout).toContain("node --test 1 changed test");
+  expect(plan.stdout).toContain("lint 3 changed file");
+  expect(plan.stdout).toContain("node --test 2 changed test");
+  expect(plan.stdout).toContain("vitest 2 changed test");
   expect(plan.stdout).toContain("test:core");
   expect(run(changed, "--base", "unknown", "--list").status).toBe(2);
 });
@@ -174,16 +193,14 @@ test("waiter distinguishes matches, timeouts, live PIDs and invalid arguments", 
   ).toBe(124);
   expect(run(wait, "--pid", "-1").status).toBe(2);
   expect(run(wait, "--pid", "1", "--timeout-s", "nan").status).toBe(2);
-  expect(run(wait, "--file", file, "--match", "[", "--pid", "1").status).toBe(
-    2,
-  );
+  expect(run(wait, "--file", file, "--match", "[").status).toBe(2);
+  expect(
+    run(wait, "--file", file, "--match", "ready", "--pid", "1").status,
+  ).toBe(2);
 });
 
-test("SQLite probes handle empty results and cannot write or attach databases", () => {
+test("SQLite probes handle empty results and cannot write or attach databases", async () => {
   const file = path.join(root, "progress.sqlite");
-  const db = new DatabaseSync(file);
-  db.exec("create table progress(n); insert into progress values(3)");
-  db.close();
   function probe(sql: string, ...args: string[]) {
     return run(
       wait,
@@ -196,9 +213,19 @@ test("SQLite probes handle empty results and cannot write or attach databases", 
       ...args,
     ).status;
   }
+  const sqlite = isBuiltin("node:sqlite") ? await import("node:sqlite") : null;
+  if (!sqlite?.DatabaseSync.prototype.setAuthorizer) {
+    expect(probe("select 1")).toBe(2);
+    return;
+  }
+  const db = new sqlite.DatabaseSync(file);
+  db.exec("create table progress(n); insert into progress values(3)");
+  db.close();
   expect(probe("select count(*) from progress")).toBe(0);
   expect(probe("select n from progress", "--min", "2", "--max", "3")).toBe(0);
   expect(probe("select n from progress where 0", "--max", "5")).toBe(124);
+  expect(probe("select ''", "--min", "0")).toBe(124);
+  expect(probe("select '  '", "--max", "0")).toBe(124);
   expect(probe("delete from progress returning n")).toBe(2);
   expect(probe("attach 'other.sqlite' as other")).toBe(2);
   expect(existsSync(path.join(root, "other.sqlite"))).toBe(false);

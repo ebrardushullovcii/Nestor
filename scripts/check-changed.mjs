@@ -299,7 +299,16 @@ function buildPlan(options) {
     );
   }
 
-  const repoWide = all.some((file) => REPO_WIDE_TYPE_INPUTS.has(file));
+  const repoWide = all.some((file) => {
+    if (REPO_WIDE_TYPE_INPUTS.has(file)) return true;
+    if (!/^(?:apps|packages)\/[^/]+\/package\.json$/.test(file)) return false;
+    // The current graph loses consumers of a removed or renamed package.
+    // Compare identities only for changed manifests, including untracked ones.
+    const current = owner(file);
+    if (!current?.name) return true;
+    const previous = tryGit(["show", `${base.ref}:${file}`]);
+    return !previous || JSON.parse(previous).name !== current.name;
+  });
   const touched = new Set();
   for (const file of all) {
     const pkg = owner(file);
@@ -322,7 +331,11 @@ function buildPlan(options) {
         left.dependsOn.length - right.dependsOn.length,
     );
   for (const pkg of ordered) {
-    const why = touched.has(pkg.name) ? "changed" : "depends on a change";
+    const why = touched.has(pkg.name)
+      ? "changed"
+      : repoWide
+        ? "repo-wide change"
+        : "depends on a change";
     steps.push(
       scriptStep(
         `typecheck ${pkg.name} (${why})`,
@@ -363,6 +376,8 @@ function buildPlan(options) {
       steps.push(
         nodeStep(`lint ${chunk.length} changed file(s)`, [
           eslintBin,
+          "--max-warnings",
+          "0",
           "--",
           ...chunk,
         ]),
@@ -376,10 +391,10 @@ function buildPlan(options) {
     );
     const inCore = coreTouched ? coreTestFiles(rootScripts) : new Set();
     const vitestFiles = existing.filter(
-      (file) => /\.test\.tsx?$/.test(file) && !inCore.has(file),
+      (file) => /\.test\.(?:tsx|[cm]?ts)$/.test(file) && !inCore.has(file),
     );
     const nodeTestFiles = existing.filter(
-      (file) => /\.test\.[cm]js$/.test(file) && !inCore.has(file),
+      (file) => /\.test\.[cm]?js$/.test(file) && !inCore.has(file),
     );
     if (coreTouched) {
       if (!rootScripts["test:core"])
