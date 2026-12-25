@@ -15,7 +15,8 @@
 //                         entry was reached through `pnpm <script>`). A
 //                         standalone pnpm (`@pnpm/exe`, which Homebrew and the
 //                         pnpm installer now ship) is a native program, not a
-//                         JavaScript file; on POSIX it is run directly.
+//                         JavaScript file. Prefer its packaged JS entry if
+//                         present, otherwise run it directly on POSIX.
 //   2. vendored pnpm    — `pnpm/bin/pnpm.cjs` resolved from the repo root.
 //   3. Corepack         — OPTIONAL candidate (see corepackCandidates);
 //                         collectors pass an empty list to preserve their
@@ -38,9 +39,12 @@ import {
   existsSync,
   openSync,
   readSync,
+  readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 
 // Reads the first two bytes of a file synchronously. Kept tiny and shared so
 // the evidence collector and the launchers use one shebang heuristic.
@@ -64,6 +68,9 @@ const nativeExecutableMagics = new Set([
   "feedfacf",
   "feedface",
   "cafebabe",
+  "bebafeca",
+  "cafebabf",
+  "bfbafeca",
   "7f454c46",
 ]);
 
@@ -121,10 +128,36 @@ export function resolveShellFreePnpmInvocation({
   resolveFromRoot = null,
   corepackCandidates = [],
 } = {}) {
-  // 1. npm_execpath: the pnpm that is already running us. Quoted values and
-  //    relative paths (resolved against the repository root) are accepted;
-  //    anything that is not a JavaScript file that plausibly is pnpm is
-  //    ignored rather than trusted.
+  // Homebrew links to a native binary alongside pnpm's Node entry. Resolve
+  // relative to the real target. Whichever command wins must itself pass
+  // the version probe. Never fall back to another entry after a mismatch.
+  function nativeInvocation(candidate, source) {
+    let target;
+    try {
+      target = realpathSync(candidate);
+    } catch {
+      return null;
+    }
+    for (const relative of ["bin/pnpm.mjs", "bin/pnpm.cjs", "dist/pnpm.cjs"]) {
+      const entry = path.join(path.dirname(target), relative);
+      if (fileExists(entry)) {
+        return {
+          command: nodeExecutable,
+          argsPrefix: [entry],
+          entryPoint: entry,
+          source: `${source}-package-js-entry`,
+        };
+      }
+    }
+    return {
+      command: candidate,
+      argsPrefix: [],
+      entryPoint: candidate,
+      source: `${source}-native`,
+    };
+  }
+
+  // 1. npm_execpath: the pnpm that is already running us.
   const rawExecPath = String(environment.npm_execpath ?? "")
     .trim()
     .replace(/^"(.*)"$/, "$1");
@@ -153,12 +186,7 @@ export function resolveShellFreePnpmInvocation({
       fileExists(candidate) &&
       isNativeExecutable(candidate)
     ) {
-      return {
-        command: candidate,
-        argsPrefix: [],
-        entryPoint: candidate,
-        source: "npm_execpath-native",
-      };
+      return nativeInvocation(candidate, "npm_execpath");
     }
   }
 
@@ -208,12 +236,7 @@ export function resolveShellFreePnpmInvocation({
       try {
         if (!readFirstBytes(candidate).startsWith("#!")) {
           if (!isNativeExecutable(candidate)) continue;
-          return {
-            command: candidate,
-            argsPrefix: [],
-            entryPoint: candidate,
-            source: "path-native",
-          };
+          return nativeInvocation(candidate, "path");
         }
         return {
           command: nodeExecutable,
@@ -428,6 +451,26 @@ export function resolveVerifiedPnpmLauncher({
     source: invocation.source,
     pinnedVersion: pinned.version,
   };
+}
+
+// Keep all repository callers on the same candidate order and exact pin.
+export function repositoryPnpmLauncher(rootDir) {
+  const manifest = path.join(rootDir, "package.json");
+  return resolveVerifiedPnpmLauncher({
+    repositoryRoot: rootDir,
+    packageManagerString: JSON.parse(readFileSync(manifest, "utf8"))
+      .packageManager,
+    corepackCandidates: corepackEntrypointCandidates(
+      path.dirname(process.execPath),
+    ),
+    resolveFromRoot: createRequire(manifest).resolve,
+  });
+}
+
+export function pnpmArgumentsFor(launcher, args) {
+  return launcher.kind === "corepack"
+    ? [...launcher.argsPrefix, launcher.packageManagerSpec, ...args]
+    : [...launcher.argsPrefix, ...args];
 }
 
 function escapeSingleQuoted(value) {

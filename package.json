@@ -20,6 +20,7 @@
     "source-generic:check": "node scripts/check-source-generic-discovery.mjs",
     "outline": "node scripts/outline.mjs",
     "hotspots": "node scripts/repo-hotspots.mjs",
+    "agent:evals": "node scripts/agent-evals/run.mjs",
     "ai:benchmark": "node packages/ai-evals/scripts/run.mjs",
     "lsp:typescript": "typescript-language-server --stdio",
     "typecheck": "node scripts/run-turbo.mjs typecheck",

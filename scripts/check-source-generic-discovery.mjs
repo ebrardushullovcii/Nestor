@@ -946,6 +946,17 @@ async function scanCandidates(files) {
 }
 
 async function main() {
+  // Resolve only. A warm cache still needs no TypeScript parser.
+  try {
+    require.resolve("typescript/package.json");
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    console.error(
+      "Cannot resolve TypeScript. Check node_modules in this worktree with " +
+        "`node scripts/agent/doctor.mjs` and run `pnpm install --frozen-lockfile`.",
+    );
+    process.exit(1);
+  }
   const baselineRelativePath = "scripts/source-generic-baseline.json";
   const baselineContent = await readScopedFile(rootDir, baselineRelativePath);
   if (baselineContent === null) {
@@ -1084,6 +1095,11 @@ async function main() {
         "Use generic helper names plus data-driven adapter tables instead.",
         "",
         ...failureSections.flatMap((section) => section.split("\n")),
+        "",
+        "See ADR 0007 (docs/adr/0007-source-generic-browser-workflows.md).",
+        "Use generic names and keep provider metadata in pinned static adapter tables.",
+        "Remove resolved entries from scripts/source-generic-baseline.json. Never add new debt.",
+        "Import exported package subpaths only. Keep browser-runtime independent of browser-agent and browser-agent independent of job-finder.",
       ].join("\n"),
     );
     process.exit(1);

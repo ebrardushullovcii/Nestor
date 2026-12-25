@@ -152,6 +152,9 @@ test("a warm discovery scan rechecks same-size edits, fresh exports and damaged 
   const failed = run(scan);
   expect(failed.status).toBe(1);
   expect(failed.stderr).toContain("branded-identifier");
+  expect(failed.stderr).toContain(
+    "docs/adr/0007-source-generic-browser-workflows.md",
+  );
   expect(run(scan).stderr).toBe(failed.stderr);
   write(cache, "{");
   expect(run(scan).stderr).toBe(failed.stderr);
