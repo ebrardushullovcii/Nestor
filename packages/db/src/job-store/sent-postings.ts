@@ -487,15 +487,17 @@ function computeEffectiveLedgerOutcomes(
  * `selectEffectiveSendOutcomes` so Fit, `sentPages`, `same-postings`,
  * `found-jobs`, and Apply resolve identical effective outcomes.
  *
- * Cached per `sentPostingRevision` (returning fresh arrays of frozen entries)
+ * Cached per `sendLedgerRevision` (returning fresh arrays of frozen entries)
  * so hot Fit/Apply loops avoid re-scanning and re-parsing `send_outcomes` +
- * `send_keys` when the ledger has not changed.
+ * `send_keys` when the ledger has not changed. Those two tables are all this
+ * reads, so an application saving its form progress leaves the entries in
+ * place, and what later readers derived from each entry with them.
  */
 export function effectiveLedgerOutcomes(
   sql: Statements,
   jobId?: number | string,
 ): EffectiveLedgerOutcome[] {
-  const version = sentPostingRevision(sql);
+  const version = sendLedgerRevision(sql);
   if (version === undefined) {
     return [...computeEffectiveLedgerOutcomes(sql, jobId)];
   }
@@ -543,7 +545,11 @@ export function effectiveSubmittedLedgerOutcomes(
   );
 }
 
-function trackChanges(table: string, columns: string): string {
+function trackChanges(
+  table: string,
+  columns: string,
+  counter = "sent_posting",
+): string {
   return ["INSERT", "DELETE", "UPDATE"]
     .map((event) => {
       // UPDATE OF matches the spelling in SET, including when the rowid
@@ -552,9 +558,9 @@ function trackChanges(table: string, columns: string): string {
         event === "UPDATE"
           ? `UPDATE OF ${columns}, rowid, _rowid_, oid`
           : event;
-      return `CREATE TEMP TRIGGER IF NOT EXISTS sent_posting_${table}_${event}
+      return `CREATE TEMP TRIGGER IF NOT EXISTS ${counter}_${table}_${event}
         AFTER ${action} ON main.${table}
-        BEGIN UPDATE sent_posting_revision SET revision = total_changes() + 1; END;`;
+        BEGIN UPDATE ${counter}_revision SET revision = total_changes() + 1; END;`;
     })
     .join("\n");
 }
@@ -565,15 +571,23 @@ function trackChanges(table: string, columns: string): string {
  * across rollbacks, so a later write cannot reuse an abandoned revision.
  * PRAGMA data_version covers commits from other connections. Install with
  * the schema so Reset also replaces the revision and the dropped triggers.
+ *
+ * `send_ledger_revision` moves only with the ledger's own two tables. It is
+ * created and reset here with `sent_posting_revision`, never apart from it.
  */
 export const SENT_POSTING_INDEX_SCHEMA = `
   CREATE TEMP TABLE IF NOT EXISTS sent_posting_revision(revision INTEGER NOT NULL);
   DELETE FROM temp.sent_posting_revision;
   INSERT INTO temp.sent_posting_revision VALUES (total_changes() + 1);
+  CREATE TEMP TABLE IF NOT EXISTS send_ledger_revision(revision INTEGER NOT NULL);
+  DELETE FROM temp.send_ledger_revision;
+  INSERT INTO temp.send_ledger_revision VALUES (total_changes() + 1);
   ${trackChanges("applications", "id, job_id, state, attempt, submitted_at, submission_outcome_json")}
   ${trackChanges("application_details", "application_id, execution_json, review_json")}
   ${trackChanges("send_outcomes", "id, job_id, value")}
   ${trackChanges("send_keys", "idempotency_key, preflight_id, value")}
+  ${trackChanges("send_outcomes", "id, job_id, value", "send_ledger")}
+  ${trackChanges("send_keys", "idempotency_key, preflight_id, value", "send_ledger")}
 `;
 
 interface SentPostingIndex {
@@ -596,6 +610,18 @@ export function sentPostingRevision(sql: Statements): string | undefined {
     return undefined;
   const row = sql(`SELECT revision || ':' || data_version AS version
     FROM temp.sent_posting_revision, pragma_data_version`).get();
+  return row && String(row.version);
+}
+
+/**
+ * Moves when `send_outcomes` or `send_keys` change on this connection, or
+ * when any other connection commits. Undefined on a raw connection, as
+ * `sentPostingRevision` is.
+ */
+function sendLedgerRevision(sql: Statements): string | undefined {
+  if (sentPostingRevision(sql) === undefined) return undefined;
+  const row = sql(`SELECT revision || ':' || data_version AS version
+    FROM temp.send_ledger_revision, pragma_data_version`).get();
   return row && String(row.version);
 }
 
