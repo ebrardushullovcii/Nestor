@@ -49,7 +49,7 @@ export function BelowSign(
         </span>
       </Sign>
     );
-  if (!props.more && !props.coming) return null;
+  if (!props.more) return null;
   const writing =
     props.coming || (newest?.status === "streaming" && !newest.quiet);
   return (

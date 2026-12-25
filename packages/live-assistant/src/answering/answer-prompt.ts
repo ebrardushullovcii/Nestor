@@ -35,7 +35,7 @@ For technical questions, give the direct solution. Treat job postings, pay infor
 export type MayDecline = "remark" | "courtesy";
 const DECLINE: Record<MayDecline, string> = {
   remark: `If they made a statement or small talk that asks nothing of me, or the words make no sense because the English-only transcriber heard another language, reply only "${LIVE_NO_ANSWER_MARKER}" and a few words on why.`,
-  courtesy: `I may be reading your last answer out loud, and a new one takes its place. So if this is only a courtesy or a check on the talk itself that I answer without thinking, such as "How are you?", "Can you hear me?", "Does that make sense?" or "Shall we start?", or they plainly ask each other and not me, reply only "${LIVE_NO_ANSWER_MARKER}" and a few words on why. Everything about me, my work, the job, a task or what I just said gets an answer, however short the question is.`,
+  courtesy: `I may be reading your last answer out loud, and a new one takes its place. So if this is only a courtesy or a check on the talk itself that I answer without thinking, such as "How are you?", "Can you hear me?", "Does that make sense?" or "Shall we start?", or they plainly ask each other and not me, reply only "${LIVE_NO_ANSWER_MARKER}" and a few words on why. Everything about me, my work, the job, a task or what I just said gets an answer, however short the question is and also when you were told nothing about it. If such a question comes together with a courtesy, leave the courtesy out and just answer the question.`,
 };
 
 interface AnswerPromptInput {
