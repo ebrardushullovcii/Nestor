@@ -1,9 +1,18 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import {
   corepackEntrypointCandidates,
   parsePinnedPnpmSpec,
@@ -21,10 +30,19 @@ const onWindows = process.platform === "win32";
 // Disposable fixtures live under one scratch root in the OS temp dir.
 const approvedTempRoot = path.join(os.tmpdir(), "opencode");
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
+const fixtures: string[] = [];
+
+afterEach(() => {
+  for (const root of fixtures.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 function makeFixture(name: string): string {
   mkdirSync(approvedTempRoot, { recursive: true });
-  return mkdtempSync(path.join(approvedTempRoot, `${name}-`));
+  const root = mkdtempSync(path.join(approvedTempRoot, `${name}-`));
+  fixtures.push(root);
+  return root;
 }
 
 function writeFileEnsuringDir(filePath: string, contents: string): void {
@@ -219,6 +237,43 @@ describe("resolveShellFreePnpmInvocation", () => {
       entryPoint: native,
       source: "path-native",
     });
+  });
+
+  test("probes the sibling JS entry of a Homebrew pnpm symlink and fails closed on mismatch", ({
+    skip,
+  }) => {
+    skip(onWindows, POSIX_ONLY);
+    const root = makeFixture("brew-pnpm");
+    const pkg = path.join(root, "lib", "node_modules", "pnpm");
+    const sibling = path.join(pkg, "bin", "pnpm.mjs");
+    writeFileEnsuringDir(sibling, "console.log('10.8.0')\n");
+    const binary = path.join(pkg, "pnpm");
+    writeFileSync(binary, Buffer.from("cffaedfe", "hex"));
+    chmodSync(binary, 0o755);
+    const link = path.join(root, "pnpm");
+    symlinkSync(path.relative(root, binary), link);
+    for (const environment of [
+      { PATH: root },
+      { npm_execpath: link, PATH: "" },
+    ]) {
+      const options = {
+        environment,
+        repositoryRoot: root,
+        platform: "darwin" as const,
+      };
+      const launcher = resolveVerifiedPnpmLauncher({
+        ...options,
+        packageManagerString: "pnpm@10.8.0",
+      });
+      expect(launcher.command).toBe(process.execPath);
+      expect(launcher.argsPrefix).toEqual([realpathSync(sibling)]);
+      expect(() =>
+        resolveVerifiedPnpmLauncher({
+          ...options,
+          packageManagerString: "pnpm@11.0.0",
+        }),
+      ).toThrow(/10\.8\.0.*11\.0\.0/);
+    }
   });
 
   test("never scans PATH on Windows because .cmd shims cannot be spawned shell-free", () => {
@@ -562,6 +617,30 @@ describe("writePnpmPathShims", () => {
     expect(contents).toContain('"C:\\Program Files\\nodejs\\node.exe"');
     expect(contents).toContain('"C:\\my 100%% store\\pnpm.cjs" %*');
   });
+});
+
+test("both launchers reject a mismatched pnpm before running any task", () => {
+  const entry = path.join(makeFixture("wrong pin"), "pnpm.cjs");
+  writeFileEnsuringDir(
+    entry,
+    "if (process.argv[2] !== '--version') process.exit(77); console.log('0.0.1');",
+  );
+  for (const args of [
+    ["run-turbo.mjs", "lint"],
+    ["validate-package.mjs", "contracts"],
+  ]) {
+    const result = spawnSync(
+      process.execPath,
+      [path.join("scripts", args[0]), args[1]],
+      {
+        cwd: repositoryRoot,
+        env: { ...process.env, npm_execpath: entry },
+        encoding: "utf8",
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/reports version 0\.0\.1.*pins pnpm@/);
+  }
 });
 
 describe("run-turbo argument contract", () => {

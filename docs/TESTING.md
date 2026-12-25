@@ -9,6 +9,12 @@
 | When to run | Only when touching a core safety/contract boundary (never full-repo vitest per small edit; no new JSDOM `.test.tsx` or mocked-LLM tests by default) | Build once per batch, then run serially (1 Electron instance per machine); `--quick` or `--area <names>` for UI/perf PR loops, `--full --data <real-profile-copy>` + blind multi-model council & persona QA before install/ready |
 | Counts as "tested"? | **No.** Passing code tests alone never proves the app works or is ready | **Yes.** Required for any `"ready"`, `"done"`, `"fixed"`, or `pnpm desktop:install` claim (`AGENTS.md` `## Ready`) |
 
+### Report what actually ran
+
+For a user-facing change, build once, run targeted dogfood, then exercise the affected flow in the running app with relevant data under load. Check the visible result and any persistence the task requires. Name the platform, data, actions and outcome. Keep the first failure separate from any successful retry. Explicitly list unverified paths and platforms, including blocked or skipped steps. Distinguish synthetic replica runs from real-site and live-model runs.
+
+Passing unit tests, mocks, lint or agent evals supports only those checks. Never turn them into a claim that the app is ready or everything works. A focused pass covers only what you observed. Whole-app readiness requires the exact build, target platform, full dogfood evidence and independent reviews in `AGENTS.md` under Ready.
+
 ## Automated checks by change
 
 | Change                                 | Run                                                                                                               |
@@ -18,9 +24,12 @@
 | discovery or source-debug              | `pnpm source-generic:check` plus typecheck of affected packages                                                   |
 | desktop UI (edit loop → batch verify)  | edit loop: `pnpm --filter @nestor/desktop typecheck`; batch verify: build once, then `pnpm dogfood --area <names>` or `pnpm dogfood --quick` |
 | broad cross-package behavior           | `pnpm verify:affected`                                                                                            |
+| agent tools (`scripts/agent/`), launchers in `scripts/`, or `AGENTS.md` | `pnpm agent:evals` (`scripts/agent-evals/README.md`) |
 | integrated desktop build / pre-install | `pnpm dogfood --full --data <real-profile-copy>` (video ON by default) plus fresh blind multi-model council & persona QA (`docs/AGENT_QA.md`) |
 
 Other entry points: `pnpm test:core`, `pnpm test:correctness`, `pnpm test:coverage`, `pnpm format`, `pnpm knip`, `pnpm structure:check`.
+
+Run targeted Vitest files from the repo root to keep the workspace aliases, for example `pnpm exec vitest run --maxWorkers=1 scripts/lib/pnpm-entry.test.ts`.
 
 ## Keep checks proportional
 
@@ -37,13 +46,13 @@ Proportionality applies to fast edit loops only and never waives `AGENTS.md` `##
 - Never stop a process you did not start. Stop only the Electron instance you launched, through its own handle or PID tree, and report survivors instead of sweeping. Pattern kills (`pkill -f electron`, `killall Electron`) hit the user's own dev instance and every other Electron app.
 - Do not rerun a broad failing command unchanged; isolate the failing package or command first.
 - If a failure is pre-existing and unrelated, report it once and switch to focused validation.
-- Builds and full suites heat the laptop. Batch related fixes and build once per batch.
+- Builds and full suites heat the laptop. Batch related fixes and build once per batch, and start them with `node scripts/agent/heavy.mjs -- <command>` so agents working in parallel take turns.
 
 ## Testing the built app
 
 - For exploratory agent testing, use `pnpm --filter @nestor/desktop qa`. It uses an isolated session with synthetic data and local replica sites. See [Agent development QA](AGENT_QA.md). Existing focused harnesses remain available.
 
-- Build first in a worktree: `pnpm --filter @nestor/desktop build`. Do not overwrite the owner's running main-checkout build. Scripts that launch `out/main/index.cjs` run whatever was last built; rebuild after changing build inputs.
+- A new worktree has no `node_modules`: run `pnpm install --frozen-lockfile --prefer-offline` first (`node scripts/agent/doctor.mjs` checks the checkout). Then build: `pnpm --filter @nestor/desktop build`. Do not overwrite the owner's running main-checkout build. Scripts that launch `out/main/index.cjs` run whatever was last built; rebuild after changing build inputs.
 - Automated harnesses use a temporary user-data directory and synthetic data (`apps/desktop/test-fixtures/job-finder/resume-import-sample.txt`, or the synthetic personas in `apps/desktop/test-fixtures/job-finder/resume-import-personas/` in PDF, DOCX, TXT and Markdown). Authorized live runs use the owner's real profile (see Real-site runs).
 - Serialize isolated Electron launches unless a coordinated parallel run explicitly uses the QA launcher's shared `--parallel-group` with distinct `--session-id` values (see [Agent development QA](AGENT_QA.md)). Build once before starting the group and audit only the processes you own.
 - Built-app harnesses live in root `package.json` (`pnpm dogfood`, `pnpm perf`) and `apps/desktop/package.json` (`test:embedded-browser`, `test:live-assistant-e2e`, `test:live-assistant-e2e:built`). `:built` variants use the existing build; the others rebuild.
@@ -51,7 +60,9 @@ Proportionality applies to fast edit loops only and never waives `AGENTS.md` `##
 
 ## Dogfood & Performance
 
-`pnpm dogfood` runs all three modes through one shared canonical area registry (`packages/ai-evals/scripts/isolated-app/dogfood-areas.mjs`) so targeted and full runs use the exact same invariants, visual evidence captures, and clip routines with zero drift. Run `pnpm dogfood --list-areas` to inspect all 12 canonical areas: `shell`, `home`, `find-jobs`, `shortlisted`, `needs-you`, `applications`, `profile`, `job-sites`, `settings`, `assistant`, `live-assistant` *(report issues only; coordinate with Vigan before editing)*, and `onboarding` *(forced `fresh-start` empty DB)*.
+Keep the original 30fps smoothness recording. When reviewing it with `read_file`, set `VideoOptions.FPS <= 24` (typically 4–12 fps). Sampling can miss short stalls, so check the timing metrics and the original clip as well.
+
+`pnpm dogfood` runs all three modes through one shared canonical area registry (`packages/ai-evals/scripts/isolated-app/dogfood-areas.mjs`) so targeted and full runs use the exact same invariants, visual evidence captures, and clip routines with zero drift. Run `pnpm dogfood --list-areas` to inspect all 13 canonical areas: `shell`, `home`, `find-jobs`, `shortlisted`, `needs-you`, `applications`, `schedule`, `profile`, `job-sites`, `settings`, `assistant`, `live-assistant` *(report issues only; coordinate with Vigan before editing)*, and `onboarding` *(forced `fresh-start` empty DB)*.
 
 - **Quick gate (`pnpm dogfood --quick [--preset <name>] [--out <dir>]`)**: launches the built desktop app on a worst-case kitchen-sink seed with active background replica load, verifies responsiveness, dropdown stability, permanent UI/state invariants, and 1280×720+ geometry, and exits non-zero on any failure. Video is OFF by default; writes `<out>/verdict.json` (v3, `scope: "quick"`, `installEligible: false`) and `<out>/report.md`. Never install-eligible.
 - **Targeted full-fidelity gate (`pnpm dogfood --area <id[,id...]> [--preset <name> | --data <real-profile-dir>] [--no-video] [--load-seconds 15] [--replica-delay-ms 120] [--out <dir>]`)**: exercises 1+ canonical areas with full visual evidence (light, dark, narrow `1050×760`, sub-tabs, overlays), 8s 30fps smoothness video (ON by default; 60Hz CDP wheel input with active replica load kept alive via `--replica-delay-ms`), `verdict.json` v3, `evidence-manifest.json` v3, and a completely blind `council-brief.md`. Never install-eligible (`installEligible: false`), and a newer targeted FAIL blocks `pnpm desktop:install` even after an older `--full` PASS on the same commit SHA.

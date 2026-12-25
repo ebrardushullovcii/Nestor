@@ -1,0 +1,251 @@
+{
+  "commit": "a4e578dd3bfd4ef038fa163fb1ccc387eac522e6",
+  "passed": 6,
+  "total": 35,
+  "skipped": 0,
+  "modesPassing": 1,
+  "modes": 16,
+  "platform": "darwin",
+  "node": "v26.15.0",
+  "results": [
+    {
+      "id": "launcher.native-npm-execpath",
+      "mode": "pnpm-native-launcher",
+      "kind": "guard",
+      "status": "pass"
+    },
+    {
+      "id": "launcher.native-path-binary",
+      "mode": "pnpm-native-launcher",
+      "kind": "guard",
+      "status": "pass"
+    },
+    {
+      "id": "launcher.native-end-to-end",
+      "mode": "pnpm-native-launcher",
+      "kind": "guard",
+      "status": "pass"
+    },
+    {
+      "id": "deps.run-turbo-says-install",
+      "mode": "deps-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "got: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command \"turbo\" not found"
+    },
+    {
+      "id": "deps.validate-package-says-install",
+      "mode": "deps-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "got: > @nestor/demo typecheck"
+    },
+    {
+      "id": "deps.doctor-fresh-worktree",
+      "mode": "deps-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.deps-missing",
+      "mode": "deps-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.pnpm-native-launcher",
+      "mode": "pnpm-native-launcher",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.media-tooling-missing",
+      "mode": "media-tooling-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.sqlite-schema-guess",
+      "mode": "sqlite-schema-guess",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.zsh-unquoted-glob",
+      "mode": "zsh-unquoted-glob",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.desktop-not-built",
+      "mode": "desktop-not-built",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.removed-skill-path",
+      "mode": "removed-skill-path",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.heavy-wrapper-missing",
+      "mode": "heavy-wrapper-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.vitest-no-test-files",
+      "mode": "vitest-no-test-files",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "explain.quiet-on-ordinary-failures",
+      "mode": "explain-precision",
+      "kind": "guard",
+      "status": "fail",
+      "detail": "scripts/agent/doctor.mjs does not exist in this checkout"
+    },
+    {
+      "id": "img.size-and-pixel",
+      "mode": "media-tooling-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/img.mjs does not exist in this checkout"
+    },
+    {
+      "id": "img.crop-and-zoom",
+      "mode": "media-tooling-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/img.mjs does not exist in this checkout"
+    },
+    {
+      "id": "img.contrast",
+      "mode": "media-tooling-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/img.mjs does not exist in this checkout"
+    },
+    {
+      "id": "img.before-after-diff",
+      "mode": "media-tooling-missing",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/img.mjs does not exist in this checkout"
+    },
+    {
+      "id": "db.wrong-column-lists-real-ones",
+      "mode": "sqlite-schema-guess",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/db.mjs does not exist in this checkout"
+    },
+    {
+      "id": "db.wrong-table-suggests-real-one",
+      "mode": "sqlite-schema-guess",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/db.mjs does not exist in this checkout"
+    },
+    {
+      "id": "db.schema-first",
+      "mode": "sqlite-schema-guess",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/db.mjs does not exist in this checkout"
+    },
+    {
+      "id": "db.never-writes",
+      "mode": "sqlite-schema-guess",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/db.mjs does not exist in this checkout"
+    },
+    {
+      "id": "heavy.passes-result-through",
+      "mode": "machine-load",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/heavy.mjs does not exist in this checkout"
+    },
+    {
+      "id": "heavy.one-at-a-time",
+      "mode": "machine-load",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/heavy.mjs does not exist in this checkout"
+    },
+    {
+      "id": "heavy.reclaims-a-dead-owner",
+      "mode": "machine-load",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/heavy.mjs does not exist in this checkout"
+    },
+    {
+      "id": "heavy.waits-while-the-machine-is-busy",
+      "mode": "machine-load",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent/heavy.mjs does not exist in this checkout"
+    },
+    {
+      "id": "docs.adr-citations-are-links",
+      "mode": "repo-path-guess",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "cited without a link to the file: ADR 0079, ADR 0018, ADR 0007"
+    },
+    {
+      "id": "docs.cited-paths-and-commands-exist",
+      "mode": "repo-path-guess",
+      "kind": "guard",
+      "status": "pass"
+    },
+    {
+      "id": "tools.told-and-self-describing",
+      "mode": "tool-discoverability",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "scripts/agent does not exist in this checkout"
+    },
+    {
+      "id": "docs.agents-md-stays-short",
+      "mode": "tool-discoverability",
+      "kind": "guard",
+      "status": "pass"
+    },
+    {
+      "id": "lint.ai-evals-globals",
+      "mode": "eslint-no-undef",
+      "kind": "guard",
+      "status": "pass"
+    },
+    {
+      "id": "docs.dogfood-areas",
+      "mode": "dogfood-area-drift",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "AGENTS.md"
+    },
+    {
+      "id": "docs.video-sampling",
+      "mode": "video-sampling-limit",
+      "kind": "fix",
+      "status": "fail",
+      "detail": "The input did not match the regular expression /30\\s*fps[^\\n]*read_file[^\\n]*VideoOptions\\.FPS`?\\s*(?:<=|≤)\\s*24\\b/iu. Input:"
+    }
+  ]
+}
