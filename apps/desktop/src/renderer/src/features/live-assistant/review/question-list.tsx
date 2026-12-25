@@ -51,6 +51,7 @@ export function QuestionList({ questions, current, go }: ListProps) {
       <h2 className={SIDE_TITLE}>Questions</h2>
       <ol
         ref={list}
+        data-scroll-gutter="none"
         className="relative grid min-h-0 content-start gap-0.5 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
       >
         {questions.map((question) => (

@@ -26,7 +26,7 @@ export function ReviewHeader(props: {
         {facts.filter(Boolean).join(" · ")}
         {session.endedAt && session.job ? (
           // Only while the job stands on the same line.
-          <span className="hidden @3xl/review:inline"> ·</span>
+          <span className="hidden @2xl/review:inline"> ·</span>
         ) : null}
       </p>
       {session.endedAt ? (

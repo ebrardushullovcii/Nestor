@@ -60,8 +60,9 @@ export function AskAgain(props: {
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       {props.retry ? (
         <Button
-          variant={props.quiet ? "ghost" : "soft"}
+          variant={props.quiet ? "link" : "soft"}
           size="xs"
+          className={props.quiet ? "px-0" : ""}
           pending={!!props.busy}
           onClick={props.retry}
         >

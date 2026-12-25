@@ -62,7 +62,7 @@ function AnswerList(props: {
           // Their own question can come in above one on its way. What moves then is decided here.
           preserveScrollOnPrepend={false}
           // Lines leaving the pane fade instead of being sliced; over the sign below, whole ones end.
-          className="data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--below,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--below,0px)))]"
+          className="[container-type:size] data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--below,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--below,0px)))]"
         >
           <MessageScrollerContent
             // A log, but never read aloud on its own: the other side of the call could hear it.
@@ -77,7 +77,7 @@ function AnswerList(props: {
                   messageId={entry.turn.id}
                   className={
                     entry.turn === newest
-                      ? "min-h-(--rest) content-start"
+                      ? "min-h-[calc(100cqh+var(--rest,0px))] content-start"
                       : undefined
                   }
                 >

@@ -175,8 +175,7 @@ export function HeardQuestion(props: Question) {
     <Message data-asked-by="heard">
       <Bubble
         variant={props.waiting ? "accent" : "muted"}
-        // On a dark page the quiet tint alone hardly shows.
-        className="w-full max-w-full dark:data-[variant=muted]:*:data-[slot=bubble-content]:bg-accent"
+        className="w-full max-w-full data-[variant=muted]:*:data-[slot=bubble-content]:bg-accent"
       >
         <BubbleContent
           ref={cursorGoesOn}

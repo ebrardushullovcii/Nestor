@@ -21,7 +21,7 @@ export function ChatQuestion({ text }: { text: string }) {
       <Bubble
         align="end"
         variant="muted"
-        className="max-w-[92%] dark:data-[variant=muted]:*:data-[slot=bubble-content]:bg-accent"
+        className="max-w-[92%] data-[variant=muted]:*:data-[slot=bubble-content]:bg-accent"
       >
         <BubbleContent className="reading-text whitespace-pre-wrap rounded-2xl rounded-br-sm text-(length:--text-small) leading-5">
           <span className="sr-only">You asked: </span>
