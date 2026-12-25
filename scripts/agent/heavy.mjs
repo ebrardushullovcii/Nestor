@@ -3,7 +3,7 @@
 // working in parallel do not pile onto the machine: wait while it is busy,
 // then take the one shared slot, run, and free the slot.
 
-import { spawn, spawnSync } from "node:child_process";
+import { fork, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -195,11 +195,15 @@ const deadline =
   maxWaitSeconds === null ? Infinity : Date.now() + maxWaitSeconds * 1000;
 let child = null;
 let stopping = false;
+let publicationFailed = false;
 
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => {
     stopping = true;
-    if (child) child.kill(signal);
+    if (child && holdingSlot && process.platform === "win32") {
+      // Terminating the Windows supervisor directly would orphan its command.
+      if (child.connected) child.send({ signal });
+    } else if (child) child.kill(signal);
     else {
       releaseSlot();
       process.exit(128 + os.constants.signals[signal]);
@@ -246,13 +250,24 @@ if (command[0] === "pnpm") {
     process.exit(1);
   }
 }
-child = spawn(command[0], command.slice(1), { stdio: "inherit" });
+// The gate has no command to run until we publish its PID and send it argv.
+// If we die first, the IPC channel closes and the gate exits without work.
+child = holdingSlot
+  ? fork(new URL("./lib/heavy-gate.mjs", import.meta.url), [], { execArgv: [] })
+  : spawn(command[0], command.slice(1), { stdio: "inherit" });
 if (holdingSlot && child.pid) {
   // Rename atomically so a waiter observing the old marker cannot unlink
   // the new one, even if the wrapper exits during its liveness check.
   const updated = `${marker}-${child.pid}`;
-  fs.renameSync(path.join(slot, marker), path.join(slot, updated));
-  marker = updated;
+  try {
+    fs.renameSync(path.join(slot, marker), path.join(slot, updated));
+    marker = updated;
+  } catch (error) {
+    publicationFailed = true;
+    say(`cannot publish child PID: ${error.message}`);
+    child.kill("SIGKILL");
+  }
+  if (!publicationFailed) child.send({ command });
 }
 child.on("error", (error) => {
   releaseSlot();
@@ -265,6 +280,7 @@ child.on("error", (error) => {
 });
 child.on("close", (code, signal) => {
   releaseSlot();
+  if (publicationFailed) process.exit(1);
   process.exit(
     signal ? 128 + (os.constants.signals[signal] ?? 0) : (code ?? 1),
   );

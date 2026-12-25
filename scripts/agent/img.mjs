@@ -205,10 +205,8 @@ const commands = {
         }
         if (marked) {
           // Changed pixels in red on a faded copy of the first image.
-          const grey = Math.round(
-            (first.data[at] + first.data[at + 1] + first.data[at + 2]) / 3 / 2 +
-              128,
-          );
+          const sum = first.data[at] + first.data[at + 1] + first.data[at + 2];
+          const grey = Math.min(255, Math.round(sum / 6 + 128));
           marked.set(changed ? [255, 0, 0, 255] : [grey, grey, grey, 255], at);
         }
       }

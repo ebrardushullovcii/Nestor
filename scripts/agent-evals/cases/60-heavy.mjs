@@ -32,7 +32,7 @@ function start(context, args, env) {
     const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
     child.on("close", (status) => {
       clearTimeout(timer);
-      resolve({ status, output });
+      resolve({ status, output, wrapper: child.pid });
     });
   });
 }
@@ -91,6 +91,59 @@ export default [
     },
   },
   {
+    id: "heavy.requires-publication",
+    mode,
+    title: "a failed or interrupted PID publication never starts the command",
+    run(context) {
+      const tool = context.tool("scripts/agent/heavy.mjs");
+      for (const interrupt of [false, true]) {
+        const slot = context.tmp("slot");
+        const hook = path.join(context.tmp("hook"), "publication.cjs");
+        // Interrupt the exact handoff, leaving the initial directory claim alone.
+        fs.writeFileSync(
+          hook,
+          `const fs = require("node:fs");
+           const rename = fs.renameSync;
+           fs.renameSync = (from, to) => {
+             if (!require("node:path").basename(from).startsWith("owner-"))
+               return rename(from, to);
+             fs.writeSync(2, "at publication\\n");
+             if (${interrupt}) process.kill(process.pid, "SIGKILL");
+             throw new Error("forced publication failure");
+           };`,
+        );
+        const env = environment(slot);
+        const result = context.run(
+          context.node,
+          [
+            "--require",
+            hook,
+            tool,
+            "--",
+            context.node,
+            "-e",
+            "console.log('ran')",
+          ],
+          { env },
+        );
+        assert.ifError(result.error);
+        assert.match(result.stderr, /at publication/u);
+        assert.notEqual(result.status, 0);
+        assert.equal(result.stdout, "", "the command ran before publication");
+        if (!interrupt) {
+          assert.match(result.stderr, /forced publication failure/u);
+          assert.deepEqual(fs.readdirSync(slot), []);
+        }
+        const next = context.run(
+          context.node,
+          [tool, "--max-wait", "0", "--", context.node, "-e", ""],
+          { env },
+        );
+        assert.equal(next.status, 0, next.output);
+      }
+    },
+  },
+  {
     id: "heavy.keeps-a-surviving-child",
     mode,
     title: "a dead wrapper cannot free a live child's slot",
@@ -112,10 +165,22 @@ export default [
         env,
       );
       assert.equal(capture.status, 0, capture.output);
-      const [name, wrapper, child] = JSON.parse(
+      const [name, parent, child] = JSON.parse(
         capture.output.trim().split("\n").at(-1),
       );
-      assert.match(name, new RegExp(`^owner-${wrapper}-[0-9]+-${child}$`, "u"));
+      // execve replaces the gate in place. On Windows the published gate
+      // stays alive as the command's parent instead.
+      const replacesGate =
+        context.platform !== "win32" &&
+        typeof process.execve === "function" &&
+        !context.node.includes("=");
+      if (replacesGate) assert.equal(parent, capture.wrapper);
+      else assert.notEqual(parent, capture.wrapper);
+      const owner = replacesGate ? child : parent;
+      assert.match(
+        name,
+        new RegExp(`^owner-${capture.wrapper}-[0-9]+-${owner}$`, "u"),
+      );
       fs.mkdirSync(lock);
       const live = name.replace(/-\d+$/u, `-${process.pid}`);
       fs.writeFileSync(path.join(lock, live), "");

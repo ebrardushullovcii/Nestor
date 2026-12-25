@@ -116,7 +116,12 @@ export default [
     mode,
     title: "find what changed between a before and an after screenshot",
     async run(context) {
-      const changed = img(context, ["diff", before, after]);
+      const out = path.join(context.tmp("diff"), "marked.png");
+      const changed = img(context, ["diff", before, after, "--out", out]);
+      assert.equal(
+        img(context, ["pixel", out, "0,0"]).pixels[0].hex,
+        "#ffffff",
+      );
       assert.equal(changed.changedPixels, 48 * 12);
       assert.deepEqual(changed.box, { x: 8, y: 32, width: 48, height: 12 });
       const same = img(context, ["diff", before, before]);
