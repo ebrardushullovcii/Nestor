@@ -4,8 +4,10 @@ import type { PrivacyAccess } from "./privacy-access";
 /**
  * Microphone and call-audio access for the app's own pages only. System
  * audio comes from `getDisplayMedia` loopback: native on Windows, and on
- * macOS 14.2+ through Chromium's ScreenCaptureKit loopback features.
+ * macOS 14.2+ through Chromium's ScreenCaptureKit loopback features. The Copy
+ * buttons need a permission here too: what isn't named is refused.
  */
+const COPY = "clipboard-sanitized-write";
 
 function isAppUrl(value: string): boolean {
   if (value.startsWith("file://")) return true;
@@ -36,12 +38,14 @@ export function configureMediaPermissions(
   const { defaultSession } = session;
   defaultSession.setPermissionCheckHandler(
     (contents, permission, origin) =>
-      permission === "media" &&
+      (permission === "media" || permission === COPY) &&
       (isAppContents(contents) || origin === "file://" || isAppUrl(origin)),
   );
   defaultSession.setPermissionRequestHandler((contents, permission, callback) =>
     callback(
-      (permission === "media" || permission === "display-capture") &&
+      (permission === "media" ||
+        permission === "display-capture" ||
+        permission === COPY) &&
         isAppContents(contents),
     ),
   );
