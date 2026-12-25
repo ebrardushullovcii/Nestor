@@ -524,6 +524,14 @@ html[data-own-edge] body {
   /* Closed is quiet on purpose; its edge keeps it a visible shape. */
   --chart-closed-edge: #7d776e;
 
+  /* Code in an answer, each 4.5:1 or more on --background. */
+  --code-keyword: #cfa6ec;
+  --code-string: var(--success-text);
+  --code-number: var(--warning-text);
+  --code-comment: var(--muted-foreground);
+  --code-name: var(--info-text);
+  --code-type: var(--primary);
+
   /* Loading */
   --skeleton: #2e2c28;
   --skeleton-highlight: #35322e;
@@ -706,6 +714,13 @@ html[data-own-edge] body {
   --chart-offer: #2a6b35;
   --chart-closed: #d3cdc3;
   --chart-closed-edge: #857f75;
+
+  --code-keyword: #7a3a94;
+  --code-string: var(--success-text);
+  --code-number: var(--warning-text);
+  --code-comment: var(--muted-foreground);
+  --code-name: var(--info-text);
+  --code-type: var(--primary);
 
   --skeleton: #dedad2;
   --skeleton-highlight: #f2f0ec;
@@ -965,6 +980,30 @@ html[data-own-edge] body {
   --text-small: calc(0.8125rem * var(--reading-size, 1));
   --text-sm: calc(0.875rem * var(--reading-size, 1));
   --text-base: calc(1rem * var(--reading-size, 1));
+}
+
+/*
+ * One line of code. It starts at its own indent, `--code-indent`, and wraps
+ * two characters further in, with an arrow before each row that goes on. The
+ * arrows fill the space below the first row, so a line that fits has none.
+ */
+@utility code-line {
+  position: relative;
+  display: block;
+  min-height: 1lh;
+  padding-left: calc(var(--code-indent) + 2ch);
+  text-indent: -2ch;
+  &::before {
+    content: "";
+    position: absolute;
+    top: 1lh;
+    bottom: 0;
+    left: var(--code-indent);
+    width: 1.5ch;
+    background: var(--border-strong);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m15 9 5 5-5 5M4 4v6a4 4 0 0 0 4 4h12'/%3E%3C/svg%3E")
+      0 0 / 1.5ch 1lh repeat-y;
+  }
 }
 
 /*

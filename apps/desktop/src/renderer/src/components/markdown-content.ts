@@ -6,8 +6,13 @@ type MarkdownBlock =
   | { type: "unordered-list"; items: string[] }
   | { type: "ordered-list"; items: string[]; start: number }
   | { type: "blockquote"; content: string }
-  | { type: "code"; content: string; language: string | null }
+  | ({ type: "code"; indent: number } & CodeBlock)
   | { type: "divider" };
+
+export interface CodeBlock {
+  content: string;
+  language: string | null;
+}
 
 /** How a text ends that isn't whole: more is coming, or it was cut off there. */
 export type MarkdownEnding = "writing" | "cut";
@@ -59,7 +64,17 @@ function parseMarkdownBlocks(
         /^\s*`{3,}\s*$/.test(codeLine) &&
         codeLine.trim().length >= fence.length;
 
-      while (index < lines.length && !closes(lines[index] ?? "")) {
+      // The first marks of the fence that closes it, not code.
+      const closing = () =>
+        writing() &&
+        /^\s*`+\s*$/.test(lines[index] ?? "") &&
+        (lines[index] ?? "").trim().length < fence.length;
+
+      while (
+        index < lines.length &&
+        !closes(lines[index] ?? "") &&
+        !closing()
+      ) {
         codeLines.push(lines[index] ?? "");
         index += 1;
       }
@@ -72,6 +87,7 @@ function parseMarkdownBlocks(
         type: "code",
         content: codeLines.join("\n"),
         language: codeFenceMatch[2]?.trim() || null,
+        indent: line.search(/`/),
       });
       continue;
     }
@@ -396,18 +412,34 @@ function renderBlock<T>(
 export const markdownLayout =
   "grid min-w-0 gap-2 break-words [overflow-wrap:anywhere] [&>*]:min-w-0";
 
+/** Its code without the indent of a fence that stands in a list. */
+const ownCode = (content: string, indent: number) =>
+  content.replace(new RegExp(`^[ \\t]{1,${indent}}`, "gm"), "");
+
 export function markdownContent<T>(
   content: string,
   element: ElementBuilder<T>,
-  /** For a text that isn't whole: what is still open looks finished already. */
-  ending?: MarkdownEnding,
+  options: {
+    /** For a text that isn't whole: what is still open looks finished already. */
+    ending?: MarkdownEnding | undefined;
+    /** Draws the code instead of the plain box. */
+    codeBox?: ((code: CodeBlock) => T) | undefined;
+  } = {},
 ): T[] {
+  const { ending, codeBox } = options;
   const blocks = parseMarkdownBlocks(content, ending);
-  return blocks.map((block, index) =>
-    renderBlock(
+  return blocks.map((block, index) => {
+    if (block.type === "code" && codeBox) {
+      const { content, indent, language } = block;
+      return codeBox({
+        content: indent ? ownCode(content, indent) : content,
+        language,
+      });
+    }
+    return renderBlock(
       block,
       element,
       index === blocks.length - 1 ? ending : undefined,
-    ),
-  );
+    );
+  });
 }

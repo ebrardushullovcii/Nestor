@@ -1,7 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
-import { AssistantMarkdown } from "@renderer/components/assistant-markdown";
 import { Spinner } from "@renderer/components/ui/spinner";
+import { AnswerMarkdown } from "../conversation/answer-markdown";
 import { AiAction } from "../shell/ai-action";
 import { QuietButton } from "../shell/quiet-button";
 
@@ -40,7 +40,7 @@ export function BriefPart(props: {
       </div>
       {text ? (
         <div className="max-w-[75ch] text-sm leading-6" aria-live="polite">
-          <AssistantMarkdown content={text} />
+          <AnswerMarkdown content={text} />
         </div>
       ) : (
         <>
