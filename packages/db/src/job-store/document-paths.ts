@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -56,7 +57,8 @@ export interface RebasePathBatchContext {
   readonly realDataDir: string | null;
   readonly existsCache: Map<string, boolean>;
   readonly containedFileCache: Map<string, boolean>;
-  readonly fileSha256Cache: Map<string, string | null>;
+  readonly fileSha256Cache: Map<string, { version: string; digest: string }>;
+  incomplete: boolean;
   readonly subdirShaIndexCache: Map<string, Map<string, string>>;
 }
 
@@ -67,12 +69,13 @@ export function createRebasePathBatchContext(
   try {
     realDataDir = realpathSync(dataDir);
   } catch {
-    realDataDir = null;
+    // Without a verified root the batch cannot finish relocation.
   }
   return {
     dataDir,
     resolvedDataDir: path.resolve(dataDir),
     realDataDir,
+    incomplete: realDataDir === null,
     existsCache: new Map(),
     containedFileCache: new Map(),
     fileSha256Cache: new Map(),
@@ -133,6 +136,14 @@ function isPathInsideDirectory(
   );
 }
 
+/** Only a genuine miss can be remembered as a completed relocation. */
+function recordReadFailure(error: unknown, batch?: RebasePathBatchContext): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "ENOTDIR") return false;
+  if (batch) batch.incomplete = true;
+  return true;
+}
+
 function isRealPathInsideDirectory(
   rootDir: string,
   targetPath: string,
@@ -145,15 +156,20 @@ function isRealPathInsideDirectory(
         : realpathSync(rootDir);
     if (!realRoot) return false;
     return isPathInsideDirectory(realRoot, realpathSync(targetPath), realRoot);
-  } catch {
+  } catch (error) {
+    recordReadFailure(error, batch);
     return false;
   }
 }
 
-function isExistingRegularFile(filePath: string): boolean {
+function isExistingRegularFile(
+  filePath: string,
+  batch?: RebasePathBatchContext,
+): boolean {
   try {
-    return statSync(filePath).isFile();
-  } catch {
+    return lstatSync(filePath).isFile();
+  } catch (error) {
+    recordReadFailure(error, batch);
     return false;
   }
 }
@@ -165,9 +181,14 @@ function cachedExistsSync(
   if (!batch) return existsSync(filePath);
   const hit = batch.existsCache.get(filePath);
   if (hit !== undefined) return hit;
-  const exists = existsSync(filePath);
-  batch.existsCache.set(filePath, exists);
-  return exists;
+  try {
+    const exists = statSync(filePath, { throwIfNoEntry: false }) !== undefined;
+    batch.existsCache.set(filePath, exists);
+    return exists;
+  } catch (error) {
+    // Do not redirect an original path that may only be temporarily inaccessible.
+    return recordReadFailure(error, batch);
+  }
 }
 
 function isExistingContainedFile(
@@ -186,7 +207,7 @@ function isExistingContainedFile(
       candidate,
       activeBatch ? activeBatch.resolvedDataDir : undefined,
     ) &&
-    isExistingRegularFile(candidate) &&
+    isExistingRegularFile(candidate, activeBatch) &&
     isRealPathInsideDirectory(rootDir, candidate, activeBatch);
   if (activeBatch) {
     activeBatch.containedFileCache.set(candidate, contained);
@@ -318,20 +339,25 @@ function sha256OfFile(
   filePath: string,
   batch?: RebasePathBatchContext,
 ): string | null {
-  if (batch) {
-    const hit = batch.fileSha256Cache.get(filePath);
-    if (hit !== undefined) return hit;
-  }
-  let digest: string | null;
   try {
-    digest = createHash("sha256").update(readFileSync(filePath)).digest("hex");
-  } catch {
-    digest = null;
+    // Directory entries and earlier containment checks may be stale. Never
+    // trust a cached digest after a replacement or an in-place edit.
+    const stat = lstatSync(filePath, { bigint: true });
+    if (!stat.isFile()) return null;
+    if (batch && !isRealPathInsideDirectory(batch.dataDir, filePath, batch))
+      return null;
+    const version = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    const cached = batch?.fileSha256Cache.get(filePath);
+    if (cached?.version === version) return cached.digest;
+    const digest = createHash("sha256")
+      .update(readFileSync(filePath))
+      .digest("hex");
+    batch?.fileSha256Cache.set(filePath, { version, digest });
+    return digest;
+  } catch (error) {
+    recordReadFailure(error, batch);
+    return null;
   }
-  if (batch) {
-    batch.fileSha256Cache.set(filePath, digest);
-  }
-  return digest;
 }
 
 function findFileBySha256InSubdirs(
@@ -354,8 +380,8 @@ function findFileBySha256InSubdirs(
           let entries: Dirent[] = [];
           try {
             entries = readdirSync(folder, { withFileTypes: true });
-          } catch {
-            entries = [];
+          } catch (error) {
+            recordReadFailure(error, activeBatch);
           }
           const fileNames = entries
             .filter((entry) => entry.isFile() && !entry.isSymbolicLink())
@@ -375,7 +401,13 @@ function findFileBySha256InSubdirs(
         activeBatch.subdirShaIndexCache.set(subdir, subdirIndex);
       }
       const match = subdirIndex.get(targetDigest);
-      if (match) return match;
+      if (match) {
+        if (sha256OfFile(match, activeBatch) === targetDigest) return match;
+        // The directory changed mid-batch. Rebuild on the next lookup and
+        // leave the persisted stamp unset so this row is revisited too.
+        activeBatch.subdirShaIndexCache.delete(subdir);
+        activeBatch.incomplete = true;
+      }
       continue;
     }
 
@@ -785,7 +817,7 @@ export function rebaseResumeTablePaths(
   batch?: RebasePathBatchContext,
 ): void {
   const dataDir = profileDataDirectory(store);
-  if (!dataDir || rebasedResumeStores.has(store)) return;
+  if (!dataDir || (!batch && rebasedResumeStores.has(store))) return;
   if (readRebasedDataDir(store) === dataDir) {
     rebasedResumeStores.add(store);
     return;
@@ -956,7 +988,7 @@ export function rebaseApplicationResumeArtifacts(
   batch?: RebasePathBatchContext,
 ): void {
   const dataDir = profileDataDirectory(store);
-  if (!dataDir || rebasedArtifactStores.has(store)) return;
+  if (!dataDir || (!batch && rebasedArtifactStores.has(store))) return;
   rebasedArtifactStores.add(store);
   const activeBatch =
     batch && batch.dataDir === dataDir
@@ -1129,7 +1161,7 @@ export function rebaseProfileResumeSource(
   batch?: RebasePathBatchContext,
 ): void {
   const dataDir = profileDataDirectory(store);
-  if (!dataDir || rebasedProfileStores.has(store)) return;
+  if (!dataDir || (!batch && rebasedProfileStores.has(store))) return;
   rebasedProfileStores.add(store);
   const { sql } = store;
 
@@ -1173,7 +1205,7 @@ export function rebaseProfileHistoryPaths(
   batch?: RebasePathBatchContext,
 ): void {
   const dataDir = profileDataDirectory(store);
-  if (!dataDir || rebasedProfileHistoryStores.has(store)) return;
+  if (!dataDir || (!batch && rebasedProfileHistoryStores.has(store))) return;
   rebasedProfileHistoryStores.add(store);
   const activeBatch =
     batch && batch.dataDir === dataDir
@@ -1224,6 +1256,8 @@ export function rebaseStoredDocumentPaths(store: JobStore): void {
     rebasedProfileHistoryStores.add(store);
     return;
   }
+  // A standalone reader may already have attempted one table. Only this
+  // shared batch can certify that every table finished without I/O errors.
   const batch = createRebasePathBatchContext(dataDir);
   // Each helper opens a write transaction only when it actually has rows to
   // update, avoiding unnecessary write locks/fsyncs on steady-state opens.
@@ -1231,5 +1265,12 @@ export function rebaseStoredDocumentPaths(store: JobStore): void {
   rebaseApplicationResumeArtifacts(store, batch);
   rebaseProfileResumeSource(store, batch);
   rebaseProfileHistoryPaths(store, batch);
+  if (batch.incomplete) {
+    rebasedResumeStores.delete(store);
+    rebasedArtifactStores.delete(store);
+    rebasedProfileStores.delete(store);
+    rebasedProfileHistoryStores.delete(store);
+    return;
+  }
   writeRebasedDataDir(store, dataDir);
 }

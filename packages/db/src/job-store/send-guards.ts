@@ -7,6 +7,8 @@ import {
   SubmissionIdempotencyRecordSchema,
   SubmissionOutcomeRecordSchema,
   SubmissionPreflightRecordSchema,
+  submissionExecutionGrantStatusValues,
+  submissionIdempotencyStatusValues,
 } from "@nestor/contracts";
 
 import { createApplicationAnswerSnapshotRepositoryMethods } from "../application-answer-snapshot-repository";
@@ -27,6 +29,18 @@ import { isOwnApplicationAttemptLineage } from "./application-send-review";
 import type { JobStore } from "./job-store";
 import { confirmedSendTimestampMs } from "./sent-postings";
 
+// Keep rows whose scope cannot be determined in a small exception index.
+// CASE also makes building these indexes safe on a damaged existing database.
+function malformedStatus(statuses: readonly string[]) {
+  return `CASE WHEN json_valid(value) THEN json_extract(value, '$.status') IN ('${statuses.join("','")}') END IS NOT 1`;
+}
+const malformedScope: Partial<Record<Collection, string>> = {
+  submissionExecutionGrants: malformedStatus(submissionExecutionGrantStatusValues),
+  submissionIdempotencyRecords: malformedStatus(submissionIdempotencyStatusValues),
+  submissionOutcomeRecords:
+    "CASE WHEN json_valid(value) THEN json_type(value, '$.idempotencyKey') = 'text' AND length(trim(json_extract(value, '$.idempotencyKey'))) > 0 END IS NOT 1",
+};
+
 /**
  * What the send guards decide from: who may send what (authorities), each
  * send's preflight, grant, once-only key, armed marker and outcome, and the
@@ -40,11 +54,14 @@ CREATE TABLE IF NOT EXISTS send_authorities(id TEXT PRIMARY KEY,status TEXT NOT 
 CREATE UNIQUE INDEX IF NOT EXISTS send_authorities_one_active ON send_authorities(status) WHERE status='active';
 CREATE TABLE IF NOT EXISTS send_preflights(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS send_grants(id TEXT PRIMARY KEY,preflight_id TEXT NOT NULL UNIQUE,idempotency_key TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS send_grants_malformed ON send_grants(id) WHERE ${malformedScope.submissionExecutionGrants};
 CREATE INDEX IF NOT EXISTS send_grants_active ON send_grants(id) WHERE json_valid(value) AND json_extract(value, '$.status') = 'active';
 CREATE TABLE IF NOT EXISTS send_keys(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,preflight_id TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS send_keys_malformed ON send_keys(id) WHERE ${malformedScope.submissionIdempotencyRecords};
 CREATE INDEX IF NOT EXISTS send_keys_armed ON send_keys(id) WHERE json_valid(value) AND json_extract(value, '$.status') = 'armed';
 CREATE TABLE IF NOT EXISTS send_markers(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,preflight_id TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS send_outcomes(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS send_outcomes_malformed ON send_outcomes(id) WHERE ${malformedScope.submissionOutcomeRecords};
 CREATE INDEX IF NOT EXISTS send_outcomes_by_job ON send_outcomes(job_id,id);
 CREATE INDEX IF NOT EXISTS send_outcomes_by_idem ON send_outcomes(CASE WHEN json_valid(value) THEN json_extract(value, '$.idempotencyKey') END) WHERE json_valid(value);
 CREATE TABLE IF NOT EXISTS answer_approvals(id TEXT PRIMARY KEY,profile_id TEXT NOT NULL,revision INTEGER NOT NULL,value TEXT NOT NULL,UNIQUE(profile_id,revision));
@@ -282,8 +299,13 @@ export function createSendGuards(store: JobStore): SendGuards {
     const spec = TABLES[key];
     const clause = buildWhereClause(key, spec.columns, scope);
     const order = key === "submissionOutcomeRecords" ? "rowid" : "id";
+    // Validate unscopable rows in the same snapshot, even on point lookups.
+    // NULL sorts them first and avoids a full rowid-order scan of outcomes.
+    const malformed = clause && malformedScope[key];
     const query = sql(
-      `SELECT id,value FROM ${spec.name}${clause ? ` WHERE ${clause.where}` : ""} ORDER BY ${order}`,
+      `SELECT id,value,${order} AS ordinal FROM ${spec.name}${clause ? ` WHERE ${clause.where}` : ""}
+       ${malformed ? `UNION ALL SELECT id,value,NULL FROM ${spec.name} WHERE ${malformed}` : ""}
+       ORDER BY ordinal`,
     );
     const rawRows = (
       clause ? query.all(...clause.params) : query.all()

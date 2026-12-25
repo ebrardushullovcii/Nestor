@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openJobStore } from "./job-store";
 import {
@@ -128,6 +128,10 @@ describe("createPriorRoleDecisions", () => {
       // Task 10 grouped both application 1 and application 2 without duplicating the decision.
       const task10 = list.find((d) => d.taskId === 10)!;
       expect(task10.roles.map((r) => r.applicationId)).toEqual([1, 2]);
+
+      sql("UPDATE needs_you SET options_json = '{' WHERE id = 14").run();
+      sql("UPDATE needs_you SET options_json = 'null' WHERE id = 15").run();
+      expect(decisions.forQuestions(targets)).toEqual(map);
     } finally {
       store.close();
     }
@@ -202,6 +206,12 @@ describe("createPriorRoleDecisions", () => {
         ["Northwind Cloud Inc.", "Preferred team?", "Core"],
         ["RecruitCo Agency", "Salary range?", "140k"],
       ]);
+
+      // URL parsing decodes escaped host bytes before comparing posting targets.
+      const encoded = postingUrl.replace("boards", "%62oards");
+      sql("UPDATE application_details SET execution_json = ? WHERE application_id = 3")
+        .run(JSON.stringify({ replay: { lastUrl: encoded } }));
+      expect(decisions.forApplication(1, "https://boards.ats.example.test")).toEqual(found);
     } finally {
       store.close();
     }
@@ -237,7 +247,7 @@ describe("createPriorRoleDecisions", () => {
 
         for (let i = 1; i <= 400; i++) {
           const company = `Company ${(i % 200) + 1}`;
-          const applyUrl = `https://ats.example.test/company${(i % 200) + 1}/apply/${i}`;
+          const applyUrl = `https://ats.example.test/company${(i % 200) + 1}/apply/${1000 + i}`;
           insJob.run(i, baseAt, `Engineer ${i}`, company, baseAt, baseAt, `https://board.test/jobs/${i}`, applyUrl);
           insApp.run(i, i, baseAt, baseAt, baseAt);
           insDetail.run(
@@ -261,21 +271,37 @@ describe("createPriorRoleDecisions", () => {
         fields: [{ company: `Company ${(i % 200) + 1}`, options_json: opts }],
       }));
 
-      const t0 = performance.now();
-      const map = decisions.forQuestions(targets);
-      const forQMs = performance.now() - t0;
+      const parses = vi.spyOn(JSON, "parse");
+      try {
+        const map = decisions.forQuestions(targets);
+        expect(
+          parses.mock.calls.filter(([text]) => text === opts),
+        ).toHaveLength(1);
+        expect(map.size).toBe(100);
+        expect(map.get(1001)?.some((d) => d.match === "same_question")).toBe(
+          true,
+        );
 
-      expect(map.size).toBe(100);
-      expect(map.get(1001)?.some((d) => d.match === "same_question")).toBe(true);
-      expect(forQMs).toBeLessThan(250);
-
-      const t1 = performance.now();
-      const appDecisions = decisions.forApplication(1, "https://ats.example.test");
-      const forAppMs = performance.now() - t1;
-      // Company 2 appears on app 1 (own, excluded) and app 201 (included).
-      expect(appDecisions).toHaveLength(1);
-      expect(appDecisions[0]?.priorRole.title).toBe("Engineer 201");
-      expect(forAppMs).toBeLessThan(250);
+        parses.mockClear();
+        const appDecisions = decisions.forApplication(
+          1,
+          "https://ats.example.test",
+        );
+        // Only the target's journal is needed. Company 2's other role matches by name and origin.
+        const journals = parses.mock.calls
+          .map(([text]) => text)
+          .filter(
+            (text) => text.includes("lastUrl") || text.includes("pageUrl"),
+          );
+        expect(journals.length).toBeGreaterThan(0);
+        expect(journals.every((text) => text.includes('/apply/1001"'))).toBe(
+          true,
+        );
+        expect(appDecisions).toHaveLength(1);
+        expect(appDecisions[0]?.priorRole.title).toBe("Engineer 201");
+      } finally {
+        parses.mockRestore();
+      }
     } finally {
       store.close();
     }

@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 
 import {
   openJobStore,
@@ -1317,6 +1318,44 @@ describe("send guards in the job store", () => {
     }
   });
 
+  test.each(["{", "null"])(
+    "fails closed on unscopable guard records (%s) after upgrade",
+    async (value) => {
+      const file = storeFile(directories, "nestor-guard-upgrade-");
+      try {
+        file.open();
+        const { db, sql } = file.store;
+        db.exec(`
+          DROP INDEX send_grants_active;
+          DROP INDEX send_keys_armed;
+          DROP INDEX send_outcomes_by_idem;
+          DROP INDEX send_grants_malformed;
+          DROP INDEX send_keys_malformed;
+          DROP INDEX send_outcomes_malformed;
+        `);
+        sql("INSERT INTO send_grants VALUES ('bad','pf','key',?)").run(value);
+        sql("INSERT INTO send_keys VALUES ('bad','key','pf',?)").run(value);
+        sql("INSERT INTO send_outcomes VALUES ('bad','42',?)").run(value);
+
+        const guards = file.open();
+        await expect(
+          guards.expireSubmissionExecutionGrants(expiry),
+        ).rejects.toThrow();
+        await expect(
+          guards.recoverArmedSubmissionAttempts({ now: later }),
+        ).rejects.toThrow();
+        await expect(
+          guards.listSubmissionOutcomeRecords({ idempotencyKey: "other" }),
+        ).rejects.toThrow();
+        await expect(
+          guards.getSubmissionIdempotencyRecord("other"),
+        ).rejects.toThrow();
+      } finally {
+        file.close();
+      }
+    },
+  );
+
   test("validates only matching rows for scoped reads, mutations, expiry, and recovery at scale", async () => {
     const store = openJobStore(":memory:");
     const repository = createSendGuards(store);
@@ -1386,6 +1425,7 @@ describe("send guards in the job store", () => {
     const fresh = createAuthorityFixture("scale_new", "confirm_before_submit");
     const freshOutcome = createOperatorResolution(fresh.preflight, "submitted");
 
+    const reads = vi.spyOn(StatementSync.prototype, "all");
     const preflightSpy = vi.spyOn(SubmissionPreflightRecordSchema, "parse");
     const grantSpy = vi.spyOn(SubmissionExecutionGrantSchema, "parse");
     const keySpy = vi.spyOn(SubmissionIdempotencyRecordSchema, "parse");
@@ -1411,6 +1451,22 @@ describe("send guards in the job store", () => {
           idempotencyKey: fixtures[123]!.receipt.idempotencyKey,
         }),
       ).toEqual([fixtures[123]!.receipt]);
+
+      expect(grantSpy).toHaveBeenCalledTimes(2);
+      expect(markerSpy).toHaveBeenCalledTimes(1);
+      expect(outcomeSpy).toHaveBeenCalledTimes(1);
+      expect(
+        await repository.getSubmissionPreflightRecord(
+          fixtures[123]!.fixture.preflight.id,
+        ),
+      ).toEqual(fixtures[123]!.fixture.preflight);
+      expect(
+        await repository.getSubmissionIdempotencyRecord(
+          fixtures[123]!.key.idempotencyKey,
+        ),
+      ).toEqual(fixtures[123]!.key);
+      expect(preflightSpy).toHaveBeenCalledTimes(1);
+      expect(keySpy).toHaveBeenCalledTimes(1);
 
       // Startup recovery & grant expiry with zero armed/active rows load 0 rows.
       expect(
@@ -1455,32 +1511,30 @@ describe("send guards in the job store", () => {
       expect(markerSpy.mock.calls.length).toBeLessThan(15);
       expect(outcomeSpy.mock.calls.length).toBeLessThan(15);
 
-      // Verify SQLite uses the new partial and expression indexes (no table scans).
-      const planText = (query: string, ...params: string[]) =>
-        (
-          store.sql(`EXPLAIN QUERY PLAN ${query}`).all(...params) as Array<{
-            detail: string;
-          }>
-        )
+      // Explain the actual scoped queries, including their exception indexes.
+      const queries = reads.mock.contexts.map(
+        (stmt) => (stmt as StatementSync).sourceSQL,
+      );
+      for (const [table, predicate, index] of [
+        ["send_grants", "= 'active'", "send_grants_active"],
+        ["send_keys", "= 'armed'", "send_keys_armed"],
+        ["send_outcomes", "$.idempotencyKey", "send_outcomes_by_idem"],
+      ] as const) {
+        const query = queries.find(
+          (text) =>
+            text.includes(`FROM ${table} WHERE`) && text.includes(predicate),
+        );
+        expect(query).toBeDefined();
+        const plan = store
+          .sql(`EXPLAIN QUERY PLAN ${query}`)
+          .all()
           .map((row) => row.detail)
           .join(" | ");
-      expect(
-        planText(
-          "SELECT id,value FROM send_grants WHERE json_valid(value) AND json_extract(value, '$.status') = 'active' ORDER BY id",
-        ),
-      ).toContain("USING INDEX send_grants_active");
-      expect(
-        planText(
-          "SELECT id,value FROM send_keys WHERE json_valid(value) AND json_extract(value, '$.status') = 'armed' ORDER BY id",
-        ),
-      ).toContain("USING INDEX send_keys_armed");
-      expect(
-        planText(
-          "SELECT id,value FROM send_outcomes WHERE json_valid(value) AND CASE WHEN json_valid(value) THEN json_extract(value, '$.idempotencyKey') END = ? ORDER BY rowid",
-          freshOutcome.idempotencyKey,
-        ),
-      ).toContain("USING INDEX send_outcomes_by_idem");
+        expect(plan).toContain(`USING INDEX ${index}`);
+        expect(plan).toContain(`USING INDEX ${table}_malformed`);
+      }
     } finally {
+      reads.mockRestore();
       preflightSpy.mockRestore();
       grantSpy.mockRestore();
       keySpy.mockRestore();

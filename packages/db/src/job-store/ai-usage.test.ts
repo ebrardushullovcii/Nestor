@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
-import { describe, expect, it } from "vitest";
+import { StatementSync } from "node:sqlite";
+import { describe, expect, it, vi } from "vitest";
 import {
   createAiProviderSettingsStore,
   createAiUsageStore,
@@ -676,14 +676,32 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
       const initial = usage.summary({ windowDays: 30, nowMs });
       expect(initial.last30d.calls).toBe(20_000);
 
-      // Warm cache hits read the 1-row revision trigger table + pragma_data_version (O(1)).
-      const warmStart = performance.now();
-      for (let i = 0; i < 20; i++) {
-        const hit = usage.summary({ windowDays: 30, nowMs: nowMs + i });
-        expect(hit.last30d.calls).toBe(20_000);
+      // The first millisecond ages out the rows exactly seven days old.
+      expect(
+        usage.summary({ windowDays: 30, nowMs: nowMs + 1 }).last7d.calls,
+      ).toBe(initial.last7d.calls - 800);
+      // Warm hits in the same window only read the revision metadata.
+      const gets = vi.spyOn(StatementSync.prototype, "get");
+      const scans = vi.spyOn(StatementSync.prototype, "all");
+      try {
+        for (let i = 0; i < 20; i++) {
+          const hit = usage.summary({ windowDays: 30, nowMs: nowMs + i + 1 });
+          expect(hit.last30d.calls).toBe(20_000);
+        }
+        expect(scans).not.toHaveBeenCalled();
+        const queries = gets.mock.contexts.map(
+          (stmt) => (stmt as StatementSync).sourceSQL,
+        );
+        expect(
+          queries.filter((query) => query.includes("pragma_data_version")),
+        ).toHaveLength(20);
+        expect(queries.some((query) => /FROM ai_usage\b/iu.test(query))).toBe(
+          false,
+        );
+      } finally {
+        gets.mockRestore();
+        scans.mockRestore();
       }
-      const avgWarmMs = (performance.now() - warmStart) / 20;
-      expect(avgWarmMs).toBeLessThan(2);
 
       // Same-connection INSERT invalidates immediately.
       usage.record({
@@ -730,6 +748,17 @@ describe("ai_usage ledger, provider settings, and site yield metrics", () => {
         status: "ok",
       });
       expect(usage.summary({ windowDays: 30, nowMs }).last30d.calls).toBe(20_001);
+
+      store.db.exec("DELETE FROM temp.ai_usage_revision");
+      expect(usage.summary({ windowDays: 30, nowMs }).last30d.calls).toBe(
+        20_001,
+      );
+      store
+        .sql("DELETE FROM ai_usage WHERE request_id = 'external-insert'")
+        .run();
+      expect(usage.summary({ windowDays: 30, nowMs }).last30d.calls).toBe(
+        20_000,
+      );
 
       // Reset clears table and reinstalls temp revision triggers cleanly.
       resetJobStore(store);

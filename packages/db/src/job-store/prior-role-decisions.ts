@@ -68,6 +68,17 @@ export type PriorDecisionTarget = {
 // question. A short list (Yes/No) is shared by unrelated questions.
 const EMPLOYER_CHOICES_MIN = 3;
 
+function readOptions(raw: string): string[] {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (Array.isArray(value) && value.every((item) => typeof item === "string"))
+      return value;
+  } catch {
+    // A damaged legacy choice list cannot identify another question.
+  }
+  return [];
+}
+
 export function createPriorRoleDecisions(store: JobStore) {
   const { sql } = store;
 
@@ -154,12 +165,18 @@ export function createPriorRoleDecisions(store: JobStore) {
   ): boolean => {
     if (!raw || fingerprints.length === 0) return false;
     if (raw.includes("\\u")) return true;
+    // URL parsing can decode a host, canonicalize an IP or port, and
+    // map Unicode labels to ASCII. In those cases use the full matcher.
+    if (raw.includes("%") || /\P{ASCII}/u.test(raw)) return true;
     const lower = raw.toLowerCase();
-    const hasPercent = lower.includes("%");
     for (const fp of fingerprints) {
-      if (fp.host.includes("xn--")) return true;
+      if (
+        fp.host.includes("xn--") ||
+        fp.host.includes(":") ||
+        /^\d+\./u.test(fp.host)
+      )
+        return true;
       if (!lower.includes(fp.host)) continue;
-      if (hasPercent) return true;
       let allMatch = true;
       for (const seg of fp.literalSegments) {
         if (!lower.includes(seg)) {
@@ -228,47 +245,56 @@ export function createPriorRoleDecisions(store: JobStore) {
         .filter((answer) => {
           if (own.has(answer.task_id)) return false;
           const key = getStrictKey(answer.company);
-          const needObservedUrls =
-            mayContainTargetUrl(answer.execution_json, targetFingerprints) ||
-            mayContainTargetUrl(answer.review_json, targetFingerprints) ||
-            mayContainTargetUrl(answer.submission_outcome_json, targetFingerprints);
-          const answerUrls = needObservedUrls
-            ? [
-                answer.apply_url,
-                answer.url,
-                ...extractObservedApplicationTargetUrls({
-                  executionJson: answer.execution_json,
-                  reviewJson: answer.review_json,
-                  outcomeJson: answer.submission_outcome_json,
-                }),
-              ]
-            : [answer.apply_url, answer.url];
-          // A shared form shows the same posting only for one employer: an
-          // agency or regional intake never carries another company's
-          // decision here.
-          const samePostingUrl =
-            targetFingerprints.length > 0 &&
-            (needObservedUrls ||
-              mayContainTargetUrl(answer.apply_url, targetFingerprints) ||
-              mayContainTargetUrl(answer.url, targetFingerprints)) &&
-            samePostingForEmployers(
-              { urls: answerUrls, strictKeys: [key] },
-              { urls, strictKeys: [strictKey] },
-            );
-          if (!samePostingUrl && (!strictKey || key !== strictKey)) return false;
+          const compatible = (samePostingUrl: boolean) =>
+            employerIdentitiesCompatible({
+              samePostingUrl,
+              appStrictKey: key,
+              appUrls: [answer.apply_url, answer.url],
+              appSiteOrigin: answer.site_origin,
+              targetStrictKeys,
+              targetUrls: [row.apply_url, row.url],
+              targetSiteOrigin: siteOrigin,
+              requireSameEmployer: true,
+            });
+          // Equal names still need the existing origin and tenant checks.
+          // An exact observed form can establish identity if those fail.
+          if (!strictKey || key !== strictKey || !compatible(false)) {
+            const needObservedUrls =
+              mayContainTargetUrl(answer.execution_json, targetFingerprints) ||
+              mayContainTargetUrl(answer.review_json, targetFingerprints) ||
+              mayContainTargetUrl(
+                answer.submission_outcome_json,
+                targetFingerprints,
+              );
+            const answerUrls = needObservedUrls
+              ? [
+                  answer.apply_url,
+                  answer.url,
+                  ...extractObservedApplicationTargetUrls({
+                    executionJson: answer.execution_json,
+                    reviewJson: answer.review_json,
+                    outcomeJson: answer.submission_outcome_json,
+                  }),
+                ]
+              : [answer.apply_url, answer.url];
+            // A shared form shows the same posting only for one employer: an
+            // agency or regional intake never carries another company's
+            // decision here.
+            const samePostingUrl =
+              targetFingerprints.length > 0 &&
+              (needObservedUrls ||
+                mayContainTargetUrl(answer.apply_url, targetFingerprints) ||
+                mayContainTargetUrl(answer.url, targetFingerprints)) &&
+              samePostingForEmployers(
+                { urls: answerUrls, strictKeys: [key] },
+                { urls, strictKeys: [strictKey] },
+              );
+            if (!samePostingUrl || !compatible(true)) return false;
+          }
           const role = JSON.stringify([answer.task_id, answer.company, answer.title]);
           if (seen.has(role)) return false;
           seen.add(role);
-          return employerIdentitiesCompatible({
-            samePostingUrl,
-            appStrictKey: key,
-            appUrls: [answer.apply_url, answer.url],
-            appSiteOrigin: answer.site_origin,
-            targetStrictKeys,
-            targetUrls: [row.apply_url, row.url],
-            targetSiteOrigin: siteOrigin,
-            requireSameEmployer: true,
-          });
+          return true;
         })
         .reverse()
         .map((answer) => ({
@@ -276,7 +302,7 @@ export function createPriorRoleDecisions(store: JobStore) {
           priorRole: { company: answer.company, title: answer.title },
           prompt: answer.prompt,
           answer: answer.answer,
-          options: JSON.parse(answer.options_json) as string[],
+          options: readOptions(answer.options_json),
           country: answer.country,
           siteOrigin: answer.site_origin,
           savedAt: answer.resolved_at,
@@ -312,7 +338,7 @@ export function createPriorRoleDecisions(store: JobStore) {
       const parseOptions = (raw: string) => {
         const cached = optionsCache.get(raw);
         if (cached) return cached;
-        const parsed = JSON.parse(raw) as string[];
+        const parsed = readOptions(raw);
         const entry = {
           parsed,
           canonical:

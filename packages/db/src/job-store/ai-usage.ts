@@ -258,7 +258,7 @@ const summaryCaches = new WeakMap<
 const aiUsageRevisionEpochs = new WeakMap<JobStore["sql"], number>();
 let nextAiUsageRevisionEpoch = 1;
 
-function aiUsageRevision(store: JobStore): string {
+function aiUsageRevision(store: JobStore): string | undefined {
   const { sql, db } = store;
   if (
     !sql(
@@ -287,7 +287,7 @@ function aiUsageRevision(store: JobStore): string {
      FROM temp.ai_usage_revision r, pragma_data_version d`,
   ).get() as { version: string } | undefined;
   const epoch = aiUsageRevisionEpochs.get(sql) ?? 0;
-  return `${epoch}:${row?.version ?? ""}`;
+  return row && `${epoch}:${row.version}`;
 }
 
 function cloneAiUsageSummary(
@@ -814,13 +814,17 @@ export function createAiUsageStore(store: JobStore) {
         byModel,
         bySite,
       };
-      byWindow.set(windowDays, {
-        revision,
-        todayStartMs,
-        computedAtMs: nowMs,
-        validUntilMs,
-        summary: computed,
-      });
+      if (revision !== undefined) {
+        byWindow.set(windowDays, {
+          revision,
+          todayStartMs,
+          computedAtMs: nowMs,
+          validUntilMs,
+          summary: computed,
+        });
+      } else {
+        byWindow.clear();
+      }
       return cloneAiUsageSummary(computed, nowMs);
     },
 

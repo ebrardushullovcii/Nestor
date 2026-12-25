@@ -3,9 +3,10 @@ import os from "node:os";
 import path from "node:path";
 
 import type { FoundJob } from "@nestor/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readSameUrlSendLedgerMatches } from "./applications";
+import { sentPages } from "./sent-postings";
 import { openJobStore, type JobStore } from "./job-store";
 
 const stores: JobStore[] = [];
@@ -278,6 +279,62 @@ describe("same-address send ledger", () => {
     expect(applicationIds(store, formUrl("9300"))).toEqual([]);
     expect(applicationIds(store, formUrl("7000"))).toEqual([]);
   });
+
+  it("discards cached evidence when a single journal trigger is missing", () => {
+    const store = openFile(tempFile());
+    const [first] = seed(store) as [number, ...number[]];
+    expect(applicationIds(store, formUrl("7000"))).toEqual([first]);
+    store.db.exec("DROP TRIGGER temp.history_application_details_update");
+    store
+      .sql(
+        "UPDATE application_details SET execution_json=? WHERE application_id=?",
+      )
+      .run(execution(formUrl("9500")), first);
+    expect(applicationIds(store, formUrl("7000"))).toEqual([]);
+    expect(applicationIds(store, formUrl("9500"))).toEqual([first]);
+    store
+      .sql(
+        "UPDATE application_details SET execution_json=? WHERE application_id=?",
+      )
+      .run(execution(formUrl("9400")), first);
+    expect(applicationIds(store, formUrl("9400"))).toEqual([first]);
+  });
+
+  it.each(["pages", "ledger"])(
+    "holds a snapshot across a concurrent deletion during the %s rebuild",
+    (reader) => {
+      const file = tempFile();
+      const store = openFile(file);
+      const [first] = seed(store) as [number, ...number[]];
+      const other = openFile(file);
+      const jobId = Number(
+        store.sql("SELECT job_id FROM applications WHERE id=?").get(first)!
+          .job_id,
+      );
+      const read = () =>
+        reader === "pages"
+          ? sentPages(store.sql, jobId).has("ats.test/acme/jobs/7000")
+          : applicationIds(store, formUrl("7000")).includes(first);
+      // The cold detail statement is prepared after the ID query has returned.
+      const prepare = store.db.prepare.bind(store.db);
+      let deleted = false;
+      const reads = vi.spyOn(store.db, "prepare").mockImplementation((query) => {
+        if (query.includes("WHERE a.id IN (SELECT value FROM json_each(?))")) {
+          other.sql("DELETE FROM applications WHERE id=?").run(first);
+          deleted = true;
+        }
+        return prepare(query);
+      });
+      try {
+        expect(read()).toBe(true);
+        expect(deleted).toBe(true);
+        expect(store.db.isTransaction).toBe(false);
+        expect(read()).toBe(false);
+      } finally {
+        reads.mockRestore();
+      }
+    },
+  );
 
   it("reads again after another connection changes an application's records", () => {
     const file = tempFile();

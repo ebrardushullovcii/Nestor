@@ -14,6 +14,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readPersonalWorkspaceState } from "../personal-workspace-reader";
 import { createApplicationStore } from "./applications";
 import {
+  createRebasePathBatchContext,
+  rebaseStoredDocumentPaths,
   isForeignOsAbsolutePath,
   rebaseProfileDocumentPath,
   rebaseProfileResumeSourcePath,
@@ -1215,6 +1217,77 @@ describe("SQLite startup and read-time rebasing across all stored document colum
       archivedDocx,
     ]);
   });
+
+  it("rechecks a batch SHA match after an edit, deletion or symlink replacement", () => {
+    const dir = createTempProfileDir();
+    const file = writeProfileFile(
+      dir,
+      "documents/resumes/copy.pdf",
+      "original",
+    );
+    const original = "/tmp/old-profile/unrelated.pdf";
+    const batch = createRebasePathBatchContext(dir);
+    const resolve = () =>
+      rebaseResumePdfPath(original, dir, {
+        batch,
+        sha256: sha256("original"),
+      });
+    expect(resolve()).toBe(file);
+    writeFileSync(file, "modified");
+    expect(resolve()).toBe(original);
+    writeFileSync(file, "original");
+    expect(resolve()).toBe(file);
+    rmSync(file);
+    expect(resolve()).toBe(original);
+    if (process.platform === "win32") return;
+    writeFileSync(file, "original");
+    expect(resolve()).toBe(file);
+    rmSync(file);
+    const target = writeProfileFile(dir, "private/inside.pdf", "original");
+    symlinkSync(target, file);
+    expect(resolve()).toBe(original);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retries an unreadable fallback directory before stamping relocation complete",
+    () => {
+      const dir = createTempProfileDir();
+      const store = openJobStore(path.join(dir, "job-finder.sqlite"));
+      stores.push(store);
+      createProfileWorkspace(store).profile.read();
+      const original = "/tmp/old-profile/unrelated.pdf";
+      store
+        .sql(
+          "UPDATE profile_resume_source SET storage_path=?, sha256=? WHERE id=1",
+        )
+        .run(original, sha256("original"));
+      const stamp = () =>
+        store
+          .sql(
+            "SELECT value FROM job_store_maintenance_meta WHERE key='rebased_data_dir'",
+          )
+          .get()?.value;
+      const stored = () =>
+        store
+          .sql("SELECT storage_path FROM profile_resume_source WHERE id=1")
+          .get()?.storage_path;
+      // A symlink loop gives a real ELOOP even when tests run as root.
+      const folder = path.join(dir, "documents");
+      symlinkSync(folder, folder);
+      rebaseStoredDocumentPaths(store);
+      expect(stored()).toBe(original);
+      expect(stamp()).toBeUndefined();
+      rmSync(folder);
+      const copy = writeProfileFile(
+        dir,
+        "documents/resumes/copy.pdf",
+        "original",
+      );
+      rebaseStoredDocumentPaths(store);
+      expect(stored()).toBe(copy);
+      expect(stamp()).toBe(dir);
+    },
+  );
 
   it("rebases relocated and missing resume paths in O(N + M) without re-hashing fallback subdirs per row", () => {
     const profileDir = createTempProfileDir("nestor-profile-batch-rebase-");

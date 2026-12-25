@@ -1,5 +1,6 @@
 import {
   registeredApplicationJournalSlot,
+  withApplicationSnapshot,
   type JournaledValue,
 } from "./application-detail-journal";
 import {
@@ -512,7 +513,9 @@ export function effectiveLedgerOutcomes(
   }
   if (jobId === undefined) {
     if (cache.all === null) {
-      const all = computeEffectiveLedgerOutcomes(sql);
+      const all = withApplicationSnapshot(sql, () =>
+        computeEffectiveLedgerOutcomes(sql),
+      );
       const byJobId = new Map<string, EffectiveLedgerOutcome[]>();
       for (const item of all) {
         const list = byJobId.get(item.jobId);
@@ -532,7 +535,9 @@ export function effectiveLedgerOutcomes(
   if (cachedForJob !== undefined) {
     return [...cachedForJob];
   }
-  const computed = computeEffectiveLedgerOutcomes(sql, jobKey);
+  const computed = withApplicationSnapshot(sql, () =>
+    computeEffectiveLedgerOutcomes(sql, jobKey),
+  );
   cache.byJobId.set(jobKey, computed);
   return [...computed];
 }
@@ -708,8 +713,11 @@ function buildSentPostingIndex(sql: Statements): {
           ...sentAddresses(record),
         });
     }
-    for (const row of rows)
-      add(row.job_id, kept.get(row.id)!, row.state === "submitted");
+    for (const row of rows) {
+      const addresses = kept.get(row.id);
+      if (addresses?.revision === row.journal_revision)
+        add(row.job_id, addresses, row.state === "submitted");
+    }
   } else {
     const rows = sql(
       `SELECT a.job_id, a.state, a.submission_outcome_json AS outcome,
@@ -744,7 +752,7 @@ function loadSentPostingIndex(sql: Statements): SentPostingIndex | undefined {
   if (existing && existing.revision === version) return existing;
   const built: SentPostingIndex = {
     revision: version,
-    ...buildSentPostingIndex(sql),
+    ...withApplicationSnapshot(sql, () => buildSentPostingIndex(sql)),
   };
   indexes.set(sql, built);
   return built;
@@ -758,7 +766,9 @@ export function sentJobIdsForUrl(
 ): ReadonlySet<number> | undefined {
   const indexed = loadSentPostingIndex(sql);
   if (indexed) return indexed.jobsByUrl.get(target);
-  return buildSentPostingIndex(sql).jobsByUrl.get(target);
+  return withApplicationSnapshot(sql, () =>
+    buildSentPostingIndex(sql),
+  ).jobsByUrl.get(target);
 }
 
 /** The employer pages this job's sent applications went through, normalized. */

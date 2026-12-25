@@ -24,6 +24,31 @@ export function registerApplicationJournal(
   connections.set(sql, db);
 }
 
+export function releaseApplicationJournal(sql: Statements): void {
+  states.delete(sql);
+}
+
+/** Pin main before consulting data_version or reusing any TEMP journal entries.
+ * A caller's transaction already owns its snapshot and must stay open. */
+export function withApplicationSnapshot<T>(
+  sql: Statements,
+  read: () => T,
+  db = connections.get(sql),
+): T {
+  if (!db) return read();
+  const ownsTransaction = !db.isTransaction;
+  if (ownsTransaction) db.exec("BEGIN");
+  try {
+    sql("SELECT 1 FROM main.sqlite_schema LIMIT 1").get();
+    const result = read();
+    if (ownsTransaction) db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    if (ownsTransaction && db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /**
  * The slot for an opened store's statements. Undefined on a raw connection,
  * which has no journal: its readers read every application each time.
@@ -67,8 +92,10 @@ export function applicationJournalSlot<T extends JournaledValue>(
   name: string,
 ): Map<number, T> {
   const { dataVersion, installed } = sql(`SELECT data_version AS dataVersion,
-    EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='trigger'
-      AND name='history_application_details_insert') AS installed FROM pragma_data_version`).get()!;
+    (SELECT count(*) FROM sqlite_temp_master WHERE type='trigger' AND name IN (
+      'history_applications_insert', 'history_applications_delete', 'history_applications_update',
+      'history_application_details_insert', 'history_application_details_delete', 'history_application_details_update'
+    )) = 6 AS installed FROM pragma_data_version`).get()!;
   let state = states.get(sql);
   if (!installed) {
     db.exec(`

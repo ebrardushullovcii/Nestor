@@ -50,7 +50,10 @@ import {
 import { readFitHistory, recordFitChange } from "./fit-history";
 import { selectedFitIds } from "./selected-fit";
 import { registerReviewCache, releaseReviewCache } from "./saved-job-review";
-import { registerApplicationJournal } from "./application-detail-journal";
+import {
+  registerApplicationJournal,
+  releaseApplicationJournal,
+} from "./application-detail-journal";
 import { registerEmployerHold } from "./employer-needs-you";
 import { registerShortlistReads } from "./shortlist-status";
 import { countSentInAll, registerApplicationStatus } from "./status";
@@ -1094,6 +1097,7 @@ export function openJobStore(
     },
 
     releaseMemory() {
+      releaseApplicationJournal(sql);
       releaseReviewCache(sql);
       releaseFitCountsCache(sql);
       releaseSameUrlSendLedgerCache(sql);
@@ -1103,6 +1107,7 @@ export function openJobStore(
 
     close() {
       listeners.clear();
+      releaseApplicationJournal(sql);
       releaseReviewCache(sql);
       releaseFitCountsCache(sql);
       releaseSameUrlSendLedgerCache(sql);

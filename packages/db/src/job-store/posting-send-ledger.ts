@@ -1,5 +1,6 @@
 import {
   applicationJournalSlot,
+  withApplicationSnapshot,
   type JournaledValue,
 } from "./application-detail-journal";
 import type { JobStore } from "./job-store";
@@ -610,7 +611,9 @@ function buildSameUrlSendLedgerIndex(
   const relevantJobIds = new Set<number>();
 
   for (const row of appRows) {
-    const { parsedOutcome, extractedUrls } = evidence.get(row.id)!;
+    const entry = evidence.get(row.id);
+    if (entry?.revision !== row.journal_revision) continue;
+    const { parsedOutcome, extractedUrls } = entry;
     if (parsedOutcome && parsedOutcome.outcome !== "outcome_uncertain") {
       if (parsedOutcome.idempotencyKey) {
         incrementCount(settledIdempotencyCounts, parsedOutcome.idempotencyKey);
@@ -862,15 +865,14 @@ function buildSameUrlSendLedgerIndex(
 
 function loadSameUrlSendLedgerIndex(store: JobStore): SameUrlSendLedgerIndex {
   const revision = sameUrlSendLedgerRevision(store);
-  if (revision === undefined) {
-    return buildSameUrlSendLedgerIndex(store, "");
-  }
   const existing = sameUrlSendLedgerCaches.get(store.sql);
-  if (existing && existing.revision === revision) {
-    return existing;
-  }
-  const built = buildSameUrlSendLedgerIndex(store, revision);
-  sameUrlSendLedgerCaches.set(store.sql, built);
+  if (existing && existing.revision === revision) return existing;
+  const built = withApplicationSnapshot(
+    store.sql,
+    () => buildSameUrlSendLedgerIndex(store, revision ?? ""),
+    store.db,
+  );
+  if (revision !== undefined) sameUrlSendLedgerCaches.set(store.sql, built);
   return built;
 }
 

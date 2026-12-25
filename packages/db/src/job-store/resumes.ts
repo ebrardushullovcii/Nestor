@@ -720,7 +720,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
       const seenPathSha = new Set<string>();
       const batch = dataDir ? createRebasePathBatchContext(dataDir) : undefined;
       const addPath = (rawPath: string, sha256: string | null) => {
-        const key = `${rawPath}\0${sha256 ?? ""}`;
+        const key = JSON.stringify([rawPath, sha256]);
         if (seenPathSha.has(key)) return;
         seenPathSha.add(key);
         paths.add(rebaseResumePdfPath(rawPath, dataDir, { sha256, batch }));
