@@ -131,7 +131,7 @@ for (const scriptName of scripts) {
     launcher.kind === "corepack"
       ? [...launcher.argsPrefix, launcher.packageManagerSpec, ...pnpmArguments]
       : [...launcher.argsPrefix, ...pnpmArguments];
-  const result = spawnSync(process.execPath, arguments_, {
+  const result = spawnSync(launcher.command, arguments_, {
     cwd: rootDir,
     stdio: "inherit",
   });

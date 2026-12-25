@@ -12,13 +12,17 @@
 //
 // Candidate order:
 //   1. `npm_execpath`   — the pnpm currently executing the script (when the
-//                         entry was reached through `pnpm <script>`).
+//                         entry was reached through `pnpm <script>`). A
+//                         standalone pnpm (`@pnpm/exe`, which Homebrew and the
+//                         pnpm installer now ship) is a native program, not a
+//                         JavaScript file; on POSIX it is run directly.
 //   2. vendored pnpm    — `pnpm/bin/pnpm.cjs` resolved from the repo root.
 //   3. Corepack         — OPTIONAL candidate (see corepackCandidates);
 //                         collectors pass an empty list to preserve their
 //                         historical direct-entry-only behavior.
 //   4. POSIX PATH scan  — a `pnpm` executable whose file starts with `#!`,
-//                         executed under the current Node binary.
+//                         executed under the current Node binary, or a native
+//                         pnpm program, run directly.
 //
 // Resolution alone is not authorization: launchers additionally enforce the
 // `packageManager` pin (see parsePinnedPnpmSpec and
@@ -27,8 +31,10 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   openSync,
   readSync,
@@ -46,6 +52,34 @@ export function defaultReadFirstBytes(filePath) {
     return buffer.subarray(0, bytesRead).toString("utf8");
   } finally {
     closeSync(descriptor);
+  }
+}
+
+// Mach-O (thin, either byte order, and universal) and ELF magic numbers. A
+// native pnpm is recognized by these bytes plus the execute permission, so a
+// stray text file named `pnpm` is still refused.
+const nativeExecutableMagics = new Set([
+  "cffaedfe",
+  "cefaedfe",
+  "feedfacf",
+  "feedface",
+  "cafebabe",
+  "7f454c46",
+]);
+
+export function defaultIsNativeExecutable(filePath) {
+  try {
+    accessSync(filePath, constants.X_OK);
+    const buffer = Buffer.alloc(4);
+    const descriptor = openSync(filePath, "r");
+    try {
+      readSync(descriptor, buffer, 0, buffer.length, 0);
+    } finally {
+      closeSync(descriptor);
+    }
+    return nativeExecutableMagics.has(buffer.toString("hex"));
+  } catch {
+    return false;
   }
 }
 
@@ -69,6 +103,7 @@ export function resolveShellFreePnpmInvocation({
   repositoryRoot = process.cwd(),
   fileExists = existsSync,
   readFirstBytes = defaultReadFirstBytes,
+  isNativeExecutable = defaultIsNativeExecutable,
   resolveFromRoot = null,
   corepackCandidates = [],
 } = {}) {
@@ -93,6 +128,22 @@ export function resolveShellFreePnpmInvocation({
         argsPrefix: [candidate],
         entryPoint: candidate,
         source: "npm_execpath",
+      };
+    }
+    // A standalone pnpm is one native program. POSIX starts it from an
+    // argument array with no shell, the same guarantee as `node <entry>`.
+    // Windows keeps the JavaScript-only rule above.
+    if (
+      platform !== "win32" &&
+      looksLikePnpmEntry(candidate) &&
+      fileExists(candidate) &&
+      isNativeExecutable(candidate)
+    ) {
+      return {
+        command: candidate,
+        argsPrefix: [],
+        entryPoint: candidate,
+        source: "npm_execpath-native",
       };
     }
   }
@@ -141,7 +192,15 @@ export function resolveShellFreePnpmInvocation({
       const candidate = path.join(directory, "pnpm");
       if (!fileExists(candidate)) continue;
       try {
-        if (!readFirstBytes(candidate).startsWith("#!")) continue;
+        if (!readFirstBytes(candidate).startsWith("#!")) {
+          if (!isNativeExecutable(candidate)) continue;
+          return {
+            command: candidate,
+            argsPrefix: [],
+            entryPoint: candidate,
+            source: "path-native",
+          };
+        }
         return {
           command: nodeExecutable,
           argsPrefix: [candidate],
@@ -262,8 +321,9 @@ function noCandidateMessage(pinned) {
   return [
     "no shell-free pnpm JavaScript entry point found via npm_execpath,",
     "vendored pnpm/bin/pnpm.cjs, an installed Corepack beside Node.js, or a",
-    "POSIX PATH pnpm node script; refusing to spawn pnpm.cmd because Node",
-    "rejects .cmd without a shell on Windows.",
+    "POSIX PATH pnpm node script, and no native pnpm program on POSIX;",
+    "refusing to spawn pnpm.cmd because Node rejects .cmd without a shell",
+    "on Windows.",
     `This repository pins pnpm@${pinned.version} through packageManager — install`,
     `pnpm@${pinned.version} (for example \`npm install -g pnpm@${pinned.version}\`,`,
     "`brew install pnpm`, or enable Corepack); these launchers never fetch",
@@ -274,7 +334,8 @@ function noCandidateMessage(pinned) {
 /**
  * Resolves AND authorizes a pnpm launcher against the repository pin.
  *
- * - Direct entries (npm_execpath / vendored / PATH script) are probed with
+ * - Direct entries (npm_execpath / vendored / PATH script or native program)
+ *   are probed with
  *   `--version` and must report exactly the pinned version; a mismatch is a
  *   fail-closed error, never a silent downgrade or upgrade.
  * - A Corepack entry skips the probe (its `--version` would report Corepack
@@ -295,6 +356,7 @@ export function resolveVerifiedPnpmLauncher({
   nodeExecutable = process.execPath,
   fileExists = existsSync,
   readFirstBytes = defaultReadFirstBytes,
+  isNativeExecutable = defaultIsNativeExecutable,
   resolveFromRoot = null,
   corepackCandidates = [],
   readVersion = null,
@@ -312,6 +374,7 @@ export function resolveVerifiedPnpmLauncher({
     repositoryRoot,
     fileExists,
     readFirstBytes,
+    isNativeExecutable,
     resolveFromRoot,
     corepackCandidates,
   });
@@ -367,7 +430,8 @@ function escapeCmdDoubleQuoted(value) {
  * arbitrary global pnpm — the same guarantee Corepack shims used to provide.
  *
  * POSIX writes an executable `#!/bin/sh` trampoline with single-quoted paths
- * (safe for spaces and quotes); Windows writes a quoted `pnpm.cmd`.
+ * (safe for spaces and quotes); Windows writes a quoted `pnpm.cmd`. Pass
+ * `nodeExecutable: null` for a native pnpm, which the shim then runs directly.
  */
 export function writePnpmPathShims({
   shimDir,
@@ -383,7 +447,7 @@ export function writePnpmPathShims({
       shimPath,
       [
         "@echo off",
-        `${escapeCmdDoubleQuoted(nodeExecutable)} ${escapeCmdDoubleQuoted(entryPoint)} %*`,
+        `${nodeExecutable ? `${escapeCmdDoubleQuoted(nodeExecutable)} ` : ""}${escapeCmdDoubleQuoted(entryPoint)} %*`,
         "",
       ].join("\r\n"),
       "utf8",
@@ -393,7 +457,7 @@ export function writePnpmPathShims({
   const shimPath = path.join(shimDir, "pnpm");
   writeImpl(
     shimPath,
-    `#!/bin/sh\nexec ${escapeSingleQuoted(nodeExecutable)} ${escapeSingleQuoted(entryPoint)} "$@"\n`,
+    `#!/bin/sh\nexec ${nodeExecutable ? `${escapeSingleQuoted(nodeExecutable)} ` : ""}${escapeSingleQuoted(entryPoint)} "$@"\n`,
     "utf8",
   );
   chmodImpl(shimPath, 0o755);

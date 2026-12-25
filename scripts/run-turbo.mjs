@@ -84,7 +84,8 @@ if (launcher.kind === "corepack") {
   });
   writePnpmPathShims({
     shimDir,
-    nodeExecutable: process.execPath,
+    // A native pnpm has no node entry in front of it.
+    nodeExecutable: launcher.argsPrefix.length > 0 ? process.execPath : null,
     entryPoint: launcher.entryPoint,
   });
   pathPrepend = [shimDir, nodeDir];
@@ -97,7 +98,7 @@ const env = {
     .join(path.delimiter),
 };
 
-const result = spawnSync(process.execPath, childArguments, {
+const result = spawnSync(launcher.command, childArguments, {
   cwd: rootDir,
   env,
   stdio: "inherit",
