@@ -1,5 +1,6 @@
 import { Popover } from "radix-ui";
 import { FileText } from "lucide-react";
+import { useRef } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
@@ -11,6 +12,7 @@ import {
   type Attached,
   type DraftImage,
 } from "./attachments";
+import { toQuestion } from "./cursor";
 
 function First({ image }: { image: DraftImage }) {
   const url = useObjectUrl(image.file);
@@ -26,12 +28,14 @@ const Sign = ({ first }: { first: Attached }) =>
 export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
   const { attached } = props;
   const [first] = attached;
+  const button = useRef<HTMLButtonElement>(null);
   if (!first) return null;
   const count = attached.length;
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
         <Button
+          ref={button}
           type="button"
           size="xs"
           variant="soft"
@@ -49,6 +53,10 @@ export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
           sideOffset={4}
           collisionPadding={8}
           aria-label="Attached"
+          onCloseAutoFocus={() => {
+            // The last one was removed, and the button with it.
+            if (!button.current) toQuestion();
+          }}
           className={cn(POPOVER_SURFACE_CLASS, "static p-2")}
         >
           <AttachedRow {...props} />
