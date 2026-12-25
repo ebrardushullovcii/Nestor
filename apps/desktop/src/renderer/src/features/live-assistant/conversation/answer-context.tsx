@@ -11,6 +11,7 @@ import {
   WindowCount,
   contextShare,
   nearing,
+  worthShortening,
 } from "./context-meter";
 
 function hasEarlier({ last }: LiveAnswerContext) {
@@ -114,6 +115,9 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
           ? "What you say yourself is sent too."
           : "What you say yourself is not sent."}
       </p>
+      <div className="-mx-1">
+        <CompactContext context={context} />
+      </div>
       {compaction ? (
         <SummaryProgress compaction={compaction} used={last?.usedSummary} />
       ) : null}
@@ -132,8 +136,9 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
 }
 
 /**
- * How full the answer model's context is, and the button that shortens it.
- * One line under the chat box; the ring opens what the last answer was sent.
+ * How full the answer model's context is, as a ring under the chat box that
+ * opens what the last answer was sent. From half full on the button that
+ * shortens it stands beside it; before, it is only in there.
  */
 export function AnswerContext() {
   const context = useLiveValue((view) => view.answerContext);
@@ -141,6 +146,7 @@ export function AnswerContext() {
   if (!context) return null;
   const share = context.last ? contextShare(context.last) : 0;
   const busy = context.compaction?.state === "updating";
+  const full = !!context.last && worthShortening(context.last);
   const label = busy
     ? "Shortening the older part of the call"
     : `${share}% of the context used. Click for details`;
@@ -163,10 +169,10 @@ export function AnswerContext() {
           onClick={() => show(true)}
         >
           <ContextRing share={share} busy={busy} />
-          {share}%
+          {full ? share + "%" : null}
         </Button>
       </HintTip>
-      <CompactContext context={context} />
+      {full ? <CompactContext context={context} /> : null}
       {open ? (
         <Dialog
           title="What the AI is given"

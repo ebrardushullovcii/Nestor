@@ -13,6 +13,9 @@ const windowShare = ({ chars, limit }: Usage) => chars / limit;
 /** From 70% a summary is prepared, so the meter turns to a warning. */
 export const nearing = (usage: Usage) => windowShare(usage) >= 0.7;
 
+/** Before that there is nothing to do about it, so only the circle shows. */
+export const worthShortening = (usage: Usage) => windowShare(usage) >= 0.5;
+
 const percent = (usage: Usage) => Math.round(windowShare(usage) * 100) + "%";
 const thousands = (chars: number) => Math.round(chars / 1000) + "k";
 

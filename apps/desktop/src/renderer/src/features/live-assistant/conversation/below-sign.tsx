@@ -4,6 +4,7 @@ import type { ComponentProps, RefObject } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Writing } from "./chat-parts";
+import { useAddedWords } from "./current-question";
 import { readOn, type useFollowNewest } from "./follow-newest";
 
 type Below = ReturnType<typeof useFollowNewest>;
@@ -17,6 +18,14 @@ const Sign = (props: ComponentProps<typeof Button>) => (
   />
 );
 
+/** What it is about. Its beginning can be the question they still see above. */
+function Asked({ turn }: { turn: LiveTurn }) {
+  const text = turn.question || turn.heard || "";
+  const update = turn.update && turn.sentAs !== "edited";
+  const added = useAddedWords({ text, update }, turn.createdAt);
+  return text ? `: ${added ? "… " + added : text}` : null;
+}
+
 /**
  * What is out of view below, and the way there: a newer question, or the rest
  * of the answer they read. Half an answer must never look like all of it.
@@ -28,14 +37,13 @@ export function BelowSign(
   },
 ) {
   const { newest } = props;
-  const asked = newest && (newest.question || newest.heard);
   if (props.behind)
     return (
       <Sign onClick={props.catchUp}>
         <ArrowDown />
         <span className="truncate">
           {newest?.answer ? "New answer" : "New question"}
-          {asked && `: ${asked}`}
+          {newest ? <Asked turn={newest} /> : null}
         </span>
       </Sign>
     );

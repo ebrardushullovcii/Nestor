@@ -11,6 +11,8 @@ export interface Question extends Utterance {
   continued: boolean;
   /** Clearly a request by its own words. */
   plain: boolean;
+  /** It stood on a card, so the person expects its answer. */
+  seen?: boolean;
   update: boolean;
   /** What they had said of the same phrase before it, which is no part of it. */
   behind?: string;

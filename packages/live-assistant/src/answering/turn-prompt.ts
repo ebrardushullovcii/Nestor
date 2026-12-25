@@ -11,7 +11,7 @@ import {
 } from "@nestor/contracts";
 import type { LiveServices } from "../live-services";
 import type { SessionController } from "../session/session-controller";
-import { buildAnswerPrompt } from "./answer-prompt";
+import { buildAnswerPrompt, type MayDecline } from "./answer-prompt";
 import { answerFitting, mayBePictures, type Fit } from "./fit-retry";
 import type { createCallHistory, EarlierTurn } from "./call-history";
 
@@ -29,8 +29,8 @@ export interface AnswerAsk {
   readonly missingPicture?: LiveSightProblem;
   /** The model may ask for a picture of their screen instead of guessing. */
   readonly mayLook?: boolean;
-  /** Not plainly a question, so the model may still say it needs no answer. */
-  readonly mayDecline?: boolean;
+  /** When the model may say that it needs no answer. */
+  readonly mayDecline?: MayDecline | undefined;
   /** They added to the question before it, which was answered already. */
   readonly update?: boolean | undefined;
   readonly utteranceId?: string | undefined;

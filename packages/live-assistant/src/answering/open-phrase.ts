@@ -22,6 +22,7 @@ export function openPhrase(
   let open: Utterance | undefined;
   let last: Utterance | undefined;
   let asked: Utterance | undefined;
+  let gone: Utterance | undefined;
   const before = askedPhrases();
   const { unasked } = before;
 
@@ -57,6 +58,8 @@ export function openPhrase(
     /** The newest question that went out, or was dismissed. */
     asked: () => asked,
     justAsked: () => younger(asked, JUST_ASKED_MS),
+    /** Dismissed, and nothing was asked since: maybe by a slip. */
+    slipped: () => (asked?.text === "" ? younger(gone, OLD_MS) : undefined),
     byNow: before.byNow,
     completed: before.completed,
     inFull: before.inFull,
@@ -78,11 +81,12 @@ export function openPhrase(
     used: (question: Utterance, within: readonly Utterance[] = []) =>
       over(question, within, question.text),
     dismissed(card: Utterance, within: readonly Utterance[]) {
+      gone = card;
       before.dismiss(card);
       over(card, within, "");
     },
     clear() {
-      phrase = open = asked = last = undefined;
+      phrase = open = asked = last = gone = undefined;
       before.clear();
       changed();
     },

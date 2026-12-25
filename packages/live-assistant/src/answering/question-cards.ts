@@ -68,7 +68,7 @@ export function questionCards(
     if (automatic(next) && !unclear && !mixed && !asks) {
       // The answer takes the card's place, for a question the person has seen.
       if (card) image.withdraw(card);
-      image.auto.accept(card ? { ...next, plain: true } : next);
+      image.auto.accept(card ? { ...next, seen: true } : next);
       return undefined;
     }
     return put(next, card);
