@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 
 import {
   openJobStore,
@@ -20,7 +21,12 @@ import {
   type JobStore,
 } from "./job-store/job-store";
 import { createSendGuards, type SendGuards } from "./job-store/send-guards";
-import { createApplicationStore } from "./job-store/applications";
+import {
+  createApplicationStore,
+  readSameUrlSendLedgerMatches,
+} from "./job-store/applications";
+import { normalizeUrl } from "./job-store/found-jobs";
+import { sentJobIdsForUrl, sentPages } from "./job-store/sent-postings";
 import { createTrackerStore } from "./job-store/tracker";
 
 /** The guards over a store that lives for one test. */
@@ -1247,5 +1253,352 @@ describe("send guards in the job store", () => {
     expect(await repository.getSubmissionOutcomeRecord(outcome.id)).toEqual(
       outcome,
     );
+  });
+
+  test("refreshes both warm posting indexes when a guard records and revises a send", async () => {
+    const store = openJobStore(":memory:");
+    try {
+      // No application row or tracker write can mask a stale ledger cache.
+      store.sql(
+        `INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url)
+         VALUES (42, 'shortlisted', 100, 'Engineer', 'Replica', 'Remote', 1, 1, 'Board', 'https://board.test/jobs/42')`,
+      ).run();
+      const repository = createSendGuards(store);
+      const fixture = createAuthorityFixture("ledger", "confirm_before_submit", {
+        envelope: { scope: { campaignId: null, jobIds: ["42"] } },
+        preflight: { jobId: "42" },
+      });
+      await persistAuthorityFixture(repository, fixture);
+      expect(
+        await repository.authorizeAndArmSubmissionAttempt({
+          preflight: fixture.preflight,
+          expectedIdempotencyRevision: 1,
+          mode: "confirm_before_submit",
+          marker: fixture.marker,
+          executionGrantId: fixture.grant!.id,
+          now: later,
+        }),
+      ).toMatchObject({ status: "armed" });
+
+      const outcome = createOperatorResolution(fixture.preflight, "submitted");
+      const destination = outcome.evidence[0]!.destination;
+      destination.safePath = "/acme/jobs/4200";
+      const url = destination.origin + destination.safePath;
+      const key = normalizeUrl(url);
+      const checkPosting = (sent: boolean) => {
+        expect(sentPages(store.sql, 42).has(key)).toBe(sent);
+        expect([...(sentJobIdsForUrl(store.sql, key) ?? [])]).toEqual(
+          sent ? [42] : [],
+        );
+        expect(
+          readSameUrlSendLedgerMatches(store, { urls: [url] }).map(
+            ({ jobId, state }) => ({ jobId, state }),
+          ),
+        ).toEqual(sent ? [{ jobId: 42, state: "submitted" }] : []);
+      };
+      checkPosting(false);
+      expect(
+        await repository.commitSubmissionOutcome({
+          outcome,
+          expectedIdempotencyRevision: 2,
+        }),
+      ).toMatchObject({ status: "recorded" });
+      checkPosting(true);
+      expect(
+        await repository.resolveSubmissionOutcome({
+          expectedOutcomeId: outcome.id,
+          expectedIdempotencyRevision: 3,
+          outcome: createOperatorResolution(fixture.preflight, "not_submitted"),
+          revisedAt: "2026-08-27T10:20:00.000Z",
+        }),
+      ).toMatchObject({ status: "recorded" });
+      checkPosting(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("rejects duplicate send scope keys on writes and finds legacy duplicates outside the requested scope", async () => {
+    const file = storeFile(directories, "nestor-guard-duplicates-");
+    try {
+      const guards = file.open();
+      const fixture = createAuthorityFixture("duplicate", "confirm_before_submit");
+      await persistAuthorityFixture(guards, fixture);
+      const { preflight, marker } = fixture;
+      const armed = await guards.authorizeAndArmSubmissionAttempt({
+        preflight,
+        expectedIdempotencyRevision: 1,
+        mode: "confirm_before_submit",
+        marker,
+        executionGrantId: fixture.grant!.id,
+        now: later,
+      });
+      expect(armed.status).toBe("armed");
+      const { db, sql } = file.store;
+      const key = String(sql("SELECT value FROM send_keys").get()!.value);
+      const duplicateStatus = key.replace(
+        '"status":"armed"',
+        '"status":"available","status":"armed"',
+      );
+      const receipt = createOperatorResolution(preflight, "submitted");
+      const duplicateKey = JSON.stringify(receipt).replace(
+        '"idempotencyKey":',
+        '"idempotencyKey":"other","idempotencyKey":',
+      );
+      const update = () => sql("UPDATE send_keys SET value=?").run(duplicateStatus);
+      const insert = () => sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+        .run(receipt.id, receipt.jobId, duplicateKey);
+      expect(update).toThrow(/Duplicate send scope key/);
+      expect(insert).toThrow(/Duplicate send scope key/);
+
+      // Simulate a database from before the new triggers and exception indexes.
+      db.exec(`
+        DROP TRIGGER send_keys_scope_update;
+        DROP TRIGGER send_outcomes_scope_insert;
+        DROP INDEX send_keys_malformed_v2;
+        DROP INDEX send_outcomes_malformed_v2;
+        CREATE INDEX send_keys_malformed ON send_keys(id) WHERE NOT json_valid(value);
+      `);
+      update();
+      insert();
+      const reopened = file.open();
+      await expect(reopened.recoverArmedSubmissionAttempts({ now: later }))
+        .rejects.toThrow(/ambiguous scope/);
+      await expect(reopened.getSubmissionIdempotencyRecord("unrelated"))
+        .rejects.toThrow(/ambiguous scope/);
+      await expect(reopened.listSubmissionOutcomeRecords({
+        idempotencyKey: receipt.idempotencyKey,
+      })).rejects.toThrow(/ambiguous scope/);
+      await expect(reopened.listSubmissionOutcomeRecords())
+        .rejects.toThrow(/ambiguous scope/);
+    } finally {
+      file.close();
+    }
+  });
+
+  test.each(["{", "null"])(
+    "fails closed on unscopable guard records (%s) after upgrade",
+    async (value) => {
+      const file = storeFile(directories, "nestor-guard-upgrade-");
+      try {
+        file.open();
+        const { db, sql } = file.store;
+        db.exec(`
+          DROP INDEX send_grants_active;
+          DROP INDEX send_keys_armed;
+          DROP INDEX send_outcomes_by_idem;
+          DROP INDEX send_grants_malformed_v2;
+          DROP INDEX send_keys_malformed_v2;
+          DROP INDEX send_outcomes_malformed_v2;
+        `);
+        sql("INSERT INTO send_grants VALUES ('bad','pf','key',?)").run(value);
+        sql("INSERT INTO send_keys VALUES ('bad','key','pf',?)").run(value);
+        sql("INSERT INTO send_outcomes VALUES ('bad','42',?)").run(value);
+
+        const guards = file.open();
+        await expect(
+          guards.expireSubmissionExecutionGrants(expiry),
+        ).rejects.toThrow();
+        await expect(
+          guards.recoverArmedSubmissionAttempts({ now: later }),
+        ).rejects.toThrow();
+        await expect(
+          guards.listSubmissionOutcomeRecords({ idempotencyKey: "other" }),
+        ).rejects.toThrow();
+        await expect(
+          guards.getSubmissionIdempotencyRecord("other"),
+        ).rejects.toThrow();
+      } finally {
+        file.close();
+      }
+    },
+  );
+
+  test("validates only matching rows for scoped reads, mutations, expiry, and recovery at scale", async () => {
+    const store = openJobStore(":memory:");
+    const repository = createSendGuards(store);
+    const total = 400;
+    const fixtures = Array.from({ length: total }, (_, i) => {
+      const fixture = createAuthorityFixture(
+        `scale_${i}`,
+        "confirm_before_submit",
+      );
+      const receipt = createOperatorResolution(fixture.preflight, "submitted");
+      const grant = SubmissionExecutionGrantSchema.parse({
+        ...fixture.grant!,
+        status: "revoked",
+        revokedAt: verifiedAt,
+      });
+      const key = SubmissionIdempotencyRecordSchema.parse({
+        ...fixture.marker,
+        status: "resolved",
+        revision: 3,
+        createdAt: at,
+        updatedAt: verifiedAt,
+        outcomeId: receipt.id,
+        outcome: "submitted",
+        revokedAt: null,
+      });
+      return { fixture, grant, key, receipt };
+    });
+    store.transaction(() => {
+      for (const { fixture, grant, key, receipt } of fixtures) {
+        store
+          .sql("INSERT INTO send_preflights VALUES (?,?,?)")
+          .run(
+            fixture.preflight.id,
+            fixture.preflight.idempotencyKey,
+            JSON.stringify(fixture.preflight),
+          );
+        store
+          .sql("INSERT INTO send_grants VALUES (?,?,?,?)")
+          .run(
+            grant.id,
+            grant.preflightId,
+            grant.idempotencyKey,
+            JSON.stringify(grant),
+          );
+        store
+          .sql("INSERT INTO send_keys VALUES (?,?,?,?)")
+          .run(
+            key.id,
+            key.idempotencyKey,
+            key.preflightId,
+            JSON.stringify(key),
+          );
+        store
+          .sql("INSERT INTO send_markers VALUES (?,?,?,?)")
+          .run(
+            fixture.marker.id,
+            fixture.marker.idempotencyKey,
+            fixture.marker.preflightId,
+            JSON.stringify(fixture.marker),
+          );
+        store
+          .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
+          .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+      }
+    });
+
+    const fresh = createAuthorityFixture("scale_new", "confirm_before_submit");
+    const freshOutcome = createOperatorResolution(fresh.preflight, "submitted");
+
+    const reads = vi.spyOn(StatementSync.prototype, "all");
+    const preflightSpy = vi.spyOn(SubmissionPreflightRecordSchema, "parse");
+    const grantSpy = vi.spyOn(SubmissionExecutionGrantSchema, "parse");
+    const keySpy = vi.spyOn(SubmissionIdempotencyRecordSchema, "parse");
+    const markerSpy = vi.spyOn(SubmissionArmedMarkerSchema, "parse");
+    const outcomeSpy = vi.spyOn(SubmissionOutcomeRecordSchema, "parse");
+    try {
+      // Indexed reads touch only the matching row (1 parse each, not 400).
+      expect(
+        await repository.getSubmissionExecutionGrant(fixtures[123]!.grant.id),
+      ).toEqual(fixtures[123]!.grant);
+      expect(
+        await repository.listSubmissionExecutionGrants({
+          preflightId: fixtures[123]!.grant.preflightId,
+        }),
+      ).toEqual([fixtures[123]!.grant]);
+      expect(
+        await repository.listSubmissionArmedMarkers({
+          idempotencyKey: fixtures[123]!.fixture.marker.idempotencyKey,
+        }),
+      ).toEqual([fixtures[123]!.fixture.marker]);
+      expect(
+        await repository.listSubmissionOutcomeRecords({
+          idempotencyKey: fixtures[123]!.receipt.idempotencyKey,
+        }),
+      ).toEqual([fixtures[123]!.receipt]);
+
+      expect(grantSpy).toHaveBeenCalledTimes(2);
+      expect(markerSpy).toHaveBeenCalledTimes(1);
+      expect(outcomeSpy).toHaveBeenCalledTimes(1);
+      expect(
+        await repository.getSubmissionPreflightRecord(
+          fixtures[123]!.fixture.preflight.id,
+        ),
+      ).toEqual(fixtures[123]!.fixture.preflight);
+      expect(
+        await repository.getSubmissionIdempotencyRecord(
+          fixtures[123]!.key.idempotencyKey,
+        ),
+      ).toEqual(fixtures[123]!.key);
+      expect(preflightSpy).toHaveBeenCalledTimes(1);
+      expect(keySpy).toHaveBeenCalledTimes(1);
+
+      // Startup recovery & grant expiry with zero armed/active rows load 0 rows.
+      expect(
+        await repository.recoverArmedSubmissionAttempts({ now: verifiedAt }),
+      ).toEqual([]);
+      expect(await repository.expireSubmissionExecutionGrants(expiry)).toBe(0);
+
+      // Full hot-path submission lifecycle touches O(1) rows, not O(total).
+      expect(
+        await repository.commitSubmissionPreflight(fresh.preflight),
+      ).toMatchObject({ status: "created" });
+      expect(
+        await repository.commitSubmissionExecutionGrant(fresh.grant!),
+      ).toMatchObject({ status: "created" });
+      expect(
+        await repository.authorizeAndArmSubmissionAttempt({
+          preflight: fresh.preflight,
+          expectedIdempotencyRevision: 1,
+          mode: "confirm_before_submit",
+          marker: fresh.marker,
+          executionGrantId: fresh.grant!.id,
+          now: later,
+        }),
+      ).toMatchObject({ status: "armed" });
+      expect(
+        await repository.commitSubmissionOutcome({
+          outcome: freshOutcome,
+          expectedIdempotencyRevision: 2,
+        }),
+      ).toMatchObject({ status: "recorded" });
+      expect(
+        await repository.revokeSubmissionExecutionGrant({
+          id: fresh.grant!.id,
+          revokedAt: verifiedAt,
+        }),
+      ).toMatchObject({ status: "revoked" });
+
+      // Every schema parse count must be tiny O(1), far below 400.
+      expect(preflightSpy.mock.calls.length).toBeLessThan(15);
+      expect(grantSpy.mock.calls.length).toBeLessThan(15);
+      expect(keySpy.mock.calls.length).toBeLessThan(15);
+      expect(markerSpy.mock.calls.length).toBeLessThan(15);
+      expect(outcomeSpy.mock.calls.length).toBeLessThan(15);
+
+      // Explain the actual scoped queries, including their exception indexes.
+      const queries = reads.mock.contexts.map(
+        (stmt) => (stmt as StatementSync).sourceSQL,
+      );
+      for (const [table, predicate, index] of [
+        ["send_grants", "= 'active'", "send_grants_active"],
+        ["send_keys", "= 'armed'", "send_keys_armed"],
+        ["send_outcomes", "json_extract(value, '$.idempotencyKey') END = ?", "send_outcomes_by_idem"],
+      ] as const) {
+        const query = queries.find(
+          (text) =>
+            text.includes(`FROM ${table} WHERE`) && text.includes(predicate),
+        );
+        expect(query).toBeDefined();
+        const plan = store
+          .sql(`EXPLAIN QUERY PLAN ${query}`)
+          .all()
+          .map((row) => row.detail)
+          .join(" | ");
+        expect(plan).toContain(`USING INDEX ${index}`);
+        expect(plan).toContain(`USING INDEX ${table}_malformed_v2`);
+      }
+    } finally {
+      reads.mockRestore();
+      preflightSpy.mockRestore();
+      grantSpy.mockRestore();
+      keySpy.mockRestore();
+      markerSpy.mockRestore();
+      outcomeSpy.mockRestore();
+      store.close();
+    }
   });
 });

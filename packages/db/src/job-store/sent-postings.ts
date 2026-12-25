@@ -1,4 +1,9 @@
 import {
+  registeredApplicationJournalSlot,
+  withApplicationSnapshot,
+  type JournaledValue,
+} from "./application-detail-journal";
+import {
   extractAuthoritativeSendUrl,
   isNonPostingApplyUrl,
   normalizeUrl,
@@ -487,15 +492,17 @@ function computeEffectiveLedgerOutcomes(
  * `selectEffectiveSendOutcomes` so Fit, `sentPages`, `same-postings`,
  * `found-jobs`, and Apply resolve identical effective outcomes.
  *
- * Cached per `sentPostingRevision` (returning fresh arrays of frozen entries)
+ * Cached per `sendLedgerRevision` (returning fresh arrays of frozen entries)
  * so hot Fit/Apply loops avoid re-scanning and re-parsing `send_outcomes` +
- * `send_keys` when the ledger has not changed.
+ * `send_keys` when the ledger has not changed. Those two tables are all this
+ * reads, so an application saving its form progress leaves the entries in
+ * place, and what later readers derived from each entry with them.
  */
 export function effectiveLedgerOutcomes(
   sql: Statements,
   jobId?: number | string,
 ): EffectiveLedgerOutcome[] {
-  const version = sentPostingRevision(sql);
+  const version = sendLedgerRevision(sql);
   if (version === undefined) {
     return [...computeEffectiveLedgerOutcomes(sql, jobId)];
   }
@@ -506,7 +513,9 @@ export function effectiveLedgerOutcomes(
   }
   if (jobId === undefined) {
     if (cache.all === null) {
-      const all = computeEffectiveLedgerOutcomes(sql);
+      const all = withApplicationSnapshot(sql, () =>
+        computeEffectiveLedgerOutcomes(sql),
+      );
       const byJobId = new Map<string, EffectiveLedgerOutcome[]>();
       for (const item of all) {
         const list = byJobId.get(item.jobId);
@@ -526,7 +535,9 @@ export function effectiveLedgerOutcomes(
   if (cachedForJob !== undefined) {
     return [...cachedForJob];
   }
-  const computed = computeEffectiveLedgerOutcomes(sql, jobKey);
+  const computed = withApplicationSnapshot(sql, () =>
+    computeEffectiveLedgerOutcomes(sql, jobKey),
+  );
   cache.byJobId.set(jobKey, computed);
   return [...computed];
 }
@@ -543,7 +554,11 @@ export function effectiveSubmittedLedgerOutcomes(
   );
 }
 
-function trackChanges(table: string, columns: string): string {
+function trackChanges(
+  table: string,
+  columns: string,
+  counter = "sent_posting",
+): string {
   return ["INSERT", "DELETE", "UPDATE"]
     .map((event) => {
       // UPDATE OF matches the spelling in SET, including when the rowid
@@ -552,9 +567,9 @@ function trackChanges(table: string, columns: string): string {
         event === "UPDATE"
           ? `UPDATE OF ${columns}, rowid, _rowid_, oid`
           : event;
-      return `CREATE TEMP TRIGGER IF NOT EXISTS sent_posting_${table}_${event}
+      return `CREATE TEMP TRIGGER IF NOT EXISTS ${counter}_${table}_${event}
         AFTER ${action} ON main.${table}
-        BEGIN UPDATE sent_posting_revision SET revision = total_changes() + 1; END;`;
+        BEGIN UPDATE ${counter}_revision SET revision = total_changes() + 1; END;`;
     })
     .join("\n");
 }
@@ -565,15 +580,23 @@ function trackChanges(table: string, columns: string): string {
  * across rollbacks, so a later write cannot reuse an abandoned revision.
  * PRAGMA data_version covers commits from other connections. Install with
  * the schema so Reset also replaces the revision and the dropped triggers.
+ *
+ * `send_ledger_revision` moves only with the ledger's own two tables. It is
+ * created and reset here with `sent_posting_revision`, never apart from it.
  */
 export const SENT_POSTING_INDEX_SCHEMA = `
   CREATE TEMP TABLE IF NOT EXISTS sent_posting_revision(revision INTEGER NOT NULL);
   DELETE FROM temp.sent_posting_revision;
   INSERT INTO temp.sent_posting_revision VALUES (total_changes() + 1);
+  CREATE TEMP TABLE IF NOT EXISTS send_ledger_revision(revision INTEGER NOT NULL);
+  DELETE FROM temp.send_ledger_revision;
+  INSERT INTO temp.send_ledger_revision VALUES (total_changes() + 1);
   ${trackChanges("applications", "id, job_id, state, attempt, submitted_at, submission_outcome_json")}
   ${trackChanges("application_details", "application_id, execution_json, review_json")}
   ${trackChanges("send_outcomes", "id, job_id, value")}
   ${trackChanges("send_keys", "idempotency_key, preflight_id, value")}
+  ${trackChanges("send_outcomes", "id, job_id, value", "send_ledger")}
+  ${trackChanges("send_keys", "idempotency_key, preflight_id, value", "send_ledger")}
 `;
 
 interface SentPostingIndex {
@@ -599,41 +622,125 @@ export function sentPostingRevision(sql: Statements): string | undefined {
   return row && String(row.version);
 }
 
+/**
+ * Moves when `send_outcomes` or `send_keys` change on this connection, or
+ * when any other connection commits. Undefined on a raw connection, as
+ * `sentPostingRevision` is.
+ */
+function sendLedgerRevision(sql: Statements): string | undefined {
+  if (sentPostingRevision(sql) === undefined) return undefined;
+  const row = sql(`SELECT revision || ':' || data_version AS version
+    FROM temp.send_ledger_revision, pragma_data_version`).get();
+  return row && String(row.version);
+}
+
+/** Where one record says it was sent, and the pages it went through, normalized. */
+interface SentAddresses {
+  url: string | null;
+  pages: readonly string[];
+}
+
+function sentAddresses(record: SentRecord): SentAddresses {
+  const url = extractAuthoritativeSendUrl({
+    outcomeJson: record.outcome,
+    executionJson: record.execution,
+    reviewJson: record.review,
+  });
+  return {
+    url: url ? normalizeUrl(url) : null,
+    pages: recordPages(record).map(normalizeUrl),
+  };
+}
+
+/** A ledger row never changes, so what it says is kept with the row. */
+const ledgerAddresses = new WeakMap<EffectiveLedgerOutcome, SentAddresses>();
+
 function buildSentPostingIndex(sql: Statements): {
   jobsByUrl: Map<string, Set<number>>;
   pagesByJob: Map<number, Set<string>>;
 } {
   const jobsByUrl = new Map<string, Set<number>>();
   const pagesByJob = new Map<number, Set<string>>();
-  const add = (id: number, record: SentRecord, includePages: boolean) => {
-    const url = extractAuthoritativeSendUrl({
-      outcomeJson: record.outcome,
-      executionJson: record.execution,
-      reviewJson: record.review,
-    });
+  const add = (
+    id: number,
+    { url, pages: sent }: SentAddresses,
+    includePages: boolean,
+  ) => {
     if (url) {
-      const normalized = normalizeUrl(url);
-      const ids = jobsByUrl.get(normalized) ?? new Set<number>();
+      const ids = jobsByUrl.get(url) ?? new Set<number>();
       ids.add(id);
-      jobsByUrl.set(normalized, ids);
+      jobsByUrl.set(url, ids);
     }
     if (includePages) {
       const pages = pagesByJob.get(id) ?? new Set<string>();
-      for (const page of recordPages(record)) pages.add(normalizeUrl(page));
+      for (const page of sent) pages.add(page);
       pagesByJob.set(id, pages);
     }
   };
-  const rows = sql(
-    `SELECT a.job_id, a.state, a.submission_outcome_json AS outcome,
-            d.execution_json AS execution, d.review_json AS review
-     FROM applications a LEFT JOIN application_details d ON d.application_id = a.id
-     WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL`,
-  ).all() as unknown as (SentRecord & { job_id: number; state: string })[];
-  for (const row of rows) add(row.job_id, row, row.state === "submitted");
+  // An opened store keeps each application's addresses under its journal
+  // stamp and reads the large record columns only for those that changed.
+  const kept = registeredApplicationJournalSlot<
+    SentAddresses & JournaledValue
+  >(sql, "sent-addresses");
+  if (kept) {
+    const rows = sql(
+      `SELECT a.id, a.job_id, a.state, COALESCE(h.revision, 0) AS journal_revision
+       FROM applications a LEFT JOIN temp.history_journals h ON h.id = a.id
+       WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL
+       ORDER BY a.id`,
+    ).all() as {
+      id: number;
+      job_id: number;
+      state: string;
+      journal_revision: number;
+    }[];
+    const changed = new Map<number, number>();
+    for (const row of rows)
+      if (kept.get(row.id)?.revision !== row.journal_revision)
+        changed.set(row.id, row.journal_revision);
+    if (changed.size > 0) {
+      const records = sql(
+        `SELECT a.id, a.submission_outcome_json AS outcome,
+                d.execution_json AS execution, d.review_json AS review
+         FROM applications a LEFT JOIN application_details d ON d.application_id = a.id
+         WHERE a.id IN (SELECT value FROM json_each(?))`,
+      ).all(JSON.stringify([...changed.keys()])) as unknown as (SentRecord & {
+        id: number;
+      })[];
+      for (const record of records)
+        kept.set(record.id, {
+          revision: changed.get(record.id)!,
+          ...sentAddresses(record),
+        });
+    }
+    for (const row of rows) {
+      const addresses = kept.get(row.id);
+      if (addresses?.revision === row.journal_revision)
+        add(row.job_id, addresses, row.state === "submitted");
+    }
+  } else {
+    const rows = sql(
+      `SELECT a.job_id, a.state, a.submission_outcome_json AS outcome,
+              d.execution_json AS execution, d.review_json AS review
+       FROM applications a LEFT JOIN application_details d ON d.application_id = a.id
+       WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL`,
+    ).all() as unknown as (SentRecord & { job_id: number; state: string })[];
+    for (const row of rows)
+      add(row.job_id, sentAddresses(row), row.state === "submitted");
+  }
   for (const row of effectiveSubmittedLedgerOutcomes(sql)) {
     const id = parseCanonicalJobId(row.jobId);
-    if (id !== null)
-      add(id, { outcome: row.value, execution: null, review: null }, true);
+    if (id === null) continue;
+    let addresses = ledgerAddresses.get(row);
+    if (!addresses) {
+      addresses = sentAddresses({
+        outcome: row.value,
+        execution: null,
+        review: null,
+      });
+      ledgerAddresses.set(row, addresses);
+    }
+    add(id, addresses, true);
   }
   return { jobsByUrl, pagesByJob };
 }
@@ -645,7 +752,7 @@ function loadSentPostingIndex(sql: Statements): SentPostingIndex | undefined {
   if (existing && existing.revision === version) return existing;
   const built: SentPostingIndex = {
     revision: version,
-    ...buildSentPostingIndex(sql),
+    ...withApplicationSnapshot(sql, () => buildSentPostingIndex(sql)),
   };
   indexes.set(sql, built);
   return built;
@@ -659,7 +766,9 @@ export function sentJobIdsForUrl(
 ): ReadonlySet<number> | undefined {
   const indexed = loadSentPostingIndex(sql);
   if (indexed) return indexed.jobsByUrl.get(target);
-  return buildSentPostingIndex(sql).jobsByUrl.get(target);
+  return withApplicationSnapshot(sql, () =>
+    buildSentPostingIndex(sql),
+  ).jobsByUrl.get(target);
 }
 
 /** The employer pages this job's sent applications went through, normalized. */

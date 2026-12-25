@@ -39,6 +39,7 @@ import {
   applicationStatusFrom,
 } from "./status";
 import {
+  createRebasePathBatchContext,
   profileDataDirectory,
   rebaseApplicationResumeArtifacts,
   rebaseResumePdfPath,
@@ -716,8 +717,19 @@ export function createResumeStore(store: JobStore): ResumeStore {
 
       const assetShaByKey = new Map<string, string | null>();
       const paths = new Set<string>();
+      const seenPathSha = new Set<string>();
+      const batch = dataDir ? createRebasePathBatchContext(dataDir) : undefined;
       const addPath = (rawPath: string, sha256: string | null) => {
-        paths.add(rebaseResumePdfPath(rawPath, dataDir, { sha256 }));
+        const key = JSON.stringify([rawPath, sha256]);
+        if (seenPathSha.has(key)) return;
+        seenPathSha.add(key);
+        paths.add(
+          rebaseResumePdfPath(rawPath, dataDir, {
+            sha256,
+            batch,
+            pathsInUse: paths,
+          }),
+        );
       };
       for (const asset of assetsRows) {
         if (asset.approved_at !== null) {
@@ -753,6 +765,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
       for (const ref of appArchiveRefs) addPath(ref.path, ref.sha256);
 
       const resolved = [...paths];
+      if (batch?.incomplete) return resolved;
       pdfPathsInUseCaches.set(sql, {
         dataDir,
         dataVersion: revs.data_version,

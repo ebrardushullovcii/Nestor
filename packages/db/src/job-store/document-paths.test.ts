@@ -14,6 +14,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readPersonalWorkspaceState } from "../personal-workspace-reader";
 import { createApplicationStore } from "./applications";
 import {
+  createRebasePathBatchContext,
+  rebaseStoredDocumentPaths,
   isForeignOsAbsolutePath,
   rebaseProfileDocumentPath,
   rebaseProfileResumeSourcePath,
@@ -1214,5 +1216,196 @@ describe("SQLite startup and read-time rebasing across all stored document colum
     expect(applications.resumePathsByHash(jobId!, archivedDocxSha)).toEqual([
       archivedDocx,
     ]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "uses a verified copy of an unreadable original and protects both paths during cleanup",
+    () => {
+      const dir = createTempProfileDir();
+      const loop = path.join(dir, "old-account");
+      symlinkSync(loop, loop);
+      const original = path.join(loop, "resume.pdf");
+      const copy = writeProfileFile(dir, "documents/resumes/resume.pdf", "copy");
+      const batch = createRebasePathBatchContext(dir);
+      const verified = { batch, sha256: sha256("copy") };
+      expect(rebaseResumePdfPath(original, dir, verified)).toBe(copy);
+      expect(rebaseProfileResumeSourcePath(original, dir, verified)).toBe(copy);
+      expect(
+        rebaseResumePdfPath(original, dir, { batch, sha256: sha256("other") }),
+      ).toBe(original);
+      expect(batch.incomplete).toBe(false);
+      expect(rebaseResumePdfPath(original, dir, { batch })).toBe(original);
+      expect(batch.incomplete).toBe(true);
+
+      const store = openJobStore(path.join(dir, "job-finder.sqlite"));
+      stores.push(store);
+      const resumes = createResumeStore(store);
+      store.sql(`INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+        VALUES(1,'resume',100,'Role','Acme','Remote',1,1,'Board','https://example.test/job')`).run();
+      store.sql(`INSERT INTO resumes(job_id,level,state,updated_at,approved_at,pdf_path)
+        VALUES(1,'tailored','ready',200,200,?)`).run(original);
+      expect(new Set(resumes.pdfPathsInUse())).toEqual(new Set([original, copy]));
+      store.sql("INSERT INTO resume_pdf_assets(job_id,path,approved_at,sha256) VALUES(1,?,200,?)")
+        .run(original, verified.sha256);
+      expect(new Set(resumes.pdfPathsInUse())).toEqual(new Set([original, copy]));
+      store.sql("UPDATE resume_pdf_assets SET sha256='broken'").run();
+      expect(new Set(resumes.pdfPathsInUse())).toEqual(new Set([original, copy]));
+    },
+  );
+
+  it("rechecks a no-SHA fallback after deletion or symlink replacement", () => {
+    const dir = createTempProfileDir();
+    const original = path.join(dir, "old", "resume.pdf");
+    const file = writeProfileFile(dir, "documents/resumes/resume.pdf", "copy");
+    const batch = createRebasePathBatchContext(dir);
+    expect(rebaseResumePdfPath(original, dir, { batch })).toBe(file);
+    rmSync(file);
+    expect(rebaseResumePdfPath(original, dir, { batch })).toBe(original);
+    expect(batch.incomplete).toBe(true);
+    if (process.platform === "win32") return;
+
+    const sourceBatch = createRebasePathBatchContext(dir);
+    const resolveSource = () =>
+      rebaseProfileResumeSourcePath(original, dir, { batch: sourceBatch });
+    writeFileSync(file, "copy");
+    expect(resolveSource()).toBe(file);
+    rmSync(file);
+    symlinkSync(writeProfileFile(dir, "private/other.pdf", "other"), file);
+    expect(resolveSource()).toBe(original);
+    expect(sourceBatch.incomplete).toBe(true);
+  });
+
+  it("rechecks a batch SHA match after an edit, deletion or symlink replacement", () => {
+    const dir = createTempProfileDir();
+    const file = writeProfileFile(
+      dir,
+      "documents/resumes/copy.pdf",
+      "original",
+    );
+    const original = "/tmp/old-profile/unrelated.pdf";
+    const batch = createRebasePathBatchContext(dir);
+    const resolve = () =>
+      rebaseResumePdfPath(original, dir, {
+        batch,
+        sha256: sha256("original"),
+      });
+    expect(resolve()).toBe(file);
+    writeFileSync(file, "modified-content");
+    expect(resolve()).toBe(original);
+    writeFileSync(file, "original");
+    expect(resolve()).toBe(file);
+    rmSync(file);
+    expect(resolve()).toBe(original);
+    if (process.platform === "win32") return;
+    writeFileSync(file, "original");
+    expect(resolve()).toBe(file);
+    rmSync(file);
+    const target = writeProfileFile(dir, "private/inside.pdf", "original");
+    symlinkSync(target, file);
+    expect(resolve()).toBe(original);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retries an unreadable fallback directory before stamping relocation complete",
+    () => {
+      const dir = createTempProfileDir();
+      const store = openJobStore(path.join(dir, "job-finder.sqlite"));
+      stores.push(store);
+      createProfileWorkspace(store).profile.read();
+      const original = "/tmp/old-profile/unrelated.pdf";
+      store
+        .sql(
+          "UPDATE profile_resume_source SET storage_path=?, sha256=? WHERE id=1",
+        )
+        .run(original, sha256("original"));
+      const stamp = () =>
+        store
+          .sql(
+            "SELECT value FROM job_store_maintenance_meta WHERE key='rebased_data_dir'",
+          )
+          .get()?.value;
+      const stored = () =>
+        store
+          .sql("SELECT storage_path FROM profile_resume_source WHERE id=1")
+          .get()?.storage_path;
+      // A symlink loop gives a real ELOOP even when tests run as root.
+      const folder = path.join(dir, "documents");
+      symlinkSync(folder, folder);
+      rebaseStoredDocumentPaths(store);
+      expect(stored()).toBe(original);
+      expect(stamp()).toBeUndefined();
+      rmSync(folder);
+      const copy = writeProfileFile(
+        dir,
+        "documents/resumes/copy.pdf",
+        "original",
+      );
+      rebaseStoredDocumentPaths(store);
+      expect(stored()).toBe(copy);
+      expect(stamp()).toBe(dir);
+    },
+  );
+
+  it("rebases relocated and missing resume paths in O(N + M) without re-hashing fallback subdirs per row", () => {
+    const profileDir = createTempProfileDir("nestor-profile-batch-rebase-");
+    const dbPath = path.join(profileDir, "job-finder.sqlite");
+    const pdfShas: string[] = [];
+    const expectedPaths: string[] = [];
+    for (let i = 0; i < 80; i += 1) {
+      const content = `%PDF-1.4 batch-resume-${i}\n${String(i % 10).repeat(16 * 1024)}`;
+      pdfShas.push(sha256(content));
+      expectedPaths.push(
+        writeProfileFile(
+          profileDir,
+          `documents/resumes/generated/gen-${String(i).padStart(3, "0")}.pdf`,
+          content,
+        ),
+      );
+    }
+
+    const seed = openJobStore(dbPath);
+    stores.push(seed);
+    seed.transaction(() => {
+      const insJob = seed.sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES(?,'resume',100,?,'Acme','Remote',1,1,'Board',?)`,
+      );
+      const insRes = seed.sql(
+        `INSERT INTO resumes(job_id,level,state,updated_at,approved_at,pdf_path)
+         VALUES(?,'tailored','ready',200,200,?)`,
+      );
+      const insAsset = seed.sql(
+        `INSERT INTO resume_pdf_assets(job_id,path,approved_at,sha256)
+         VALUES(?,?,200,?)`,
+      );
+      for (let i = 0; i < 120; i += 1) {
+        const jobId = i + 1;
+        const deadPath = `/tmp/old-profile/unstructured-${i}.pdf`;
+        const digest =
+          i < 80
+            ? pdfShas[i]!
+            : sha256(Buffer.from(`missing-resume-${i}`, "utf8"));
+        insJob.run(jobId, `Role ${jobId}`, `https://synthetic.test/jobs/${jobId}`);
+        insRes.run(jobId, deadPath);
+        insAsset.run(jobId, deadPath, digest);
+      }
+    });
+    seed.close();
+    stores.pop();
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    const resumes = createResumeStore(reopened);
+    const pathsInUse = new Set(resumes.pdfPathsInUse());
+
+    for (let i = 0; i < 80; i += 1) {
+      expect(resumes.get(i + 1)?.pdfPath).toBe(expectedPaths[i]);
+      expect(pathsInUse.has(expectedPaths[i]!)).toBe(true);
+    }
+    for (let i = 80; i < 120; i += 1) {
+      const deadPath = `/tmp/old-profile/unstructured-${i}.pdf`;
+      expect(resumes.get(i + 1)?.pdfPath).toBe(deadPath);
+      expect(pathsInUse.has(deadPath)).toBe(true);
+    }
   });
 });

@@ -7,6 +7,8 @@ import {
   SubmissionIdempotencyRecordSchema,
   SubmissionOutcomeRecordSchema,
   SubmissionPreflightRecordSchema,
+  submissionExecutionGrantStatusValues,
+  submissionIdempotencyStatusValues,
 } from "@nestor/contracts";
 
 import { createApplicationAnswerSnapshotRepositoryMethods } from "../application-answer-snapshot-repository";
@@ -27,6 +29,47 @@ import { isOwnApplicationAttemptLineage } from "./application-send-review";
 import type { JobStore } from "./job-store";
 import { confirmedSendTimestampMs } from "./sent-postings";
 
+// SQLite extracts the first occurrence of a key, JSON.parse the last.
+// Removing all scope keys a second time changes the JSON only if a key
+// occurred twice, including escaped names. Nested fields are untouched.
+const scopePaths = "'$.id','$.status','$.idempotencyKey','$.preflightId','$.jobId'";
+function duplicateScope(value: string) {
+  return `CASE WHEN json_valid(${value}) THEN
+    json_remove(${value},${scopePaths}) <> json_remove(${value},${scopePaths},${scopePaths})
+    END`;
+}
+
+// Keep unscopable rows in a small exception index, including rows already
+// present on upgrade. CASE keeps index creation safe on damaged databases.
+function malformedStatus(statuses: readonly string[]) {
+  return `CASE WHEN json_valid(value) THEN json_extract(value, '$.status') IN ('${statuses.join("','")}') END IS NOT 1`;
+}
+const malformedScope: Partial<Record<Collection, string>> = {
+  submissionExecutionGrants: malformedStatus(submissionExecutionGrantStatusValues),
+  submissionIdempotencyRecords: malformedStatus(submissionIdempotencyStatusValues),
+  submissionOutcomeRecords:
+    "CASE WHEN json_valid(value) THEN json_type(value, '$.idempotencyKey') = 'text' AND length(trim(json_extract(value, '$.idempotencyKey'))) > 0 END IS NOT 1",
+};
+
+function scopeException(key: Collection) {
+  const malformed = malformedScope[key];
+  const duplicate = duplicateScope("value");
+  return malformed ? `(${malformed} OR ${duplicate})` : duplicate;
+}
+
+function scopeSchema(table: string, key: Collection) {
+  return `
+DROP INDEX IF EXISTS ${table}_malformed;
+CREATE INDEX IF NOT EXISTS ${table}_malformed_v2 ON ${table}(id) WHERE ${scopeException(key)};
+CREATE TRIGGER IF NOT EXISTS ${table}_scope_insert BEFORE INSERT ON ${table}
+  WHEN ${duplicateScope("NEW.value")}
+  BEGIN SELECT RAISE(ABORT, 'Duplicate send scope key'); END;
+CREATE TRIGGER IF NOT EXISTS ${table}_scope_update BEFORE UPDATE OF value ON ${table}
+  WHEN ${duplicateScope("NEW.value")}
+  BEGIN SELECT RAISE(ABORT, 'Duplicate send scope key'); END;
+`;
+}
+
 /**
  * What the send guards decide from: who may send what (authorities), each
  * send's preflight, grant, once-only key, armed marker and outcome, and the
@@ -35,15 +78,18 @@ import { confirmedSendTimestampMs } from "./sent-postings";
  * never deleted, preflights, markers, outcomes and approved answers never
  * change, and the rest change only through the guards' own transitions.
  */
-export const SEND_GUARDS_SCHEMA = `
+const SEND_GUARD_TABLES = `
 CREATE TABLE IF NOT EXISTS send_authorities(id TEXT PRIMARY KEY,status TEXT NOT NULL,value TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS send_authorities_one_active ON send_authorities(status) WHERE status='active';
 CREATE TABLE IF NOT EXISTS send_preflights(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS send_grants(id TEXT PRIMARY KEY,preflight_id TEXT NOT NULL UNIQUE,idempotency_key TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS send_grants_active ON send_grants(id) WHERE json_valid(value) AND json_extract(value, '$.status') = 'active';
 CREATE TABLE IF NOT EXISTS send_keys(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,preflight_id TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS send_keys_armed ON send_keys(id) WHERE json_valid(value) AND json_extract(value, '$.status') = 'armed';
 CREATE TABLE IF NOT EXISTS send_markers(id TEXT PRIMARY KEY,idempotency_key TEXT NOT NULL UNIQUE,preflight_id TEXT NOT NULL UNIQUE,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS send_outcomes(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS send_outcomes_by_job ON send_outcomes(job_id,id);
+CREATE INDEX IF NOT EXISTS send_outcomes_by_idem ON send_outcomes(CASE WHEN json_valid(value) THEN json_extract(value, '$.idempotencyKey') END) WHERE json_valid(value);
 CREATE TABLE IF NOT EXISTS answer_approvals(id TEXT PRIMARY KEY,profile_id TEXT NOT NULL,revision INTEGER NOT NULL,value TEXT NOT NULL,UNIQUE(profile_id,revision));
 `;
 
@@ -111,6 +157,12 @@ const TABLES: { [K in Collection]-?: Table<K> } = {
   }),
 };
 
+export const SEND_GUARDS_SCHEMA =
+  SEND_GUARD_TABLES +
+  (Object.keys(TABLES) as Collection[])
+    .map((key) => scopeSchema(TABLES[key].name, key))
+    .join("");
+
 export type SendGuards = ApplicationAuthorityRepository &
   ApplicationAnswerSnapshotRepository;
 
@@ -123,41 +175,192 @@ export type SendGuards = ApplicationAuthorityRepository &
 export function createSendGuards(store: JobStore): SendGuards {
   const { sql } = store;
 
+  function buildWhereClause(
+    key: Collection,
+    columns: readonly string[],
+    scope?: SendGuardReadScope,
+  ): { where: string; params: string[] } | null {
+    if (!scope) return null;
+    const collectionScope = scope.collections?.[key];
+    if (collectionScope) {
+      const keyClauses: string[] = [];
+      const params: string[] = [];
+      if (collectionScope.ids?.length) {
+        for (const id of collectionScope.ids) {
+          keyClauses.push("id = ?");
+          params.push(id);
+        }
+      }
+      if (collectionScope.idempotencyKeys?.length) {
+        if (columns.includes("idempotency_key")) {
+          for (const value of collectionScope.idempotencyKeys) {
+            keyClauses.push("idempotency_key = ?");
+            params.push(value);
+          }
+        } else if (key === "submissionOutcomeRecords") {
+          for (const value of collectionScope.idempotencyKeys) {
+            keyClauses.push(
+              "(json_valid(value) AND CASE WHEN json_valid(value) THEN json_extract(value, '$.idempotencyKey') END = ?)",
+            );
+            params.push(value);
+          }
+        } else {
+          return null;
+        }
+      }
+      if (collectionScope.preflightIds?.length) {
+        if (columns.includes("preflight_id")) {
+          for (const value of collectionScope.preflightIds) {
+            keyClauses.push("preflight_id = ?");
+            params.push(value);
+          }
+        } else {
+          return null;
+        }
+      }
+      if (collectionScope.jobIds?.length) {
+        if (key === "submissionOutcomeRecords") {
+          for (const value of collectionScope.jobIds) {
+            keyClauses.push("job_id = ?");
+            params.push(value);
+          }
+        } else {
+          return null;
+        }
+      }
+      const conditions: string[] = [];
+      if (keyClauses.length > 0) {
+        conditions.push(
+          keyClauses.length === 1
+            ? keyClauses[0]!
+            : `(${keyClauses.join(" OR ")})`,
+        );
+      }
+      if (collectionScope.status !== undefined) {
+        if (key === "applicationAuthorityEnvelopes") {
+          if (collectionScope.status === "active") {
+            conditions.push("status = 'active'");
+          } else {
+            conditions.push("status = ?");
+            params.push(collectionScope.status);
+          }
+        } else if (
+          key === "submissionExecutionGrants" &&
+          collectionScope.status === "active"
+        ) {
+          conditions.push(
+            "json_valid(value) AND json_extract(value, '$.status') = 'active'",
+          );
+        } else if (
+          key === "submissionIdempotencyRecords" &&
+          collectionScope.status === "armed"
+        ) {
+          conditions.push(
+            "json_valid(value) AND json_extract(value, '$.status') = 'armed'",
+          );
+        } else if (conditions.length === 0) {
+          return null;
+        }
+      }
+      if (conditions.length === 0) return null;
+      return { where: conditions.join(" AND "), params };
+    }
+
+    if (scope.id !== undefined) {
+      return { where: "id = ?", params: [scope.id] };
+    }
+    if (scope.idempotencyKey !== undefined) {
+      if (columns.includes("idempotency_key")) {
+        return {
+          where: "idempotency_key = ?",
+          params: [scope.idempotencyKey],
+        };
+      }
+      if (key === "submissionOutcomeRecords") {
+        return {
+          where:
+            "json_valid(value) AND CASE WHEN json_valid(value) THEN json_extract(value, '$.idempotencyKey') END = ?",
+          params: [scope.idempotencyKey],
+        };
+      }
+    }
+    if (
+      scope.preflightId !== undefined &&
+      columns.includes("preflight_id")
+    ) {
+      return { where: "preflight_id = ?", params: [scope.preflightId] };
+    }
+    if (scope.jobId !== undefined && key === "submissionOutcomeRecords") {
+      return { where: "job_id = ?", params: [scope.jobId] };
+    }
+    if (scope.status !== undefined) {
+      if (key === "applicationAuthorityEnvelopes") {
+        return scope.status === "active"
+          ? { where: "status = 'active'", params: [] }
+          : { where: "status = ?", params: [scope.status] };
+      }
+      if (
+        key === "submissionExecutionGrants" &&
+        scope.status === "active"
+      ) {
+        return {
+          where:
+            "json_valid(value) AND json_extract(value, '$.status') = 'active'",
+          params: [],
+        };
+      }
+      if (
+        key === "submissionIdempotencyRecords" &&
+        scope.status === "armed"
+      ) {
+        return {
+          where:
+            "json_valid(value) AND json_extract(value, '$.status') = 'armed'",
+          params: [],
+        };
+      }
+    }
+    return null;
+  }
+
   function load<K extends Collection>(
     key: K,
-    scope?: SendGuardReadScope,
-  ): Map<string, string> {
+    scope: SendGuardReadScope | undefined,
+    captureBefore: boolean,
+  ): { items: Row<K>[]; before: Map<string, string> } {
     const spec = TABLES[key];
-    let index: [column: string, value: string] | undefined;
-    if (scope?.id !== undefined) index = ["id", scope.id];
-    else if (
-      scope?.idempotencyKey !== undefined &&
-      spec.columns.includes("idempotency_key")
-    )
-      index = ["idempotency_key", scope.idempotencyKey];
-    else if (
-      scope?.preflightId !== undefined &&
-      spec.columns.includes("preflight_id")
-    )
-      index = ["preflight_id", scope.preflightId];
-    else if (scope?.jobId !== undefined && key === "submissionOutcomeRecords")
-      index = ["job_id", scope.jobId];
+    const clause = buildWhereClause(key, spec.columns, scope);
     const order = key === "submissionOutcomeRecords" ? "rowid" : "id";
+    // Validate unscopable rows in the same snapshot, even on point lookups.
+    // NULL sorts them first and avoids a full rowid-order scan of outcomes.
+    const malformed = scopeException(key);
     const query = sql(
-      `SELECT id,value FROM ${spec.name}${index ? ` WHERE ${index[0]} = ?` : ""} ORDER BY ${order}`,
+      `SELECT id,value,${order} AS ordinal FROM ${spec.name}${clause ? ` WHERE ${clause.where}` : ""}
+       UNION ALL SELECT id,value,NULL FROM ${spec.name} WHERE ${malformed}
+       ORDER BY ordinal`,
     );
-    const rows = (index ? query.all(index[1]) : query.all()).map((row) => {
+    const rawRows = (
+      clause ? query.all(...clause.params) : query.all()
+    ) as Array<{ id: unknown; value: unknown; ordinal: string | number | null }>;
+    const items: Row<K>[] = [];
+    const before = new Map<string, string>();
+    for (const row of rawRows) {
+      if (row.ordinal === null)
+        throw new Error("A send record has an invalid or ambiguous scope.");
       const value = spec.parse(JSON.parse(String(row.value)));
       if (value.id !== row.id)
         throw new Error("A send record's id does not match its row.");
-      return [value.id, JSON.stringify(value)] as const;
-    });
-    return new Map(rows);
+      items.push(value);
+      if (captureBefore) {
+        before.set(value.id, JSON.stringify(value));
+      }
+    }
+    return { items, before };
   }
 
   /** The state with each collection loaded on first use. */
   function lazyState(
-    loaded: Map<Collection, Map<string, string>>,
+    loaded: Map<Collection, Map<string, string>> | null,
     scope?: SendGuardReadScope,
   ) {
     const values = new Map<Collection, unknown[]>();
@@ -165,12 +368,9 @@ export function createSendGuards(store: JobStore): SendGuards {
     for (const key of Object.keys(TABLES) as Collection[]) {
       const read = () => {
         if (!values.has(key)) {
-          const rows = load(key, scope);
-          loaded.set(key, rows);
-          values.set(
-            key,
-            [...rows.values()].map((value) => JSON.parse(value) as unknown),
-          );
+          const { items, before } = load(key, scope, loaded !== null);
+          loaded?.set(key, before);
+          values.set(key, items);
         }
         return values.get(key)!;
       };
@@ -199,23 +399,35 @@ export function createSendGuards(store: JobStore): SendGuards {
       parse(value: unknown): { id: string; status?: string };
       keys(value: { id: string }): (string | number)[];
     };
-    const ids = new Set(after.map((value) => value.id));
-    if (ids.size !== after.length)
-      throw new Error("Two send records share an id.");
+    const ids = new Set<string>();
+    for (const value of after) {
+      if (ids.has(value.id)) throw new Error("Two send records share an id.");
+      ids.add(value.id);
+    }
     for (const id of before.keys())
       if (!ids.has(id))
         throw new Error("Send records are kept; none may be removed.");
-    const changed = after
-      .filter((value) => before.get(value.id) !== JSON.stringify(value))
-      .map((value) => spec.parse(value))
-      .filter((value) => before.get(value.id) !== JSON.stringify(value));
-    if (spec.once && changed.some((value) => before.has(value.id)))
-      throw new Error("A send record written once may not change.");
+    const changed: Array<{
+      value: { id: string; status?: string };
+      json: string;
+    }> = [];
+    for (const rawValue of after) {
+      const initialJson = JSON.stringify(rawValue);
+      if (before.get(rawValue.id) === initialJson) continue;
+      const parsed = spec.parse(rawValue);
+      const parsedJson = JSON.stringify(parsed);
+      if (before.get(parsed.id) === parsedJson) continue;
+      if (spec.once && before.has(parsed.id))
+        throw new Error("A send record written once may not change.");
+      changed.push({ value: parsed, json: parsedJson });
+    }
+    if (changed.length === 0) return;
     // The one active authority is a unique index: the row leaving that
     // status is written before the row taking it.
     changed.sort(
       (left, right) =>
-        Number(left.status === "active") - Number(right.status === "active"),
+        Number(left.value.status === "active") -
+        Number(right.value.status === "active"),
     );
     const columns = ["id", ...spec.columns, "value"];
     const upsert = sql(
@@ -225,16 +437,19 @@ export function createSendGuards(store: JobStore): SendGuards {
         .map((column) => `${column}=excluded.${column}`)
         .join(",")}`,
     );
-    for (const value of changed)
-      upsert.run(value.id, ...spec.keys(value), JSON.stringify(value));
+    for (const { value, json } of changed)
+      upsert.run(value.id, ...spec.keys(value), json);
   }
 
   const stateStore = {
-    read: (scope?: SendGuardReadScope) => lazyState(new Map(), scope),
-    mutate<T>(operation: (state: SendGuardState) => T): T {
+    read: (scope?: SendGuardReadScope) => lazyState(null, scope),
+    mutate<T>(
+      operation: (state: SendGuardState) => T,
+      scope?: SendGuardReadScope,
+    ): T {
       return store.transaction(() => {
         const loaded = new Map<Collection, Map<string, string>>();
-        const state = lazyState(loaded);
+        const state = lazyState(loaded, scope);
         const result = operation(state);
         for (const [key, before] of loaded)
           write(key, before, state[key] ?? []);

@@ -283,17 +283,23 @@ it("reads submitted details and the send ledger once across targets and discover
       (statement) => (statement as StatementSync).sourceSQL,
     );
     expect([
+      // Which applications were sent, then the records of those not read yet.
       queries.filter(
         (query) =>
-          query.includes("d.execution_json") &&
-          query.includes("a.submitted_at IS NOT NULL"),
+          query.includes("journal_revision") &&
+          query.includes("a.state = 'submitted' OR a.submitted_at IS NOT NULL"),
+      ).length,
+      queries.filter(
+        (query) =>
+          query.includes("d.execution_json AS execution") &&
+          query.includes("json_each"),
       ).length,
       queries.filter(
         (query) =>
           query.includes("FROM send_outcomes") && !query.includes("job_id = ?"),
       ).length,
       queries.filter((query) => query.includes("FROM send_keys")).length,
-    ]).toEqual([1, 1, 1]);
+    ]).toEqual([1, 1, 1, 1]);
   } finally {
     reads.mockRestore();
   }
@@ -1439,4 +1445,127 @@ it("caches effectiveLedgerOutcomes by sentPostingRevision with defensive copies 
   expect(
     effectiveLedgerOutcomes(store.sql, jobId).map((r) => r.id),
   ).toEqual(["out_lc_2"]);
+});
+
+it("keeps effectiveLedgerOutcomes while applications save their records and reads again on every ledger write", () => {
+  const directory = mkdtempSync(join(tmpdir(), "nestor-send-ledger-revision-"));
+  const file = join(directory, "store.sqlite");
+  const store = openJobStore(file);
+  const other = new DatabaseSync(file);
+  try {
+    const [jobId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        posting({
+          url: "https://ledger-revision.example.test/jobs/1",
+          title: "Backend Engineer",
+          company: "LedgerRevisionCo",
+        }),
+      ],
+    }).added as [number];
+    const outcome = (id: string, key: string, result: string) =>
+      JSON.stringify({
+        id,
+        idempotencyKey: key,
+        preflightId: `pf_${key}`,
+        outcome: result,
+        attemptedAt: "2026-12-18T09:00:00.000Z",
+        evidence: [],
+      });
+    const addOutcome = store.sql(
+      "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+    );
+    addOutcome.run("out_1", String(jobId), outcome("out_1", "k1", "outcome_uncertain"));
+    // In id order: which row leads is the selection's business, not this test's.
+    const ids = () =>
+      effectiveLedgerOutcomes(store.sql)
+        .map((row) => row.id)
+        .sort();
+    const [kept] = effectiveLedgerOutcomes(store.sql);
+    expect(ids()).toEqual(["out_1"]);
+
+    // An application saving its form progress changes none of the ledger's
+    // rows: the same entries are handed back, not read and parsed again.
+    const applicationId = Number(
+      store
+        .sql(
+          `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at)
+           VALUES (?, 'autonomous_submit', 'running', 1, 1, 1)`,
+        )
+        .run(jobId).lastInsertRowid,
+    );
+    store
+      .sql(
+        `INSERT INTO application_details
+          (application_id, attempt, resume_artifact_json, execution_json, profile_digest)
+         VALUES (?, 1, '{}', '{}', 'test')`,
+      )
+      .run(applicationId);
+    store
+      .sql("UPDATE application_details SET execution_json = ?, review_json = ? WHERE application_id = ?")
+      .run('{"stepReceipts":[]}', '{"pageUrl":"https://forms.test/a/1"}', applicationId);
+    store
+      .sql("UPDATE applications SET state = 'needs_you', attempt = 2, updated_at = 2 WHERE id = ?")
+      .run(applicationId);
+    expect(effectiveLedgerOutcomes(store.sql)[0]).toBe(kept);
+
+    // Every kind of write to the ledger's own tables is read at once.
+    addOutcome.run("out_2", String(jobId), outcome("out_2", "k2", "outcome_uncertain"));
+    expect(ids()).toEqual(["out_1", "out_2"]);
+
+    store
+      .sql("UPDATE send_outcomes SET value = ? WHERE id = ?")
+      .run(outcome("out_2", "k2", "submitted"), "out_2");
+    expect(
+      Object.fromEntries(
+        effectiveLedgerOutcomes(store.sql).map((row) => [row.id, row.outcome]),
+      ),
+    ).toEqual({ out_1: "outcome_uncertain", out_2: "submitted" });
+
+    store.sql("DELETE FROM send_outcomes WHERE id = ?").run("out_2");
+    expect(ids()).toEqual(["out_1"]);
+
+    // A key that points at a later revision changes which row is in effect.
+    addOutcome.run("out_3", String(jobId), outcome("out_3", "k1", "submitted"));
+    const beforeKey = effectiveLedgerOutcomes(store.sql);
+    store
+      .sql(
+        "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+      )
+      .run("key_1", "k1", "pf_k1", JSON.stringify({ idempotencyKey: "k1" }));
+    expect(effectiveLedgerOutcomes(store.sql)[0]).not.toBe(beforeKey[0]);
+    store.sql("DELETE FROM send_keys WHERE id = ?").run("key_1");
+    expect(effectiveLedgerOutcomes(store.sql)).toEqual(beforeKey);
+
+    // A write that is rolled back leaves nothing behind.
+    const settled = ids();
+    expect(() =>
+      store.transaction(() => {
+        addOutcome.run("out_4", String(jobId), outcome("out_4", "k4", "submitted"));
+        expect(ids()).toContain("out_4");
+        throw new Error("abandon");
+      }),
+    ).toThrow("abandon");
+    expect(ids()).toEqual(settled);
+
+    // Another connection's commit bypasses this connection's triggers.
+    other
+      .prepare("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+      .run("out_5", String(jobId), outcome("out_5", "k5", "submitted"));
+    expect(ids()).toContain("out_5");
+
+    // Reset replaces the tables, their triggers and the revision.
+    resetJobStore(store);
+    expect(ids()).toEqual([]);
+    const [again] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [posting({ url: "https://ledger-revision.example.test/jobs/2" })],
+    }).added as [number];
+    addOutcome.run("out_6", String(again), outcome("out_6", "k6", "submitted"));
+    expect(ids()).toEqual(["out_6"]);
+  } finally {
+    other.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

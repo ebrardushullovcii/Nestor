@@ -1,3 +1,8 @@
+import {
+  applicationJournalSlot,
+  withApplicationSnapshot,
+  type JournaledValue,
+} from "./application-detail-journal";
 import type { JobStore } from "./job-store";
 import {
   isApiEndpointPath,
@@ -10,6 +15,7 @@ import {
   effectiveLedgerOutcomes,
   parseCanonicalJobId,
   sentPostingRevision,
+  type EffectiveLedgerOutcome,
 } from "./sent-postings";
 import type { Statements } from "./statements";
 
@@ -149,10 +155,7 @@ function extractAuthoritativeLedgerUrls(source: {
       ) {
         candidates.push(execution.replay.lastUrl);
       }
-      if (
-        typeof execution.blocker?.url === "string" &&
-        execution.blocker.url
-      ) {
+      if (typeof execution.blocker?.url === "string" && execution.blocker.url) {
         candidates.push(execution.blocker.url);
       }
     } catch {
@@ -318,8 +321,61 @@ const sameUrlSendLedgerCaches = new WeakMap<
 const sameUrlLedgerEpochs = new WeakMap<Statements, number>();
 let nextSameUrlLedgerEpoch = 1;
 
+/**
+ * What one application's own records say about its send: its parsed outcome
+ * and the authoritative URLs in its outcome, execution and review JSON. Kept
+ * per application under its journal stamp, so rebuilding the index reads and
+ * parses those large columns only for applications that changed.
+ */
+interface ApplicationSendEvidence extends JournaledValue {
+  parsedOutcome: RawParsedOutcome | null;
+  extractedUrls: readonly string[];
+}
+
+/** A ledger row never changes, so what it parses to is kept with the row. */
+const ledgerOutcomeEvidence = new WeakMap<
+  EffectiveLedgerOutcome,
+  { parsed: RawParsedOutcome | null; extraUrls: readonly string[] }
+>();
+
+/**
+ * Each address's match key (null when it names no one posting) and its
+ * recorded form. Both depend on the text alone, and the same addresses come
+ * back on every rebuild.
+ */
+interface UrlFacts {
+  key: string | null;
+  safe: string | null;
+}
+const URL_FACTS_LIMIT = 50_000;
+const urlFactCaches = new WeakMap<Statements, Map<string, UrlFacts>>();
+
+function urlFactsFor(sql: Statements): (raw: string) => UrlFacts {
+  let facts = urlFactCaches.get(sql);
+  if (!facts) {
+    facts = new Map();
+    urlFactCaches.set(sql, facts);
+  }
+  const known = facts;
+  return (raw) => {
+    let entry = known.get(raw);
+    if (!entry) {
+      const trimmed = raw.trim();
+      entry = {
+        key:
+          trimmed && isSpecificApplyUrl(trimmed) ? normalizeUrl(trimmed) : null,
+        safe: sanitizeRecordedUrl(raw),
+      };
+      if (known.size >= URL_FACTS_LIMIT) known.clear();
+      known.set(raw, entry);
+    }
+    return entry;
+  };
+}
+
 export function releaseSameUrlSendLedgerCache(sql: Statements): void {
   sameUrlSendLedgerCaches.delete(sql);
+  urlFactCaches.delete(sql);
 }
 
 function sameUrlSendLedgerRevision(store: JobStore): string | undefined {
@@ -408,13 +464,14 @@ function sameUrlSendLedgerRevision(store: JobStore): string | undefined {
 }
 
 function specificNormalizedUrls(
+  urlFacts: (raw: string) => UrlFacts,
   candidates: readonly (string | null | undefined)[],
 ): string[] {
   const keys = new Set<string>();
   for (const candidate of candidates) {
-    const trimmed = candidate?.trim();
-    if (!trimmed || !isSpecificApplyUrl(trimmed)) continue;
-    keys.add(normalizeUrl(trimmed));
+    if (!candidate) continue;
+    const { key } = urlFacts(candidate);
+    if (key !== null) keys.add(key);
   }
   return [...keys];
 }
@@ -465,10 +522,11 @@ function buildSameUrlSendLedgerIndex(
   store: JobStore,
   revision: string,
 ): SameUrlSendLedgerIndex {
+  const urlFacts = urlFactsFor(store.sql);
   const safePostingUrl = (url: string): string | undefined =>
-    sanitizeRecordedUrl(url) ?? undefined;
+    urlFacts(url).safe ?? undefined;
   const safeApplyPostingUrl = (url: string | null): string | null =>
-    url ? (sanitizeRecordedUrl(url) ?? null) : null;
+    url ? urlFacts(url).safe : null;
 
   const appEntriesByUrl = new Map<string, IndexedAppEntry[]>();
   const ledgerEntriesByUrl = new Map<string, IndexedLedgerEntry[]>();
@@ -480,14 +538,19 @@ function buildSameUrlSendLedgerIndex(
     { kind: "idem" | "pf"; key: string }
   >();
 
+  // Before the read below, which joins the journal this installs.
+  const evidence = applicationJournalSlot<ApplicationSendEvidence>(
+    store,
+    "send-ledger-evidence",
+  );
   const appRows = store
     .sql(
       `SELECT a.id, a.job_id, j.company, j.title, j.url, j.apply_url,
-              a.state, a.submitted_at, a.submission_outcome_json,
-              d.execution_json, d.review_json
+              a.state, a.submitted_at,
+              COALESCE(h.revision, 0) AS journal_revision
        FROM applications a
        JOIN jobs j ON j.id = a.job_id
-       LEFT JOIN application_details d ON d.application_id = a.id
+       LEFT JOIN temp.history_journals h ON h.id = a.id
        WHERE a.state IN ('submitted', 'uncertain')
           OR a.submitted_at IS NOT NULL
           OR a.submission_outcome_json IS NOT NULL
@@ -502,20 +565,55 @@ function buildSameUrlSendLedgerIndex(
     apply_url: string | null;
     state: string;
     submitted_at: number | null;
-    submission_outcome_json: string | null;
-    execution_json: string | null;
-    review_json: string | null;
+    journal_revision: number;
   }>;
+
+  const changed = new Map<number, number>();
+  for (const row of appRows)
+    if (evidence.get(row.id)?.revision !== row.journal_revision)
+      changed.set(row.id, row.journal_revision);
+  if (changed.size > 0) {
+    const records = store
+      .sql(
+        `SELECT a.id, a.submission_outcome_json, d.execution_json, d.review_json
+         FROM applications a
+         LEFT JOIN application_details d ON d.application_id = a.id
+         WHERE a.id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify([...changed.keys()])) as Array<{
+      id: number;
+      submission_outcome_json: string | null;
+      execution_json: string | null;
+      review_json: string | null;
+    }>;
+    for (const record of records) {
+      const parsedOutcome = parseRawFitOutcomeJson(
+        record.submission_outcome_json,
+      );
+      evidence.set(record.id, {
+        revision: changed.get(record.id)!,
+        parsedOutcome,
+        extractedUrls: extractAuthoritativeLedgerUrls({
+          executionJson: record.execution_json,
+          reviewJson: record.review_json,
+          outcomeDestinationUrls: parsedOutcome?.destinationUrls ?? [],
+        }),
+      });
+    }
+  }
 
   const preparedApps: Array<{
     row: (typeof appRows)[number];
     parsedOutcome: RawParsedOutcome | null;
+    extractedUrls: readonly string[];
     state: "submitted" | "uncertain";
   }> = [];
   const relevantJobIds = new Set<number>();
 
   for (const row of appRows) {
-    const parsedOutcome = parseRawFitOutcomeJson(row.submission_outcome_json);
+    const entry = evidence.get(row.id);
+    if (entry?.revision !== row.journal_revision) continue;
+    const { parsedOutcome, extractedUrls } = entry;
     if (parsedOutcome && parsedOutcome.outcome !== "outcome_uncertain") {
       if (parsedOutcome.idempotencyKey) {
         incrementCount(settledIdempotencyCounts, parsedOutcome.idempotencyKey);
@@ -543,6 +641,7 @@ function buildSameUrlSendLedgerIndex(
     preparedApps.push({
       row,
       parsedOutcome,
+      extractedUrls,
       state: isSubmitted ? "submitted" : "uncertain",
     });
     relevantJobIds.add(row.job_id);
@@ -551,10 +650,24 @@ function buildSameUrlSendLedgerIndex(
   const parsedLedgerEntries: Array<{
     jobId: number;
     parsed: RawParsedOutcome;
+    extraUrls: readonly string[];
   }> = [];
   const ledgerJobIds = new Set<number>();
   for (const entry of effectiveLedgerOutcomes(store.sql)) {
-    const parsed = parseRawFitOutcomeJson(entry.value);
+    let read = ledgerOutcomeEvidence.get(entry);
+    if (!read) {
+      const outcome = parseRawFitOutcomeJson(entry.value);
+      read = {
+        parsed: outcome,
+        extraUrls: outcome
+          ? extractAuthoritativeLedgerUrls({
+              outcomeDestinationUrls: outcome.destinationUrls,
+            })
+          : [],
+      };
+      ledgerOutcomeEvidence.set(entry, read);
+    }
+    const { parsed, extraUrls } = read;
     if (!parsed) continue;
     if (parsed.outcome !== "outcome_uncertain") {
       if (parsed.idempotencyKey) {
@@ -571,7 +684,7 @@ function buildSameUrlSendLedgerIndex(
     }
     const jobId = parseCanonicalJobId(entry.jobId);
     if (jobId === null) continue;
-    parsedLedgerEntries.push({ jobId, parsed });
+    parsedLedgerEntries.push({ jobId, parsed, extraUrls });
     ledgerJobIds.add(jobId);
     relevantJobIds.add(jobId);
   }
@@ -619,13 +732,8 @@ function buildSameUrlSendLedgerIndex(
   }
 
   let appOrder = 0;
-  for (const { row, parsedOutcome, state } of preparedApps) {
-    const extractedUrls = extractAuthoritativeLedgerUrls({
-      executionJson: row.execution_json,
-      reviewJson: row.review_json,
-      outcomeDestinationUrls: parsedOutcome?.destinationUrls ?? [],
-    });
-    const urlKeys = specificNormalizedUrls([
+  for (const { row, parsedOutcome, extractedUrls, state } of preparedApps) {
+    const urlKeys = specificNormalizedUrls(urlFacts, [
       row.url,
       row.apply_url,
       ...extractedUrls,
@@ -688,13 +796,10 @@ function buildSameUrlSendLedgerIndex(
   }
 
   let ledgerOrder = 0;
-  for (const { jobId, parsed } of parsedLedgerEntries) {
+  for (const { jobId, parsed, extraUrls } of parsedLedgerEntries) {
     const job = ledgerJobsById.get(jobId);
     if (!job) continue;
-    const extraUrls = extractAuthoritativeLedgerUrls({
-      outcomeDestinationUrls: parsed.destinationUrls,
-    });
-    const urlKeys = specificNormalizedUrls([
+    const urlKeys = specificNormalizedUrls(urlFacts, [
       job.url,
       job.apply_url,
       ...extraUrls,
@@ -729,7 +834,7 @@ function buildSameUrlSendLedgerIndex(
 
   let trackerOrder = 0;
   for (const row of trackerRows) {
-    const urlKeys = specificNormalizedUrls([
+    const urlKeys = specificNormalizedUrls(urlFacts, [
       row.url,
       row.apply_url,
       ...(sightingsByJobId.get(row.job_id) ?? []),
@@ -760,15 +865,14 @@ function buildSameUrlSendLedgerIndex(
 
 function loadSameUrlSendLedgerIndex(store: JobStore): SameUrlSendLedgerIndex {
   const revision = sameUrlSendLedgerRevision(store);
-  if (revision === undefined) {
-    return buildSameUrlSendLedgerIndex(store, "");
-  }
   const existing = sameUrlSendLedgerCaches.get(store.sql);
-  if (existing && existing.revision === revision) {
-    return existing;
-  }
-  const built = buildSameUrlSendLedgerIndex(store, revision);
-  sameUrlSendLedgerCaches.set(store.sql, built);
+  if (existing && existing.revision === revision) return existing;
+  const built = withApplicationSnapshot(
+    store.sql,
+    () => buildSameUrlSendLedgerIndex(store, revision ?? ""),
+    store.db,
+  );
+  if (revision !== undefined) sameUrlSendLedgerCaches.set(store.sql, built);
   return built;
 }
 
@@ -800,7 +904,10 @@ export function querySameUrlSendLedgerMatches(
   const seenKey = new Set<string>();
   const sentJobIds = new Set<number>();
 
-  for (const entry of collectOrderedMatches(index.appEntriesByUrl, targetKeys)) {
+  for (const entry of collectOrderedMatches(
+    index.appEntriesByUrl,
+    targetKeys,
+  )) {
     if (
       input.excludeApplicationId !== undefined &&
       entry.applicationId === input.excludeApplicationId
