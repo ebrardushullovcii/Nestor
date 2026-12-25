@@ -1,5 +1,17 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": [
+    "package.json",
+    "pnpm-workspace.yaml",
+    ".npmrc",
+    "patches/**",
+    "tsconfig.json",
+    "tsconfig.base.json",
+    "eslint.config.mjs",
+    "eslint.live-assistant.mjs",
+    "vitest.config.ts",
+    "apps/desktop/src/test/setup.ts"
+  ],
   "tasks": {
     "dev": {
       "cache": false,
