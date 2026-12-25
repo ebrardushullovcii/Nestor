@@ -71,6 +71,9 @@ export default [
         "select status, count(*) from jobs j group by status",
       ]);
       assert.match(guessedStatus.stderr, /\bstage\b/u);
+      const missing = db(context, [file, "select readonly_flag from jobs"]);
+      assert.match(missing.stderr, /no such column: readonly_flag/u);
+      assert.match(missing.stderr, /Columns of jobs/u);
     },
   },
   {
@@ -111,6 +114,49 @@ export default [
         { id: 1, stage: "found" },
         { id: 2, stage: "shortlisted" },
       ]);
+    },
+  },
+  {
+    id: "db.duplicate-join-columns",
+    mode,
+    title: "a join preserves both ids and any existing suffixed alias",
+    async run(context) {
+      const file = await makeDatabase(context);
+      const sql = "select a.id, b.id from jobs a join jobs b on a.id < b.id";
+      const text = db(context, [file, sql]);
+      assert.equal(text.status, 0, text.stderr);
+      assert.equal(text.stdout.trim(), "id\tid\n1\t2");
+      const json = db(context, [
+        file,
+        sql + "; select 1 as id, 2 as id, 0 as id_2",
+        "--json",
+      ]);
+      assert.equal(json.status, 0, json.stderr);
+      assert.deepEqual(JSON.parse(json.stdout), [
+        [{ id: 1, id_2: 2 }],
+        [{ id: 1, id_3: 2, id_2: 0 }],
+      ]);
+      assert.match(json.stderr, /duplicate.*id_2/iu);
+    },
+  },
+  {
+    id: "db.limit-warning",
+    mode,
+    title: "only truncated results warn on stderr in JSON and text",
+    async run(context) {
+      const file = await makeDatabase(context);
+      const sql = "select id from jobs order by id";
+      for (const flags of [["--json"], []]) {
+        const result = db(context, [file, sql, "--limit", "1", ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        if (flags.length)
+          assert.deepEqual(JSON.parse(result.stdout), [{ id: 1 }]);
+        else assert.equal(result.stdout.trim(), "id\n1");
+        assert.match(result.stderr, /more rows.*--limit.*1/u);
+        const full = db(context, [file, sql, "--limit", "2", ...flags]);
+        assert.equal(full.status, 0, full.stderr);
+        assert.doesNotMatch(full.stderr, /more rows/u);
+      }
     },
   },
   {

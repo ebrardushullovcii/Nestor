@@ -141,7 +141,10 @@ export default [
         [path.join(root, "scripts", "run-turbo.mjs"), "typecheck"],
         {
           cwd: root,
-          env: isolatedEnv([bin], { NESTOR_TURBO_CONCURRENCY: "2" }),
+          env: {
+            ...isolatedEnv([bin], { NESTOR_TURBO_CONCURRENCY: "2" }),
+            npm_execpath: path.join(bin, "pnpm"),
+          },
         },
       );
       assert.equal(

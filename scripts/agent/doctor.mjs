@@ -105,6 +105,15 @@ function checkDesktopBuild() {
 }
 
 function checkLoad() {
+  if (process.platform === "win32") {
+    return {
+      id: "load",
+      blocks: false,
+      ok: false,
+      detail: "1-minute load not measured on Windows",
+      fix: null,
+    };
+  }
   const cores = os.availableParallelism?.() ?? os.cpus().length;
   const limit = Math.max(4, cores * 1.25);
   const load = os.loadavg()[0];

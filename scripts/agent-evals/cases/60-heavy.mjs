@@ -91,6 +91,44 @@ export default [
     },
   },
   {
+    id: "heavy.keeps-a-surviving-child",
+    mode,
+    title: "a dead wrapper cannot free a live child's slot",
+    async run(context) {
+      const slot = context.tmp("slot");
+      const lock = path.join(slot, "slot.lock");
+      const env = environment(slot);
+      // Capture the actual marker, then replay it with this live process as
+      // the surviving child. No orphan process is left behind by the eval.
+      const capture = await start(
+        context,
+        [
+          "--",
+          context.node,
+          "-e",
+          `const [name] = require("node:fs").readdirSync(${JSON.stringify(lock)});
+           console.log(JSON.stringify([name, process.ppid, process.pid]));`,
+        ],
+        env,
+      );
+      assert.equal(capture.status, 0, capture.output);
+      const [name, wrapper, child] = JSON.parse(
+        capture.output.trim().split("\n").at(-1),
+      );
+      assert.match(name, new RegExp(`^owner-${wrapper}-[0-9]+-${child}$`, "u"));
+      fs.mkdirSync(lock);
+      const live = name.replace(/-\d+$/u, `-${process.pid}`);
+      fs.writeFileSync(path.join(lock, live), "");
+      const command = ["--max-wait", "0", "--", context.node, "-e", ""];
+      const blocked = await start(context, command, env);
+      assert.equal(blocked.status, 75, blocked.output);
+      assert.deepEqual(fs.readdirSync(lock), [live]);
+      fs.renameSync(path.join(lock, live), path.join(lock, name));
+      const reclaimed = await start(context, command, env);
+      assert.equal(reclaimed.status, 0, reclaimed.output);
+    },
+  },
+  {
     id: "heavy.reclaims-a-dead-owner",
     mode,
     title: "a slot left by a killed run does not block the next one",

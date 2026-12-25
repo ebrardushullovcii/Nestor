@@ -170,7 +170,9 @@ export default [
     kind: "guard",
     title: "AGENTS.md stays within its size budget while gaining the above",
     async run(context) {
-      const bytes = Buffer.byteLength(read(context, "AGENTS.md"));
+      const bytes = Buffer.byteLength(
+        read(context, "AGENTS.md").replaceAll("\r\n", "\n"),
+      );
       assert.ok(
         bytes < 13_000,
         `AGENTS.md is ${bytes} bytes; must be under 13000`,

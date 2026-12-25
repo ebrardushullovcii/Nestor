@@ -28,7 +28,7 @@ Examples:
   node scripts/agent/heavy.mjs -- pnpm exec vitest run packages/db --maxWorkers=2
   node scripts/agent/heavy.mjs --cool -- pnpm dogfood --quick
 
-A slot whose owner has exited is reclaimed. A live owner keeps its slot.
+A slot is reclaimed once both the wrapper and its child have exited.
 
 Settings (environment): NESTOR_HEAVY_MAX_LOAD (default 1.25 x cores),
 NESTOR_HEAVY_POLL_MS (5000), NESTOR_HEAVY_DIR
@@ -44,7 +44,7 @@ const settings = {
   pollMs: Number(process.env.NESTOR_HEAVY_POLL_MS) || 5000,
 };
 const slot = path.join(settings.directory, "slot.lock");
-const marker = `owner-${process.pid}-${Date.now()}`;
+let marker = `owner-${process.pid}-${Date.now()}`;
 
 function say(message) {
   console.error(`[heavy] ${message}`);
@@ -58,6 +58,7 @@ function busyReason() {
       ? `the 1-minute load is ${load.toFixed(1)} (limit ${settings.maxLoad})`
       : null;
   }
+  if (process.platform === "win32") return null;
   const load = os.loadavg()[0];
   if (load >= settings.maxLoad) {
     return `the 1-minute load is ${load.toFixed(1)} (limit ${settings.maxLoad})`;
@@ -83,9 +84,21 @@ function busyReason() {
 let holdingSlot = false;
 function releaseSlot() {
   if (!holdingSlot) return;
+  // An unexpected wrapper exit must leave the child's marker in place.
+  if (child?.pid && child.exitCode === null && child.signalCode === null)
+    return;
   holdingSlot = false;
   removeMarker(marker);
 }
+
+const slotRaces = new Set([
+  "ENOENT",
+  "ENOTEMPTY",
+  "EEXIST",
+  "EPERM",
+  "EACCES",
+  "EBUSY",
+]);
 
 function removeMarker(name) {
   try {
@@ -93,7 +106,18 @@ function removeMarker(name) {
     fs.rmdirSync(slot);
   } catch (error) {
     // Another waiter may already have claimed the now-empty directory.
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
+    if (!slotRaces.has(error.code)) throw error;
+  }
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    if (error.code === "EPERM") return true;
+    throw error;
   }
 }
 
@@ -108,8 +132,7 @@ function takeSlot() {
         holdingSlot = true;
         return null;
       } catch (error) {
-        if (!["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(error.code))
-          throw error;
+        if (!slotRaces.has(error.code)) throw error;
       }
       let files;
       try {
@@ -119,26 +142,19 @@ function takeSlot() {
           continue;
         }
       } catch (error) {
-        if (["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) continue;
+        if (slotRaces.has(error.code)) continue;
         throw error;
       }
-      const match = /^owner-(\d+)-(\d+)$/u.exec(files[0]);
+      const match = /^owner-(\d+)-\d+(?:-(\d+))?$/u.exec(files[0]);
       if (!match || files.length !== 1) return "unrecognized owner in " + slot;
-      const pid = Number(match[1]);
-      try {
-        process.kill(pid, 0);
-      } catch (error) {
-        if (error.code === "ESRCH") {
-          removeMarker(files[0]);
-          continue;
-        }
-        if (error.code !== "EPERM") throw error;
-      }
-      return "another heavy command holds the slot (pid " + pid + ")";
+      const pid = match.slice(1).filter(Boolean).map(Number).find(isAlive);
+      if (pid) return "another heavy command holds the slot (pid " + pid + ")";
+      removeMarker(files[0]);
     }
     return "another heavy command took the slot first";
   } finally {
-    if (!holdingSlot) fs.rmSync(claim, { recursive: true, force: true });
+    if (!holdingSlot)
+      fs.rmSync(claim, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -192,6 +208,9 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 }
 process.on("exit", releaseSlot);
 
+if (process.platform === "win32" && process.env.NESTOR_HEAVY_LOAD === undefined)
+  say("1-minute load not measured on Windows.");
+
 let lastReason = null;
 for (;;) {
   const reason = busyReason() ?? (cool ? null : takeSlot());
@@ -228,6 +247,13 @@ if (command[0] === "pnpm") {
   }
 }
 child = spawn(command[0], command.slice(1), { stdio: "inherit" });
+if (holdingSlot && child.pid) {
+  // Rename atomically so a waiter observing the old marker cannot unlink
+  // the new one, even if the wrapper exits during its liveness check.
+  const updated = `${marker}-${child.pid}`;
+  fs.renameSync(path.join(slot, marker), path.join(slot, updated));
+  marker = updated;
+}
 child.on("error", (error) => {
   releaseSlot();
   say(

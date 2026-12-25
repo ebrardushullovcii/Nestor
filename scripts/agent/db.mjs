@@ -207,10 +207,32 @@ function printable(value) {
   return String(value).replaceAll("\t", " ").replaceAll("\n", "\\n");
 }
 
-function jsonSafe(row) {
+// Reserve explicit aliases first so a duplicate "id" never takes an "id_2"
+// belonging to a later column.
+function jsonKeys(header) {
+  const reserved = new Set(header);
+  const counts = new Map();
+  return header.map((name) => {
+    let count = counts.get(name) ?? 0;
+    let key = name;
+    if (count) {
+      do {
+        key = `${name}_${++count}`;
+      } while (reserved.has(key));
+      reserved.add(key);
+      console.error(
+        `db: duplicate column "${name}" returned as "${key}" in JSON.`,
+      );
+    }
+    counts.set(name, count || 1);
+    return key;
+  });
+}
+
+function jsonSafe(row, keys) {
   return Object.fromEntries(
-    Object.entries(row).map(([key, value]) => [
-      key,
+    row.map((value, index) => [
+      keys[index],
       typeof value === "bigint"
         ? value.toString()
         : value instanceof Uint8Array
@@ -292,10 +314,11 @@ try {
     const results = [];
     for (const statement of splitStatements(second)) {
       let prepared;
-      let rows = [];
+      const rows = [];
       let more = false;
       try {
         prepared = database.prepare(statement);
+        prepared.setReturnArrays(true);
         for (const row of prepared.iterate()) {
           if (flags.limit !== 0 && rows.length >= flags.limit) {
             more = true;
@@ -305,11 +328,11 @@ try {
         }
       } catch (error) {
         const message = error.message ?? String(error);
+        // SQLite's primary result code is the low byte of an extended code.
+        const primary = error.errcode & 0xff;
         if (
-          error.errcode === constants.SQLITE_AUTH ||
-          /readonly|read-only|not authorized|authorization denied/iu.test(
-            message,
-          )
+          primary === 23 /* SQLITE_AUTH */ ||
+          primary === 8 /* SQLITE_READONLY */
         ) {
           fail("refused: this tool is read-only. Use SELECT or --schema.");
         }
@@ -318,20 +341,23 @@ try {
           console.error(line);
         process.exit(1);
       }
-      results.push(rows);
-      if (flags.json) continue;
       const header = prepared.columns().map((column) => column.name);
-      if (header.length > 0) console.log(header.join("\t"));
-      for (const row of rows)
-        console.log(header.map((name) => printable(row[name])).join("\t"));
+      if (flags.json) {
+        const keys = jsonKeys(header);
+        results.push(rows.map((row) => jsonSafe(row, keys)));
+      } else {
+        if (header.length > 0) console.log(header.join("\t"));
+        for (const row of rows) console.log(row.map(printable).join("\t"));
+      }
       if (more)
-        console.log(
+        console.error(
           `... more rows; raise --limit (now ${flags.limit}) or narrow the query.`,
         );
     }
     if (flags.json) {
-      const safe = results.map((rows) => rows.map(jsonSafe));
-      console.log(JSON.stringify(safe.length === 1 ? safe[0] : safe, null, 2));
+      console.log(
+        JSON.stringify(results.length === 1 ? results[0] : results, null, 2),
+      );
     }
   }
 } finally {
