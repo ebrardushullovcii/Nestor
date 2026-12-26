@@ -81,22 +81,25 @@ export function openWorkspace(target: LiveOpenTarget) {
 
 /**
  * Checks the schedule every minute while the app runs. `allowed` reads the
- * person's setting and drops rounds already finished in Live Assistant; it
- * runs only when a reminder is due, so an idle app opens nothing extra.
+ * person's setting and drops rounds already finished in Live Assistant, or
+ * says "later" when none may show now; it runs only when a reminder is due,
+ * so an idle app opens nothing extra.
  */
 function startReminderChecks(
-  allowed: (due: Reminder[]) => Promise<Reminder[]>,
+  allowed: (due: Reminder[]) => Promise<Reminder[] | "later">,
 ) {
   const sent = new Set<string>();
   const check = async () => {
     const due = dueReminders(listInterviews(), Date.now(), sent);
     if (!due.length) return;
+    const shown = await allowed(due);
+    if (shown === "later") return;
     for (const reminder of due) {
       sent.add(reminder.key);
       // The hour heads-up is not owed once the 15-minute one went out.
       sent.add(reminder.key.replace(/:15$/, ":60"));
     }
-    for (const reminder of await allowed(due))
+    for (const reminder of shown)
       showAppNotification(
         reminder,
         () => openWorkspace(reminder.target),
@@ -126,8 +129,8 @@ export function startLiveAssistantReminders(
     const { core } = getLiveAssistantHost(currentDir);
     const { session, settings } = core.getState();
     if (!settings.interviewTools.reminders) return [];
-    // A system notification would show in a shared screen; in a call it's already on.
-    if (session) return [];
+    // A system notification would show in a shared screen: it waits for the call's end.
+    if (session) return "later";
     const finished = core.completedRounds();
     return due.filter(({ entry }) => !finished.has(LiveInterviewKey(entry)));
   });
