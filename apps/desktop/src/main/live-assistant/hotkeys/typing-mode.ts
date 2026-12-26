@@ -28,9 +28,24 @@ function canType() {
  * Typing to Nestor while the meeting keeps the keyboard: keys are caught
  * before any app gets them and their letters go to the popup's chat box.
  * The popup says so only once keys are caught. Enter sends and typing goes
- * on; Escape, the shortcut again or the call's end stops it. What was typed
- * and not sent stays in the chat box.
+ * on; Escape, the shortcut again, a click, another app in front, 10 seconds
+ * without a key or the call's end stops it. What was typed and not sent
+ * stays in the chat box.
  */
+const IDLE_MS = 10_000;
+
+/** `done` after a quiet while; each `awake` starts the wait again. */
+function quiet(done: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    awake: () => {
+      clearTimeout(timer);
+      timer = setTimeout(done, IDLE_MS);
+    },
+    stop: () => clearTimeout(timer),
+  };
+}
+
 export function createTypingMode(
   popup: PopupWindow,
   tell: (message: string) => void,
@@ -39,11 +54,15 @@ export function createTypingMode(
   let on = false;
   let mac: KeyHelper | undefined;
   let text = "";
+  // Typing goes on while keys come; after a quiet while it stops by itself.
+  const idle = quiet(() => end());
+  const awake = idle.awake;
   const show = (shown: boolean) =>
     popup.tellChat({ type: "typing", on: shown, text });
   function end(why?: string) {
     if (!on) return;
     on = false;
+    idle.stop();
     mac?.stop();
     mac = undefined;
     keys.type(undefined);
@@ -59,6 +78,7 @@ export function createTypingMode(
   }
   function key(name: CaughtKey) {
     if (name === "escape") return end();
+    awake();
     if (name === "enter") {
       popup.tellChat({ type: "chat-key", key: "send", text });
       text = "";
@@ -69,6 +89,7 @@ export function createTypingMode(
   }
   const listener: TypingListener = {
     text: (typed) => {
+      awake();
       text += typed;
       show(true);
     },
@@ -87,6 +108,7 @@ export function createTypingMode(
     canType();
     text = "";
     on = true;
+    awake();
     if (process.platform === "darwin") mac = catchKeys(keyCatcher(), listener);
     else if (!keys.type(listener)) {
       on = false;
