@@ -20,7 +20,10 @@ interface CallActions {
   readonly popup: PopupWindow;
   /** This computer was asked for a picture of the screen. */
   readonly asked?: () => void;
-  readonly typing?: { readonly toggle: () => void };
+  readonly typing?: {
+    readonly toggle: () => void;
+    readonly take: (send: (typed: string) => void) => void;
+  };
 }
 
 /** Sent as their own message, with whatever is in the chat box. */
@@ -30,8 +33,16 @@ const ASKED = {
   ask_code: "Write the code for this.",
   ask_simpler: "Explain that more simply.",
 } as const;
-const ask = (text: string) => (parts: CallActions) =>
-  parts.popup.tellChat({ type: "chat-key", key: "send", text });
+/** Sends the chat box, with the words typed from the meeting and `asked` after it. */
+function send({ popup, typing }: CallActions, asked = "") {
+  const tell = (typed: string) => {
+    const text = [typed.trimEnd(), asked].filter(Boolean).join("\n");
+    popup.tellChat({ type: "chat-key", key: "send", text });
+  };
+  if (typing) typing.take(tell);
+  else tell("");
+}
+const ask = (asked: string) => (parts: CallActions) => send(parts, asked);
 
 /** A picture into the popup's chat box, not sent yet. More can follow. */
 async function addScreenshot({ popup, asked }: CallActions) {
@@ -90,7 +101,7 @@ const ACTIONS: Record<
     core.updateSettings({ popup: { stealth: !stealth } });
   },
   add_screenshot: addScreenshot,
-  send_chat: ({ popup }) => popup.tellChat({ type: "chat-key", key: "send" }),
+  send_chat: (parts) => send(parts),
   scroll_up: ({ popup }) => popup.tellChat({ type: "chat-key", key: "up" }),
   scroll_down: ({ popup }) => popup.tellChat({ type: "chat-key", key: "down" }),
   toggle_typing: ({ typing }) => typing?.toggle(),

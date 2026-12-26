@@ -1,38 +1,52 @@
-import { catchKeys, type CaughtKey } from "@nestor/os-integration";
-import { app, systemPreferences } from "electron";
-import path from "node:path";
+import {
+  catchKeys,
+  type CaughtKey,
+  type KeyHelper,
+} from "@nestor/os-integration";
+import { systemPreferences } from "electron";
 import type { PopupWindow } from "../popup/popup-window";
-
-export function keyCatcher() {
-  return path.join(
-    app.isPackaged
-      ? process.resourcesPath
-      : path.join(app.getAppPath(), "dist"),
-    process.platform === "win32" ? "key-catcher.exe" : "key-catcher",
-  );
-}
+import { keyCatcher, type CallKeys, type TypingListener } from "./call-keys";
 
 const ALLOW =
   "Allow Nestor under System Settings → Privacy & Security → Accessibility, then press the shortcut again.";
+const LOST =
+  "Typing to Nestor stopped: your computer took the keyboard back for a moment. Press the shortcut to go on.";
+
+function canType() {
+  if (process.platform !== "darwin" && process.platform !== "win32")
+    throw new Error("Typing from the meeting needs macOS or Windows.");
+  if (
+    process.platform === "darwin" &&
+    !systemPreferences.isTrustedAccessibilityClient(false)
+  ) {
+    systemPreferences.isTrustedAccessibilityClient(true);
+    throw new Error(ALLOW);
+  }
+}
 
 /**
  * Typing to Nestor while the meeting keeps the keyboard: keys are caught
  * before any app gets them and their letters go to the popup's chat box.
- * Enter sends and typing goes on; Escape, the shortcut again or the call's
- * end stops it. What was typed and not sent stays in the chat box.
+ * The popup says so only once keys are caught. Enter sends and typing goes
+ * on; Escape, the shortcut again or the call's end stops it. What was typed
+ * and not sent stays in the chat box.
  */
 export function createTypingMode(
   popup: PopupWindow,
   tell: (message: string) => void,
-  shortcuts: () => readonly string[],
+  keys: CallKeys,
 ) {
-  let stop: (() => void) | undefined;
+  let on = false;
+  let mac: KeyHelper | undefined;
   let text = "";
-  const show = (on: boolean) => popup.tellChat({ type: "typing", on, text });
+  const show = (shown: boolean) =>
+    popup.tellChat({ type: "typing", on: shown, text });
   function end(why?: string) {
-    if (!stop) return;
-    stop();
-    stop = undefined;
+    if (!on) return;
+    on = false;
+    mac?.stop();
+    mac = undefined;
+    keys.type(undefined);
     show(false);
     text = "";
     if (why) tell(why);
@@ -45,43 +59,41 @@ export function createTypingMode(
     } else text = [...text].slice(0, -1).join("");
     show(true);
   }
+  const listener: TypingListener = {
+    text: (typed) => {
+      text += typed;
+      show(true);
+    },
+    key,
+    typing: (caught) => (caught ? show(true) : end()),
+    // Some keys may have reached the meeting: better to stop than type on.
+    lost: () => end(LOST),
+    ended: (message, denied) => {
+      mac = undefined;
+      end(denied ? ALLOW : message);
+    },
+  };
   function start() {
-    if (process.platform !== "darwin" && process.platform !== "win32")
-      throw new Error("Typing from the meeting needs macOS or Windows.");
-    if (
-      process.platform === "darwin" &&
-      !systemPreferences.isTrustedAccessibilityClient(false)
-    ) {
-      systemPreferences.isTrustedAccessibilityClient(true);
-      throw new Error(ALLOW);
-    }
+    canType();
     text = "";
-    stop = catchKeys(
-      keyCatcher(),
-      {
-        text: (typed) => {
-          text += typed;
-          show(true);
-        },
-        key,
-        // Some keys may have reached the meeting: better to stop than type on.
-        lost: () =>
-          end(
-            "Typing to Nestor stopped: your computer took the keyboard back for a moment. Press the shortcut to go on.",
-          ),
-        ended: (message, denied) => {
-          stop = undefined;
-          show(false);
-          text = "";
-          tell(denied ? ALLOW : message);
-        },
-      },
-      { shortcuts: shortcuts() },
-    );
-    show(true);
+    on = true;
+    if (process.platform === "darwin") mac = catchKeys(keyCatcher(), listener);
+    else if (!keys.type(listener)) {
+      on = false;
+      throw new Error(
+        "Typing to Nestor needs its keyboard helper, which isn't running. End the call and start it again.",
+      );
+    }
   }
   return {
-    toggle: () => (stop ? end() : start()),
+    toggle: () => (on ? end() : start()),
     end: () => end(),
+    /** Hands the words typed and not sent yet to a send or request, which takes them along. */
+    take(send: (typed: string) => void) {
+      const typed = text;
+      text = "";
+      send(typed);
+      if (on) show(true);
+    },
   };
 }

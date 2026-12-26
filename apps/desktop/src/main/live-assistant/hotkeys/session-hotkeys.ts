@@ -1,8 +1,8 @@
 import type { LiveHotkeyAction } from "@nestor/contracts";
 import type { HotkeyBinding } from "@nestor/live-assistant";
-import { catchKeys } from "@nestor/os-integration";
+import { windowsKey } from "@nestor/os-integration";
 import { globalShortcut } from "electron";
-import { keyCatcher } from "./typing-mode";
+import { createCallKeys, type CallKeys } from "./call-keys";
 
 const TEST_MS = 10_000;
 
@@ -19,6 +19,8 @@ export interface SessionHotkeys {
   readonly test: (
     bindings: readonly HotkeyBinding[],
   ) => Promise<LiveHotkeyAction | null>;
+  /** Windows: the helper that also catches typed keys. */
+  readonly keys: CallKeys;
 }
 
 function take(accelerator: string, pressed: () => void) {
@@ -32,73 +34,62 @@ function take(accelerator: string, pressed: () => void) {
   }
 }
 
-/**
- * Windows gives a shortcut's press to Nestor but its release to the app in
- * front, so a page would see the letter go up. A helper keeps those releases.
- */
-function releaseGuard() {
-  let stop: (() => void) | undefined;
-  const end = () => {
-    stop?.();
-    stop = undefined;
-  };
-  return {
-    hold(accelerators: readonly string[]) {
-      end();
-      if (process.platform !== "win32" || !accelerators.length) return;
-      stop = catchKeys(
-        keyCatcher(),
-        {
-          text: () => undefined,
-          key: () => undefined,
-          lost: () => undefined,
-          ended: (message) => {
-            stop = undefined;
-            console.error("[Hotkeys] The release guard stopped.", message);
-          },
-        },
-        { shortcuts: accelerators, guard: true },
-      );
-    },
-    end,
-  };
-}
+/** One press can arrive twice, from Windows and from the key helper. */
+const TWICE_MS = 300;
 
 export function createSessionHotkeys(
   run: (action: LiveHotkeyAction) => void,
 ): SessionHotkeys {
-  let registered: string[] = [];
+  let registered: HotkeyBinding[] = [];
   let inCall = false;
-  const guard = releaseGuard();
   let heard: ((action: LiveHotkeyAction | null) => void) | undefined;
+  let last = { action: "", from: "", at: 0 };
+  const pressed = (action: LiveHotkeyAction, from: string) => {
+    const at = Date.now();
+    if (last.action === action && last.from !== from && at - last.at < TWICE_MS)
+      return;
+    last = { action, from, at };
+    if (heard) heard(action);
+    else run(action);
+  };
+  // Windows gives a shortcut's press to Nestor but its release to the app in
+  // front, so the helper takes both and says which shortcut it was.
+  const keys = createCallKeys((id) => {
+    const binding = registered.find(
+      ({ accelerator }) => windowsKey(accelerator) === id,
+    );
+    if (binding) pressed(binding.action, "helper");
+  });
+  const accelerators = () => registered.map((one) => one.accelerator);
   const clear = () => {
-    for (const accelerator of registered)
+    for (const { accelerator } of registered)
       globalShortcut.unregister(accelerator);
     registered = [];
   };
   function bind(bindings: readonly HotkeyBinding[]) {
     clear();
-    for (const { action, accelerator } of bindings)
-      if (take(accelerator, () => (heard ? heard(action) : run(action))))
-        registered.push(accelerator);
+    for (const binding of bindings)
+      if (take(binding.accelerator, () => pressed(binding.action, "system")))
+        registered.push(binding);
   }
   function release() {
     inCall = false;
     heard?.(null);
     clear();
-    guard.end();
+    keys.end();
   }
   return {
     register(bindings) {
       inCall = true;
       bind(bindings);
-      guard.hold(registered);
+      keys.hold(accelerators());
     },
-    accelerators: () => registered,
-    refused: (accelerators) =>
+    accelerators,
+    keys,
+    refused: (asked) =>
       new Set(
-        accelerators.filter((accelerator) => {
-          if (registered.includes(accelerator)) return false;
+        asked.filter((accelerator) => {
+          if (accelerators().includes(accelerator)) return false;
           const free = take(accelerator, () => undefined);
           if (free) globalShortcut.unregister(accelerator);
           return !free;

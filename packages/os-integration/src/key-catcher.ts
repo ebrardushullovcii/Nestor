@@ -6,17 +6,27 @@ export interface KeyCatch {
   /** Letters as the keyboard's layout makes them. */
   readonly text: (text: string) => void;
   readonly key: (key: CaughtKey) => void;
+  /** Keys are kept from every app now, or not any more. */
+  readonly typing: (on: boolean) => void;
+  /** Windows: one of Nestor's shortcuts, as "vk:modifiers" (`windowsKey`). */
+  readonly shortcut?: (id: string) => void;
   /** The system took the keyboard back for a moment; keys may have reached an app. */
   readonly lost: () => void;
   /** It stopped without being asked. `denied`: a Mac has not allowed it. */
   readonly ended: (message: string, denied: boolean) => void;
 }
 
+export interface KeyHelper {
+  /** Windows: switches typing on or off in the running helper. */
+  readonly type: (on: boolean) => void;
+  readonly stop: () => void;
+}
+
 export interface KeyCatchOptions {
-  /** Electron accelerators of Nestor's shortcuts: on Windows their release never reaches an app. */
+  /** Electron accelerators of Nestor's shortcuts: on Windows the helper catches them. */
   readonly shortcuts?: readonly string[];
-  /** Windows only: catches nothing but those releases, for a whole call. */
-  readonly guard?: boolean;
+  /** Keys are kept from every app from the start. A Mac helper always does. */
+  readonly typing?: boolean;
 }
 
 const NAMED: Record<string, number> = {
@@ -79,21 +89,22 @@ export function windowsKey(accelerator: string) {
 }
 
 /**
- * Catches every key before any app gets it, apart from modifiers and the
- * Alt+Shift shortcuts, until the returned stop runs. The helper ends with
- * Nestor too.
+ * On Windows, for a whole call: catches Nestor's shortcuts, and while typing
+ * every key, before any app gets them. On a Mac: catches every key, apart
+ * from modifiers and Option+Shift shortcuts, for as long as it runs. Either
+ * ends with Nestor too.
  */
 export function catchKeys(
   binary: string,
   on: KeyCatch,
-  { shortcuts = [], guard = false }: KeyCatchOptions = {},
-) {
+  { shortcuts = [], typing = false }: KeyCatchOptions = {},
+): KeyHelper {
   const child = spawn(
     binary,
     process.platform === "win32"
       ? [
           String(process.pid),
-          guard ? "guard" : "type",
+          typing ? "type" : "guard",
           shortcuts.flatMap((one) => windowsKey(one) ?? []).join(","),
         ]
       : [],
@@ -102,20 +113,27 @@ export function catchKeys(
   let stopped = false;
   let rest = "";
   let reason = "";
+  const read = (line: string) => {
+    const event = JSON.parse(line) as {
+      text?: string;
+      key?: CaughtKey;
+      shortcut?: string;
+      typing?: boolean;
+      ready?: boolean;
+      lost?: boolean;
+    };
+    if (event.text) on.text(event.text);
+    else if (event.key) on.key(event.key);
+    else if (event.shortcut) on.shortcut?.(event.shortcut);
+    else if (event.lost) on.lost();
+    else if (event.typing !== undefined) on.typing(event.typing);
+    // A Mac helper types from the moment it is ready.
+    else if (event.ready && process.platform === "darwin") on.typing(true);
+  };
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
     const lines = (rest + chunk).split("\n");
     rest = lines.pop() ?? "";
-    for (const line of lines) {
-      if (stopped || !line.trim()) continue;
-      const event = JSON.parse(line) as {
-        text?: string;
-        key?: CaughtKey;
-        lost?: boolean;
-      };
-      if (event.text) on.text(event.text);
-      else if (event.key) on.key(event.key);
-      else if (event.lost) on.lost();
-    }
+    for (const line of lines) if (!stopped && line.trim()) read(line);
   });
   child.stderr.setEncoding("utf8").on("data", (text: string) => {
     reason = (reason + text).slice(-500);
@@ -128,11 +146,17 @@ export function catchKeys(
   };
   child.on("error", (error) => end(error.message));
   child.on("close", (code) =>
-    end(reason.trim() || "Typing to Nestor stopped.", code === 77),
+    end(reason.trim() || "Nestor's keyboard helper stopped.", code === 77),
   );
-  return () => {
-    stopped = true;
-    child.stdin.end();
-    if (child.exitCode === null && child.signalCode === null) child.kill();
+  return {
+    type(next) {
+      if (!stopped && process.platform === "win32")
+        child.stdin.write(next ? "type\n" : "guard\n");
+    },
+    stop() {
+      stopped = true;
+      child.stdin.end();
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    },
   };
 }

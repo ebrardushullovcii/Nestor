@@ -43,12 +43,16 @@ private let callback: CGEventTapCallBack = { _, type, event, _ in
     if type == .flagsChanged { return Unmanaged.passUnretained(event) }
     let code = event.getIntegerValueField(.keyboardEventKeycode)
     if type == .keyUp {
-        return held.remove(code) == nil ? Unmanaged.passUnretained(event) : nil
+        guard held.remove(code) != nil else { return Unmanaged.passUnretained(event) }
+        // On the release, so that is kept from the meeting too before typing stops.
+        if code == 53 { say(["key": "escape"]) }
+        return nil
     }
     guard type == .keyDown else { return Unmanaged.passUnretained(event) }
     let flags = event.flags
     if shortcut(flags) { return Unmanaged.passUnretained(event) }
     held.insert(code)
+    if code == 53 { return nil }
     if let name = NAMED[code] {
         say(["key": name])
     } else if !flags.contains(.maskCommand) && !flags.contains(.maskControl) {
