@@ -6,11 +6,13 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-// Typing to Nestor without leaving the meeting: keys are caught before any app
-// gets them, and their letters go out on stdout, one JSON line each.
-// Modifier and lock keys, and keys pressed with Alt and Shift together
-// (Nestor's shortcuts), still reach the system. Everything else is kept from
-// every app. It stops when stdin closes or Nestor (the pid in args) is gone.
+// Two jobs. "guard", for a whole call: the system gives a shortcut's press to
+// Nestor but its release to the app in front, so a page would see the key.
+// The release is kept here. "type", while typing to Nestor: keys are caught
+// before any app gets them, and their letters go out on stdout, one JSON line
+// each. Modifier and lock keys, and keys pressed with Alt and Shift together,
+// still reach the system. It stops when stdin closes or Nestor (the pid in
+// args) is gone.
 namespace Nestor.KeyCatcher
 {
     internal static class Program
@@ -44,6 +46,9 @@ namespace Nestor.KeyCatcher
         private static readonly HashSet<int> held = new HashSet<int>();
         private static readonly BlockingCollection<string> lines = new BlockingCollection<string>();
         private static IntPtr hook;
+        /** "vk:modifiers" of Nestor's shortcuts; modifiers 1 Alt, 2 Shift, 4 Control, 8 Windows. */
+        private static readonly HashSet<string> guard = new HashSet<string>();
+        private static bool typing;
 
         private static bool Down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
 
@@ -95,8 +100,16 @@ namespace Nestor.KeyCatcher
             if (!down) return CallNextHookEx(hook, code, wParam, lParam);
             bool alt = Down(VK_MENU), shift = Down(VK_SHIFT), control = Down(VK_CONTROL);
             bool windows = Down(0x5B) || Down(0x5C);
-            // Nestor's shortcuts, and the system's own with the Windows key.
-            if (alt && shift && !control || windows) return CallNextHookEx(hook, code, wParam, lParam);
+            int mods = (alt ? 1 : 0) | (shift ? 2 : 0) | (control ? 4 : 0) | (windows ? 8 : 0);
+            held.Remove(key.vkCode);
+            // A shortcut of Nestor's: the system takes the press, and its release is kept here.
+            if (guard.Contains(key.vkCode + ":" + mods))
+            {
+                held.Add(key.vkCode);
+                return CallNextHookEx(hook, code, wParam, lParam);
+            }
+            // Only shortcuts are guarded, or Nestor's others and the system's with the Windows key while typing.
+            if (!typing || alt && shift && !control || windows) return CallNextHookEx(hook, code, wParam, lParam);
             held.Add(key.vkCode);
             if (key.vkCode == VK_BACK) lines.Add("{\"key\":\"backspace\"}");
             else if (key.vkCode == VK_DELETE) lines.Add("{\"key\":\"delete\"}");
@@ -140,6 +153,10 @@ namespace Nestor.KeyCatcher
                 watch.IsBackground = true;
                 watch.Start();
             }
+            // args: Nestor's pid, "type" or "guard", the shortcuts.
+            typing = args.Length > 1 && args[1] == "type";
+            if (args.Length > 2)
+                foreach (var one in args[2].Split(',')) if (one.Length > 0) guard.Add(one);
             hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
             if (hook == IntPtr.Zero)
             {

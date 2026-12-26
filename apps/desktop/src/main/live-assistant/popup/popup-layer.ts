@@ -54,8 +54,10 @@ export function createPopupLayer(settings: Settings) {
     const view = viewFor(settings, dim);
     const through = settings.stealth;
     if (ignored.has(window) !== through) {
+      // Never setFocusable: on Windows taking it away deactivates the window,
+      // and Windows then activates the next one, not the meeting. Without
+      // clicks nothing focuses it, and Nestor itself doesn't in stealth.
       window.setIgnoreMouseEvents(through);
-      window.setFocusable(!through);
       if (through) ignored.add(window);
       else ignored.delete(window);
     }
@@ -89,6 +91,7 @@ export function createPopupLayer(settings: Settings) {
       if (changed) windows.forEach(paint);
     },
     reset: () => select(false),
+    stealth: () => settings.stealth,
     command(
       sender: number,
       command: Exclude<

@@ -3,7 +3,7 @@ import { app, systemPreferences } from "electron";
 import path from "node:path";
 import type { PopupWindow } from "../popup/popup-window";
 
-function keyCatcher() {
+export function keyCatcher() {
   return path.join(
     app.isPackaged
       ? process.resourcesPath
@@ -24,6 +24,7 @@ const ALLOW =
 export function createTypingMode(
   popup: PopupWindow,
   tell: (message: string) => void,
+  shortcuts: () => readonly string[],
 ) {
   let stop: (() => void) | undefined;
   let text = "";
@@ -55,24 +56,28 @@ export function createTypingMode(
       throw new Error(ALLOW);
     }
     text = "";
-    stop = catchKeys(keyCatcher(), {
-      text: (typed) => {
-        text += typed;
-        show(true);
+    stop = catchKeys(
+      keyCatcher(),
+      {
+        text: (typed) => {
+          text += typed;
+          show(true);
+        },
+        key,
+        // Some keys may have reached the meeting: better to stop than type on.
+        lost: () =>
+          end(
+            "Typing to Nestor stopped: your computer took the keyboard back for a moment. Press the shortcut to go on.",
+          ),
+        ended: (message, denied) => {
+          stop = undefined;
+          show(false);
+          text = "";
+          tell(denied ? ALLOW : message);
+        },
       },
-      key,
-      // Some keys may have reached the meeting: better to stop than type on.
-      lost: () =>
-        end(
-          "Typing to Nestor stopped: your computer took the keyboard back for a moment. Press the shortcut to go on.",
-        ),
-      ended: (message, denied) => {
-        stop = undefined;
-        show(false);
-        text = "";
-        tell(denied ? ALLOW : message);
-      },
-    });
+      { shortcuts: shortcuts() },
+    );
     show(true);
   }
   return {

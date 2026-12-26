@@ -50,7 +50,7 @@ export function createSettingsWindow(
         anchor.off("move", follow);
         anchor.off("resize", follow);
         // Never in stealth: the meeting keeps the keyboard.
-        if (anchor.isVisible() && anchor.isFocusable()) anchor.focus();
+        if (anchor.isVisible() && !registry.layer.stealth()) anchor.focus();
       }
       popup.changed();
     });

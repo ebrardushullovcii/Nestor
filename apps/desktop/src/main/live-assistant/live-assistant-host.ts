@@ -127,7 +127,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     openWorkspace,
   });
   const hotkeys = createSessionHotkeys((action) => void run(action));
-  const typing = createTypingMode(popup, tell);
+  const typing = createTypingMode(popup, tell, () => hotkeys.accelerators());
   const parts: HostParts = {
     broadcast,
     core,
