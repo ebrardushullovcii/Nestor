@@ -158,6 +158,8 @@ namespace Nestor.KeyCatcher
             dead = null;
             if (accent == null) return text;
             if (text == " ") return accent;
+            // US-International: ' then c is ç.
+            if (accent == "'" && (text == "c" || text == "C")) return text == "c" ? "ç" : "Ç";
             var mark = Combining(accent);
             if (mark != null)
             {
@@ -230,7 +232,8 @@ namespace Nestor.KeyCatcher
                     SetTyping(false);
                     lines.Add("{\"key\":\"escape\"}");
                 }
-                if (stopping && held.Count == 0) Environment.Exit(0);
+                // It ends once this release is kept: exiting here would let Windows pass it on.
+                if (stopping && held.Count == 0) PostThreadMessage(mainThread, WM_APP + 1, IntPtr.Zero, IntPtr.Zero);
                 return (IntPtr)1;
             }
             if (!down) return CallNextHookEx(hook, code, wParam, lParam);
@@ -305,6 +308,8 @@ namespace Nestor.KeyCatcher
         private static void ReadCaps()
         {
             uint front = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+            // The first read after Caps Lock changed elsewhere still gives the old state.
+            GetKeyState(VK_CAPITAL);
             bool attached = front != 0 && front != mainThread && AttachThreadInput(mainThread, front, true);
             caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
             if (attached) AttachThreadInput(mainThread, front, false);

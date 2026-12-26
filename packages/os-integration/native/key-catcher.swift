@@ -144,7 +144,8 @@ private let callback: CGEventTapCallBack = { _, type, event, _ in
             setTyping(false)
             say(["key": "escape"])
         }
-        if stopping && held.isEmpty { exit(0) }
+        // It ends once this release is kept: exiting here would let it through.
+        if stopping && held.isEmpty { DispatchQueue.main.async { exit(0) } }
         return nil
     }
     guard type == .keyDown else { return Unmanaged.passUnretained(event) }
