@@ -59,7 +59,7 @@ function AnswerList(props: {
     ...{ pressed, own, keeps },
   });
   // The scroll shortcuts, from the meeting, where the mouse can't reach the pane.
-  useChatKey(SCROLL, (key) => {
+  useChatKey(SCROLL, ({ key }) => {
     const pane = list.current;
     if (!pane) return;
     const top = (key === "up" ? -STEP : STEP) * pane.clientHeight;

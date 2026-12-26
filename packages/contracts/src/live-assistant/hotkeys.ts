@@ -14,6 +14,11 @@ export const LiveHotkeyActionSchema = z.enum([
   "send_chat",
   "scroll_up",
   "scroll_down",
+  "toggle_typing",
+  "ask_shorter",
+  "ask_detail",
+  "ask_code",
+  "ask_simpler",
 ]);
 export type LiveHotkeyAction = z.infer<typeof LiveHotkeyActionSchema>;
 
@@ -33,4 +38,33 @@ export const HotkeySettingsSchema = z.object({
   send_chat: AcceleratorSchema.default("Alt+Shift+Q"),
   scroll_up: AcceleratorSchema.default("Alt+Shift+Up"),
   scroll_down: AcceleratorSchema.default("Alt+Shift+Down"),
+  toggle_typing: AcceleratorSchema.default("Alt+Shift+T"),
+  ask_shorter: AcceleratorSchema.default("Alt+Shift+1"),
+  ask_detail: AcceleratorSchema.default("Alt+Shift+2"),
+  ask_code: AcceleratorSchema.default("Alt+Shift+3"),
+  ask_simpler: AcceleratorSchema.default("Alt+Shift+4"),
 });
+
+export type LiveChatKey = "send" | "up" | "down";
+
+/** What shortcuts tell the window with the chat box. */
+export type LiveChatEvent =
+  /**
+   * Send its chat box, or scroll its answers. `text` goes after what the chat
+   * box holds, and is sent with it.
+   */
+  | {
+      readonly type: "chat-key";
+      readonly key: LiveChatKey;
+      readonly text?: string;
+    }
+  /** Typing to Nestor from the meeting: what was typed since it began, not in the chat box yet. */
+  | { readonly type: "typing"; readonly on: boolean; readonly text: string };
+
+/** What a window with the chat box keeps of them. */
+export interface LiveChatState {
+  /** The last chat shortcut pressed for this window; a new object each time. */
+  readonly chatKey?: Extract<LiveChatEvent, { type: "chat-key" }>;
+  /** Typing to Nestor from the meeting, and what came since it began. */
+  readonly typing?: Extract<LiveChatEvent, { type: "typing" }>;
+}

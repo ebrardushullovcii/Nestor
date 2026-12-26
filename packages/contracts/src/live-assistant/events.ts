@@ -8,6 +8,7 @@ import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
 import type { LiveCvKind, LiveSourceFacts, LiveSources } from "./sources";
 import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";
+import type { LiveChatEvent } from "./hotkeys";
 import type { LiveAssistantSettings, LiveModelTask } from "./settings";
 import type {
   LiveSession,
@@ -199,7 +200,7 @@ export interface LiveAssistantState extends LiveHearing {
 /** How many lines and turns a window keeps for the active session. */
 export const LIVE_STATE_LIMITS = { lines: 200, turns: 50 } as const;
 
-export type LiveChatKey = "send" | "up" | "down";
+export type { LiveChatEvent, LiveChatKey, LiveChatState } from "./hotkeys";
 
 /** Every change main sends to subscribed windows, in emit order. */
 export type LiveAssistantEvent =
@@ -227,8 +228,7 @@ export type LiveAssistantEvent =
     }
   /** A screenshot for the chat box of the window that receives it. Not sent yet. */
   | { readonly type: "draft-image"; readonly image: LiveImageInput }
-  /** A shortcut for the chat window: send its chat box, or scroll its answers. */
-  | { readonly type: "chat-key"; readonly key: LiveChatKey }
+  | LiveChatEvent
   | { readonly type: "layer"; readonly hidden: boolean }
   | {
       readonly type: "popup";

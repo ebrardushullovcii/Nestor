@@ -2,7 +2,7 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
-  type LiveChatKey,
+  type LiveChatState,
   type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
@@ -17,13 +17,11 @@ import {
 import { renameLines } from "./rename-lines";
 
 /** What a window shows: main's state and what only this window keeps. */
-export interface LiveViewState extends LiveAssistantState {
+export interface LiveViewState extends LiveAssistantState, LiveChatState {
   readonly windowHidden?: boolean;
   readonly problem: CallProblem | null;
   /** The last picture added to this window's chat box; a new object each time. */
   readonly draftImage?: LiveImageInput;
-  /** The last chat shortcut pressed for this window; a new object each time. */
-  readonly chatKey?: { readonly key: LiveChatKey };
   readonly captionSpeaker?: string | null | undefined;
   readonly captions: Partial<Record<LiveSpeaker, string>>;
   /** Bumps when the list of past calls changed. */
@@ -116,7 +114,8 @@ const HANDLERS: Handlers = {
   }),
   problem: (state, event) => ({ ...state, problem: toProblem(event) }),
   "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
-  "chat-key": (state, { key }) => ({ ...state, chatKey: { key } }),
+  "chat-key": (state, chatKey) => ({ ...state, chatKey }),
+  typing: (state, typing) => ({ ...state, typing }),
   layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
   ending: (state, event) => ({ ...state, ending: event.ending }),
   "speech-model": (state, event) => ({

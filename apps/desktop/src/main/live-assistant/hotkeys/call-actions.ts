@@ -20,7 +20,18 @@ interface CallActions {
   readonly popup: PopupWindow;
   /** This computer was asked for a picture of the screen. */
   readonly asked?: () => void;
+  readonly typing?: { readonly toggle: () => void };
 }
+
+/** Sent as their own message, with whatever is in the chat box. */
+const ASKED = {
+  ask_shorter: "Make that answer shorter: only what I need to say.",
+  ask_detail: "Go deeper on that answer, with more detail.",
+  ask_code: "Write the code for this.",
+  ask_simpler: "Explain that more simply.",
+} as const;
+const ask = (text: string) => (parts: CallActions) =>
+  parts.popup.tellChat({ type: "chat-key", key: "send", text });
 
 /** A picture into the popup's chat box, not sent yet. More can follow. */
 async function addScreenshot({ popup, asked }: CallActions) {
@@ -82,6 +93,11 @@ const ACTIONS: Record<
   send_chat: ({ popup }) => popup.tellChat({ type: "chat-key", key: "send" }),
   scroll_up: ({ popup }) => popup.tellChat({ type: "chat-key", key: "up" }),
   scroll_down: ({ popup }) => popup.tellChat({ type: "chat-key", key: "down" }),
+  toggle_typing: ({ typing }) => typing?.toggle(),
+  ask_shorter: ask(ASKED.ask_shorter),
+  ask_detail: ask(ASKED.ask_detail),
+  ask_code: ask(ASKED.ask_code),
+  ask_simpler: ask(ASKED.ask_simpler),
 };
 
 const WORST_FIRST: readonly LiveSoundState[] = [

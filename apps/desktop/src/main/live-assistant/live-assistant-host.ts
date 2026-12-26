@@ -23,6 +23,7 @@ import { openWorkspace } from "./round-reminders";
 import { MeetingWindow } from "./meeting/meeting-window";
 import { captureWindow } from "./meeting/screen-capture";
 import { hotkeyArming } from "./hotkeys/arm-hotkeys";
+import { createTypingMode } from "./hotkeys/typing-mode";
 import {
   createSessionHotkeys,
   type SessionHotkeys,
@@ -126,16 +127,18 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     openWorkspace,
   });
   const hotkeys = createSessionHotkeys((action) => void run(action));
+  const typing = createTypingMode(popup, tell);
   const parts: HostParts = {
     broadcast,
     core,
     popup,
     hotkeys,
-    armHotkeys: hotkeyArming(core, hotkeys),
+    armHotkeys: endingTyping(core, typing, hotkeyArming(core, hotkeys)),
   };
   const calls = {
     ...parts,
     asked: () => host?.access.asked(),
+    typing,
     ...followCore(parts, (ending) => {
       broadcast.send({ type: "ending", ending });
       callChanged();
@@ -180,6 +183,13 @@ export function onLiveAssistantCall(listener: () => void): void {
 }
 
 /** Says something in the windows of the running call. False when there is none. */
+/** Typing ends with the call, before its shortcuts go. */
+const endingTyping =
+  (core: LiveAssistant, typing: { end: () => void }, arm: () => void) => () => {
+    if (!core.getState().session) typing.end();
+    arm();
+  };
+
 export function tellLiveAssistantCall(message: string): boolean {
   if (!host?.core.getState().session) return false;
   host.broadcast.send({ type: "problem", message });

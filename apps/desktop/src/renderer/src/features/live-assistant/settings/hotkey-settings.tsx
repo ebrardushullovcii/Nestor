@@ -26,6 +26,11 @@ export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
   send_chat: "Send the chat, or answer what they said",
   scroll_up: "Scroll the answers up",
   scroll_down: "Scroll the answers down",
+  toggle_typing: "Type to Nestor from the meeting, or stop",
+  ask_shorter: "Ask: shorter",
+  ask_detail: "Ask: more detail",
+  ask_code: "Ask: write the code",
+  ask_simpler: "Ask: explain it simpler",
 };
 /** One field per action; empty turns the hotkey off. */
 export function HotkeySettings(props: {

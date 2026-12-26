@@ -30,9 +30,8 @@ import {
   InputGroupTextarea,
 } from "@renderer/components/ui/input-group";
 import { failureText, useFailure } from "../shell/attempt";
-import { useChatKey } from "./chat-keys";
-
-const SEND = ["send"] as const;
+import { withAdded } from "./chat-keys";
+import { shownQuestion, TypingNote, useSendKey, useTyped } from "./typed-words";
 
 /** Copied text can bring a picture of itself, from Word or Excel. The words are meant then. */
 const isText = ({ types }: DataTransfer) =>
@@ -67,11 +66,15 @@ function useQuestion() {
     setFailure("");
     action().catch((reason: unknown) => setFailure(failureText(reason)));
   };
-  const submit = (event?: FormEvent) => {
+  /** `added`: words from a shortcut, after what is in the box. */
+  const submit = (event?: FormEvent, added = "") => {
     event?.preventDefault();
-    if (empty || !ready) return;
+    const asked = withAdded(question, added);
+    if (reading || (!asked.trim() && attached.length === 0)) return;
+    // What can't go yet stays, as typed words do.
+    if (!ready) return setQuestion(asked);
     const input = {
-      question,
+      question: asked,
       images: attached.filter(isImage).map((one) => one.input),
       files: attached.filter(isFile).map((one) => one.read),
     };
@@ -83,18 +86,14 @@ function useQuestion() {
       } catch (reason) {
         // It was never asked, so it goes back, before anything typed since.
         const since = field.current?.value.trim();
-        setQuestion(since ? question + "\n" + since : question);
+        setQuestion(since ? asked + "\n" + since : asked);
         setAttached((added) => [...attached, ...added]);
         throw reason;
       }
     });
   };
-  // The send shortcut, from the meeting: with nothing here, what was just said is answered.
-  useChatKey(SEND, () => {
-    if (!empty) return submit();
-    if (!reading)
-      run(() => window.nestor.liveAssistant.runAction("answer_now"));
-  });
+  useSendKey(submit, empty && !reading ? run : undefined);
+  const typing = useTyped(question, setQuestion);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) submit(event);
   };
@@ -113,6 +112,7 @@ function useQuestion() {
     attach,
     question,
     setQuestion,
+    typing,
     error: failure || (failed ? "Draft could not sync. Edit to retry." : null),
     reading,
     typed: reading || !!question.trim() || attached.length > 0,
@@ -169,6 +169,7 @@ export function AskBox() {
         </p>
       ) : null}
       <SkippedQuestion run={draft.run} />
+      <TypingNote on={!!draft.typing} />
       <InputGroup size="composer" className="relative">
         {over ? (
           <div
@@ -195,7 +196,9 @@ export function AskBox() {
           placeholder={
             draft.reading ? "Reading the file…" : placeholder(attached)
           }
-          value={draft.question}
+          // The keys go to the words from the meeting until typing stops.
+          readOnly={!!draft.typing}
+          value={shownQuestion(draft)}
         />
         <InputGroupAddon align="inline-end" className={ONE_LINE}>
           <SendButton

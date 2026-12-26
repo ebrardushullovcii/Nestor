@@ -1,0 +1,84 @@
+import AppKit
+import CoreGraphics
+
+// Typing to Nestor without leaving the meeting: keys are caught before any app
+// gets them, and their letters go out on stdout, one JSON line each.
+// Modifier keys, and keys pressed with Option and Shift together (Nestor's
+// shortcuts), still reach the system. Everything else is kept from every app.
+// It stops when stdin closes, so it never outlives Nestor.
+
+private func say(_ line: [String: Any]) {
+    guard let data = try? JSONSerialization.data(withJSONObject: line) else { return }
+    FileHandle.standardOutput.write(data + Data("\n".utf8))
+}
+
+private let NAMED: [Int64: String] = [
+    51: "backspace", 117: "delete", 36: "enter", 76: "enter", 53: "escape",
+]
+
+/** Key codes whose press was kept, so their release is kept too. */
+private var held = Set<Int64>()
+private var tap: CFMachPort?
+
+private func shortcut(_ flags: CGEventFlags) -> Bool {
+    flags.contains(.maskAlternate) && flags.contains(.maskShift) &&
+        !flags.contains(.maskCommand) && !flags.contains(.maskControl)
+}
+
+private func letters(_ event: CGEvent) -> String {
+    var length = 0
+    var chars = [UniChar](repeating: 0, count: 8)
+    event.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &length, unicodeString: &chars)
+    let text = String(utf16CodeUnits: chars, count: length)
+    return text.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 } ? text : ""
+}
+
+private let callback: CGEventTapCallBack = { _, type, event, _ in
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        // Keys may have reached an app meanwhile: Nestor stops typing.
+        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        say(["lost": true])
+        return Unmanaged.passUnretained(event)
+    }
+    if type == .flagsChanged { return Unmanaged.passUnretained(event) }
+    let code = event.getIntegerValueField(.keyboardEventKeycode)
+    if type == .keyUp {
+        return held.remove(code) == nil ? Unmanaged.passUnretained(event) : nil
+    }
+    guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+    let flags = event.flags
+    if shortcut(flags) { return Unmanaged.passUnretained(event) }
+    held.insert(code)
+    if let name = NAMED[code] {
+        say(["key": name])
+    } else if !flags.contains(.maskCommand) && !flags.contains(.maskControl) {
+        let text = letters(event)
+        if !text.isEmpty { say(["text": text]) }
+    }
+    return nil
+}
+
+@main
+struct KeyCatcher {
+    static func main() {
+        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) |
+            (1 << CGEventType.flagsChanged.rawValue)
+        guard let made = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: nil)
+        else {
+            FileHandle.standardError.write(Data("Allow Nestor under Privacy & Security → Accessibility.".utf8))
+            exit(77)
+        }
+        tap = made
+        let source = CFMachPortCreateRunLoopSource(nil, made, 0)
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+        CGEvent.tapEnable(tap: made, enable: true)
+        Thread.detachNewThread {
+            _ = FileHandle.standardInput.readDataToEndOfFile()
+            exit(0)
+        }
+        say(["ready": true])
+        CFRunLoopRun()
+    }
+}
