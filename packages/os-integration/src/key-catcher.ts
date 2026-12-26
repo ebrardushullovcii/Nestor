@@ -27,6 +27,8 @@ export interface KeyCatchOptions {
   readonly shortcuts?: readonly string[];
   /** Keys are kept from every app from the start. A Mac helper always does. */
   readonly typing?: boolean;
+  /** Windows: the shortcut that switches typing. The helper switches at once and says so. */
+  readonly toggle?: string | undefined;
 }
 
 const NAMED: Record<string, number> = {
@@ -97,7 +99,7 @@ export function windowsKey(accelerator: string) {
 export function catchKeys(
   binary: string,
   on: KeyCatch,
-  { shortcuts = [], typing = false }: KeyCatchOptions = {},
+  { shortcuts = [], typing = false, toggle }: KeyCatchOptions = {},
 ): KeyHelper {
   const child = spawn(
     binary,
@@ -106,6 +108,7 @@ export function catchKeys(
           String(process.pid),
           typing ? "type" : "guard",
           shortcuts.flatMap((one) => windowsKey(one) ?? []).join(","),
+          (toggle && windowsKey(toggle)) || "",
         ]
       : [],
     { stdio: "pipe", windowsHide: true },

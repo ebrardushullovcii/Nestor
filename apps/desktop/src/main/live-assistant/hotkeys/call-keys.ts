@@ -23,8 +23,8 @@ export type TypingListener = Pick<
 >;
 
 export interface CallKeys {
-  /** Nestor's shortcuts for this call; the same set keeps the helper running. */
-  readonly hold: (accelerators: readonly string[]) => void;
+  /** Nestor's shortcuts for this call, and the one that types; the same set keeps the helper running. */
+  readonly hold: (accelerators: readonly string[], toggle?: string) => void;
   readonly end: () => void;
   /** Hands every key to `listener`, or none with undefined. False: no helper runs. */
   readonly type: (listener: TypingListener | undefined) => boolean;
@@ -54,10 +54,11 @@ export function createCallKeys(shortcut: (id: string) => void): CallKeys {
   const on: KeyCatch = {
     text: (text) => typist?.text(text),
     key: (key) => typist?.key(key),
-    // Typing shows once the helper has switched. Turning it off needs no
-    // answer: Nestor stops listening at once.
+    // The helper switches by itself on the typing shortcut, before Nestor
+    // has run it, and follows Nestor after: typing shows once it has switched.
     typing: (typing) => {
-      if (typing) typist?.typing(true);
+      if (typing && typist) typist.typing(true);
+      else if (typing !== !!typist) helper?.type(!!typist);
     },
     shortcut,
     lost: () => typist?.lost(),
@@ -69,14 +70,15 @@ export function createCallKeys(shortcut: (id: string) => void): CallKeys {
     },
   };
   return {
-    hold(accelerators) {
+    hold(accelerators, toggle) {
       if (process.platform !== "win32") return;
       const ids = accelerators.flatMap((one) => windowsKey(one) ?? []);
-      if (helper && ids.join(",") === held) return;
+      const set = [...ids, toggle ?? ""].join(",");
+      if (helper && set === held) return;
       end();
       if (!ids.length) return;
-      held = ids.join(",");
-      helper = catchKeys(keyCatcher(), on, { shortcuts: accelerators });
+      held = set;
+      helper = catchKeys(keyCatcher(), on, { shortcuts: accelerators, toggle });
     },
     end,
     type(listener) {

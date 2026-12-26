@@ -59,6 +59,8 @@ namespace Nestor.KeyCatcher
         private static IntPtr hook;
         /** "vk:modifiers" of Nestor's shortcuts; modifiers 1 Alt, 2 Shift, 4 Control, 8 Windows. */
         private static readonly HashSet<string> guard = new HashSet<string>();
+        /** The typing shortcut: typing switches here at once, not when Nestor gets to it. */
+        private static string toggle = "";
         private static volatile bool typing;
         /** Shortcuts held down now. */
         private static readonly HashSet<int> shortcuts = new HashSet<int>();
@@ -147,6 +149,11 @@ namespace Nestor.KeyCatcher
                 shortcuts.Add(key.vkCode);
                 held.Add(key.vkCode);
                 lines.Add("{\"shortcut\":\"" + id + "\"}");
+                if (id == toggle)
+                {
+                    typing = !typing;
+                    lines.Add(typing ? "{\"typing\":true}" : "{\"typing\":false}");
+                }
                 if ((alt || windows) && !control) Mask();
                 return (IntPtr)1;
             }
@@ -202,10 +209,11 @@ namespace Nestor.KeyCatcher
                 watch.IsBackground = true;
                 watch.Start();
             }
-            // args: Nestor's pid, "type" or "guard", the shortcuts.
+            // args: Nestor's pid, "type" or "guard", the shortcuts, the typing shortcut.
             typing = args.Length > 1 && args[1] == "type";
             if (args.Length > 2)
                 foreach (var one in args[2].Split(',')) if (one.Length > 0) guard.Add(one);
+            if (args.Length > 3) toggle = args[3];
             hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
             if (hook == IntPtr.Zero)
             {

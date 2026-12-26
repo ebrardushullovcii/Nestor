@@ -82,7 +82,10 @@ export function createSessionHotkeys(
     register(bindings) {
       inCall = true;
       bind(bindings);
-      keys.hold(accelerators());
+      keys.hold(
+        accelerators(),
+        registered.find((one) => one.action === "toggle_typing")?.accelerator,
+      );
     },
     accelerators,
     keys,
