@@ -5,7 +5,9 @@ import CoreGraphics
 // gets them, and their letters go out on stdout, one JSON line each.
 // Modifier keys, and keys pressed with Option and Shift together (Nestor's
 // shortcuts), still reach the system. Everything else is kept from every app.
-// It stops when stdin closes, so it never outlives Nestor.
+// A click or another app coming to the front ends that at once, since the
+// person is working elsewhere then. It stops when stdin closes, so it never
+// outlives Nestor.
 
 private func say(_ line: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: line) else { return }
@@ -19,6 +21,14 @@ private let NAMED: [Int64: String] = [
 /** Key codes whose press was kept, so their release is kept too. */
 private var held = Set<Int64>()
 private var tap: CFMachPort?
+/** The person is working elsewhere: every key goes where it is meant again. */
+private var left = false
+
+private func leave() {
+    if left { return }
+    left = true
+    say(["left": true])
+}
 
 private func shortcut(_ flags: CGEventFlags) -> Bool {
     flags.contains(.maskAlternate) && flags.contains(.maskShift) &&
@@ -41,6 +51,10 @@ private let callback: CGEventTapCallBack = { _, type, event, _ in
         return Unmanaged.passUnretained(event)
     }
     if type == .flagsChanged { return Unmanaged.passUnretained(event) }
+    if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+        leave()
+        return Unmanaged.passUnretained(event)
+    }
     let code = event.getIntegerValueField(.keyboardEventKeycode)
     if type == .keyUp {
         guard held.remove(code) != nil else { return Unmanaged.passUnretained(event) }
@@ -48,12 +62,16 @@ private let callback: CGEventTapCallBack = { _, type, event, _ in
         if code == 53 { say(["key": "escape"]) }
         return nil
     }
-    guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+    guard type == .keyDown, !left else { return Unmanaged.passUnretained(event) }
     let flags = event.flags
     if shortcut(flags) { return Unmanaged.passUnretained(event) }
     held.insert(code)
     if code == 53 { return nil }
-    if let name = NAMED[code] {
+    if code == 51 && flags.contains(.maskAlternate) {
+        say(["key": "word"])
+    } else if code == 9 && flags.contains(.maskCommand) {
+        say(["key": "paste"])
+    } else if let name = NAMED[code] {
         say(["key": name])
     } else if !flags.contains(.maskCommand) && !flags.contains(.maskControl) {
         let text = letters(event)
@@ -66,7 +84,8 @@ private let callback: CGEventTapCallBack = { _, type, event, _ in
 struct KeyCatcher {
     static func main() {
         let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) |
-            (1 << CGEventType.flagsChanged.rawValue)
+            (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.rightMouseDown.rawValue) | (1 << CGEventType.otherMouseDown.rawValue)
         guard let made = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: nil)
@@ -82,6 +101,9 @@ struct KeyCatcher {
             _ = FileHandle.standardInput.readDataToEndOfFile()
             exit(0)
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil
+        ) { _ in leave() }
         say(["ready": true])
         CFRunLoopRun()
     }

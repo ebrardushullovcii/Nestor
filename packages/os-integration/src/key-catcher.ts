@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
 
-export type CaughtKey = "backspace" | "delete" | "enter" | "escape";
+/** `word`: Control+Backspace (Option+Backspace on a Mac); `paste`: Control+V (Command+V). */
+export type CaughtKey =
+  | "backspace"
+  | "delete"
+  | "enter"
+  | "escape"
+  | "word"
+  | "paste";
 
 export interface KeyCatch {
   /** Letters as the keyboard's layout makes them. */
@@ -10,6 +17,8 @@ export interface KeyCatch {
   readonly typing: (on: boolean) => void;
   /** Windows: one of Nestor's shortcuts, as "vk:modifiers" (`windowsKey`). */
   readonly shortcut?: (id: string) => void;
+  /** A click or another app in front ended typing: keys reach apps again. */
+  readonly left?: () => void;
   /** The system took the keyboard back for a moment; keys may have reached an app. */
   readonly lost: () => void;
   /** It stopped without being asked. `denied`: a Mac has not allowed it. */
@@ -124,11 +133,13 @@ export function catchKeys(
       typing?: boolean;
       ready?: boolean;
       lost?: boolean;
+      left?: boolean;
     };
     if (event.text) on.text(event.text);
     else if (event.key) on.key(event.key);
     else if (event.shortcut) on.shortcut?.(event.shortcut);
     else if (event.lost) on.lost();
+    else if (event.left) on.left?.();
     else if (event.typing !== undefined) on.typing(event.typing);
     // A Mac helper types from the moment it is ready.
     else if (event.ready && process.platform === "darwin") on.typing(true);

@@ -3,7 +3,7 @@ import {
   type CaughtKey,
   type KeyHelper,
 } from "@nestor/os-integration";
-import { systemPreferences } from "electron";
+import { clipboard, systemPreferences } from "electron";
 import type { PopupWindow } from "../popup/popup-window";
 import { keyCatcher, type CallKeys, type TypingListener } from "./call-keys";
 
@@ -51,12 +51,20 @@ export function createTypingMode(
     text = "";
     if (why) tell(why);
   }
+  async function paste() {
+    const pasted = await clipboard.readText().catch(() => "");
+    if (!on || !pasted) return;
+    text += pasted;
+    show(true);
+  }
   function key(name: CaughtKey) {
     if (name === "escape") return end();
     if (name === "enter") {
       popup.tellChat({ type: "chat-key", key: "send", text });
       text = "";
-    } else text = [...text].slice(0, -1).join("");
+    } else if (name === "word") text = text.replace(/\S*\s*$/u, "");
+    else if (name === "paste") return void paste();
+    else text = [...text].slice(0, -1).join("");
     show(true);
   }
   const listener: TypingListener = {
@@ -68,6 +76,8 @@ export function createTypingMode(
     typing: (caught) => (caught ? show(true) : end()),
     // Some keys may have reached the meeting: better to stop than type on.
     lost: () => end(LOST),
+    // A click or another app in front: the person is working elsewhere.
+    left: () => end(),
     ended: (message, denied) => {
       mac = undefined;
       end(denied ? ALLOW : message);

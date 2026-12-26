@@ -12,13 +12,16 @@ using System.Threading;
 // "type", while typing to Nestor, also: keys are caught
 // before any app gets them, and their letters go out on stdout, one JSON line
 // each. Modifier and lock keys, and keys pressed with Alt and Shift together,
-// still reach the system. It stops when stdin closes or Nestor (the pid in
-// args) is gone.
+// still reach the system. A click or another window coming to the front ends
+// typing at once, since the person is working elsewhere then. It stops when
+// stdin closes or Nestor (the pid in args) is gone.
 namespace Nestor.KeyCatcher
 {
     internal static class Program
     {
-        private const int WH_KEYBOARD_LL = 13;
+        private const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14;
+        private const int WM_LBUTTONDOWN = 0x0201, WM_RBUTTONDOWN = 0x0204, WM_MBUTTONDOWN = 0x0207, WM_XBUTTONDOWN = 0x020B;
+        private const uint EVENT_SYSTEM_FOREGROUND = 3;
         private const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
         private const int VK_BACK = 0x08, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_DELETE = 0x2E;
         private const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_CAPITAL = 0x14;
@@ -27,6 +30,8 @@ namespace Nestor.KeyCatcher
         private struct KBDLLHOOKSTRUCT { public int vkCode; public int scanCode; public int flags; public int time; public IntPtr extra; }
 
         private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+        private delegate void WinEventProc(IntPtr hook, uint type, IntPtr window, int item, int child, uint thread, uint time);
+        [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint process, uint thread, uint flags);
 
         [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint thread);
         [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
@@ -54,6 +59,11 @@ namespace Nestor.KeyCatcher
         private struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
 
         private static readonly HookProc proc = Hook;
+        private static readonly HookProc mouseProc = Mouse;
+        private static readonly WinEventProc frontProc = Front;
+        private static IntPtr mouseHook;
+        /** Caps Lock as this helper follows it: its own view of the key's state is not kept up to date. */
+        private static bool caps, capsDown;
         private static readonly HashSet<int> held = new HashSet<int>();
         private static readonly BlockingCollection<string> lines = new BlockingCollection<string>();
         private static IntPtr hook;
@@ -109,7 +119,7 @@ namespace Nestor.KeyCatcher
             if (Down(VK_SHIFT)) state[VK_SHIFT] = 0x80;
             if (Down(VK_CONTROL)) state[VK_CONTROL] = 0x80;
             if (Down(VK_MENU)) state[VK_MENU] = 0x80;
-            if ((GetKeyState(VK_CAPITAL) & 1) != 0) state[VK_CAPITAL] = 0x01;
+            if (caps) state[VK_CAPITAL] = 0x01;
             var layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero));
             var text = new StringBuilder(8);
             // 4: leaves the keyboard's dead-key state alone.
@@ -127,6 +137,11 @@ namespace Nestor.KeyCatcher
             int message = wParam.ToInt32();
             bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             bool up = message == WM_KEYUP || message == WM_SYSKEYUP;
+            if (key.vkCode == VK_CAPITAL)
+            {
+                if (down && !capsDown) caps = !caps;
+                capsDown = down;
+            }
             if (Passes(key.vkCode)) return CallNextHookEx(hook, code, wParam, lParam);
             if (up)
             {
@@ -160,7 +175,9 @@ namespace Nestor.KeyCatcher
             // Otherwise only typing keeps keys, and not the system's with the Windows key.
             if (!typing || alt && shift && !control || windows) return CallNextHookEx(hook, code, wParam, lParam);
             held.Add(key.vkCode);
-            if (key.vkCode == VK_BACK) lines.Add("{\"key\":\"backspace\"}");
+            if (key.vkCode == VK_BACK && control && !alt) lines.Add("{\"key\":\"word\"}");
+            else if (key.vkCode == 0x56 && control && !alt) lines.Add("{\"key\":\"paste\"}");
+            else if (key.vkCode == VK_BACK) lines.Add("{\"key\":\"backspace\"}");
             else if (key.vkCode == VK_DELETE) lines.Add("{\"key\":\"delete\"}");
             else if (key.vkCode == VK_RETURN) lines.Add("{\"key\":\"enter\"}");
             else if (key.vkCode == VK_ESCAPE) { }
@@ -171,6 +188,27 @@ namespace Nestor.KeyCatcher
                 if (text.Length > 0) lines.Add("{\"text\":" + Quote(text) + "}");
             }
             return (IntPtr)1;
+        }
+
+        /** The person is working elsewhere: keys go where they are meant again, at once. */
+        private static void Left()
+        {
+            if (!typing) return;
+            typing = false;
+            lines.Add("{\"left\":true}");
+        }
+
+        private static IntPtr Mouse(int code, IntPtr wParam, IntPtr lParam)
+        {
+            int message = wParam.ToInt32();
+            if (code >= 0 && typing && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+                message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN)) Left();
+            return CallNextHookEx(mouseHook, code, wParam, lParam);
+        }
+
+        private static void Front(IntPtr hook, uint type, IntPtr window, int item, int child, uint thread, uint time)
+        {
+            Left();
         }
 
         [STAThread]
@@ -214,7 +252,10 @@ namespace Nestor.KeyCatcher
             if (args.Length > 2)
                 foreach (var one in args[2].Split(',')) if (one.Length > 0) guard.Add(one);
             if (args.Length > 3) toggle = args[3];
+            caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
             hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
+            mouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseProc, GetModuleHandle(null), 0);
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, frontProc, 0, 0, 0);
             if (hook == IntPtr.Zero)
             {
                 Console.Error.WriteLine("Couldn't catch the keyboard.");
@@ -224,6 +265,7 @@ namespace Nestor.KeyCatcher
             MSG msg;
             while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { }
             UnhookWindowsHookEx(hook);
+            if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook);
             return 0;
         }
     }

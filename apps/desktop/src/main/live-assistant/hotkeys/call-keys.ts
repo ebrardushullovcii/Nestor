@@ -19,7 +19,7 @@ export function keyCatcher() {
 /** Where typed keys go while typing to Nestor. */
 export type TypingListener = Pick<
   KeyCatch,
-  "text" | "key" | "typing" | "lost" | "ended"
+  "text" | "key" | "typing" | "lost" | "ended" | "left"
 >;
 
 export interface CallKeys {
@@ -62,6 +62,8 @@ export function createCallKeys(shortcut: (id: string) => void): CallKeys {
     },
     shortcut,
     lost: () => typist?.lost(),
+    // The helper has stopped typing itself.
+    left: () => drop()?.left?.(),
     ended: (message) => {
       helper = undefined;
       held = "";
