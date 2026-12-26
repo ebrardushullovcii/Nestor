@@ -73,6 +73,8 @@ namespace Nestor.KeyCatcher
 
         private static string Letters(KBDLLHOOKSTRUCT key)
         {
+            // VK_PACKET: a character typed by software (on-screen keyboards, input methods).
+            if (key.vkCode == 0xE7) return key.scanCode >= 32 ? ((char)key.scanCode).ToString() : "";
             var state = new byte[256];
             if (Down(VK_SHIFT)) state[VK_SHIFT] = 0x80;
             if (Down(VK_CONTROL)) state[VK_CONTROL] = 0x80;
