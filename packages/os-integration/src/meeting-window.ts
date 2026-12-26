@@ -188,12 +188,16 @@ const keyPairs = (data: unknown) =>
 /**
  * macOS only, as [key code, Carbon modifiers]: the shortcuts it keeps for
  * itself, and which of the asked "code:modifiers" another app holds alone.
+ * `watchers`: apps that read keys before others, which may keep some.
  */
 export async function takenShortcuts(binary: string, asked: string[]) {
   const data = JSON.parse(
     (await invoke(binary, "shortcuts", { args: asked })).toString(),
-  ) as { system?: unknown; held?: unknown };
-  return { system: keyPairs(data.system), held: keyPairs(data.held) };
+  ) as { system?: unknown; held?: unknown; watchers?: unknown };
+  const watchers = Array.isArray(data.watchers)
+    ? data.watchers.filter((name): name is string => typeof name === "string")
+    : [];
+  return { system: keyPairs(data.system), held: keyPairs(data.held), watchers };
 }
 
 export interface MeetingLabels {

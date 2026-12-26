@@ -71,3 +71,12 @@ export async function takenOnMac(accelerators: readonly string[]) {
   }
   return taken;
 }
+
+/** A Mac's apps that read keys before others (Raycast): they may share shortcuts. */
+export async function keyboardWatchers() {
+  if (process.platform !== "darwin") return [];
+  const found = await takenShortcuts(meetingHelper(), []).catch(() => ({
+    watchers: [],
+  }));
+  return found.watchers;
+}

@@ -1,4 +1,8 @@
-import { shortcutKeys, shortcutConflict } from "../settings/shortcut-labels";
+import {
+  blocks,
+  shortcutKeys,
+  shortcutConflict,
+} from "../settings/shortcut-labels";
 import { ShortcutList } from "@renderer/components/workspace/shortcut-list";
 import {
   desktopPlatform,
@@ -64,7 +68,7 @@ export function ShortcutGuide(props: {
               (action) => {
                 const combo = props.hotkeys[action];
                 const conflict = props.conflicts.find(
-                  (item) => item.action === action,
+                  (item) => item.action === action && blocks(item),
                 );
                 return {
                   rowId: action,

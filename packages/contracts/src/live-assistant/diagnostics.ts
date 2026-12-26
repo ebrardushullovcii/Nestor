@@ -38,10 +38,30 @@ export type LiveApplicationPacket = { token: string } & (
 export interface LiveHotkeyConflict {
   readonly action: LiveHotkeyAction;
   readonly accelerator: string;
-  /** `system`: macOS keeps this shortcut for itself. */
-  readonly reason: "duplicate" | "invalid" | "in_use" | "system";
+  /**
+   * `system`: macOS keeps this shortcut for itself. `in_use`: another app
+   * takes it first. `shared`: another app uses it too, but in a call Nestor's
+   * key helper takes it first, so it still works; only said, never blocks.
+   */
+  readonly reason: "duplicate" | "invalid" | "in_use" | "system" | "shared";
   /** A shortcut nothing here is known to use. */
   readonly alternative?: string;
+}
+
+/**
+ * A Mac's apps that read keys before others and may share Nestor's
+ * shortcuts (macOS never says which). `nestorFirst`: in a call the key
+ * helper still takes Nestor's first.
+ */
+export interface LiveKeyboardApps {
+  readonly names: readonly string[];
+  readonly nestorFirst: boolean;
+}
+
+/** What the shortcuts' last check found. */
+export interface LiveHotkeyReport {
+  readonly hotkeyConflicts: readonly LiveHotkeyConflict[];
+  readonly keyboardApps?: LiveKeyboardApps;
 }
 
 /** The speech model's download, the same in every window. */

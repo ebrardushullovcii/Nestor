@@ -7,7 +7,7 @@ import {
   type LiveAssistantSettingsPatch,
   type LiveAssistantState,
   type LiveAudioChunkInput,
-  type LiveHotkeyConflict,
+  type LiveHotkeyReport,
   type LiveImageInput,
   type LiveSendSuggestionInput,
   type LiveSuggestionPictureInput,
@@ -75,9 +75,7 @@ export interface LiveAssistant
   readonly updateSettings: (
     patch: LiveAssistantSettingsPatch,
   ) => LiveAssistantSettings;
-  readonly reportHotkeyConflicts: (
-    conflicts: readonly LiveHotkeyConflict[],
-  ) => void;
+  readonly reportHotkeyConflicts: (report: LiveHotkeyReport) => void;
   readonly updateDraft: (draft: LiveAnswerDraft) => void;
   readonly prepare: (input: LivePrepare) => Promise<void>;
   readonly startSession: (input: LiveStartSessionInput) => LiveSession;
@@ -138,7 +136,7 @@ function readTail(
 export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   const listeners = new Set<(event: LiveAssistantEvent) => void>();
   let settings = deps.store.readSettings();
-  let hotkeyConflicts: readonly LiveHotkeyConflict[] = [];
+  let hotkeys: LiveHotkeyReport = { hotkeyConflicts: [] };
   const services = servicesFor(deps, listeners, () => settings);
   openStore(services);
   const routes = createLiveRoutes(deps.routes, services, () => session);
@@ -150,7 +148,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   const written = afterCall(services, routes, resolveJob);
   const coach = interviewCoach(services, routes, resolveJob);
   const pipelines = callPipelines(services, session, routes);
-  const status = () => ({ ...routes.status(), hotkeyConflicts });
+  const status = () => ({ ...routes.status(), ...hotkeys });
   const emitStatus = () => services.emit({ type: "status", status: status() });
   const stopCall = (status: "ended" | "interrupted") => {
     draft = null;
@@ -196,8 +194,8 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       if (!popupOnly) emitStatus();
       return settings;
     },
-    reportHotkeyConflicts(conflicts) {
-      hotkeyConflicts = conflicts;
+    reportHotkeyConflicts(report) {
+      hotkeys = report;
       emitStatus();
     },
     ...sourceActions(services, session, resolveJob),

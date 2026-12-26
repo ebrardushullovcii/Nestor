@@ -119,6 +119,7 @@ function SettingsGroup({
           <HotkeySettings
             hotkeys={settings.hotkeys}
             conflicts={status.hotkeyConflicts}
+            keyboardApps={status.keyboardApps}
             onSave={(hotkeys) => save({ hotkeys })}
           />
         </SettingsSection>

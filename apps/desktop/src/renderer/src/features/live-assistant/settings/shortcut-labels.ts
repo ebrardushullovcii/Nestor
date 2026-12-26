@@ -137,14 +137,22 @@ export function activeShortcut(
   view: Pick<LiveViewState, "settings" | "status">,
   action: LiveHotkeyAction,
 ) {
-  return view.status.hotkeyConflicts.some((c) => c.action === action)
+  return view.status.hotkeyConflicts.some(
+    (c) => c.action === action && blocks(c),
+  )
     ? null
     : view.settings.hotkeys[action];
 }
+
+/** Whether the shortcut doesn't work because of it. */
+export const blocks = (conflict: Pick<LiveHotkeyConflict, "reason">) =>
+  conflict.reason !== "shared";
 
 export function shortcutConflict(reason: LiveHotkeyConflict["reason"]) {
   if (reason === "duplicate") return "Already used by another action.";
   if (reason === "system") return "macOS uses this shortcut.";
   if (reason === "in_use") return "Another app uses this shortcut.";
+  if (reason === "shared")
+    return "Another app uses this too. In a call it goes to Nestor first.";
   return "Invalid shortcut. Try " + shortcutExample() + ".";
 }

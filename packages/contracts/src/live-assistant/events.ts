@@ -1,6 +1,6 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
 import type { LiveDeveloperRoute } from "./developer";
-import type { LiveHotkeyConflict } from "./diagnostics";
+import type { LiveHotkeyConflict, LiveKeyboardApps } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
 import type { LiveImageInput } from "./attachments";
 import type { LiveAnswerDraft } from "./commands";
@@ -37,6 +37,7 @@ export interface LiveAssistantStatus {
   /** When a company or key that answers last changed. A key failure from before is over. */
   readonly aiChangedAt?: string;
   readonly hotkeyConflicts: readonly LiveHotkeyConflict[];
+  readonly keyboardApps?: LiveKeyboardApps;
 }
 
 /**

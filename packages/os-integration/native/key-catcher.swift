@@ -201,7 +201,7 @@ struct KeyCatcher {
         let kinds: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
         let mask = kinds.reduce(0) { $0 | (1 << $1.rawValue) }
         guard let made = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: nil)
         else {
             FileHandle.standardError.write(Data("Allow Nestor under Privacy & Security → Accessibility.".utf8))
