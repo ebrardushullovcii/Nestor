@@ -60,10 +60,11 @@ function restarter(start: () => void, tell: (message: string) => void) {
 }
 
 /**
- * One helper for the rest of a call: on Windows from its start, since it
- * catches Nestor's shortcuts, press and release, so no app sees their letter
- * and Windows never thinks it is still down; on a Mac from its start once
- * Accessibility is allowed, else from the first typing, which asks for it.
+ * One helper for the rest of a call. It catches Nestor's shortcuts, press and
+ * release, before any other app with the same shortcut, so no app sees their
+ * letter and the system never thinks it is still down. On Windows it runs from
+ * the call's start; on a Mac from its start once Accessibility is allowed,
+ * else from the first typing, which asks for it.
  * Typing switches in the running helper, so it starts at once.
  */
 export function createCallKeys(

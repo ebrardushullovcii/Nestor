@@ -4,9 +4,10 @@ import CoreGraphics
 
 // Typing to Nestor without leaving the meeting. One helper runs for the rest
 // of a call once typing was first used; stdin lines "type" and "guard" switch
-// it. While typing, keys are caught before any app gets them and their
-// letters go out on stdout, one JSON line each. Modifier keys, Nestor's own
-// shortcuts (args) and Command+Tab still reach the system. A click, another
+// it. Nestor's own shortcuts (args) are caught all call, press and release,
+// before any app with the same shortcut gets them, and named on stdout. While
+// typing, other keys are caught too and their letters go out on stdout, one
+// JSON line each. Modifier keys and Command+Tab still reach the system. A click, another
 // app in front, Escape, Enter or the typing shortcut end typing here at once, and so
 // does Secure Event Input (a password field somewhere), which keys would go to
 // instead. A key whose press was kept has its release and repeats kept too.
@@ -28,6 +29,8 @@ private let toggle = args.count > 4 ? args[4] : ""
 
 /** Key codes whose press was kept, so their repeats and release are kept too. */
 private var held = Set<Int64>()
+/** Kept presses that were Nestor's shortcuts: their repeats count once. */
+private var shortcutsDown = Set<Int64>()
 private var tap: CFMachPort?
 private var typing = false
 private var stopping = false
@@ -91,15 +94,22 @@ private func letters(_ event: CGEvent, _ code: Int64) -> String {
 private func keyDown(_ event: CGEvent, _ code: Int64) -> Unmanaged<CGEvent>? {
     let flags = event.flags
     let again = held.contains(code)
-    if again && !typing { return nil }
+    if again && (shortcutsDown.contains(code) || !typing) { return nil }
+    if stopping { return Unmanaged.passUnretained(event) }
     let shortcut = id(code, flags)
-    if shortcut == toggle && !again && !stopping {
-        // Switches here at once; Nestor hears the shortcut too and follows.
-        setTyping(!typing)
-        say(["typing": typing])
-        return Unmanaged.passUnretained(event)
+    // One of Nestor's: another app with the same shortcut never sees it. Nestor is told here.
+    if shortcuts.contains(shortcut) || shortcut == toggle {
+        held.insert(code)
+        shortcutsDown.insert(code)
+        say(["shortcut": shortcut])
+        if shortcut == toggle {
+            // Switches here at once; Nestor follows.
+            setTyping(!typing)
+            say(["typing": typing])
+        }
+        return nil
     }
-    if !typing || stopping || shortcuts.contains(shortcut) { return Unmanaged.passUnretained(event) }
+    if !typing { return Unmanaged.passUnretained(event) }
     // Command+Tab and Command+Space are the system's; an app comes to the front then.
     if flags.contains(.maskCommand) && (code == 48 || code == 49) { return Unmanaged.passUnretained(event) }
     held.insert(code)
@@ -139,6 +149,7 @@ private let callback: CGEventTapCallBack = { _, type, event, _ in
     let code = event.getIntegerValueField(.keyboardEventKeycode)
     if type == .keyUp {
         guard held.remove(code) != nil else { return Unmanaged.passUnretained(event) }
+        shortcutsDown.remove(code)
         // On the release, so that is kept from the meeting too; typing stops here at once.
         if code == 53 && typing {
             setTyping(false)

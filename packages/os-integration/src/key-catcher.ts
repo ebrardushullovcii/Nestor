@@ -16,7 +16,7 @@ export interface KeyCatch {
   readonly key: (key: CaughtKey) => void;
   /** Keys are kept from every app now, or not any more. */
   readonly typing: (on: boolean) => void;
-  /** Windows: one of Nestor's shortcuts, as "vk:modifiers" (`windowsKey`). */
+  /** One of Nestor's shortcuts, as `helperKey` names it. */
   readonly shortcut?: (id: string) => void;
   /** A click or another app in front ended typing: keys reach apps again. */
   readonly left?: () => void;
@@ -33,7 +33,7 @@ export interface KeyHelper {
 }
 
 export interface KeyCatchOptions {
-  /** Electron accelerators of Nestor's shortcuts: Windows' helper catches them, a Mac's lets them through. */
+  /** Electron accelerators of Nestor's shortcuts: the helper catches them before any other app. */
   readonly shortcuts?: readonly string[];
   /** Keys are kept from every app from the start. */
   readonly typing?: boolean;

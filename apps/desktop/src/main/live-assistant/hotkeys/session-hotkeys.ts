@@ -59,7 +59,7 @@ export function createSessionHotkeys(
   let inCall = false;
   let heard: ((action: LiveHotkeyAction | null) => void) | undefined;
   const pressed = onePress((action) => (heard ? heard(action) : run(action)));
-  // Windows: the helper takes a shortcut's press and release, and says which.
+  // The call's key helper takes a shortcut's press and release, and says which.
   const named = (id: string) =>
     wanted.find(({ accelerator }) => helperKey(accelerator) === id);
   const keys = createCallKeys((id) => {
