@@ -70,9 +70,9 @@ function useQuestion() {
   const submit = (event?: FormEvent, added = "") => {
     event?.preventDefault();
     const asked = withAdded(question, added);
-    if (reading || (!asked.trim() && attached.length === 0)) return;
+    if (!asked.trim() && attached.length === 0) return;
     // What can't go yet stays, as typed words do.
-    if (!ready) return setQuestion(asked);
+    if (reading || !ready) return setQuestion(asked);
     const input = {
       question: asked,
       images: attached.filter(isImage).map((one) => one.input),

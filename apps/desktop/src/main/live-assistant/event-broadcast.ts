@@ -11,7 +11,8 @@ export interface EventBroadcast {
   readonly captureFinished: (sender: WebContents, sessionId: string) => void;
   readonly hasWorkspace: () => boolean;
   readonly add: (contents: WebContents) => void;
-  readonly minimize: (hidden: boolean) => void;
+  /** `quietly`: brought back without taking the keyboard from the app in front (stealth). */
+  readonly minimize: (hidden: boolean, quietly?: boolean) => void;
   /** Brings the window with the call forward, when only it can go on. */
   readonly reveal: () => void;
   readonly send: (event: LiveAssistantEvent) => void;
@@ -81,6 +82,15 @@ function trackVisibility(contents: WebContents) {
   });
 }
 
+/**
+ * Windows brings a window back as it was without making it active; a Mac
+ * can't, so in stealth it stays in the Dock until clicked.
+ */
+function bringBack(window: BrowserWindow, quietly: boolean) {
+  if (!quietly) window.restore();
+  else if (process.platform === "win32") window.showInactive();
+}
+
 export function createEventBroadcast(): EventBroadcast {
   const subscribers = new Set<WebContents>();
   const capture = captureRequests();
@@ -95,7 +105,7 @@ export function createEventBroadcast(): EventBroadcast {
     },
     captureFinished: capture.acknowledge,
     hasWorkspace: () => [...subscribers].some(isWorkspace),
-    minimize(hidden) {
+    minimize(hidden, quietly = false) {
       for (const contents of subscribers) {
         if (!isWorkspace(contents)) continue;
         const window = BrowserWindow.fromWebContents(contents);
@@ -105,7 +115,7 @@ export function createEventBroadcast(): EventBroadcast {
           window.minimize();
         }
         if (!hidden && minimizedHere.delete(contents) && window.isMinimized())
-          window.restore();
+          bringBack(window, quietly);
       }
     },
     reveal() {

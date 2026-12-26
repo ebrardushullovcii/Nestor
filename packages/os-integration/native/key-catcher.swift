@@ -1,13 +1,18 @@
 import AppKit
+import Carbon
 import CoreGraphics
 
-// Typing to Nestor without leaving the meeting: keys are caught before any app
-// gets them, and their letters go out on stdout, one JSON line each.
-// Modifier keys, and keys pressed with Option and Shift together (Nestor's
-// shortcuts), still reach the system. Everything else is kept from every app.
-// A click or another app coming to the front ends that at once, since the
-// person is working elsewhere then. It stops when stdin closes, so it never
-// outlives Nestor.
+// Typing to Nestor without leaving the meeting. One helper runs for the rest
+// of a call once typing was first used; stdin lines "type" and "guard" switch
+// it. While typing, keys are caught before any app gets them and their
+// letters go out on stdout, one JSON line each. Modifier keys, Nestor's own
+// shortcuts (args) and Command+Tab still reach the system. A click, another
+// app in front, Escape or the typing shortcut end typing here at once, and so
+// does Secure Event Input (a password field somewhere), which keys would go to
+// instead. A key whose press was kept has its release and repeats kept too.
+// When stdin closes it stops catching and ends once no kept key is still down.
+// args: Nestor's pid, "type" or "guard", the shortcuts as "keycode:modifiers"
+// (1 Option, 2 Shift, 4 Control, 8 Command), the typing shortcut.
 
 private func say(_ line: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: line) else { return }
@@ -17,75 +22,162 @@ private func say(_ line: [String: Any]) {
 private let NAMED: [Int64: String] = [
     51: "backspace", 117: "delete", 36: "enter", 76: "enter", 53: "escape",
 ]
+private let args = CommandLine.arguments
+private let shortcuts = Set((args.count > 3 ? args[3] : "").split(separator: ",").map(String.init))
+private let toggle = args.count > 4 ? args[4] : ""
 
-/** Key codes whose press was kept, so their release is kept too. */
+/** Key codes whose press was kept, so their repeats and release are kept too. */
 private var held = Set<Int64>()
 private var tap: CFMachPort?
-/** The person is working elsewhere: every key goes where it is meant again. */
-private var left = false
+private var typing = false
+private var stopping = false
+/** An accent waiting for the letter it goes on. */
+private var deadState: UInt32 = 0
 
-private func leave() {
-    if left { return }
-    left = true
-    say(["left": true])
+private func setTyping(_ on: Bool, _ why: String? = nil) {
+    if typing == on { return }
+    typing = on
+    deadState = 0
+    if let why { say([why: true]) }
 }
 
-private func shortcut(_ flags: CGEventFlags) -> Bool {
-    flags.contains(.maskAlternate) && flags.contains(.maskShift) &&
-        !flags.contains(.maskCommand) && !flags.contains(.maskControl)
+private func id(_ code: Int64, _ flags: CGEventFlags) -> String {
+    var mods = 0
+    if flags.contains(.maskAlternate) { mods |= 1 }
+    if flags.contains(.maskShift) { mods |= 2 }
+    if flags.contains(.maskControl) { mods |= 4 }
+    if flags.contains(.maskCommand) { mods |= 8 }
+    return "\(code):\(mods)"
 }
 
-private func letters(_ event: CGEvent) -> String {
+private func eventLetters(_ event: CGEvent) -> String {
     var length = 0
     var chars = [UniChar](repeating: 0, count: 8)
     event.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &length, unicodeString: &chars)
-    let text = String(utf16CodeUnits: chars, count: length)
+    return String(utf16CodeUnits: chars, count: length)
+}
+
+/** The keyboard layout's letters for a key, accents put on as an app's text field does. */
+private func layoutLetters(_ code: Int64, _ flags: CGEventFlags) -> String? {
+    guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+          let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+    else { return nil }
+    let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+    var mods: UInt32 = 0
+    if flags.contains(.maskShift) { mods |= UInt32(shiftKey >> 8) }
+    if flags.contains(.maskAlphaShift) { mods |= UInt32(alphaLock >> 8) }
+    if flags.contains(.maskAlternate) { mods |= UInt32(optionKey >> 8) }
+    if flags.contains(.maskControl) { mods |= UInt32(controlKey >> 8) }
+    var length = 0
+    var chars = [UniChar](repeating: 0, count: 8)
+    let status = data.withUnsafeBytes { buffer -> OSStatus in
+        guard let layout = buffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return -1 }
+        return UCKeyTranslate(
+            layout, UInt16(code), UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()), 0,
+            &deadState, 8, &length, &chars)
+    }
+    return status == noErr ? String(utf16CodeUnits: chars, count: length) : nil
+}
+
+private func letters(_ event: CGEvent, _ code: Int64) -> String {
+    let given = eventLetters(event)
+    let waiting = deadState != 0
+    let made = layoutLetters(code, event.flags)
+    // Characters typed by software or an input method come with the event itself.
+    let text = (made == nil || (!waiting && !given.isEmpty && made != given)) ? given : made!
     return text.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 } ? text : ""
 }
 
-private let callback: CGEventTapCallBack = { _, type, event, _ in
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        // Keys may have reached an app meanwhile: Nestor stops typing.
-        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-        say(["lost": true])
-        return Unmanaged.passUnretained(event)
-    }
-    if type == .flagsChanged { return Unmanaged.passUnretained(event) }
-    if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-        leave()
-        return Unmanaged.passUnretained(event)
-    }
-    let code = event.getIntegerValueField(.keyboardEventKeycode)
-    if type == .keyUp {
-        guard held.remove(code) != nil else { return Unmanaged.passUnretained(event) }
-        // On the release, so that is kept from the meeting too before typing stops.
-        if code == 53 { say(["key": "escape"]) }
-        return nil
-    }
-    guard type == .keyDown, !left else { return Unmanaged.passUnretained(event) }
+private func keyDown(_ event: CGEvent, _ code: Int64) -> Unmanaged<CGEvent>? {
     let flags = event.flags
-    if shortcut(flags) { return Unmanaged.passUnretained(event) }
+    let again = held.contains(code)
+    if again && !typing { return nil }
+    let shortcut = id(code, flags)
+    if shortcut == toggle && !again && !stopping {
+        // Switches here at once; Nestor hears the shortcut too and follows.
+        setTyping(!typing)
+        say(["typing": typing])
+        return Unmanaged.passUnretained(event)
+    }
+    if !typing || stopping || shortcuts.contains(shortcut) { return Unmanaged.passUnretained(event) }
+    // Command+Tab and Command+Space are the system's; an app comes to the front then.
+    if flags.contains(.maskCommand) && (code == 48 || code == 49) { return Unmanaged.passUnretained(event) }
     held.insert(code)
     if code == 53 { return nil }
     if code == 51 && flags.contains(.maskAlternate) {
         say(["key": "word"])
     } else if code == 9 && flags.contains(.maskCommand) {
         say(["key": "paste"])
+    } else if (code == 36 || code == 76) && flags.contains(.maskShift) {
+        say(["text": "\n"])
     } else if let name = NAMED[code] {
+        if code == 51 { deadState = 0 }
         say(["key": name])
     } else if !flags.contains(.maskCommand) && !flags.contains(.maskControl) {
-        let text = letters(event)
+        let text = letters(event, code)
         if !text.isEmpty { say(["text": text]) }
     }
     return nil
 }
 
+private let callback: CGEventTapCallBack = { _, type, event, _ in
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        // Keys may have reached an app meanwhile: typing stops and says so.
+        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        setTyping(false, "lost")
+        return Unmanaged.passUnretained(event)
+    }
+    if type == .flagsChanged { return Unmanaged.passUnretained(event) }
+    if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+        setTyping(false, "left")
+        return Unmanaged.passUnretained(event)
+    }
+    let code = event.getIntegerValueField(.keyboardEventKeycode)
+    if type == .keyUp {
+        guard held.remove(code) != nil else { return Unmanaged.passUnretained(event) }
+        // On the release, so that is kept from the meeting too; typing stops here at once.
+        if code == 53 && typing {
+            setTyping(false)
+            say(["key": "escape"])
+        }
+        if stopping && held.isEmpty { exit(0) }
+        return nil
+    }
+    guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+    return keyDown(event, code)
+}
+
+/** Keys go to a password field instead while any app holds Secure Event Input. */
+private func secureCheck() {
+    if typing && IsSecureEventInputEnabled() { setTyping(false, "lost") }
+}
+
+private func readStdin() {
+    Thread.detachNewThread {
+        while let line = readLine() {
+            guard line == "type" || line == "guard" else { continue }
+            DispatchQueue.main.async {
+                setTyping(line == "type")
+                say(["typing": typing])
+                secureCheck()
+            }
+        }
+        // Releases still owed are kept before it goes, within a second.
+        DispatchQueue.main.async {
+            stopping = true
+            setTyping(false)
+            if held.isEmpty { exit(0) }
+        }
+        Thread.sleep(forTimeInterval: 1)
+        exit(0)
+    }
+}
+
 @main
 struct KeyCatcher {
     static func main() {
-        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) |
-            (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.leftMouseDown.rawValue) |
-            (1 << CGEventType.rightMouseDown.rawValue) | (1 << CGEventType.otherMouseDown.rawValue)
+        let kinds: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let mask = kinds.reduce(0) { $0 | (1 << $1.rawValue) }
         guard let made = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: nil)
@@ -97,14 +189,19 @@ struct KeyCatcher {
         let source = CFMachPortCreateRunLoopSource(nil, made, 0)
         CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
         CGEvent.tapEnable(tap: made, enable: true)
-        Thread.detachNewThread {
-            _ = FileHandle.standardInput.readDataToEndOfFile()
-            exit(0)
-        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil
-        ) { _ in leave() }
-        say(["ready": true])
+        ) { _ in setTyping(false, "left") }
+        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in secureCheck() }
+        if args.count > 2 && args[2] == "type" { setTyping(true) }
+        // Ends with Nestor, also when stdin isn't closed.
+        let parent = args.count > 1 ? Int32(args[1]) ?? 0 : 0
+        let watch = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)
+        watch.setEventHandler { exit(0) }
+        if parent > 0 { watch.resume() }
+        secureCheck()
+        say(typing ? ["ready": true, "typing": true] : ["ready": true])
+        readStdin()
         CFRunLoopRun()
     }
 }

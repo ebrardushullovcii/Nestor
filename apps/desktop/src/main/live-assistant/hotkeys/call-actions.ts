@@ -22,6 +22,7 @@ interface CallActions {
   readonly asked?: () => void;
   readonly typing?: {
     readonly toggle: () => void;
+    readonly end: () => void;
     readonly take: (send: (typed: string) => void) => void;
   };
 }
@@ -67,13 +68,18 @@ const ACTIONS: Record<
   LiveHotkeyAction,
   (parts: CallActions) => Promise<unknown> | void
 > = {
-  toggle_popup: (parts) => parts.popup.toggle(),
-  toggle_layer: ({ popup, broadcast, core }) => {
+  // Hiding the popup ends typing: keys would be caught with nothing to show for it.
+  toggle_popup: ({ popup, typing }) => {
+    if (popup.visible()) typing?.end();
+    popup.toggle();
+  },
+  toggle_layer: ({ popup, broadcast, core, typing }) => {
     if (!core.getState().session) return;
     const hidden = !popup.hidden();
+    if (hidden) typing?.end();
     popup.setHidden(hidden);
     broadcast.send({ type: "layer", hidden });
-    broadcast.minimize(hidden);
+    broadcast.minimize(hidden, core.getState().settings.popup.stealth);
   },
   toggle_pause: ({ core, broadcast }) => {
     const { session, settings, status } = core.getState();

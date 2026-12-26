@@ -24,9 +24,9 @@ export {
 } from "./meeting-window";
 export {
   catchKeys,
-  windowsKey,
   type CaughtKey,
   type KeyCatch,
   type KeyCatchOptions,
   type KeyHelper,
 } from "./key-catcher";
+export { helperKey, macKey, windowsKey } from "./key-ids";

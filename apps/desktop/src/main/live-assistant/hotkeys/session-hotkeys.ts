@@ -1,6 +1,6 @@
 import type { LiveHotkeyAction } from "@nestor/contracts";
 import type { HotkeyBinding } from "@nestor/live-assistant";
-import { windowsKey } from "@nestor/os-integration";
+import { helperKey } from "@nestor/os-integration";
 import { globalShortcut } from "electron";
 import { createCallKeys, type CallKeys } from "./call-keys";
 
@@ -37,29 +37,33 @@ function take(accelerator: string, pressed: () => void) {
 /** One press can arrive twice, from Windows and from the key helper. */
 const TWICE_MS = 300;
 
-export function createSessionHotkeys(
-  run: (action: LiveHotkeyAction) => void,
-): SessionHotkeys {
-  let registered: HotkeyBinding[] = [];
-  let inCall = false;
-  let heard: ((action: LiveHotkeyAction | null) => void) | undefined;
+/** One press can arrive from Windows and from the key helper: it counts once. */
+function onePress(to: (action: LiveHotkeyAction) => void) {
   let last = { action: "", from: "", at: 0 };
-  const pressed = (action: LiveHotkeyAction, from: string) => {
+  return (action: LiveHotkeyAction, from: string) => {
     const at = Date.now();
     if (last.action === action && last.from !== from && at - last.at < TWICE_MS)
       return;
     last = { action, from, at };
-    if (heard) heard(action);
-    else run(action);
+    to(action);
   };
-  // Windows gives a shortcut's press to Nestor but its release to the app in
-  // front, so the helper takes both and says which shortcut it was.
+}
+
+export function createSessionHotkeys(
+  run: (action: LiveHotkeyAction) => void,
+  tell: (message: string) => void,
+): SessionHotkeys {
+  let registered: HotkeyBinding[] = [];
+  let inCall = false;
+  let heard: ((action: LiveHotkeyAction | null) => void) | undefined;
+  const pressed = onePress((action) => (heard ? heard(action) : run(action)));
+  // Windows: the helper takes a shortcut's press and release, and says which.
+  const named = (id: string) =>
+    registered.find(({ accelerator }) => helperKey(accelerator) === id);
   const keys = createCallKeys((id) => {
-    const binding = registered.find(
-      ({ accelerator }) => windowsKey(accelerator) === id,
-    );
+    const binding = named(id);
     if (binding) pressed(binding.action, "helper");
-  });
+  }, tell);
   const accelerators = () => registered.map((one) => one.accelerator);
   const clear = () => {
     for (const { accelerator } of registered)

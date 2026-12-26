@@ -126,7 +126,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
       ),
     openWorkspace,
   });
-  const hotkeys = createSessionHotkeys((action) => void run(action));
+  const hotkeys = createSessionHotkeys((action) => void run(action), tell);
   const typing = createTypingMode(popup, tell, hotkeys.keys);
   const parts: HostParts = {
     broadcast,
@@ -182,7 +182,6 @@ export function onLiveAssistantCall(listener: () => void): void {
   callChanged = listener;
 }
 
-/** Says something in the windows of the running call. False when there is none. */
 /** Typing ends with the call, before its shortcuts go. */
 const endingTyping =
   (core: LiveAssistant, typing: { end: () => void }, arm: () => void) => () => {
@@ -190,6 +189,7 @@ const endingTyping =
     arm();
   };
 
+/** Says something in the windows of the running call. False when there is none. */
 export function tellLiveAssistantCall(message: string): boolean {
   if (!host?.core.getState().session) return false;
   host.broadcast.send({ type: "problem", message });

@@ -30,7 +30,8 @@ export interface PopupWindow {
   /** The answers beside the controls, where only those are on screen. */
   readonly reveal: () => void;
   /** To the window with the chat box, which comes into view for it. */
-  readonly tellChat: (event: LiveAssistantEvent) => void;
+  /** `reveal` false: only an open chat hears it, and nothing is shown for it. */
+  readonly tellChat: (event: LiveAssistantEvent, reveal?: boolean) => void;
   readonly toggle: () => void;
   readonly apply: (settings: PopupSettings) => void;
   readonly pin: (snapshot: LivePin) => void;
@@ -116,21 +117,23 @@ const pinsBeside = (
     return registry.open(pinBounds(beside, pinned, grouped), "pinned");
   });
 
-/** What a shortcut puts there is seen, like an answer. */
-function tellChat(
-  event: LiveAssistantEvent,
-  into: {
+/** What a shortcut puts there is seen, like an answer, also when the chat opens for it. */
+const tellChat =
+  (into: {
     show: () => void;
     toolbar: PopupToolbar;
     live: () => BrowserWindow | null;
-  },
-) {
-  into.show();
-  const live = into.live();
-  if (!live || live.isDestroyed()) return;
-  into.toolbar.reveal();
-  live.webContents.send(LIVE_ASSISTANT_CHANNELS.event, event);
-}
+  }) =>
+  (event: LiveAssistantEvent, reveal = true) => {
+    if (reveal) into.show();
+    const live = into.live();
+    if (!live || live.isDestroyed()) return;
+    if (reveal) into.toolbar.reveal();
+    const { webContents } = live;
+    const send = () => webContents.send(LIVE_ASSISTANT_CHANNELS.event, event);
+    if (webContents.isLoading()) webContents.once("did-finish-load", send);
+    else send();
+  };
 
 export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
@@ -175,7 +178,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       if (live) registry.want(true);
     },
     reveal: () => toolbar.reveal(),
-    tellChat: (event) => tellChat(event, { show, toolbar, live: () => live }),
+    tellChat: tellChat({ show, toolbar, live: () => live }),
     toggle() {
       if (registry.hidden()) return;
       if (registry.wanted()) {
