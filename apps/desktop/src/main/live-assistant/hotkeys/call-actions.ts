@@ -149,11 +149,15 @@ export function runningCall(
   };
 }
 
-/** What still works while a call ends: only how its windows are seen. */
+/**
+ * What still works while a call ends: how its windows are seen, and typing,
+ * so that its shortcut always stops it; the call's end stops it anyway.
+ */
 const WHILE_ENDING = new Set<LiveHotkeyAction>([
   "toggle_popup",
   "toggle_layer",
   "toggle_stealth",
+  "toggle_typing",
 ]);
 
 export async function runAction(
