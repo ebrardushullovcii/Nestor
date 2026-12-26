@@ -108,13 +108,15 @@ export function createTypingMode(
     show(true);
   }
   const listener: TypingListener = {
+    // Steps that waited for a paste are dropped if typing ended meanwhile.
     text: (typed) =>
       order.run(() => {
+        if (!on) return;
         idle.awake();
         text += typed;
         show(true);
       }),
-    key: (name) => order.run(() => key(name)),
+    key: (name) => order.run(() => on && key(name)),
     typing: (caught) => (caught ? show(true) : end()),
     // Some keys may have reached the meeting: better to stop than type on.
     lost: () => end(LOST),

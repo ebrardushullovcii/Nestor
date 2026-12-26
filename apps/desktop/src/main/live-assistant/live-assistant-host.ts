@@ -21,7 +21,7 @@ import { hideWorkspace } from "./window-protection";
 import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
 import { openWorkspace } from "./round-reminders";
 import { MeetingWindow } from "./meeting/meeting-window";
-import { captureWindow } from "./meeting/screen-capture";
+import { captureWindow, notAsking } from "./meeting/screen-capture";
 import { hotkeyArming } from "./hotkeys/arm-hotkeys";
 import { createTypingMode } from "./hotkeys/typing-mode";
 import {
@@ -88,7 +88,8 @@ function openCore(
       answer: buildAnswerRoute,
     },
     captureScreen: () => {
-      host?.access.asked();
+      // With the meeting in front macOS isn't asked, so it isn't marked asked.
+      if (!notAsking()) host?.access.asked();
       return capture();
     },
     online: () => net.isOnline(),

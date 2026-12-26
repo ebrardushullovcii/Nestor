@@ -45,9 +45,9 @@ export interface KeyCatchOptions {
 const STOP_MS = 31_000;
 
 /**
- * For a call: while typing, catches every key before any app gets them,
- * apart from modifiers and the system's. On Windows it also catches Nestor's
- * shortcuts for the whole call. It ends with Nestor too.
+ * For a call: catches Nestor's shortcuts before any app gets them, and while
+ * typing every key, apart from modifiers and the system's. It ends with
+ * Nestor too.
  */
 export function catchKeys(
   binary: string,

@@ -199,9 +199,10 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     pin: (snapshot) => pins.add(snapshot),
     readPins: (id) => pins.read(id),
     apply(next) {
-      if (next.stealth && !settings.stealth) toolbar.stealth();
-      settings = next;
-      registry.apply(next);
+      const begins = next.stealth && !settings.stealth;
+      registry.apply((settings = next));
+      // After the layer knows: a window closing now must not give focus back.
+      if (begins) toolbar.stealth();
     },
     endCall(closePins = true) {
       registry.want(false);

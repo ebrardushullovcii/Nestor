@@ -39,16 +39,19 @@ const ready = () =>
   process.platform === "darwin" &&
   systemPreferences.isTrustedAccessibilityClient(false);
 
+/** The helper runs all call, guarding Nestor's shortcuts, not only while typing. */
+const guarding = () => process.platform === "win32" || ready();
+
 /** A helper that stops by itself is started again this many times in a call. */
 const RESTARTS = 3;
 
-/** Windows' shortcuts are guarded all call: another helper takes over. */
+/** Where shortcuts are guarded all call (Windows, a Mac with Accessibility), another helper takes over. */
 function restarter(start: () => void, tell: (message: string) => void) {
   let count = 0;
   return {
     reset: () => (count = 0),
     after(message: string) {
-      if (process.platform !== "win32") return;
+      if (!guarding()) return;
       if (count >= RESTARTS)
         return tell(
           `Nestor's keyboard helper keeps stopping, so the page may see its shortcuts' letters. ${message}`,
@@ -97,7 +100,7 @@ export function createCallKeys(
     });
   }
   const again = restarter(() => {
-    if (wanted && !helper && process.platform === "win32") start(false);
+    if (wanted && !helper && guarding()) start(false);
   }, tell);
   const on: KeyCatch = {
     text: (text) => typist?.text(text),

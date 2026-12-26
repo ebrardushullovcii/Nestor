@@ -24,14 +24,21 @@ import { shortcutText } from "../settings/shortcut-labels";
 
 type Layout = NonNullable<LiveAssistantState["toolbar"]>;
 
-/** What the strip asked to show in here. The notes stay until closed; other panels go with the next command. */
-function usePanel(layout: Layout | undefined) {
+/**
+ * What the strip asked to show in here. The notes stay until closed; other
+ * panels go with the next command. Stealth closes them all: nothing in here
+ * can be clicked then, and the answers must show.
+ */
+function usePanel(layout: Layout | undefined, stealth: boolean) {
   const [open, setOpen] = useState<Layout["panel"]>();
   useEffect(
     () =>
       setOpen((now) => layout?.panel ?? (now === "notes" ? now : undefined)),
     [layout],
   );
+  useEffect(() => {
+    if (stealth) setOpen(undefined);
+  }, [stealth]);
   const close = useCallback(() => setOpen(undefined), []);
   return { open, close };
 }
@@ -44,7 +51,7 @@ function StealthNote({ shortcut }: { shortcut: string | null }) {
     <p className="shrink-0 text-xs text-foreground-soft">
       {shortcut
         ? `Stealth · ${shortcutText(shortcut)} turns it off`
-        : "Stealth · Nestor’s popup settings turn it off"}
+        : "Stealth · Settings › Popup in Nestor turns it off"}
     </p>
   );
 }
@@ -59,7 +66,10 @@ function CallPane(props: {
   problem: OwnProblem;
 }) {
   const { session, settings } = props;
-  const { open, close } = usePanel(props.layout);
+  const { open, close } = usePanel(
+    props.layout,
+    props.appearance === "stealth",
+  );
   const notes = open === "notes";
   const notice = useCallProblem(props.problem);
   return (

@@ -19,7 +19,7 @@ export interface SessionHotkeys {
   readonly test: (
     bindings: readonly HotkeyBinding[],
   ) => Promise<LiveHotkeyAction | null>;
-  /** Windows: the helper that also catches typed keys. */
+  /** The call's key helper, which also catches typed keys. */
   readonly keys: CallKeys;
 }
 

@@ -7,7 +7,7 @@ import {
   Minimize2,
 } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useRef, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import type {
   LiveAssistantState,
   LiveHotkeyAction,
@@ -121,6 +121,13 @@ function More({ strip, names, ...props }: Props & Shown) {
   const [open, setOpen] = useState(false);
   const chosen = useRef(false);
   const back = useBackToQuestion();
+  const stealth = appearance === "stealth";
+  // Nothing can be clicked in stealth: it closes, and focus stays where it is.
+  useEffect(() => {
+    if (!stealth || !open) return;
+    chosen.current = true;
+    setOpen(false);
+  }, [stealth, open]);
   const button = (
     <StripButton
       icon={Ellipsis}

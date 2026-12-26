@@ -3,8 +3,8 @@ import Carbon
 import CoreGraphics
 
 // Typing to Nestor without leaving the meeting. One helper runs for the rest
-// of a call once typing was first used; stdin lines "type" and "guard" switch
-// it. Nestor's own shortcuts (args) are caught all call, press and release,
+// of a call, from its start once Accessibility is allowed, else from the first
+// typing; stdin lines "type" and "guard" switch it. Nestor's own shortcuts (args) are caught all call, press and release,
 // before any app with the same shortcut gets them, and named on stdout. While
 // typing, other keys are caught too and their letters go out on stdout, one
 // JSON line each. Modifier keys and Command+Tab still reach the system. A click, another
@@ -31,7 +31,11 @@ private let toggle = args.count > 4 ? args[4] : ""
 private var held = Set<Int64>()
 /** Kept presses that were Nestor's shortcuts: their repeats count once. */
 private var shortcutsDown = Set<Int64>()
-private var tap: CFMachPort?
+/** First the HID level, ahead of apps that keep keys there (Raycast); then the
+ * session level, where keys typed by software (Hex) come in. */
+private var taps: [CFMachPort] = []
+/** Keys the HID tap let through, which the session tap sees again and leaves be. */
+private var passed: [UInt64] = []
 private var typing = false
 private var stopping = false
 /** An accent waiting for the letter it goes on. */
@@ -134,13 +138,34 @@ private func keyDown(_ event: CGEvent, _ code: Int64) -> Unmanaged<CGEvent>? {
     return nil
 }
 
-private let callback: CGEventTapCallBack = { _, type, event, _ in
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        // Keys may have reached an app meanwhile: typing stops and says so.
-        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-        setTyping(false, "lost")
+private func disabled(_ type: CGEventType) -> Bool {
+    guard type == .tapDisabledByTimeout || type == .tapDisabledByUserInput else { return false }
+    // Keys may have reached an app meanwhile: typing stops and says so.
+    for tap in taps where !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
+    setTyping(false, "lost")
+    return true
+}
+
+private let hidCallback: CGEventTapCallBack = { _, type, event, _ in
+    if disabled(type) { return Unmanaged.passUnretained(event) }
+    let result = handle(type, event)
+    if result != nil && (type == .keyDown || type == .keyUp) {
+        passed.append(event.timestamp)
+        if passed.count > 64 { passed.removeFirst() }
+    }
+    return result
+}
+
+private let sessionCallback: CGEventTapCallBack = { _, type, event, _ in
+    if disabled(type) { return Unmanaged.passUnretained(event) }
+    if let seen = passed.firstIndex(of: event.timestamp) {
+        passed.remove(at: seen)
         return Unmanaged.passUnretained(event)
     }
+    return handle(type, event)
+}
+
+private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
     if type == .flagsChanged { return Unmanaged.passUnretained(event) }
     if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
         setTyping(false, "left")
@@ -198,19 +223,23 @@ private func finish() {
 @main
 struct KeyCatcher {
     static func main() {
-        let kinds: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-        let mask = kinds.reduce(0) { $0 | (1 << $1.rawValue) }
-        guard let made = CGEvent.tapCreate(
-            tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
-            eventsOfInterest: CGEventMask(mask), callback: callback, userInfo: nil)
-        else {
-            FileHandle.standardError.write(Data("Allow Nestor under Privacy & Security → Accessibility.".utf8))
-            exit(77)
+        let mask = { (kinds: [CGEventType]) in CGEventMask(kinds.reduce(0) { $0 | (1 << $1.rawValue) }) }
+        let keys: [CGEventType] = [.keyDown, .keyUp]
+        for (place, kinds, callback) in [
+            (CGEventTapLocation.cghidEventTap, keys + [.flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown], hidCallback),
+            (CGEventTapLocation.cgSessionEventTap, keys, sessionCallback),
+        ] {
+            guard let made = CGEvent.tapCreate(
+                tap: place, place: .headInsertEventTap, options: .defaultTap,
+                eventsOfInterest: mask(kinds), callback: callback, userInfo: nil)
+            else {
+                FileHandle.standardError.write(Data("Allow Nestor under Privacy & Security → Accessibility.".utf8))
+                exit(77)
+            }
+            taps.append(made)
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, made, 0), .commonModes)
+            CGEvent.tapEnable(tap: made, enable: true)
         }
-        tap = made
-        let source = CFMachPortCreateRunLoopSource(nil, made, 0)
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-        CGEvent.tapEnable(tap: made, enable: true)
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil
         ) { _ in setTyping(false, "left") }
