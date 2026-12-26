@@ -11,7 +11,7 @@ import {
   type LiveDeveloperModel,
   type LiveDeveloperTool,
 } from "./developer";
-import { HotkeySettingsSchema } from "./hotkeys";
+import { LiveHotkeySettingsSchema } from "./hotkeys";
 import { LiveKeepPicturesSchema } from "./pictures";
 
 export { LiveHotkeyActionSchema, type LiveHotkeyAction } from "./hotkeys";
@@ -226,7 +226,7 @@ export const LiveAssistantSettingsSchema = z.object({
   capture: CaptureSettingsSchema.default({}),
   answer: AnswerSettingsSchema.default({}),
   questions: z.preprocess(oneAnswerMode, QuestionSettingsSchema).default({}),
-  hotkeys: HotkeySettingsSchema.default({}),
+  hotkeys: LiveHotkeySettingsSchema.default({}),
   popup: PopupSettingsSchema.default({}),
 });
 export type LiveAssistantSettings = z.infer<typeof LiveAssistantSettingsSchema>;
@@ -246,7 +246,7 @@ export const LiveAssistantSettingsPatchSchema = z
     capture: CaptureSettingsSchema.partial(),
     answer: AnswerSettingsSchema.partial(),
     questions: QuestionSettingsSchema.partial(),
-    hotkeys: HotkeySettingsSchema.partial(),
+    hotkeys: LiveHotkeySettingsSchema.partial(),
     popup: PopupSettingsSchema.partial(),
   })
   .partial();

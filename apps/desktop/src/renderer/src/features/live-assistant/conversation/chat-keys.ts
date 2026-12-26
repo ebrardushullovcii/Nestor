@@ -2,7 +2,7 @@ import type { LiveChatKey } from "@nestor/contracts";
 import { useEffect, useRef } from "react";
 import { useLiveValue } from "../state/live-store";
 
-export interface ChatKey {
+interface ChatKey {
   readonly key: LiveChatKey;
   readonly text?: string;
 }

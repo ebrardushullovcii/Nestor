@@ -25,7 +25,7 @@ export type LiveHotkeyAction = z.infer<typeof LiveHotkeyActionSchema>;
 /** An Electron accelerator such as `Alt+Shift+A`, or null for no hotkey. */
 const AcceleratorSchema = z.string().trim().min(1).max(64).nullable();
 
-export const HotkeySettingsSchema = z.object({
+export const LiveHotkeySettingsSchema = z.object({
   answer_now: AcceleratorSchema.default("Alt+Shift+A"),
   screenshot_and_answer: AcceleratorSchema.default("Alt+Shift+S"),
   toggle_pause: AcceleratorSchema.default("Alt+Shift+P"),
