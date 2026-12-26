@@ -1,4 +1,4 @@
-import { GripHorizontal, MousePointerClick } from "lucide-react";
+import { GripHorizontal } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 import type { LiveAssistantState } from "@nestor/contracts";
 import { CallDot } from "../session/call-dot";
@@ -6,12 +6,7 @@ import { isAsked } from "../conversation/shown-turns";
 import { callLook, callStatus } from "../session/hearing";
 import { useLiveValue } from "../state/live-store";
 import { cn } from "@renderer/lib/utils";
-import {
-  dragRegion,
-  popupCommand,
-  popupSend,
-  toolbarVariants,
-} from "./popup-view";
+import { dragRegion, popupCommand, toolbarVariants } from "./popup-view";
 
 /** Moves the detached strip. */
 function ToolbarGrip() {
@@ -98,31 +93,6 @@ export function StripColumn(props: {
       {floating ? <ToolbarGrip /> : null}
       {collapsed ? <StripStatus /> : null}
       {props.children}
-    </aside>
-  );
-}
-
-/** All that is left to press while clicks go through to the meeting. */
-export function RestoreToolbar() {
-  return (
-    <aside
-      className={cn(
-        toolbarVariants({ layout: "floating" }),
-        "items-stretch px-1",
-      )}
-    >
-      <ToolbarGrip />
-      <button
-        type="button"
-        aria-label="Stop clicking through to the meeting"
-        className="focus-ring flex flex-1 flex-col items-center justify-center gap-3 rounded-(--radius-button) bg-primary-fill text-primary-fill-foreground hover:bg-(--primary-fill-hover)"
-        onClick={() => popupSend("restore")}
-      >
-        <span className={UPWARDS + " text-sm font-semibold"}>
-          Stop clicking through
-        </span>
-        <MousePointerClick className="size-4.5" />
-      </button>
     </aside>
   );
 }

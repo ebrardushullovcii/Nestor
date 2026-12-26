@@ -1,7 +1,7 @@
 import {
   BriefcaseBusiness,
   EyeOff,
-  MousePointerClick,
+  Ghost,
   SlidersHorizontal,
 } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -17,7 +17,7 @@ interface Item extends PopupAction {
 
 /** What a call needs. How the popup stands is in its settings; what was changed there is put back here too. */
 function items(props: MenuProps): Item[] {
-  const { collapsed, run, shortcut } = props;
+  const { run, shortcut } = props;
   return [
     {
       label: "Job notes",
@@ -25,16 +25,12 @@ function items(props: MenuProps): Item[] {
       run: () => popupCommand("notes"),
     },
     ...arrangement(props).filter(({ undo }) => undo),
-    // With the answers hidden there is nothing to click through.
-    ...(collapsed
-      ? []
-      : [
-          {
-            label: "Click through to the meeting",
-            Icon: MousePointerClick,
-            run: () => popupCommand("click-through"),
-          },
-        ]),
+    {
+      label: "Turn on stealth",
+      Icon: Ghost,
+      run: () => run("toggle_stealth"),
+      shortcut: shortcut("toggle_stealth"),
+    },
     {
       label: "Hide everything",
       Icon: EyeOff,

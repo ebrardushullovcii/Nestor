@@ -9,15 +9,10 @@ import type { BrowserWindow } from "electron";
 import { resizePopup } from "./popup-resize";
 
 type Settings = LiveAssistantSettings["popup"];
-interface Appearance {
-  /** Someone chose "Dim for now". Working in one window never dims the others. */
-  dim: boolean;
-  controls: number | null;
-}
 
-function viewFor(id: number, state: Appearance): LivePopupView {
-  if (state.controls === id) return "click-through";
-  return state.dim || state.controls !== null ? "dimmed" : "normal";
+function viewFor(settings: Settings, dim: boolean): LivePopupView {
+  if (settings.stealth) return "stealth";
+  return dim ? "dimmed" : "normal";
 }
 
 /** Dimmed, in percent. */
@@ -42,18 +37,22 @@ function solidWindows() {
   };
 }
 
-/** Appearance is transient. Pinned windows receive only their own display state. */
+/**
+ * Appearance is transient. Pinned windows receive only their own display state.
+ * In stealth no window takes a click, the mouse or focus: the meeting's page
+ * under them can't tell they are there.
+ */
 export function createPopupLayer(settings: Settings) {
   const windows = new Map<number, BrowserWindow>();
   const ignored = new WeakSet<BrowserWindow>();
   const solid = solidWindows();
-  const state: Appearance = { dim: false, controls: null };
+  /** Someone chose "Dim for now". Working in one window never dims the others. */
+  let dim = false;
 
   function paint(window: BrowserWindow) {
     if (window.isDestroyed()) return;
-    const id = window.webContents.id;
-    const view = viewFor(id, state);
-    const through = state.controls !== null && state.controls !== id;
+    const view = viewFor(settings, dim);
+    const through = settings.stealth;
     if (ignored.has(window) !== through) {
       window.setIgnoreMouseEvents(through);
       window.setFocusable(!through);
@@ -64,10 +63,9 @@ export function createPopupLayer(settings: Settings) {
     const look: LivePopupLook = { view, textSize: settings.textSize };
     window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, look);
   }
-  function select(dim: boolean, controls: number | null = null) {
-    if (state.dim === dim && state.controls === controls) return;
-    state.dim = dim;
-    state.controls = controls;
+  function select(next: boolean) {
+    if (dim === next) return;
+    dim = next;
     windows.forEach(paint);
   }
   return {
@@ -78,20 +76,17 @@ export function createPopupLayer(settings: Settings) {
       windows.set(id, window);
       window.once("closed", () => {
         windows.delete(id);
-        if (state.controls === id || !windows.size) select(false);
+        if (!windows.size) select(false);
       });
       window.once("ready-to-show", () => paint(window));
     },
     apply(next: Settings) {
       const changed =
         settings.opacity !== next.opacity ||
-        settings.textSize !== next.textSize;
+        settings.textSize !== next.textSize ||
+        settings.stealth !== next.stealth;
       settings = next;
       if (changed) windows.forEach(paint);
-    },
-    clickThrough(controls: BrowserWindow) {
-      if (!controls.isDestroyed() && controls.isVisible())
-        select(false, controls.webContents.id);
     },
     reset: () => select(false),
     command(
@@ -113,7 +108,7 @@ export function createPopupLayer(settings: Settings) {
         return paint(window);
       }
       if (command === "restore") return select(false);
-      if (state.controls !== null || !window.isVisible()) return;
+      if (settings.stealth || !window.isVisible()) return;
       if (typeof command === "object")
         return resizePopup(window, command.resize);
       select(true);

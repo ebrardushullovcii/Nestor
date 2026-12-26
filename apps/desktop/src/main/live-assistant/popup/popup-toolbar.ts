@@ -6,7 +6,6 @@ import {
 import { screen, type BrowserWindow } from "electron";
 import { besideBounds } from "./popup-bounds";
 import type { createRegistry } from "./popup-registry";
-import { createRecoveryControl } from "./recovery-control";
 import { createSettingsWindow } from "./settings-window";
 import { stripMenu, STRIP } from "./strip-menu";
 
@@ -31,16 +30,14 @@ type Registry = ReturnType<typeof createRegistry>;
 export class PopupToolbar {
   private controls: BrowserWindow | null = null;
   private collapsed = false;
-  /** Taken out of the popup for as long as that is hidden or clicked through. */
+  /** Taken out of the popup for as long as that is hidden. */
   private lent = false;
-  private readonly recovery: ReturnType<typeof createRecoveryControl>;
   private readonly menu = stripMenu(() => this.controls);
   private readonly settings: ReturnType<typeof createSettingsWindow>;
   constructor(
     private readonly registry: Registry,
     private readonly chat: () => BrowserWindow | null,
   ) {
-    this.recovery = createRecoveryControl(registry);
     this.settings = createSettingsWindow(registry, {
       anchor: () => this.window(),
       clear: () => this.controls,
@@ -78,7 +75,6 @@ export class PopupToolbar {
     this.settings.close();
     const window = this.registry.open(beside(live), "toolbar");
     this.controls = window;
-    this.recovery.watch(window);
     window.on("blur", () => {
       if (this.menu.close()) this.publish();
     });
@@ -108,25 +104,21 @@ export class PopupToolbar {
   closeSettings() {
     this.settings.close();
   }
+  /** Stealth began: nothing can be clicked, so nothing stays open to click. */
+  stealth() {
+    this.settings.close();
+    if (this.menu.close()) this.publish();
+  }
   restore() {
-    this.recovery.cancel();
     if (this.lent && !this.collapsed) this.dock();
   }
   read(id: number) {
-    if (this.controls?.webContents.id === id) this.recovery.read(this.controls);
     if (this.owns(id)) this.publish();
   }
   reveal() {
     if (!this.collapsed) return;
     if (this.lent) return this.dock();
     this.collapsed = false;
-    this.publish();
-  }
-  private clickThrough(live: BrowserWindow) {
-    if (!live.isVisible()) return;
-    this.settings.close();
-    if (!this.controls) this.lent = true;
-    this.recovery.request(this.detach(live));
     this.publish();
   }
   command(id: number, action: Command) {
@@ -141,11 +133,9 @@ export class PopupToolbar {
       return this.publish();
     }
     this.menu.close();
-    if (action === "click-through") return this.clickThrough(live);
     this.arrange(live, action);
   }
   private arrange(live: BrowserWindow, action: Command) {
-    this.recovery.cancel();
     if (action === "dock") return this.dock();
     if (action === "expand") return this.reveal();
     // Inside the popup only when neither side has room for its own window.

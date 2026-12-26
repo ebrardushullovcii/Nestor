@@ -56,6 +56,12 @@ export function PopupSettings({
         }
       />
       <ToggleSetting
+        label="Stealth"
+        hint="The meeting’s page can’t tell Nestor is there: clicks and the mouse go through the popup, and it never takes the keyboard. Use the shortcuts, also to turn this off."
+        checked={popup.stealth}
+        onChange={(stealth) => save({ popup: { stealth } })}
+      />
+      <ToggleSetting
         label="Show the popup when a call starts"
         checked={popup.showOnStart}
         onChange={(showOnStart) => save({ popup: { showOnStart } })}

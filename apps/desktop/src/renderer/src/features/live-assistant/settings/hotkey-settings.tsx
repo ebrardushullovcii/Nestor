@@ -21,6 +21,11 @@ export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
   toggle_popup: "Show or hide only the popup",
   send_suggestion: "Answer the waiting question",
   dismiss_suggestion: "Dismiss the waiting question",
+  toggle_stealth: "Stealth on or off",
+  add_screenshot: "Add a screenshot to the chat",
+  send_chat: "Send the chat, or answer what they said",
+  scroll_up: "Scroll the answers up",
+  scroll_down: "Scroll the answers down",
 };
 /** One field per action; empty turns the hotkey off. */
 export function HotkeySettings(props: {

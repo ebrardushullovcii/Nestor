@@ -20,6 +20,7 @@ import { PopupToolbar } from "./popup-toolbar";
 import { popupCommand, watchPopupProblem } from "./popup-view";
 import { SettingsPanel } from "./settings-panel";
 import { usePopupView } from "./use-popup-view";
+import { shortcutText } from "../settings/shortcut-labels";
 
 type Layout = NonNullable<LiveAssistantState["toolbar"]>;
 
@@ -36,6 +37,17 @@ function usePanel(layout: Layout | undefined) {
 }
 
 const closeSettings = () => popupCommand("settings");
+
+/** Nothing here can be clicked now, so it says how to get out. */
+function StealthNote({ shortcut }: { shortcut: string | null }) {
+  return (
+    <p className="shrink-0 text-xs text-foreground-soft">
+      {shortcut
+        ? `Stealth · ${shortcutText(shortcut)} turns it off`
+        : "Stealth · Nestor’s popup settings turn it off"}
+    </p>
+  );
+}
 
 /** The call: its name and status, the conversation, and whatever was opened over it. */
 function CallPane(props: {
@@ -58,6 +70,9 @@ function CallPane(props: {
       <PopupHeader
         names={[session.job?.company ?? "", session.title].filter(Boolean)}
       />
+      {props.appearance === "stealth" ? (
+        <StealthNote shortcut={settings.hotkeys.toggle_stealth} />
+      ) : null}
       {props.ending ? (
         <LoadingNote className="shrink-0 text-xs text-foreground-soft">
           {ENDING_NOTE}

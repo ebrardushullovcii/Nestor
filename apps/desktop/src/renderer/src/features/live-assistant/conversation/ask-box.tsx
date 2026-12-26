@@ -30,6 +30,9 @@ import {
   InputGroupTextarea,
 } from "@renderer/components/ui/input-group";
 import { failureText, useFailure } from "../shell/attempt";
+import { useChatKey } from "./chat-keys";
+
+const SEND = ["send"] as const;
 
 /** Copied text can bring a picture of itself, from Word or Excel. The words are meant then. */
 const isText = ({ types }: DataTransfer) =>
@@ -86,6 +89,12 @@ function useQuestion() {
       }
     });
   };
+  // The send shortcut, from the meeting: with nothing here, what was just said is answered.
+  useChatKey(SEND, () => {
+    if (!empty) return submit();
+    if (!reading)
+      run(() => window.nestor.liveAssistant.runAction("answer_now"));
+  });
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) submit(event);
   };

@@ -1,9 +1,11 @@
-import type {
-  LiveAssistantSettings,
-  LivePin,
-  LivePinGroup,
-  LivePopupCommand,
-  LiveOpenTarget,
+import {
+  LIVE_ASSISTANT_CHANNELS,
+  type LiveAssistantEvent,
+  type LiveAssistantSettings,
+  type LivePin,
+  type LivePinGroup,
+  type LivePopupCommand,
+  type LiveOpenTarget,
 } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle, WebContents } from "electron";
 import { createRegistry } from "./popup-registry";
@@ -27,6 +29,8 @@ export interface PopupWindow {
   readonly comeBack: () => void;
   /** The answers beside the controls, where only those are on screen. */
   readonly reveal: () => void;
+  /** To the window with the chat box, which comes into view for it. */
+  readonly tellChat: (event: LiveAssistantEvent) => void;
   readonly toggle: () => void;
   readonly apply: (settings: PopupSettings) => void;
   readonly pin: (snapshot: LivePin) => void;
@@ -112,6 +116,22 @@ const pinsBeside = (
     return registry.open(pinBounds(beside, pinned, grouped), "pinned");
   });
 
+/** What a shortcut puts there is seen, like an answer. */
+function tellChat(
+  event: LiveAssistantEvent,
+  into: {
+    show: () => void;
+    toolbar: PopupToolbar;
+    live: () => BrowserWindow | null;
+  },
+) {
+  into.show();
+  const live = into.live();
+  if (!live || live.isDestroyed()) return;
+  into.toolbar.reveal();
+  live.webContents.send(LIVE_ASSISTANT_CHANNELS.event, event);
+}
+
 export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   let live: BrowserWindow | null = null;
@@ -155,6 +175,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       if (live) registry.want(true);
     },
     reveal: () => toolbar.reveal(),
+    tellChat: (event) => tellChat(event, { show, toolbar, live: () => live }),
     toggle() {
       if (registry.hidden()) return;
       if (registry.wanted()) {
@@ -175,6 +196,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     pin: (snapshot) => pins.add(snapshot),
     readPins: (id) => pins.read(id),
     apply(next) {
+      if (next.stealth && !settings.stealth) toolbar.stealth();
       settings = next;
       registry.apply(next);
     },

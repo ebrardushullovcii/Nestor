@@ -61,7 +61,6 @@ export const LivePopupCommandSchema = z.union([
   }),
   z.strictObject({
     toolbar: z.enum([
-      "click-through",
       "detach",
       "dock",
       "collapse",
@@ -81,7 +80,7 @@ export const LivePopupCommandSchema = z.union([
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);
 export type LivePopupCommand = z.infer<typeof LivePopupCommandSchema>;
-export type LivePopupView = "normal" | "dimmed" | "click-through";
+export type LivePopupView = "normal" | "dimmed" | "stealth";
 /** How a popup window is to look now. A pinned note learns nothing else of the settings. */
 export interface LivePopupLook {
   readonly view: LivePopupView;

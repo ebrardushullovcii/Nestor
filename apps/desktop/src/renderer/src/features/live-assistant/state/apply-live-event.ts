@@ -2,6 +2,7 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
+  type LiveChatKey,
   type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
@@ -21,6 +22,8 @@ export interface LiveViewState extends LiveAssistantState {
   readonly problem: CallProblem | null;
   /** The last picture added to this window's chat box; a new object each time. */
   readonly draftImage?: LiveImageInput;
+  /** The last chat shortcut pressed for this window; a new object each time. */
+  readonly chatKey?: { readonly key: LiveChatKey };
   readonly captionSpeaker?: string | null | undefined;
   readonly captions: Partial<Record<LiveSpeaker, string>>;
   /** Bumps when the list of past calls changed. */
@@ -113,6 +116,7 @@ const HANDLERS: Handlers = {
   }),
   problem: (state, event) => ({ ...state, problem: toProblem(event) }),
   "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
+  "chat-key": (state, { key }) => ({ ...state, chatKey: { key } }),
   layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
   ending: (state, event) => ({ ...state, ending: event.ending }),
   "speech-model": (state, event) => ({

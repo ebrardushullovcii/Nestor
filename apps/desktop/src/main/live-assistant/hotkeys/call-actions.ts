@@ -3,7 +3,12 @@ import type {
   LiveHotkeyAction,
   LiveSoundState,
 } from "@nestor/contracts";
-import { NothingHeard, type LiveAssistant } from "@nestor/live-assistant";
+import {
+  NothingHeard,
+  sightProblem,
+  type LiveAssistant,
+} from "@nestor/live-assistant";
+import { captureScreen } from "../meeting/screen-capture";
 import type { EventBroadcast } from "../event-broadcast";
 import type { PopupWindow } from "../popup/popup-window";
 import { finishApplication } from "../transcription/application-audio";
@@ -13,6 +18,20 @@ interface CallActions {
   readonly core: LiveAssistant;
   readonly broadcast: EventBroadcast;
   readonly popup: PopupWindow;
+  /** This computer was asked for a picture of the screen. */
+  readonly asked?: () => void;
+}
+
+/** A picture into the popup's chat box, not sent yet. More can follow. */
+async function addScreenshot({ popup, asked }: CallActions) {
+  popup.tellChat({ type: "problem", message: null });
+  try {
+    asked?.();
+    const image = await captureScreen(popup.bounds());
+    popup.tellChat({ type: "draft-image", image });
+  } catch (error) {
+    popup.tellChat({ type: "problem", ...sightProblem(error), question: "" });
+  }
 }
 
 /** What was heard until the press is still written down. */
@@ -55,6 +74,14 @@ const ACTIONS: Record<
   send_suggestion: (parts) => parts.core.sendSuggestion(),
   dismiss_suggestion: (parts) => parts.core.dismissSuggestion(),
   screenshot_and_answer: (parts) => parts.core.screenshotAndAnswer(""),
+  toggle_stealth: ({ core }) => {
+    const { stealth } = core.getState().settings.popup;
+    core.updateSettings({ popup: { stealth: !stealth } });
+  },
+  add_screenshot: addScreenshot,
+  send_chat: ({ popup }) => popup.tellChat({ type: "chat-key", key: "send" }),
+  scroll_up: ({ popup }) => popup.tellChat({ type: "chat-key", key: "up" }),
+  scroll_down: ({ popup }) => popup.tellChat({ type: "chat-key", key: "down" }),
 };
 
 const WORST_FIRST: readonly LiveSoundState[] = [
@@ -95,11 +122,18 @@ export function runningCall(
   };
 }
 
+/** What still works while a call ends: only how its windows are seen. */
+const WHILE_ENDING = new Set<LiveHotkeyAction>([
+  "toggle_popup",
+  "toggle_layer",
+  "toggle_stealth",
+]);
+
 export async function runAction(
   parts: CallActions,
   action: LiveHotkeyAction,
 ): Promise<void> {
-  if (parts.ending() && action !== "toggle_popup" && action !== "toggle_layer")
+  if (parts.ending() && !WHILE_ENDING.has(action))
     throw new Error("The call is ending.");
   await ACTIONS[action](parts);
 }

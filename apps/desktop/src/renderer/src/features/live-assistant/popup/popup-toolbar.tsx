@@ -30,7 +30,7 @@ import {
   answerNowLeadsAlone,
 } from "../conversation/shown-turns";
 import { useLiveValue } from "../state/live-store";
-import { RestoreToolbar, StripColumn } from "./strip-window";
+import { StripColumn } from "./strip-window";
 import { StripButton } from "./strip-button";
 import { popupAttempt, popupCommand } from "./popup-view";
 
@@ -175,7 +175,6 @@ export function PopupToolbar(props: Props) {
   const { floating, appearance, view } = props;
   const menu = floating ? props.layout?.menu : undefined;
   const strip = useStrip(props);
-  if (floating && appearance === "click-through") return <RestoreToolbar />;
   const names = floating ? (props.layout?.names ?? "none") : undefined;
   const shown: Shown = { strip, names };
   return (

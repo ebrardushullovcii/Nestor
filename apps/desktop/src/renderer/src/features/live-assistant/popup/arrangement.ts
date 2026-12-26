@@ -58,7 +58,7 @@ export function arrangement(now: Arranged): Arrangement[] {
         },
     // Alone, the controls are on their own already; showing the answers puts them back.
     ...(now.collapsed ? [] : [controls(now.detached)]),
-    now.appearance === "normal"
+    now.appearance !== "dimmed"
       ? {
           label: "Dim for now",
           Icon: Contrast,

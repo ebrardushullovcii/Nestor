@@ -25,6 +25,11 @@ import { useShownTurns } from "./shown-turns";
 import { QuestionRail } from "./question-rail";
 import { CallNotices } from "./call-notices";
 import { useWaiting, WaitingQuestions } from "./waiting-questions";
+import { useChatKey } from "./chat-keys";
+
+const SCROLL = ["up", "down"] as const;
+/** Of the pane, so the last lines before a step are still there after it. */
+const STEP = 0.8;
 
 const Message = memo(TurnCard);
 const Composer = memo(AskBox);
@@ -52,6 +57,13 @@ function AnswerList(props: {
   const keeps = (id: string) => ownIsRead(turns.find((turn) => turn.id === id));
   const below = useFollowNewest(list, newest, {
     ...{ pressed, own, keeps },
+  });
+  // The scroll shortcuts, from the meeting, where the mouse can't reach the pane.
+  useChatKey(SCROLL, (key) => {
+    const pane = list.current;
+    if (!pane) return;
+    const top = (key === "up" ? -STEP : STEP) * pane.clientHeight;
+    pane.scrollBy({ top, behavior: "smooth" });
   });
   return (
     <MessageScrollerProvider>

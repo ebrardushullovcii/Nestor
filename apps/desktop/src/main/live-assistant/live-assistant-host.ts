@@ -135,6 +135,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   };
   const calls = {
     ...parts,
+    asked: () => host?.access.asked(),
     ...followCore(parts, (ending) => {
       broadcast.send({ type: "ending", ending });
       callChanged();
