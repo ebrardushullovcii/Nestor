@@ -1,3 +1,4 @@
+import { LIVE_QUESTION_LIMIT } from "@nestor/contracts";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { useLiveValue } from "../state/live-store";
 
@@ -19,7 +20,7 @@ export function MeetingMessages({
         {messages.map(({ text, author }, index) => {
           const message = author ? author + " — " + text : text;
           const value = [draft, message].filter(Boolean).join("\n");
-          const full = value.length > 16000;
+          const full = value.length > LIVE_QUESTION_LIMIT;
           return (
             <HintTip
               key={index}

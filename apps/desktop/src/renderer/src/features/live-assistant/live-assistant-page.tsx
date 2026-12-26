@@ -7,13 +7,12 @@ import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { DialogGround } from "@renderer/components/ui/dialog";
 import { TooltipProvider } from "@renderer/components/ui/tooltip";
 import { ThemeProvider } from "@renderer/app/theme-provider";
-import { readStoredAppearanceTheme } from "@renderer/lib/theme";
 import { useEnterMotion } from "@renderer/lib/motion";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { ReactNode, RefObject } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
 import { callStatus } from "./session/hearing";
-import type { LiveSettingsSection } from "@nestor/contracts";
+import type { AppearanceTheme, LiveSettingsSection } from "@nestor/contracts";
 import { useNavigate } from "react-router-dom";
 import { OpenSettings, type SettingsPage } from "./settings/open-settings";
 import { useCallCapture } from "./transcription/use-call-capture";
@@ -143,7 +142,9 @@ function useWorkspaceView() {
   };
 }
 
-export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
+type PageProps = { jobSettings: ReactNode; appearance: AppearanceTheme };
+
+export function LiveAssistantPage({ jobSettings, appearance }: PageProps) {
   const { workspace, view, problem } = useWorkspaceView();
   const [shortcuts, setShortcuts] = useState(false);
   const { tab, select, nav } = workspace;
@@ -152,7 +153,6 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
     899,
   );
   const [platform] = useState(desktopPlatform);
-  const [appearance] = useState(readStoredAppearanceTheme);
   const mainRef = useRef<HTMLElement>(null);
   const openShortcuts = useCallback(() => setShortcuts(true), []);
   const closeShortcuts = useCallback(() => setShortcuts(false), []);
@@ -160,7 +160,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   useKeyboardStays(mainRef, tab);
   useAppTitle();
   return (
-    <ThemeProvider preference={appearance ?? "system"}>
+    <ThemeProvider preference={appearance}>
       <DialogGround value="dim">
         {/* As in the popup: a hint never keeps a press from what it covers. */}
         <TooltipProvider disableHoverableContent>

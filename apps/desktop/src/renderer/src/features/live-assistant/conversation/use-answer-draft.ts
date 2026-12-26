@@ -1,3 +1,4 @@
+import { LIVE_QUESTION_LIMIT } from "@nestor/contracts";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLiveValue } from "../state/live-store";
 
@@ -19,6 +20,8 @@ export function useAnswerDraft() {
     show(text);
     if (!sessionId) return;
     const next = ++sequence.current;
+    // Keep the entire draft locally until it fits. Ignore older sync echoes.
+    if (text.length > LIVE_QUESTION_LIMIT) return;
     void window.nestor.liveAssistant
       .updateDraft({ sessionId, text, source, sequence: next })
       .catch(() => {

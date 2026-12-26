@@ -47,12 +47,20 @@ function inOrder() {
       if (waiting) waiting.push(step);
       else step();
     },
-    async after(work: Promise<void>) {
-      waiting ??= [];
-      await work;
-      const steps = waiting;
+    cancel() {
+      const pending = !!waiting;
       waiting = undefined;
-      for (const step of steps) step();
+      return pending;
+    },
+    async paste(append: (text: string) => void) {
+      const steps: (() => void)[] = [];
+      waiting = steps;
+      const pasted = await clipboard.readText().catch(() => "");
+      // A click can end typing and a new turn can start before the read returns.
+      if (waiting !== steps) return;
+      waiting = undefined;
+      if (pasted) append(pasted);
+      for (const step of steps) this.run(step);
     },
   };
 }
@@ -85,18 +93,21 @@ export function createTypingMode(
     keys.type(undefined);
     show(false);
     text = "";
+    const canceled = order.cancel();
     if (why) tell(why);
+    else if (canceled)
+      tell("Typing stopped before the paste finished. Paste again.");
   }
-  async function paste() {
-    const pasted = await clipboard.readText().catch(() => "");
-    if (!on || !pasted) return;
-    text += pasted;
+  function append(typed: string) {
+    if (!on) return;
+    idle.awake();
+    text += typed;
     show(true);
   }
   function key(name: CaughtKey) {
     if (name === "escape") return end();
     idle.awake();
-    if (name === "paste") return void order.after(paste());
+    if (name === "paste") return void order.paste(append);
     if (name === "enter") {
       // The helper stopped typing already. An Enter with nothing typed sends nothing.
       if (text.trim()) popup.tellChat({ type: "chat-key", key: "send", text });
@@ -109,13 +120,7 @@ export function createTypingMode(
   }
   const listener: TypingListener = {
     // Steps that waited for a paste are dropped if typing ended meanwhile.
-    text: (typed) =>
-      order.run(() => {
-        if (!on) return;
-        idle.awake();
-        text += typed;
-        show(true);
-      }),
+    text: (typed) => order.run(() => append(typed)),
     key: (name) => order.run(() => on && key(name)),
     typing: (caught) => (caught ? show(true) : end()),
     // Some keys may have reached the meeting: better to stop than type on.
@@ -141,12 +146,14 @@ export function createTypingMode(
     end: () => end(),
     /** Hands the words typed and not sent yet to a send or request, which takes them along. */
     take(send: (typed: string) => void) {
-      const typed = text;
-      text = "";
-      send(typed);
-      if (!on) return;
-      idle.awake();
-      show(true);
+      order.run(() => {
+        const typed = text;
+        text = "";
+        send(typed);
+        if (!on) return;
+        idle.awake();
+        show(true);
+      });
     },
   };
 }

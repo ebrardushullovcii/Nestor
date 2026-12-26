@@ -47,10 +47,16 @@ export function shownQuestion(draft: {
     : draft.question;
 }
 
-export function TypingNote({ on }: { on: boolean }) {
+export function TypingNote({
+  on,
+  overLimit,
+}: {
+  on: boolean;
+  overLimit: boolean;
+}) {
   return on ? (
     <p role="status" className="text-xs text-foreground-soft">
-      Typing to Nestor · Enter sends · Esc stops
+      Typing to Nestor · {overLimit ? "" : "Enter sends · "}Esc stops
     </p>
   ) : null;
 }

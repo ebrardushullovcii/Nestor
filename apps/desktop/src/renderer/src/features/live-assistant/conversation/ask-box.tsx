@@ -1,3 +1,4 @@
+import { LIVE_QUESTION_LIMIT } from "@nestor/contracts";
 import { AttachedSummary } from "./attached-summary";
 import { MeetingMessages } from "./meeting-messages";
 import {
@@ -72,7 +73,8 @@ function useQuestion() {
     const asked = withAdded(question, added);
     if (!asked.trim() && attached.length === 0) return;
     // What can't go yet stays, as typed words do.
-    if (reading || !ready) return setQuestion(asked);
+    if (reading || !ready || asked.length > LIVE_QUESTION_LIMIT)
+      return setQuestion(asked);
     const input = {
       question: asked,
       images: attached.filter(isImage).map((one) => one.input),
@@ -135,9 +137,27 @@ function placeholder(attached: readonly Attached[]) {
     : "Ask about the file";
 }
 
+function DraftError({ message }: { message: string | null }) {
+  return message ? (
+    <p
+      role="alert"
+      className="max-h-12 overflow-y-auto text-xs text-destructive"
+    >
+      {message}
+    </p>
+  ) : null;
+}
+
 export function AskBox() {
   const draft = useQuestion();
-  const { attached, error, blocked, submit } = draft;
+  const { attached, blocked, submit } = draft;
+  const shown = shownQuestion(draft);
+  const excess = shown.length - LIVE_QUESTION_LIMIT;
+  const limitError =
+    excess > 0
+      ? `Remove ${excess.toLocaleString()} ${excess === 1 ? "character" : "characters"} to send (limit ${LIVE_QUESTION_LIMIT.toLocaleString()}).`
+      : null;
+  const error = limitError || draft.error;
   const form = useRef<HTMLFormElement>(null);
   const over = useFileDrop(form, (files) => {
     draft.attach(files);
@@ -160,16 +180,9 @@ export function AskBox() {
     >
       <MeetingMessages draft={draft.question} edit={draft.setQuestion} />
       <AttachedRow attached={attached} onRemove={remove} />
-      {error ? (
-        <p
-          role="alert"
-          className="max-h-12 overflow-y-auto text-xs text-destructive"
-        >
-          {error}
-        </p>
-      ) : null}
+      <DraftError message={error} />
       <SkippedQuestion run={draft.run} />
-      <TypingNote on={!!draft.typing} />
+      <TypingNote on={!!draft.typing} overLimit={!!limitError} />
       <InputGroup size="composer" className="relative">
         {over ? (
           <div
@@ -186,7 +199,7 @@ export function AskBox() {
           ref={draft.field}
           aria-label="Question"
           data-ask
-          maxLength={16000}
+          aria-invalid={!!limitError}
           rows={1}
           // As near to the button before it as a word to its icon, at every text size.
           className="reading-text placeholder:truncate ml-[-0.25rem] self-center pl-0! max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-tight:max-h-18 popup-short:max-h-13!"
@@ -198,14 +211,14 @@ export function AskBox() {
           }
           // The keys go to the words from the meeting until typing stops.
           readOnly={!!draft.typing}
-          value={shownQuestion(draft)}
+          value={shown}
         />
         <InputGroupAddon align="inline-end" className={ONE_LINE}>
           <SendButton
             stop={stop}
             above={above}
             typed={draft.typed}
-            disabled={blocked}
+            disabled={blocked || !!limitError}
           />
         </InputGroupAddon>
       </InputGroup>
