@@ -7,7 +7,7 @@ import CoreGraphics
 // it. While typing, keys are caught before any app gets them and their
 // letters go out on stdout, one JSON line each. Modifier keys, Nestor's own
 // shortcuts (args) and Command+Tab still reach the system. A click, another
-// app in front, Escape or the typing shortcut end typing here at once, and so
+// app in front, Escape, Enter or the typing shortcut end typing here at once, and so
 // does Secure Event Input (a password field somewhere), which keys would go to
 // instead. A key whose press was kept has its release and repeats kept too.
 // When stdin closes it stops catching and ends once no kept key is still down.
@@ -110,6 +110,10 @@ private func keyDown(_ event: CGEvent, _ code: Int64) -> Unmanaged<CGEvent>? {
         say(["key": "paste"])
     } else if (code == 36 || code == 76) && flags.contains(.maskShift) {
         say(["text": "\n"])
+    } else if code == 36 || code == 76 {
+        // Enter sends and stops typing here at once: the next keys are the meeting's.
+        setTyping(false)
+        say(["key": "enter"])
     } else if let name = NAMED[code] {
         if code == 51 { deadState = 0 }
         say(["key": name])

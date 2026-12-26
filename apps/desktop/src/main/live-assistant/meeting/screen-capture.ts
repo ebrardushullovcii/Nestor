@@ -9,8 +9,10 @@ import {
   type MeetingTarget,
 } from "@nestor/os-integration";
 import {
+  BrowserWindow,
   desktopCapturer,
   screen,
+  systemPreferences,
   type Display,
   type Rectangle,
 } from "electron";
@@ -103,8 +105,19 @@ async function frontWindow(popup: Popup) {
 const cause = (error: unknown) =>
   error instanceof MeetingUnavailable ? error.problem : undefined;
 
+/**
+ * A Mac asks for the permission when a picture is first taken. From the
+ * meeting, by a shortcut, its question would go over the meeting and take the
+ * keyboard from it, so then Nestor only says what to allow.
+ */
+export const notAsking = () =>
+  process.platform === "darwin" &&
+  systemPreferences.getMediaAccessStatus("screen") !== "granted" &&
+  !BrowserWindow.getFocusedWindow();
+
 /** For a picture that goes out at once: that window, never all of the screen. */
 export function captureWindow(popup: Popup): Promise<LiveImageInput> {
+  if (notAsking()) return Promise.reject(new NoPicture("permission"));
   return frontWindow(popup).catch((error: unknown) => {
     if (cause(error) === "permission") throw new NoPicture("permission");
     throw new CaptureProblem(
@@ -117,6 +130,7 @@ export function captureWindow(popup: Popup): Promise<LiveImageInput> {
 
 /** For a picture they see before it goes out: that window, or else the display. */
 export function captureScreen(popup: Popup): Promise<LiveImageInput> {
+  if (notAsking()) return Promise.reject(new NoPicture("permission"));
   return frontWindow(popup).catch(async (error: unknown) => {
     if (cause(error) === "permission") throw new NoPicture("permission");
     const display =

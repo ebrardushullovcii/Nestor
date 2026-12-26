@@ -13,7 +13,11 @@ export async function findConflicts(
   hotkeys: Pick<SessionHotkeys, "refused">,
 ): Promise<LiveHotkeyConflict[]> {
   const { bindings, conflicts } = planHotkeys(core.getState().settings.hotkeys);
-  const refused = hotkeys.refused(bindings.map((item) => item.accelerator));
+  // On Windows the call's key helper catches each shortcut before any other app does.
+  const refused =
+    process.platform === "win32"
+      ? new Set<string>()
+      : hotkeys.refused(bindings.map((item) => item.accelerator));
   const taken = await takenOnMac(bindings.map((item) => item.accelerator));
   const all: LiveHotkeyConflict[] = [...conflicts];
   for (const { action, accelerator } of bindings) {

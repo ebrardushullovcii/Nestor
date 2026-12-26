@@ -12,7 +12,7 @@ using System.Threading;
 // "type", while typing to Nestor, also: every other key is caught before any
 // app gets it, and its letters go out on stdout, one JSON line each.
 // Modifier, lock and media keys, Windows-key combinations and Alt+Tab still
-// reach the system. A click, another window in front, Escape or the typing
+// reach the system. A click, another window in front, Escape, Enter or the typing
 // shortcut end typing here at once, without waiting for Nestor. A key whose
 // press was kept has its release and repeats kept too. When stdin closes it
 // stops catching and ends once no kept key is still down (or Nestor, the pid
@@ -267,7 +267,9 @@ namespace Nestor.KeyCatcher
             else if (key.vkCode == 0x56 && control && !alt) lines.Add("{\"key\":\"paste\"}");
             else if (key.vkCode == VK_BACK) { dead = null; lines.Add("{\"key\":\"backspace\"}"); }
             else if (key.vkCode == VK_DELETE) lines.Add("{\"key\":\"delete\"}");
-            else if (key.vkCode == VK_RETURN) lines.Add(shift ? "{\"text\":\"\\n\"}" : "{\"key\":\"enter\"}");
+            else if (key.vkCode == VK_RETURN && shift) lines.Add("{\"text\":\"\\n\"}");
+            // Enter sends and stops typing here at once: the next keys are the meeting's.
+            else if (key.vkCode == VK_RETURN) { SetTyping(false); lines.Add("{\"key\":\"enter\"}"); }
             else if (key.vkCode == VK_ESCAPE) { }
             // Control alone is a shortcut, never text; Control with Alt is AltGr.
             else if (!control || alt)

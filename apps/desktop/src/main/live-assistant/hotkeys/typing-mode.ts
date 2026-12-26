@@ -1,10 +1,13 @@
 import type { CaughtKey } from "@nestor/os-integration";
-import { clipboard, systemPreferences } from "electron";
+import { BrowserWindow, clipboard, systemPreferences } from "electron";
 import type { PopupWindow } from "../popup/popup-window";
 import type { CallKeys, TypingListener } from "./call-keys";
 
 const ALLOW =
   "Allow Nestor under System Settings → Privacy & Security → Accessibility, then press the shortcut again.";
+/** The computer's question would go over the meeting, and take the keyboard from it. */
+const ALLOW_FIRST =
+  "Typing to Nestor needs Accessibility. Allow Nestor under System Settings → Privacy & Security → Accessibility, or press the shortcut once while you're in Nestor and it asks.";
 const LOST =
   "Typing to Nestor stopped: your computer took the keyboard back for a moment. Press the shortcut to go on.";
 const HIDDEN = "Show Nestor again first: what you type shows in its popup.";
@@ -18,6 +21,7 @@ function canType(popup: PopupWindow) {
     process.platform === "darwin" &&
     !systemPreferences.isTrustedAccessibilityClient(false)
   ) {
+    if (!BrowserWindow.getFocusedWindow()) throw new Error(ALLOW_FIRST);
     systemPreferences.isTrustedAccessibilityClient(true);
     throw new Error(ALLOW);
   }
@@ -56,11 +60,11 @@ function inOrder() {
 /**
  * Typing to Nestor while the meeting keeps the keyboard: keys are caught
  * before any app gets them and their letters go to the popup's chat box.
- * The popup says so only once keys are caught. Enter sends and typing goes
- * on; Escape, the shortcut again, a click, another app in front, hiding
- * Nestor, the call's end, or 10 seconds without a key while nothing is
- * waiting to be sent stop it. What was typed and not sent stays in the chat
- * box.
+ * The popup says so only once keys are caught. Enter sends and stops it, so
+ * the next keys are the meeting's again; Escape, the shortcut again, a click,
+ * another app in front, hiding Nestor, the call's end, or 10 seconds without a
+ * key while nothing is waiting to be sent stop it too. What was typed and not
+ * sent stays in the chat box.
  */
 export function createTypingMode(
   popup: PopupWindow,
@@ -94,11 +98,12 @@ export function createTypingMode(
     idle.awake();
     if (name === "paste") return void order.after(paste());
     if (name === "enter") {
-      // An Enter with nothing typed sends nothing.
-      if (!text.trim()) return;
-      popup.tellChat({ type: "chat-key", key: "send", text });
+      // The helper stopped typing already. An Enter with nothing typed sends nothing.
+      if (text.trim()) popup.tellChat({ type: "chat-key", key: "send", text });
       text = "";
-    } else if (name === "word") text = text.replace(/\S*\s*$/u, "");
+      return end();
+    }
+    if (name === "word") text = text.replace(/\S*\s*$/u, "");
     else text = [...text].slice(0, -1).join("");
     show(true);
   }

@@ -54,12 +54,14 @@ export function createSessionHotkeys(
   tell: (message: string) => void,
 ): SessionHotkeys {
   let registered: HotkeyBinding[] = [];
+  // All of the call's shortcuts, also those another app took: the helper catches them first.
+  let wanted: readonly HotkeyBinding[] = [];
   let inCall = false;
   let heard: ((action: LiveHotkeyAction | null) => void) | undefined;
   const pressed = onePress((action) => (heard ? heard(action) : run(action)));
   // Windows: the helper takes a shortcut's press and release, and says which.
   const named = (id: string) =>
-    registered.find(({ accelerator }) => helperKey(accelerator) === id);
+    wanted.find(({ accelerator }) => helperKey(accelerator) === id);
   const keys = createCallKeys((id) => {
     const binding = named(id);
     if (binding) pressed(binding.action, "helper");
@@ -69,27 +71,33 @@ export function createSessionHotkeys(
     for (const { accelerator } of registered)
       globalShortcut.unregister(accelerator);
     registered = [];
+    wanted = [];
+  };
+  // The helper is only stopped when none of the shortcuts are wanted any more.
+  const done = () => {
+    clear();
+    keys.end();
   };
   function bind(bindings: readonly HotkeyBinding[]) {
     clear();
+    wanted = bindings;
     for (const binding of bindings)
       if (take(binding.accelerator, () => pressed(binding.action, "system")))
         registered.push(binding);
+    keys.hold(
+      bindings.map((one) => one.accelerator),
+      bindings.find((one) => one.action === "toggle_typing")?.accelerator,
+    );
   }
   function release() {
     inCall = false;
     heard?.(null);
-    clear();
-    keys.end();
+    done();
   }
   return {
     register(bindings) {
       inCall = true;
       bind(bindings);
-      keys.hold(
-        accelerators(),
-        registered.find((one) => one.action === "toggle_typing")?.accelerator,
-      );
     },
     accelerators,
     keys,
@@ -118,7 +126,7 @@ export function createSessionHotkeys(
       // A second test took over and still needs the shortcuts.
       if (heard === mine) {
         heard = undefined;
-        if (!inCall) clear();
+        if (!inCall) done();
       }
       return action;
     },

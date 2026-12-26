@@ -8,7 +8,7 @@ import {
   sightProblem,
   type LiveAssistant,
 } from "@nestor/live-assistant";
-import { captureScreen } from "../meeting/screen-capture";
+import { captureScreen, notAsking } from "../meeting/screen-capture";
 import type { EventBroadcast } from "../event-broadcast";
 import type { PopupWindow } from "../popup/popup-window";
 import { finishApplication } from "../transcription/application-audio";
@@ -49,7 +49,8 @@ const ask = (asked: string) => (parts: CallActions) => send(parts, asked);
 async function addScreenshot({ popup, asked }: CallActions) {
   popup.tellChat({ type: "problem", message: null });
   try {
-    asked?.();
+    // Only a picture the Mac may ask for counts as asked.
+    if (!notAsking()) asked?.();
     const image = await captureScreen(popup.bounds());
     popup.tellChat({ type: "draft-image", image });
   } catch (error) {

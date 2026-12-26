@@ -124,7 +124,10 @@ export function startLiveAssistantReminders(
     await loadLiveAssistant();
     const { getLiveAssistantHost } = await import("./live-assistant-host");
     const { core } = getLiveAssistantHost(currentDir);
-    if (!core.getState().settings.interviewTools.reminders) return [];
+    const { session, settings } = core.getState();
+    if (!settings.interviewTools.reminders) return [];
+    // A system notification would show in a shared screen; in a call it's already on.
+    if (session) return [];
     const finished = core.completedRounds();
     return due.filter(({ entry }) => !finished.has(LiveInterviewKey(entry)));
   });
