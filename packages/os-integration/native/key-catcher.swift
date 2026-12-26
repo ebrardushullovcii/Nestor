@@ -167,14 +167,20 @@ private func readStdin() {
                 secureCheck()
             }
         }
-        // Releases still owed are kept before it goes, within a second.
-        DispatchQueue.main.async {
-            stopping = true
-            setTyping(false)
-            if held.isEmpty { exit(0) }
-        }
-        Thread.sleep(forTimeInterval: 1)
-        exit(0)
+        finish()
+    }
+}
+
+/**
+ * Stops catching new keys, and ends once every key it kept is let go, so no
+ * release or repeat of one reaches an app; at most after 30 seconds.
+ */
+private func finish() {
+    DispatchQueue.main.async {
+        stopping = true
+        setTyping(false)
+        if held.isEmpty { exit(0) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(0) }
     }
 }
 
@@ -202,7 +208,7 @@ struct KeyCatcher {
         // Ends with Nestor, also when stdin isn't closed.
         let parent = args.count > 1 ? Int32(args[1]) ?? 0 : 0
         let watch = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)
-        watch.setEventHandler { exit(0) }
+        watch.setEventHandler { finish() }
         if parent > 0 { watch.resume() }
         secureCheck()
         say(typing ? ["ready": true, "typing": true] : ["ready": true])

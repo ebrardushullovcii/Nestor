@@ -26,6 +26,7 @@ namespace Nestor.KeyCatcher
         private const int WM_TIMER = 0x0113, WM_APP = 0x8000;
         private const uint EVENT_SYSTEM_FOREGROUND = 3;
         private const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
+        private const int FINISH_MS = 30000;
         private const int VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_DELETE = 0x2E;
         private const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_CAPITAL = 0x14;
         /** A key that reaches the hook this late may already have gone on to the app (LowLevelHooksTimeout). */
@@ -304,6 +305,19 @@ namespace Nestor.KeyCatcher
             Left();
         }
 
+        /**
+         * Stops catching new keys, and ends once every key it kept is let go,
+         * so no release or repeat of one reaches an app; at most after FINISH_MS.
+         */
+        private static void Finish()
+        {
+            stopping = true;
+            SetTyping(false);
+            PostThreadMessage(mainThread, WM_APP + 1, IntPtr.Zero, IntPtr.Zero);
+            Thread.Sleep(FINISH_MS);
+            Environment.Exit(0);
+        }
+
         /** Caps Lock as the window in front sees it: this thread's own view isn't kept up to date. */
         private static void ReadCaps()
         {
@@ -382,7 +396,7 @@ namespace Nestor.KeyCatcher
             if (args.Length > 0)
             {
                 var parent = Process.GetProcessById(int.Parse(args[0]));
-                var watch = new Thread(() => { parent.WaitForExit(); Environment.Exit(0); });
+                var watch = new Thread(() => { parent.WaitForExit(); Finish(); });
                 watch.IsBackground = true;
                 watch.Start();
             }
@@ -397,12 +411,7 @@ namespace Nestor.KeyCatcher
                     SetTyping(line == "type");
                     lines.Add(typing ? "{\"typing\":true}" : "{\"typing\":false}");
                 }
-                // Releases still owed are kept before it goes, within a second.
-                stopping = true;
-                SetTyping(false);
-                PostThreadMessage(mainThread, WM_APP + 1, IntPtr.Zero, IntPtr.Zero);
-                Thread.Sleep(1000);
-                Environment.Exit(0);
+                Finish();
             });
             stdin.IsBackground = true;
             stdin.Start();

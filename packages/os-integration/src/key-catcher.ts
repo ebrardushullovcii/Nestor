@@ -41,8 +41,8 @@ export interface KeyCatchOptions {
   readonly toggle?: string | undefined;
 }
 
-/** A helper still owes releases of keys it kept; it ends by itself within a second. */
-const STOP_MS = 1_500;
+/** A helper still owes releases of keys held down; it ends once they're let go, within 30 seconds. */
+const STOP_MS = 31_000;
 
 /**
  * For a call: while typing, catches every key before any app gets them,
