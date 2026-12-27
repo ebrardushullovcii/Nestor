@@ -153,7 +153,11 @@ function HintTip(props: {
   }
   const childProps = children.props as { disabled?: boolean } | null;
   const triggerNode = childProps?.disabled ? (
-    <span className="inline-flex max-w-full" data-hint-trigger="true" tabIndex={0}>
+    <span
+      className="inline-flex max-w-full rounded-(--radius-button) focus-ring"
+      data-hint-trigger="true"
+      tabIndex={0}
+    >
       {children}
     </span>
   ) : (
@@ -179,4 +183,11 @@ function HintTip(props: {
   );
 }
 
-export { closesSomething, HintTip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };
+export {
+  closesSomething,
+  HintTip,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+};

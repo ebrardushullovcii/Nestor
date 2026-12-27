@@ -2,7 +2,7 @@ import type { LiveEarlierSpeech } from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { pressed } from "../shell/pressed";
+import { pressed } from "../shared/pressed";
 
 const sent = (yes: boolean) => (yes ? "sent" : "not sent");
 
@@ -52,12 +52,13 @@ export function SpeechQuestion(props: {
       footer={
         <>
           <Button
+            size="sm"
             variant="soft"
             onClick={pressed(() => (allowed ? answer(false) : props.notNow()))}
           >
             {allowed ? "Don’t send it" : "Not now"}
           </Button>
-          <Button variant="soft" onClick={pressed(agree)}>
+          <Button size="sm" variant="soft" onClick={pressed(agree)}>
             {allowed ? "Send it" : "Allow"}
           </Button>
         </>

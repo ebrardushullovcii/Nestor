@@ -1,16 +1,16 @@
-import type {
-  LiveAudioChunkInput,
-  LiveTranscriptLine,
+import {
+  LIVE_MISSING_SOUND,
+  type LiveAudioChunkInput,
+  type LiveTranscriptLine,
 } from "@nestor/contracts";
-import { speechLink, storeGap, storeLine } from "./transcript-lines";
-import { correctSpelling } from "./vocabulary";
-import type { soundHealth } from "./sound-health";
-import { createLiveCaptions } from "./live-captions";
-import type { LiveRoutes } from "../live-routes";
-import type { LiveServices } from "../live-services";
+import type { Utterance } from "../language/speech";
+import type { LiveRoutes, LiveServices, StreamingEngine } from "../ports";
 import type { SessionController } from "../session/session-controller";
-import type { TranscribedChunk } from "./transcribed-chunk";
-import { theirPhrases, type Utterance } from "./their-phrases";
+import { createLiveCaptions, type TranscribedChunk } from "./live-captions";
+import type { SoundSpan } from "./sound-backlog";
+import type { soundHealth } from "./sound-health";
+import { theirPhrases } from "./their-phrases";
+import { vocabulary } from "./vocabulary";
 
 /** Audio in; transcript lines and finished utterances from them out. */
 export interface CallAudio {
@@ -76,6 +76,8 @@ export function createCallAudio(
 
   const correct = correctSpelling(services);
   let ending = false;
+  /** Stays when its model goes during the call: the sound waits for the next one. */
+  let engine: StreamingEngine | null = null;
   function onResult(input: TranscribedChunk): void {
     const result = correct(input);
     const { chunk, text, unclear } = result;
@@ -112,7 +114,7 @@ export function createCallAudio(
   return {
     receive(chunk) {
       if (!wanted(chunk, services, deps)) return;
-      const engine = deps.routes.engine();
+      engine = deps.routes.engine() ?? engine;
       if (!engine || chunk.mimeType !== "audio/pcm") return;
       captions.push(engine, chunk);
     },
@@ -131,8 +133,98 @@ export function createCallAudio(
     },
     rest: captions.rest,
     stop() {
+      engine = null;
       captions.stop();
       utterances.stop();
     },
   };
+}
+
+function speechLink(
+  { chunk }: Pick<TranscribedChunk, "chunk">,
+  identify: () => string,
+  services: LiveServices,
+) {
+  if (chunk.speaker !== "them") return { speaker: undefined, link: {} };
+  const speaker = services.settings().questions.speakerNames
+    ? services.meeting?.speaker(chunk.startedAt, chunk.endedAt)
+    : undefined;
+  return {
+    speaker,
+    link: {
+      utteranceId: identify(),
+      ...(typeof speaker === "string" ? { speakerName: speaker } : {}),
+    },
+  };
+}
+
+/** Never a silent gap: the transcript says where words are missing. */
+function storeGap(
+  services: LiveServices,
+  session: SessionController,
+  span: SoundSpan,
+) {
+  const open = session.current();
+  if (!open) return;
+  const ms = Date.parse(span.endedAt) - Date.parse(span.startedAt);
+  const length =
+    ms < 90_000
+      ? Math.max(1, Math.round(ms / 1000)) + " seconds"
+      : Math.round(ms / 60_000) + " minutes";
+  const line: LiveTranscriptLine = {
+    ...span,
+    id: services.newId(),
+    sessionId: open.id,
+    seq: session.nextLineSeq(),
+    speaker: "them",
+    text: `[About ${length} missing here]`,
+    engine: LIVE_MISSING_SOUND,
+    engineMs: 0,
+  };
+  services.store.appendLine(line);
+  services.emit({ type: "line", line });
+}
+
+function storeLine(
+  services: LiveServices,
+  {
+    session,
+    onOwn,
+  }: { session: SessionController; onOwn: (line: LiveTranscriptLine) => void },
+  state: {
+    result: TranscribedChunk;
+    link: ReturnType<typeof speechLink>["link"];
+  },
+) {
+  const { result, link } = state;
+  const { chunk } = result;
+  const line: LiveTranscriptLine = {
+    id: services.newId(),
+    ...link,
+    sessionId: chunk.sessionId,
+    seq: session.nextLineSeq(),
+    speaker: chunk.speaker,
+    text: result.text!,
+    startedAt: chunk.startedAt,
+    endedAt: chunk.endedAt,
+    engine: result.engine,
+    engineMs: result.engineMs,
+  };
+  services.store.appendLine(line);
+  services.emit({ type: "line", line });
+  if (chunk.speaker === "me") onOwn(line);
+}
+
+function correctSpelling(services: LiveServices) {
+  const spell = vocabulary();
+  return (input: TranscribedChunk) =>
+    input.text
+      ? {
+          ...input,
+          text: spell(
+            services.settings().interviewTools.vocabulary,
+            input.text,
+          ),
+        }
+      : input;
 }

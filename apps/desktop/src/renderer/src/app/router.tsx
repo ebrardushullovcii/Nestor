@@ -1,3 +1,5 @@
+import { readStoredAppearanceTheme } from "@renderer/lib/theme";
+import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
 import { Navigate, createHashRouter } from "react-router-dom";
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import {
@@ -68,6 +70,16 @@ const LiveAssistantPage = lazy(async () => ({
   default: (await loadLiveAssistantPage()).LiveAssistantPage,
 }));
 
+function LiveAssistantWorkspace() {
+  const appearance =
+    useLaunchReads().context?.settings?.appearanceTheme ??
+    readStoredAppearanceTheme() ??
+    "system";
+  return (
+    <LiveAssistantPage appearance={appearance} jobSettings={<JobDefaults />} />
+  );
+}
+
 function withLiveAssistantFallback(element: ReactNode) {
   return (
     <Suspense
@@ -92,9 +104,7 @@ export const appRouter = createHashRouter([
   },
   {
     path: "/live-assistant",
-    element: withLiveAssistantFallback(
-      <LiveAssistantPage jobSettings={<JobDefaults />} />,
-    ),
+    element: withLiveAssistantFallback(<LiveAssistantWorkspace />),
   },
   {
     path: "/job-finder",

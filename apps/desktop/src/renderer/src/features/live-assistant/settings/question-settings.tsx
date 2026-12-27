@@ -6,11 +6,14 @@ import {
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
-} from "./setting-fields";
-import { AdvancedSettings } from "./advanced-settings";
-import { PrivacyAccess } from "./privacy-access";
-import { BrowserExtension } from "../meeting/browser-extension";
-import { extensionState, useExtension } from "../meeting/use-extension";
+  AdvancedSettings,
+} from "../shared/setting-fields";
+import { PrivacyAccess } from "../readiness/privacy-access";
+import {
+  BrowserExtension,
+  extensionState,
+  useExtension,
+} from "../meeting/browser-extension";
 import { answerModeHint, QuestionMode } from "../session/question-mode";
 
 type Questions = LiveAssistantSettings["questions"];

@@ -15,7 +15,7 @@ const { expose, invoke } = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => ({
   contextBridge: { exposeInMainWorld: expose },
-  ipcRenderer: { invoke },
+  ipcRenderer: { invoke, on: vi.fn() },
 }));
 
 test("the sandboxed popup forwards live interview actions and leaves preparation and history in the workspace", async () => {

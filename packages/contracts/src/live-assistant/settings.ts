@@ -11,22 +11,10 @@ import {
   type LiveDeveloperModel,
   type LiveDeveloperTool,
 } from "./developer";
+import { LiveHotkeySettingsSchema } from "./hotkeys";
 import { LiveKeepPicturesSchema } from "./pictures";
 
-/** What a hotkey (or a popup button) can do during a session. */
-export const LiveHotkeyActionSchema = z.enum([
-  "answer_now",
-  "screenshot_and_answer",
-  "toggle_pause",
-  "toggle_popup",
-  "toggle_layer",
-  "send_suggestion",
-  "dismiss_suggestion",
-]);
-export type LiveHotkeyAction = z.infer<typeof LiveHotkeyActionSchema>;
-
-/** An Electron accelerator such as `Alt+Shift+A`, or null for no hotkey. */
-const AcceleratorSchema = z.string().trim().min(1).max(64).nullable();
+export { LiveHotkeyActionSchema, type LiveHotkeyAction } from "./hotkeys";
 
 const BoundsSchema = z.object({
   x: z.number().int(),
@@ -108,6 +96,8 @@ export interface LiveProviderStatus {
   readonly maskedKey: string | null;
   /** Set by an environment variable, so it cannot be removed here. */
   readonly fromEnvironment: boolean;
+  /** The company refused this key when it was last asked with it. */
+  readonly refused: boolean;
 }
 
 export const LiveConnectProviderSchema = z.object({
@@ -154,16 +144,6 @@ function oneAnswerMode(saved: unknown): unknown {
   };
 }
 
-const HotkeySettingsSchema = z.object({
-  answer_now: AcceleratorSchema.default("Alt+Shift+A"),
-  screenshot_and_answer: AcceleratorSchema.default("Alt+Shift+S"),
-  toggle_pause: AcceleratorSchema.default("Alt+Shift+P"),
-  toggle_popup: AcceleratorSchema.default("Alt+Shift+H"),
-  toggle_layer: AcceleratorSchema.default("Alt+Shift+V"),
-  send_suggestion: AcceleratorSchema.default("Alt+Shift+Enter"),
-  dismiss_suggestion: AcceleratorSchema.default("Alt+Shift+D"),
-});
-
 /** The person decides how much they see. This only keeps the popup findable. */
 export const LIVE_MIN_OPACITY = 10;
 /** Of the words people read in the popup, in percent. Its buttons keep their size. */
@@ -180,6 +160,8 @@ const PopupSettingsSchema = z.object({
   showOnStart: z.boolean().default(true),
   /** Best effort only. Some screen recorders ignore content protection. */
   hideFromScreenShare: z.boolean().default(true),
+  /** Clicks, the mouse and focus go through every Nestor window. Kept for the next call. */
+  stealth: z.boolean().default(false),
   bounds: BoundsSchema.nullable().default(null),
 });
 
@@ -246,7 +228,7 @@ export const LiveAssistantSettingsSchema = z.object({
   capture: CaptureSettingsSchema.default({}),
   answer: AnswerSettingsSchema.default({}),
   questions: z.preprocess(oneAnswerMode, QuestionSettingsSchema).default({}),
-  hotkeys: HotkeySettingsSchema.default({}),
+  hotkeys: LiveHotkeySettingsSchema.default({}),
   popup: PopupSettingsSchema.default({}),
 });
 export type LiveAssistantSettings = z.infer<typeof LiveAssistantSettingsSchema>;
@@ -266,7 +248,7 @@ export const LiveAssistantSettingsPatchSchema = z
     capture: CaptureSettingsSchema.partial(),
     answer: AnswerSettingsSchema.partial(),
     questions: QuestionSettingsSchema.partial(),
-    hotkeys: HotkeySettingsSchema.partial(),
+    hotkeys: LiveHotkeySettingsSchema.partial(),
     popup: PopupSettingsSchema.partial(),
   })
   .partial();

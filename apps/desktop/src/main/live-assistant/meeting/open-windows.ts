@@ -6,7 +6,7 @@ import {
 } from "@nestor/os-integration";
 import { systemPreferences } from "electron";
 import { randomUUID } from "node:crypto";
-import { meetingHelper } from "./meeting-helper";
+import { meetingHelper } from "../native-helpers";
 import { NoPicture } from "./meeting-words";
 import {
   around,

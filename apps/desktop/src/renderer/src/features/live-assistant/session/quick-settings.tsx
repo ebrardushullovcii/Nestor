@@ -8,7 +8,7 @@ import { ArrowUpRight } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { MeetingChoice } from "../meeting/meeting-choice";
 import { UsedInCall } from "../prep/used-in-call";
-import { PercentSlider } from "../settings/percent-slider";
+import { PercentSlider } from "../shared/setting-fields";
 import { QuestionMode } from "./question-mode";
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -59,7 +59,7 @@ export function QuickSettings({
 }) {
   return (
     <div className="grid gap-6">
-      <Group title="When they ask">
+      <Group title="Answer mode">
         <QuestionMode mode={settings.questions.mode} />
       </Group>
       <Group title="Choose what Nestor uses">

@@ -50,7 +50,7 @@ export async function desktopCode() {
       })
     ).module;
   const [{ MeetingWindow }, contracts] = await Promise.all([
-    load("../../src/main/live-assistant/meeting/meeting-window.ts"),
+    load("../../src/main/live-assistant/meeting/call-meeting.ts"),
     load("../../../../packages/contracts/src/live-assistant/settings.ts"),
   ]);
   return { MeetingWindow, contracts };

@@ -3,9 +3,9 @@ import { Bookmark, BookmarkCheck, Download, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AttachmentGroup } from "@renderer/components/ui/attachment";
 import { Button } from "@renderer/components/ui/button";
-import { PictureTile } from "../conversation/picture-tile";
-import { Problem, useAttempt } from "../shell/attempt";
-import { DeleteButton } from "../shell/delete-button";
+import { PictureTile } from "../shared/attachment-tile";
+import { Problem, useAttempt } from "../shared/attempt";
+import { DeleteButton } from "../shared/delete-button";
 import { useLiveValue } from "../state/live-store";
 
 const bridge = () => window.nestor.liveAssistant;

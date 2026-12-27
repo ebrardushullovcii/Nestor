@@ -258,6 +258,13 @@ export async function snapshotBuild(runDir) {
     path.join(desktopDir, "package.json"),
     path.join(appDir, "package.json"),
   );
+  // The native helpers the app runs from dist/: pictures, call sound, keys.
+  const exe = process.platform === "win32" ? ".exe" : "";
+  for (const helper of ["call-audio", "meeting-window", "key-catcher"]) {
+    const from = path.join(desktopDir, "dist", helper + exe);
+    if (await stat(from).catch(() => null))
+      await cp(from, path.join(appDir, "dist", helper + exe));
+  }
   await symlink(
     path.join(desktopDir, "node_modules"),
     path.join(appDir, "node_modules"),

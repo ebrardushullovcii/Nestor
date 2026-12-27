@@ -2,12 +2,12 @@ import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
 import { Search } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
-import { AiAction } from "../shell/ai-action";
+import { AiAction } from "../shared/ai-action";
 import { formatDate, formatDateTime } from "@renderer/lib/format-date";
-import { AnswerMarkdown } from "../conversation/answer-markdown";
+import { AnswerMarkdown } from "../chat/answer-markdown";
 import { useState } from "react";
 import { useLiveValue } from "../state/live-store";
-import { PostingLink } from "./posting-link";
+import { PostingLink } from "./job-posting";
 
 export function OtherRoles({
   brief,

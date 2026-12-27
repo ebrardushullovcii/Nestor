@@ -1,10 +1,10 @@
 import { LIVE_INTERVIEWS, type LiveSessionRecord } from "@nestor/contracts";
-import type { CallPart } from "./call-parts";
+import type { CallPart } from "./call-requests";
 import {
+  type CallRow,
   fitTexts,
   sidesRecorded,
   typedPrivately,
-  type CallRow,
 } from "./call-text";
 
 const INTERVIEW = `Write short, factual notes of a job interview in Markdown, for the person who was interviewed. They read them to remember the call and to prepare the next round.

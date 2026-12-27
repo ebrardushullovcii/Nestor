@@ -133,6 +133,7 @@ export { filterMergedFitReadyJobIds } from "./fit";
 export { createProfileStore, type ProfileStore } from "./profile-store";
 export {
   createPreferencesStore,
+  readShowInMenuBar,
   type PreferencesStore,
 } from "./preferences-store";
 export { createJobSitesStore, type JobSitesStore } from "./job-sites";

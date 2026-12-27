@@ -3,8 +3,8 @@ import { BookmarkCheck, BookmarkPlus } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { ExampleFields, type Example } from "../prep/example-fields";
-import { Problem, useAttempt } from "../shell/attempt";
+import { ExampleFields, type Example } from "../prep/my-examples";
+import { Problem, useAttempt } from "../shared/attempt";
 import { useLiveValue } from "../state/live-store";
 
 /** Whole words, as many as fit. */
@@ -95,10 +95,11 @@ function ExampleDialog(props: {
       onClose={close}
       footer={
         <>
-          <Button variant="soft" onClick={close}>
+          <Button size="sm" variant="soft" onClick={close}>
             Cancel
           </Button>
           <Button
+            size="sm"
             pending={busy}
             disabled={full || !stories || !clean.title || !clean.body}
             onClick={() => void save()}

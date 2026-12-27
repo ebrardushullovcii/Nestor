@@ -1,5 +1,5 @@
 import { takenShortcuts } from "@nestor/os-integration";
-import { meetingHelper } from "../meeting/meeting-helper";
+import { meetingHelper } from "../native-helpers";
 
 // Mac key codes 0 to 53 in order, for the ANSI layout Electron also assumes.
 const ANSI =
@@ -70,4 +70,13 @@ export async function takenOnMac(accelerators: readonly string[]) {
     else if (key && held.has(key)) taken.set(name, "in_use");
   }
   return taken;
+}
+
+/** A Mac's apps that read keys before others (Raycast): they may share shortcuts. */
+export async function keyboardWatchers() {
+  if (process.platform !== "darwin") return [];
+  const found = await takenShortcuts(meetingHelper(), []).catch(() => ({
+    watchers: [],
+  }));
+  return found.watchers;
 }

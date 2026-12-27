@@ -58,6 +58,25 @@ function legacyIndex(groups: Exchange[]) {
   return unique;
 }
 
+/**
+ * What they asked Nestor themselves, or no line is known for. What they said
+ * after it goes under it, so that the times only ever go on.
+ */
+function between(groups: Exchange[], turn: LiveTurn) {
+  const entry = exchange("turn-" + turn.id, turn.createdAt);
+  entry.ai.push(turn);
+  const at = Date.parse(turn.createdAt);
+  const index = groups.findLastIndex((group) => Date.parse(group.at) <= at);
+  const before = groups[index];
+  if (before) {
+    const later = before.me.findIndex(
+      (line) => Date.parse(line.startedAt) > at,
+    );
+    if (later >= 0) entry.me = before.me.splice(later);
+  }
+  groups.splice(index + 1, 0, entry);
+}
+
 export function interviewTimeline(
   record: Pick<LiveSessionRecord, "lines" | "turns">,
 ) {
@@ -67,13 +86,8 @@ export function interviewTimeline(
     const match = turn.utteranceId
       ? byId.get(turn.utteranceId)
       : legacy.get(turn.heard?.trim() ?? "");
-    if (match) {
-      match.ai.push(turn);
-    } else {
-      const entry = exchange("turn-" + turn.id, turn.createdAt);
-      entry.ai.push(turn);
-      groups.push(entry);
-    }
+    if (match) match.ai.push(turn);
+    else between(groups, turn);
   }
-  return groups.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return groups;
 }

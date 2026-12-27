@@ -2,27 +2,22 @@ import {
   LIVE_NO_JOB,
   type LiveInterview,
   type LiveInterviewBrief,
+  type LiveJobLink,
   type LivePrepare,
   type LivePrepTurn,
   type LiveSession,
   type LiveSources,
 } from "@nestor/contracts";
-import type { LiveRoutes } from "../live-routes";
-import type { LiveServices } from "../live-services";
 import type {
-  SessionController,
+  JobPreparation,
+  LiveRoutes,
+  LiveServices,
   ResolveJob,
-} from "../session/session-controller";
-import { jobDigests } from "./job-digest";
-import { createQueue, compare, roleSearch } from "./prep-queue";
+} from "../ports";
+import type { SessionController } from "../session/session-controller";
+import { jobDigests, postingKey } from "./job-digest";
+import { compare, createQueue, roleSearch, worker } from "./prep-queue";
 
-import {
-  postingKey,
-  withoutJob,
-  worker,
-  type JobPreparation,
-} from "./prep-work";
-export type { JobPreparation } from "./prep-work";
 type Update = Partial<LiveInterviewBrief>;
 type Selection = Extract<LivePrepare, { action: "select" }>;
 /** What was found out about every job until Nestor closes. */
@@ -219,4 +214,25 @@ function lookUpRoles(
   if (settings.autoRoles && !brief.openings) void search("");
   else if (settings.autoCompare && brief.generating !== "compare")
     void compare(brief, services, enqueue);
+}
+
+/** A call without a linked job: the person's notes are all there is to go on. */
+function withoutJob(chat: LiveJobLink): JobPreparation {
+  return {
+    facts: {
+      job: chat,
+      location: "",
+      pay: null,
+      url: null,
+      postedAt: null,
+      submittedAt: null,
+      team: "",
+      overview: "",
+      skills: [],
+      board: null,
+      source: "",
+    },
+    posting: "",
+    openings: () => Promise.reject(new Error("Link a job to find roles.")),
+  };
 }

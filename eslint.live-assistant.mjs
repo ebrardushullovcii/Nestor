@@ -2,9 +2,11 @@ import { builtinModules } from "node:module";
 
 /**
  * Live Assistant's own lint rules (docs/plans/live-assistant-rebuild.md §12):
- * small files and functions everywhere it lives, and one-way package
- * boundaries. They use the typescript-eslint variant of no-restricted-imports
- * so they add to, never replace, the repository-wide import rules.
+ * short functions, files with one subject, and one-way package boundaries.
+ * The file limit only stops a runaway file: split one when it has two jobs,
+ * never because of its length. The rules use the typescript-eslint variant of
+ * no-restricted-imports so they add to, never replace, the repository-wide
+ * import rules.
  */
 
 const sources = (folder) => [`${folder}/**/*.ts`, `${folder}/**/*.tsx`];
@@ -18,6 +20,7 @@ const FOLDERS = [
 ];
 export const liveAssistantEntries = [
   "apps/desktop/src/preload/live-assistant.ts",
+  "apps/desktop/src/preload/live-sound.ts",
   "apps/desktop/src/preload/pin.ts",
   "apps/desktop/src/preload/popup.ts",
   "apps/desktop/src/preload/popup-events.ts",
@@ -49,7 +52,7 @@ export const liveAssistantLintConfigs = [
     rules: {
       "max-lines": [
         "error",
-        { max: 220, skipBlankLines: true, skipComments: true },
+        { max: 400, skipBlankLines: true, skipComments: true },
       ],
       "max-lines-per-function": [
         "error",

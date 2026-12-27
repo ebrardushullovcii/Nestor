@@ -1,22 +1,11 @@
 import type {
   CandidateProject,
   LiveAssistantSettings,
-  LiveCvKind,
   LiveJobLink,
   LiveSourceFacts,
   LiveSources,
 } from "@nestor/contracts";
-import type { LiveServices } from "../live-services";
-
-/** The person's CV as text, with their answers on the form where one was sent. */
-export interface LiveCv {
-  readonly kind: LiveCvKind;
-  readonly text: string;
-}
-/** For a job what its employer received, else the base CV. Null without any. */
-export type ReadCv = (jobId?: number) => LiveCv | null;
-/** The projects in the Job Finder profile, as they are there now. */
-export type ReadProjects = () => readonly CandidateProject[];
+import type { LiveCv, LiveServices } from "../ports";
 
 type Stories = LiveAssistantSettings["interviewTools"]["stories"];
 

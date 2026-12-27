@@ -1,5 +1,5 @@
-import type { LiveAssistantEvent } from "@nestor/contracts";
-import { useSyncExternalStore } from "react";
+import type { LiveAssistantEvent, LiveChatKey } from "@nestor/contracts";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import {
   applyLiveEvent,
   initialViewState,
@@ -12,6 +12,10 @@ type Snapshot =
   | { status: "ready"; view: LiveViewState };
 
 const AT_ONCE: ReadonlySet<LiveAssistantEvent["type"]> = new Set([
+  "chat-key",
+  "draft",
+  "draft-image",
+  "typing",
   "settings",
   "session",
   "status",
@@ -98,6 +102,13 @@ function createLiveStore() {
       return () => listeners.delete(listener);
     },
     getSnapshot: () => snapshot,
+    take(command: Command) {
+      if (snapshot.status !== "ready" || snapshot.view.chat[0] !== command)
+        return false;
+      const { view } = snapshot;
+      publish({ status: "ready", view: { ...view, chat: view.chat.slice(1) } });
+      return true;
+    },
   };
 }
 
@@ -114,4 +125,22 @@ export function useLiveValue<T>(select: (view: LiveViewState) => T) {
     const current = store.getSnapshot();
     return current.status === "ready" ? select(current.view) : undefined;
   });
+}
+
+type Command = LiveViewState["chat"][number];
+
+/** One per commit, including those received before mount. An image goes
+ * into the box before the next Send reads it, even without a paint. */
+export function useChatCommand<T extends Command["type"]>(
+  type: T,
+  act: (command: Extract<Command, { type: T }>) => void,
+  keys?: readonly LiveChatKey[],
+) {
+  const command = useLiveValue((view) => view.chat[0]);
+  useLayoutEffect(() => {
+    if (command?.type !== type) return;
+    if (command.type === "chat-key" && keys && !keys.includes(command.key))
+      return;
+    if (store.take(command)) act(command as Extract<Command, { type: T }>);
+  }, [type, command, keys, act]);
 }

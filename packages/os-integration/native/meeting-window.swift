@@ -77,9 +77,29 @@ private func heldShortcuts(_ asked: [String]) -> [[Int]] {
     }
 }
 
+/// Apps that read the keyboard before others and may keep keys from them,
+/// such as Raycast. macOS never says which shortcuts they keep.
+private func keyboardWatchers() -> [String] {
+    var count: UInt32 = 0
+    guard CGGetEventTapList(0, nil, &count) == .success, count > 0 else { return [] }
+    var taps = [CGEventTapInformation](repeating: CGEventTapInformation(), count: Int(count))
+    guard CGGetEventTapList(count, &taps, &count) == .success else { return [] }
+    let keys = CGEventMask(1) << CGEventType.keyDown.rawValue
+    var names: [String] = []
+    for tap in taps.prefix(Int(count)) where tap.enabled && tap.options == .defaultTap && tap.eventsOfInterest & keys != 0 {
+        guard let app = NSRunningApplication(processIdentifier: pid_t(tap.tappingProcess)),
+              app.processIdentifier != getppid(),
+              app.bundleIdentifier?.hasPrefix("com.apple.") == false,
+              let name = app.localizedName, !names.contains(name) else { continue }
+        names.append(name)
+    }
+    return names
+}
+
 private struct TakenShortcuts: Encodable {
     let system: [[Int]]
     let held: [[Int]]
+    let watchers: [String]
 }
 
 private enum Sight { case hidden, covered, shown }
@@ -292,7 +312,7 @@ struct MeetingWindow {
                 return
             }
             if args[1] == "shortcuts" {
-                try output(TakenShortcuts(system: systemShortcuts(), held: heldShortcuts(Array(args.dropFirst(3)))))
+                try output(TakenShortcuts(system: systemShortcuts(), held: heldShortcuts(Array(args.dropFirst(3))), watchers: keyboardWatchers()))
                 return
             }
             if args[1] == "looked-at" || args[1] == "display" {

@@ -1,10 +1,12 @@
 import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
+import { AudioLines } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { formatDateTime } from "@renderer/lib/format-date";
-import { useSetupNeeded } from "../settings/setup-needed";
+import { useSetupNeeded } from "../readiness/setup-needed";
 import { callType } from "../setup/call-type";
 import { StartButton } from "../setup/start-button";
-import type { JobNavigation } from "../sidebar/job-list";
+import type { JobNavigation } from "../workspace/use-call-workspace";
+import { entryKey } from "./round-entries";
 import { isOnline, OpenMeeting } from "./meeting-place";
 
 const MINUTE = 60_000;
@@ -69,8 +71,21 @@ export function NextInterview(props: NextProps) {
   );
 }
 
+/** Its call runs already: that is where to go. */
+function BackToCall({ entry, nav }: NextProps) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" onClick={() => nav.open()}>
+        <AudioLines />
+        Back to call
+      </Button>
+      <OpenMeeting place={entry.place} />
+    </div>
+  );
+}
+
 /** What matters most now stands first and is filled. */
-function NextActions(props: NextProps & { soon: boolean }) {
+function BeforeCall(props: NextProps & { soon: boolean }) {
   const { entry, nav, second, soon } = props;
   const needed = useSetupNeeded(callType(entry.round));
   // Opening the meeting isn’t enough: Nestor only listens once the call starts.
@@ -97,4 +112,9 @@ function NextActions(props: NextProps & { soon: boolean }) {
       <OpenMeeting place={entry.place} />
     </div>
   );
+}
+
+function NextActions(props: NextProps & { soon: boolean }) {
+  const runs = props.nav.session?.roundKey === entryKey(props.entry);
+  return runs ? <BackToCall {...props} /> : <BeforeCall {...props} />;
 }

@@ -22,3 +22,10 @@ export {
   type MeetingProblem,
   type MeetingTarget,
 } from "./meeting-window";
+export {
+  catchKeys,
+  type CaughtKey,
+  type KeyCatch,
+  type KeyHelper,
+} from "./key-catcher";
+export { helperKey } from "./key-ids";

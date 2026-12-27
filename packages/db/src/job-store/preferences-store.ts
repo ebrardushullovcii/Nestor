@@ -75,6 +75,7 @@ const SETTINGS_TABLE: ScalarTable = {
   booleans: [
     "collapseSideMenuWithAssistant",
     "writeResumesOnShortlist",
+    "showInMenuBar",
     "humanReviewRequired",
     "allowAutoSubmitOverride",
     "convertSalaryCurrency",
@@ -162,6 +163,13 @@ const newProfileSettings = () =>
       browserPermissions: NEW_PROFILE_BROWSER_PERMISSIONS,
     }),
   });
+/** Whether the Mac's menu bar shows Nestor. Read before any screen, so it writes nothing. */
+export function readShowInMenuBar(store: JobStore): boolean {
+  const row = store
+    .sql("SELECT show_in_menu_bar AS shown FROM profile_settings WHERE id=1")
+    .get() as { shown: number | null } | undefined;
+  return row?.shown !== 0;
+}
 export type ApplyingPermissionsFact = {
   representMe: boolean;
   /** Present only when on, so earlier snapshots compare unchanged. */

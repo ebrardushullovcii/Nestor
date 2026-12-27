@@ -1,80 +1,26 @@
 import type { LiveAnswerModel } from "@nestor/ai-providers";
-import { isoAt, type LiveServices } from "./live-services";
-import type { SessionController } from "./session/session-controller";
-import type { LaunchSpeech } from "./transcription/engine-run";
 import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
-  LiveDeveloperRoute,
-  LiveDeveloperSettings,
-  LiveModelTask,
   LiveModelSettings,
+  LiveModelTask,
 } from "@nestor/contracts";
-
-/** A transcription engine or answer model built from settings, or why it can't be. */
-export type LiveRoute<T> =
-  | {
-      readonly ok: true;
-      readonly value: T;
-      readonly label: string;
-      readonly local?: LiveDeveloperRoute;
-      /** The company and key it asks with, only to notice another. Never leaves main. */
-      readonly access?: string;
-    }
-  | {
-      readonly ok: false;
-      readonly label: string;
-      readonly detail: string;
-      readonly local?: LiveDeveloperRoute;
-    };
-
-/** What the recognizer has of the current phrase. */
-export interface Heard {
-  readonly text: string;
-  /** Its average certainty, 0 to 1, when known. */
-  readonly confidence?: number | undefined;
-  /** started: a voice, no words yet. settled: a pause, the phrase may go on. */
-  readonly phase?: "started" | "settled" | undefined;
-}
-
-export interface StreamingEngine {
-  label: string;
-  launch: LaunchSpeech;
-}
-
-/** What a model is wanted for. Practice has no model of its own to choose. */
-type LiveAnswerTask = LiveModelTask | "practice";
-
-export interface LiveAnswerChoice {
-  /** The one chosen under AI model for that task. */
-  readonly model: LiveModelSettings;
-  /** A development build can have another tool answer at each of these. */
-  readonly stage: "live" | "afterCall";
-  readonly developer: LiveDeveloperSettings;
-}
-
-export interface LiveRouteFactories {
-  readonly transcription: (
-    settings: LiveAssistantSettings,
-  ) => LiveRoute<StreamingEngine>;
-  readonly answer: (choice: LiveAnswerChoice) => LiveRoute<LiveAnswerModel>;
-}
-
-/** Rebuilt on configuration changes outside popup preferences; read on every chunk and question. */
-export interface LiveRoutes {
-  readonly engine: () => StreamingEngine | null;
-  readonly model: (task?: LiveAnswerTask) => LiveAnswerModel | null;
-  readonly status: (
-    task?: LiveModelTask,
-  ) => Omit<LiveAssistantStatus, "hotkeyConflicts">;
-  readonly rebuild: (settings: LiveAssistantSettings) => void;
-}
+import type {
+  LiveAnswerChoice,
+  LiveRoute,
+  LiveRouteFactories,
+  LiveRoutes,
+  LiveServices,
+} from "./ports";
+import type { SessionController } from "./session/session-controller";
+import { isoAt } from "./timing";
 
 function describe<T>(route: LiveRoute<T>) {
   return {
     ready: route.ok,
     label: route.label,
     detail: route.ok ? null : route.detail,
+    ...(route.ok && route.refused ? { refused: true } : {}),
     ...(route.local ? { local: route.local } : {}),
   };
 }

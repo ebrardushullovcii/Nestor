@@ -1,17 +1,33 @@
-import type { LiveSessionRecord } from "@nestor/contracts";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  type LiveSessionRecord,
+  LIVE_INTERVIEWS,
+  type LiveSession,
+} from "@nestor/contracts";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Download, Ellipsis, Trash2 } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { useAttempt, Problem } from "../shell/attempt";
-import { CALL_TAB, CALL_TABS } from "../shell/call-styles";
-import { LoadingNote } from "../shell/loading-note";
-import type { CallWorkspace } from "../state/use-call-workspace";
+import { formatDateTime } from "@renderer/lib/format-date";
+import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { cn } from "@renderer/lib/utils";
+import { useAttempt, Problem } from "../shared/attempt";
+import { CALL_TAB, CALL_TABS } from "../shared/call-tabs";
+import { LoadingNote } from "../shared/loading-note";
+import type { CallWorkspace } from "../workspace/use-call-workspace";
 import { CallReview } from "./call-review";
 import { Conversation } from "./conversation";
 import { scrollPane } from "./question-in-view";
-import { ReviewActions } from "./review-actions";
-import { ReviewHeader } from "./review-header";
 import { useReview } from "./use-history";
+import { LinkCall } from "../prep/link-call";
+import { SureDialog } from "../shared/delete-button";
 
 const TABS = ["Write-up", "Conversation"] as const;
 type Tab = (typeof TABS)[number];
@@ -115,6 +131,145 @@ function LoadingCall(props: { error: string | null; reload: () => void }) {
       <Button size="sm" variant="soft" onClick={props.reload}>
         Retry
       </Button>
+    </div>
+  );
+}
+
+/** How long it was. Of a call that was cut off nobody knows. */
+function length({ startedAt, endedAt, status }: LiveSession) {
+  if (!endedAt || status === "interrupted") return "";
+  const minutes = (Date.parse(endedAt) - Date.parse(startedAt)) / 60_000;
+  return minutes < 1 ? "" : `${Math.round(minutes)} min`;
+}
+
+/** In one line: what kind of call, when, how long, and for which job. */
+function ReviewHeader(props: {
+  session: LiveSession;
+  onLink: (session: LiveSession) => void;
+}) {
+  const { session } = props;
+  const facts = [
+    LIVE_INTERVIEWS[session.interview ?? "general"],
+    formatDateTime(session.startedAt),
+    length(session),
+  ];
+  return (
+    // The dot stands before the job, and is cut off where the job starts a line.
+    <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 overflow-clip [overflow-clip-margin:4px]">
+      <p className="text-(length:--text-small) text-foreground-soft tabular-nums">
+        {facts.filter(Boolean).join(" · ")}
+      </p>
+      {session.endedAt ? (
+        <div
+          className={cn(
+            "relative min-w-0",
+            session.job &&
+              "before:absolute before:top-0.5 before:-left-2 before:text-(length:--text-small) before:leading-5 before:text-foreground-soft before:content-['·']",
+          )}
+        >
+          <LinkCall titled session={session} linked={props.onLink} />
+        </div>
+      ) : null}
+    </header>
+  );
+}
+
+function download(file: {
+  fileName: string;
+  mimeType: string;
+  content: string;
+}) {
+  const url = URL.createObjectURL(
+    new Blob([file.content], { type: file.mimeType }),
+  );
+  const link = Object.assign(document.createElement("a"), {
+    href: url,
+    download: file.fileName,
+  });
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function MenuItem(props: { act: () => void; children: ReactNode }) {
+  return (
+    <DropdownMenu.Item
+      onSelect={props.act}
+      className="flex h-8 cursor-default items-center gap-2 rounded-(--radius-small) px-2 text-(length:--text-small) outline-none data-highlighted:bg-accent [&>svg]:size-4 [&>svg]:text-muted-foreground"
+    >
+      {props.children}
+    </DropdownMenu.Item>
+  );
+}
+
+/** What few people need, and what can't be taken back. */
+function MoreActions(props: { exportJson: () => void; askDelete: () => void }) {
+  return (
+    <DropdownMenu.Root modal={false}>
+      <HintTip content="More">
+        <DropdownMenu.Trigger asChild>
+          <Button size="icon-sm" variant="soft" aria-label="More">
+            <Ellipsis />
+          </Button>
+        </DropdownMenu.Trigger>
+      </HintTip>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={4}
+          collisionPadding={8}
+          className={cn(POPOVER_SURFACE_CLASS, "static min-w-48 p-1")}
+        >
+          <MenuItem act={props.exportJson}>
+            <Download /> Export JSON
+          </MenuItem>
+          <MenuItem act={props.askDelete}>
+            <Trash2 /> Delete call…
+          </MenuItem>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+/** Export it as a file, or delete it. */
+function ReviewActions(props: {
+  sessionId: string;
+  onDelete: () => void;
+  run: (action: () => Promise<unknown>) => void;
+}) {
+  const { run } = props;
+  const [sure, ask] = useState(false);
+  const exportAs = (format: "markdown" | "json") =>
+    run(() =>
+      window.nestor.liveAssistant
+        .exportSession({ sessionId: props.sessionId, format })
+        .then(download),
+    );
+  return (
+    <div className="flex flex-wrap gap-2">
+      <HintTip content="The whole call as text">
+        <Button size="sm" variant="soft" onClick={() => exportAs("markdown")}>
+          <Download /> Export text
+        </Button>
+      </HintTip>
+      <MoreActions
+        exportJson={() => exportAs("json")}
+        askDelete={() => ask(true)}
+      />
+      <SureDialog
+        title="Delete this call?"
+        description="This deletes its transcript, answers, notes and pictures for good."
+        sure="Delete call"
+        open={sure}
+        show={ask}
+        act={() =>
+          run(() =>
+            window.nestor.liveAssistant
+              .deleteSession(props.sessionId)
+              .then(props.onDelete),
+          )
+        }
+      />
     </div>
   );
 }

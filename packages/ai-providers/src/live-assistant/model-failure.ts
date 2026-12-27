@@ -134,6 +134,10 @@ const NO_MODEL =
   /model_not_found|model\b.{0,80}(?:does not exist|not found|unavailable|not supported)/iu;
 const PICTURE = /\b(?:image|vision|media[_ ]type|multimodal)/iu;
 
+/** In Node's words, and in Chromium's (net::ERR_...). */
+const DROPPED =
+  /other side closed|ECONNRESET|EPIPE|terminated|socket|ERR_CONNECTION_(?:RESET|CLOSED|ABORTED)|ERR_EMPTY_RESPONSE|ERR_NETWORK_(?:CHANGED|IO_SUSPENDED)|ERR_(?:HTTP2|QUIC)_|ERR_INCOMPLETE_CHUNKED/iu;
+
 const BY_STATUS: Readonly<Record<number, FailureKind>> = {
   401: "key",
   402: "credit",
@@ -160,8 +164,7 @@ function kindOf({ status, words }: Facts, local: boolean): FailureKind {
   if (status && status >= 400) return refusal(status, words);
   if (/\bUND_ERR_(?:HEADERS|BODY)_TIMEOUT|TimeoutError/u.test(words))
     return "slow";
-  if (/other side closed|ECONNRESET|EPIPE|terminated|socket/iu.test(words))
-    return "dropped";
+  if (DROPPED.test(words)) return "dropped";
   if (/Cannot connect|fetch failed|ENOTFOUND|ECONNREFUSED|EAI_/u.test(words))
     return local ? "local" : "offline";
   if (/AI_StreamProviderError/u.test(words)) return "down";

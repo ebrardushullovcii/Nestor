@@ -5,25 +5,37 @@ import type {
   LivePopupView,
   LiveSession,
 } from "@nestor/contracts";
-import { CallProblem } from "../session/call-problem";
-import { useCallProblem, type OwnProblem } from "../session/use-call-problem";
+import { ArrowLeft } from "lucide-react";
+import { Button } from "@renderer/components/ui/button";
+import {
+  CallProblem,
+  useCallProblem,
+  type OwnProblem,
+} from "../readiness/call-problem";
 import { EndSession } from "../session/end-session";
-import { ENDING_NOTE } from "../session/hearing";
-import { useFailure } from "../shell/attempt";
-import { LoadingNote } from "../shell/loading-note";
+import { ENDING_NOTE } from "../readiness/hearing";
+import { useFailure } from "../shared/attempt";
+import { LoadingNote } from "../shared/loading-note";
 import { useLiveValue } from "../state/live-store";
-import { JobNotes } from "./job-notes";
-import { AnswerChat } from "../conversation/popup-chat";
-import { keepCursor } from "../conversation/cursor";
+import { AnswerChat } from "../chat/answer-chat";
+import { keepCursor } from "../ask/cursor";
 import { PopupHeader } from "./popup-header";
 import { PopupToolbar } from "./popup-toolbar";
 import { popupCommand, watchPopupProblem } from "./popup-view";
 import { SettingsPanel } from "./settings-panel";
 import { usePopupView } from "./use-popup-view";
+import { activeShortcut, shortcutText } from "../shared/shortcut-labels";
+import { JobPanel } from "../prep/job-brief";
+import { LinkCall } from "../prep/link-call";
+import { answerRoute } from "../models/answer-route";
 
 type Layout = NonNullable<LiveAssistantState["toolbar"]>;
 
-/** What the strip asked to show in here. The notes stay until closed; other panels go with the next command. */
+/**
+ * What the strip asked to show in here. The notes stay until closed; other
+ * panels go with the next command. Stealth leaves them as they are: turning
+ * it off makes them clickable again.
+ */
 function usePanel(layout: Layout | undefined) {
   const [open, setOpen] = useState<Layout["panel"]>();
   useEffect(
@@ -36,6 +48,20 @@ function usePanel(layout: Layout | undefined) {
 }
 
 const closeSettings = () => popupCommand("settings");
+
+/** Nothing here can be clicked now, so it says how to get out. */
+function StealthNote() {
+  const shortcut = useLiveValue((view) =>
+    activeShortcut(view, "toggle_stealth"),
+  );
+  return (
+    <p className="shrink-0 text-xs text-foreground-soft">
+      {shortcut
+        ? `Stealth · ${shortcutText(shortcut)} turns it off`
+        : "Stealth · Settings › Popup in Nestor turns it off"}
+    </p>
+  );
+}
 
 /** The call: its name and status, the conversation, and whatever was opened over it. */
 function CallPane(props: {
@@ -58,6 +84,7 @@ function CallPane(props: {
       <PopupHeader
         names={[session.job?.company ?? "", session.title].filter(Boolean)}
       />
+      {props.appearance === "stealth" ? <StealthNote /> : null}
       {props.ending ? (
         <LoadingNote className="shrink-0 text-xs text-foreground-soft">
           {ENDING_NOTE}
@@ -84,14 +111,19 @@ function CallPane(props: {
   );
 }
 
-function LivePopup({ session }: { session: LiveSession }) {
+function LivePopup({
+  session,
+  appearance,
+}: {
+  session: LiveSession;
+  appearance: LivePopupView;
+}) {
   const route = location.hash.split("/").at(-1);
   const floating = route === "toolbar";
   const layout = useLiveValue((view) => view.toolbar);
   const settings = useLiveValue((view) => view.settings);
   const status = useLiveValue((view) => view.status);
   const ending = !!useLiveValue((view) => view.ending);
-  const appearance = usePopupView();
   const { failure: error, setFailure } = useFailure();
   useEffect(() => watchPopupProblem(setFailure), [setFailure]);
   if (!settings || !status) return null;
@@ -132,5 +164,68 @@ function LivePopup({ session }: { session: LiveSession }) {
 
 export function PopupRoute() {
   const session = useLiveValue((view) => view.session);
-  return session ? <LivePopup key={session.id} session={session} /> : null;
+  const appearance = usePopupView();
+  return session ? (
+    <LivePopup key={session.id} session={session} appearance={appearance} />
+  ) : null;
+}
+
+/** What waits on the answers while the notes are open. */
+function useWaiting() {
+  const newest = useLiveValue((view) => view.turns.at(-1)?.id);
+  const questions = useLiveValue(
+    (view) => view.suggestions.filter(({ passed }) => !passed).length,
+  );
+  const [seen] = useState(newest);
+  if (questions) return "New question";
+  return newest === seen ? null : "New answer";
+}
+
+/** The job's page, in place of the answers until closed. */
+function JobNotes(props: { session: LiveSession; close: () => void }) {
+  const { session } = props;
+  const brief = useLiveValue((view) => view.brief);
+  const ready = useLiveValue(
+    (view) => answerRoute(view.status, session.interview).ready,
+  );
+  const waiting = useWaiting();
+  return (
+    <section
+      aria-label="Job notes"
+      className="flex min-h-0 flex-1 flex-col gap-2"
+    >
+      <Button
+        autoFocus
+        type="button"
+        size="xs"
+        variant={waiting ? "primary" : "soft"}
+        className="self-start"
+        onClick={props.close}
+      >
+        <ArrowLeft />
+        {waiting ?? "Back to answers"}
+      </Button>
+      {!session.job ? (
+        <>
+          <p className="text-(length:--text-small) text-foreground-soft">
+            No job is linked to this call. Link one to read its brief here and
+            use its posting in answers.
+          </p>
+          <LinkCall session={session} />
+        </>
+      ) : brief ? (
+        <>
+          {/* What scrolls goes under this line, not under the button. */}
+          <div className="border-t border-(--border-subtle)" />
+          <div className="reading-text -mr-2 -ml-2.5 min-h-0 flex-1 overflow-y-auto pl-2.5 scroll-edge-shadow [--scroll-edge-inset:0px]">
+            <JobPanel context={session.context} brief={brief} ready={!!ready} />
+          </div>
+        </>
+      ) : (
+        <p className="text-(length:--text-small) text-foreground-soft">
+          Loading the job notes…
+        </p>
+      )}
+    </section>
+  );
 }

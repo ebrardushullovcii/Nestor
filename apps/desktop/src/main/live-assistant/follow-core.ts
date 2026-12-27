@@ -4,12 +4,12 @@ import type {
   LiveSession,
 } from "@nestor/contracts";
 import { waitingSuggestions, type LiveAssistant } from "@nestor/live-assistant";
-import type { EventBroadcast } from "./event-broadcast";
+import type { EventBroadcast } from "./windows/event-broadcast";
 import type { SessionHotkeys } from "./hotkeys/session-hotkeys";
-import type { MeetingWindow } from "./meeting/meeting-window";
+import type { MeetingWindow } from "./meeting/call-meeting";
 import type { PopupWindow } from "./popup/popup-window";
 import { finishApplication } from "./transcription/application-audio";
-import { hideChanges, hideWorkspace } from "./window-protection";
+import { hideChanges, hideWorkspace } from "./windows/window-protection";
 
 export interface HostParts {
   readonly broadcast: EventBroadcast;
@@ -90,7 +90,8 @@ export function followCore(
       event.turn.trigger === "screenshot" &&
       event.turn.status === "streaming"
     ) {
-      parts.popup.show();
+      // In stealth nothing comes into view by itself.
+      if (!settings.popup.stealth) parts.popup.show();
     } else if (
       event.type === "session" &&
       inCall !== (event.session !== null)
@@ -101,7 +102,8 @@ export function followCore(
       if (!inCall) {
         parts.popup.endCall(ending?.closePins);
         parts.broadcast.send({ type: "layer", hidden: false });
-        parts.broadcast.minimize(false);
+        // In stealth the main window stays where it is until they open it.
+        if (!settings.popup.stealth) parts.broadcast.hideMain(false, false);
       }
     }
   };

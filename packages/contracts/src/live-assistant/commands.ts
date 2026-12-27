@@ -61,7 +61,6 @@ export const LivePopupCommandSchema = z.union([
   }),
   z.strictObject({
     toolbar: z.enum([
-      "click-through",
       "detach",
       "dock",
       "collapse",
@@ -81,7 +80,7 @@ export const LivePopupCommandSchema = z.union([
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);
 export type LivePopupCommand = z.infer<typeof LivePopupCommandSchema>;
-export type LivePopupView = "normal" | "dimmed" | "click-through";
+export type LivePopupView = "normal" | "dimmed" | "stealth";
 /** How a popup window is to look now. A pinned note learns nothing else of the settings. */
 export interface LivePopupLook {
   readonly view: LivePopupView;
@@ -123,20 +122,25 @@ export const LiveStartSessionInputSchema = z.object({
 });
 export type LiveStartSessionInput = z.input<typeof LiveStartSessionInputSchema>;
 
+export const LIVE_QUESTION_LIMIT = 16_000;
+
 export const LiveAnswerDraftSchema = z.object({
   sessionId: z.string().min(1),
-  text: z.string().max(16_000),
+  text: z.string().max(LIVE_QUESTION_LIMIT),
   source: z.string().uuid(),
   sequence: z.number().int().nonnegative(),
 });
 export type LiveAnswerDraft = z.infer<typeof LiveAnswerDraftSchema>;
 
 /** The question to send with a whole-tab screenshot; empty uses recent speech. */
-export const LiveScreenshotQuestionSchema = z.string().trim().max(16_000);
+export const LiveScreenshotQuestionSchema = z
+  .string()
+  .trim()
+  .max(LIVE_QUESTION_LIMIT);
 
 export const LiveAskInputSchema = z
   .object({
-    question: z.string().trim().max(16_000).default(""),
+    question: z.string().trim().max(LIVE_QUESTION_LIMIT).default(""),
     images: z.array(LiveImageInputSchema).default([]),
     files: z.array(LiveFileSchema).default([]),
   })

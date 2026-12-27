@@ -2,9 +2,9 @@ import type { LiveInterviewEntry } from "@nestor/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { formatTime } from "@renderer/lib/format-date";
-import { Problem, useAttempt } from "../shell/attempt";
+import { Problem, useAttempt } from "../shared/attempt";
 import { useLiveValue } from "../state/live-store";
-import { entryKey, isOpen, nearRound } from "./schedule";
+import { entryKey, isOpen, nearRound } from "./round-entries";
 
 /** Rounds they said a call isn't, for every window. */
 const REFUSED = "nestor.live-assistant.not-this-round";

@@ -1,28 +1,25 @@
 export { isKeyFailure, plainFailure } from "./plain-failure";
-export {
-  waitingSuggestion,
-  waitingSuggestions,
-} from "./session/waiting-suggestion";
-export { addedWords } from "./session/added-words";
-export { soundsLikeRequest } from "./transcription/phrase-end";
+export { waitingSuggestion, waitingSuggestions } from "./questions/suggestions";
+export { addedWords } from "./language/compare-words";
+export { phraseEndMs, soundsLikeRequest } from "./language/phrase-end";
 export { createLiveAssistant, type LiveAssistant } from "./live-assistant";
 export type {
   LiveAnswerChoice,
+  LiveCv,
   LiveRoute,
   LiveRouteFactories,
+  PictureFile,
+  PictureFiles,
   StreamingEngine,
-} from "./live-routes";
+} from "./ports";
 export {
+  type HotkeyBinding,
   otherShortcuts,
   planHotkeys,
-  type HotkeyBinding,
-} from "./hotkeys/hotkey-plan";
-export { buildAnswerPrompt } from "./answering/answer-prompt";
-export { questionParts, closingInvitation } from "./answering/question-parts";
+} from "./settings/hotkey-plan";
+export { buildAnswerPrompt } from "./prompt/answer-prompt";
+export { questionParts } from "./language/question-parts";
 export { speechEngine } from "./transcription/speech-engine";
-export { phraseEndMs } from "./transcription/phrase-end";
-export type { PictureFile, PictureFiles } from "./review/saved-pictures";
 export { interviewTimeline } from "./review/call-timeline";
-export type { LiveCv } from "./session/call-sources";
-export { NothingHeard } from "./answering/send-question";
-export { CaptureProblem, sightProblem } from "./answering/capture-problem";
+export { NothingHeard } from "./questions/send-question";
+export { CaptureProblem, sightProblem } from "./pictures/capture-problem";

@@ -2,10 +2,17 @@ import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
 import { useState, type ReactNode } from "react";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { cn } from "@renderer/lib/cn";
-import { SettingsSection } from "../settings/setting-fields";
-import { BRIEF, BRIEF_BODY, CALL_TAB, CALL_TABS } from "../shell/call-styles";
+import { SettingsSection } from "../shared/setting-fields";
+import { CALL_TAB, CALL_TABS } from "../shared/call-tabs";
 import { PrepQuestions, type PrepQuestionsProps } from "./prep-questions";
 import { TheJob } from "./the-job";
+
+/** The brief's section and what is under its tabs: they fill the page. */
+const BRIEF =
+  "flex min-h-74 min-w-0 flex-[1_1_0] flex-col [overflow-wrap:anywhere]";
+
+const BRIEF_BODY =
+  "flex min-h-0 flex-[1_1_0] flex-col overflow-y-auto pt-3 pr-[calc(0.5rem-var(--lane,0px))] pb-4 pl-4";
 
 type BriefProps = Omit<PrepQuestionsProps, "run" | "hasNotes" | "tools"> & {
   hasNotes?: boolean;
@@ -23,7 +30,7 @@ export function PrepArea(props: { linked: boolean; children: ReactNode }) {
         "min-h-0 flex-1",
         props.linked
           ? "flex flex-col"
-          : "grid content-start gap-4 p-4 min-[53rem]:auto-cols-fr min-[53rem]:grid-flow-col min-[53rem]:content-stretch",
+          : "grid content-start gap-4 p-4 pr-[calc(1rem-var(--lane,0px))] min-[53rem]:auto-cols-fr min-[53rem]:grid-flow-col min-[53rem]:content-stretch",
       )}
     >
       {props.children}

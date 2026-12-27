@@ -25,7 +25,11 @@ import {
 } from "./setup/desktop-startup";
 import { resolveBrandIconPaths } from "./setup/brand-icons";
 import { createAppTray } from "./setup/app-tray";
-import { hideWindow, showWindow } from "./setup/background-window";
+import {
+  giveKeyboardBack,
+  hideWindow,
+  showWindow,
+} from "./setup/background-window";
 import { createMainWindow } from "./setup/window-shell";
 import {
   registerFinishedWorkWindow,
@@ -53,6 +57,7 @@ import { registerHomeRoutes } from "./routes/home";
 import { registerProfileWorkflowRoutes } from "./routes/profile-workflow";
 import { registerActivityRoutes } from "./routes/activity";
 import { LAUNCH_CONTEXT_CHANNEL } from "@nestor/contracts";
+import { readShowInMenuBar } from "@nestor/db/job-store";
 import { readLaunchContext } from "@nestor/db/launch-context";
 import { registerTrackerRoutes } from "./routes/tracker";
 import { stopRegisteredServices } from "./services/service-stoppers";
@@ -60,7 +65,7 @@ import type * as CandidateAssetLibraryApi from "./services/job-finder/candidate-
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
 import { carryOnAfterErrors } from "./setup/carry-on-after-errors";
 import type * as LiveAssistantHost from "./live-assistant/live-assistant-host";
-import { followWorkspace } from "./live-assistant/window-protection";
+import { followWorkspace } from "./live-assistant/windows/window-protection";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 registerDesktopProcessTrace(
@@ -136,6 +141,34 @@ const mainWindows = new Set<BrowserWindow>();
 const mainWindow = () => mainWindows.values().next().value;
 const currentCall = () => liveAssistantHost?.liveAssistantCall() ?? null;
 let tray: ReturnType<typeof createAppTray> = null;
+
+/** Puts the icon in the menu bar or tray. On a Mac the person can turn it off. */
+function placeTray(shown = true) {
+  if (shown)
+    tray ??= createAppTray({
+      open: () => showWindow(mainWindow()),
+      call: currentCall,
+    });
+  else {
+    tray?.remove();
+    tray = null;
+  }
+}
+
+/** Before the saved choice can be read, the icon is there. */
+function followMenuBarSetting() {
+  const follow = () => placeTray(readShowInMenuBar(getJobStore()));
+  try {
+    follow();
+    getJobStore().onChange(({ cause }) => {
+      if (cause === "settings") follow();
+    });
+  } catch (error) {
+    placeTray();
+    console.error("[Desktop] The menu bar setting can't be read.", error);
+  }
+}
+
 /** Set when the computer shuts down or logs out: no questions then. */
 let systemStopping = false;
 
@@ -306,14 +339,17 @@ function loadLiveAssistantRoutes(): Promise<void> {
 function createMainWindowSafely(): BrowserWindow | null {
   try {
     const window = createMainWindow(currentDir, (closing, event) => {
-      // Without an icon to bring it back, closing still quits.
-      if (!tray || quitLifecycle.quitting()) return false;
+      // Without an icon to bring it back, closing still quits. A Mac doesn't
+      // need one: opening Nestor again shows the window.
+      const comesBack = !!tray || process.platform === "darwin";
+      if (!comesBack || quitLifecycle.quitting()) return false;
       event.preventDefault();
-      hideWindow(closing, !!currentCall());
+      hideWindow(closing, { inCall: !!currentCall(), icon: !!tray });
       return true;
     });
     attachEmbeddedBrowserWhenLoaded(window);
     followWorkspace(window, () => !!currentCall());
+    giveKeyboardBack(window);
     registerFinishedWorkWindow(window);
     return window;
   } catch (error) {
@@ -381,6 +417,8 @@ if (!hasSingleInstanceLock) {
   app.quit();
 }
 
+// Nestor started a second time as a program. A Mac's Spotlight, Raycast and
+// Finder ask the running one instead ("activate" below).
 app.on("second-instance", () => {
   showWindow(mainWindow());
 });
@@ -397,10 +435,7 @@ void app
       if (brandIcons) app.dock?.setIcon(brandIcons.appIcon);
     }
     recordStartupDiagnostic("creating main window");
-    tray = createAppTray({
-      open: () => showWindow(mainWindow()),
-      call: currentCall,
-    });
+    if (process.platform !== "darwin") placeTray();
     powerMonitor.on("shutdown", () => {
       systemStopping = true;
     });
@@ -424,6 +459,7 @@ void app
     } catch (error) {
       console.error("[Desktop] The Job Finder store failed to open.", error);
     }
+    if (process.platform === "darwin") followMenuBarSetting();
     // Background services share main's thread with the first screen, so
     // they start once it is usable (whichever window says so first).
     ipcMain.on("system:first-screen-shown", () =>
@@ -443,7 +479,7 @@ void app
     // Interview reminders run whichever module is open; Live Assistant itself
     // loads only when a reminder is due.
     setTimeout(() => {
-      void import("./live-assistant/round-reminders").then((reminders) =>
+      void import("./live-assistant/jobs/round-reminders").then((reminders) =>
         reminders.startLiveAssistantReminders(
           currentDir,
           ensureLiveAssistantRoutesReady,
@@ -453,12 +489,11 @@ void app
 
     configureMediaPermissions(() => liveAssistantHost?.liveAssistantAccess());
 
+    // The Dock icon, or Nestor opened again while it runs, in the Dock or not.
     app.on("activate", () => {
       const existing = mainWindow();
-      if (existing) {
-        if (!existing.isVisible()) showWindow(existing);
-        return;
-      }
+      // Also when it is in view: it can be behind another app's windows.
+      if (existing) return showWindow(existing);
       const window = createMainWindowSafely();
       if (window) armBackgroundServices(window);
     });

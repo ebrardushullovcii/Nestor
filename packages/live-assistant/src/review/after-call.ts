@@ -1,7 +1,5 @@
 import type { LiveSessionRecord } from "@nestor/contracts";
-import type { LiveRoutes } from "../live-routes";
-import type { LiveServices } from "../live-services";
-import type { ResolveJob } from "../session/session-controller";
+import type { LiveRoutes, LiveServices, ResolveJob } from "../ports";
 import { sendsOwnSpeech } from "../settings/speech-consent";
 import { createAnswerReviews } from "./answer-reviews";
 import { isInterview } from "./call-text";

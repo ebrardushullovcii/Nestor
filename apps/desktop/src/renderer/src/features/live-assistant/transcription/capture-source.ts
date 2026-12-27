@@ -1,6 +1,6 @@
 import type { LiveSpeaker } from "@nestor/contracts";
 import { packetize } from "../../../../../shared/pcm-packets";
-import { KEPT_OUT } from "../session/hearing";
+import { KEPT_OUT } from "../readiness/hearing";
 import {
   openMicrophone,
   openSystemAudio,

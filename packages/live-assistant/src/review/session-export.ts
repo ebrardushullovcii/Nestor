@@ -1,9 +1,10 @@
-import { LIVE_ANSWER_LABELS, LIVE_INTERVIEWS } from "@nestor/contracts";
-import type {
-  LiveExportResult,
-  LiveReviewedAnswer,
-  LiveSessionRecord,
-  LiveTurn,
+import {
+  LIVE_ANSWER_LABELS,
+  LIVE_INTERVIEWS,
+  type LiveExportResult,
+  type LiveReviewedAnswer,
+  type LiveSessionRecord,
+  type LiveTurn,
 } from "@nestor/contracts";
 import { isInterview } from "./call-text";
 

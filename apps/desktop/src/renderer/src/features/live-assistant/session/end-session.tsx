@@ -3,9 +3,9 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { pressed } from "../shell/pressed";
+import { pressed } from "../shared/pressed";
 import { useLiveValue } from "../state/live-store";
-import { ENDING_NOTE } from "./hearing";
+import { ENDING_NOTE } from "../readiness/hearing";
 
 export function EndSession({
   session,

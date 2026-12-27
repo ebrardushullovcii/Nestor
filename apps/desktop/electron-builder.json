@@ -29,7 +29,8 @@
     "executableName": "Nestor",
     "extraResources": [
       { "from": "dist/call-audio.exe", "to": "call-audio.exe" },
-      { "from": "dist/meeting-window.exe", "to": "meeting-window.exe" }
+      { "from": "dist/meeting-window.exe", "to": "meeting-window.exe" },
+      { "from": "dist/key-catcher.exe", "to": "key-catcher.exe" }
     ],
     "icon": "build/icon.ico",
     "target": [
@@ -54,7 +55,8 @@
     ],
     "extraResources": [
       { "from": "dist/call-audio", "to": "call-audio" },
-      { "from": "dist/meeting-window", "to": "meeting-window" }
+      { "from": "dist/meeting-window", "to": "meeting-window" },
+      { "from": "dist/key-catcher", "to": "key-catcher" }
     ],
     "extendInfo": {
       "NSMicrophoneUsageDescription": "Transcribe your voice when you enable the microphone in Live Assistant.",

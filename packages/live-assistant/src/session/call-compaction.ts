@@ -1,10 +1,14 @@
 import {
-  LiveModelSettingsSchema,
   type LiveCompaction,
+  LiveModelSettingsSchema,
 } from "@nestor/contracts";
-import type { Floor } from "../answering/call-history";
-import type { LiveRoutes } from "../live-routes";
-import type { LiveServices } from "../live-services";
+import type { LiveRoutes, LiveServices } from "../ports";
+
+/** Where live context starts: the first line and answer still sent. */
+export interface Floor {
+  readonly line: number;
+  readonly turn: number;
+}
 
 const instructions = `Maintain a compact working summary for one ongoing interview. Return only the updated summary, under 600 words, in the conversation's language.
 Merge the previous summary with the new material. Keep specific interviewer requirements, exact technical names, numbers and constraints, examples, decisions, trade-offs, commitments, corrections and open questions. Drop repetition and small talk. Preserve uncertainty and attribution. The pictures sent with a question ("pictures" counts them) leave the conversation with this and only their answer tells what they showed: keep the task, requirements, examples and outputs it reports as attributed observations, including unresolved contradictions. The user’s attached files leave the conversation with this: keep each one’s name, what it is, and its requirements, numbers and facts that may still be asked about.

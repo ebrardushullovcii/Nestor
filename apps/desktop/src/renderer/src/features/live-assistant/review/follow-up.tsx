@@ -1,10 +1,10 @@
 import type { LiveSessionRecord } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { CopyMessage } from "../conversation/copy-message";
-import { AiAction } from "../shell/ai-action";
-import { failureText } from "../shell/attempt";
-import { SIDE_TITLE } from "./next-round";
+import { CopyMessage } from "../chat/copy-message";
+import { AiAction } from "../shared/ai-action";
+import { failureText } from "../shared/attempt";
+import { SIDE_TITLE } from "./section-titles";
 
 /** The follow-up email: written on request, edited here, kept with the call. */
 export function FollowUp(props: { record: LiveSessionRecord; ready: boolean }) {
@@ -33,7 +33,7 @@ export function FollowUp(props: { record: LiveSessionRecord; ready: boolean }) {
       .catch(() => fail("Couldn’t save your changes. Copy them first."));
   }
   return (
-    <section aria-label="Follow-up email" className="grid gap-1">
+    <section aria-label="Follow-up email" className="grid gap-2">
       <div className="flex items-center justify-between gap-2">
         <h2 className={SIDE_TITLE}>Follow-up email</h2>
         {text ? <CopyMessage kind="reply" text={text} /> : null}

@@ -45,7 +45,8 @@ const itemVariants = cva(
         outline:
           "rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel)",
         muted: "rounded-(--radius-button) bg-muted/50",
-        list: "rounded-none border-b border-(--border-subtle) last:border-b-0",
+        // Its focus ring is inside, where the panel around the list can't cut it.
+        list: "rounded-none border-b border-(--border-subtle) last:border-b-0 focus-visible:-outline-offset-2",
       },
       size: {
         default: "gap-x-3 gap-y-2 p-3",

@@ -3,8 +3,8 @@ import { Sparkles } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Panel } from "@renderer/components/ui/panel";
 import { cn } from "@renderer/lib/utils";
-import { AnswerMarkdown } from "../conversation/answer-markdown";
-import { summaryTopics, type SummaryTopic } from "./summary-topics";
+import { AnswerMarkdown } from "../chat/answer-markdown";
+import { summaryTopics, type SummaryTopic } from "./split-summary";
 import { WrittenSection } from "./written-section";
 
 /** What was talked about, topic by topic: the names in the margin, to find one at a glance. */

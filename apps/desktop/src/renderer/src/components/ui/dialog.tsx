@@ -223,10 +223,16 @@ function Dialog({
         aria-labelledby={titleId}
         aria-modal={presence.exiting ? undefined : "true"}
         className={cn(
-          "surface-panel-shell grid w-full outline-none max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5 shadow-(--modal-shadow)",
+          "surface-panel-shell grid w-full outline-none max-h-[calc(100dvh-3rem)] gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5 shadow-(--modal-shadow)",
+          // Without a footer no row, and no gap above it.
+          shown.footer
+            ? "grid-rows-[auto_minmax(0,1fr)_auto]"
+            : "grid-rows-[auto_minmax(0,1fr)]",
           DIALOG_WIDTH_CLASS[size],
           className,
           GROUNDS[ground].panel,
+          // What runs on below goes on to the window's edge.
+          fills && !shown.footer && "grid-rows-[auto_minmax(0,auto)] pb-0",
         )}
         data-dialog-motion={fills ? undefined : presence.motion}
         data-slot="dialog"
@@ -237,14 +243,22 @@ function Dialog({
       >
         <div className="grid gap-2">
           <div className="flex items-start justify-between gap-4">
-            <h2 className="text-(--text-headline)" id={titleId}>
+            <h2
+              // Its first line is level with the X.
+              className={cn(
+                "text-(--text-headline)",
+                !fills && "min-h-9 content-center",
+              )}
+              id={titleId}
+            >
               {shown.title}
             </h2>
             {shown.headerActions}
             {/* The single close affordance for every dialog in the app. */}
             <Button
               aria-label={closeLabel}
-              className="shrink-0"
+              // The sign itself ends where the content does.
+              className={cn("shrink-0", fills ? "-mr-1.25" : "-mr-2.5")}
               data-slot="dialog-close"
               onClick={onClose}
               size={fills ? "icon-xs" : "icon"}
@@ -266,7 +280,10 @@ function Dialog({
         <div
           // The scrollbar's lane sits in the panel's right padding, so the
           // fields end on the same edge as the header and footer.
-          className="-ml-1 -mr-3 min-h-0 overflow-y-auto overscroll-contain px-1"
+          className={cn(
+            "-ml-1 -mr-3 min-h-0 overflow-y-auto overscroll-contain px-1",
+            fills && !shown.footer && "pb-5 [--scroll-edge-inset:1.25rem]",
+          )}
           data-slot="dialog-body"
         >
           {shown.children}

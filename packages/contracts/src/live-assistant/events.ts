@@ -1,6 +1,6 @@
 import type { LiveSpeakerEdit, LiveChecklists } from "./coaching";
 import type { LiveDeveloperRoute } from "./developer";
-import type { LiveHotkeyConflict } from "./diagnostics";
+import type { LiveHotkeyConflict, LiveKeyboardApps } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
 import type { LiveImageInput } from "./attachments";
 import type { LiveAnswerDraft } from "./commands";
@@ -8,6 +8,7 @@ import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
 import type { LiveCvKind, LiveSourceFacts, LiveSources } from "./sources";
 import type { LiveCurrentQuestion, LiveSuggestion } from "./suggestion";
+import type { LiveChatEvent } from "./hotkeys";
 import type { LiveAssistantSettings, LiveModelTask } from "./settings";
 import type {
   LiveSession,
@@ -27,6 +28,8 @@ export interface LiveAssistantStatus {
     ready: boolean;
     label: string;
     detail: string | null;
+    /** Its company refused the key when it was last asked. */
+    refused?: boolean;
     /** Development only: the tool and model that answer instead of the provider. */
     local?: LiveDeveloperRoute;
   };
@@ -36,6 +39,7 @@ export interface LiveAssistantStatus {
   /** When a company or key that answers last changed. A key failure from before is over. */
   readonly aiChangedAt?: string;
   readonly hotkeyConflicts: readonly LiveHotkeyConflict[];
+  readonly keyboardApps?: LiveKeyboardApps;
 }
 
 /**
@@ -199,6 +203,8 @@ export interface LiveAssistantState extends LiveHearing {
 /** How many lines and turns a window keeps for the active session. */
 export const LIVE_STATE_LIMITS = { lines: 200, turns: 50 } as const;
 
+export type { LiveChatEvent, LiveChatKey, LiveChatState } from "./hotkeys";
+
 /** Every change main sends to subscribed windows, in emit order. */
 export type LiveAssistantEvent =
   | {
@@ -222,9 +228,12 @@ export type LiveAssistantEvent =
       readonly question?: string;
       /** There was nothing to answer. Over once they said something. */
       readonly untilHeard?: boolean;
+      /** Nestor or its popup was hidden. Over once it shows again. */
+      readonly untilShown?: boolean;
     }
   /** A screenshot for the chat box of the window that receives it. Not sent yet. */
   | { readonly type: "draft-image"; readonly image: LiveImageInput }
+  | LiveChatEvent
   | { readonly type: "layer"; readonly hidden: boolean }
   | {
       readonly type: "popup";

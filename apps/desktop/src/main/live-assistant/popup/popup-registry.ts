@@ -1,6 +1,7 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle } from "electron";
-import { setRendererHidden } from "../event-broadcast";
+import { hidePopup, keepFocusedControl } from "../../setup/background-window";
+import { setRendererHidden } from "../windows/event-broadcast";
 import { createPopupLayer } from "./popup-layer";
 import {
   applyTo,
@@ -38,8 +39,10 @@ export function createRegistry(deps: RegistryOptions) {
     const show = !suppressed && !hidden && (pinned || wanted);
     if (show === window.isVisible()) return;
     if (!pinned) setRendererHidden(window.webContents, !show);
-    if (show) window.showInactive();
-    else window.hide();
+    if (show) {
+      keepFocusedControl(window);
+      window.showInactive();
+    } else hidePopup(window);
     deps.changed();
   }
   /** `chosen`: what the person wants, where this screen has no room for it. */

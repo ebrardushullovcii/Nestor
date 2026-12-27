@@ -1,8 +1,6 @@
 import { screen, type BrowserWindow } from "electron";
-import { placeOf, putAt } from "./popup-place";
+import { placeOf, putAt, STRIP } from "./popup-place";
 
-/** The detached strip: its border, a grip and its six buttons. */
-export const STRIP = { width: 46, height: 304 };
 /** The longest status, which it also shows while the answers are hidden. */
 const STATUS_HEIGHT = 132;
 /** What opens beside the strip, and how wide that is. */

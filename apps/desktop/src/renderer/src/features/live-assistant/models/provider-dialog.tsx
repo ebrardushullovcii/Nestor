@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { cn } from "@renderer/lib/cn";
-import { pressed } from "../shell/pressed";
+import { pressed } from "../shared/pressed";
 import { useLiveValue } from "../state/live-store";
 import {
   PROVIDER_NOTE,
@@ -50,7 +50,7 @@ export function ProviderDialog() {
         ready
           ? // The smallest popup gives the note's room to the list: they have a key.
             "[--scroll-edge-inset:0rem] [@media(max-height:460px)]:[&>:first-child_p]:hidden"
-          : "grid-rows-[auto_minmax(0,1fr)] pb-0 [--scroll-edge-inset:1.25rem] *:data-[slot=dialog-body]:pb-5",
+          : "pb-0 [--scroll-edge-inset:1.25rem] *:data-[slot=dialog-body]:pb-5",
       )}
     >
       <ProviderList />

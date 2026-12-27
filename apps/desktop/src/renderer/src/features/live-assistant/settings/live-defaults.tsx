@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useLiveStore } from "../state/live-store";
 import type { LiveSettingsSection } from "@nestor/contracts";
 import { SettingsScreen } from "./settings-screen";
-import { LoadingNote } from "../shell/loading-note";
+import { LoadingNote } from "../shared/loading-note";
 
 const NOTE = "p-5 text-sm text-muted-foreground";
 

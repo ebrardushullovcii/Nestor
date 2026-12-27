@@ -454,6 +454,8 @@ export const JobFinderSettingsSchema = z.object({
    * Absent means on: read it through `writesResumesOnShortlist`.
    */
   writeResumesOnShortlist: z.boolean().optional(),
+  /** Nestor's icon in the Mac's menu bar. Absent means on: `showsInMenuBar`. */
+  showInMenuBar: z.boolean().optional(),
   /** Pages and applications at once; absent means Standard (speedLevelOf). */
   speedLevel: SpeedLevelSchema.optional(),
   /** Optional exact concurrency overrides; null fields use the active preset. */
@@ -488,6 +490,13 @@ export function writesResumesOnShortlist(
   settings: Pick<JobFinderSettings, "writeResumesOnShortlist">,
 ): boolean {
   return settings.writeResumesOnShortlist !== false;
+}
+
+/** On unless the person turned it off. Only a Mac has the switch. */
+export function showsInMenuBar(
+  settings: Pick<JobFinderSettings, "showInMenuBar">,
+): boolean {
+  return settings.showInMenuBar !== false;
 }
 
 /** On unless the person turned it off: pay is converted, never a blocker. */
@@ -540,6 +549,7 @@ export type UpdateApplicationDefaultsInput = z.infer<
 export const UpdateWorkspaceBehaviorInputSchema = z.object({
   collapseSideMenuWithAssistant: z.boolean().optional(),
   writeResumesOnShortlist: z.boolean().optional(),
+  showInMenuBar: z.boolean().optional(),
   speedLevel: SpeedLevelSchema.optional(),
   /** Optional exact concurrency overrides; null resets all custom counts to the preset. */
   speedLimits: SpeedCustomLimitsPatchSchema.nullable().optional(),

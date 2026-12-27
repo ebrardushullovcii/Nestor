@@ -1,8 +1,8 @@
 import type { LiveSessionRecord } from "@nestor/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { hasInterviewer, heardLine, otherSide } from "../conversation/asked-by";
-import { TurnCard } from "../conversation/turn-card";
+import { hasInterviewer, heardLine, otherSide } from "../chat/asked-by";
+import { TurnCard } from "../chat/turn-card";
 import { TranscriptList } from "../session/transcript-list";
 import { callQuestions, type CallQuestion } from "./call-questions";
 import { CallPictures, turnPictures } from "./call-picture";

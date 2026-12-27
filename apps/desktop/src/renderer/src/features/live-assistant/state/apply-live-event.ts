@@ -2,25 +2,21 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
-  type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
+  type LiveChatEvent,
+  type LiveChatState,
+  type LiveAssistantStatus,
+  type LiveCurrentQuestion,
+  type LiveSightProblem,
 } from "@nestor/contracts";
-import {
-  asking,
-  problemAfter,
-  toProblem,
-  withStatus,
-  type CallProblem,
-} from "./call-problem";
+import { isKeyFailure } from "@nestor/live-assistant";
 import { renameLines } from "./rename-lines";
 
 /** What a window shows: main's state and what only this window keeps. */
-export interface LiveViewState extends LiveAssistantState {
+export interface LiveViewState extends LiveAssistantState, ChatState {
   readonly windowHidden?: boolean;
   readonly problem: CallProblem | null;
-  /** The last picture added to this window's chat box; a new object each time. */
-  readonly draftImage?: LiveImageInput;
   readonly captionSpeaker?: string | null | undefined;
   readonly captions: Partial<Record<LiveSpeaker, string>>;
   /** Bumps when the list of past calls changed. */
@@ -28,7 +24,8 @@ export interface LiveViewState extends LiveAssistantState {
 }
 
 export function initialViewState(state: LiveAssistantState): LiveViewState {
-  return { ...state, problem: null, captions: {}, historyVersion: 0 };
+  const view = { ...state, ...emptyChat };
+  return { ...view, problem: null, captions: {}, historyVersion: 0 };
 }
 
 const keepLast = <T>(items: readonly T[], limit: number) =>
@@ -86,6 +83,33 @@ function draftSpeaker(state: LiveViewState, meeting: LiveViewState["meeting"]) {
 export const captionSpeaker = (view: LiveViewState) =>
   view.captions.them ? view.captionSpeaker : view.meeting?.speaker;
 
+type Command =
+  | LiveChatEvent
+  | Extract<LiveAssistantEvent, { type: "draft-image" }>;
+
+interface ChatState {
+  readonly typing: LiveChatState["typing"];
+  /** Kept in order until the chat has acted on each one. */
+  readonly chat: readonly Command[];
+}
+
+const emptyChat: ChatState = { typing: undefined, chat: [] };
+
+function enqueue(state: LiveViewState, event: Command) {
+  return { ...state, chat: [...state.chat, event] };
+}
+
+const chatHandlers = {
+  "draft-image": enqueue,
+  "chat-key": enqueue,
+  typing(state: LiveViewState, typing: NonNullable<ChatState["typing"]>) {
+    // Only the last words matter while typing. Once stopped, they go
+    // into the draft before any Send that came after them.
+    const next = { ...state, typing };
+    return !typing.on && typing.text.trim() ? enqueue(next, typing) : next;
+  },
+};
+
 const HANDLERS: Handlers = {
   checklists: (state, event) =>
     inCall(state, event.sessionId)
@@ -112,19 +136,16 @@ const HANDLERS: Handlers = {
     windowHidden: event.hidden,
   }),
   problem: (state, event) => ({ ...state, problem: toProblem(event) }),
-  "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
-  layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
+  ...chatHandlers,
+  layer: (state, { hidden }) => inView(state, { layerHidden: hidden }, !hidden),
   ending: (state, event) => ({ ...state, ending: event.ending }),
   "speech-model": (state, event) => ({
     ...state,
     speechDownload: event.download,
   }),
   access: (state, { access }) => ({ ...state, access }),
-  popup: (state, { shown, pinned }) => ({
-    ...state,
-    popupShown: shown,
-    pinned,
-  }),
+  popup: (state, { shown, pinned }) =>
+    inView(state, { popupShown: shown, pinned }, shown),
   toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
   "current-question": (state, { question }) => asking(state, question),
   draft: (state, event) =>
@@ -176,6 +197,7 @@ const HANDLERS: Handlers = {
           meeting: null,
           answerContext: null,
           draft: null,
+          ...emptyChat,
           currentQuestion: null,
           coming: [],
           lines: [],
@@ -232,4 +254,75 @@ export function applyLiveEvent(
     event: LiveAssistantEvent,
   ) => LiveViewState;
   return handle(state, event);
+}
+
+/** What didn’t work in the call. A failed picture has its question, to send again. */
+type CallProblem = LiveSightProblem & {
+  question?: string;
+  untilHeard?: boolean;
+  untilShown?: boolean;
+};
+
+function toProblem({
+  message,
+  question,
+  fix,
+  untilHeard,
+  untilShown,
+}: Extract<LiveAssistantEvent, { type: "problem" }>): CallProblem | null {
+  if (!message) return null;
+  return {
+    message,
+    ...(question === undefined ? {} : { question }),
+    ...(fix ? { fix } : {}),
+    ...(untilHeard ? { untilHeard } : {}),
+    ...(untilShown ? { untilShown } : {}),
+  };
+}
+
+const inSight = (meeting: LiveViewState["meeting"]) =>
+  !!meeting && !meeting.blocked && !meeting.checking;
+
+/** Nothing was heard to answer, until they say something. */
+const asking = (
+  state: LiveViewState,
+  question: LiveCurrentQuestion | null,
+): LiveViewState => ({
+  ...state,
+  currentQuestion: question,
+  problem: question && state.problem?.untilHeard ? null : state.problem,
+});
+
+/** What asked to show Nestor or its popup is over once it shows. */
+const inView = (
+  state: LiveViewState,
+  change: Pick<LiveViewState, "layerHidden" | "popupShown" | "pinned">,
+  shown: boolean,
+): LiveViewState => ({
+  ...state,
+  ...change,
+  problem: shown && state.problem?.untilShown ? null : state.problem,
+});
+
+/** What failed for want of a key is over once another key or company answers. */
+function withStatus(
+  state: LiveViewState,
+  status: LiveAssistantStatus,
+): LiveViewState {
+  const other = status.aiChangedAt !== state.status.aiChangedAt;
+  const over = other && isKeyFailure(state.problem?.message);
+  return { ...state, status, problem: over ? null : state.problem };
+}
+
+/** A failed picture is history once an answer followed or the meeting is back. */
+function problemAfter(
+  { problem, meeting, turns }: LiveViewState,
+  next: { meeting: LiveViewState["meeting"] } | { turnId: string },
+) {
+  if (problem?.question === undefined) return problem;
+  const settled =
+    "turnId" in next
+      ? !turns.some(({ id }) => id === next.turnId)
+      : inSight(next.meeting) && !inSight(meeting);
+  return settled ? null : problem;
 }

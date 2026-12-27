@@ -5,10 +5,10 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Panel } from "@renderer/components/ui/panel";
-import { hasInterviewer } from "../conversation/asked-by";
-import { useOpenSettings } from "../settings/open-settings";
+import { hasInterviewer } from "../chat/asked-by";
+import { useOpenSettings } from "../shared/open-settings";
 import { useLiveValue } from "../state/live-store";
-import type { CallWorkspace } from "../state/use-call-workspace";
+import type { CallWorkspace } from "../workspace/use-call-workspace";
 import { PracticePoints } from "./practice-points";
 import { ReviewSide } from "./review-side";
 import { TopicSummary } from "./topic-summary";

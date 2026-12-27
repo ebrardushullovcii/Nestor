@@ -10,10 +10,10 @@ import { Link } from "react-router-dom";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { useOpenSettings } from "../settings/open-settings";
-import { QuietButton } from "../shell/quiet-button";
+import { useOpenSettings } from "../shared/open-settings";
+import { QuietButton } from "../shared/quiet-button";
 import { SourceChips, useExampleCount, type ChipProps } from "./source-chips";
-import { StoryLibrary } from "./story-library";
+import { MyExamples } from "./my-examples";
 import { useSourceFacts } from "./use-source-facts";
 
 /** "Add your CV, your projects or an example": what isn't there yet, in one line. */
@@ -22,7 +22,7 @@ function AddMissing({ parts }: { parts: (ReactElement | false)[] }) {
   if (!missing.length) return null;
   const last = missing.length - 1;
   return (
-    <span className="px-1 text-(length:--text-small) leading-5 text-foreground-soft">
+    <span className="text-(length:--text-small) leading-5 text-foreground-soft">
       Add{" "}
       {missing.map((part, i) => (
         <Fragment key={part.key}>
@@ -52,7 +52,10 @@ export function UsedLine(props: ChipProps) {
     opened.current = open;
   }, [open]);
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+    <div
+      data-slot="used-line"
+      className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5"
+    >
       <span className="font-medium">Choose what Nestor uses</span>
       <SourceChips
         {...props}
@@ -107,7 +110,7 @@ export function UsedLine(props: ChipProps) {
       />
       {open ? (
         <Dialog open title="My examples" size="md" onClose={() => show(false)}>
-          <StoryLibrary
+          <MyExamples
             added={() => change({ examples: true })}
             close={() => show(false)}
           />

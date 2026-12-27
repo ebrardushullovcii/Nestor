@@ -4,9 +4,11 @@ import {
   type AiReasoningEffort,
   type LiveDeveloperTool,
   type LiveModelChoice,
+  type LiveDeveloperRoute,
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { useLiveValue } from "../state/live-store";
+import { useAttempt } from "../shared/attempt";
 
 const NEW_DAYS = 7;
 
@@ -123,4 +125,31 @@ export function filterChoices(
     const name = `${item.label} ${item.model} ${item.provider}`.toLowerCase();
     return words.every((word) => name.includes(word));
   });
+}
+
+/**
+ * Changes the answer model. The catalog decides where and in which format it
+ * is called. `local` is the tool that answers instead in a development build,
+ * which has its own settings.
+ */
+export function useModelActions(local: LiveDeveloperRoute | undefined) {
+  const { attempt, problem } = useAttempt();
+  const live = window.nestor.liveAssistant;
+  return {
+    problem,
+    choose: ({ providerId, model }: LiveModelChoice) =>
+      attempt(() =>
+        local
+          ? live.chooseLocalModel({ ...local, model })
+          : live.updateSettings({
+              answer: { providerId, model, apiMode: null, baseUrl: null },
+            }),
+      ),
+    chooseEffort: (reasoningEffort: AiReasoningEffort) =>
+      attempt(() =>
+        local
+          ? live.chooseLocalModel({ ...local, reasoningEffort })
+          : live.updateSettings({ answer: { reasoningEffort } }),
+      ),
+  };
 }

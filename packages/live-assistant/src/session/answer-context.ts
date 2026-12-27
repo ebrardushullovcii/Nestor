@@ -1,24 +1,21 @@
 import {
-  LiveSourcesFor,
   type LiveAnswerContext,
   type LiveSession,
   type LiveSources,
+  LiveSourcesFor,
   type LiveSourcesPatch,
   type LiveStartSessionInputSchema,
 } from "@nestor/contracts";
-import type { LiveServices } from "../live-services";
-import type { LiveRoutes } from "../live-routes";
+import type { LiveCv, LiveRoutes, LiveServices, ResolveJob } from "../ports";
 import { sendsOwnSpeech } from "../settings/speech-consent";
 import { CallCompaction } from "./call-compaction";
 import {
+  type Material,
   materialText,
   readMaterial,
   sourceFacts,
-  type LiveCv,
-  type Material,
   type SourceOf,
 } from "./call-sources";
-import type { ResolveJob } from "./session-controller";
 
 type Job = Pick<ReturnType<ResolveJob>, "job" | "prep"> | undefined;
 type Input = typeof LiveStartSessionInputSchema._output;

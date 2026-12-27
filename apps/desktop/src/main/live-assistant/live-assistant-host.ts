@@ -9,29 +9,34 @@ import {
 } from "@nestor/live-assistant";
 import { app, net } from "electron";
 import path from "node:path";
+import { stealthCall } from "./windows/stealth-call";
 import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
 import { followCore, followMeeting, type HostParts } from "./follow-core";
-import { runAction, runningCall, runShortcut } from "./hotkeys/call-actions";
+import { runAction, runningCall, runShortcut } from "./call-commands";
 import { createAudioTest } from "./transcription/test-audio";
-import { buildAnswerRoute } from "./answering/answer-route";
+import { buildAnswerRoute } from "./models/answer-route";
 import { onAiProviderKeysChange } from "../services/ai-provider-control";
 import { onModelCatalogChange } from "../services/model-catalog";
-import { createEventBroadcast, type EventBroadcast } from "./event-broadcast";
-import { hideWorkspace } from "./window-protection";
+import {
+  createEventBroadcast,
+  type EventBroadcast,
+} from "./windows/event-broadcast";
+import { hideWorkspace } from "./windows/window-protection";
 import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
-import { openWorkspace } from "./round-reminders";
-import { MeetingWindow } from "./meeting/meeting-window";
-import { captureWindow } from "./meeting/screen-capture";
-import { hotkeyArming } from "./hotkeys/arm-hotkeys";
+import { openWorkspace } from "./windows/open-workspace";
+import { MeetingWindow } from "./meeting/call-meeting";
+import { captureWindow, notAsking } from "./meeting/screen-capture";
+import { createTypingMode } from "./hotkeys/typing-mode";
 import {
   createSessionHotkeys,
+  hotkeyArming,
   type SessionHotkeys,
 } from "./hotkeys/session-hotkeys";
 import {
   createSpeechDownload,
+  speechModelFolder,
   type SpeechDownload,
-} from "./transcription/speech-download";
-import { speechModelFolder } from "./transcription/speech-model";
+} from "./transcription/speech-model";
 import {
   createPrivacyAccess,
   type PrivacyAccess,
@@ -40,10 +45,10 @@ import {
   streamingRoute,
   waitForSpeechWorkers,
 } from "./transcription/streaming-route";
-import { readCv, readProjects, resolveJob } from "./job-context-port";
-import { titleExports } from "./review/export-dialog";
-import { PICTURE_FOLDER, pictureFiles } from "./review/picture-files";
-import { smallerPicture } from "./review/smaller-picture";
+import { readCv, readProjects, resolveJob } from "./jobs/job-context-port";
+import { titleExports } from "./windows/export-dialog";
+import { PICTURE_FOLDER, pictureFiles } from "./pictures/picture-files";
+import { smallerPicture } from "./pictures/smaller-picture";
 
 /** Live Assistant inside Electron main: the core plus its windows and hotkeys. */
 export interface LiveAssistantHost {
@@ -57,6 +62,7 @@ export interface LiveAssistantHost {
   readonly speechDownload: SpeechDownload;
   readonly access: PrivacyAccess;
   readonly broadcast: EventBroadcast;
+  readonly tell: (message: string) => void;
   readonly runAction: (action: LiveHotkeyAction) => Promise<void>;
   readonly testHotkeys: () => Promise<LiveHotkeyAction | null>;
   readonly hotkeys: SessionHotkeys;
@@ -87,7 +93,8 @@ function openCore(
       answer: buildAnswerRoute,
     },
     captureScreen: () => {
-      host?.access.asked();
+      // With the meeting in front macOS isn't asked, so it isn't marked asked.
+      if (!notAsking()) host?.access.asked();
       return capture();
     },
     online: () => net.isOnline(),
@@ -95,11 +102,25 @@ function openCore(
   });
 }
 
+/** Reading the state reads the database, so not for every caption and word. */
+function followStealth(
+  core: LiveAssistant,
+  windows: Parameters<typeof stealthCall>[1],
+) {
+  const { session, settings } = core.getState();
+  stealthCall(!!session && settings.popup.stealth, windows);
+}
+
+/** Reads the call's sound. A model that can't be opened is checked. */
+const speechRoute =
+  (dir: string, folder: string): LiveRouteFactories["transcription"] =>
+  () =>
+    streamingRoute(dir, { folder }, () => host?.speechDownload.check());
+
 export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   if (host) return host;
-  const home = resolveDesktopUserDataDirectory(app);
-  const transcription: LiveRouteFactories["transcription"] = () =>
-    streamingRoute(currentDir, { folder: speechModelFolder(home) });
+  const speechFolder = speechModelFolder(resolveDesktopUserDataDirectory(app));
+  const transcription = speechRoute(currentDir, speechFolder);
   const meeting = new MeetingWindow();
   const core = openCore(meeting, transcription, () =>
     captureWindow(popup.bounds()),
@@ -112,6 +133,8 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     broadcast.send({ type: "problem", message });
   followMeeting(core, meeting, broadcast);
   core.subscribe((event) => {
+    if (event.type === "session" || event.type === "settings")
+      followStealth(core, { broadcast, popup });
     if (event.type === "session" || event.type === "sound") callChanged();
   });
   const popup = createPopupWindow({
@@ -125,16 +148,19 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
       ),
     openWorkspace,
   });
-  const hotkeys = createSessionHotkeys((action) => void run(action));
+  const hotkeys = createSessionHotkeys((action) => void run(action), tell);
+  const typing = createTypingMode(popup, tell, hotkeys.keys);
   const parts: HostParts = {
     broadcast,
     core,
     popup,
     hotkeys,
-    armHotkeys: hotkeyArming(core, hotkeys),
+    armHotkeys: endingTyping(core, typing, hotkeyArming(core, hotkeys)),
   };
   const calls = {
     ...parts,
+    asked: () => host?.access.asked(),
+    typing,
     ...followCore(parts, (ending) => {
       broadcast.send({ type: "ending", ending });
       callChanged();
@@ -156,8 +182,9 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     meeting,
     audioTest: createAudioTest(core, transcription),
     ...calls,
+    tell,
     speechDownload: createSpeechDownload(
-      speechModelFolder(home),
+      speechFolder,
       (download) => broadcast.send({ type: "speech-model", download }),
       rebuild,
     ),
@@ -178,10 +205,17 @@ export function onLiveAssistantCall(listener: () => void): void {
   callChanged = listener;
 }
 
+/** Typing ends with the call, before its shortcuts go. */
+const endingTyping =
+  (core: LiveAssistant, typing: { end: () => void }, arm: () => void) => () => {
+    if (!core.getState().session) typing.end();
+    arm();
+  };
+
 /** Says something in the windows of the running call. False when there is none. */
 export function tellLiveAssistantCall(message: string): boolean {
   if (!host?.core.getState().session) return false;
-  host.broadcast.send({ type: "problem", message });
+  host.tell(message);
   return true;
 }
 

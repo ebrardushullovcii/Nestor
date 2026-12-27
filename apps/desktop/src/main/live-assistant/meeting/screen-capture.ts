@@ -1,5 +1,5 @@
-import type { LiveImageInput } from "@nestor/contracts";
-import { CaptureProblem } from "@nestor/live-assistant";
+import type { LiveAssistantEvent, LiveImageInput } from "@nestor/contracts";
+import { CaptureProblem, sightProblem } from "@nestor/live-assistant";
 import {
   displayImage,
   lookedAtImage,
@@ -9,13 +9,15 @@ import {
   type MeetingTarget,
 } from "@nestor/os-integration";
 import {
+  BrowserWindow,
   desktopCapturer,
   screen,
+  systemPreferences,
   type Display,
   type Rectangle,
 } from "electron";
-import { hiddenWhile } from "../window-protection";
-import { meetingHelper } from "./meeting-helper";
+import { hiddenWhile } from "../windows/window-protection";
+import { meetingHelper } from "../native-helpers";
 import { NoPicture } from "./meeting-words";
 import { inApp, inSight, isShared, provider } from "./window-details";
 
@@ -103,8 +105,19 @@ async function frontWindow(popup: Popup) {
 const cause = (error: unknown) =>
   error instanceof MeetingUnavailable ? error.problem : undefined;
 
+/**
+ * A Mac asks for the permission when a picture is first taken. From the
+ * meeting, by a shortcut, its question would go over the meeting and take the
+ * keyboard from it, so then Nestor only says what to allow.
+ */
+export const notAsking = () =>
+  process.platform === "darwin" &&
+  systemPreferences.getMediaAccessStatus("screen") !== "granted" &&
+  !BrowserWindow.getFocusedWindow();
+
 /** For a picture that goes out at once: that window, never all of the screen. */
 export function captureWindow(popup: Popup): Promise<LiveImageInput> {
+  if (notAsking()) return Promise.reject(new NoPicture("permission"));
   return frontWindow(popup).catch((error: unknown) => {
     if (cause(error) === "permission") throw new NoPicture("permission");
     throw new CaptureProblem(
@@ -116,7 +129,8 @@ export function captureWindow(popup: Popup): Promise<LiveImageInput> {
 }
 
 /** For a picture they see before it goes out: that window, or else the display. */
-export function captureScreen(popup: Popup): Promise<LiveImageInput> {
+function captureScreen(popup: Popup): Promise<LiveImageInput> {
+  if (notAsking()) return Promise.reject(new NoPicture("permission"));
   return frontWindow(popup).catch(async (error: unknown) => {
     if (cause(error) === "permission") throw new NoPicture("permission");
     const display =
@@ -129,4 +143,21 @@ export function captureScreen(popup: Popup): Promise<LiveImageInput> {
       () => readWithout(display),
     );
   });
+}
+
+/** A picture into the chat box that `tell` reaches, not sent yet. More can follow. */
+export async function screenshotToChat(
+  bounds: () => Popup,
+  asked: () => void,
+  tell: (event: LiveAssistantEvent) => void,
+) {
+  tell({ type: "problem", message: null });
+  try {
+    // Only a picture the Mac may ask for counts as asked.
+    if (!notAsking()) asked();
+    tell({ type: "draft-image", image: await captureScreen(bounds()) });
+  } catch (error) {
+    // As for any picture that failed: with its way out, and gone with its cause.
+    tell({ type: "problem", ...sightProblem(error), question: "" });
+  }
 }

@@ -1,5 +1,3 @@
-import type { LiveServices } from "../live-services";
-import type { TranscribedChunk } from "./transcribed-chunk";
 // User-provided literal spellings. One pass prevents A → B → C chains.
 // Never send the dictionary itself to a model.
 export function vocabulary() {
@@ -31,18 +29,4 @@ export function vocabulary() {
       ? text.replace(pattern, (word) => words.get(word.toLowerCase()) ?? word)
       : text;
   };
-}
-
-export function correctSpelling(services: LiveServices) {
-  const spell = vocabulary();
-  return (input: TranscribedChunk) =>
-    input.text
-      ? {
-          ...input,
-          text: spell(
-            services.settings().interviewTools.vocabulary,
-            input.text,
-          ),
-        }
-      : input;
 }

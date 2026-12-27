@@ -1,7 +1,7 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { BrowserWindow, type Rectangle, type Size } from "electron";
 import path from "node:path";
-import { hideFromShare } from "../window-protection";
+import { hideFromShare } from "../windows/window-protection";
 import { chosenFor, openedAt } from "./popup-place";
 
 export type PopupKind = "chat" | "toolbar" | "settings" | "pinned";
@@ -122,7 +122,10 @@ export function createWindow(
     maximizable: false,
     skipTaskbar: true,
     ...EDGE,
+    // Out of Alt+Tab and Win+Tab on Windows: only a tool window is, and
+    // skipTaskbar alone leaves it there.
     ...(process.platform === "darwin" ? { type: "panel" } : {}),
+    ...(process.platform === "win32" ? { type: "toolbar" } : {}),
     webPreferences: {
       preload: path.join(currentDir, "../preload", page + ".cjs"),
       contextIsolation: true,

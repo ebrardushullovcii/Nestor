@@ -3,8 +3,8 @@ import { Button } from "@renderer/components/ui/button";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { meetingStatus } from "./meeting-bar";
-import { Problem, useAttempt } from "../shell/attempt";
-import { pressed } from "../shell/pressed";
+import { Problem, useAttempt } from "../shared/attempt";
+import { pressed } from "../shared/pressed";
 import { WindowList } from "./window-list";
 
 const bridge = () => window.nestor.liveAssistant;
@@ -48,7 +48,7 @@ export function MeetingChoice() {
       <div className="flex flex-wrap gap-1.5">
         {another || (meeting && !meeting.blocked?.fix) ? null : (
           <Button
-            size="xs"
+            size="sm"
             variant="soft"
             pending={connecting}
             disabled={paused}
@@ -58,7 +58,7 @@ export function MeetingChoice() {
           </Button>
         )}
         <Button
-          size="xs"
+          size="sm"
           variant="soft"
           disabled={paused}
           onClick={() => choose(true)}
@@ -67,7 +67,7 @@ export function MeetingChoice() {
         </Button>
         {meeting ? (
           <Button
-            size="xs"
+            size="sm"
             variant="ghost"
             onClick={pressed(
               () => void attempt(() => bridge().selectMeetingWindow(null)),

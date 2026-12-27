@@ -34,20 +34,21 @@ import {
   type LiveAssistantHost,
 } from "./live-assistant-host";
 
-import { togglePause } from "./hotkeys/call-actions";
+import { togglePause } from "./call-commands";
 import { soundRoutes } from "./transcription/sound-routes";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
-import { explainInChat } from "./popup/popup-problem";
+import { explainInChat } from "./popup/popup-window";
 import { meetingRoutes } from "./meeting/meeting-routes";
-import { readFile } from "./answering/read-file";
-import { testModel } from "./answering/test-model";
-import { developerRoutes } from "./answering/developer-routes";
-import { pictureRoutes } from "./review/picture-routes";
-import { providerRoutes } from "./answering/provider-keys";
-import { readPosting, searchJobs } from "./job-context-port";
-import { roundRoutes } from "./round-routes";
-import { openMeeting, readLink } from "./web-links";
-import { readSentApplication, refreshed } from "./sent-application";
+import { readFile } from "./pictures/read-file";
+import { testModel } from "./models/test-model";
+import { developerRoutes } from "./models/developer-routes";
+import { pictureRoutes } from "./pictures/picture-routes";
+import { onRefusalChange } from "./models/key-refusals";
+import { providerRoutes } from "./models/provider-routes";
+import { readPosting, searchJobs } from "./jobs/job-context-port";
+import { roundRoutes } from "./jobs/round-routes";
+import { openMeeting, readLink } from "./jobs/web-links";
+import { readSentApplication, refreshed } from "./jobs/sent-application";
 
 type Handler = (
   host: LiveAssistantHost,
@@ -202,6 +203,10 @@ export function registerLiveAssistantRoutes(
   ipcMain: IpcMain,
   currentDir: string,
 ): void {
+  // An empty update builds the routes again, and every window reads how they stand.
+  onRefusalChange(() =>
+    getLiveAssistantHost(currentDir).core.updateSettings({}),
+  );
   for (const [name, handle] of Object.entries(HANDLERS)) {
     ipcMain.handle(
       CHANNEL[name as keyof typeof HANDLERS],

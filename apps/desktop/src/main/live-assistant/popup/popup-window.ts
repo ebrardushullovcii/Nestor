@@ -1,16 +1,19 @@
-import type {
-  LiveAssistantSettings,
-  LivePin,
-  LivePinGroup,
-  LivePopupCommand,
-  LiveOpenTarget,
+import {
+  LIVE_ASSISTANT_CHANNELS,
+  type LiveAssistantEvent,
+  type LiveAssistantSettings,
+  type LivePin,
+  type LivePinGroup,
+  type LivePopupCommand,
+  type LiveOpenTarget,
 } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle, WebContents } from "electron";
 import { createRegistry } from "./popup-registry";
 import { createPinWindows } from "./pin-windows";
-import { liveBounds, pinBounds } from "./popup-bounds";
+import { liveBounds, pinBounds } from "./popup-place";
 import { PopupToolbar } from "./popup-toolbar";
 import { rememberBounds } from "./popup-native";
+import { plainFailure } from "@nestor/live-assistant";
 
 type PopupSettings = LiveAssistantSettings["popup"];
 
@@ -27,7 +30,14 @@ export interface PopupWindow {
   readonly comeBack: () => void;
   /** The answers beside the controls, where only those are on screen. */
   readonly reveal: () => void;
+  /**
+   * To the window with the chat box, which comes into view for it. `reveal`
+   * false: only an open chat hears it, and nothing is shown for it.
+   */
+  readonly tellChat: (event: LiveAssistantEvent, reveal?: boolean) => void;
   readonly toggle: () => void;
+  /** Nothing takes a click, and nothing comes into view by itself. */
+  readonly stealth: () => boolean;
   readonly apply: (settings: PopupSettings) => void;
   readonly pin: (snapshot: LivePin) => void;
   readonly readPins: (sender: number) => LivePinGroup | null;
@@ -112,6 +122,32 @@ const pinsBeside = (
     return registry.open(pinBounds(beside, pinned, grouped), "pinned");
   });
 
+/**
+ * What a shortcut puts there is seen, like an answer, also when the chat opens
+ * for it. In stealth nothing comes into view by itself: the chat gets it while
+ * hidden, and shows it when they show the popup.
+ */
+const tellChat =
+  (into: {
+    show: () => void;
+    open: () => void;
+    stealth: () => boolean;
+    toolbar: PopupToolbar;
+    live: () => BrowserWindow | null;
+  }) =>
+  (event: LiveAssistantEvent, reveal = true) => {
+    const shown = reveal && !into.stealth();
+    if (shown) into.show();
+    else if (reveal) into.open();
+    const live = into.live();
+    if (!live || live.isDestroyed()) return;
+    if (shown) into.toolbar.reveal();
+    const { webContents } = live;
+    const send = () => webContents.send(LIVE_ASSISTANT_CHANNELS.event, event);
+    if (webContents.isLoading()) webContents.once("did-finish-load", send);
+    else send();
+  };
+
 export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   let live: BrowserWindow | null = null;
@@ -123,9 +159,10 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   const toolbar = new PopupToolbar(registry, () => live);
   let flushBounds: (() => void) | undefined;
   const pins = pinsBeside(registry, () => ({ live, saved: settings.bounds }));
-  function show() {
-    if (registry.hidden()) return;
-    registry.want(true);
+  const stealth = () => registry.layer.stealth();
+  // A shortcut needs a chat box even when hidden: it shows only if wanted.
+  const show = () => (registry.want(true), open());
+  function open() {
     if (live) return;
     const window = (live = openChat(registry, settings.bounds));
     flushBounds = rememberBounds(window, deps.onBounds);
@@ -148,13 +185,14 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       return live.webContents;
     },
     show() {
+      if (registry.hidden()) return;
       show();
       toolbar.reveal();
     },
-    comeBack() {
-      if (live) registry.want(true);
-    },
-    reveal: () => toolbar.reveal(),
+    comeBack: () => void (live && !stealth() && registry.want(true)),
+    reveal: () => void (stealth() || toolbar.reveal()),
+    tellChat: tellChat({ show, open, stealth, toolbar, live: () => live }),
+    stealth,
     toggle() {
       if (registry.hidden()) return;
       if (registry.wanted()) {
@@ -189,4 +227,26 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       registry.setHidden(false);
     },
   };
+}
+
+/**
+ * Runs what a popup button asked for. The detached controls have no room for
+ * a message, so their failures show in the window with the answers.
+ */
+export async function explainInChat(
+  popup: PopupWindow,
+  sender: WebContents,
+  action: () => unknown,
+) {
+  try {
+    await action();
+  } catch (error) {
+    const chat = popup.chatFor(sender);
+    if (chat === sender || chat.isDestroyed()) throw error;
+    const event: LiveAssistantEvent = {
+      type: "problem",
+      message: plainFailure(error),
+    };
+    chat.send(LIVE_ASSISTANT_CHANNELS.event, event);
+  }
 }

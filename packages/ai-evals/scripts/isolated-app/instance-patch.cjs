@@ -261,8 +261,10 @@ if (app.dock) {
   app.dock.show = async () => {};
   app.dock.bounce = () => 0;
 }
-const quietPolicy = () =>
-  process.platform === "darwin" && app.setActivationPolicy("accessory");
+// Nestor itself goes back to "regular" when its window opens again; here it never does.
+const setPolicy = app.setActivationPolicy?.bind(app);
+app.setActivationPolicy = () => {};
+const quietPolicy = () => setPolicy?.("accessory");
 app.on("will-finish-launching", quietPolicy);
 app.on("ready", quietPolicy);
 // `import { BrowserWindow } from "electron"` resolves through require; hand out the quiet class.

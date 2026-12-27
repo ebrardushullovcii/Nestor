@@ -8,7 +8,7 @@ import {
   TextSetting,
   ToggleSetting,
   type SaveSettings,
-} from "./setting-fields";
+} from "../shared/setting-fields";
 
 interface StyleProps {
   settings: LiveAssistantSettings;

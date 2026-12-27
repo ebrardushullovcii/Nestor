@@ -20,34 +20,33 @@ function compile(name, sources, build) {
 }
 
 if (process.platform === "darwin") {
-  for (const name of ["call-audio", "meeting-window"])
-    compile(
-      name,
-      name === "meeting-window"
-        ? [
-            "meeting-window.swift",
-            "meeting-speaker.swift",
-            "meeting-target.swift",
-            "meeting-cover.swift",
-          ]
-        : ["call-audio.swift"],
-      (files, temp) => {
-        const target = process.arch === "arm64" ? "arm64" : "x86_64";
-        execFileSync(
-          "swiftc",
-          [
-            "-parse-as-library",
-            "-O",
-            "-target",
-            target + "-apple-macos13",
-            ...files,
-            "-o",
-            temp,
-          ],
-          { stdio: "inherit" },
-        );
-      },
-    );
+  const SOURCES = {
+    "call-audio": ["call-audio.swift"],
+    "meeting-window": [
+      "meeting-window.swift",
+      "meeting-speaker.swift",
+      "meeting-target.swift",
+      "meeting-cover.swift",
+    ],
+    "key-catcher": ["key-catcher.swift"],
+  };
+  for (const [name, sources] of Object.entries(SOURCES))
+    compile(name, sources, (files, temp) => {
+      const target = process.arch === "arm64" ? "arm64" : "x86_64";
+      execFileSync(
+        "swiftc",
+        [
+          "-parse-as-library",
+          "-O",
+          "-target",
+          target + "-apple-macos13",
+          ...files,
+          "-o",
+          temp,
+        ],
+        { stdio: "inherit" },
+      );
+    });
 }
 if (process.platform === "win32") {
   // Windows ships the .NET Framework compiler. No SDK or runtime download.
@@ -118,4 +117,27 @@ if (process.platform === "win32") {
       );
     },
   );
+}
+
+if (process.platform === "win32") {
+  compile("key-catcher.exe", ["windows/KeyCatcher.cs"], (files, temp) => {
+    execFileSync(
+      path.join(
+        process.env.SystemRoot,
+        "Microsoft.NET",
+        "Framework64",
+        "v4.0.30319",
+        "csc.exe",
+      ),
+      [
+        "/nologo",
+        "/optimize+",
+        "/platform:x64",
+        "/target:exe",
+        "/out:" + temp,
+        ...files,
+      ],
+      { stdio: "inherit", windowsHide: true },
+    );
+  });
 }

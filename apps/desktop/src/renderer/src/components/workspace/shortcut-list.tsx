@@ -47,7 +47,7 @@ export function ShortcutList({
           <ul className="m-0 grid list-none p-0">
             {entries.map((entry) => (
               <li
-                className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-b border-(--surface-panel-border)/60 px-1 py-1 last:border-b-0"
+                className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-b border-(--surface-panel-border)/60 py-1 last:border-b-0"
                 data-workspace-shortcut-row
                 key={entry.rowId}
               >

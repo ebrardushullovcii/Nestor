@@ -8,9 +8,11 @@ import { useState } from "react";
 import { Input } from "@renderer/components/ui/input";
 import { effortLevels } from "../models/model-choices";
 import { useLiveValue } from "../state/live-store";
-import { DEVELOPER_TOOLS } from "./developer-tools";
-import { ChoiceSelect } from "./choice-select";
-import { ChoiceSetting, type SaveSettings } from "./setting-fields";
+import {
+  ChoiceSelect,
+  ChoiceSetting,
+  type SaveSettings,
+} from "../shared/setting-fields";
 
 type Stage = "live" | "afterCall";
 interface ChoiceProps {
@@ -152,3 +154,13 @@ export function DeveloperRouteChoice(props: ChoiceProps) {
     />
   );
 }
+
+/** Development builds only. `maker` is whose logo stands beside it. */
+export const DEVELOPER_TOOLS: Record<
+  LiveDeveloperTool,
+  { name: string; maker: string }
+> = {
+  claude: { name: "Claude Code", maker: "Claude" },
+  codex: { name: "Codex", maker: "OpenAI" },
+  proxy: { name: "Proxy", maker: "Other" },
+};

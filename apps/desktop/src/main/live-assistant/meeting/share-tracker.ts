@@ -1,5 +1,5 @@
 import type { LiveImageInput } from "@nestor/contracts";
-import { ShareFrames, makeSampler } from "./share-frames";
+import { makeSampler, ShareFrames, UNFOLDING_MS } from "./share-frames";
 
 type Capture = () => Promise<LiveImageInput>;
 type Run = {
@@ -128,7 +128,7 @@ export class ShareTracker {
     signal.throwIfAborted();
     const start = Date.now();
     // A moving share never settles, so a question waits only this long for it.
-    const [settle, limit] = unfolding ? [1750, 6500] : [0, 4000];
+    const [settle, limit] = unfolding ? [UNFOLDING_MS, 6500] : [0, 4000];
     const deadline = start + Math.min(limit, within);
     const { frames } = run;
     // Require a fresh sample after the request even when a prior slide was stable.

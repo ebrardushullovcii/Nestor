@@ -1,31 +1,25 @@
 import {
-  ANSWER_NOW,
+  ACTION_LABEL,
+  blocks,
   shortcutText,
   shortcutConflict,
   shortcutInput,
-} from "./shortcut-labels";
+} from "../shared/shortcut-labels";
 import type {
   LiveAssistantSettings,
+  LiveAssistantStatus,
   LiveHotkeyAction,
   LiveHotkeyConflict,
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { SettingRow, TextSetting } from "./setting-fields";
+import { SettingRow, TextSetting } from "../shared/setting-fields";
 
-export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
-  answer_now: ANSWER_NOW,
-  screenshot_and_answer: "Screenshot and answer",
-  toggle_pause: "Pause or resume",
-  toggle_layer: "Hide everything, or bring it back",
-  toggle_popup: "Show or hide only the popup",
-  send_suggestion: "Answer the waiting question",
-  dismiss_suggestion: "Dismiss the waiting question",
-};
 /** One field per action; empty turns the hotkey off. */
 export function HotkeySettings(props: {
   hotkeys: LiveAssistantSettings["hotkeys"];
   conflicts: readonly LiveHotkeyConflict[];
+  keyboardApps?: LiveAssistantStatus["keyboardApps"] | undefined;
   onSave: (patch: Partial<LiveAssistantSettings["hotkeys"]>) => Promise<void>;
 }) {
   // Another app may have taken one since the last look.
@@ -35,7 +29,7 @@ export function HotkeySettings(props: {
   return (
     <>
       {/* First, so what it found is never under the fold. */}
-      <TestShortcuts />
+      <TestShortcuts apps={props.keyboardApps} />
       {(Object.keys(ACTION_LABEL) as LiveHotkeyAction[]).map((action) => {
         const conflict = props.conflicts.find(
           (entry) => entry.action === action,
@@ -45,7 +39,7 @@ export function HotkeySettings(props: {
             key={action}
             label={ACTION_LABEL[action]}
             hint={conflict ? shortcutConflict(conflict.reason) : undefined}
-            invalid={Boolean(conflict)}
+            invalid={Boolean(conflict && blocks(conflict))}
             footer={
               conflict?.alternative ? (
                 <Button
@@ -76,8 +70,27 @@ export function HotkeySettings(props: {
 const HOW_TO_TEST =
   "Press one within ten seconds. Its action doesn’t run. If another app reacts too, use a different one here.";
 
+const inWords = (names: readonly string[]) =>
+  names.length > 1
+    ? names.slice(0, -1).join(", ") + " and " + names.at(-1)
+    : (names[0] ?? "");
+
+/** macOS never says which shortcuts these apps keep, only that they read keys first. */
+function keyboardAppsNote(apps: LiveAssistantStatus["keyboardApps"]) {
+  if (!apps?.names.length) return null;
+  const who =
+    inWords(apps.names) +
+    (apps.names.length > 1 ? " also read" : " also reads");
+  return apps.nestorFirst
+    ? who +
+        " the keyboard and may use some of these shortcuts. In a call they go to Nestor first."
+    : who +
+        " the keyboard and may take some of these shortcuts first. Allow Nestor under Privacy & Security › Accessibility, and in a call they go to Nestor first.";
+}
+
 /** Two Mac apps can both register one shortcut, so only a real press tells. */
-function TestShortcuts() {
+function TestShortcuts(props: { apps: LiveAssistantStatus["keyboardApps"] }) {
+  const note = keyboardAppsNote(props.apps);
   const [waiting, setWaiting] = useState(false);
   const [result, setResult] = useState("");
   const test = async () => {
@@ -101,6 +114,9 @@ function TestShortcuts() {
       label="Test a shortcut"
       // The answer takes the explanation's place, level with the button.
       hint={<span role="status">{result || HOW_TO_TEST}</span>}
+      footer={
+        note ? <p className="text-xs text-foreground-soft">{note}</p> : null
+      }
     >
       <Button
         type="button"

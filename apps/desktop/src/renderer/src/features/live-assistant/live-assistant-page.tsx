@@ -1,40 +1,48 @@
 import {
+  useEffect,
+  useRef,
+  useState,
+  useCallback,
+  type ReactNode,
+  type RefObject,
+  memo,
+} from "react";
+import type { AppearanceTheme, LiveSettingsSection } from "@nestor/contracts";
+import { useNavigate } from "react-router-dom";
+import {
   WorkspaceFrame,
   SHELL_CONTENT_CLASS,
 } from "@renderer/components/workspace/workspace-frame";
 import { useWorkspaceSidebar } from "@renderer/components/workspace/use-workspace-sidebar";
-import { desktopPlatform } from "@renderer/components/workspace/platform";
+import {
+  desktopPlatform,
+  type DesktopPlatform,
+} from "@renderer/components/workspace/platform";
 import { DialogGround } from "@renderer/components/ui/dialog";
 import { TooltipProvider } from "@renderer/components/ui/tooltip";
 import { ThemeProvider } from "@renderer/app/theme-provider";
-import { readStoredAppearanceTheme } from "@renderer/lib/theme";
 import { useEnterMotion } from "@renderer/lib/motion";
-import { useEffect, useRef, useState, useCallback } from "react";
-import type { ReactNode, RefObject } from "react";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
-import { callStatus } from "./session/hearing";
-import type { LiveSettingsSection } from "@nestor/contracts";
-import { useNavigate } from "react-router-dom";
-import { OpenSettings, type SettingsPage } from "./settings/open-settings";
+import { WorkspaceHeader } from "@renderer/components/workspace/workspace-header";
+import { callStatus } from "./readiness/hearing";
+import { OpenSettings, type SettingsPage } from "./shared/open-settings";
 import { useCallCapture } from "./transcription/use-call-capture";
 import { CallScreens } from "./session/call-screens";
 import { CallLeaveGuard } from "./session/call-leave-guard";
-
 import { ProviderDialog } from "./models/provider-dialog";
 import { SettingsScreen } from "./settings/settings-screen";
-import { LiveAssistantHeader } from "./shell/live-assistant-header";
-import { WorkspaceNavigation } from "./sidebar/workspace-navigation";
-import { ShortcutGuide } from "./shell/shortcut-guide";
+import { WorkspaceNavigation } from "./workspace/workspace-navigation";
+import { ShortcutGuide } from "./workspace/shortcut-guide";
 import type { LiveViewState } from "./state/apply-live-event";
 import { OverviewPage } from "./schedule/overview-page";
 import { SchedulePage } from "./schedule/schedule-page";
 import {
   useCallWorkspace,
   type CallWorkspace,
-} from "./state/use-call-workspace";
+} from "./workspace/use-call-workspace";
 import { useLiveStore } from "./state/live-store";
-import { useOpenRound } from "./state/use-open-round";
-import { LoadingNote } from "./shell/loading-note";
+import { useUrlRequest } from "./workspace/use-url-request";
+import { LoadingNote } from "./shared/loading-note";
 
 type WorkspaceProps = {
   jobSettings: ReactNode;
@@ -70,7 +78,7 @@ function Workspace(props: WorkspaceProps) {
     },
     [close, setTab, navigate],
   );
-  useOpenRound(workspace, settings);
+  useUrlRequest(workspace, settings);
   return (
     <>
       <div className="flex flex-1 min-h-0 flex-col">
@@ -143,7 +151,9 @@ function useWorkspaceView() {
   };
 }
 
-export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
+type PageProps = { jobSettings: ReactNode; appearance: AppearanceTheme };
+
+export function LiveAssistantPage({ jobSettings, appearance }: PageProps) {
   const { workspace, view, problem } = useWorkspaceView();
   const [shortcuts, setShortcuts] = useState(false);
   const { tab, select, nav } = workspace;
@@ -152,7 +162,6 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
     899,
   );
   const [platform] = useState(desktopPlatform);
-  const [appearance] = useState(readStoredAppearanceTheme);
   const mainRef = useRef<HTMLElement>(null);
   const openShortcuts = useCallback(() => setShortcuts(true), []);
   const closeShortcuts = useCallback(() => setShortcuts(false), []);
@@ -160,7 +169,7 @@ export function LiveAssistantPage({ jobSettings }: { jobSettings: ReactNode }) {
   useKeyboardStays(mainRef, tab);
   useAppTitle();
   return (
-    <ThemeProvider preference={appearance ?? "system"}>
+    <ThemeProvider preference={appearance}>
       <DialogGround value="dim">
         {/* As in the popup: a hint never keeps a press from what it covers. */}
         <TooltipProvider disableHoverableContent>
@@ -227,3 +236,20 @@ function useReviewAfterCall(view: LiveViewState, workspace: CallWorkspace) {
     last.current = view.session;
   }, [view.session, review]);
 }
+
+const LiveAssistantHeader = memo(function LiveAssistantHeader({
+  platform,
+}: {
+  platform: DesktopPlatform;
+}) {
+  const navigate = useNavigate();
+  return (
+    <WorkspaceHeader
+      activeModule="live-assistant"
+      platform={platform}
+      onSelectModule={(module) => {
+        if (module === "job-finder") void navigate("/job-finder/home");
+      }}
+    />
+  );
+});

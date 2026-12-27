@@ -3,10 +3,10 @@ import { useRef } from "react";
 import { cn } from "@renderer/lib/utils";
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { QuickSettings } from "../session/quick-settings";
-import { QuietButton } from "../shell/quiet-button";
+import { QuietButton } from "../shared/quiet-button";
 import { Button } from "@renderer/components/ui/button";
-import { useDismiss } from "../shell/use-dismiss";
-import { useOpenSettings } from "../settings/open-settings";
+import { useDismiss } from "../shared/use-dismiss";
+import { useOpenSettings } from "../shared/open-settings";
 import { useLiveValue } from "../state/live-store";
 import { arrangement, type Arranged } from "./arrangement";
 import { dragRegion } from "./popup-view";
@@ -78,7 +78,7 @@ export function SettingsPanel({
           onClick={close}
         />
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 scroll-edge-shadow [--scroll-edge-inset:1rem]">
         <QuickSettings
           settings={settings}
           layout={<Layout appearance={appearance} />}

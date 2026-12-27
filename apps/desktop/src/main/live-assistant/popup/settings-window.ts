@@ -1,5 +1,5 @@
 import type { BrowserWindow, Rectangle } from "electron";
-import { besideBounds } from "./popup-bounds";
+import { besideBounds } from "./popup-place";
 import type { createRegistry } from "./popup-registry";
 
 const SIZE = { width: 320, height: 488 };
@@ -49,7 +49,8 @@ export function createSettingsWindow(
       if (anchor && !anchor.isDestroyed()) {
         anchor.off("move", follow);
         anchor.off("resize", follow);
-        if (anchor.isVisible()) anchor.focus();
+        // Never in stealth: the meeting keeps the keyboard.
+        if (anchor.isVisible() && !registry.layer.stealth()) anchor.focus();
       }
       popup.changed();
     });

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import type { LivePractice } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { AnswerMarkdown } from "../conversation/answer-markdown";
-import type { LivePractice } from "@nestor/contracts";
+import { Dialog } from "@renderer/components/ui/dialog";
+import { AnswerMarkdown } from "../chat/answer-markdown";
 import type { Draft } from "../setup/call-details";
-import { failureText } from "../shell/attempt";
+import { failureText } from "../shared/attempt";
 
 type RoundDraft = Pick<
   Draft,
@@ -160,23 +161,14 @@ export function PracticeRound({
           <Button
             size="sm"
             variant="soft"
-            className="justify-self-start"
+            className="justify-self-end"
             onClick={restart}
           >
             Practice again
           </Button>
         </>
       ) : (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            ref={place.first}
-            pending={busy}
-            size="sm"
-            disabled={!!prompt && !answer.trim()}
-            onClick={() => void send(false)}
-          >
-            {prompt ? "Next question" : "Ask the first question"}
-          </Button>
+        <div className="flex flex-wrap justify-end gap-2">
           {prompt ? (
             <Button
               disabled={busy || (!history.length && !answer.trim())}
@@ -187,8 +179,49 @@ export function PracticeRound({
               Finish and get feedback
             </Button>
           ) : null}
+          <Button
+            ref={place.first}
+            pending={busy}
+            size="sm"
+            disabled={!!prompt && !answer.trim()}
+            onClick={() => void send(false)}
+          >
+            {prompt ? "Next question" : "Ask the first question"}
+          </Button>
         </div>
       )}
     </div>
+  );
+}
+
+/** With the prep chat's own suggestions: practice answers. */
+export function PracticeTool(props: {
+  /** An AI model is set up. */
+  ready: boolean;
+  draft: Draft;
+}) {
+  const [open, show] = useState(false);
+  return (
+    <>
+      <Button
+        variant="soft"
+        size="sm"
+        type="button"
+        disabled={!props.ready}
+        onClick={() => show(true)}
+      >
+        Practice with me
+      </Button>
+      {open ? (
+        <Dialog
+          open
+          title="Practice with me"
+          size="md"
+          onClose={() => show(false)}
+        >
+          <PracticeRound draft={props.draft} />
+        </Dialog>
+      ) : null}
+    </>
   );
 }

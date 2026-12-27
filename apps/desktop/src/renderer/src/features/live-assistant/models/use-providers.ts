@@ -1,7 +1,7 @@
 import type { LiveProviderStatus } from "@nestor/contracts";
 import { useCallback, useEffect, useState } from "react";
-import { failureText } from "../shell/attempt";
-import { providerRoute } from "../settings/answer-route";
+import { failureText } from "../shared/attempt";
+import { providerRoute } from "./answer-route";
 import { useLiveValue } from "../state/live-store";
 
 type Problem = { providerId: string; message: string };

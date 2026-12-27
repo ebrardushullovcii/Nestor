@@ -1,15 +1,15 @@
-import { PercentSlider } from "./percent-slider";
 import {
   LIVE_MIN_OPACITY,
   LIVE_TEXT_SIZE,
   type LiveAssistantSettings,
 } from "@nestor/contracts";
 import {
+  PercentSlider,
   SettingRow,
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
-} from "./setting-fields";
+} from "../shared/setting-fields";
 
 export function PopupSettings({
   popup,
@@ -54,6 +54,12 @@ export function PopupSettings({
         onChange={(hideFromScreenShare) =>
           save({ popup: { hideFromScreenShare } })
         }
+      />
+      <ToggleSetting
+        label="Stealth"
+        hint="The meeting’s page can’t tell Nestor is there: clicks and the mouse go through the popup, and it never takes the keyboard. Use the shortcuts, also to turn this off."
+        checked={popup.stealth}
+        onChange={(stealth) => save({ popup: { stealth } })}
       />
       <ToggleSetting
         label="Show the popup when a call starts"

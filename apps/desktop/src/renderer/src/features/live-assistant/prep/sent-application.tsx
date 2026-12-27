@@ -5,7 +5,7 @@ import { Badge } from "@renderer/components/ui/badge";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { formatDate } from "@renderer/lib/format-date";
 import { cn } from "@renderer/lib/utils";
-import { LoadingNote } from "../shell/loading-note";
+import { LoadingNote } from "../shared/loading-note";
 
 type Loaded =
   | { jobId: number; sent: LiveSentApplication | null }

@@ -1,14 +1,101 @@
-import type { LiveMeetingDetails, LiveTabSettings } from "@nestor/contracts";
-import type { MeetingTarget } from "@nestor/os-integration";
+import type {
+  LiveImageInput,
+  LiveTabSettings,
+  LiveMeetingDetails,
+} from "@nestor/contracts";
+import {
+  watchMeeting,
+  type MeetingLabels,
+  type MeetingTarget,
+} from "@nestor/os-integration";
+import { meetingHelper } from "../native-helpers";
+import type { TabLabels } from "./meeting-observer";
+import { type Why, NoPicture } from "./meeting-words";
+import { sharedBeside, windowImage } from "./screen-capture";
 import type { OpenTab } from "./browser-line";
 import type { ConnectedTab } from "./call-link";
-import type { TabLabels } from "./meeting-observer";
-import { MeetingShot } from "./meeting-shot";
 import { meetingTab, tabWorks } from "./meeting-tab";
-import { NoPicture, type Why } from "./meeting-words";
-import { windowImage } from "./screen-capture";
 import { friendlyName, provider, sameTab } from "./window-details";
-import { watchWindow } from "./window-watch";
+
+// A manual screenshot and a sample can share the same outstanding OS or tab request.
+class MeetingShot {
+  private pending: Promise<LiveImageInput> | undefined;
+  private whole: Promise<LiveImageInput> | undefined;
+  private generation = 0;
+  constructor(
+    private readonly read: (wholeTab: boolean) => Promise<Uint8Array>,
+  ) {}
+  reset() {
+    this.generation++;
+    this.pending = undefined;
+    this.whole = undefined;
+  }
+  /** Never shared with a sample, so the view history stays cropped. */
+  async captureWhole() {
+    while (this.pending || this.whole)
+      await (this.pending ?? this.whole)?.catch(() => undefined);
+    const task = this.captureOnce(true).finally(() => {
+      if (this.whole === task) this.whole = undefined;
+    });
+    this.whole = task;
+    return task;
+  }
+  capture() {
+    if (this.pending) return this.pending;
+    const before = this.whole?.catch(() => undefined) ?? Promise.resolve();
+    const task = before
+      .then(() => this.captureOnce(false))
+      .finally(() => {
+        if (this.pending === task) this.pending = undefined;
+      });
+    this.pending = task;
+    return task;
+  }
+  private async captureOnce(wholeTab: boolean): Promise<LiveImageInput> {
+    const generation = this.generation;
+    const bytes = await this.read(wholeTab);
+    if (generation !== this.generation)
+      throw new Error("Meeting source changed. No screenshot sent.");
+    return { bytes, mimeType: "image/jpeg", name: "meeting.jpg" };
+  }
+}
+
+/** Not being able to read names or sharing isn't a reason to see nothing. */
+const outOfSight = ["hidden", "covered", "changed", "closed"];
+
+interface WindowLook {
+  /** Why it can't be seen. */
+  why: Why | undefined;
+  /** Out of sight, but the shared screen has a window of its own that isn't. */
+  sharedOnly: boolean;
+  data: TabLabels;
+}
+
+/** Keeps looking at the meeting's window until it is stopped. */
+function watchWindow(
+  target: MeetingTarget,
+  options: LiveTabSettings,
+  receive: (look: WindowLook) => void,
+) {
+  let stopped = false;
+  const look = async (data: MeetingLabels) => {
+    const why = outOfSight.includes(data.error ?? "") ? data.error : undefined;
+    const shared = why === "hidden" && !!(await sharedBeside(target));
+    if (stopped) return;
+    if (shared) receive({ why: undefined, sharedOnly: true, data: { shared } });
+    else receive({ why, sharedOnly: false, data });
+  };
+  const stop = watchMeeting(
+    meetingHelper(),
+    target,
+    (data) => void look(data),
+    options,
+  );
+  return () => {
+    stopped = true;
+    stop();
+  };
+}
 
 /** One bad picture soon after a test needs no other test. */
 const RECENT_MS = 5000;

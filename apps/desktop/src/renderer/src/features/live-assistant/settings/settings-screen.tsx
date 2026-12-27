@@ -1,8 +1,8 @@
-import { shortcutExample } from "./shortcut-labels";
 import type {
   LiveAssistantSettings,
   LiveAssistantSettingsPatch,
   LiveAssistantStatus,
+  LiveSettingsSection,
 } from "@nestor/contracts";
 import {
   AudioLines,
@@ -11,8 +11,15 @@ import {
   Keyboard,
   PanelsTopLeft,
   Check,
+  Settings2,
+  type LucideIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, useEffect } from "react";
+import {
+  SegmentedControl,
+  type SegmentedControlOption,
+} from "@renderer/components/ui/segmented-control";
+import { shortcutExample } from "../shared/shortcut-labels";
 import { AnswerStyle } from "./answer-style";
 import { AnswerSettings } from "./answer-settings";
 import {
@@ -25,11 +32,8 @@ import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
 import { PopupSettings } from "./popup-settings";
 import { QuestionSettings } from "./question-settings";
-import { AutomationSettings } from "./automation";
-import { Settings2, type LucideIcon } from "lucide-react";
-import { SettingsSection, type SaveSettings } from "./setting-fields";
-import type { LiveSettingsSection } from "@nestor/contracts";
-import { SettingsNavigation } from "./settings-navigation";
+import { AutomationSettings } from "./automation-settings";
+import { SettingsSection, type SaveSettings } from "../shared/setting-fields";
 
 const sections = [
   { value: "audio", label: "Audio", Icon: AudioLines },
@@ -43,8 +47,6 @@ const sections = [
   label: string;
   Icon: LucideIcon;
 }[];
-/** These show a field to type in, which saves later than a switch. */
-const TYPED = new Set<LiveSettingsSection>(["model", "shortcuts"]);
 const groups = sections.map(({ value, label, Icon }) => ({
   value,
   label: (
@@ -119,6 +121,7 @@ function SettingsGroup({
           <HotkeySettings
             hotkeys={settings.hotkeys}
             conflicts={status.hotkeyConflicts}
+            keyboardApps={status.keyboardApps}
             onSave={(hotkeys) => save({ hotkeys })}
           />
         </SettingsSection>
@@ -132,7 +135,6 @@ export function SettingsScreen(props: SettingsProps) {
     "idle",
   );
   const latest = useRef(0);
-  const typed = TYPED.has(props.section);
   const save = async (patch: LiveAssistantSettingsPatch) => {
     const request = ++latest.current;
     setState("saving");
@@ -180,9 +182,7 @@ export function SettingsScreen(props: SettingsProps) {
         </div>
         <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-(--border) px-5 py-2 text-xs text-muted-foreground">
           <span>
-            {typed
-              ? "Text saves when you leave the field."
-              : "Changes save by themselves."}
+            Changes save by themselves. Text saves when you leave its field.
           </span>
           {status}
         </div>
@@ -194,3 +194,44 @@ export function SettingsScreen(props: SettingsProps) {
 /* In the settings dialog: sections on the left, one column below 740px. */
 const LAYOUT =
   "grid h-full grid-cols-[10.5rem_minmax(0,1fr)] max-[740px]:grid-cols-[minmax(0,1fr)] max-[740px]:grid-rows-[auto_minmax(0,1fr)] [&_.screen-scroll-area>[data-slot=card]]:rounded-none [&_.screen-scroll-area>[data-slot=card]]:border-0 [&_[data-slot=card-header]]:border-b-0 [&_[data-slot=card-header]]:pb-0 [&_[data-slot=card-description]]:text-(length:--text-small)";
+
+/** Sections run down the left of the Settings popup, and across it below 740px. */
+function SettingsNavigation<T extends string>(props: {
+  options: readonly SegmentedControlOption<T>[];
+  section: T;
+  select: (section: T) => void;
+}) {
+  const nav = useRef<HTMLElement>(null);
+  const { section } = props;
+  // In a narrow window the strip is wider than the dialog.
+  useEffect(() => {
+    if (!nav.current) return;
+    const strip = nav.current;
+    const show = () =>
+      strip
+        .querySelector("[aria-pressed=true]")
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const resized = new ResizeObserver(show);
+    resized.observe(strip);
+    return () => resized.disconnect();
+  }, [section]);
+  return (
+    <nav
+      ref={nav}
+      aria-label="Settings sections"
+      data-scroll-gutter="none"
+      className="overflow-auto border-r border-(--border) bg-(--sidebar-bg) px-2.5 py-3.5 max-[740px]:border-r-0 max-[740px]:border-b max-[740px]:p-1.5"
+    >
+      <SegmentedControl
+        label="Settings sections"
+        variant="tabs"
+        size="field"
+        options={props.options}
+        value={section}
+        onValueChange={props.select}
+        className="flex h-auto w-full min-w-0 flex-col border-b-0 max-[740px]:min-w-max max-[740px]:flex-row"
+        segmentClassName="m-0 h-8.5 justify-start gap-2.5 rounded-(--radius-button) border-0 px-2.5 text-(length:--text-small) hover:bg-accent aria-pressed:bg-(--nav-active-surface) aria-pressed:font-semibold aria-pressed:text-primary aria-pressed:hover:bg-(--nav-active-surface) [&_svg]:size-4"
+      />
+    </nav>
+  );
+}

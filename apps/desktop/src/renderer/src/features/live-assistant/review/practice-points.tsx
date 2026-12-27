@@ -9,7 +9,7 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import { Panel } from "@renderer/components/ui/panel";
 import { PracticeRound } from "../prep/practice-round";
 import { useSourceFacts } from "../prep/use-source-facts";
-import { SECTION_TITLE } from "./written-section";
+import { SECTION_TITLE } from "./section-titles";
 
 /** No longer once the job was deleted. */
 function useHasPosting(job: LiveJobLink | undefined) {

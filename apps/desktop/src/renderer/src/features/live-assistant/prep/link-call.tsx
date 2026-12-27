@@ -1,7 +1,7 @@
 import type { LiveJobLink, LiveSession } from "@nestor/contracts";
 import { LiveInterviewKey } from "@nestor/contracts";
-import { nearRound } from "../schedule/schedule";
-import { Problem, useAttempt } from "../shell/attempt";
+import { nearRound } from "../schedule/round-entries";
+import { Problem, useAttempt } from "../shared/attempt";
 import { JobPicker } from "./job-picker";
 
 /** The scheduled round of this job the call was, going by when it started. */

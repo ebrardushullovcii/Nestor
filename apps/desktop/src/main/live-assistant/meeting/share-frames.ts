@@ -7,6 +7,8 @@ const height = 96;
 const lifetime = 30_000;
 const freshness = 5000;
 const bytesLimit = 6 * 1024 * 1024;
+/** How long something that unfolds has to stay the same to count as settled. */
+export const UNFOLDING_MS = 1750;
 type View = {
   image: LiveImageInput;
   sample: Uint8Array;
@@ -167,6 +169,6 @@ export class ShareFrames {
     return Math.min(1800, 500 + this.repeats++ * 300);
   }
   settled(now: number, extra: boolean) {
-    return this.ready && now - this.lastChange >= (extra ? 1750 : 300);
+    return this.ready && now - this.lastChange >= (extra ? UNFOLDING_MS : 300);
   }
 }

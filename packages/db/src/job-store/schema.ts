@@ -592,6 +592,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "send_no",
     definition: "INTEGER",
   },
+  // Nestor's icon in the Mac's menu bar; NULL in older files means on.
+  {
+    table: "profile_settings",
+    column: "show_in_menu_bar",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS_TABLE = `
