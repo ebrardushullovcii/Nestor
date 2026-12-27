@@ -1,6 +1,7 @@
 import { developerRoute } from "./developer-route";
 import { connectedCompanies } from "./model-choices";
 import { modelConnection } from "./model-connection";
+import { providerFetch } from "./provider-fetch";
 import {
   createLiveAnswerModel,
   type LiveAnswerModel,
@@ -59,6 +60,7 @@ export function buildAnswerRoute(
       maxOutputTokens: connection.maxOutputTokens,
       reasoning: connection.reasoning,
       textOnly: connection.textOnly,
+      fetchImpl: providerFetch,
     }),
   };
 }

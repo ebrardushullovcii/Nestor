@@ -18,7 +18,9 @@ import { soundHealth } from "./transcription/sound-health";
 import { runAnswerAction } from "./answering/answer-actions";
 import { createAnswerPipeline } from "./answering/answer-pipeline";
 import { screenshotAction } from "./answering/screenshot-action";
+import { openConnection } from "./answering/open-connection";
 import { createQuestionFlow } from "./answering/question-flow";
+import { answerTask } from "./answering/stream-text";
 import { createSuggestions } from "./answering/suggestions";
 
 export function callPipelines(
@@ -55,10 +57,15 @@ export function callPipelines(
     session: session.current,
     ready: () => !!routes.engine(),
   });
+  const connect = openConnection(services, routes.model);
   const audio = createCallAudio(services, {
     session,
     routes,
-    onSpeaking: flow.speaking,
+    onSpeaking(active) {
+      const open = session.current();
+      if (active && open) connect(answerTask({ images: [] }, open));
+      flow.speaking(active);
+    },
     onHearing: flow.hearing,
     onSettled: flow.settled,
     onUtterance: flow.finished,
@@ -86,6 +93,7 @@ export function callPipelines(
     suggestions,
     flow,
     audio,
+    connect,
     sound,
     configure: settingsChange(services, { answers, audio, flow }),
     stop,
@@ -129,6 +137,7 @@ export function callActions(
     answers,
     flow,
     audio,
+    connect,
     sound,
     suggestions,
   }: ReturnType<typeof callPipelines>,
@@ -183,6 +192,7 @@ export function callActions(
       answers,
       capture(from) {
         const { meeting } = deps;
+        connect("vision");
         if (from !== "screen" && meeting?.selected())
           return meeting.capture(from === "whole-tab");
         // Never the window in front when they asked for the meeting.
