@@ -127,14 +127,13 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
       {
         idle: () => !engine && !retry,
         start,
+        again: () => retry && start(),
         pump: () => engine?.pump(),
         close,
       },
     ),
     /** For what they have said by now. Undefined when all its words are there. */
     unread: unread.wait,
-    /** The person asked; no more waiting for the next attempt. */
-    retry: () => retry && start(),
     close,
   };
 }
@@ -154,6 +153,8 @@ function soundIn(
     /** Nothing is being read, and nothing waits for another attempt. */
     idle: () => boolean;
     start: () => void;
+    /** No more waiting for the next attempt. */
+    again: () => void;
     pump: () => void;
     close: () => void;
   },
@@ -171,6 +172,8 @@ function soundIn(
       if (reader.idle()) reader.start();
       else reader.pump();
     },
+    /** The person asked. */
+    retry: reader.again,
     /** What was heard until now is still written down, and ends here. */
     rest,
     /** The same for the person's own words only. The other side goes on. */
@@ -179,6 +182,8 @@ function soundIn(
       rest();
       const finished = end.begin();
       if (reader.idle()) reader.close();
+      // The next attempt can be 30 seconds away, and the call can't close before it.
+      else reader.again();
       return finished;
     },
   };

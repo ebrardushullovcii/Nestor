@@ -15,8 +15,12 @@ const { folder } = LiveSpeechWorkerOptionsSchema.parse({
   folder: process.argv[2]!,
 });
 const parakeet = createParakeetDecoder({ folder, endAfterMs: phraseEndMs });
-// A failed load shows up again, with its reason, on the first words.
-const warm = parakeet.warm().catch(() => undefined);
+// Told on the first sound, not the first words: silence would count as read, so
+// the app would think that this works and start one process after another.
+const loading = parakeet.warm().then(
+  () => undefined,
+  (reason: unknown) => ({ reason }),
+);
 const create = parakeet.create;
 
 function publishToHost(message: LiveSpeechWorkerOutput) {
@@ -98,13 +102,14 @@ function receive(input: unknown) {
 
 async function processAudio(chunk: Packet | "end-microphone" | null) {
   busy = true;
-  await warm;
+  const failed = await loading;
   try {
     if (chunk === "end-microphone") {
       await speakers.me?.finish();
       delete speakers.me;
       publishToHost("ready");
     } else if (chunk) {
+      if (failed) throw failed.reason;
       await (speakers[chunk.speaker] ??= speakerStream()).write(chunk);
       publishToHost("ready");
     } else {
