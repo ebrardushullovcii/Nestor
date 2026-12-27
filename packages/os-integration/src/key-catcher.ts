@@ -1,19 +1,22 @@
 import { spawn } from "node:child_process";
 import { helperKey } from "./key-ids";
 
-/** `word`: Control+Backspace (Option+Backspace on a Mac); `paste`: Control+V (Command+V). */
-export type CaughtKey =
-  | "backspace"
-  | "delete"
-  | "enter"
-  | "escape"
-  | "word"
-  | "paste";
+/** They end typing. */
+type CaughtKey = "enter" | "escape";
+
+/** A key that moves in text or edits it, or a letter with Control or Command. */
+export interface EditKey {
+  /** As Windows numbers it, on a Mac too; a letter is its capital's code. */
+  readonly code: number;
+  /** As in `helperKey`: Alt or Option 1, Shift 2, Control 4, Command 8. */
+  readonly modifiers: number;
+}
 
 export interface KeyCatch {
   /** Letters as the keyboard's layout makes them. */
   readonly text: (text: string) => void;
   readonly key: (key: CaughtKey) => void;
+  readonly edit: (key: EditKey) => void;
   /** Keys are kept from every app now, or not any more. */
   readonly typing: (on: boolean) => void;
   /** One of Nestor's shortcuts, as `helperKey` names it. */
@@ -71,6 +74,7 @@ export function catchKeys(
     const event = JSON.parse(line) as {
       text?: string;
       key?: CaughtKey;
+      edit?: EditKey;
       shortcut?: string;
       typing?: boolean;
       ready?: boolean;
@@ -79,6 +83,7 @@ export function catchKeys(
     };
     if (event.text) on.text(event.text);
     else if (event.key) on.key(event.key);
+    else if (event.edit) on.edit(event.edit);
     else if (event.shortcut) on.shortcut?.(event.shortcut);
     else if (event.lost) on.lost();
     else if (event.left) on.left?.();

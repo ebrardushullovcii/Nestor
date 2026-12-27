@@ -76,7 +76,8 @@ export const LivePopupCommandSchema = z.union([
   z.strictObject({ cv: z.literal(true) }),
   /** Something is open in it that has to be readable, such as the opacity slider. */
   z.strictObject({ solid: z.boolean() }),
-  z.enum(["dim", "restore", "read"]),
+  /** `typing`: the chat box has the cursor, for keys from the meeting. */
+  z.enum(["dim", "restore", "read", "typing"]),
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);
 export type LivePopupCommand = z.infer<typeof LivePopupCommandSchema>;
