@@ -1,4 +1,3 @@
-import { Fragment } from "react";
 import { LIVE_NO_MODEL, type LiveInterview } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { TextLink } from "@renderer/components/ui/text-link";
@@ -82,14 +81,14 @@ function stepsOf({ deaf, sound, unanswered }: Needed, downloading: boolean) {
 const LATER: Record<Step, string> = {
   sound: "allow call sound",
   speech: "download the speech model",
-  key: "set up an AI",
+  key: "set up AI",
   model: "choose a model",
   tool: "check the AI in settings",
 };
 
 const WHY: Record<Exclude<Step, "sound">, string> = {
   speech: "Nestor can’t hear calls until its speech model is downloaded.",
-  key: "Nestor can’t answer in calls until you set up an AI.",
+  key: "Set up AI for practice questions and live answers.",
   model: LIVE_NO_MODEL,
   tool: "The AI chosen in settings can’t answer yet.",
 };
@@ -124,7 +123,7 @@ export function useDownloadInNotice() {
 }
 
 const STEP_BUTTON = {
-  key: "Set up an AI",
+  key: "Set up AI",
   model: "Choose a model",
   tool: "Open settings",
 };
@@ -229,14 +228,14 @@ export function SetupNeeded(
         ) : null}
         {later.length ? (
           <span className="basis-full text-xs font-normal text-foreground-soft">
-            Then:{" "}
-            {later.map((step, index) => (
-              <Fragment key={step}>
-                {index ? ", " : null}
-                <LaterStep step={step} />
-              </Fragment>
+            {later.map((step) => (
+              <span key={step} className="block">
+                {step === "speech"
+                  ? "For listening, "
+                  : "For typed questions, "}
+                <LaterStep step={step} />.
+              </span>
             ))}
-            .
           </span>
         ) : null}
       </div>

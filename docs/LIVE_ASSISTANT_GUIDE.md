@@ -6,7 +6,7 @@ Follow the rules of the interview or meeting, and ask for permission where it is
 
 ## Before the first call
 
-The Overview shows the next step until all of this is done:
+You can set up AI and practice by typing before you download anything for listening. Overview shows what you still need for a live call.
 
 1. Download the speech model (about 542 MB). It turns speech into text on your computer.
 2. Add a key from one AI company. The company may charge you for what Nestor asks it.

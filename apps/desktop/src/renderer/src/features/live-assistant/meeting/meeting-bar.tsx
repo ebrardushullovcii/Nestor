@@ -217,7 +217,7 @@ function Offer(props: {
   const question =
     props.problem?.fix === "choose-source"
       ? "Which meeting is yours?"
-      : `Allow pictures of ${another ? "another" : "this"} ${title} call?`;
+      : `Allow pictures of ${another ? "another" : "this"} ${title} call for screen questions sent to your AI?`;
   return (
     <Notice
       weight={problem ? "warning" : "quiet"}

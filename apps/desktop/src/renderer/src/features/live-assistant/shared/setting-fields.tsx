@@ -1,5 +1,12 @@
 import type { LiveAssistantSettingsPatch } from "@nestor/contracts";
-import { useState, type KeyboardEvent, type ReactNode, useRef } from "react";
+import {
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  useRef,
+} from "react";
+import "./percent-slider.css";
 import { Link2, Sparkles } from "lucide-react";
 import { Input } from "@renderer/components/ui/input";
 import { Switch } from "@renderer/components/ui/switch";
@@ -291,7 +298,12 @@ export function PercentSlider({
         step={step}
         value={level}
         aria-valuetext={level + "%"}
-        className="min-w-0 flex-1 cursor-pointer rounded-full accent-primary focus-ring"
+        className="percent-slider h-6 min-w-0 flex-1 cursor-pointer rounded-full accent-primary focus-ring"
+        style={
+          {
+            "--level": ((level - min) / (max - min)) * 100 + "%",
+          } as CSSProperties
+        }
         onChange={(event) => void change(event.currentTarget.valueAsNumber)}
       />
       <span className="w-10 text-right tabular-nums">{level}%</span>
