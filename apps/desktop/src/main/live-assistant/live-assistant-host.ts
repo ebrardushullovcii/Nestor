@@ -105,11 +105,16 @@ function followStealth(core: LiveAssistant, broadcast: EventBroadcast) {
   stealthCall(!!session && settings.popup.stealth, broadcast);
 }
 
+/** Reads the call's sound. A model that can't be opened is checked. */
+const speechRoute =
+  (dir: string, folder: string): LiveRouteFactories["transcription"] =>
+  () =>
+    streamingRoute(dir, { folder }, () => host?.speechDownload.check());
+
 export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   if (host) return host;
-  const home = resolveDesktopUserDataDirectory(app);
-  const transcription: LiveRouteFactories["transcription"] = () =>
-    streamingRoute(currentDir, { folder: speechModelFolder(home) });
+  const speechFolder = speechModelFolder(resolveDesktopUserDataDirectory(app));
+  const transcription = speechRoute(currentDir, speechFolder);
   const meeting = new MeetingWindow();
   const core = openCore(meeting, transcription, () =>
     captureWindow(popup.bounds()),
@@ -173,7 +178,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     ...calls,
     tell,
     speechDownload: createSpeechDownload(
-      speechModelFolder(home),
+      speechFolder,
       (download) => broadcast.send({ type: "speech-model", download }),
       rebuild,
     ),

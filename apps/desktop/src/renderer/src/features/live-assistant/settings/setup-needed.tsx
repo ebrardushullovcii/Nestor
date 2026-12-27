@@ -14,6 +14,8 @@ import { LicenceWord, SpeechDownload, useSpeechDownload } from "./speech-model";
 interface Needed {
   /** No speech model. */
   deaf: boolean;
+  /** The call lost its speech model, and keeps the sound for the next one. */
+  kept: boolean;
   /** The Mac doesn't let the call's sound in. */
   sound: ReturnType<typeof soundAccess>;
   /** Nothing keeps the microphone out. */
@@ -28,6 +30,9 @@ interface Needed {
 /** What is missing for that type of call, or null. */
 export function useSetupNeeded(interview?: LiveInterview): Needed | null {
   const deaf = !!useLiveValue((view) => !view.status.transcription.ready);
+  const kept = !!useLiveValue(
+    (view) => view.sound?.captions?.state === "stopped",
+  );
   const sound = useLiveValue(soundAccess) ?? null;
   const microphone = !!useLiveValue(hearsMicrophone);
   const unanswered =
@@ -38,7 +43,7 @@ export function useSetupNeeded(interview?: LiveInterview): Needed | null {
       return route.detail === LIVE_NO_MODEL ? "model" : "key";
     }) ?? null;
   return deaf || sound || unanswered
-    ? { deaf, sound, microphone, unanswered }
+    ? { deaf, kept, sound, microphone, unanswered }
     : null;
 }
 
@@ -86,12 +91,22 @@ const WHY: Record<Exclude<Step, "sound">, string> = {
   model: LIVE_NO_MODEL,
   tool: "The AI chosen in settings can’t answer yet.",
 };
-const whyOf = (step: Step, sound: Needed["sound"]) => {
+const whyOf = (step: Step, { sound, kept }: Needed) => {
+  if (step === "speech" && kept)
+    return "Nestor keeps the sound, and writes it down once its speech model is downloaded.";
   if (step !== "sound") return WHY[step];
   return sound === "refused"
     ? KEPT_OUT.them
     : "Nestor can’t hear the other side until your Mac allows it.";
 };
+
+/** What happens once the speech model is downloaded. */
+function whenHere(calling: boolean, kept: boolean) {
+  if (kept) return "Nestor keeps the sound, and writes it down once it’s here.";
+  return calling
+    ? "Nestor starts listening by itself once it’s here."
+    : "You can start with sound once it’s here.";
+}
 
 type Ask = {
   /** Makes the Mac ask for the call's sound. Only before a call, which asks by itself. */
@@ -194,11 +209,7 @@ export function SetupNeeded(
         {/* After a failed download the button says why itself. */}
         {next === "speech" && download === "failed" ? null : (
           <span className="basis-full">
-            {next
-              ? whyOf(next, needed.sound)
-              : calling
-                ? "Nestor starts listening by itself once it’s here."
-                : "You can start with sound once it’s here."}
+            {next ? whyOf(next, needed) : whenHere(calling, needed.kept)}
           </span>
         )}
         {next ? (

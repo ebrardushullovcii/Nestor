@@ -118,6 +118,8 @@ function settingsChange(
     expireRetry(answers, { changed: change !== "none", visualChange }, patch);
     if (change === "all") audio.rest();
     if (change === "microphone") audio.endMicrophone();
+    // Also comes after a download: the new speech model is tried at once.
+    if (!patch.popup) audio.retry();
     if (prior.mode !== next.questions.mode)
       flow.changeMode(prior.mode, next.questions.mode);
     if (visualChange && prior.screenQuestions) flow.picturesOff();

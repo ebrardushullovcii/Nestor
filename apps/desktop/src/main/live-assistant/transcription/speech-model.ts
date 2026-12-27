@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
   readdir,
   rename,
   rm,
+  stat,
   statfs,
   writeFile,
 } from "node:fs/promises";
@@ -67,6 +68,34 @@ export async function removeUnfinished(folder: string) {
   const names = await readdir(folder).catch(() => []);
   for (const name of names)
     if (name.startsWith(UNFINISHED)) await remove(path.join(folder, name));
+}
+
+/** A file that can't be read says nothing about what is in it. */
+async function isDamaged(file: string, digest: string, size: number) {
+  try {
+    if ((await stat(file)).size !== size) return true;
+    const hash = createHash("sha256");
+    for await (const part of createReadStream(file))
+      hash.update(part as Buffer);
+    return hash.digest("hex") !== digest;
+  } catch (error) {
+    console.warn("[Captions] Couldn’t check a speech model file.", error);
+    return false;
+  }
+}
+
+/** Removes the files that aren't what was downloaded. False when all are. */
+export async function removeDamaged(folder: string) {
+  let removed = false;
+  for (const [name, , digest, size] of files) {
+    const file = path.join(folder, name);
+    if (!(await isDamaged(file, digest, size))) continue;
+    // Windows keeps a file while a speech process still has it open.
+    await rm(file, { recursive: true, maxRetries: 10, retryDelay: 200 });
+    console.warn(`[Captions] Removed ${name}, which was damaged.`);
+    removed = true;
+  }
+  return removed;
 }
 
 const noRoom = (bytes: number) =>

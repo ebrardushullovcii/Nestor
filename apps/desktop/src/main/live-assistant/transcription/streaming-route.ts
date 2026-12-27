@@ -92,25 +92,48 @@ function stopWorker(worker: SpeechWorker, now: boolean) {
   });
 }
 
-const closed = (code: number) =>
+const UNOPENED = "The speech model on this computer can’t be opened.";
+const CLOSED =
   process.platform === "win32"
-    ? `The speech model closed (${code}). Check that Microsoft Visual C++ Redistributable x64 14.40 or newer is installed.`
-    : `The speech model closed (${code}).`;
+    ? `${UNOPENED} Check that Microsoft Visual C++ Redistributable x64 14.40 or newer is installed.`
+    : UNOPENED;
 
-function streamingEngine(file: string, config: SpeechConfig): StreamingEngine {
+function streamingEngine(
+  file: string,
+  config: SpeechConfig,
+  unopened: () => void,
+): StreamingEngine {
   return {
     label: "Parakeet · Live English on this computer",
     launch({ message, exit }) {
       const worker = launch(file, LiveSpeechWorkerOptionsSchema.parse(config));
+      let opened = false;
+      let stopped = false;
+      // Its own reason has paths and codes in it, so only the log gets that.
+      function failed(told: string, reason: string) {
+        if (stopped) return;
+        console.error("[Captions] The speech process failed.", reason);
+        if (opened) return exit("The speech process failed.");
+        unopened();
+        exit(told);
+      }
       worker.on("message", (raw: unknown) => {
         const output = LiveSpeechWorkerOutputSchema.safeParse(raw);
-        if (output.success) message(output.data);
-        else exit("The speech model sent something unreadable.");
+        if (!output.success)
+          return exit("The speech model sent something unreadable.");
+        const { data } = output;
+        if (typeof data === "object" && data && "error" in data)
+          return failed(UNOPENED, data.error);
+        opened = true;
+        message(data);
       });
-      worker.once("exit", (code) => exit(closed(code)));
+      worker.once("exit", (code) => failed(CLOSED, `It closed (${code}).`));
       return {
         send: (input) => send(worker, input),
-        stop: (now) => stopWorker(worker, now),
+        stop(now) {
+          stopped = true;
+          stopWorker(worker, now);
+        },
       };
     },
   };
@@ -119,8 +142,11 @@ function streamingEngine(file: string, config: SpeechConfig): StreamingEngine {
 export function streamingRoute(
   dir: string,
   config: SpeechConfig,
+  /** Its model is there, but can't be opened. */
+  unopened: () => void,
 ): LiveRoute<StreamingEngine> {
-  const value = streamingEngine(path.join(dir, "speech-worker.cjs"), config);
+  const file = path.join(dir, "speech-worker.cjs");
+  const value = streamingEngine(file, config, unopened);
   return speechModelReady(config.folder)
     ? { ok: true, label: value.label, value }
     : {

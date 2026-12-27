@@ -4,7 +4,7 @@ import {
   type LiveTranscriptLine,
 } from "@nestor/contracts";
 import type { Utterance } from "../language/speech";
-import type { LiveRoutes, LiveServices } from "../ports";
+import type { LiveRoutes, LiveServices, StreamingEngine } from "../ports";
 import type { SessionController } from "../session/session-controller";
 import { createLiveCaptions, type TranscribedChunk } from "./live-captions";
 import type { SoundSpan } from "./sound-backlog";
@@ -76,6 +76,8 @@ export function createCallAudio(
 
   const correct = correctSpelling(services);
   let ending = false;
+  /** Stays when its model goes during the call: the sound waits for the next one. */
+  let engine: StreamingEngine | null = null;
   function onResult(input: TranscribedChunk): void {
     const result = correct(input);
     const { chunk, text, unclear } = result;
@@ -112,7 +114,7 @@ export function createCallAudio(
   return {
     receive(chunk) {
       if (!wanted(chunk, services, deps)) return;
-      const engine = deps.routes.engine();
+      engine = deps.routes.engine() ?? engine;
       if (!engine || chunk.mimeType !== "audio/pcm") return;
       captions.push(engine, chunk);
     },
@@ -131,6 +133,7 @@ export function createCallAudio(
     },
     rest: captions.rest,
     stop() {
+      engine = null;
       captions.stop();
       utterances.stop();
     },

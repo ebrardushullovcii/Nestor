@@ -50,11 +50,11 @@ function restarter(start: () => void, tell: (message: string) => void) {
   let count = 0;
   return {
     reset: () => (count = 0),
-    after(message: string) {
+    after() {
       if (!guarding()) return;
       if (count >= RESTARTS)
         return tell(
-          `Nestor's keyboard helper keeps stopping, so the page may see its shortcuts' letters. ${message}`,
+          "Nestor's keyboard helper keeps stopping, so the page may see its shortcuts' letters.",
         );
       count += 1;
       setTimeout(start, 500 * count);
@@ -120,7 +120,7 @@ export function createCallKeys(
       running = "";
       console.error("[Hotkeys] The keyboard helper stopped.", message);
       drop()?.ended(message, denied);
-      if (wanted && !denied) again.after(message);
+      if (wanted && !denied) again.after();
     },
   };
   return {

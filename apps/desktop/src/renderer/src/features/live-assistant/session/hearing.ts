@@ -183,12 +183,16 @@ export function hearingProblem(view: Hearing) {
   return null;
 }
 
+/** A call that loses its speech model still keeps the sound for the next one. */
+const deafStatus = ({ sound }: LiveViewState) =>
+  sound?.captions?.state === "stopped" ? CAPTIONS.stopped : "Audio off";
+
 /** Whether the call is heard, in two or three words. The same in every window. */
 export function callStatus(view: LiveViewState): string {
   if (view.ending) return ENDING;
   if (view.session?.status === "paused") return "Paused";
   const { microphone, systemAudio } = view.settings.capture;
-  if (!canListen(view)) return "Audio off";
+  if (!canListen(view)) return deafStatus(view);
   const problem = hearingProblem(view);
   if (problem) return problem.status;
   if (!systemAudio) return "Mic only";

@@ -4,8 +4,19 @@ import type {
   LiveSound,
   LiveSpeaker,
 } from "@nestor/contracts";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { resilientSource } from "./resilient-source";
+
+/**
+ * The call to record. A damaged speech model can go in the middle of it; what
+ * is said until the next one is there waits for it.
+ */
+function useHeardCall(session: LiveSession | null, ready: boolean) {
+  const [heard, setHeard] = useState<string>();
+  if (session && ready && heard !== session.id) setHeard(session.id);
+  if (session?.status !== "active") return null;
+  return ready || heard === session.id ? session.id : null;
+}
 
 /** Records the call's sources and tells main when one stops, for every window to show. */
 export function useCallCapture(
@@ -20,7 +31,7 @@ export function useCallCapture(
     ready: boolean;
   },
 ): void {
-  const sessionId = session?.status === "active" && ready ? session.id : null;
+  const sessionId = useHeardCall(session, ready);
   const { microphone, systemAudio, microphoneId, application } =
     settings.capture;
   const mic = useSource("me", microphone ? sessionId : null, {
