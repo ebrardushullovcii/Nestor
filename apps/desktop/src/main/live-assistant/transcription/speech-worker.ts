@@ -79,12 +79,12 @@ function close() {
 
 // The parent sends one packet at a time. A cancellation can arrive while
 // native code borrows the current frame. Dispose only after that call returns.
+// The parent also cancels after the last words and after an error. Closing
+// without waiting for that would lose what was just sent, as after a crash.
 function receive(input: unknown) {
   const parsed = LiveSpeechWorkerInputSchema.safeParse(input);
   if (!parsed.success) {
     publishToHost({ error: "Invalid speech worker request." });
-    cancelled = true;
-    if (!busy) close();
     return;
   }
   const chunk = parsed.data;
@@ -116,10 +116,9 @@ async function processAudio(chunk: Packet | "end-microphone" | null) {
     publishToHost({
       error: error instanceof Error ? error.message : "Speech decoding failed.",
     });
-    cancelled = true;
   } finally {
     busy = false;
-    if (cancelled || !chunk) close();
+    if (cancelled) close();
   }
 }
 

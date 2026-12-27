@@ -30,7 +30,7 @@ interface Run extends SpeechEvents {
   readonly sound: ReturnType<typeof soundBacklog>;
   readonly ending: () => boolean;
   readonly passed: (item: Waiting | undefined) => void;
-  /** Every phrase before a rest is written down. The engine closes by itself. */
+  /** Every phrase before a rest is written down. The engine waits to be stopped. */
   readonly rested: () => void;
   readonly fail: (reason: string, now?: boolean) => void;
 }
