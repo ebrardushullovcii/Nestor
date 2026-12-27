@@ -57,7 +57,7 @@ export function PopupSettings({
       />
       <ToggleSetting
         label="Stealth"
-        hint="The meeting’s page can’t tell Nestor is there: clicks and the mouse go through the popup, and it never takes the keyboard. Use the shortcuts, also to turn this off."
+        hint="Clicks and the mouse go through the popup to the page below, and Nestor never takes the keyboard from it. Use the shortcuts, also to turn this off."
         checked={popup.stealth}
         onChange={(stealth) => save({ popup: { stealth } })}
       />

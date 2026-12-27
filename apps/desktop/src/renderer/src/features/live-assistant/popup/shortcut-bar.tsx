@@ -116,6 +116,7 @@ export function ShortcutBar() {
   useFit(bar);
   if (!rows) return null;
   const { held, groups, others } = rows;
+  const off = !groups.length && !others.length;
   return (
     <main
       ref={bar}
@@ -127,7 +128,7 @@ export function ShortcutBar() {
     >
       <header className="flex items-center justify-between gap-3 py-1">
         <h1 className="text-(length:--text-small) font-semibold whitespace-nowrap">
-          {held ? held + " +" : "Shortcuts"}
+          {held ? held + " +" : off ? "Shortcuts are off" : "Shortcuts"}
         </h1>
         <Button
           type="button"

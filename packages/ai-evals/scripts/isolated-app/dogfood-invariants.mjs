@@ -1419,6 +1419,7 @@ const HEARD = [
 ];
 const QUESTION = "How would you make sure each order is counted only once?";
 const NEXT_QUESTION = "What would you do if the shop sends the same delivery with another number?";
+const REPLY = "I would store them all in one table and look at the order number.";
 const LAST_QUESTION = "Which of these would you build first?";
 const WRITTEN = [
   "**Give every order one key and store it once.** ",
@@ -1712,7 +1713,7 @@ const NOTES = `## Introduction
 const REVIEWED = {
   answers: [
     {
-      question: "How did you handle a delivery that was sent twice?",
+      question: "Good. We have something similar here, and it sometimes counts an order twice.",
       topic: "Data pipelines",
       label: "strong",
       said: "We had that too, whenever a delivery was sent again.",
@@ -1724,8 +1725,8 @@ const REVIEWED = {
       question: QUESTION,
       topic: "Data pipelines",
       label: "could_be_stronger",
-      said: "It took orders from three shops and kept one clean table for the reports.",
-      good: "You named the one table everything counts from.",
+      said: REPLY,
+      good: "You named the one table and the order number.",
       missing: "How a repeat is noticed, and what happens to it.",
       stronger:
         "I give every order one key and store it once. When the same delivery comes again, it updates that row instead of adding one. We checked it by sending one day twice, and the totals stayed the same.",
@@ -21520,6 +21521,7 @@ export async function captureFullVisualEvidence({
                 page.evaluate((mode) => window.nestor.liveAssistant.updateSettings({ questions: { mode } }), mode);
               await step("automatic mode", async () => {
                 await mode("automatic");
+                await say(app, page, "me", REPLY);
                 await say(app, page, "them", NEXT_QUESTION);
                 const asked = popup.locator("article[data-turn-status=done]").filter({ hasText: NEXT_QUESTION });
                 await asked.last().waitFor({ state: "attached", timeout: 10_000 });

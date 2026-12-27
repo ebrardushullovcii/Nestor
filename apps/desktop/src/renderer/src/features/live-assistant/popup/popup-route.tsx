@@ -85,16 +85,18 @@ function CallPane(props: {
       data-scroll-gutter="none"
       className="call-popup @container flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 pr-5 [@media(width<384px),(max-height:460px)]:pr-2.5 [@media(max-height:460px)]:gap-1 [@media(max-height:460px)]:py-1.5"
     >
-      <PopupHeader
-        names={[session.job?.company ?? "", session.title].filter(Boolean)}
-      />
+      <div className="relative shrink-0">
+        <PopupHeader
+          names={[session.job?.company ?? "", session.title].filter(Boolean)}
+        />
+        <QuitNote stealth={props.appearance === "stealth"} />
+      </div>
       {props.appearance === "stealth" ? <StealthNote /> : null}
       {props.ending ? (
         <LoadingNote className="shrink-0 text-xs text-foreground-soft">
           {ENDING_NOTE}
         </LoadingNote>
       ) : null}
-      <QuitNote stealth={props.appearance === "stealth"} />
       <CallProblem notice={notice} />
       {notes ? <JobNotes session={session} close={close} /> : null}
       {/* Kept mounted, so a typed question and the reading place survive. */}

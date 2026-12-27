@@ -48,7 +48,7 @@ const listed = (view: View): readonly (readonly Listed[])[] => [
     { actions: ["toggle_shortcuts"], label: "Hide this" },
     {
       actions: ["quit_app"],
-      ...eitherWay("Quit (twice)", "Press again", !!view.quitAsked),
+      ...eitherWay("Quit (twice)", "Again to quit", !!view.quitAsked),
       news: !!view.quitAsked,
     },
   ],
