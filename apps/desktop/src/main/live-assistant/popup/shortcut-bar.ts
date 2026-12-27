@@ -42,7 +42,7 @@ export function createShortcutBar(
 ) {
   let window: BrowserWindow | null = null;
   let flush: (() => void) | undefined;
-  /** Where Nestor put it. Elsewhere, the person moved it. */
+  /** Where Nestor put it or last saved it. */
   let put: Rectangle | undefined;
   /** Since the pointer went down on it. */
   let held: { readonly cursor: Point; readonly place: Rectangle } | undefined;
@@ -51,7 +51,9 @@ export function createShortcutBar(
     return barBounds(size ?? saved ?? UNKNOWN, saved, others);
   }
   function moved(bounds: Rectangle) {
-    if (bounds.x !== put?.x || bounds.y !== put.y) around().onBounds(bounds);
+    if (bounds.x === put?.x && bounds.y === put.y) return;
+    put = bounds;
+    around().onBounds(bounds);
   }
   function show() {
     if (window) return;

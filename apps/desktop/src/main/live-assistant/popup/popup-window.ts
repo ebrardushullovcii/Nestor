@@ -273,13 +273,13 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       registry.apply(next);
     },
     beginCall: () => registry.layer.during(true),
-    // The shortcuts end with the call, so the pins left take clicks again.
     endCall(closePins = true) {
-      registry.layer.during(false);
       registry.want(false);
       flushBounds?.();
       bar.close();
       closeWindows(registry, closePins);
+      // Only the pins left should take the mouse back from the meeting.
+      registry.layer.during(false);
       registry.setHidden(false);
     },
     close() {
