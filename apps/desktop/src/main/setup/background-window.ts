@@ -49,14 +49,30 @@ function keepKeyboard(window: BaseWindow, act: () => void) {
 }
 
 /**
+ * Windows gives the keyboard to the next window when one is minimized. Closed at
+ * once, it would go back to the popup. The next one can be Nestor's main window,
+ * shown over the app in front without a click: a disabled window is passed over.
+ */
+function minimizeTaker(taker: BaseWindow) {
+  const others = inFront
+    ? []
+    : BrowserWindow.getAllWindows().filter((other) => other.isEnabled());
+  for (const other of others) other.setEnabled(false);
+  taker.minimize();
+  for (const other of others) other.setEnabled(true);
+}
+
+/**
  * An unseen window takes the keyboard from the one that has it, and goes. Not
  * blur(): on a Mac that takes the window out and in again, so it fades for a
- * moment and its page's focus moves to another control.
+ * moment and its page's focus moves to another control; on Windows the taskbar
+ * gets the keyboard, not the app behind.
  */
-function letKeyboardGo() {
+export function letKeyboardGo() {
   const taker = new BaseWindow({
-    // Taking the keyboard, a panel doesn't bring Nestor to the front.
-    type: "panel",
+    // Taking the keyboard, a panel doesn't bring Nestor to the front. On
+    // Windows a toolbar has no taskbar button.
+    type: process.platform === "darwin" ? "panel" : "toolbar",
     // In the corner, where it can't take the mouse from the meeting.
     x: 0,
     y: 0,
@@ -67,6 +83,7 @@ function letKeyboardGo() {
     show: false,
   });
   taker.show();
+  if (process.platform === "win32") minimizeTaker(taker);
   keepKeyboard(taker, () => taker.destroy());
 }
 
@@ -76,12 +93,24 @@ function letKeyboardGo() {
  */
 let inFront = false;
 
+/** On Windows it is in front from a click in it until another app is. */
+function followFront(window: BrowserWindow) {
+  const left = () =>
+    setImmediate(() => {
+      if (!BrowserWindow.getFocusedWindow()) inFront = false;
+    });
+  inFront = window.isFocused();
+  window.on("focus", () => (inFront = true));
+  app.on("browser-window-blur", left);
+  window.once("closed", () => app.off("browser-window-blur", left));
+}
+
 /**
  * The popup also gets the keyboard when the person minimizes the main window
  * from another app. A Mac tells only once it has it, so it is given back then.
  */
 export function giveKeyboardBack(window: BrowserWindow): void {
-  if (process.platform !== "darwin") return;
+  if (process.platform !== "darwin") return followFront(window);
   inFront = app.isActive();
   const came = () => (inFront = true);
   const left = () => (inFront = false);
@@ -194,9 +223,11 @@ function giveAppBefore(gone: BrowserWindow) {
 
 /**
  * Hides the popup or a note. Had it the keyboard over another app, a Mac would
- * give that to Nestor's main window and put it over that app.
+ * give that to Nestor's main window and put it over that app, and Windows would
+ * leave it with the hidden popup.
  */
 export function hidePopup(window: BrowserWindow): void {
+  if (process.platform === "win32" && window.isFocused()) letKeyboardGo();
   if (process.platform !== "darwin" || inFront || !window.isFocused())
     return window.hide();
   keepKeyboard(window, () => window.hide());
@@ -208,12 +239,14 @@ const putAwayNow = new WeakSet<BrowserWindow>();
 
 /** Out of view and out of the Dock or taskbar, until it is shown again in any way. */
 export function putAway(window: BrowserWindow): void {
-  // Windows leaves the keyboard with a window that is only hidden: what is typed
-  // next goes nowhere. Minimizing hands it to the next app's window first.
-  if (process.platform === "win32" && window.isFocused()) window.minimize();
   if (process.platform === "darwin" && window.isMinimized())
     return takeOutOfDock(window);
+  const focused = window.isFocused();
   keepKeyboard(window, () => window.hide());
+  // Windows leaves the keyboard with a hidden window: what is typed next goes
+  // nowhere. Minimizing the window itself hands it on too, but shown again that
+  // one counts as active, and a click in the popup brings it over the meeting.
+  if (process.platform === "win32" && focused) letKeyboardGo();
   keepOutOfDock("window closed", true);
   giveAppBefore(window);
   if (putAwayNow.has(window)) return;

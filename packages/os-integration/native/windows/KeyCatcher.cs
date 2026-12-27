@@ -12,8 +12,8 @@ using System.Threading;
 // "type", while typing to Nestor, also: every other key is caught before any
 // app gets it, and its letters go out on stdout, one JSON line each.
 // Modifier, lock and media keys, Windows-key combinations and Alt+Tab still
-// reach the system. A click, another window in front, Escape, Enter or the typing
-// shortcut end typing here at once, without waiting for Nestor. A key whose
+// reach the system. A click, another window in front (one that stays), Escape,
+// Enter or the typing shortcut end typing here, without waiting for Nestor. A key whose
 // press was kept has its release and repeats kept too. When stdin closes it
 // stops catching and ends once no kept key is still down (or Nestor, the pid
 // in args, is gone).
@@ -31,6 +31,12 @@ namespace Nestor.KeyCatcher
         private const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_CAPITAL = 0x14;
         /** A key that reaches the hook this late may already have gone on to the app (LowLevelHooksTimeout). */
         private const uint LATE_MS = 300;
+        /**
+         * A program that opens and closes a window is in front for some
+         * milliseconds. Typing goes on when the meeting is back after this:
+         * stopped, the rest of the words would go to the meeting.
+         */
+        private const uint AWAY_MS = 80;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct KBDLLHOOKSTRUCT { public int vkCode; public int scanCode; public int flags; public int time; public IntPtr extra; }
@@ -45,6 +51,7 @@ namespace Nestor.KeyCatcher
         [DllImport("user32.dll")] private static extern int GetMessage(out MSG msg, IntPtr window, uint min, uint max);
         [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint thread, int message, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] private static extern IntPtr SetTimer(IntPtr window, IntPtr id, uint ms, IntPtr proc);
+        [DllImport("user32.dll")] private static extern bool KillTimer(IntPtr window, IntPtr id);
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern short GetKeyState(int key);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -87,6 +94,8 @@ namespace Nestor.KeyCatcher
         /** The typing shortcut: typing switches here at once, not when Nestor gets to it. */
         private static string toggle = "";
         private static volatile bool typing, stopping;
+        /** The window in front when typing started, and the look whether it still is. */
+        private static IntPtr meeting, awayTimer;
         /** Shortcuts held down now. */
         private static readonly HashSet<int> shortcuts = new HashSet<int>();
 
@@ -95,6 +104,7 @@ namespace Nestor.KeyCatcher
         /** Switches typing and has the hook thread follow: the mouse hook only runs while typing. */
         private static void SetTyping(bool on)
         {
+            if (on) meeting = GetForegroundWindow();
             typing = on;
             PostThreadMessage(mainThread, WM_APP, IntPtr.Zero, IntPtr.Zero);
         }
@@ -302,7 +312,7 @@ namespace Nestor.KeyCatcher
 
         private static void Front(IntPtr hook, uint type, IntPtr window, int item, int child, uint thread, uint time)
         {
-            Left();
+            if (typing && awayTimer == IntPtr.Zero) awayTimer = SetTimer(IntPtr.Zero, IntPtr.Zero, AWAY_MS, IntPtr.Zero);
         }
 
         /**
@@ -330,8 +340,15 @@ namespace Nestor.KeyCatcher
         }
 
         /** Runs on the hook thread: the mouse hook while typing, and a fresh keyboard hook now and then. */
-        private static void Follow(uint message)
+        private static void Follow(uint message, IntPtr timer)
         {
+            if (message == WM_TIMER && timer == awayTimer)
+            {
+                KillTimer(IntPtr.Zero, timer);
+                awayTimer = IntPtr.Zero;
+                if (GetForegroundWindow() != meeting) Left();
+                return;
+            }
             if (message == WM_APP)
             {
                 if (typing && mouseHook == IntPtr.Zero)
@@ -418,7 +435,7 @@ namespace Nestor.KeyCatcher
             stdin.IsBackground = true;
             stdin.Start();
             MSG msg;
-            while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) Follow(msg.message);
+            while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) Follow(msg.message, msg.wParam);
             UnhookWindowsHookEx(hook);
             if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook);
             return 0;
