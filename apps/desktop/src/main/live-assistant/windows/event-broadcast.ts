@@ -18,6 +18,8 @@ export interface EventBroadcast {
   readonly add: (contents: WebContents) => void;
   /** Hides the main window, or brings it back: in `stealth` behind the app in front. */
   readonly hideMain: (hidden: boolean, stealth: boolean) => void;
+  /** Nestor quits: the main window isn't brought back for its last moments. */
+  readonly leave: () => void;
   /** Brings the window with the call forward, when only it can go on. */
   readonly reveal: () => void;
   readonly send: (event: LiveAssistantEvent) => void;
@@ -135,6 +137,7 @@ export function createEventBroadcast(): EventBroadcast {
   const subscribers = new Set<WebContents>();
   const capture = captureRequests();
   const away = mainWindowAway();
+  let leaving = false;
   return {
     async finishCapture(sessionId) {
       await Promise.all(
@@ -149,7 +152,10 @@ export function createEventBroadcast(): EventBroadcast {
       const window = getRegisteredMainWindow();
       if (!window || window.isDestroyed()) return;
       if (hidden) away.hide(window);
-      else away.bringBack(window, stealth);
+      else if (!leaving) away.bringBack(window, stealth);
+    },
+    leave() {
+      leaving = true;
     },
     reveal() {
       showWindow(getRegisteredMainWindow());

@@ -48,6 +48,10 @@ function keepKeyboard(window: BaseWindow, act: () => void) {
   for (const other of others) other.setFocusable(true);
 }
 
+/** Closes one that never had the keyboard, and no other gets it for that. */
+export const closeQuietly = (window: BrowserWindow) =>
+  keepKeyboard(window, () => window.destroy());
+
 /**
  * Windows gives the keyboard to the next window when one is minimized. Closed at
  * once, it would go back to the popup. The next one can be Nestor's main window,

@@ -2,7 +2,8 @@ import { app } from "electron";
 import { getRegisteredMainWindow } from "./finished-work-notifier-instance";
 
 /** Why Nestor is out of the Dock now. Any one is enough. */
-const reasons = new Set<"window closed" | "stealth call">();
+type Reason = "window closed" | "stealth call" | "quitting";
+const reasons = new Set<Reason>();
 let policy: "regular" | "accessory" = "regular";
 
 /**
@@ -35,10 +36,7 @@ function comeBack() {
  * active app to bring its menus back, which would take the keyboard from the
  * app in front.
  */
-export function keepOutOfDock(
-  reason: "window closed" | "stealth call",
-  out: boolean,
-) {
+export function keepOutOfDock(reason: Reason, out: boolean) {
   if (process.platform !== "darwin") return;
   if (out) reasons.add(reason);
   else reasons.delete(reason);
@@ -50,6 +48,11 @@ export function keepOutOfDock(
 }
 
 export const outOfDock = () => policy === "accessory";
+
+/** Nestor quits: out of the Dock now, it doesn't come back for its last moments. */
+export function stayOutOfDock() {
+  if (outOfDock()) keepOutOfDock("quitting", true);
+}
 
 /** A Mac turns to the next app within a few milliseconds. After this it won't. */
 const LEFT_MS = 300;

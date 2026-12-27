@@ -2,11 +2,14 @@ import {
   BriefcaseBusiness,
   EyeOff,
   Ghost,
+  Keyboard,
+  Power,
   SlidersHorizontal,
 } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { LiveHotkeyAction } from "@nestor/contracts";
 import { shortcutKeys } from "../shared/shortcut-labels";
+import { useLiveValue } from "../state/live-store";
 import { arrangement, type Arranged, type PopupAction } from "./arrangement";
 import { popupCommand } from "./popup-view";
 import { useSolidPopup } from "./use-popup-view";
@@ -16,7 +19,7 @@ interface Item extends PopupAction {
 }
 
 /** What a call needs. How the popup stands is in its settings; what was changed there is put back here too. */
-function items(props: MenuProps): Item[] {
+function items(props: MenuProps, bar: boolean): Item[] {
   const { run, shortcut } = props;
   return [
     {
@@ -25,6 +28,12 @@ function items(props: MenuProps): Item[] {
       run: () => popupCommand("notes"),
     },
     ...arrangement(props).filter(({ undo }) => undo),
+    {
+      label: bar ? "Hide shortcuts" : "Show shortcuts",
+      Icon: Keyboard,
+      run: () => run("toggle_shortcuts"),
+      shortcut: shortcut("toggle_shortcuts"),
+    },
     {
       label: "Turn on stealth",
       Icon: Ghost,
@@ -42,6 +51,16 @@ function items(props: MenuProps): Item[] {
       Icon: SlidersHorizontal,
       run: () => popupCommand("settings"),
     },
+    {
+      label: "Quit Nestor",
+      Icon: Power,
+      run: () => {
+        // The popup asks once more, so it has to be there.
+        if (props.collapsed) popupCommand("expand");
+        run("quit_app");
+      },
+      shortcut: shortcut("quit_app"),
+    },
   ];
 }
 
@@ -56,6 +75,7 @@ interface MenuProps extends Arranged {
 export function MoreMenu(props: MenuProps) {
   const { close } = props;
   const menu = useRef<HTMLDivElement>(null);
+  const bar = !!useLiveValue((view) => view.settings.popup.shortcutBar);
   useSolidPopup();
   useEffect(() => {
     menu.current?.querySelector("button")?.focus();
@@ -80,7 +100,7 @@ export function MoreMenu(props: MenuProps) {
       className="grid content-start p-1.5"
       onKeyDown={move}
     >
-      {items(props).map(({ label, Icon, run, shortcut }) => (
+      {items(props, bar).map(({ label, Icon, run, shortcut }) => (
         <button
           key={label}
           type="button"

@@ -41,6 +41,15 @@ function take(accelerator: string, pressed: () => void) {
 }
 
 const TWICE_MS = 300;
+/** Windows waits up to a second before it repeats a held key. */
+const HELD_MS = 1_100;
+
+/**
+ * Held, a shortcut comes once from the key helper and on a Mac. Windows repeats
+ * it when it comes from there, which must not confirm quitting.
+ */
+const repeats = (action: LiveHotkeyAction, from: string) =>
+  action === "quit_app" && from === "system" && process.platform === "win32";
 
 /** One press can arrive from Windows and from the key helper: it counts once. */
 function onePress(to: (action: LiveHotkeyAction) => void) {
@@ -49,7 +58,10 @@ function onePress(to: (action: LiveHotkeyAction) => void) {
     const at = Date.now();
     if (last.action === action && last.from !== from && at - last.at < TWICE_MS)
       return;
+    const held =
+      repeats(action, from) && last.action === action && at - last.at < HELD_MS;
     last = { action, from, at };
+    if (held) return;
     to(action);
   };
 }

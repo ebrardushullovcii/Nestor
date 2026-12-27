@@ -26,12 +26,16 @@ const UPWARDS =
   "rotate-180 whitespace-nowrap [text-orientation:sideways] [writing-mode:vertical-rl]";
 
 /**
- * What the hidden answers would say: that a question waits, or else whether
- * Nestor is listening. A problem with the sound comes first.
+ * What the hidden answers would say: that one more press quits, that a question
+ * waits, or else whether Nestor is listening. A problem with the sound comes
+ * before a question.
  */
 function StripStatus() {
   const status = useLiveValue(callStatus);
-  const asked = useLiveValue(isAsked) && callLook(status) !== "warning";
+  const waits = useLiveValue(isAsked) && callLook(status) !== "warning";
+  const quits = !!useLiveValue((view) => view.quitAsked);
+  const asked = quits || waits;
+  const words = quits ? "Press again to quit" : "Question waiting";
   return (
     <p
       role="status"
@@ -44,7 +48,7 @@ function StripStatus() {
           asked && "bg-primary/15 font-semibold text-foreground",
         )}
       >
-        <span className={UPWARDS}>{asked ? "Question waiting" : status}</span>
+        <span className={UPWARDS}>{asked ? words : status}</span>
         <CallDot status={status} />
       </span>
     </p>

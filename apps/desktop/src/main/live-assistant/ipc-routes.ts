@@ -91,7 +91,7 @@ const HANDLERS: Record<Routed, Handler> = {
     explainInChat(host.popup, event.sender, () => {
       const command = LivePopupCommandSchema.parse(input);
       if (command === "typing") host.typing.ready(event.sender);
-      else host.popup.command(event.sender.id, command);
+      else return host.popup.command(event.sender.id, command);
     }),
   pauseForSwitch: (host, input) => {
     const id = NonEmptyStringSchema.parse(input);
@@ -156,6 +156,7 @@ const HANDLERS: Record<Routed, Handler> = {
     popupShown: host.popup.visible(),
     pinned: host.popup.pinned(),
     ending: host.ending(),
+    quitAsked: host.quit.asked(),
     speechDownload: host.speechDownload.state(),
     access: host.access.read(),
   }),

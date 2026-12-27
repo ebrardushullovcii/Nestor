@@ -142,12 +142,22 @@ const mainWindow = () => mainWindows.values().next().value;
 const currentCall = () => liveAssistantHost?.liveAssistantCall() ?? null;
 let tray: ReturnType<typeof createAppTray> = null;
 
+const unsavedEdits = () => getMainWindowCloseGuard().needsQuitConfirmation();
+/** Without a question: any would come up over the meeting. */
+function quitAtOnce() {
+  quitLifecycle.approveQuit();
+  app.quit();
+}
+const inStealth = () => !!currentCall()?.stealth;
+
 /** Puts the icon in the menu bar or tray. On a Mac the person can turn it off. */
 function placeTray(shown = true) {
   if (shown)
     tray ??= createAppTray({
       open: () => showWindow(mainWindow()),
       call: currentCall,
+      loses: () => inStealth() && unsavedEdits(),
+      quit: () => (inStealth() ? quitAtOnce() : app.quit()),
     });
   else {
     tray?.remove();
@@ -240,6 +250,7 @@ const quitLifecycle = createQuitLifecycleController({
   call: {
     running: () => !systemStopping && !!currentCall(),
     confirmEnd: confirmCallEnd,
+    end: async () => liveAssistantHost?.endLiveAssistantCallToQuit(),
   },
   countOpenAppWindows: () => {
     let open = 0;
@@ -331,6 +342,7 @@ function loadLiveAssistantRoutes(): Promise<void> {
   ]).then(([{ registerLiveAssistantRoutes }, hostModule]) => {
     liveAssistantHost = hostModule;
     hostModule.onLiveAssistantCall(() => tray?.update());
+    hostModule.onLiveAssistantQuit({ unsaved: unsavedEdits, quit: quitAtOnce });
     registerLiveAssistantRoutes(ipcMain, currentDir);
     recordStartupDiagnostic("Live Assistant routes registered");
   });
@@ -342,7 +354,11 @@ function createMainWindowSafely(): BrowserWindow | null {
       // Without an icon to bring it back, closing still quits. A Mac doesn't
       // need one: opening Nestor again shows the window.
       const comesBack = !!tray || process.platform === "darwin";
-      if (!comesBack || quitLifecycle.quitting()) return false;
+      if (quitLifecycle.quitting()) {
+        getMainWindowCloseGuard().approveNextClose();
+        return false;
+      }
+      if (!comesBack) return false;
       event.preventDefault();
       const call = currentCall();
       hideWindow(closing, {

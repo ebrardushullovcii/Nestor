@@ -365,9 +365,9 @@
   color: var(--foreground);
 }
 
-/* The page draws the window's edge, so nothing may show outside its corners. */
-html[data-own-edge],
-html[data-own-edge] body {
+/* The page draws the window's edge or corners, so nothing may show outside those. */
+html:is([data-own-edge], [data-own-corners]),
+html:is([data-own-edge], [data-own-corners]) body {
   background: transparent;
 }
 

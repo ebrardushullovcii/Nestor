@@ -78,8 +78,8 @@ function makeGrip(edge: LiveResizeEdge) {
 // its own resize never reaches the page, so the two can't move one window.
 function installResizeHandles() {
   if (!/^(?:Mac|Win32)/.test(navigator.platform)) return;
-  // The floating controls and settings have one size.
-  if (/\/(?:toolbar|settings)$/.test(location.hash)) return;
+  // The floating controls, settings and shortcuts have one size.
+  if (/\/(?:toolbar|settings|shortcuts)$/.test(location.hash)) return;
   const request = (resize: LiveResizeEdge | "move" | "end") =>
     void window.nestor.liveAssistant.setPopupView({ resize });
   const grips: HTMLElement[] = [];
@@ -116,9 +116,10 @@ function installResizeHandles() {
   );
 }
 
-/** The edges of a popup window: how it is resized, and on Windows its line too. */
+/** The edges of a popup window: how it is resized, and what the system doesn't draw of them. */
 export function installEdges() {
-  if (/^Win32/.test(navigator.platform))
-    document.documentElement.dataset.ownEdge = "";
+  const { dataset } = document.documentElement;
+  if (/^Win32/.test(navigator.platform)) dataset.ownEdge = "";
+  if (location.hash.endsWith("/shortcuts")) dataset.ownCorners = "";
   installResizeHandles();
 }

@@ -137,6 +137,7 @@ const HANDLERS: Handlers = {
   ...chatHandlers,
   layer: (state, { hidden }) => inView(state, { layerHidden: hidden }, !hidden),
   ending: (state, event) => ({ ...state, ending: event.ending }),
+  "quit-asked": (state, { asked }) => ({ ...state, quitAsked: asked }),
   "speech-model": (state, event) => ({
     ...state,
     speechDownload: event.download,

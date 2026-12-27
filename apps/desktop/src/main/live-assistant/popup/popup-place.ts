@@ -22,17 +22,23 @@ function inside(bounds: Rectangle, area: Rectangle): Rectangle {
   };
 }
 
-/** Any part of it is on this screen. */
-const touches = (it: Rectangle, { bounds: b }: Electron.Display) =>
+const touches = (it: Rectangle, b: Rectangle) =>
   it.x < b.x + b.width &&
   it.x + it.width > b.x &&
   it.y < b.y + b.height &&
   it.y + it.height > b.y;
 
+/** All of it on the screen it is on. Null when that screen is gone. */
+function backInView(saved: Rectangle): Rectangle | null {
+  if (!screen.getAllDisplays().some(({ bounds }) => touches(saved, bounds)))
+    return null;
+  return inside(saved, screen.getDisplayMatching(saved).workArea);
+}
+
 /** Where it was, all of it in view again. Top right when that screen is gone. */
 export function liveBounds(saved: Rectangle | null): Rectangle {
-  if (saved && screen.getAllDisplays().some((one) => touches(saved, one)))
-    return inside(saved, screen.getDisplayMatching(saved).workArea);
+  const kept = saved && backInView(saved);
+  if (kept) return kept;
   const area = screen.getPrimaryDisplay().workArea;
   const { width, height } = saved ?? { width: 420, height: 560 };
   const x = area.x + area.width - width - 24;
@@ -73,6 +79,16 @@ export function pinBounds(
     ),
     y: Math.min(area.y + area.height - height, area.y + 24 + offset),
   };
+}
+
+/** Further out than the shortcut bar, where it would cover that and has the room. */
+export function clearOfBar(it: Rectangle, bar: Rectangle | undefined) {
+  if (!bar || !touches(it, bar)) return it;
+  const area = screen.getDisplayMatching(it).workArea;
+  const free = [bar.x - it.width - 12, bar.x + bar.width + 12].find(
+    (x) => x >= area.x && x + it.width <= area.x + area.width,
+  );
+  return free === undefined ? it : { ...it, x: free };
 }
 
 function resizedBounds(
@@ -126,6 +142,34 @@ export function besideBounds(
     height: tall,
     y: Math.max(area.y, Math.min(anchor.y, area.y + area.height - tall)),
   };
+}
+
+/**
+ * The shortcut bar: where the person left it, else beside the popup and clear
+ * of the strip, whether that is detached now or later. With no room there, at
+ * the screen's edge away from the popup.
+ */
+export function barBounds(
+  size: Size,
+  saved: Rectangle | null,
+  { popup, strip }: { popup: Rectangle; strip: Rectangle | undefined },
+): Rectangle {
+  const kept = saved && backInView({ ...saved, ...size });
+  if (kept) return kept;
+  for (const clear of [strip, besideBounds(popup, STRIP), popup]) {
+    const free = clear && besideBounds(popup, size, clear);
+    if (free) return free;
+  }
+  const { workArea: area } = screen.getDisplayMatching(popup);
+  const onRight = popup.x + popup.width / 2 > area.x + area.width / 2;
+  const x = onRight ? area.x : area.x + area.width - size.width;
+  return inside({ ...size, x, y: popup.y }, area);
+}
+
+/** Another size where it is, and still on the screen. */
+export function resizeAt(window: BrowserWindow, size: Size) {
+  const next = { ...placeOf(window), ...size };
+  putAt(window, inside(next, screen.getDisplayMatching(next).workArea));
 }
 
 interface Place {

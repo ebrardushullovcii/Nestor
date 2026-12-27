@@ -21,6 +21,8 @@ import { AnswerChat } from "../chat/answer-chat";
 import { keepCursor } from "../ask/cursor";
 import { PopupHeader } from "./popup-header";
 import { PopupToolbar } from "./popup-toolbar";
+import { QuitNote } from "./quit-note";
+import { ShortcutBar } from "./shortcut-bar";
 import { popupCommand, watchPopupProblem } from "./popup-view";
 import { SettingsPanel } from "./settings-panel";
 import { usePopupView } from "./use-popup-view";
@@ -83,9 +85,12 @@ function CallPane(props: {
       data-scroll-gutter="none"
       className="call-popup @container flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5 pr-5 [@media(width<384px),(max-height:460px)]:pr-2.5 [@media(max-height:460px)]:gap-1 [@media(max-height:460px)]:py-1.5"
     >
-      <PopupHeader
-        names={[session.job?.company ?? "", session.title].filter(Boolean)}
-      />
+      <div className="relative shrink-0">
+        <PopupHeader
+          names={[session.job?.company ?? "", session.title].filter(Boolean)}
+        />
+        <QuitNote stealth={props.appearance === "stealth"} />
+      </div>
       {props.appearance === "stealth" ? <StealthNote /> : null}
       {props.ending ? (
         <LoadingNote className="shrink-0 text-xs text-foreground-soft">
@@ -158,6 +163,8 @@ function LivePopup({
 export function PopupRoute() {
   const session = useLiveValue((view) => view.session);
   const appearance = usePopupView();
+  if (location.hash.endsWith("/shortcuts"))
+    return session ? <ShortcutBar /> : null;
   return session ? (
     <LivePopup key={session.id} session={session} appearance={appearance} />
   ) : null;

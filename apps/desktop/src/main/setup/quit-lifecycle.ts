@@ -26,6 +26,8 @@ export interface QuitLifecycleCloseGuard {
 export interface QuitLifecycleCall {
   running(): boolean;
   confirmEnd(): Promise<boolean>;
+  /** Ends it as End does, so its last words are saved. */
+  end(): Promise<void>;
 }
 
 export interface QuitLifecycleControllerDeps {
@@ -62,7 +64,9 @@ export function createQuitLifecycleController(
   let shutdownCompleted = false;
   let quitApprovedByCloseGuard = false;
   let callEndApproved = false;
-  let asking = false;
+  let callEnded = false;
+  /** A question is open, or the call is being saved. */
+  let waiting = false;
   let finalized = false;
   let postWillQuitTimer: ReturnType<typeof setTimeout> | null = null;
   const fallbackTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -111,6 +115,12 @@ export function createQuitLifecycleController(
   };
 
   return {
+    /** The person confirmed it already, and knows what is lost: the next quit asks nothing. */
+    approveQuit(): void {
+      callEndApproved = true;
+      quitApprovedByCloseGuard = true;
+    },
+
     /** Windows close for real only once shutdown is done. */
     quitting: () => shutdownCompleted,
 
@@ -163,24 +173,41 @@ export function createQuitLifecycleController(
 
       deps.deferredBackgroundInit.beginQuitTeardown();
 
-      if (asking) {
+      if (waiting) {
         event.preventDefault();
         return;
       }
       const ask = nextQuestion();
       if (ask) {
         event.preventDefault();
-        asking = true;
+        waiting = true;
         void ask()
           .catch(() => true)
           .then((proceed) => {
-            asking = false;
+            waiting = false;
             if (!proceed) {
               callEndApproved = false;
+              callEnded = false;
               quitApprovedByCloseGuard = false;
               deps.deferredBackgroundInit.releaseQuitLatch();
               return;
             }
+            deps.requestQuit();
+          });
+        return;
+      }
+
+      // After the last question, so "Keep the call" and "Stay" really keep it.
+      if (deps.call && !callEnded && deps.call.running()) {
+        event.preventDefault();
+        waiting = true;
+        void deps.call
+          .end()
+          // Quitting goes on; what was saved until then stays.
+          .catch(() => undefined)
+          .then(() => {
+            callEnded = true;
+            waiting = false;
             deps.requestQuit();
           });
         return;

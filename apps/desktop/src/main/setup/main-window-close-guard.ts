@@ -134,6 +134,12 @@ export interface MainWindowCloseGuard {
   confirmQuit(): Promise<boolean>;
 
   /**
+   * The quit was decided already, so the window's next close asks nothing: a
+   * question then would hold the quit back. Call it right before that close.
+   */
+  approveNextClose(): void;
+
+  /**
    * Tear down the guard. Any pending decision settles first with its path
    * policy (never orphaning an awaiting caller), then timers and cached
    * protection are dropped. The guard stays disposed permanently.
@@ -364,6 +370,10 @@ export function createMainWindowCloseGuard(
         }
         return false;
       });
+    },
+
+    approveNextClose() {
+      confirmProceed(null);
     },
 
     dispose() {

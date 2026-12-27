@@ -158,6 +158,12 @@ export interface LiveComingAnswer {
   readonly pressed?: boolean;
 }
 
+/** Quitting was asked for once. Asked again within a few seconds, Nestor quits. */
+export interface LiveQuitAsked {
+  /** Job Finder has edits that quitting would lose. */
+  readonly unsaved: boolean;
+}
+
 /** What a window reads once before it applies events. */
 export interface LiveAssistantState extends LiveHearing {
   readonly meetingOptions?: LiveMeetingOptions;
@@ -166,6 +172,7 @@ export interface LiveAssistantState extends LiveHearing {
   readonly layerHidden?: boolean;
   /** End was pressed somewhere; the last words are being written down. */
   readonly ending?: boolean;
+  readonly quitAsked?: LiveQuitAsked | null;
   /** The popup, or its strip on its own, is on screen. */
   readonly popupShown?: boolean;
   /** There are pinned notes on screen. */
@@ -242,6 +249,7 @@ export type LiveAssistantEvent =
       readonly pinned: boolean;
     }
   | { readonly type: "ending"; readonly ending: boolean }
+  | { readonly type: "quit-asked"; readonly asked: LiveQuitAsked | null }
   | LiveHearingEvent
   | {
       readonly type: "toolbar";
