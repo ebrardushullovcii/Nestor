@@ -124,8 +124,7 @@ export const keysText = (keys: readonly string[]) =>
 export const shortcutText = (combo: string) => keysText(shortcutKeys(combo));
 
 /** In letters too, because a Mac keyboard can’t type its symbols. */
-export const shortcutExample = () =>
-  mac() ? "Option+Shift+A (⌥⇧A)" : "Alt+Shift+A";
+const shortcutExample = () => (mac() ? "Option+Shift+A (⌥⇧A)" : "Alt+Shift+A");
 
 export function shortcutHint(label: string, combo: string | null | undefined) {
   return combo

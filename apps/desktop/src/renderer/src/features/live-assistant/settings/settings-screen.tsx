@@ -19,7 +19,6 @@ import {
   SegmentedControl,
   type SegmentedControlOption,
 } from "@renderer/components/ui/segmented-control";
-import { shortcutExample } from "../shared/shortcut-labels";
 import { AnswerStyle } from "./answer-style";
 import { AnswerSettings } from "./answer-settings";
 import {
@@ -112,11 +111,7 @@ function SettingsGroup({
       return (
         <SettingsSection
           title="Keyboard shortcuts"
-          detail={
-            "They work during calls. Type one, like " +
-            shortcutExample() +
-            " or F8, or clear a field to turn it off."
-          }
+          detail="They work during calls. Click one and press the new keys, or clear it to turn it off."
         >
           <HotkeySettings
             hotkeys={settings.hotkeys}

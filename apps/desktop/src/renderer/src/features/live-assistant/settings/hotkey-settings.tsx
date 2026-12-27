@@ -14,8 +14,9 @@ import type {
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { SettingRow, TextSetting } from "../shared/setting-fields";
+import { pressedKeys } from "./pressed-keys";
 
-/** One field per action; empty turns the hotkey off. */
+/** One field per action: pressing the keys sets it, their names can be typed too, and empty turns it off. */
 export function HotkeySettings(props: {
   hotkeys: LiveAssistantSettings["hotkeys"];
   conflicts: readonly LiveHotkeyConflict[];
@@ -56,6 +57,7 @@ export function HotkeySettings(props: {
               ) : null
             }
             placeholder="Off"
+            pressed={pressedKeys}
             value={shortcutText(props.hotkeys[action] ?? "")}
             onSave={(value) =>
               props.onSave({ [action]: shortcutInput(value) || null })
