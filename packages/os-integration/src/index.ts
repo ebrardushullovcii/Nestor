@@ -5,6 +5,7 @@ export {
   type WindowsBrowserForegroundInput,
 } from "./windows-foreground";
 export {
+  allSoundAccess,
   callAudioHelper,
   listAudioApplications,
   captureApplicationAudio,

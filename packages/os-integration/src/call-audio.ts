@@ -23,6 +23,14 @@ export async function listAudioApplications(binary: string): Promise<unknown> {
   return JSON.parse(stdout);
 }
 
+/** A Mac's answer for all of its sound: "granted", "denied", or "" when it doesn't say. */
+export async function allSoundAccess(binary: string) {
+  const { stdout } = await promisify(execFile)(binary, ["--access"], {
+    timeout: 5000,
+  });
+  return stdout.trim();
+}
+
 /** stdout reads can split even a single Float32 sample. Deliver whole 96 ms packets. */
 export function audioPackets(send: (samples: Float32Array) => void) {
   let packet = new Float32Array(1536);

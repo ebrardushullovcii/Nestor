@@ -138,7 +138,12 @@ async function open(name) {
   await mkdir(profile, { recursive: true });
   await symlink(speechCache, path.join(profile, "speech"), "dir");
   const app = await electron.launch({
-    args: ["-r", "./scripts/agent-qa/block-capture.cjs", "."],
+    args: [
+      "--use-mock-keychain",
+      "-r",
+      "./scripts/agent-qa/block-capture.cjs",
+      ".",
+    ],
     cwd: desktopDir,
     env: {
       ...env,
