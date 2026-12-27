@@ -6,10 +6,9 @@ import type {
 import {
   NothingHeard,
   plainFailure,
-  sightProblem,
   type LiveAssistant,
 } from "@nestor/live-assistant";
-import { captureScreen, notAsking } from "./meeting/screen-capture";
+import { screenshotToChat } from "./meeting/screen-capture";
 import type { EventBroadcast } from "./windows/event-broadcast";
 import type { PopupWindow } from "./popup/popup-window";
 import { finishApplication } from "./transcription/application-audio";
@@ -47,18 +46,12 @@ function send({ popup, typing }: CallActions, asked = "") {
 }
 const ask = (asked: string) => (parts: CallActions) => send(parts, asked);
 
-/** A picture into the popup's chat box, not sent yet. More can follow. */
-async function addScreenshot({ popup, asked }: CallActions) {
-  popup.tellChat({ type: "problem", message: null });
-  try {
-    // Only a picture the Mac may ask for counts as asked.
-    if (!notAsking()) asked?.();
-    const image = await captureScreen(popup.bounds());
-    popup.tellChat({ type: "draft-image", image });
-  } catch (error) {
-    popup.tellChat({ type: "problem", ...sightProblem(error), question: "" });
-  }
-}
+const addScreenshot = ({ popup, asked }: CallActions) =>
+  screenshotToChat(
+    popup.bounds,
+    () => asked?.(),
+    (event) => popup.tellChat(event),
+  );
 
 /** What was heard until the press is still written down. */
 export function togglePause(core: LiveAssistant) {

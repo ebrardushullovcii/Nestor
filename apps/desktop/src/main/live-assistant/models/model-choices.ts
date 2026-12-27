@@ -17,7 +17,12 @@ import { developerModels } from "./developer-connections";
 import { customEndpoint } from "./model-connection";
 
 const CUSTOM_LIST_MS = 5 * 60_000;
-let customList: { url: string; at: number; ids: string[] } | null = null;
+let customList: {
+  url: string;
+  apiKey: string;
+  at: number;
+  ids: string[];
+} | null = null;
 
 function catalogChoices(
   catalog: ModelCatalog,
@@ -39,18 +44,24 @@ function catalogChoices(
 
 /** A custom endpoint lists its own models at `/models`; sizes come from the catalog by id. */
 async function customIds(url: string, apiKey: string) {
-  if (customList?.url === url && Date.now() - customList.at < CUSTOM_LIST_MS)
+  if (
+    customList?.url === url &&
+    customList.apiKey === apiKey &&
+    Date.now() - customList.at < CUSTOM_LIST_MS
+  )
     return customList.ids;
   const response = await fetch(`${url.replace(/\/+$/u, "")}/models`, {
     headers: { Authorization: `Bearer ${apiKey}` },
     signal: AbortSignal.timeout(5_000),
   });
+  // A refusal can come with JSON too, and isn't an empty list to keep.
+  if (!response.ok) throw new Error(`No model list (${response.status}).`);
   const body = (await response.json()) as { data?: { id?: unknown }[] };
   const ids = (body.data ?? [])
     .map((item) => item.id)
     .filter((id): id is string => typeof id === "string" && id.length <= 200)
     .slice(0, 500);
-  customList = { url, at: Date.now(), ids };
+  customList = { url, apiKey, at: Date.now(), ids };
   return ids;
 }
 

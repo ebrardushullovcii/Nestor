@@ -30,8 +30,10 @@ export interface PopupWindow {
   readonly comeBack: () => void;
   /** The answers beside the controls, where only those are on screen. */
   readonly reveal: () => void;
-  /** To the window with the chat box, which comes into view for it. */
-  /** `reveal` false: only an open chat hears it, and nothing is shown for it. */
+  /**
+   * To the window with the chat box, which comes into view for it. `reveal`
+   * false: only an open chat hears it, and nothing is shown for it.
+   */
   readonly tellChat: (event: LiveAssistantEvent, reveal?: boolean) => void;
   readonly toggle: () => void;
   /** Nothing takes a click, and nothing comes into view by itself. */

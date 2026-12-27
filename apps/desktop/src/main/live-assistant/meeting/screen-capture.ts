@@ -1,5 +1,5 @@
-import type { LiveImageInput } from "@nestor/contracts";
-import { CaptureProblem } from "@nestor/live-assistant";
+import type { LiveAssistantEvent, LiveImageInput } from "@nestor/contracts";
+import { CaptureProblem, sightProblem } from "@nestor/live-assistant";
 import {
   displayImage,
   lookedAtImage,
@@ -129,7 +129,7 @@ export function captureWindow(popup: Popup): Promise<LiveImageInput> {
 }
 
 /** For a picture they see before it goes out: that window, or else the display. */
-export function captureScreen(popup: Popup): Promise<LiveImageInput> {
+function captureScreen(popup: Popup): Promise<LiveImageInput> {
   if (notAsking()) return Promise.reject(new NoPicture("permission"));
   return frontWindow(popup).catch(async (error: unknown) => {
     if (cause(error) === "permission") throw new NoPicture("permission");
@@ -143,4 +143,21 @@ export function captureScreen(popup: Popup): Promise<LiveImageInput> {
       () => readWithout(display),
     );
   });
+}
+
+/** A picture into the chat box that `tell` reaches, not sent yet. More can follow. */
+export async function screenshotToChat(
+  bounds: () => Popup,
+  asked: () => void,
+  tell: (event: LiveAssistantEvent) => void,
+) {
+  tell({ type: "problem", message: null });
+  try {
+    // Only a picture the Mac may ask for counts as asked.
+    if (!notAsking()) asked();
+    tell({ type: "draft-image", image: await captureScreen(bounds()) });
+  } catch (error) {
+    // As for any picture that failed: with its way out, and gone with its cause.
+    tell({ type: "problem", ...sightProblem(error), question: "" });
+  }
 }

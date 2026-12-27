@@ -30,8 +30,12 @@ const ready = () =>
   process.platform === "darwin" &&
   systemPreferences.isTrustedAccessibilityClient(false);
 
-/** The helper runs all call, guarding Nestor's shortcuts, not only while typing. */
-const guarding = () => process.platform === "win32" || ready();
+/**
+ * The helper runs all call, not only while typing, and catches Nestor's
+ * shortcuts before other apps: on Windows always, on a Mac once Accessibility
+ * is allowed.
+ */
+export const guarding = () => process.platform === "win32" || ready();
 
 /** A helper that stops by itself is started again this many times in a call. */
 const RESTARTS = 3;

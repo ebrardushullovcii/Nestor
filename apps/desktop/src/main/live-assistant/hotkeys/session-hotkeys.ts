@@ -6,8 +6,8 @@ import {
   type LiveAssistant,
 } from "@nestor/live-assistant";
 import { helperKey } from "@nestor/os-integration";
-import { globalShortcut, systemPreferences } from "electron";
-import { createCallKeys, type CallKeys } from "./call-keys";
+import { globalShortcut } from "electron";
+import { createCallKeys, guarding, type CallKeys } from "./call-keys";
 import { takenOnMac, keyboardWatchers } from "./system-shortcuts";
 
 const TEST_MS = 10_000;
@@ -40,7 +40,6 @@ function take(accelerator: string, pressed: () => void) {
   }
 }
 
-/** One press can arrive twice, from Windows and from the key helper. */
 const TWICE_MS = 300;
 
 /** One press can arrive from Windows and from the key helper: it counts once. */
@@ -139,16 +138,6 @@ export function createSessionHotkeys(
   };
 }
 
-/**
- * In a call the key helper catches Nestor's shortcuts before other apps: on
- * Windows always, on a Mac once Accessibility is allowed. Another app's then
- * only shares one.
- */
-const helperFirst = () =>
-  process.platform === "win32" ||
-  (process.platform === "darwin" &&
-    systemPreferences.isTrustedAccessibilityClient(false));
-
 /** The shortcuts that won't work on this computer, each with a free one to use instead, and the ones another app shares. */
 async function findConflicts(
   core: LiveAssistant,
@@ -157,7 +146,8 @@ async function findConflicts(
   const { bindings, conflicts } = planHotkeys(core.getState().settings.hotkeys);
   const refused = hotkeys.refused(bindings.map((item) => item.accelerator));
   const taken = await takenOnMac(bindings.map((item) => item.accelerator));
-  const other = helperFirst() ? "shared" : "in_use";
+  // Where the helper catches them first, another app only shares one.
+  const other = guarding() ? "shared" : "in_use";
   const all: LiveHotkeyConflict[] = [...conflicts];
   for (const { action, accelerator } of bindings) {
     const found = taken.get(accelerator);
@@ -195,7 +185,7 @@ export function hotkeyArming(core: LiveAssistant, hotkeys: SessionHotkeys) {
         core.reportHotkeyConflicts({
           hotkeyConflicts: conflicts,
           ...(names.length && {
-            keyboardApps: { names, nestorFirst: helperFirst() },
+            keyboardApps: { names, nestorFirst: guarding() },
           }),
         });
       },
