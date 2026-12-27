@@ -29,7 +29,7 @@ function items(props: MenuProps, bar: boolean): Item[] {
     },
     ...arrangement(props).filter(({ undo }) => undo),
     {
-      label: bar ? "Hide shortcuts" : "Show shortcuts",
+      label: bar ? "Hide shortcut bar" : "Show shortcut bar",
       Icon: Keyboard,
       run: () => run("toggle_shortcuts"),
       shortcut: shortcut("toggle_shortcuts"),

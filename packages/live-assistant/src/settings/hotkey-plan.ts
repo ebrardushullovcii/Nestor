@@ -39,12 +39,15 @@ export interface HotkeyBinding {
   readonly accelerator: string;
 }
 
-/** True for an Electron accelerator with at least one modifier and one key. */
+/** They type nothing, so they work without a modifier. */
+const FUNCTION_KEY = /^f([1-9]|1[0-9]|2[0-4])$/u;
+
+/** True for an Electron accelerator: a key with at least one modifier, or a function key. */
 function isValidAccelerator(accelerator: string): boolean {
   const parts = accelerator.toLowerCase().split("+");
   const key = parts.pop() ?? "";
   return (
-    parts.length > 0 &&
+    (parts.length > 0 || FUNCTION_KEY.test(key)) &&
     parts.every((part) => MODIFIERS.has(part)) &&
     (NAMED_KEY.test(key) || SYMBOL_KEYS.has(key))
   );

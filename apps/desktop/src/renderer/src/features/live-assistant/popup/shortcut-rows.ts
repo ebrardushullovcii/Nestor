@@ -27,9 +27,9 @@ const eitherWay = (first: string, second: string, now: boolean) =>
 /** What is used most, first for the call and then for Nestor itself. */
 const listed = (view: View): readonly (readonly Listed[])[] => [
   [
-    { actions: ["answer_now"], label: "Answer" },
+    { actions: ["answer_now"], label: "Answer now" },
     { actions: ["screenshot_and_answer"], label: "Answer screen" },
-    { actions: ["add_screenshot"], label: "Screenshot" },
+    { actions: ["add_screenshot"], label: "Add screen" },
     { actions: ["toggle_typing"], label: "Type" },
     { actions: ["send_chat"], label: "Send" },
     { actions: ["scroll_up", "scroll_down"], label: "Scroll" },

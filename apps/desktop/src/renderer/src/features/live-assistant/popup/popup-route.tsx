@@ -53,16 +53,20 @@ function usePanel(layout: Layout | undefined) {
 
 const closeSettings = () => popupCommand("settings");
 
-/** Nothing here can be clicked now, so it says how to get out. */
+/** Nothing here can be clicked now, so it says how to type and how to get out. */
 function StealthNote() {
-  const shortcut = useLiveValue((view) =>
-    activeShortcut(view, "toggle_stealth"),
-  );
+  const type = useLiveValue((view) => activeShortcut(view, "toggle_typing"));
+  const off = useLiveValue((view) => activeShortcut(view, "toggle_stealth"));
   return (
     <p className="shrink-0 text-xs text-foreground-soft">
-      {shortcut
-        ? `Stealth · ${shortcutText(shortcut)} turns it off`
-        : "Stealth · Settings › Popup in Nestor turns it off"}
+      {[
+        "Stealth",
+        "clicks go through",
+        ...(type ? [shortcutText(type) + " to type"] : []),
+        off
+          ? shortcutText(off) + " to exit"
+          : "off in Nestor’s Settings › Popup",
+      ].join(" · ")}
     </p>
   );
 }

@@ -32,6 +32,8 @@ export interface KeyCatch {
 export interface KeyHelper {
   /** Switches typing on or off in the running helper. */
   readonly type: (on: boolean) => void;
+  /** Whether the app in front misses the Alt and Shift of Nestor's shortcuts too, not only their letter. */
+  readonly hide: (on: boolean) => void;
   readonly stop: () => void;
 }
 
@@ -65,7 +67,13 @@ export function catchKeys(
       shortcuts.flatMap((one) => helperKey(one) ?? []).join(","),
       (toggle && helperKey(toggle)) || "",
     ],
-    { stdio: "pipe", windowsHide: true },
+    // Otherwise Windows ends the helper with Electron, before the quit
+    // shortcut is let go. It watches our pid and stdin itself.
+    {
+      stdio: "pipe",
+      windowsHide: true,
+      detached: process.platform === "win32",
+    },
   );
   let stopped = false;
   let rest = "";
@@ -107,10 +115,12 @@ export function catchKeys(
   child.on("close", (code) =>
     end(reason.trim() || "Nestor's keyboard helper stopped.", code === 77),
   );
+  const send = (line: string) => {
+    if (!stopped) child.stdin.write(line + "\n");
+  };
   return {
-    type(next) {
-      if (!stopped) child.stdin.write(next ? "type\n" : "guard\n");
-    },
+    type: (next) => send(next ? "type" : "guard"),
+    hide: (next) => send(next ? "hide" : "show"),
     // The end of stdin lets it keep the releases it owes; a kill would hand them to the app.
     stop() {
       stopped = true;

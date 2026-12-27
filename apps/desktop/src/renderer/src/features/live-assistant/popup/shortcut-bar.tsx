@@ -134,7 +134,7 @@ export function ShortcutBar() {
           type="button"
           size="icon-xs"
           variant="ghost"
-          aria-label="Hide shortcuts"
+          aria-label="Hide shortcut bar"
           className="-mr-1.5"
           onClick={close}
         >

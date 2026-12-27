@@ -1,5 +1,5 @@
 import type { LiveAssistantSettingsPatch } from "@nestor/contracts";
-import { useState, type ReactNode, useRef } from "react";
+import { useState, type KeyboardEvent, type ReactNode, useRef } from "react";
 import { Link2, Sparkles } from "lucide-react";
 import { Input } from "@renderer/components/ui/input";
 import { Switch } from "@renderer/components/ui/switch";
@@ -109,11 +109,13 @@ export function TextSetting(
     multiline?: boolean;
     placeholder?: string;
     invalid?: boolean;
+    /** What a key press means as a whole. It is the new value at once. `typing` while a new one is being written. */
+    pressed?: (event: KeyboardEvent, typing: boolean) => string | undefined;
     onSave: (value: string) => Promise<void>;
   },
 ) {
   const [draft, setDraft] = useState<{ text: string }>();
-  const save = async () => {
+  const save = async (draft: { text: string } | undefined) => {
     if (!draft) return;
     if (draft.text !== props.value) await props.onSave(draft.text);
     // Reveal the stored value after validation, unless a new edit has begun.
@@ -124,7 +126,7 @@ export function TextSetting(
     "aria-invalid": props.invalid || undefined,
     value: draft?.text ?? props.value,
     placeholder: props.placeholder,
-    onBlur: () => void save(),
+    onBlur: () => void save(draft),
   };
   return (
     <SettingRow {...props}>
@@ -136,10 +138,19 @@ export function TextSetting(
       ) : (
         <Input
           {...shared}
+          spellCheck={!props.pressed}
           onChange={(event) => setDraft({ text: event.target.value })}
-          onKeyDown={(event) =>
-            event.key === "Enter" && event.currentTarget.blur()
-          }
+          onKeyDown={(event) => {
+            const text = props.pressed?.(event, !!draft);
+            if (text === undefined) {
+              if (event.key === "Enter") event.currentTarget.blur();
+              return;
+            }
+            event.preventDefault();
+            const next = { text };
+            setDraft(next);
+            void save(next);
+          }}
         />
       )}
     </SettingRow>

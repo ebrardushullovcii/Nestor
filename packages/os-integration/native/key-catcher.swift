@@ -7,7 +7,8 @@ import CoreGraphics
 // typing; stdin lines "type" and "guard" switch it. Nestor's own shortcuts (args) are caught all call, press and release,
 // before any app with the same shortcut gets them, and named on stdout. While
 // typing, other keys are caught too and go out on stdout, one JSON line each:
-// the letters they type, or the key that edits and its modifiers. Modifier keys and Command+Tab still reach the system. A click, another
+// the letters they type, or the key that edits and its modifiers. Modifier keys and Command+Tab still reach the system;
+// after "hide" (until "show") the app in front misses the modifiers that were for Nestor (HeldModifiers). A click, another
 // app in front, Escape, Enter or the typing shortcut end typing here at once, and so
 // does Secure Event Input (a password field somewhere), which keys would go to
 // instead. A key whose press was kept has its release and repeats kept too.
@@ -39,12 +40,17 @@ private var taps: [CFMachPort] = []
 private var passed: [UInt64] = []
 private var typing = false
 private var stopping = false
+/** What the app in front doesn't get of the modifiers, and the tap for it: the last one, and only on when needed. */
+private let modifiersBack = HeldModifiers(
+    Set((shortcuts.union([toggle])).compactMap { $0.split(separator: ":").last.flatMap { Int($0) } }).map(flags))
+private var lastTap: CFMachPort?
 /** An accent waiting for the letter it goes on. */
 private var deadState: UInt32 = 0
 
 private func setTyping(_ on: Bool, _ why: String? = nil) {
     if typing == on { return }
     typing = on
+    modifiersBack.typing = on
     deadState = 0
     if let why { say([why: true]) }
 }
@@ -56,6 +62,15 @@ private func modifiers(_ flags: CGEventFlags) -> Int {
     if flags.contains(.maskControl) { mods |= 4 }
     if flags.contains(.maskCommand) { mods |= 8 }
     return mods
+}
+
+private func flags(_ mods: Int) -> CGEventFlags {
+    var flags: CGEventFlags = []
+    if mods & 1 != 0 { flags.insert(.maskAlternate) }
+    if mods & 2 != 0 { flags.insert(.maskShift) }
+    if mods & 4 != 0 { flags.insert(.maskControl) }
+    if mods & 8 != 0 { flags.insert(.maskCommand) }
+    return flags
 }
 
 private func id(_ code: Int64, _ flags: CGEventFlags) -> String { "\(code):\(modifiers(flags))" }
@@ -129,6 +144,7 @@ private func keyDown(_ event: CGEvent, _ code: Int64) -> Unmanaged<CGEvent>? {
     // the first; a launcher doesn't, and the next keys are for it.
     if flags.contains(.maskCommand) && (code == 48 || code == 49) {
         if code == 49 { setTyping(false, "left") }
+        modifiersBack.leaveCommand()
         return Unmanaged.passUnretained(event)
     }
     held.insert(code)
@@ -176,8 +192,33 @@ private let sessionCallback: CGEventTapCallBack = { _, type, event, _ in
     return handle(type, event)
 }
 
+private let lastCallback: CGEventTapCallBack = { proxy, type, event, _ in
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        modifiersBack.forget()
+        followHiding()
+        return Unmanaged.passUnretained(event)
+    }
+    let result = modifiersBack.pass(proxy, type, event)
+    if !modifiersBack.on && modifiersBack.isEmpty { followHiding() }
+    endIfDone()
+    return result.map { Unmanaged.passUnretained($0) }
+}
+
+private func followHiding() {
+    guard let lastTap else { return }
+    CGEvent.tapEnable(tap: lastTap, enable: modifiersBack.on || !modifiersBack.isEmpty)
+}
+
+/** Once the last release is kept: exiting in the tap would let it through. */
+private func endIfDone() {
+    if stopping && held.isEmpty && modifiersBack.isEmpty { DispatchQueue.main.async { exit(0) } }
+}
+
 private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
-    if type == .flagsChanged { return Unmanaged.passUnretained(event) }
+    if type == .flagsChanged {
+        modifiersBack.pressed(event.flags)
+        return Unmanaged.passUnretained(event)
+    }
     if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
         setTyping(false, "left")
         return Unmanaged.passUnretained(event)
@@ -191,12 +232,13 @@ private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>
             setTyping(false)
             say(["key": "escape"])
         }
-        // It ends once this release is kept: exiting here would let it through.
-        if stopping && held.isEmpty { DispatchQueue.main.async { exit(0) } }
+        endIfDone()
         return nil
     }
     guard type == .keyDown else { return Unmanaged.passUnretained(event) }
-    return keyDown(event, code)
+    let result = keyDown(event, code)
+    if result == nil { modifiersBack.use() }
+    return result
 }
 
 /** Keys go to a password field instead while any app holds Secure Event Input. */
@@ -207,6 +249,13 @@ private func secureCheck() {
 private func readStdin() {
     Thread.detachNewThread {
         while let line = readLine() {
+            if line == "hide" || line == "show" {
+                DispatchQueue.main.async {
+                    modifiersBack.on = line == "hide"
+                    followHiding()
+                }
+                continue
+            }
             guard line == "type" || line == "guard" else { continue }
             DispatchQueue.main.async {
                 setTyping(line == "type")
@@ -225,8 +274,9 @@ private func readStdin() {
 private func finish() {
     DispatchQueue.main.async {
         stopping = true
+        modifiersBack.on = false
         setTyping(false)
-        if held.isEmpty { exit(0) }
+        if held.isEmpty && modifiersBack.isEmpty { exit(0) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(0) }
     }
 }
@@ -250,6 +300,18 @@ struct KeyCatcher {
             taps.append(made)
             CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, made, 0), .commonModes)
             CGEvent.tapEnable(tap: made, enable: true)
+        }
+        // Without it the shortcuts work as before, and only the modifiers show.
+        lastTap = CGEvent.tapCreate(
+            tap: .cgAnnotatedSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
+            eventsOfInterest: mask([
+                .flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
+                .leftMouseUp, .rightMouseUp, .otherMouseUp,
+                .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            ]), callback: lastCallback, userInfo: nil)
+        if let lastTap {
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, lastTap, 0), .commonModes)
+            followHiding()
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil

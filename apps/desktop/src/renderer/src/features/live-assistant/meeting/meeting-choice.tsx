@@ -18,7 +18,7 @@ function choiceStatus(
     return meeting.blocked?.message ?? meetingStatus(meeting, pictures);
   return (
     options?.problem?.message ??
-    "None chosen. Without one, questions are answered from the audio only."
+    "None chosen. Without one, Nestor answers from the sound and your screenshots."
   );
 }
 
