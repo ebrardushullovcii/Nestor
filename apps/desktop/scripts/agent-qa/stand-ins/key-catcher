@@ -1,0 +1,4 @@
+#!/bin/sh
+# For test copies without the keyboard helper: ready, and catches nothing.
+echo '{"ready":true}'
+exec cat >/dev/null

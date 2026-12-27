@@ -33,7 +33,11 @@ export function QuestionSettings(props: {
         title="Questions"
         detail="What Nestor does when someone asks you something."
       >
-        <SettingRow label="Answer mode" hint={answerModeHint(questions.mode)}>
+        <SettingRow
+          layout="fit"
+          label="Answer mode"
+          hint={answerModeHint(questions.mode)}
+        >
           <QuestionMode bare mode={questions.mode} />
         </SettingRow>
         <ToggleSetting
