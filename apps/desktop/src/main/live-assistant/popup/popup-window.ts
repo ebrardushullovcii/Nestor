@@ -64,7 +64,7 @@ interface PopupDeps {
 }
 
 function popupCommands(
-  { entries, layer }: Registry,
+  { layer }: Registry,
   {
     toolbar,
     openWorkspace,
@@ -80,7 +80,6 @@ function popupCommands(
     if (typeof command === "object" && "toolbar" in command)
       return toolbar.command(sender, command.toolbar);
     if (command === "read") toolbar.read(sender);
-    if (command === "restore" && entries.has(sender)) toolbar.restore();
     if (typeof command === "object" && "pinId" in command)
       pins.command(sender, command);
     else layer.command(sender, command);
@@ -203,7 +202,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     toggle() {
       if (registry.hidden()) return;
       if (registry.wanted()) {
-        toolbar.putAway();
+        toolbar.closeSettings();
         registry.want(false);
       } else {
         show();
@@ -214,7 +213,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     command: popupCommands(registry, { ...deps, toolbar }, pins),
     hidden: registry.hidden,
     setHidden(hidden) {
-      if (hidden) toolbar.putAway();
+      if (hidden) toolbar.closeSettings();
       registry.setHidden(hidden);
     },
     pin: (snapshot) => pins.add(snapshot),

@@ -169,7 +169,6 @@ function More({ strip, names, ...props }: Props & Shown) {
             {...strip}
             collapsed={!!layout?.collapsed}
             detached={false}
-            appearance={appearance}
             close={(picked) => {
               chosen.current = picked;
               setOpen(false);
@@ -182,7 +181,7 @@ function More({ strip, names, ...props }: Props & Shown) {
 }
 
 export function PopupToolbar(props: Props) {
-  const { floating, appearance, view } = props;
+  const { floating, view } = props;
   const menu = floating ? props.layout?.menu : undefined;
   const strip = useStrip(props);
   const names = floating ? (props.layout?.names ?? "none") : undefined;
@@ -225,7 +224,6 @@ export function PopupToolbar(props: Props) {
             {...strip}
             collapsed={!!props.layout?.collapsed}
             detached
-            appearance={appearance}
             close={() => popupCommand("menu")}
           />
         </div>

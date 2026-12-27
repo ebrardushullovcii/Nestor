@@ -77,11 +77,11 @@ export const LivePopupCommandSchema = z.union([
   /** Something is open in it that has to be readable, such as the opacity slider. */
   z.strictObject({ solid: z.boolean() }),
   /** `typing`: the chat box has the cursor, for keys from the meeting. */
-  z.enum(["dim", "restore", "read", "typing"]),
+  z.enum(["read", "typing"]),
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);
 export type LivePopupCommand = z.infer<typeof LivePopupCommandSchema>;
-export type LivePopupView = "normal" | "dimmed" | "stealth";
+export type LivePopupView = "normal" | "stealth";
 /** How a popup window is to look now. A pinned note learns nothing else of the settings. */
 export interface LivePopupLook {
   readonly view: LivePopupView;

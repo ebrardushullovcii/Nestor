@@ -10,11 +10,11 @@ const choices = {
     hint: "Answers their questions by itself.",
   },
   suggest: {
-    label: "Suggest",
+    label: "Ask first",
     hint: "Shows each question. You press Answer.",
   },
   manual: {
-    label: "Manual",
+    label: "On demand",
     hint: "Only answers when you ask.",
   },
 } satisfies Record<Mode, { label: string; hint: string }>;

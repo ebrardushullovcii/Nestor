@@ -1,7 +1,6 @@
 import { cva } from "class-variance-authority";
 import type { CSSProperties } from "react";
 import type { LivePopupCommand, LivePopupView } from "@nestor/contracts";
-import { closesSomething } from "@renderer/components/ui/tooltip";
 import { failureText } from "../shared/failure-text";
 
 /** A slim column of icons: beside the answers, or a window of its own. */
@@ -80,16 +79,6 @@ export function watchPopupView(setView: (view: LivePopupView) => void) {
     setView(view);
   });
   // Only how the window looks; the next change brings it up to date.
-  const look = (command: "read" | "restore") =>
-    void api.setPopupView(command).catch(() => undefined);
-  look("read");
-  // After whatever is open had the key: closing a menu leaves the popup dimmed.
-  const restore = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !closesSomething(event)) look("restore");
-  };
-  window.addEventListener("keydown", restore);
-  return () => {
-    window.removeEventListener("keydown", restore);
-    unsubscribe();
-  };
+  void api.setPopupView("read").catch(() => undefined);
+  return unsubscribe;
 }
