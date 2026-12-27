@@ -1,28 +1,23 @@
 import type { CompanionStatus } from "@nestor/contracts";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+  type ReactNode,
+} from "react";
 import { Button } from "@renderer/components/ui/button";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { Problem, useAttempt } from "../shared/attempt";
-import {
-  SettingRow,
-  SettingsSection,
-  ChoiceSetting,
-} from "../shared/setting-fields";
+import { SettingRow, ChoiceSetting } from "../shared/setting-fields";
 
 /** Do I need it, what does it add, and where do I get it. */
 export function BrowserExtension(props: { extension: Extension }) {
   if (!companion() || props.extension.status?.extensionAvailable === false)
     return null;
-  return (
-    <SettingsSection
-      title="Browser extension"
-      detail="Optional. See a Chrome or Edge meeting behind other tabs and hear just that tab."
-    >
-      <Connection extension={props.extension} />
-    </SettingsSection>
-  );
+  return <Connection extension={props.extension} />;
 }
 
 /** Reuse the same pairing flow beside the source that needs it. */
@@ -49,7 +44,7 @@ function Connection({
 }) {
   const { status, setStatus, attempt, problem } = extension;
   const [setting, setUp] = useState(false);
-  const state = status && extensionState(status);
+  const state = status && extensionState(status, forAudio);
   const confirmation = useRef<HTMLSpanElement>(null);
   // The button that opened setup disappears on success. Return the keyboard
   // to the confirmation instead, also when setup is inside Settings.
@@ -69,32 +64,12 @@ function Connection({
   return (
     <>
       {state ? (
-        <SettingRow
-          layout="fit"
-          label={state.label}
-          hint={
-            state.connected ? (
-              <span
-                ref={confirmation}
-                role="status"
-                tabIndex={-1}
-                className="scroll-my-4"
-              >
-                {forAudio
-                  ? "During the call, click the Nestor icon on the meeting tab once to share its sound and picture."
-                  : state.hint}
-              </span>
-            ) : (
-              state.hint
-            )
-          }
-        >
-          {state.action ? (
-            <Button type="button" size="sm" variant="soft" onClick={begin}>
-              {forAudio ? "Set up extension" : state.action}
-            </Button>
-          ) : null}
-        </SettingRow>
+        <ConnectionRow
+          state={state}
+          forAudio={!!forAudio}
+          begin={begin}
+          confirmation={confirmation}
+        />
       ) : problem ? null : (
         <SettingRow label="Checking your browser…">{null}</SettingRow>
       )}
@@ -109,6 +84,76 @@ function Connection({
         <Problem text={problem} />
       )}
     </>
+  );
+}
+
+function ConnectionRow({
+  state,
+  forAudio,
+  begin,
+  confirmation,
+}: {
+  state: ReturnType<typeof extensionState>;
+  forAudio: boolean;
+  begin: () => void;
+  confirmation: RefObject<HTMLSpanElement | null>;
+}) {
+  if (forAudio && state.action)
+    return (
+      <AudioSetupAction label={state.label} hint={state.hint} begin={begin} />
+    );
+  return (
+    <SettingRow
+      layout="fit"
+      label={forAudio ? state.label : "Browser extension · " + state.label}
+      hint={
+        state.connected ? (
+          <span
+            ref={confirmation}
+            role="status"
+            tabIndex={-1}
+            className="scroll-my-4"
+          >
+            {state.hint}
+          </span>
+        ) : (
+          state.hint
+        )
+      }
+    >
+      {state.action ? (
+        <Button type="button" size="sm" variant="soft" onClick={begin}>
+          {state.action}
+        </Button>
+      ) : null}
+    </SettingRow>
+  );
+}
+
+/** In the narrow call setup column the action comes before the explanation. */
+function AudioSetupAction({
+  label,
+  hint,
+  begin,
+}: {
+  label: string;
+  hint: string;
+  begin: () => void;
+}) {
+  return (
+    <div className="grid gap-1 border-t border-(--surface-panel-border) pt-2 pb-3 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-(length:--text-body) font-medium text-foreground">
+          {label}
+        </h4>
+        <Button type="button" size="sm" variant="soft" onClick={begin}>
+          Set up extension
+        </Button>
+      </div>
+      <p className="text-(length:--text-small) leading-5 text-foreground-soft">
+        {hint}
+      </p>
+    </div>
   );
 }
 
@@ -136,7 +181,7 @@ export function useExtension() {
   return { status, setStatus, attempt, problem };
 }
 
-export function extensionState(status: CompanionStatus) {
+export function extensionState(status: CompanionStatus, forAudio = false) {
   const browser = status.pairedBrowsers.find(
     ({ id }) => id === status.pinnedBrowserId,
   );
@@ -149,7 +194,9 @@ export function extensionState(status: CompanionStatus) {
         }
       : {
           label: "Connected to " + name,
-          hint: "Click the Nestor icon on the meeting tab to see it behind other tabs.",
+          hint: forAudio
+            ? "On the meeting tab, choose Nestor in the browser’s Extensions menu to share sound and pictures."
+            : "Choose Nestor in the meeting tab’s Extensions menu to see it behind other tabs.",
           connected: true,
         };
   if (browser)
@@ -160,7 +207,7 @@ export function extensionState(status: CompanionStatus) {
     };
   return {
     label: "Not set up",
-    hint: "Set up once per browser profile. Job Finder can also use this browser if a site won’t open in Nestor. Change this in Job Finder settings.",
+    hint: "Optional. Hear just one Chrome or Edge tab and see the meeting behind other tabs. Set up once per browser profile. Job Finder can use this browser too, unless you opt out in its settings.",
     action: "Set it up",
   };
 }
@@ -298,8 +345,8 @@ function ExtensionSetup({
         hint={
           pairing ? (
             <>
-              Still waiting after the second step? Click the Nestor icon in your
-              browser and type{" "}
+              Still waiting? Open your browser’s Extensions menu, choose Nestor
+              and enter{" "}
               <span className="font-semibold whitespace-nowrap text-foreground tabular-nums select-all">
                 {pairing.code}
               </span>

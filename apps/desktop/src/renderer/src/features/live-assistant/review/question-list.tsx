@@ -18,10 +18,13 @@ interface ListProps {
 const ROW =
   "grid w-full gap-0.5 rounded-(--radius-button) border-l-2 border-transparent py-1.5 pr-2 pl-3 text-left text-(length:--text-small) leading-5 text-foreground-soft aria-[current]:border-(--row-selected-bar) aria-[current]:bg-accent-tint aria-[current]:text-foreground";
 
-function Row({ title, label }: CallQuestion) {
+function Row({ title, label, detail }: CallQuestion) {
   return (
     <>
       <span className="line-clamp-2 min-w-0">{title}</span>
+      {detail ? (
+        <span className="text-xs text-foreground-soft">{detail}</span>
+      ) : null}
       {label ? <AnswerLabel label={label} className="text-xs" /> : null}
     </>
   );

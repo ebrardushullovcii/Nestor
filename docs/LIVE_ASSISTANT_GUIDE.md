@@ -13,7 +13,15 @@ The Overview shows the next step until all of this is done:
 3. On a Mac, open **Settings → Permissions** to check the microphone and call sound. Accessibility is optional for typing into Nestor from another app and showing speaker names.
 4. Press **New call**, then **Start call**. The first time, a window says what stays on your computer and what your AI gets, and lets you switch parts of it off.
 
-For sound from just one Chrome or Edge tab, open **Call setup → Call source → Browser meeting tab**. Choose **Set up extension** if needed. After starting the call, click the Nestor icon on the meeting tab to share its sound and picture. The extension is optional when using the whole computer’s sound.
+For sound from just one Chrome or Edge tab, open **Call setup → Call source → Browser meeting tab**. Choose **Set up extension** if needed. After starting the call, open the meeting tab and choose **Nestor** in the browser’s **Extensions** menu to share sound and pictures. If you pinned Nestor, click its toolbar icon instead. The extension is optional when using the whole computer’s sound.
+
+## From Prep to Review
+
+If Nestor opens in Job Finder, click **Job Finder** at the top and choose **Live Assistant**. Open a scheduled interview or choose **New call**.
+
+1. In **Prep**, choose **Set up AI** if you need a provider. You can practice and type questions before downloading the speech model. Under **Choose what Nestor uses**, leave **This prep chat** on to include the last six questions and answers in live suggestions. Switch it off to leave them out.
+2. **Open meeting** opens the meeting link. Join there, then choose **Start call** in Nestor. The popup and the main window show the same live suggestions.
+3. **End call** opens **Review**. **Conversation** lets you read what was said and what Nestor suggested. **Write-up** is where you can read or request a summary. For more practice, return to **Prep**.
 
 ## Who starts an answer
 

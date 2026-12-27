@@ -14,6 +14,8 @@ import {
   useRef,
   type RefObject,
 } from "react";
+import { TextLink } from "@renderer/components/ui/text-link";
+import { useOpenSettings } from "../shared/open-settings";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import {
@@ -72,6 +74,7 @@ const USES_AND_CLEAR = cn(
 
 export function PrepQuestions(props: PrepQuestionsProps) {
   const { brief, ready, run, context, hasNotes, tools, sources } = props;
+  const openSettings = useOpenSettings();
   const { interview } = brief;
   const jobId = brief.facts.job.id;
   const ask = (question: string) =>
@@ -118,7 +121,9 @@ export function PrepQuestions(props: PrepQuestionsProps) {
       </div>
       {ready ? null : (
         <p className="text-(length:--text-small) text-foreground-soft">
-          Practice and questions about the role need an AI model.
+          <TextLink onClick={() => openSettings("model")}>Set up AI</TextLink>{" "}
+          to practice or ask questions. You only need the speech model for
+          listening.
         </p>
       )}
       <PrepAsk brief={brief} ready={ready} ask={ask} stop={stop} />

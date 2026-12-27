@@ -43,11 +43,11 @@ const table = {
   },
   "tab-not-showing": {
     message:
-      "Another tab is in front of the meeting. Go back to it, or click the Nestor icon on the meeting tab once to see it from any tab.",
+      "Return to the meeting tab. To keep it visible when you switch tabs, choose Nestor from the browser’s Extensions menu.",
   },
   "tab-covered": {
     message:
-      "Another window or desktop hides the meeting. Keep part of it showing, or click the Nestor icon in its browser once to see it anyway.",
+      "Another window or desktop hides the meeting. Keep part of it visible, or choose Nestor in the meeting tab’s Extensions menu.",
   },
   "tab-loading": {
     message: "The shared screen is still loading in the meeting tab.",
@@ -72,7 +72,7 @@ const table = {
   },
   "tab-heard": {
     message:
-      "The meeting tab sends no picture, but Nestor still hears the call. Click the Nestor icon on that tab once to see it again.",
+      "Nestor still hears the call. To restore the picture, open the meeting tab and choose Nestor in the Extensions menu.",
   },
   "tab-lost": { message: "Lost the meeting tab. Nestor is reconnecting…" },
   "tab-lost-paused": {
@@ -83,7 +83,8 @@ const table = {
       "You’re no longer in the meeting. End this call, or join again and Nestor reconnects.",
   },
   "tab-click": {
-    message: "Lost the meeting tab. Click the Nestor icon on it once.",
+    message:
+      "Lost the meeting tab. On that tab, choose Nestor in the Extensions menu.",
   },
   "tab-missing": {
     message:
@@ -110,7 +111,7 @@ const table = {
   },
   "several-tabs": {
     message:
-      "More than one meeting is open. Choose yours, or click the Nestor icon on its tab.",
+      "More than one meeting is open. Choose yours here or select Nestor in that tab’s Extensions menu.",
     fix: "choose-source",
   },
 } satisfies Record<string, LiveSightProblem>;
@@ -160,9 +161,10 @@ const notes = {
     "To show names, allow Accessibility for Nestor in System Settings, under Privacy & Security.",
 };
 const deaf = {
-  click: "To hear the call, click the Nestor icon on the meeting tab once.",
+  click:
+    "To hear the call, open the meeting tab and choose Nestor in the browser’s Extensions menu.",
   setup:
-    "Nestor can’t hear the meeting tab until the browser extension is set up in Settings.",
+    "To hear the meeting tab, go to Settings → Audio and choose Set up extension.",
   closed:
     "Nestor can’t hear the meeting tab, because your browser is closed. Open it again.",
 };

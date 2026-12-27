@@ -32,7 +32,11 @@ export function PrepBar(
         {/* Two lines, also while the second one is missing: what it says comes and goes. */}
         <div className="grid min-h-10 min-w-60 flex-1 content-center">
           {entry ? (
-            <RoundFacts entry={entry} title={named ? role : undefined} />
+            <RoundFacts
+              entry={entry}
+              title={named ? role : undefined}
+              starting={!nav.active}
+            />
           ) : null}
           {entry ? null : <WhichInterview workspace={workspace} />}
           {!nav.active && status.transcription.ready ? (
@@ -126,14 +130,21 @@ function When({ dueAt, job, eventId, round }: RoundEntry) {
 }
 
 /** The role, when the round is and where, with the way to its missing date. */
-function RoundFacts(props: { entry: RoundEntry; title?: string | undefined }) {
+function RoundFacts(props: {
+  entry: RoundEntry;
+  title?: string | undefined;
+  starting: boolean;
+}) {
   const { entry, title } = props;
-  const place = LiveMeetingPlace(entry.place)?.label;
+  const place = LiveMeetingPlace(entry.place);
   return (
     <p className="text-(length:--text-small) leading-5 text-foreground-soft select-text [overflow-wrap:anywhere]">
       {title ? title + " · " : null}
       <When {...entry} />
-      {place ? " · " + place : null}
+      {place ? " · " + place.label : null}
+      {place?.url && props.starting
+        ? " · Join the meeting, then start Live Assistant here."
+        : null}
     </p>
   );
 }
