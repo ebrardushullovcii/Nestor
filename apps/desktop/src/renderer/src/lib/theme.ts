@@ -73,6 +73,18 @@ export function applyResolvedTheme(theme: ResolvedTheme) {
 
   document.documentElement.dataset.theme = theme
   document.documentElement.style.colorScheme = theme
+
+  // A new palette paints at once. Hover fades otherwise leave light controls
+  // on a dark surface for several frames. Keep layout and motion uninterrupted.
+  if (typeof document.getAnimations !== 'function') return
+  for (const animation of document.getAnimations()) {
+    if (
+      animation instanceof CSSTransition &&
+      /color|shadow|fill|stroke/.test(animation.transitionProperty)
+    ) {
+      animation.finish()
+    }
+  }
 }
 
 export function applyAppearancePreference(preference: AppearanceTheme, prefersDark: boolean) {

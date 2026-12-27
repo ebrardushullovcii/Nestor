@@ -1,40 +1,60 @@
 import type { CompanionStatus } from "@nestor/contracts";
-import { useState, useEffect, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+  type ReactNode,
+} from "react";
 import { Button } from "@renderer/components/ui/button";
+import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { Dialog } from "@renderer/components/ui/dialog";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { Problem, useAttempt } from "../shared/attempt";
-import {
-  SettingRow,
-  SettingsSection,
-  ChoiceSetting,
-} from "../shared/setting-fields";
-
-function State({
-  status,
-  setUp,
-}: {
-  status: CompanionStatus;
-  setUp: () => void;
-}) {
-  const { label, hint, action } = extensionState(status);
-  return (
-    <SettingRow label={label} hint={hint}>
-      {action ? (
-        <Button size="sm" variant="soft" onClick={setUp}>
-          {action}
-        </Button>
-      ) : null}
-    </SettingRow>
-  );
-}
+import { SettingRow, ChoiceSetting } from "../shared/setting-fields";
 
 /** Do I need it, what does it add, and where do I get it. */
 export function BrowserExtension(props: { extension: Extension }) {
-  const { status, setStatus, attempt, problem } = props.extension;
+  if (!companion() || props.extension.status?.extensionAvailable === false)
+    return null;
+  return <Connection extension={props.extension} />;
+}
+
+/** Reuse the same pairing flow beside the source that needs it. */
+export function MeetingTabSetup() {
+  const extension = useExtension();
+  if (!companion() || extension.status?.extensionAvailable === false)
+    return (
+      <SettingRow
+        label="Browser extension unavailable"
+        hint="Choose another call source to hear the meeting."
+      >
+        {null}
+      </SettingRow>
+    );
+  return <Connection extension={extension} forAudio />;
+}
+
+function Connection({
+  extension,
+  forAudio,
+}: {
+  extension: Extension;
+  forAudio?: boolean;
+}) {
+  const { status, setStatus, attempt, problem } = extension;
   const [setting, setUp] = useState(false);
-  if (!companion() || status?.extensionAvailable === false) return null;
-  // Done, so a browser closed later shows that and not these steps again.
-  if (setting && status && extensionState(status).connected) setUp(false);
+  const state = status && extensionState(status, forAudio);
+  const confirmation = useRef<HTMLSpanElement>(null);
+  // The button that opened setup disappears on success. Return the keyboard
+  // to the confirmation instead, also when setup is inside Settings.
+  useEffect(() => {
+    if (setting && state?.connected) {
+      setUp(false);
+      confirmation.current?.focus({ preventScroll: true });
+      confirmation.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [setting, state?.connected]);
   const begin = () =>
     void attempt(async () => {
       const next = await startPairing();
@@ -42,23 +62,98 @@ export function BrowserExtension(props: { extension: Extension }) {
       setUp(true);
     });
   return (
-    <SettingsSection
-      title="Browser extension"
-      detail="Optional. Without it, Nestor takes pictures of the meeting window. With it, Nestor can also see a meeting in Chrome or Edge behind other tabs and windows, and hear only that tab."
-    >
+    <>
+      {state ? (
+        <ConnectionRow
+          state={state}
+          forAudio={!!forAudio}
+          begin={begin}
+          confirmation={confirmation}
+        />
+      ) : problem ? null : (
+        <SettingRow label="Checking your browser…">{null}</SettingRow>
+      )}
       {status && setting ? (
         <ExtensionSetup
           status={status}
           attempt={attempt}
+          problem={problem}
           done={() => setUp(false)}
         />
-      ) : status ? (
-        <State status={status} setUp={begin} />
-      ) : problem ? null : (
-        <SettingRow label="Checking your browser…">{null}</SettingRow>
+      ) : (
+        <Problem text={problem} />
       )}
-      <Problem text={problem} />
-    </SettingsSection>
+    </>
+  );
+}
+
+function ConnectionRow({
+  state,
+  forAudio,
+  begin,
+  confirmation,
+}: {
+  state: ReturnType<typeof extensionState>;
+  forAudio: boolean;
+  begin: () => void;
+  confirmation: RefObject<HTMLSpanElement | null>;
+}) {
+  if (forAudio && state.action)
+    return (
+      <AudioSetupAction label={state.label} hint={state.hint} begin={begin} />
+    );
+  return (
+    <SettingRow
+      layout="fit"
+      label={forAudio ? state.label : "Browser extension · " + state.label}
+      hint={
+        state.connected ? (
+          <span
+            ref={confirmation}
+            role="status"
+            tabIndex={-1}
+            className="scroll-my-4"
+          >
+            {state.hint}
+          </span>
+        ) : (
+          state.hint
+        )
+      }
+    >
+      {state.action ? (
+        <Button type="button" size="sm" variant="soft" onClick={begin}>
+          {state.action}
+        </Button>
+      ) : null}
+    </SettingRow>
+  );
+}
+
+/** In the narrow call setup column the action comes before the explanation. */
+function AudioSetupAction({
+  label,
+  hint,
+  begin,
+}: {
+  label: string;
+  hint: string;
+  begin: () => void;
+}) {
+  return (
+    <div className="grid gap-1 border-t border-(--surface-panel-border) pt-2 pb-3 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-(length:--text-body) font-medium text-foreground">
+          {label}
+        </h4>
+        <Button type="button" size="sm" variant="soft" onClick={begin}>
+          Set up extension
+        </Button>
+      </div>
+      <p className="text-(length:--text-small) leading-5 text-foreground-soft">
+        {hint}
+      </p>
+    </div>
   );
 }
 
@@ -86,7 +181,7 @@ export function useExtension() {
   return { status, setStatus, attempt, problem };
 }
 
-export function extensionState(status: CompanionStatus) {
+export function extensionState(status: CompanionStatus, forAudio = false) {
   const browser = status.pairedBrowsers.find(
     ({ id }) => id === status.pinnedBrowserId,
   );
@@ -99,7 +194,9 @@ export function extensionState(status: CompanionStatus) {
         }
       : {
           label: "Connected to " + name,
-          hint: "Pictures come from the meeting tab. To see it from behind other tabs, click the Nestor icon on that tab once.",
+          hint: forAudio
+            ? "On the meeting tab, choose Nestor in the browser’s Extensions menu to share sound and pictures."
+            : "Choose Nestor in the meeting tab’s Extensions menu to see it behind other tabs.",
           connected: true,
         };
   if (browser)
@@ -110,7 +207,7 @@ export function extensionState(status: CompanionStatus) {
     };
   return {
     label: "Not set up",
-    hint: "You do it once per browser profile. Job Finder may then use this browser too, when a site doesn’t work in its own. You can change that in Job Finder’s settings.",
+    hint: "Optional. Hear just one Chrome or Edge tab and see the meeting behind other tabs. Set up once per browser profile. Job Finder can use this browser too, unless you opt out in its settings.",
     action: "Set it up",
   };
 }
@@ -192,16 +289,21 @@ function Steps({
         />
       ) : null}
       <SettingRow
+        layout="below"
         label="Two steps in your browser"
-        hint="Nestor connects by itself after the second one."
+        hint="Nestor usually connects automatically after the second step."
         footer={
           <ol className="grid list-decimal gap-3 pl-5">
             <Step action="Open the Extensions page" open={profile && page}>
-              On your browser’s Extensions page, turn on Developer mode at the
-              top right. Leave it on, or the browser turns Nestor off.
+              In Chrome or Edge, turn on Developer mode at the top right. Leave
+              it on, or the browser turns Nestor off.
             </Step>
             <Step action="Show the folder" open={folder}>
-              Drag the highlighted browser-extension folder onto that page.
+              Drag the highlighted browser-extension folder from{" "}
+              {desktopPlatform() === "darwin"
+                ? "Finder"
+                : "the window that opens"}{" "}
+              onto the Extensions page.
             </Step>
           </ol>
         }
@@ -216,23 +318,35 @@ function Steps({
 function ExtensionSetup({
   status,
   attempt,
+  problem,
   done,
 }: {
   status: CompanionStatus;
   attempt: ReturnType<typeof useAttempt>["attempt"];
+  problem: string;
   done: () => void;
 }) {
   const { pairing } = status;
+  const cancel = () => {
+    done();
+    void attempt(async () => companion()?.cancelPairing());
+  };
   return (
-    <>
+    <Dialog
+      open
+      title="Set up the browser extension"
+      size="lg"
+      onClose={cancel}
+    >
       <Steps status={status} attempt={attempt} />
       <SettingRow
+        layout="fit"
         label={pairing ? "Waiting for the extension" : "This took too long"}
         hint={
           pairing ? (
             <>
-              Still waiting after the second step? Click the Nestor icon in your
-              browser and type{" "}
+              Still waiting? Open your browser’s Extensions menu, choose Nestor
+              and enter{" "}
               <span className="font-semibold whitespace-nowrap text-foreground tabular-nums select-all">
                 {pairing.code}
               </span>
@@ -255,19 +369,13 @@ function ExtensionSetup({
               Start again
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              done();
-              void attempt(async () => companion()?.cancelPairing());
-            }}
-          >
+          <Button size="sm" variant="ghost" onClick={cancel}>
             Cancel
           </Button>
         </div>
       </SettingRow>
-    </>
+      <Problem text={problem} />
+    </Dialog>
   );
 }
 

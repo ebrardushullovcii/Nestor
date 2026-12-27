@@ -21,7 +21,7 @@ export function OpenMeeting({ place }: { place: string | null }) {
       type="button"
       size="sm"
       variant="soft"
-      title={"Opens " + label}
+      title={`Join via ${label}. Start Live Assistant separately in Nestor.`}
       onClick={() => {
         setFailed(false);
         window.nestor.liveAssistant

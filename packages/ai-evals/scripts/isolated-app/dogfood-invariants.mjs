@@ -1318,6 +1318,8 @@ export function settleAndProbeEvidenceInPage(opts = {}) {
   });
 }
 
+const SAMPLE_MODEL = "Demo model";
+
 /**
  * Runs `work` with Live Assistant's answers coming from `reply`, a server of
  * the check's own, so no real AI is asked. The settings of before come back.
@@ -1331,7 +1333,7 @@ async function withAnswersFrom(page, reply, work) {
     else reply(response, body);
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const before = await page.evaluate(async (port) => {
+  const before = await page.evaluate(async ({ port, model }) => {
     const { ai, liveAssistant } = window.nestor;
     const { keys } = await ai.getState();
     const { answer } = (await liveAssistant.getState()).settings;
@@ -1342,13 +1344,13 @@ async function withAnswersFrom(page, reply, work) {
       answer: {
         ...answer,
         providerId: "custom",
-        model: "dogfood-check",
+        model,
         baseUrl: `http://127.0.0.1:${port}/v1`,
         apiMode: "chat_completions",
       },
     });
     return { answer, hadKey };
-  }, server.address().port);
+  }, { port: server.address().port, model: SAMPLE_MODEL });
   try {
     return await work();
   } finally {
@@ -1420,6 +1422,7 @@ const HEARD = [
 const QUESTION = "How would you make sure each order is counted only once?";
 const NEXT_QUESTION = "What would you do if the shop sends the same delivery with another number?";
 const REPLY = "I would store them all in one table and look at the order number.";
+const NEXT_REPLY = "I’d compare the shop, customer, items and amount, then flag matches for review.";
 const LAST_QUESTION = "Which of these would you build first?";
 const WRITTEN = [
   "**Give every order one key and store it once.** ",
@@ -1643,6 +1646,8 @@ async function hearQuestion(app, page, popup, text) {
 
 /** What went wrong while answers were written, for gate F's Live Assistant check. */
 const answerFaults = [];
+// Only a Mac settings sweep can exercise this, never a quick run.
+let missingMacPermissions;
 
 /**
  * Looks at every frame of a window while questions come in and are answered.
@@ -1693,7 +1698,7 @@ const streamed = (parts) => async (response) => {
   response.writeHead(200, { "content-type": "text/event-stream" });
   const send = (delta, finish_reason = null) =>
     response.write(
-      `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", model: "dogfood-check", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+      `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", model: SAMPLE_MODEL, choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
     );
   for await (const content of parts()) send({ content });
   send({}, "stop");
@@ -1709,18 +1714,9 @@ const NOTES = `## Introduction
 - The same delivery with another number: you compare shop, customer, items and amount.
 
 ## The end
-- They call you about the next round on Friday.`;
+- They asked which approach you would build first. No answer was recorded.`;
 const REVIEWED = {
   answers: [
-    {
-      question: "Good. We have something similar here, and it sometimes counts an order twice.",
-      topic: "Data pipelines",
-      label: "strong",
-      said: "We had that too, whenever a delivery was sent again.",
-      good: "You knew the problem from your own work.",
-      missing: "",
-      stronger: "",
-    },
     {
       question: QUESTION,
       topic: "Data pipelines",
@@ -1732,8 +1728,17 @@ const REVIEWED = {
         "I give every order one key and store it once. When the same delivery comes again, it updates that row instead of adding one. We checked it by sending one day twice, and the totals stayed the same.",
     },
     {
+      question: NEXT_QUESTION,
+      topic: "Data pipelines",
+      label: "strong",
+      said: NEXT_REPLY,
+      good: "You explained how to spot likely duplicates without discarding genuine orders.",
+      missing: "",
+      stronger: "",
+    },
+    {
       question: LAST_QUESTION,
-      topic: "About you",
+      topic: "Data pipelines",
       label: "missed",
       said: "",
       good: "",
@@ -1770,18 +1775,16 @@ const pressAnswer = (view) =>
     .click({ timeout: 4_000 });
 
 /** Every frame a window paints, with its time, until `stop`. */
-async function recordFrames(target, dir) {
+async function recordFrames(target, dir, startedAt) {
   mkdirSync(dir, { recursive: true });
   const cdp = await target.context().newCDPSession(target);
   const frames = [];
-  const startedAt = Date.now();
   cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
     frames.push({ data, at: metadata?.timestamp ? metadata.timestamp * 1000 : Date.now() });
     void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
   });
   await cdp.send("Page.startScreencast", { format: "jpeg", quality: 85, everyNthFrame: 1 });
-  return async () => {
-    const endedAt = Date.now();
+  return async (endedAt) => {
     await cdp.send("Page.stopScreencast").catch(() => {});
     await cdp.detach().catch(() => {});
     if (!frames.length) throw new Error("a window painted nothing");
@@ -1833,10 +1836,11 @@ export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) 
       for (const [speaker, text] of HEARD) await say(app, page, speaker, text);
       await waitForUiSettled(popup, { frames: 2 });
       const views = [page, popup];
-      const stops = [
-        await recordFrames(page, path.join(framesDir, "main")),
-        await recordFrames(popup, path.join(framesDir, "popup")),
-      ];
+      const startedAt = Date.now();
+      const stops = await Promise.all([
+        recordFrames(page, path.join(framesDir, "main"), startedAt),
+        recordFrames(popup, path.join(framesDir, "popup"), startedAt),
+      ]);
       const watched = [];
       for (const view of views) watched.push(await watchAnswers(view, [QUESTION, NEXT_QUESTION]));
       const chat = popup.getByLabel("Questions and answers");
@@ -1851,7 +1855,8 @@ export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) 
       await hearQuestion(app, page, popup, NEXT_QUESTION);
       await written("the totals stayed the same");
       await page.waitForTimeout(800);
-      for (const view of views) await setEvidenceTheme(app, view, "dark");
+      // Both windows see the change together, before either waits for its fade.
+      await Promise.all(views.map((view) => setEvidenceTheme(app, view, "dark")));
       await page.waitForTimeout(800);
       await pressAnswer(page);
       await written("the first key missed");
@@ -1866,7 +1871,8 @@ export async function recordLiveAssistantClip({ app, page, clipsDir, dataDir }) 
           }
       }
       await page.waitForTimeout(500);
-      const [main, small] = [await stops[0](), await stops[1]()];
+      const endedAt = Date.now();
+      const [main, small] = await Promise.all(stops.map((stop) => stop(endedAt)));
       const list = (file) => ["-f", "concat", "-safe", "0", "-i", file];
       execFileSync(
         ffmpeg,
@@ -21338,6 +21344,12 @@ export async function captureFullVisualEvidence({
           await setup.click({ timeout: 4_000 });
         });
       });
+      const sections = ["AI model", "Audio"];
+      if (process.platform === "darwin") {
+        sections.push("Permissions");
+        missingMacPermissions = new Set(["Microphone", "Screen & System Audio Recording", "Accessibility"]);
+      }
+      sections.push("Answers", "Popup", "Shortcuts", "Automation");
       await step("settings", async () => {
         await shell.getByRole("button", { name: "Settings", exact: true }).last().click({ timeout: 4_000 });
         await page
@@ -21346,13 +21358,20 @@ export async function captureFullVisualEvidence({
           .waitFor({ state: "visible", timeout: 3_000 })
           .catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
-        for (const section of ["AI model", "Audio", "Answers", "Popup", "Shortcuts", "Automation"]) {
+        for (const section of sections) {
           await page
             .getByRole("tab", { name: section })
             .or(page.getByRole("button", { name: section, exact: true }))
             .first()
             .click({ timeout: 4_000 });
           await waitForUiSettled(page, { frames: 2 });
+          if (section === "Permissions") {
+            const dialog = page.locator('[role="dialog"]:visible');
+            for (const name of missingMacPermissions) {
+              if (await dialog.getByText(name, { exact: true }).first().isVisible())
+                missingMacPermissions.delete(name);
+            }
+          }
           await both(
             `settings-${section.toLowerCase().replace(/\s+/g, "-")}`,
             `Live Assistant › Settings › ${section}`,
@@ -21526,6 +21545,7 @@ export async function captureFullVisualEvidence({
                 const asked = popup.locator("article[data-turn-status=done]").filter({ hasText: NEXT_QUESTION });
                 await asked.last().waitFor({ state: "attached", timeout: 10_000 });
                 await shoot("call-automatic", "answered-by-itself");
+                await say(app, page, "me", NEXT_REPLY);
               });
               await step("manual mode", async () => {
                 await mode("manual");
@@ -21563,7 +21583,7 @@ export async function captureFullVisualEvidence({
           await both("review", "Live Assistant › Review", "after-call-review");
           await narrow("review", "Live Assistant › Review", "after-call-review");
           await step("review answer", async () => {
-            const answer = shell.locator("summary").filter({ hasText: REVIEWED.answers[1].question }).first();
+            const answer = shell.locator("summary").filter({ hasText: QUESTION }).first();
             await answer.click({ timeout: 4_000 });
             await answer.evaluate((row) => row.scrollIntoView({ block: "start" }));
             await waitForUiSettled(page, { frames: 2 });
@@ -24439,6 +24459,7 @@ export async function runGateF_ShellAndCompanion({
     const liveOk =
       (liveStateCheck.listed > 0 || atInterview === 0) &&
       answerFaults.length === 0 &&
+      !missingMacPermissions?.size &&
       Boolean(liveStateCheck.hasApi) &&
       Boolean(liveStateCheck.ok) &&
       Boolean(liveStateCheck.hasShell) &&
@@ -24454,12 +24475,13 @@ export async function runGateF_ShellAndCompanion({
           ...liveStateCheck,
           atInterview,
           answerFaults: [...new Set(answerFaults)],
+          missingMacPermissions: missingMacPermissions ? [...missingMacPermissions] : null,
           newPageErrors,
           returnedToJobFinder,
         },
         threshold:
           "Job Finder -> Live Assistant loads cleanly with 0 pageErrors, 0 horizontal overflow at 1280x720, lists the interviews the profile has, writes answers without a raw mark, a second card or a moving typing box, and returns cleanly to Job Finder",
-        detail: `liveStateOk=${Boolean(liveStateCheck.ok)}, hasShell=${Boolean(liveStateCheck.hasShell)}, overflowX=${liveStateCheck.overflowX ?? "n/a"}px, interviewsListed=${liveStateCheck.listed ?? "n/a"} (jobs at Interview: ${atInterview}), answers=${answerFaults.length ? [...new Set(answerFaults)].join("; ") : "ok"}, newPageErrors=${newPageErrors}, returnedToJobFinder=${returnedToJobFinder}`,
+        detail: `liveStateOk=${Boolean(liveStateCheck.ok)}, hasShell=${Boolean(liveStateCheck.hasShell)}, overflowX=${liveStateCheck.overflowX ?? "n/a"}px, interviewsListed=${liveStateCheck.listed ?? "n/a"} (jobs at Interview: ${atInterview}), answers=${answerFaults.length ? [...new Set(answerFaults)].join("; ") : "ok"}${missingMacPermissions ? ", missing Mac permissions=" + ([...missingMacPermissions].join(", ") || "none") : ""}, newPageErrors=${newPageErrors}, returnedToJobFinder=${returnedToJobFinder}`,
       }),
     );
   } catch (error) {

@@ -98,6 +98,7 @@ export const PRIVACY_PAGE: Record<LiveSpeaker, LivePrivacyPage> = {
 /** What a Mac calls them, so they can be found in its settings. */
 export const PRIVACY_NAMES: Record<LivePrivacyPage, string> = {
   microphone: "Microphone",
+  accessibility: "Accessibility",
   screen: "Screen & System Audio Recording",
 };
 /** A Mac can give the permission only to an app that is opened again. */

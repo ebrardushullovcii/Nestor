@@ -9,7 +9,7 @@ import { app, shell, systemPreferences } from "electron";
 import { audioHelper } from "../native-helpers";
 
 /** Which side of a call each page lets in. */
-const HEARS: Record<LivePrivacyPage, LiveSpeaker> = {
+const HEARS: Record<"microphone" | "screen", LiveSpeaker> = {
   microphone: "me",
   screen: "them",
 };
@@ -56,6 +56,26 @@ function createAllSound(
   };
 }
 
+/** macOS reports a screen denial even before the first request. All-app audio
+ * can also be denied separately while pictures still work. */
+function readAccess(asked: boolean, audioRefused: boolean): LivePrivacyAccess {
+  const mac = process.platform === "darwin";
+  const screen = mac
+    ? systemPreferences.getMediaAccessStatus("screen")
+    : "not required";
+  const recording = screen === "denied" && !asked ? "not-determined" : screen;
+  return {
+    microphone: systemPreferences.getMediaAccessStatus("microphone"),
+    screen: recording === "granted" && audioRefused ? "denied" : recording,
+    screenRecording: recording,
+    accessibility: !mac
+      ? "not required"
+      : systemPreferences.isTrustedAccessibilityClient(false)
+        ? "granted"
+        : "denied",
+  };
+}
+
 /** What this computer lets Nestor hear and see, the same in every window. */
 export function createPrivacyAccess(
   core: Pick<
@@ -65,18 +85,8 @@ export function createPrivacyAccess(
   tell: (access: LivePrivacyAccess) => void,
 ) {
   const allSound = createAllSound(core, () => compare());
-  const screen = () => {
-    if (process.platform !== "darwin") return "not required";
-    const status = systemPreferences.getMediaAccessStatus("screen");
-    // A Mac also says "denied" when it was never asked.
-    if (status === "denied" && !core.getState().settings.soundAskedAt)
-      return "not-determined";
-    return status === "granted" && allSound.refused() ? "denied" : status;
-  };
-  const read = (): LivePrivacyAccess => ({
-    microphone: systemPreferences.getMediaAccessStatus("microphone"),
-    screen: screen(),
-  });
+  const read = () =>
+    readAccess(!!core.getState().settings.soundAskedAt, allSound.refused());
   let last = read();
   let looking: ReturnType<typeof setInterval> | undefined;
   /** What was just allowed is heard at once, if the computer lets it without opening Nestor again. */
@@ -117,7 +127,17 @@ export function createPrivacyAccess(
       check();
     },
     /** They allow it in another app, so no window of Nestor is told. */
-    open(page: LivePrivacyPage) {
+    async open(page: LivePrivacyPage) {
+      if (
+        process.platform === "darwin" &&
+        page === "microphone" &&
+        systemPreferences.getMediaAccessStatus("microphone") ===
+          "not-determined"
+      ) {
+        await systemPreferences.askForMediaAccess("microphone");
+        check();
+        return;
+      }
       let looks = LOOKS;
       clearInterval(looking);
       looking = setInterval(() => {
@@ -137,6 +157,10 @@ export type PrivacyAccess = ReturnType<typeof createPrivacyAccess>;
 
 const MAC = "x-apple.systempreferences:com.apple.preference.security?";
 const PAGES: Record<LivePrivacyPage, { mac: string; windows: string }> = {
+  accessibility: {
+    mac: MAC + "Privacy_Accessibility",
+    windows: "ms-settings:easeofaccess",
+  },
   microphone: {
     mac: MAC + "Privacy_Microphone",
     windows: "ms-settings:privacy-microphone",

@@ -1,3 +1,5 @@
+import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { useOpenSettings } from "../shared/open-settings";
 import { SlidersHorizontal } from "lucide-react";
 import { LiveMeetingPlace } from "@nestor/contracts";
 import { Link } from "react-router-dom";
@@ -20,6 +22,7 @@ export function PrepBar(
   const { workspace, settings, status, setup, showSetup } = props;
   const { draft, change, entry, nav } = workspace;
   const audio = useAudioLabel(settings);
+  const openSettings = useOpenSettings();
   const role = draft.job?.title;
   // Without a name for the round, the role is the page's title.
   const named = !!draft.title && draft.title !== role;
@@ -29,7 +32,11 @@ export function PrepBar(
         {/* Two lines, also while the second one is missing: what it says comes and goes. */}
         <div className="grid min-h-10 min-w-60 flex-1 content-center">
           {entry ? (
-            <RoundFacts entry={entry} title={named ? role : undefined} />
+            <RoundFacts
+              entry={entry}
+              title={named ? role : undefined}
+              starting={!nav.active}
+            />
           ) : null}
           {entry ? null : <WhichInterview workspace={workspace} />}
           {!nav.active && status.transcription.ready ? (
@@ -45,6 +52,16 @@ export function PrepBar(
         </div>
         <div className="flex items-center gap-2">
           <CallType draft={draft} change={change} />
+          {setup && desktopPlatform() === "darwin" ? (
+            <Button
+              type="button"
+              variant="soft"
+              size="sm"
+              onClick={() => openSettings("permissions")}
+            >
+              Permissions
+            </Button>
+          ) : null}
           <Button
             size="sm"
             variant="soft"
@@ -113,14 +130,21 @@ function When({ dueAt, job, eventId, round }: RoundEntry) {
 }
 
 /** The role, when the round is and where, with the way to its missing date. */
-function RoundFacts(props: { entry: RoundEntry; title?: string | undefined }) {
+function RoundFacts(props: {
+  entry: RoundEntry;
+  title?: string | undefined;
+  starting: boolean;
+}) {
   const { entry, title } = props;
-  const place = LiveMeetingPlace(entry.place)?.label;
+  const place = LiveMeetingPlace(entry.place);
   return (
     <p className="text-(length:--text-small) leading-5 text-foreground-soft select-text [overflow-wrap:anywhere]">
       {title ? title + " · " : null}
       <When {...entry} />
-      {place ? " · " + place : null}
+      {place ? " · " + place.label : null}
+      {place?.url && props.starting
+        ? " · Join the meeting, then start Live Assistant here."
+        : null}
     </p>
   );
 }

@@ -1,3 +1,4 @@
+import { LIVE_TAB_AUDIO } from "@nestor/contracts";
 import type {
   LiveAssistantSettings,
   LivePrivacyPage,
@@ -45,6 +46,19 @@ function Outcome(props: Tested & { refused: LiveSpeaker | null }) {
   );
 }
 
+function testSource({
+  systemAudio,
+  application,
+}: LiveAssistantSettings["capture"]) {
+  const tab = systemAudio && application?.id === LIVE_TAB_AUDIO.id;
+  return {
+    tab,
+    hint: tab
+      ? "Tab audio is available only during a call."
+      : "Speak or play a voice for four seconds. Test transcripts stay out of call history.",
+  };
+}
+
 export function SoundCheck(props: {
   settings: LiveAssistantSettings;
   /** The privacy setting its result names, which then needs saying only there. */
@@ -61,6 +75,7 @@ export function SoundCheck(props: {
   const cancel = useRef<() => void>(undefined);
   useEffect(() => () => cancel.current?.(), []);
   const { microphone, systemAudio } = settings.capture;
+  const { tab, hint } = testSource(settings.capture);
   if (!microphone && !systemAudio) return null;
   function test(speaker: LiveSpeaker) {
     const show = (progress: AudioTestProgress) =>
@@ -100,6 +115,7 @@ export function SoundCheck(props: {
                 type="button"
                 size="sm"
                 variant="soft"
+                disabled={tab}
                 onClick={() => test("them")}
               >
                 Test call audio
@@ -114,10 +130,7 @@ export function SoundCheck(props: {
       {state ? (
         <Outcome {...state} refused={refused} />
       ) : (
-        <p className="text-xs text-muted-foreground">
-          Speak or play a voice for four seconds. Test transcripts stay out of
-          call history.
-        </p>
+        <p className="text-xs text-muted-foreground">{hint}</p>
       )}
     </div>
   );

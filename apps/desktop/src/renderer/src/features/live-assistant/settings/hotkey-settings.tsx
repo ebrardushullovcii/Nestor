@@ -15,6 +15,8 @@ import type {
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { SettingRow, TextSetting } from "../shared/setting-fields";
+import { useLiveValue } from "../state/live-store";
+import { OpenPrivacy } from "../readiness/privacy-access";
 import { pressedKeys } from "./pressed-keys";
 
 interface Props {
@@ -109,7 +111,12 @@ function keyboardAppsNote(apps: LiveAssistantStatus["keyboardApps"]) {
 
 /** Two Mac apps can both register one shortcut, so only a real press tells. */
 function TestShortcuts(props: { apps: LiveAssistantStatus["keyboardApps"] }) {
-  const note = keyboardAppsNote(props.apps);
+  const accessibility = useLiveValue((view) => view.access?.accessibility);
+  const note = keyboardAppsNote(
+    props.apps && accessibility === "granted"
+      ? { ...props.apps, nestorFirst: true }
+      : props.apps,
+  );
   const [waiting, setWaiting] = useState(false);
   const [result, setResult] = useState("");
   const test = async () => {
@@ -134,7 +141,19 @@ function TestShortcuts(props: { apps: LiveAssistantStatus["keyboardApps"] }) {
       // The answer takes the explanation's place, level with the button.
       hint={<span role="status">{result || HOW_TO_TEST}</span>}
       footer={
-        note ? <p className="text-xs text-foreground-soft">{note}</p> : null
+        <>
+          {note ? <p className="text-xs text-foreground-soft">{note}</p> : null}
+          {accessibility === "denied" ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm text-foreground-soft">
+              Type to Nestor needs Accessibility.
+              <OpenPrivacy
+                page="accessibility"
+                label="Open Settings"
+                size="xs"
+              />
+            </div>
+          ) : null}
+        </>
       }
     >
       <Button

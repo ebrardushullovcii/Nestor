@@ -29,36 +29,31 @@ export function AnswerSettings(props: {
   const { status } = extension;
   const save = (patch: Partial<Questions>) => props.save({ questions: patch });
   return (
-    <>
-      <SettingsSection
-        title="Answers"
-        detail="What Nestor does when someone asks you something."
+    <SettingsSection title="Answers">
+      <SettingRow
+        layout="fit"
+        label="Answer mode"
+        hint={answerModeHint(questions.mode)}
       >
-        <SettingRow
-          layout="fit"
-          label="Answer mode"
-          hint={answerModeHint(questions.mode)}
-        >
-          <QuestionMode bare mode={questions.mode} />
-        </SettingRow>
-        <StandingInstructions {...props} />
-        <OwnSpeech {...props} />
-        <ToggleSetting
-          label="Screen questions"
-          hint="When they ask about something on screen, a picture of the connected meeting goes to your AI with the question."
-          footer={<PrivacyAccess page="screen" />}
-          checked={questions.screenQuestions}
-          onChange={(screenQuestions) => save({ screenQuestions })}
-        />
-        <AdvancedAnswers
-          {...props}
-          save={save}
-          saveAll={props.save}
-          connected={!!status && !!extensionState(status).connected}
-        />
-      </SettingsSection>
+        <QuestionMode bare mode={questions.mode} />
+      </SettingRow>
+      <StandingInstructions {...props} />
+      <OwnSpeech {...props} />
+      <ToggleSetting
+        label="Screen questions"
+        hint="When they ask about something on screen, a picture of the connected meeting goes to your AI with the question."
+        footer={<PrivacyAccess page="screen" pictures />}
+        checked={questions.screenQuestions}
+        onChange={(screenQuestions) => save({ screenQuestions })}
+      />
       <BrowserExtension extension={extension} />
-    </>
+      <AdvancedAnswers
+        {...props}
+        save={save}
+        saveAll={props.save}
+        connected={!!status && !!extensionState(status).connected}
+      />
+    </SettingsSection>
   );
 }
 

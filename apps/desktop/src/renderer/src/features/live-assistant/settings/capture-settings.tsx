@@ -1,3 +1,4 @@
+import { LIVE_TAB_AUDIO } from "@nestor/contracts";
 import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
@@ -27,6 +28,7 @@ export function AudioSources({
   save: SaveSettings;
 }) {
   const { capture } = settings;
+  const tab = capture.application?.id === LIVE_TAB_AUDIO.id;
   const [tested, setTested] = useState<LivePrivacyPage | null>(null);
   const access = (page: LivePrivacyPage) =>
     page === tested ? null : <PrivacyAccess page={page} />;
@@ -45,11 +47,13 @@ export function AudioSources({
       <ToggleSetting
         label="Call audio"
         hint={
-          capture.application
-            ? "Only " + capture.application.label + " is heard."
-            : "Every app on this computer is heard. Pause music and videos first."
+          tab
+            ? "Use sound from the meeting tab only."
+            : capture.application
+              ? "Use sound from " + capture.application.label + " only."
+              : "Use sound from all apps. Pause music and videos first."
         }
-        footer={access("screen")}
+        footer={tab ? null : access("screen")}
         checked={capture.systemAudio}
         onChange={(systemAudio) => save({ capture: { systemAudio } })}
       />

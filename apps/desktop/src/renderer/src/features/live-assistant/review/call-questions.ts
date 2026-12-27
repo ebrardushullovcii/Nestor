@@ -4,7 +4,7 @@ import type {
   LiveCallPicture,
   LiveSessionRecord,
 } from "@nestor/contracts";
-import { titleOf } from "../chat/asked-by";
+import { askedBy, titleOf } from "../chat/asked-by";
 
 type Exchange = ReturnType<typeof interviewTimeline>[number];
 
@@ -12,6 +12,7 @@ type Exchange = ReturnType<typeof interviewTimeline>[number];
 export interface CallQuestion {
   readonly id: string;
   readonly title: string;
+  readonly detail?: string;
   readonly label?: LiveAnswerLabel;
   readonly at: string;
   /** The words it was asked with. */
@@ -50,7 +51,15 @@ function questionsIn(
   );
   if (reviewed.length || !turn) return reviewed;
   const line = entry.them[0]?.id;
-  return [{ id: turn.id, title: titleOf(turn), at, line, turn: turn.id }];
+  const who = { you: "You asked", heard: "Heard in the call", unknown: "" }[
+    askedBy(turn)
+  ];
+  const detail = [who, turn.status === "failed" && "Answer failed"]
+    .filter(Boolean)
+    .join(" · ");
+  return [
+    { id: turn.id, title: titleOf(turn), detail, at, line, turn: turn.id },
+  ];
 }
 
 /** Every question of the call in order: those reviewed, and what else Nestor was asked. */

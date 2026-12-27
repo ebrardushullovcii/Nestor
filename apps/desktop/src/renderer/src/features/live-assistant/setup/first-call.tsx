@@ -13,7 +13,7 @@ import {
 
 const PICTURES: Record<LiveKeepPictures, string> = {
   never: "Pictures sent to your AI aren’t kept here.",
-  week: "Copies of pictures sent to your AI are kept for 7 days.",
+  week: "Local copies of pictures sent to your AI are kept for 7 days.",
   call: "Copies of pictures sent to your AI are kept with the call.",
 };
 
@@ -64,13 +64,13 @@ function Choices(props: ChoicesProps) {
     <div className="border-t border-(--surface-panel-border) pt-4">
       <ToggleSetting
         label="Send what I say too"
-        hint="So answers fit what you already said."
+        hint="For live answers. Summaries use the full transcript, even with this off."
         checked={ownSpeech}
         onChange={(send) => save({ ownSpeech: send })}
       />
       <ToggleSetting
         label="Send pictures of the meeting"
-        hint="When they ask about something on screen, once you connect a meeting."
+        hint="Your AI gets a picture when someone asks about the connected screen."
         checked={settings.questions.screenQuestions}
         onChange={(screenQuestions) => save({ questions: { screenQuestions } })}
       />
@@ -112,7 +112,8 @@ export function FirstCall(
         <Part title="Goes to your AI provider">
           What the others say, as text, with your notes, what is switched on in
           Prep, such as your CV, and screenshots you send. To spot questions,
-          Nestor sends unclear sentences on its own, except in On demand mode.
+          Nestor sends unclear sentences even before you press Answer, except in
+          On demand mode.
         </Part>
         <Choices {...choices} />
         <p className="text-xs text-foreground-soft">
