@@ -233,7 +233,7 @@ export const MAIN_WINDOW_CONTENT_SECURITY_POLICY = [
   "media-src 'self' blob:",
   "frame-src 'self' blob: data:",
   "worker-src 'self' blob:",
-  "connect-src 'self' http://localhost:* http://127.0.0.1:* http://[::1]:* ws://localhost:* ws://127.0.0.1:* ws://[::1]:* wss://localhost:* wss://127.0.0.1:* wss://[::1]:*",
+  "connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* wss://localhost:* wss://127.0.0.1:*",
 ].join("; ");
 
 type RendererLoadTarget =
