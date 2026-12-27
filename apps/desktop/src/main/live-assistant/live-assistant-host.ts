@@ -99,6 +99,12 @@ function openCore(
   });
 }
 
+/** Reading the state reads the database, so not for every caption and word. */
+function followStealth(core: LiveAssistant, broadcast: EventBroadcast) {
+  const { session, settings } = core.getState();
+  stealthCall(!!session && settings.popup.stealth, broadcast);
+}
+
 export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   if (host) return host;
   const home = resolveDesktopUserDataDirectory(app);
@@ -116,8 +122,8 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     broadcast.send({ type: "problem", message });
   followMeeting(core, meeting, broadcast);
   core.subscribe((event) => {
-    const { session, settings } = core.getState();
-    stealthCall(!!session && settings.popup.stealth, broadcast);
+    if (event.type === "session" || event.type === "settings")
+      followStealth(core, broadcast);
     if (event.type === "session" || event.type === "sound") callChanged();
   });
   const popup = createPopupWindow({
