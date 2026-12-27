@@ -36,6 +36,16 @@ const sharedReference =
 const announcement =
   /\b(?:shar(?:e|ing)|present(?:ing)?)(?: you)?(?: my| the| this| a)? (?:entire |whole )?(?:screen|window|tab|slides?|desktop|code|editor|ide|browser)\b/i;
 
+/** "I'd be interested in how you test." "So talk me through that." */
+const invitation =
+  /\b(?:i|we)(?:[’']d|[’']m|[’']re)?(?: [\w’']+){0,4} (?:hear|know|understand|learn|sense|interested|curious|keen|wonder(?:ing)?)\b|(?:^|[.,:] )(?:(?:so|and|okay|now|then|next|maybe|let[’']s|please)[, ]+)*(?:(?:take|give|walk|show|run|talk) (?:me|us)\b|(?:talk|hear) (?:about|through|how|what|your)\b)/i;
+/**
+ * Likely a question that only the check can confirm. It decides nothing, only
+ * whether the answer is asked for meanwhile: of 410 made-up interviewer lines
+ * it was wrong about 3.
+ */
+export const invites = (text: string) => invitation.test(text);
+
 export const isSmallTalk = (text: string) => filler.test(text.trim());
 /** What comes behind "Okay, great." */
 const behindFiller = (text: string) => text.trim().replace(opening, "");

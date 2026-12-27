@@ -19,7 +19,16 @@ const UNFINISHED_MS = 2500;
 
 interface Held extends Prepared {
   readonly since: number;
+  /** Asked for before the check said that it is a question. */
+  readonly unsure?: boolean;
   known?: Verdict;
+}
+
+interface Early extends Prepared {
+  /** The place of the question it was added to. */
+  readonly joins: string | undefined;
+  /** The check may still say that it is no question. */
+  readonly unsure: boolean;
 }
 
 interface Options extends Omit<PrepareDeps, "services"> {
@@ -34,11 +43,14 @@ interface Options extends Omit<PrepareDeps, "services"> {
 
 /** Milliseconds until this verdict may be acted on. */
 function remaining(item: Held, now: number, talking: number) {
-  const { since, known, askedAt } = item;
+  const { since, known, askedAt, unsure } = item;
   const heard = now - Math.max(since, talking);
   if (talking && heard < HOLD_MS) return HOLD_MS - heard;
-  return known === "wait"
-    ? since + UNFINISHED_MS - now
+  if (known === "wait") return since + UNFINISHED_MS - now;
+  // Asked for beside the check, the answer can be there while they only pause
+  // in the middle. The silence counts from the check, or is twice as long in all.
+  return unsure
+    ? Math.min(since, askedAt + SURE_MS) + SURE_MS - now
     : askedAt + SURE_MS - now;
 }
 
@@ -60,7 +72,7 @@ function heldAnswer(
     item?.drop();
     return item;
   }
-  function hold(next: Prepared) {
+  function hold(next: Prepared & Pick<Held, "unsure">) {
     if (others.grew(next.question)) return next.drop();
     const item: Held = { ...next, since: services.clock() };
     const before = held;
@@ -137,8 +149,7 @@ function heldAnswer(
  */
 export function autoAnswer(services: LiveServices, options: Options) {
   const prepare = preparing({ ...options, services });
-  /** `joins`: the place of the question it was added to. */
-  let early: (Prepared & { joins: string | undefined }) | undefined;
+  let early: Early | undefined;
   const { current, others, hold, giveUp, toCard, release, talking, now } =
     heldAnswer(services, prepare, options);
   /** The question it goes on with, while nobody has seen an answer to that. */
@@ -175,13 +186,15 @@ export function autoAnswer(services: LiveServices, options: Options) {
     /** The model says the sentence is not finished. */
     unfinished: () => current()?.known === "wait",
     /** They may still go on; work already starts on what they said. */
-    prepare: (question: Question) => {
+    prepare: (question: Question, unsure = false) => {
+      // A clear question keeps its place.
+      if (unsure && early) return;
       dropEarly();
       if (options.answers.textProblem()) return;
-      early = { ...ask(question), joins: heldFor(question)?.id };
+      early = { ...ask(question), joins: heldFor(question)?.id, unsure };
     },
     /** They finished it, so they see that it is on its way. */
-    expect: () => early?.appear(),
+    expect: () => early?.unsure || early?.appear(),
     /** It needs an answer. */
     accept: (question: Question) => {
       const ready = early;

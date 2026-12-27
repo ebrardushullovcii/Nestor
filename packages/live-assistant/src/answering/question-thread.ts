@@ -5,12 +5,20 @@ import type { Utterance } from "../transcription/their-phrases";
 import type { AutoAnswer } from "./auto-answer";
 import type { CurrentQuestion } from "./current-question";
 import { questionCards, type Meanings } from "./question-cards";
-import type { Intent } from "./question-intent";
+import { invites, type Intent } from "./question-intent";
 import { questionMeaning, type ThreadOptions } from "./question-meaning";
 import { combine, cutOff } from "./joined-words";
 import { questionTopics, setUpBehind } from "./question-topics";
 import type { Question, Topic } from "./topic-list";
 import { speechQueue, type Said } from "./speech-queue";
+
+/** What the check will probably say, so the answer can be asked for meanwhile. Nobody sees that unless the check agrees. */
+function likely(speech: Utterance, intent: Intent): Intent {
+  // A person looks at doubtful words first, whatever the check says.
+  const alone = !speech.unclear && !speech.mixed && !speech.rest;
+  const kind = alone && invites(speech.text) ? "new" : "ignore";
+  return { ...intent, kind };
+}
 
 /** Turns what they say into questions: answers in Automatic, cards otherwise. */
 export function questionThread(services: LiveServices, options: ThreadOptions) {
@@ -37,11 +45,13 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
   function start(said: Said) {
     const { speech } = said;
     const intent = read(said);
-    if (!words.plain(speech, intent) && words.mayCheck()) return unsure(said);
-    decide(said);
-    const answers = automatic(speech) && /new|continue/.test(intent.kind);
-    if (answers && !topics.isStopped(speech, words.parent(speech, intent)))
-      auto.prepare(words.question(speech, intent));
+    const known = words.plain(speech, intent) || !words.mayCheck();
+    if (known) decide(said);
+    else unsure(said);
+    const asks = known ? intent : likely(speech, intent);
+    const answers = automatic(speech) && /new|continue/.test(asks.kind);
+    if (answers && !topics.isStopped(speech, words.parent(speech, asks)))
+      auto.prepare(words.question(speech, asks), !known);
   }
   const queue = speechQueue({
     start,
