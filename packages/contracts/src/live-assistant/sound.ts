@@ -92,6 +92,8 @@ export type LivePrivacyAccess = Readonly<
   Record<LivePrivacyPage, string> & {
     /** Window capture can be allowed while the Mac blocks all computer audio. */
     screenRecording: string;
+    /** The application listed in macOS privacy settings. */
+    macApp?: "Electron" | "Nestor";
   }
 >;
 
@@ -105,6 +107,7 @@ export type LiveHearingEvent =
   | { readonly type: "access"; readonly access: LivePrivacyAccess };
 
 export interface LiveSoundBridge {
+  refreshPrivacy(): Promise<void>;
   openPrivacy(page: LivePrivacyPage): Promise<void>;
   sendAudio(input: LiveAudioChunkInput): Promise<void>;
   reportSound(input: LiveSoundReport): Promise<void>;

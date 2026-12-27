@@ -1,6 +1,6 @@
 import type { LiveSpeaker } from "@nestor/contracts";
 import { packetize } from "../../../../../shared/pcm-packets";
-import { KEPT_OUT } from "../readiness/hearing";
+import { CAPTURE_FAILED } from "../readiness/hearing";
 import {
   openMicrophone,
   openSystemAudio,
@@ -42,7 +42,7 @@ export function captureSource(plan: SourcePlan) {
       ["NotAllowedError", "SecurityError"].includes(error.name);
     plan.report(
       plan.speaker,
-      denied ? KEPT_OUT[plan.speaker] : plainReason(plan.speaker, error),
+      denied ? CAPTURE_FAILED[plan.speaker] : plainReason(plan.speaker, error),
       denied,
     );
   };

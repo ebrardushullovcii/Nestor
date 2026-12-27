@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { ChooseModel } from "../models/model-switch";
 import { openKeyWindow } from "../models/provider-dialog";
-import { KEPT_OUT } from "./hearing";
+import { blockedMessage } from "./hearing";
 import { Notice } from "./notice";
 import { isAsked } from "../chat/shown-turns";
 import { useLiveValue } from "../state/live-store";
@@ -92,12 +92,12 @@ const WHY: Record<Exclude<Step, "sound">, string> = {
   model: LIVE_NO_MODEL,
   tool: "The AI chosen in settings can’t answer yet.",
 };
-const whyOf = (step: Step, { sound, kept }: Needed) => {
+const whyOf = (step: Step, { sound, kept }: Needed, soundMessage: string) => {
   if (step === "speech" && kept)
     return "Nestor keeps the sound, and writes it down once its speech model is downloaded.";
   if (step !== "sound") return WHY[step];
   return sound === "refused"
-    ? KEPT_OUT.them
+    ? soundMessage
     : "Nestor can’t hear the other side until your Mac allows it.";
 };
 
@@ -197,6 +197,7 @@ export function SetupNeeded(
   },
 ) {
   const needed = useSetupNeeded(props.interview);
+  const access = useLiveValue((view) => view.access);
   const calling = !!useLiveValue((view) => view.session);
   const download = useSpeechDownload()?.state;
   const downloading = download === "running";
@@ -212,7 +213,9 @@ export function SetupNeeded(
         {/* After a failed download the button says why itself. */}
         {next === "speech" && download === "failed" ? null : (
           <span className="basis-full">
-            {next ? whyOf(next, needed) : whenHere(calling, needed.kept)}
+            {next
+              ? whyOf(next, needed, blockedMessage(access, "them"))
+              : whenHere(calling, needed.kept)}
           </span>
         )}
         {next ? (
