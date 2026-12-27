@@ -67,7 +67,13 @@ export function catchKeys(
       shortcuts.flatMap((one) => helperKey(one) ?? []).join(","),
       (toggle && helperKey(toggle)) || "",
     ],
-    { stdio: "pipe", windowsHide: true },
+    // Otherwise Windows ends the helper with Electron, before the quit
+    // shortcut is let go. It watches our pid and stdin itself.
+    {
+      stdio: "pipe",
+      windowsHide: true,
+      detached: process.platform === "win32",
+    },
   );
   let stopped = false;
   let rest = "";

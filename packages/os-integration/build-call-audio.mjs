@@ -120,24 +120,28 @@ if (process.platform === "win32") {
 }
 
 if (process.platform === "win32") {
-  compile("key-catcher.exe", ["windows/KeyCatcher.cs"], (files, temp) => {
-    execFileSync(
-      path.join(
-        process.env.SystemRoot,
-        "Microsoft.NET",
-        "Framework64",
-        "v4.0.30319",
-        "csc.exe",
-      ),
-      [
-        "/nologo",
-        "/optimize+",
-        "/platform:x64",
-        "/target:exe",
-        "/out:" + temp,
-        ...files,
-      ],
-      { stdio: "inherit", windowsHide: true },
-    );
-  });
+  compile(
+    "key-catcher.exe",
+    ["windows/KeyCatcher.cs", "windows/KeyCatcherModifiers.cs"],
+    (files, temp) => {
+      execFileSync(
+        path.join(
+          process.env.SystemRoot,
+          "Microsoft.NET",
+          "Framework64",
+          "v4.0.30319",
+          "csc.exe",
+        ),
+        [
+          "/nologo",
+          "/optimize+",
+          "/platform:x64",
+          "/target:exe",
+          "/out:" + temp,
+          ...files,
+        ],
+        { stdio: "inherit", windowsHide: true },
+      );
+    },
+  );
 }
