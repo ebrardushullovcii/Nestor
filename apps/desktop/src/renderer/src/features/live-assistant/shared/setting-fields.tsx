@@ -65,7 +65,7 @@ interface RowText {
 }
 
 export function SettingRow(
-  props: RowText & { children: ReactNode; layout?: "switch" | "below" },
+  props: RowText & { children: ReactNode; layout?: "fit" | "switch" | "below" },
 ) {
   return (
     <SettingsRow
