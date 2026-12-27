@@ -1,5 +1,6 @@
 import {
   LIVE_IMAGE_MAX_BYTES,
+  type LiveDraftAttachments,
   type LiveFile,
   type LiveImageInput,
 } from "@nestor/contracts";
@@ -9,6 +10,7 @@ import {
   useRef,
   useState,
   useEffect,
+  useLayoutEffect,
   type RefObject,
 } from "react";
 import { Popover } from "radix-ui";
@@ -18,6 +20,7 @@ import { InputGroupButton } from "@renderer/components/ui/input-group";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
+import { useLiveValue } from "../state/live-store";
 import { shortcutHint } from "../shared/shortcut-labels";
 import { failureText } from "../shared/attempt";
 import {
@@ -60,10 +63,54 @@ async function read(file: File, id: number): Promise<Attached> {
   };
 }
 
+const pictureFile = ({ bytes, mimeType }: LiveImageInput) =>
+  // A copy: the event's bytes may be a view on a larger buffer.
+  new Blob([new Uint8Array(bytes)], { type: mimeType });
+
+type Shared = LiveDraftAttachments["attached"][number];
+const toShared = (one: Attached): Shared =>
+  isImage(one) ? { input: one.input } : { read: one.read };
+const fromShared = (one: Shared, id: number): Attached =>
+  "input" in one
+    ? { id, input: one.input, file: pictureFile(one.input) }
+    : { id, read: one.read };
+
+/** The main window's chat box and the popup's hold the same, like their words. */
+function useSharedAttachments(
+  attached: Attached[],
+  setAttached: (all: Attached[]) => void,
+  newId: () => number,
+) {
+  const sessionId = useLiveValue((view) => view.session?.id);
+  const remote = useLiveValue((view) => view.draftAttachments);
+  const [source] = useState(() => crypto.randomUUID());
+  /** What the other window has too. */
+  const same = useRef(attached);
+  useLayoutEffect(() => {
+    if (!remote || remote.sessionId !== sessionId || remote.source === source)
+      return;
+    same.current = remote.attached.map((one) => fromShared(one, newId()));
+    setAttached(same.current);
+  }, [remote, sessionId, source, setAttached, newId]);
+  useEffect(() => {
+    if (!sessionId || same.current === attached) return;
+    same.current = attached;
+    void window.nestor.liveAssistant
+      .shareAttachments({
+        sessionId,
+        source,
+        attached: attached.map(toShared),
+      })
+      .catch(() => undefined);
+  }, [attached, sessionId, source]);
+}
+
 /** What waits to be sent with the next question. */
 export function useAttachments() {
   const [attached, setAttached] = useState<Attached[]>([]);
   const nextId = useRef(0);
+  const newId = useCallback(() => nextId.current++, []);
+  useSharedAttachments(attached, setAttached, newId);
   const [pending, setPending] = useState(0);
   const queue = useRef(Promise.resolve());
   function attach(files: readonly File[]) {
@@ -75,7 +122,7 @@ export function useAttachments() {
       const failed: string[] = [];
       for (const file of files)
         try {
-          const one = await read(file, nextId.current++);
+          const one = await read(file, newId());
           setAttached((all) => [...all, one]);
         } catch (reason) {
           failed.push(failureText(reason));
@@ -85,13 +132,11 @@ export function useAttachments() {
     queue.current = reading.catch(() => {});
     return reading.finally(() => setPending((count) => count - 1));
   }
-  const add = useCallback((input: LiveImageInput) => {
-    // A copy: the event's bytes may be a view on a larger buffer.
-    const file = new Blob([new Uint8Array(input.bytes)], {
-      type: input.mimeType,
-    });
-    setAttached((all) => [...all, { id: nextId.current++, file, input }]);
-  }, []);
+  const add = useCallback(
+    (input: LiveImageInput) =>
+      setAttached((all) => [...all, fromShared({ input }, newId())]),
+    [newId],
+  );
   return { attached, setAttached, attach, add, reading: pending > 0 };
 }
 

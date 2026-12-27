@@ -344,7 +344,12 @@ function createMainWindowSafely(): BrowserWindow | null {
       const comesBack = !!tray || process.platform === "darwin";
       if (!comesBack || quitLifecycle.quitting()) return false;
       event.preventDefault();
-      hideWindow(closing, { inCall: !!currentCall(), icon: !!tray });
+      const call = currentCall();
+      hideWindow(closing, {
+        inCall: !!call,
+        stealth: !!call?.stealth,
+        icon: !!tray,
+      });
       return true;
     });
     attachEmbeddedBrowserWhenLoaded(window);

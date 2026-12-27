@@ -133,6 +133,19 @@ export const LiveAnswerDraftSchema = z.object({
 });
 export type LiveAnswerDraft = z.infer<typeof LiveAnswerDraftSchema>;
 
+/** What is attached in the chat box, the same in every window. */
+export const LiveDraftAttachmentsSchema = z.object({
+  sessionId: z.string().min(1),
+  source: z.string().uuid(),
+  attached: z.array(
+    z.union([
+      z.object({ input: LiveImageInputSchema }),
+      z.object({ read: LiveFileSchema }),
+    ]),
+  ),
+});
+export type LiveDraftAttachments = z.infer<typeof LiveDraftAttachmentsSchema>;
+
 /** The question to send with a whole-tab screenshot; empty uses recent speech. */
 export const LiveScreenshotQuestionSchema = z
   .string()
@@ -242,6 +255,7 @@ export interface DesktopLiveAssistantBridge
   endSession(input: z.infer<typeof LiveEndSessionSchema>): Promise<void>;
   runAction(action: LiveHotkeyAction): Promise<void>;
   updateDraft(input: LiveAnswerDraft): Promise<void>;
+  shareAttachments(input: LiveDraftAttachments): Promise<void>;
   ask(input: LiveAskInput): Promise<void>;
   sendSuggestion(input: LiveSendSuggestionInput): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;

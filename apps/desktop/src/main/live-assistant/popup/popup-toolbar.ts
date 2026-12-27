@@ -102,7 +102,9 @@ export class PopupToolbar {
     this.settings.close();
     this.dock();
   }
-  closeSettings() {
+  /** The popup is being hidden. */
+  putAway() {
+    this.restore();
     this.settings.close();
   }
   restore() {

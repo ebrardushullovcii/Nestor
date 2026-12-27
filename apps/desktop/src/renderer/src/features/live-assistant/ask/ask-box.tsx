@@ -96,7 +96,7 @@ function useQuestion() {
       }
     });
   };
-  useSendKey(submit, empty && !reading ? run : undefined);
+  useSendKey(submit, run, { ready, nothing: empty && !reading });
   const typing = useTyping(field);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) submit(event);
@@ -253,16 +253,20 @@ function useTyping(field: RefObject<HTMLTextAreaElement | null>) {
 }
 
 /**
- * The send shortcut, from the meeting. Given `answer`, there is nothing to
- * send, and it answers what was just said instead.
+ * The send shortcut, from the meeting. With `nothing` to send, it answers what
+ * was just said instead. A request that goes alone leaves what is in the box
+ * there, unsent; it waits there too where nothing can answer.
  */
 function useSendKey(
   submit: (event?: FormEvent, added?: string) => void,
-  answer?: (action: () => Promise<unknown>) => void,
+  run: (action: () => Promise<unknown>) => void,
+  { ready, nothing }: { ready: boolean | undefined; nothing: boolean },
 ) {
-  useChatKey(SEND, ({ text }) => {
-    if (text?.trim() || !answer) return submit(undefined, text);
-    answer(() => window.nestor.liveAssistant.runAction("answer_now"));
+  useChatKey(SEND, ({ text, alone }) => {
+    if (text && alone && ready)
+      return run(() => window.nestor.liveAssistant.ask({ question: text }));
+    if (text?.trim() || !nothing) return submit(undefined, text);
+    run(() => window.nestor.liveAssistant.runAction("answer_now"));
   });
 }
 

@@ -263,6 +263,8 @@ export function putAway(window: BrowserWindow): void {
 
 interface CloseNote {
   inCall: boolean;
+  /** Nothing may come over the meeting: the next close outside stealth says it. */
+  stealth: boolean;
   /** Nestor's icon is in the menu bar or the notification area. */
   icon: boolean;
 }
@@ -275,7 +277,7 @@ export function hideWindow(window: BrowserWindow, note: CloseNote): void {
     window.once("leave-full-screen", hide);
     window.setFullScreen(false);
   } else hide();
-  explainOnce(window, note);
+  if (!note.stealth) explainOnce(window, note);
 }
 
 function howToReopen(icon: boolean) {

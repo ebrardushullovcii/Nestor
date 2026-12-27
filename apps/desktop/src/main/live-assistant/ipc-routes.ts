@@ -11,6 +11,7 @@ import {
   LiveModelTaskSchema,
   LiveAskInputSchema,
   LiveAnswerDraftSchema,
+  LiveDraftAttachmentsSchema,
   LiveAssistantSettingsPatchSchema,
   LiveEndSessionSchema,
   LiveExportInputSchema,
@@ -177,6 +178,8 @@ const HANDLERS: Record<Routed, Handler> = {
     ),
   updateDraft: (host, input) =>
     host.core.updateDraft(LiveAnswerDraftSchema.parse(input)),
+  shareAttachments: (host, input) =>
+    host.core.shareAttachments(LiveDraftAttachmentsSchema.parse(input)),
   ask: async (host, input) => {
     await host.core.ask(LiveAskInputSchema.parse(input));
   },

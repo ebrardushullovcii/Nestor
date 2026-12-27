@@ -1,6 +1,7 @@
 import {
   LIVE_STATE_LIMITS,
   type LiveAnswerDraft,
+  type LiveDraftAttachments,
   type LiveAssistantEvent,
   type LiveAssistantSettings,
   type LiveAssistantSettingsPatch,
@@ -50,6 +51,7 @@ export interface LiveAssistant extends SessionReview, CallCommands {
   ) => LiveAssistantSettings;
   readonly reportHotkeyConflicts: (report: LiveHotkeyReport) => void;
   readonly updateDraft: (draft: LiveAnswerDraft) => void;
+  readonly shareAttachments: (attachments: LiveDraftAttachments) => void;
   readonly prepare: (input: LivePrepare) => Promise<void>;
   readonly endSession: (finishCapture?: () => Promise<void>) => Promise<void>;
   readonly shutdown: () => void;
@@ -89,18 +91,18 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   const services = servicesFor(deps, listeners, () => settings);
   openStore(services);
   const routes = createLiveRoutes(deps.routes, services, () => session);
-  let draft: LiveAnswerDraft | null = null;
   const { resolveJob } = deps;
   const prep = createInterviewPrep(services, routes, resolveJob);
   const source = { resolveJob, prep };
   const session = createSessionController(services, routes, source);
+  const chatBox = sharedChatBox(services, session);
   const written = afterCall(services, routes, resolveJob);
   const coach = interviewCoach(services, routes, resolveJob);
   const pipelines = callPipelines(services, session, routes);
   const status = () => ({ ...routes.status(), ...hotkeys });
   const emitStatus = () => services.emit({ type: "status", status: status() });
   const stopCall = (status: "ended" | "interrupted") => {
-    draft = null;
+    chatBox.clear();
     pipelines.stop();
     prep.clear();
     return session.end(status);
@@ -108,14 +110,10 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
   return {
     ...sessionCommands({ services, session, coach, written, pipelines }),
     ...createSessionReview(services, { session, resolveJob }, written),
-    updateDraft(next) {
-      if (next.sessionId !== session.current()?.id) return;
-      draft = next;
-      services.emit({ type: "draft", draft });
-    },
+    ...chatBox.commands,
     prepare: (input) => prep.prepare(input, session),
     getState: () => ({
-      draft,
+      ...chatBox.current(),
       ...pipelines.snapshot(),
       answerContext: session.context.current(),
       browsing: prep.browsing(),
@@ -161,6 +159,29 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       listeners.clear();
       closeStore(services);
     },
+  };
+}
+
+/** What waits in the chat box during a call, the same in every window. */
+function sharedChatBox({ emit }: LiveServices, session: SessionController) {
+  let draft: LiveAnswerDraft | null = null;
+  let draftAttachments: LiveDraftAttachments | null = null;
+  const inCall = (id: string) => id === session.current()?.id;
+  return {
+    commands: {
+      updateDraft(next: LiveAnswerDraft) {
+        if (!inCall(next.sessionId)) return;
+        draft = next;
+        emit({ type: "draft", draft });
+      },
+      shareAttachments(attachments: LiveDraftAttachments) {
+        if (!inCall(attachments.sessionId)) return;
+        draftAttachments = attachments;
+        emit({ type: "draft-attachments", attachments });
+      },
+    },
+    current: () => ({ draft, draftAttachments }),
+    clear: () => void (draft = draftAttachments = null),
   };
 }
 

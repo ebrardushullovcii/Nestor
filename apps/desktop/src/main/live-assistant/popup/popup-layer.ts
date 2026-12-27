@@ -10,8 +10,8 @@ import { resizePopup } from "./popup-place";
 
 type Settings = LiveAssistantSettings["popup"];
 
-function viewFor(settings: Settings, dim: boolean): LivePopupView {
-  if (settings.stealth) return "stealth";
+function viewFor(stealth: boolean, dim: boolean): LivePopupView {
+  if (stealth) return "stealth";
   return dim ? "dimmed" : "normal";
 }
 
@@ -19,10 +19,8 @@ function viewFor(settings: Settings, dim: boolean): LivePopupView {
 const DIMMED = 42;
 
 /** How strong all of a window is, in percent. Dimmed is never stronger than what the person chose. */
-function opacity(settings: Settings, view: LivePopupView) {
-  return view === "dimmed"
-    ? Math.min(DIMMED, settings.opacity)
-    : settings.opacity;
+function opacity(settings: Settings, dim: boolean) {
+  return dim ? Math.min(DIMMED, settings.opacity) : settings.opacity;
 }
 
 /** Windows that stay readable whatever the opacity: always, or while something is open in them. */
@@ -48,11 +46,13 @@ export function createPopupLayer(settings: Settings) {
   const solid = solidWindows();
   /** Someone chose "Dim for now". Working in one window never dims the others. */
   let dim = false;
+  let inCall = false;
+  const stealth = () => inCall && settings.stealth;
 
   function paint(window: BrowserWindow) {
     if (window.isDestroyed()) return;
-    const view = viewFor(settings, dim);
-    const through = settings.stealth;
+    const view = viewFor(stealth(), dim);
+    const through = stealth();
     if (ignored.has(window) !== through) {
       // Never setFocusable: on Windows taking it away deactivates the window,
       // and Windows then activates the next one, not the meeting. Without
@@ -61,7 +61,7 @@ export function createPopupLayer(settings: Settings) {
       if (through) ignored.add(window);
       else ignored.delete(window);
     }
-    window.setOpacity(solid.has(window) ? 1 : opacity(settings, view) / 100);
+    window.setOpacity(solid.has(window) ? 1 : opacity(settings, dim) / 100);
     const look: LivePopupLook = { view, textSize: settings.textSize };
     window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, look);
   }
@@ -91,7 +91,11 @@ export function createPopupLayer(settings: Settings) {
       if (changed) windows.forEach(paint);
     },
     reset: () => select(false),
-    stealth: () => settings.stealth,
+    stealth,
+    during(call: boolean) {
+      inCall = call;
+      windows.forEach(paint);
+    },
     command(
       sender: number,
       command: Exclude<
@@ -111,7 +115,7 @@ export function createPopupLayer(settings: Settings) {
         return paint(window);
       }
       if (command === "restore") return select(false);
-      if (settings.stealth || !window.isVisible()) return;
+      if (stealth() || !window.isVisible()) return;
       if (typeof command === "object")
         return resizePopup(window, command.resize);
       select(true);

@@ -145,8 +145,25 @@ function captureScreen(popup: Popup): Promise<LiveImageInput> {
   });
 }
 
+let taking: Promise<boolean> = Promise.resolve(true);
+/** Once no picture is on its way to the chat box: whether the last one got there. */
+export const pictureTaken = () => taking;
+
 /** A picture into the chat box that `tell` reaches, not sent yet. More can follow. */
-export async function screenshotToChat(
+export function screenshotToChat(
+  ...into: Parameters<typeof takeToChat>
+): Promise<void> {
+  const before = taking;
+  const mine = takeToChat(...into);
+  const all = Promise.all([before, mine]).then((went) => went.every(Boolean));
+  taking = all;
+  // A failure holds back only what was sent while it was on its way.
+  return all.then(() => {
+    if (taking === all) taking = Promise.resolve(true);
+  });
+}
+
+async function takeToChat(
   bounds: () => Popup,
   asked: () => void,
   tell: (event: LiveAssistantEvent) => void,
@@ -156,8 +173,10 @@ export async function screenshotToChat(
     // Only a picture the Mac may ask for counts as asked.
     if (!notAsking()) asked();
     tell({ type: "draft-image", image: await captureScreen(bounds()) });
+    return true;
   } catch (error) {
     // As for any picture that failed: with its way out, and gone with its cause.
     tell({ type: "problem", ...sightProblem(error), question: "" });
+    return false;
   }
 }

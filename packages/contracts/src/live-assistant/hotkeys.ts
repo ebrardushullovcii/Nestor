@@ -51,12 +51,13 @@ export type LiveChatKey = "send" | "up" | "down";
 export type LiveChatEvent =
   /**
    * Send its chat box, or scroll its answers. `text` goes after what the chat
-   * box holds, and is sent with it.
+   * box holds, and is sent with it; `alone`, without it.
    */
   | {
       readonly type: "chat-key";
       readonly key: LiveChatKey;
       readonly text?: string;
+      readonly alone?: boolean;
     }
   /** Typing to Nestor from the meeting: the chat box gets the keys. */
   | { readonly type: "typing"; readonly on: boolean };
