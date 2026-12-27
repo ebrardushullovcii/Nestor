@@ -115,16 +115,17 @@ function keepBehind(window: BrowserWindow) {
 
 /**
  * Shown again while the app in front keeps the keyboard. A Mac puts it over
- * that app, where it takes the mouse from it, so there it goes behind the
- * others before it is seen.
+ * that app, where it takes the mouse from it. With `behind`, it goes behind the
+ * others there before it is seen.
  */
-export function showQuietly(window: BrowserWindow): void {
+export function showQuietly(window: BrowserWindow, behind = true): void {
   keepOutOfDock("window closed", false);
   leavingDock.get(window)?.();
   if (process.platform !== "darwin") return window.showInactive();
   keepKeyboard(window, () => {
     keepFocusedControl(window);
-    keepBehind(window);
+    if (behind) keepBehind(window);
+    else window.setAlwaysOnTop(false);
     window.showInactive();
   });
 }
@@ -134,7 +135,6 @@ const FADED_MS = 500;
 
 /** Minimized windows on their way out of the Dock. Each can be seen again at once. */
 const leavingDock = new WeakMap<BrowserWindow, () => void>();
-export const isLeavingDock = (window: BrowserWindow) => leavingDock.has(window);
 
 /**
  * A Mac can't hide a minimized window: its small picture stays in the Dock. So
@@ -181,8 +181,6 @@ function giveAppBefore(gone: BrowserWindow) {
     const wanted = BrowserWindow.getAllWindows().filter(
       (window) => window.isVisible() && !going.has(window),
     );
-    // None left: minimizeAway does it later.
-    if (!going.size) return;
     going.clear();
     if (!app.isActive()) return;
     if (outOfDock()) return stepBack();
@@ -192,19 +190,6 @@ function giveAppBefore(gone: BrowserWindow) {
       wanted.forEach((window) => window.isDestroyed() || showQuietly(window)),
     );
   });
-}
-
-/**
- * Minimized by a shortcut: once it is in the Dock, the app in front before gets
- * the keyboard. Not sooner: hidden on its way there, a window leaves a second
- * picture in the Dock.
- */
-export function minimizeAway(window: BrowserWindow): void {
-  going.clear();
-  // A Mac's full-screen window ignores it and stays on its own screen.
-  if (!window.isFullScreen())
-    window.once("minimize", () => giveAppBefore(window));
-  window.minimize();
 }
 
 /**
@@ -229,9 +214,8 @@ export function putAway(window: BrowserWindow): void {
   if (process.platform === "darwin" && window.isMinimized())
     return takeOutOfDock(window);
   keepKeyboard(window, () => window.hide());
-  // Otherwise leaving the Dock does it.
-  if (outOfDock()) giveAppBefore(window);
   keepOutOfDock("window closed", true);
+  giveAppBefore(window);
   if (putAwayNow.has(window)) return;
   putAwayNow.add(window);
   const shown = () => {

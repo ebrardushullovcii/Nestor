@@ -103,7 +103,7 @@ export function followCore(
         parts.popup.endCall(ending?.closePins);
         parts.broadcast.send({ type: "layer", hidden: false });
         // In stealth the main window stays where it is until they open it.
-        if (!settings.popup.stealth) parts.broadcast.minimize(false);
+        if (!settings.popup.stealth) parts.broadcast.hideMain(false, false);
       }
     }
   };

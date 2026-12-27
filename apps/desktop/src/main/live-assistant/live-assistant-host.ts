@@ -103,9 +103,12 @@ function openCore(
 }
 
 /** Reading the state reads the database, so not for every caption and word. */
-function followStealth(core: LiveAssistant, broadcast: EventBroadcast) {
+function followStealth(
+  core: LiveAssistant,
+  windows: Parameters<typeof stealthCall>[1],
+) {
   const { session, settings } = core.getState();
-  stealthCall(!!session && settings.popup.stealth, broadcast);
+  stealthCall(!!session && settings.popup.stealth, windows);
 }
 
 /** Reads the call's sound. A model that can't be opened is checked. */
@@ -131,7 +134,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   followMeeting(core, meeting, broadcast);
   core.subscribe((event) => {
     if (event.type === "session" || event.type === "settings")
-      followStealth(core, broadcast);
+      followStealth(core, { broadcast, popup });
     if (event.type === "session" || event.type === "sound") callChanged();
   });
   const popup = createPopupWindow({

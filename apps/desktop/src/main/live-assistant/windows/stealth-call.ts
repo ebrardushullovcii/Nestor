@@ -1,7 +1,7 @@
-import type { BrowserWindow } from "electron";
-import { keepOutOfDock } from "../../setup/dock-presence";
+import { app, type BrowserWindow } from "electron";
+import { keepOutOfDock, stepBack } from "../../setup/dock-presence";
 import { getRegisteredMainWindow } from "../../setup/finished-work-notifier-instance";
-import type { EventBroadcast } from "./event-broadcast";
+import type { HostParts } from "../follow-core";
 
 let on = false;
 /** Leaving full screen now: its end settles stealth as it is then. */
@@ -19,13 +19,16 @@ function macWindow(): BrowserWindow | null {
 
 /**
  * A call in stealth: Nestor is out of a Mac's Dock, and its main window can't
- * go full screen there. Hide everything hides that window, but a full-screen
- * one would leave an empty black screen, so it would be minimized into the
- * Dock instead. One already full screen leaves it first: leaving the Dock
+ * go full screen there: Hide everything can't hide it then, as that leaves an
+ * empty black screen. One already full screen leaves it first: leaving the Dock
  * before that removes its Space at once, and the window then sticks at full
- * size around the meeting and keeps Nestor from quitting.
+ * size around the meeting and keeps Nestor from quitting. If everything
+ * else is hidden, it is hidden then too.
  */
-export function stealthCall(next: boolean, main: EventBroadcast) {
+export function stealthCall(
+  next: boolean,
+  { broadcast, popup }: Pick<HostParts, "broadcast" | "popup">,
+) {
   if (next === on) return;
   on = next;
   const window = macWindow();
@@ -34,15 +37,14 @@ export function stealthCall(next: boolean, main: EventBroadcast) {
     window?.setFullScreenable(true);
     return;
   }
-  // Asked before it leaves full screen: that brings it back into view.
-  const minimized = main.minimized();
   const settle = () => {
     // Stealth may have ended while it left full screen.
     if (!on) return;
     if (window && !window.isDestroyed()) window.setFullScreenable(false);
     keepOutOfDock("stealth call", true);
-    // Hidden before stealth, it leaves the Dock or taskbar now, as in stealth.
-    if (minimized) main.minimize(true, true);
+    // Turned on by a click in the popup, which has the keyboard then. A Mac
+    // doesn't give it back the first time Nestor leaves the Dock.
+    if (window && app.isActive() && !window.isFocused()) stepBack();
   };
   if (leaving) return;
   if (!window?.isFullScreen()) return settle();
@@ -55,6 +57,7 @@ export function stealthCall(next: boolean, main: EventBroadcast) {
   window.once("leave-full-screen", () => {
     leaving = false;
     settle();
+    if (popup.hidden()) broadcast.hideMain(true, true);
     setTimeout(() => {
       if (window.isDestroyed()) return;
       window.setOpacity(opacity);

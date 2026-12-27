@@ -75,7 +75,7 @@ const ACTIONS: Record<
     if (hidden) typing?.end();
     popup.setHidden(hidden);
     broadcast.send({ type: "layer", hidden });
-    broadcast.minimize(hidden, core.getState().settings.popup.stealth);
+    broadcast.hideMain(hidden, core.getState().settings.popup.stealth);
   },
   toggle_pause: ({ core, broadcast }) => {
     const { session, settings, status } = core.getState();

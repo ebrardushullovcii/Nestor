@@ -4,8 +4,6 @@ import {
 } from "@nestor/contracts";
 import { BrowserWindow, type WebContents } from "electron";
 import {
-  isLeavingDock,
-  minimizeAway,
   putAway,
   showQuietly,
   showWindow,
@@ -18,13 +16,8 @@ export interface EventBroadcast {
   readonly captureFinished: (sender: WebContents, sessionId: string) => void;
   readonly hasWorkspace: () => boolean;
   readonly add: (contents: WebContents) => void;
-  /**
-   * `quietly` (stealth): nothing of it is left in the Dock or taskbar, and it
-   * comes back without taking the keyboard from the app in front.
-   */
-  readonly minimize: (hidden: boolean, quietly?: boolean) => void;
-  /** Hide everything minimized the main window, and they haven't opened it since. */
-  readonly minimized: () => boolean;
+  /** Hides the main window, or brings it back: in `stealth` behind the app in front. */
+  readonly hideMain: (hidden: boolean, stealth: boolean) => void;
   /** Brings the window with the call forward, when only it can go on. */
   readonly reveal: () => void;
   readonly send: (event: LiveAssistantEvent) => void;
@@ -95,32 +88,23 @@ function trackVisibility(contents: WebContents) {
 }
 
 /**
- * Windows brings a minimized window back as it was without making it active; a
- * Mac can't, so in stealth it stays in the Dock until clicked.
- */
-function restore(window: BrowserWindow, quietly: boolean) {
-  if (!quietly) window.restore();
-  else if (process.platform === "win32") window.showInactive();
-}
-
-/**
  * Takes the main window out of view, whichever page it shows, and brings it
- * back. A minimized one leaves a small picture of itself in a Mac's Dock, which
- * a shared screen shows. So in stealth it is hidden instead. Not a Mac's
- * full-screen one: that leaves an empty black screen. One the person minimized
- * is hidden too, and stays so until they open it: it was out of view before.
- * One they opened since is theirs again: closed later, it stays closed.
+ * back. It is hidden, not minimized: a minimized one takes half a second to
+ * reach a Mac's Dock, and leaves a small picture there that a shared screen
+ * shows. Not a Mac's full-screen one: that leaves an empty black screen. One
+ * the person minimized is hidden too, and stays so until they open it: it was
+ * out of view before. One they opened since is theirs again: closed later, it
+ * stays closed.
  */
 function mainWindowAway() {
-  const away = new WeakMap<BrowserWindow, "hidden" | "minimized">();
+  const away = new WeakSet<BrowserWindow>();
   const watched = new WeakSet<BrowserWindow>();
   function forgetOnceOpened(window: BrowserWindow) {
     if (watched.has(window)) return;
     watched.add(window);
     const opened = () => {
       // A Mac says so a moment later, when it can be out of view again already.
-      const inView = window.isVisible() && !window.isMinimized();
-      if (inView && !isLeavingDock(window)) away.delete(window);
+      if (window.isVisible() && !window.isMinimized()) away.delete(window);
     };
     window.on("show", opened);
     window.on("restore", opened);
@@ -128,32 +112,23 @@ function mainWindowAway() {
     window.on("maximize", opened);
   }
   return {
-    minimized: (window: BrowserWindow) => away.get(window) === "minimized",
-    hide(window: BrowserWindow, quietly: boolean) {
-      const ours = away.has(window);
+    hide(window: BrowserWindow) {
       // Only what this press takes away comes back, not what an earlier call's did.
       away.delete(window);
-      if (quietly && window.isMinimized()) {
-        // Minimized by the press before stealth, it still comes back.
-        if (ours) away.set(window, "hidden");
-        return putAway(window);
+      if (process.platform === "darwin" && window.isFullScreen()) return;
+      if (!window.isMinimized()) {
+        if (!window.isVisible()) return;
+        forgetOnceOpened(window);
+        away.add(window);
       }
-      if (!window.isVisible() || window.isMinimized()) return;
-      forgetOnceOpened(window);
-      const ownScreen = process.platform === "darwin" && window.isFullScreen();
-      if (quietly && !ownScreen) {
-        away.set(window, "hidden");
-        putAway(window);
-      } else {
-        away.set(window, "minimized");
-        minimizeAway(window);
-      }
+      putAway(window);
     },
-    bringBack(window: BrowserWindow, quietly: boolean) {
-      const how = away.get(window);
-      away.delete(window);
-      if (how === "hidden") showQuietly(window);
-      if (how === "minimized" && window.isMinimized()) restore(window, quietly);
+    bringBack(window: BrowserWindow, stealth: boolean) {
+      if (!away.delete(window)) return;
+      // Windows can lose its maximized size unless it is made active.
+      if (stealth || process.platform === "darwin")
+        showQuietly(window, stealth);
+      else showWindow(window);
     },
   };
 }
@@ -172,15 +147,11 @@ export function createEventBroadcast(): EventBroadcast {
     },
     captureFinished: capture.acknowledge,
     hasWorkspace: () => [...subscribers].some(isWorkspace),
-    minimize(hidden, quietly = false) {
+    hideMain(hidden, stealth) {
       const window = getRegisteredMainWindow();
       if (!window || window.isDestroyed()) return;
-      if (hidden) away.hide(window, quietly);
-      else away.bringBack(window, quietly);
-    },
-    minimized() {
-      const window = getRegisteredMainWindow();
-      return !!window && away.minimized(window);
+      if (hidden) away.hide(window);
+      else away.bringBack(window, stealth);
     },
     reveal() {
       showWindow(getRegisteredMainWindow());

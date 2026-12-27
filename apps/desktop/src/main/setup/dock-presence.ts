@@ -1,8 +1,31 @@
 import { app } from "electron";
+import { getRegisteredMainWindow } from "./finished-work-notifier-instance";
 
 /** Why Nestor is out of the Dock now. Any one is enough. */
 const reasons = new Set<"window closed" | "stealth call">();
 let policy: "regular" | "accessory" = "regular";
+
+/**
+ * A Mac's Dock takes about 0.55 s to let an icon go. Nestor back sooner gets a
+ * second one, and quick presses of a shortcut can leave it there for good.
+ */
+const LEAVING_MS = 800;
+let leftAt = 0;
+let back: NodeJS.Timeout | undefined;
+
+function setPolicy(next: typeof policy) {
+  if (next === policy) return;
+  policy = next;
+  if (next === "accessory") leftAt = Date.now();
+  app.setActivationPolicy(next);
+}
+
+function comeBack() {
+  if (policy === "regular") return;
+  setPolicy("regular");
+  // In front already, it gets its icon, but another app's menus stay on top.
+  if (getRegisteredMainWindow()?.isFocused()) void app.dock?.show();
+}
 
 /**
  * The only place that takes a Mac's Nestor out of the Dock and Command+Tab:
@@ -19,13 +42,14 @@ export function keepOutOfDock(
   if (process.platform !== "darwin") return;
   if (out) reasons.add(reason);
   else reasons.delete(reason);
-  const next = reasons.size ? "accessory" : "regular";
-  if (next === policy) return;
-  policy = next;
-  app.setActivationPolicy(next);
+  clearTimeout(back);
+  const wait = leftAt + LEAVING_MS - Date.now();
+  if (reasons.size) setPolicy("accessory");
+  else if (wait > 0) back = setTimeout(comeBack, wait);
+  else comeBack();
 }
 
-export const outOfDock = () => reasons.size > 0;
+export const outOfDock = () => policy === "accessory";
 
 /** A Mac turns to the next app within a few milliseconds. After this it won't. */
 const LEFT_MS = 300;
