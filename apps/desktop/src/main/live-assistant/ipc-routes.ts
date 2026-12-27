@@ -43,6 +43,7 @@ import { readFile } from "./pictures/read-file";
 import { testModel } from "./models/test-model";
 import { developerRoutes } from "./models/developer-routes";
 import { pictureRoutes } from "./pictures/picture-routes";
+import { onRefusalChange } from "./models/key-refusals";
 import { providerRoutes } from "./models/provider-routes";
 import { readPosting, searchJobs } from "./jobs/job-context-port";
 import { roundRoutes } from "./jobs/round-routes";
@@ -202,6 +203,10 @@ export function registerLiveAssistantRoutes(
   ipcMain: IpcMain,
   currentDir: string,
 ): void {
+  // An empty update builds the routes again, and every window reads how they stand.
+  onRefusalChange(() =>
+    getLiveAssistantHost(currentDir).core.updateSettings({}),
+  );
   for (const [name, handle] of Object.entries(HANDLERS)) {
     ipcMain.handle(
       CHANNEL[name as keyof typeof HANDLERS],

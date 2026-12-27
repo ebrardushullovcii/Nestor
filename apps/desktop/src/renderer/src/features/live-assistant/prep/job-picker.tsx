@@ -145,7 +145,7 @@ function PickJob(props: {
             Change
           </Button>
         ) : (
-          <Button ref={button} type="button" size="sm" variant="soft">
+          <Button ref={button} type="button" size="xs" variant="soft">
             <BriefcaseBusiness />
             Link a job
           </Button>

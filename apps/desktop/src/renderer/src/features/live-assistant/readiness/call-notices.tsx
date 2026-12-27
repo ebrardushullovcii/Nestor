@@ -5,8 +5,9 @@ import { MeetingBar } from "../meeting/meeting-bar";
 import { CallRoundOffer } from "../schedule/round-offer";
 import { saidByStatus } from "./hearing";
 import { HearingNotice, useHearingProblem } from "./hearing-notice";
+import { Notice, NOTICE_TEXT } from "./notice";
 import { SetupNeeded, useSetupNeeded } from "./setup-needed";
-import { shortcutText } from "../shared/shortcut-labels";
+import { ACTION_LABEL, shortcutText } from "../shared/shortcut-labels";
 import { Problem, useAttempt } from "../shared/attempt";
 import { QuietButton } from "../shared/quiet-button";
 import { useLiveValue } from "../state/live-store";
@@ -71,21 +72,26 @@ function ShortcutNotice() {
       }),
     );
   const many = taken.length > 1;
+  const lost = taken.map(
+    ({ accelerator, action }) =>
+      `${shortcutText(accelerator)} (${ACTION_LABEL[action]})`,
+  );
   return (
-    <div
-      role="status"
-      className="flex shrink-0 items-center gap-1.5 text-xs text-foreground-soft"
-    >
-      <span className="min-w-0 flex-1">
-        <Problem text={problem} />
-        {many
-          ? taken.length + " shortcuts are used by other apps."
-          : shortcutText(first.accelerator) + " is used by another app."}
-      </span>
-      <Button size="xs" variant="soft" onClick={change}>
-        {many ? "Change them" : "Use " + shortcutText(first.alternative)}
-      </Button>
-      <QuietButton icon={X} aria-label="Leave as it is" onClick={dismiss} />
-    </div>
+    <Notice weight="quiet">
+      <div className="flex min-w-0 flex-1 items-start gap-1">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+          <p className={NOTICE_TEXT}>
+            {many
+              ? "Other apps use " + lost.join(", ") + "."
+              : lost[0] + " is used by another app."}
+          </p>
+          <Button size="xs" variant="soft" onClick={change}>
+            {many ? "Change them" : "Use " + shortcutText(first.alternative)}
+          </Button>
+          <Problem text={problem} />
+        </div>
+        <QuietButton icon={X} aria-label="Leave as it is" onClick={dismiss} />
+      </div>
+    </Notice>
   );
 }

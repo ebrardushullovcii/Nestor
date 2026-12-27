@@ -27,10 +27,11 @@ export function SureDialog(
       onClose={() => show(false)}
       footer={
         <>
-          <Button variant="soft" onClick={() => show(false)}>
+          <Button size="sm" variant="soft" onClick={() => show(false)}>
             Cancel
           </Button>
           <Button
+            size="sm"
             variant="destructive"
             onClick={pressed(() => {
               show(false);

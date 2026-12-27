@@ -1,4 +1,5 @@
 import {
+  ACTION_LABEL,
   blocks,
   shortcutKeys,
   shortcutConflict,
@@ -15,7 +16,8 @@ import type {
 } from "@nestor/contracts";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Button } from "@renderer/components/ui/button";
-import { ACTION_LABEL } from "../settings/hotkey-settings";
+import { cn } from "@renderer/lib/utils";
+import { FADING_DIALOG } from "../shared/fading-dialog";
 
 export function ShortcutGuide(props: {
   hotkeys: LiveAssistantSettings["hotkeys"];
@@ -28,7 +30,7 @@ export function ShortcutGuide(props: {
   return (
     <Dialog
       title="Keyboard shortcuts"
-      className="max-w-xl"
+      className={cn("max-w-xl", FADING_DIALOG)}
       initialFocus="first-focusable"
       description={
         platform === "darwin"

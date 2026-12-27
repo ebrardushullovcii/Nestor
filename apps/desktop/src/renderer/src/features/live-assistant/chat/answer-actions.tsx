@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RefreshCw, WandSparkles } from "lucide-react";
 import type { LiveAnswerAction, LiveTurn } from "@nestor/contracts";
 import { questionParts } from "@nestor/live-assistant";
@@ -157,13 +157,40 @@ const revisions = [
   ["example", "Give an example"],
 ] as const;
 
+/** Closes what a button opened once the button is scrolled away: there it would hang over other things. */
+function useGone(open: boolean, close: () => void) {
+  const button = useRef<HTMLButtonElement>(null);
+  const gone = useRef(false);
+  const closing = useRef(close);
+  closing.current = close;
+  useEffect(() => {
+    if (!open || !button.current) return;
+    gone.current = false;
+    const watch = new IntersectionObserver(([seen]) => {
+      if (seen?.isIntersecting) return;
+      gone.current = true;
+      closing.current();
+    });
+    watch.observe(button.current);
+    return () => watch.disconnect();
+  }, [open]);
+  return {
+    button,
+    /** Focus on the button would scroll it back into view. */
+    keepPlace: (event: Event) => {
+      if (gone.current) event.preventDefault();
+    },
+  };
+}
+
 /** Over the conversation, so the answer stays where it is being read. */
 function AdjustAnswer({ turn, actions }: { turn: LiveTurn; actions: Actions }) {
   const { parts, run, open, setOpen, busy, mark } = actions;
+  const { button, keepPlace } = useGone(open, () => setOpen(false));
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <Button variant="ghost" size="xs" pending={busy}>
+        <Button ref={button} variant="ghost" size="xs" pending={busy}>
           <WandSparkles />
           Adjust answer
         </Button>
@@ -175,6 +202,7 @@ function AdjustAnswer({ turn, actions }: { turn: LiveTurn; actions: Actions }) {
           align="start"
           sideOffset={4}
           collisionPadding={8}
+          onCloseAutoFocus={keepPlace}
           className={cn(
             POPOVER_SURFACE_CLASS,
             "static grid max-h-(--radix-popover-content-available-height) max-w-[min(22rem,calc(100vw-1rem))] gap-2 p-2 text-xs text-muted-foreground",

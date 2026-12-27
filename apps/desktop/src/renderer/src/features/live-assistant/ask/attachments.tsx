@@ -3,7 +3,7 @@ import {
   type LiveFile,
   type LiveImageInput,
 } from "@nestor/contracts";
-import { Paperclip, FileText } from "lucide-react";
+import { Paperclip } from "lucide-react";
 import {
   useCallback,
   useRef,
@@ -25,7 +25,6 @@ import {
   PictureTile,
   type RemoveEvent,
 } from "../shared/attachment-tile";
-import { useObjectUrl } from "../shared/use-object-url";
 import { toQuestion, useBackToQuestion } from "./cursor";
 
 type DraftImage = { id: number; file: Blob; input: LiveImageInput };
@@ -188,38 +187,24 @@ export function AttachButton(props: { onFiles: (files: File[]) => void }) {
   );
 }
 
-function First({ image }: { image: DraftImage }) {
-  const url = useObjectUrl(image.file);
-  return url ? (
-    <img src={url} alt="" className="h-4 w-6 rounded-xs object-cover" />
-  ) : null;
-}
-
-const Sign = ({ first }: { first: Attached }) =>
-  isImage(first) ? <First image={first} /> : <FileText />;
-
 /** What is attached where there is no room to show it: press to see or remove it. */
 export function AttachedSummary(props: Parameters<typeof AttachedRow>[0]) {
   const { attached } = props;
-  const [first] = attached;
   const button = useRef<HTMLButtonElement>(null);
   const back = useBackToQuestion();
-  if (!first) return null;
-  const count = attached.length;
+  if (!attached.length) return null;
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
         <Button
           ref={button}
-          data-attached
           type="button"
           size="xs"
           variant="soft"
-          className="hidden shrink-0 gap-1 px-1 popup-tight:inline-flex"
-          aria-label={countOf(attached)}
+          className="hidden shrink-0 justify-self-start popup-tight:inline-flex popup-short:mb-0.5"
         >
-          <Sign first={first} />
-          {count > 1 ? count : null}
+          <Paperclip />
+          {countOf(attached)}
         </Button>
       </Popover.Trigger>
       <Popover.Portal>

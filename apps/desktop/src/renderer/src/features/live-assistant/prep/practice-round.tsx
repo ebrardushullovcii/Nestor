@@ -161,23 +161,14 @@ export function PracticeRound({
           <Button
             size="sm"
             variant="soft"
-            className="justify-self-start"
+            className="justify-self-end"
             onClick={restart}
           >
             Practice again
           </Button>
         </>
       ) : (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            ref={place.first}
-            pending={busy}
-            size="sm"
-            disabled={!!prompt && !answer.trim()}
-            onClick={() => void send(false)}
-          >
-            {prompt ? "Next question" : "Ask the first question"}
-          </Button>
+        <div className="flex flex-wrap justify-end gap-2">
           {prompt ? (
             <Button
               disabled={busy || (!history.length && !answer.trim())}
@@ -188,6 +179,15 @@ export function PracticeRound({
               Finish and get feedback
             </Button>
           ) : null}
+          <Button
+            ref={place.first}
+            pending={busy}
+            size="sm"
+            disabled={!!prompt && !answer.trim()}
+            onClick={() => void send(false)}
+          >
+            {prompt ? "Next question" : "Ask the first question"}
+          </Button>
         </div>
       )}
     </div>

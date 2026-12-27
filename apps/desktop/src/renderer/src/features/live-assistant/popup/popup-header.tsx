@@ -6,7 +6,12 @@ import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { CallDot } from "./call-dot";
-import { callLook, callStatus, saidByStatus } from "../readiness/hearing";
+import {
+  callLook,
+  callStatus,
+  isDeaf,
+  saidByStatus,
+} from "../readiness/hearing";
 import { useHearingProblem } from "../readiness/hearing-notice";
 import { answerModeName } from "../session/question-mode";
 import { useLiveValue } from "../state/live-store";
@@ -101,7 +106,7 @@ export function PopupHeader({ names }: { names: readonly string[] }) {
             "static w-(--radix-popover-trigger-width) p-2.5",
           )}
         >
-          <RecentTranscript off={status === "Audio off"} />
+          <RecentTranscript off={isDeaf(status)} />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

@@ -38,7 +38,7 @@ function items(props: MenuProps): Item[] {
       shortcut: shortcut("toggle_layer"),
     },
     {
-      label: "Settings",
+      label: "Quick settings",
       Icon: SlidersHorizontal,
       run: () => popupCommand("settings"),
     },

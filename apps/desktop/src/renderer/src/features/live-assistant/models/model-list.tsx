@@ -1,6 +1,6 @@
 import { HintTip } from "@renderer/components/ui/tooltip";
 import type { LiveModelChoice, LiveModelSettings } from "@nestor/contracts";
-import { Check, Plus } from "lucide-react";
+import { Check, Plus, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Badge } from "@renderer/components/ui/badge";
@@ -35,6 +35,8 @@ function reads({ contextWindowTokens: tokens }: LiveModelChoice) {
 function ChoiceRow(props: {
   item: LiveModelChoice;
   current: boolean;
+  /** The company refused its key. */
+  refused: boolean;
   provider: boolean;
   choose: (item: LiveModelChoice) => void;
 }) {
@@ -57,7 +59,16 @@ function ChoiceRow(props: {
       ) : null}
       {isNew(item) ? <Badge>New</Badge> : null}
       {item.status === "beta" ? <Badge variant="status">Beta</Badge> : null}
-      {props.current ? (
+      {props.current && props.refused ? (
+        <span className="ms-auto flex shrink-0 items-center gap-1 text-xs text-foreground">
+          {/* Only the sign: amber words are too faint on the selected row. */}
+          <TriangleAlert
+            aria-hidden
+            className="size-3.5 text-(--warning-text)"
+          />
+          Key refused
+        </span>
+      ) : props.current ? (
         <Check
           aria-hidden
           className="ms-auto size-3.5 shrink-0 text-foreground"
@@ -73,6 +84,7 @@ type ListProps = {
   maker: string | null;
   query: string;
   current: LiveModelSettings;
+  refused: boolean;
   choose: (item: LiveModelChoice) => void;
 };
 
@@ -125,6 +137,7 @@ function Rows(props: ListProps) {
         item.providerId === props.current.providerId &&
         item.model === props.current.model
       }
+      refused={props.refused}
       choose={props.choose}
     />
   );

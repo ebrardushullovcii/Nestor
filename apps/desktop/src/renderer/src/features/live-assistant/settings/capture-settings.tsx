@@ -95,7 +95,7 @@ export function CaptureSettings(props: {
           <TextSetting
             multiline
             label="Custom spellings"
-            hint="Fixes words the transcript gets wrong, such as names and technical terms. One per line, as heard = preferred spelling. Saves when you leave the field."
+            hint="Fixes words the transcript gets wrong, such as names and technical terms. One per line, as heard = preferred spelling."
             placeholder={"kube control = kubectl\npost gres = PostgreSQL"}
             value={settings.interviewTools.vocabulary}
             onSave={(vocabulary) => save({ interviewTools: { vocabulary } })}

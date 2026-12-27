@@ -12,9 +12,11 @@ import { shell } from "electron";
 import {
   clearAiProviderApiKey,
   getAiProviderControlState,
+  resolveAiProviderCredential,
   saveAiProviderApiKey,
 } from "../../services/ai-provider-control";
 import type { LiveAssistant } from "@nestor/live-assistant";
+import { forgetRefusal, isRefused } from "./key-refusals";
 import { liveModelChoices } from "./model-choices";
 
 /** A custom endpoint also needs its address, so it is set up in Job Finder settings › AI behavior. */
@@ -30,6 +32,10 @@ function liveProviders(): LiveProviderStatus[] {
       connected: Boolean(key && key.source !== "none"),
       maskedKey: key?.maskedKey ?? null,
       fromEnvironment: key?.source === "env",
+      refused: isRefused(
+        preset.id,
+        resolveAiProviderCredential(preset.id, null).apiKey,
+      ),
     };
   });
 }
@@ -101,6 +107,7 @@ async function connect(core: Core, input: unknown) {
   if (apiKey) {
     const refused = await refusal(id, apiKey);
     if (refused) throw new Error(refused);
+    forgetRefusal(id);
     // Saving also rebuilds the routes, so the status read next knows this key.
     saveAiProviderApiKey({ providerId: id, apiKey });
   }

@@ -125,7 +125,7 @@ function ProviderSetting(props: {
       label="Company"
       hint={
         props.current === "custom"
-          ? "Uses the web address and key saved in Job Finder settings › AI behavior."
+          ? "Uses the web address and key saved under Settings › AI behavior in Job Finder."
           : "Lists the companies with a saved key."
       }
       footer={<AddKey>Add a key</AddKey>}

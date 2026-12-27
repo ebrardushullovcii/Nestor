@@ -1,6 +1,7 @@
 import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
 import { CalendarDays, ChevronRight } from "lucide-react";
 import type { JobNavigation } from "../workspace/use-call-workspace";
+import { EARLIER } from "../workspace/past-calls";
 import {
   Empty,
   EmptyDescription,
@@ -16,6 +17,7 @@ import {
 } from "@renderer/components/ui/item";
 import { cn } from "@renderer/lib/utils";
 import { formatDate, formatTime } from "@renderer/lib/format-date";
+import { CallTitle, LIST_ROW } from "./call-title";
 import { entryKey, isPastToday } from "./round-entries";
 
 const NEAR_DAYS: Record<number, string> = {
@@ -52,15 +54,12 @@ function InterviewRow({
   const { job, round, dueAt, done } = entry;
   const place = LiveMeetingPlace(entry.place)?.label;
   const state = done ? "Done" : isPastToday(entry, nav.schedule.now) && "Past";
-  const detail = [state, round, place].filter(Boolean).join(" · ");
+  // Each dot stays with what follows it, so none is left over where the line is cut.
+  const detail = [state, round, place].filter(Boolean).join(" ·\u00a0");
 
   return (
     // Job Finder's Schedule row: its inset, height, divider and time face.
-    <Item
-      asChild
-      variant="list"
-      className="min-h-14 gap-x-3 border-(--surface-panel-border)/60 px-3.5 py-2.5"
-    >
+    <Item asChild variant="list" className={LIST_ROW}>
       <button
         type="button"
         onClick={() => (done ? nav.pastCalls(job) : nav.open(entry))}
@@ -90,8 +89,7 @@ function InterviewRow({
             title={job.company + " · " + job.title}
             className="line-clamp-2 font-normal whitespace-normal [overflow-wrap:anywhere]"
           >
-            <strong className="font-semibold">{job.company}</strong> ·{" "}
-            {job.title}
+            <CallTitle strong company={job.company} title={job.title} />
           </ItemTitle>
           {detail ? (
             <ItemDescription
@@ -209,7 +207,7 @@ export function Agenda({
       {past.length ? (
         <details open={!upcoming.length && !waiting.length}>
           <summary className="cursor-pointer text-sm leading-5 font-semibold text-foreground-soft">
-            Earlier interviews
+            {EARLIER}
           </summary>
           <div className="mt-3 grid gap-4">{past.map(group)}</div>
         </details>

@@ -5,10 +5,10 @@ import {
 } from "@nestor/contracts";
 import { CircleDashed, ShieldAlert } from "lucide-react";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
-import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
 import { isRefused, KEPT_OUT, PRIVACY_NAMES } from "./hearing";
+import { Notice, NOTICE_TEXT } from "./notice";
 import { Problem, useAttempt } from "../shared/attempt";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
@@ -33,7 +33,7 @@ export const hearsMicrophone = (view: LiveViewState) =>
 export function OpenPrivacy(props: {
   page: LivePrivacyPage;
   size?: "xs" | "sm";
-  variant?: "soft" | "primary" | "link";
+  variant?: "soft" | "primary";
 }) {
   const { page, size, variant = "soft" } = props;
   const { attempt, problem } = useAttempt();
@@ -75,12 +75,10 @@ export function MicrophoneRefused(props: { settings: LiveAssistantSettings }) {
   const access = useLiveValue((view) => view.access?.microphone);
   if (!props.settings.capture.microphone || !isRefused(access)) return null;
   return (
-    <Alert variant="warning" size="compact" className="w-auto">
-      <AlertDescription>
-        {KEPT_OUT.me}
-        <OpenPrivacy page="microphone" variant="link" />
-      </AlertDescription>
-    </Alert>
+    <Notice weight="warning">
+      <p className={NOTICE_TEXT}>{KEPT_OUT.me}</p>
+      <OpenPrivacy page="microphone" size="xs" />
+    </Notice>
   );
 }
 

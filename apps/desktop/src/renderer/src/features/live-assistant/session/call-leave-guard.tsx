@@ -43,10 +43,10 @@ export function CallLeaveGuard({ view }: { view: LiveViewState }) {
       description="Audio stops when you leave Live Assistant. Return here to resume the call. Your pinned windows stay open."
       footer={
         <>
-          <Button variant="soft" onClick={stay} disabled={pending}>
+          <Button size="sm" variant="soft" onClick={stay} disabled={pending}>
             Stay on call
           </Button>
-          <Button onClick={() => void leave()} pending={pending}>
+          <Button size="sm" onClick={() => void leave()} pending={pending}>
             Pause and switch
           </Button>
         </>

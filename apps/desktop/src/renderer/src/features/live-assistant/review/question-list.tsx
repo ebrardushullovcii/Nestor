@@ -52,7 +52,7 @@ export function QuestionList({ questions, current, go }: ListProps) {
       <ol
         ref={list}
         data-scroll-gutter="none"
-        className="relative grid min-h-0 content-start gap-0.5 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
+        className="relative min-h-0 *:not-last:mb-0.5 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
       >
         {questions.map((question) => (
           <li key={question.id}>

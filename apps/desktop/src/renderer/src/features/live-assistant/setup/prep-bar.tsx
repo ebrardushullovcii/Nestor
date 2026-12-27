@@ -26,7 +26,8 @@ export function PrepBar(
   return (
     <div className="grid shrink-0 gap-2 border-b border-(--border-subtle) px-4 py-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="grid min-w-60 flex-1">
+        {/* Two lines, also while the second one is missing: what it says comes and goes. */}
+        <div className="grid min-h-10 min-w-60 flex-1 content-center">
           {entry ? (
             <RoundFacts entry={entry} title={named ? role : undefined} />
           ) : null}

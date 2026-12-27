@@ -15,6 +15,9 @@ const LISTENING: ReadonlySet<string> = new Set([
 ]);
 
 const ENDING = "Saving the call";
+/** Nothing listens: no source is on, or the speech model is missing. */
+const NOT_LISTENING = "Not listening";
+export const isDeaf = (status: string | undefined) => status === NOT_LISTENING;
 /** After End, in every window, until the call is saved. */
 export const ENDING_NOTE = "Writing down the last words, then saving the call.";
 /** Something can listen: a source is on, and what writes it down is there. */
@@ -43,7 +46,7 @@ export function callLook(status: string | undefined) {
 
 /** With the sound coming in, worst first. */
 const HEARD_BUT = {
-  unread: "Not transcribing",
+  unread: "No captions",
   muted: "Mic is silent",
   silent: "No sound yet",
   quiet: "Call is quiet",
@@ -134,14 +137,15 @@ const DEAF: readonly LiveSoundProblem["state"][] = [
   "reconnecting",
 ];
 
+/** Their words can't arrive, or can't be written down. */
+const UNHEARD: ReadonlySet<string> = new Set(["refused", "lost", "unread"]);
+
 /** What the others say arrives, as far as Nestor knows. */
 export function hearsThem(view: LiveViewState) {
   if (view.session?.status !== "active" || !view.status.transcription.ready)
     return false;
   const state = problemOf(view, "them")?.state;
-  return (
-    view.settings.capture.systemAudio && state !== "refused" && state !== "lost"
-  );
+  return view.settings.capture.systemAudio && !UNHEARD.has(state ?? "");
 }
 
 /** What stops Nestor from hearing the call, the other side first. */
@@ -185,7 +189,7 @@ export function hearingProblem(view: Hearing) {
 
 /** A call that loses its speech model still keeps the sound for the next one. */
 const deafStatus = ({ sound }: LiveViewState) =>
-  sound?.captions?.state === "stopped" ? CAPTIONS.stopped : "Audio off";
+  sound?.captions?.state === "stopped" ? CAPTIONS.stopped : NOT_LISTENING;
 
 /** Whether the call is heard, in two or three words. The same in every window. */
 export function callStatus(view: LiveViewState): string {

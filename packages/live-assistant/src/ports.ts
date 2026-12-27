@@ -93,6 +93,8 @@ export type LiveRoute<T> =
       readonly local?: LiveDeveloperRoute;
       /** The company and key it asks with, only to notice another. Never leaves main. */
       readonly access?: string;
+      /** The company refused that key when it was last asked with it. */
+      readonly refused?: boolean;
     }
   | {
       readonly ok: false;

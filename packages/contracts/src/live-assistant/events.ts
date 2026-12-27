@@ -28,6 +28,8 @@ export interface LiveAssistantStatus {
     ready: boolean;
     label: string;
     detail: string | null;
+    /** Its company refused the key when it was last asked. */
+    refused?: boolean;
     /** Development only: the tool and model that answer instead of the provider. */
     local?: LiveDeveloperRoute;
   };

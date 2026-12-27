@@ -52,12 +52,13 @@ export function SpeechQuestion(props: {
       footer={
         <>
           <Button
+            size="sm"
             variant="soft"
             onClick={pressed(() => (allowed ? answer(false) : props.notNow()))}
           >
             {allowed ? "Don’t send it" : "Not now"}
           </Button>
-          <Button variant="soft" onClick={pressed(agree)}>
+          <Button size="sm" variant="soft" onClick={pressed(agree)}>
             {allowed ? "Send it" : "Allow"}
           </Button>
         </>

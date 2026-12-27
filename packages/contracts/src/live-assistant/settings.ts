@@ -96,6 +96,8 @@ export interface LiveProviderStatus {
   readonly maskedKey: string | null;
   /** Set by an environment variable, so it cannot be removed here. */
   readonly fromEnvironment: boolean;
+  /** The company refused this key when it was last asked with it. */
+  readonly refused: boolean;
 }
 
 export const LiveConnectProviderSchema = z.object({

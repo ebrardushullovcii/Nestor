@@ -6,12 +6,11 @@ import { Problem, useAttempt } from "../shared/attempt";
 import { pressed } from "../shared/pressed";
 import { useAddedWords } from "./current-question";
 import { cursorGoesOn } from "../ask/cursor";
-import { OneLine } from "../chat/cut-text";
 import { QuietButton } from "../shared/quiet-button";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 
-type Entry = { turn: LiveTurn } | { passed: LiveSuggestion };
+type Entry = { turn: LiveTurn } | { passed: LiveSuggestion[] };
 
 /** The conversation in order, with the questions that went by unanswered. */
 export function withPassed(
@@ -21,39 +20,61 @@ export function withPassed(
   const rest = [...passed].sort((a, b) => a.heardAt.localeCompare(b.heardAt));
   const entries: Entry[] = [];
   for (const turn of turns) {
-    while (rest[0] && rest[0].heardAt < turn.createdAt)
-      entries.push({ passed: rest.shift()! });
+    const until = rest.findIndex(({ heardAt }) => heardAt >= turn.createdAt);
+    const passed = rest.splice(0, until < 0 ? rest.length : until);
+    if (passed.length) entries.push({ passed });
     entries.push({ turn });
   }
-  return [...entries, ...rest.map((question) => ({ passed: question }))];
+  return rest.length ? [...entries, { passed: rest }] : entries;
 }
 
-/** One quiet line for a question the call moved past. It can still be answered. */
-export function PassedQuestion({ question }: { question: LiveSuggestion }) {
+/** What the call moved past, one after the other. Each can still be answered. */
+export function PassedQuestions(props: {
+  questions: readonly LiveSuggestion[];
+}) {
+  return (
+    <section aria-label="Not answered" className="grid min-w-0 gap-1">
+      <h3 className="text-xs leading-4 font-semibold text-muted-foreground">
+        Not answered
+      </h3>
+      {props.questions.map((question) => (
+        <PassedQuestion key={question.id} question={question} />
+      ))}
+    </section>
+  );
+}
+
+/** Its words and what can be done with it, in one shape as in the bar below. */
+function PassedQuestion({ question }: { question: LiveSuggestion }) {
   const { attempt, problem } = useAttempt();
   const { id, text } = question;
   const added = useAddedWords(question, question.heardAt);
   return (
     <div ref={cursorGoesOn} className="min-w-0" data-asked-by="passed">
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="flex min-w-0 items-center gap-1 rounded-(--radius-button) bg-muted p-1 pl-2 dark:bg-accent">
         <HintTip content={text}>
-          <p className="flex min-w-0 flex-1 text-xs text-muted-foreground">
-            <OneLine text={`Not answered: “${added ? "… " + added : text}”`} />
+          <p className="line-clamp-2 min-w-0 flex-1 text-xs leading-4 [overflow-wrap:anywhere] text-foreground-soft">
+            {added ? "… " + added : text}
           </p>
         </HintTip>
         <Button
           size="xs"
-          variant="ghost"
+          variant="soft"
           aria-label={`Answer “${text}”`}
           onClick={pressed(
-            () =>
-              void attempt(() =>
-                window.nestor.liveAssistant.sendSuggestion({ id }),
-              ),
+            () => void attempt(() => bridge().sendSuggestion({ id })),
           )}
         >
           Answer
         </Button>
+        <QuietButton
+          icon={X}
+          aria-label={`Dismiss “${text}”`}
+          hint="Dismiss"
+          onClick={pressed(
+            () => void attempt(() => bridge().dismissSuggestion(id)),
+          )}
+        />
       </div>
       <Problem text={problem} />
     </div>

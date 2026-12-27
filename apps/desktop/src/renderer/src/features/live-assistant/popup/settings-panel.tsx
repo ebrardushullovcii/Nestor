@@ -78,7 +78,7 @@ export function SettingsPanel({
           onClick={close}
         />
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 scroll-edge-shadow [--scroll-edge-inset:1rem]">
         <QuickSettings
           settings={settings}
           layout={<Layout appearance={appearance} />}

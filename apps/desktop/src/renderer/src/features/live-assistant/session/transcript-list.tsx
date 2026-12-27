@@ -1,5 +1,5 @@
 import { LIVE_MISSING_SOUND, type LiveTranscriptLine } from "@nestor/contracts";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cva } from "class-variance-authority";
 import { Pencil } from "lucide-react";
 import { formatTime } from "@renderer/lib/format-date";
@@ -64,7 +64,15 @@ const FinishedLines = memo(function FinishedLines(props: {
   lines: readonly LiveTranscriptLine[];
   other: string;
 }) {
-  return props.lines.map((line) => (
+  // The two sides are written down on their own, so one can come after what was said later.
+  const lines = useMemo(
+    () =>
+      [...props.lines].sort(
+        (a, b) => a.startedAt.localeCompare(b.startedAt) || a.seq - b.seq,
+      ),
+    [props.lines],
+  );
+  return lines.map((line) => (
     <FinishedLine key={line.id} line={line} other={props.other} />
   ));
 });
@@ -223,6 +231,7 @@ function SpeakerEdit(props: {
             ) : null}
             <Button
               type="submit"
+              size="sm"
               className="justify-self-end"
               pending={busy}
               disabled={name.trim() === (line.speakerName ?? "")}

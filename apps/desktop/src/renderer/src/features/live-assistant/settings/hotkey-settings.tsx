@@ -1,5 +1,5 @@
 import {
-  ANSWER_NOW,
+  ACTION_LABEL,
   blocks,
   shortcutText,
   shortcutConflict,
@@ -15,25 +15,6 @@ import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { SettingRow, TextSetting } from "../shared/setting-fields";
 
-export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
-  answer_now: ANSWER_NOW,
-  screenshot_and_answer: "Screenshot and answer",
-  toggle_pause: "Pause or resume",
-  toggle_layer: "Hide everything, or bring it back",
-  toggle_popup: "Show or hide only the popup",
-  send_suggestion: "Answer the waiting question",
-  dismiss_suggestion: "Dismiss the waiting question",
-  toggle_stealth: "Stealth on or off",
-  add_screenshot: "Add a screenshot to the chat",
-  send_chat: "Send the chat, or answer what they said",
-  scroll_up: "Scroll the answers up",
-  scroll_down: "Scroll the answers down",
-  toggle_typing: "Type to Nestor from the meeting, or stop",
-  ask_shorter: "Ask: shorter",
-  ask_detail: "Ask: more detail",
-  ask_code: "Ask: write the code",
-  ask_simpler: "Ask: explain it simpler",
-};
 /** One field per action; empty turns the hotkey off. */
 export function HotkeySettings(props: {
   hotkeys: LiveAssistantSettings["hotkeys"];

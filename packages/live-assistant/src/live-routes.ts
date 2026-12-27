@@ -20,6 +20,7 @@ function describe<T>(route: LiveRoute<T>) {
     ready: route.ok,
     label: route.label,
     detail: route.ok ? null : route.detail,
+    ...(route.ok && route.refused ? { refused: true } : {}),
     ...(route.local ? { local: route.local } : {}),
   };
 }

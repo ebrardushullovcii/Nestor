@@ -95,10 +95,11 @@ function ExampleDialog(props: {
       onClose={close}
       footer={
         <>
-          <Button variant="soft" onClick={close}>
+          <Button size="sm" variant="soft" onClick={close}>
             Cancel
           </Button>
           <Button
+            size="sm"
             pending={busy}
             disabled={full || !stories || !clean.title || !clean.body}
             onClick={() => void save()}

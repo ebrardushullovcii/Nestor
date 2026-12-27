@@ -155,20 +155,25 @@ function BriefPart(props: {
   const { title, text, ready, pending, disabled, write } = props;
   return (
     <section className="grid min-w-0 content-start gap-2">
-      <div className="flex min-h-6 items-center gap-1">
-        <h3 className="mr-1 text-sm leading-5 font-semibold">{title}</h3>
-        {text && pending ? (
-          <Spinner className="size-3.5" aria-label="Writing it again" />
-        ) : text && ready ? (
-          <QuietButton
-            icon={RefreshCw}
-            aria-label={props.label + " again"}
-            hint={"Write it again. " + props.note}
-            disabled={disabled}
-            onClick={write}
-          />
-        ) : null}
-        {props.pin}
+      <div className="min-h-6">
+        <h3 className="mr-2 inline align-middle text-sm leading-5 font-semibold">
+          {title}
+        </h3>
+        {/* After its last word, also when a long name takes two lines. */}
+        <span className="inline-flex min-h-6 items-center gap-1 align-middle">
+          {text && pending ? (
+            <Spinner className="size-3.5" aria-label="Writing it again" />
+          ) : text && ready ? (
+            <QuietButton
+              icon={RefreshCw}
+              aria-label={props.label + " again"}
+              hint={"Write it again. " + props.note}
+              disabled={disabled}
+              onClick={write}
+            />
+          ) : null}
+          {props.pin}
+        </span>
       </div>
       {text ? (
         <div className="max-w-[75ch] text-sm leading-6" aria-live="polite">

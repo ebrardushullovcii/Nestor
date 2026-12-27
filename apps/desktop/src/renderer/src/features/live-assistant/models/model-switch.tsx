@@ -1,4 +1,4 @@
-import type { LiveModelSettings } from "@nestor/contracts";
+import { LIVE_NO_MODEL, type LiveModelSettings } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
@@ -13,6 +13,7 @@ function useModelMenu() {
   const answer = useLiveValue((view) => view.settings.answer);
   const local = useLiveValue((view) => view.status.answer.local);
   const ready = !!useLiveValue((view) => view.status.answer.ready);
+  const refused = !!useLiveValue((view) => view.status.answer.refused);
   const [open, setOpen] = useState(false);
   // Without a usable company the list says whether another one is connected.
   const list = useModelChoices(
@@ -31,7 +32,9 @@ function useModelMenu() {
         }
       : {}),
   };
-  return current && { ...list, current, ready, actions, open, setOpen };
+  return (
+    current && { ...list, current, ready, refused, actions, open, setOpen }
+  );
 }
 
 /** The same menu where no model is chosen yet, during the setup. */
@@ -57,19 +60,26 @@ export function ModelSwitch() {
   const broken = useLiveValue(({ status: { answer } }) =>
     answer.local && !answer.ready ? answer.detail : null,
   );
+  const unchosen = !!useLiveValue(
+    ({ status: { answer } }) => answer.detail === LIVE_NO_MODEL,
+  );
   const openSettings = useOpenSettings();
   if (!menu) return null;
   if (menu.ready || menu.choices?.length) return <ModelMenu {...menu} />;
+  const name = unchosen ? "No model chosen" : "No AI yet";
+  const tip = unchosen ? "Choose a model" : "Set up an AI";
   return (
-    <HintTip content={broken ?? "Set up an AI"} side="top">
+    <HintTip content={broken ?? tip} side="top">
       <Button
         type="button"
         size="xs"
         variant="ghost"
         className="-ml-1 px-1 text-xs text-muted-foreground"
-        onClick={broken ? () => openSettings("model") : openKeyWindow}
+        onClick={
+          broken || unchosen ? () => openSettings("model") : openKeyWindow
+        }
       >
-        {broken ? "AI not ready" : "No AI yet"}
+        {broken ? "AI not ready" : name}
       </Button>
     </HintTip>
   );

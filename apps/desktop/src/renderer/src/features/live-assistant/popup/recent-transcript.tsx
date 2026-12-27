@@ -1,4 +1,5 @@
 import { LIVE_MISSING_SOUND } from "@nestor/contracts";
+import { CirclePlay } from "lucide-react";
 import { hasInterviewer, otherSide } from "../chat/asked-by";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
@@ -29,6 +30,22 @@ function useRecentLines() {
   if (captions?.them)
     spoken.push({ id: "them", who: speaker ?? other, text: captions.them });
   return spoken.slice(-SHOWN);
+}
+
+/** With the sign its button has here, which has no room for the word. */
+function PausedNote({ note }: { note: string }) {
+  const [before, after] = note.split("Resume");
+  if (after === undefined) return note;
+  return (
+    <>
+      {before}
+      <CirclePlay
+        aria-hidden
+        className="inline size-4 align-text-bottom"
+      />{" "}
+      Resume{after}
+    </>
+  );
 }
 
 /** What was just said, or why there is nothing and what to do about it. */
@@ -62,9 +79,13 @@ export function RecentTranscript({ off }: { off: boolean }) {
         </ol>
       ) : (
         <p className="text-(length:--text-small) text-foreground-soft">
-          {off
-            ? "Nestor isn’t listening: no audio source is on, or the speech model isn’t installed."
-            : (paused ?? problem?.message ?? "Nothing said yet.")}
+          {off ? (
+            "Nestor isn’t listening: no audio source is on, or the speech model isn’t installed."
+          ) : paused ? (
+            <PausedNote note={paused} />
+          ) : (
+            (problem?.message ?? "Nothing said yet.")
+          )}
         </p>
       )}
       {off ? (

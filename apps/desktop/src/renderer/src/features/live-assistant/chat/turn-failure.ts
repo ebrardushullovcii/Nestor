@@ -24,13 +24,6 @@ export const keyFails = ({ turns, status }: LiveViewState) => {
   );
 };
 
-/** That company refused the key it has now. The failure begins with its name. */
-export const keyRefused =
-  (company: string) =>
-  (view: LiveViewState): boolean =>
-    keyFails(view) &&
-    view.turns.at(-1)?.error === company + " " + LIVE_KEY_REFUSED;
-
 /** An AI at an address they typed, which can be wrong, or a developer's own tool. */
 const atOwnAddress = ({ settings: { answer }, status }: LiveViewState) =>
   !!status.answer.local ||

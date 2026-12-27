@@ -18,7 +18,7 @@ import { BelowSign } from "./below-sign";
 import { useLiveValue } from "../state/live-store";
 import { AskBox } from "../ask/ask-box";
 import { EmptyChat } from "./empty-chat";
-import { PassedQuestion, withPassed } from "../questions/unanswered-questions";
+import { PassedQuestions, withPassed } from "../questions/unanswered-questions";
 import { TurnCard } from "./turn-card";
 import { useFollowNewest } from "./follow-newest";
 import { useShownTurns } from "./shown-turns";
@@ -116,7 +116,10 @@ function AnswerList(props: {
                   />
                 </MessageScrollerItem>
               ) : (
-                <PassedQuestion key={entry.passed.id} question={entry.passed} />
+                <PassedQuestions
+                  key={entry.passed[0]?.id}
+                  questions={entry.passed}
+                />
               ),
             )}
           </MessageScrollerContent>

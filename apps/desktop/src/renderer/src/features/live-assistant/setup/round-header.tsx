@@ -20,7 +20,7 @@ export function RoundHeader({
       >
         {company ? (
           <span
-            className="truncate font-sans text-(length:--text-small) leading-5 font-medium tracking-normal text-primary"
+            className="line-clamp-2 [overflow-wrap:anywhere] font-sans text-(length:--text-small) leading-5 font-medium tracking-normal text-primary"
             title={company}
           >
             {company}

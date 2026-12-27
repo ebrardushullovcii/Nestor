@@ -1,10 +1,12 @@
 import { Fragment } from "react";
 import { LIVE_NO_MODEL, type LiveInterview } from "@nestor/contracts";
-import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
+import { TextLink } from "@renderer/components/ui/text-link";
 import { ChooseModel } from "../models/model-switch";
 import { openKeyWindow } from "../models/provider-dialog";
 import { KEPT_OUT } from "./hearing";
+import { Notice } from "./notice";
+import { isAsked } from "../chat/shown-turns";
 import { useLiveValue } from "../state/live-store";
 import { answerRoute } from "../models/answer-route";
 import { useOpenSettings } from "../shared/open-settings";
@@ -132,8 +134,10 @@ function StepButton(
   props: Ask & { step: Step; sound: Needed["sound"]; calling: boolean },
 ) {
   const { step, sound, calling, ask } = props;
-  // In a call the filled button belongs to the question. Without an AI none has one.
-  const lead = !calling || (step !== "sound" && step !== "speech");
+  // In a call the filled button belongs to a question that waits. Unheard none
+  // comes, and without an AI none has one.
+  const asked = useLiveValue(isAsked);
+  const lead = !calling || !asked || (step !== "sound" && step !== "speech");
   const openSettings = useOpenSettings();
   // The list sets the model for everything, not one that only technical calls have.
   const own = useLiveValue((view) => view.status.answer.ready);
@@ -165,25 +169,22 @@ function LaterStep({ step }: { step: Step }) {
   const openSettings = useOpenSettings();
   if (step === "sound" || step === "speech") return LATER[step];
   return (
-    <button
-      type="button"
-      className="text-primary underline underline-offset-4 focus-ring"
+    <TextLink
       onClick={step === "key" ? openKeyWindow : () => openSettings("model")}
     >
       {LATER[step]}
-    </button>
+    </TextLink>
   );
 }
 
-const MISSING = {
-  variant: "warning",
-  className: "w-auto shrink-0 border border-warning/60 bg-accent pb-2.5",
-} as const;
-/** Nothing is wrong while it downloads. */
-const COMING = {
-  variant: "default",
-  className: "w-auto shrink-0 pb-2.5",
-} as const;
+/** A call that isn't heard is the worst. Nothing is wrong while it downloads. */
+function weightOf(
+  { deaf, kept }: Needed,
+  is: { calling: boolean; downloading: boolean },
+) {
+  if (is.downloading) return "quiet";
+  return is.calling && deaf && !kept ? "problem" : "warning";
+}
 
 /**
  * What has to be set up before Nestor can hear a call and answer in it: the
@@ -203,8 +204,11 @@ export function SetupNeeded(
   if (!needed) return null;
   const [next, ...later] = stepsOf(needed, downloading);
   return (
-    <Alert {...(downloading ? COMING : MISSING)} size="compact">
-      <AlertDescription className="gap-y-2">
+    <Notice
+      weight={weightOf(needed, { calling, downloading })}
+      className="py-2.5 popup-short:py-1.5"
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-y-2 popup-short:gap-y-1">
         {needed.deaf && downloading ? <SpeechDownload /> : null}
         {/* After a failed download the button says why itself. */}
         {next === "speech" && download === "failed" ? null : (
@@ -224,7 +228,7 @@ export function SetupNeeded(
           </div>
         ) : null}
         {later.length ? (
-          <span className="basis-full text-xs text-muted-foreground">
+          <span className="basis-full text-xs font-normal text-foreground-soft">
             Then:{" "}
             {later.map((step, index) => (
               <Fragment key={step}>
@@ -235,7 +239,7 @@ export function SetupNeeded(
             .
           </span>
         ) : null}
-      </AlertDescription>
-    </Alert>
+      </div>
+    </Notice>
   );
 }

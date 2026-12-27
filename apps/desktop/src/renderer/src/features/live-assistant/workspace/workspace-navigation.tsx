@@ -2,13 +2,14 @@ import { memo } from "react";
 import {
   Plus,
   LayoutDashboard,
-  PanelLeft,
+  BriefcaseBusiness,
   AudioLines,
   Settings,
   CirclePause,
 } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
+import { cn } from "@renderer/lib/cn";
 import type { DesktopPlatform } from "@renderer/components/workspace/platform";
 import {
   SidebarDestination,
@@ -49,7 +50,7 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
         !props.nav.active ? (
           <Button
             variant="soft"
-            className="mt-2 shrink-0 text-xs"
+            className={cn("mt-2 shrink-0 text-xs", rail && "self-center")}
             title="New call"
             aria-label="New call"
             size={rail ? "icon-sm" : "sm"}
@@ -105,7 +106,7 @@ function RoundList({ rail, nav }: { rail: boolean; nav: JobNavigation }) {
       <SidebarDestination
         rail
         active={nav.drawer}
-        icon={PanelLeft}
+        icon={BriefcaseBusiness}
         label="Jobs and rounds"
         onSelect={() => nav.showDrawer(true)}
       />

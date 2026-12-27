@@ -1,6 +1,7 @@
 import { net } from "electron";
 import { developerRoute } from "./developer-connections";
 import { connectedCompanies } from "./model-choices";
+import { isRefused, watchKey } from "./key-refusals";
 import { modelConnection } from "./model-connection";
 import {
   createLiveAnswerModel,
@@ -49,7 +50,7 @@ export function buildAnswerRoute(
       ok: false,
       label,
       detail:
-        "Set the custom provider URL in Job Finder settings › AI behavior before using this model.",
+        "Set the custom provider URL under Settings › AI behavior in Job Finder before using this model.",
     };
   const { baseUrl, apiKey } = resolveAiProviderCredential(
     answer.providerId,
@@ -62,24 +63,26 @@ export function buildAnswerRoute(
       // Without a key no company counts as chosen, so none is named.
       detail: connectedCompanies().length ? LIVE_NO_MODEL : LIVE_NO_AI,
     };
+  const model = createLiveAnswerModel({
+    apiKey,
+    baseUrl,
+    ...(answer.providerId === "custom"
+      ? {}
+      : { provider: getAiProviderPreset(answer.providerId).label }),
+    model: answer.model,
+    apiMode,
+    reasoningEffort: answer.reasoningEffort,
+    contextWindowTokens: connection.contextWindowTokens,
+    maxOutputTokens: connection.maxOutputTokens,
+    reasoning: connection.reasoning,
+    textOnly: connection.textOnly,
+    fetchImpl: providerFetch,
+  });
   return {
     ok: true,
     label,
     access: [answer.providerId, baseUrl, apiKey].join(" "),
-    value: createLiveAnswerModel({
-      apiKey,
-      baseUrl,
-      ...(answer.providerId === "custom"
-        ? {}
-        : { provider: getAiProviderPreset(answer.providerId).label }),
-      model: answer.model,
-      apiMode,
-      reasoningEffort: answer.reasoningEffort,
-      contextWindowTokens: connection.contextWindowTokens,
-      maxOutputTokens: connection.maxOutputTokens,
-      reasoning: connection.reasoning,
-      textOnly: connection.textOnly,
-      fetchImpl: providerFetch,
-    }),
+    refused: isRefused(answer.providerId, apiKey),
+    value: watchKey(model, answer.providerId, apiKey),
   };
 }

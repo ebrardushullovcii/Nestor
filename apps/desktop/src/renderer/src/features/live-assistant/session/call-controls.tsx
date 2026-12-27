@@ -83,9 +83,18 @@ function CallSettings({ view }: { view: LiveViewState }) {
           sideOffset={6}
           collisionPadding={8}
           {...backToQuestion}
+          // The mode that is on, or the ring beside it would look like a second one.
+          onOpenAutoFocus={(event) => {
+            const panel = event.currentTarget as HTMLElement;
+            const chosen =
+              panel.querySelector<HTMLElement>('[data-state="on"]');
+            if (!chosen) return;
+            event.preventDefault();
+            chosen.focus();
+          }}
           className={cn(
             POPOVER_SURFACE_CLASS,
-            "static max-h-(--radix-popover-content-available-height) w-80 p-4",
+            "static max-h-(--radix-popover-content-available-height) w-80 p-4 scroll-edge-shadow [--scroll-edge-inset:1rem]",
           )}
         >
           <QuickSettings

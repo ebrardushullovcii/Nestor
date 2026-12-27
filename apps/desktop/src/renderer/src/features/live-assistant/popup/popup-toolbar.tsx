@@ -232,7 +232,8 @@ export function PopupToolbar(props: Props) {
 
 // Unusable it is only fainter: a filled square would read as "on".
 const FAINT = "disabled:border-transparent disabled:bg-transparent";
-const stripButton = cva("[&_svg]:size-4.5", {
+// The focus line stays inside: the column has no room for it before the window ends.
+const stripButton = cva("[&_svg]:size-4.5 focus-visible:-outline-offset-2", {
   variants: {
     look: {
       main: FAINT,

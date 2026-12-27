@@ -48,7 +48,7 @@ export function MeetingChoice() {
       <div className="flex flex-wrap gap-1.5">
         {another || (meeting && !meeting.blocked?.fix) ? null : (
           <Button
-            size="xs"
+            size="sm"
             variant="soft"
             pending={connecting}
             disabled={paused}
@@ -58,7 +58,7 @@ export function MeetingChoice() {
           </Button>
         )}
         <Button
-          size="xs"
+          size="sm"
           variant="soft"
           disabled={paused}
           onClick={() => choose(true)}
@@ -67,7 +67,7 @@ export function MeetingChoice() {
         </Button>
         {meeting ? (
           <Button
-            size="xs"
+            size="sm"
             variant="ghost"
             onClick={pressed(
               () => void attempt(() => bridge().selectMeetingWindow(null)),

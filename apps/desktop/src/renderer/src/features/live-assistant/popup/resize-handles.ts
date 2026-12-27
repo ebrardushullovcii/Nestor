@@ -44,12 +44,13 @@ function lightUp(grip: HTMLElement, edge: LiveResizeEdge) {
     boxSizing: "border-box",
     transition: "opacity 120ms ease 100ms",
   });
-  grip.addEventListener("pointerenter", () => {
-    grip.style.opacity = "1";
-  });
-  grip.addEventListener("pointerleave", () => {
-    grip.style.opacity = "0";
-  });
+  const show = () => (grip.style.opacity = "1");
+  const hide = () => (grip.style.opacity = "0");
+  grip.addEventListener("pointerenter", show);
+  grip.addEventListener("pointermove", show);
+  grip.addEventListener("pointerleave", hide);
+  // Someone at the keyboard isn't resizing, wherever the pointer was left.
+  document.addEventListener("keydown", hide, true);
 }
 
 function makeGrip(edge: LiveResizeEdge) {

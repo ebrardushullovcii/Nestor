@@ -1,5 +1,5 @@
 import { memo, type ReactNode, useState } from "react";
-import { AudioLines, MessagesSquare } from "lucide-react";
+import { MessagesSquare } from "lucide-react";
 import type { LiveInterviewBrief } from "@nestor/contracts";
 import { cn } from "@renderer/lib/utils";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
@@ -7,10 +7,12 @@ import {
   callStatus,
   ENDING_NOTE,
   hearingProblem,
+  isDeaf,
   pausedNote,
   saidByStatus,
 } from "../readiness/hearing";
 import { AnswerChat } from "../chat/answer-chat";
+import { CallDot } from "../popup/call-dot";
 import { keepCursor } from "../ask/cursor";
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
 import { answerRoute } from "../models/answer-route";
@@ -23,7 +25,7 @@ import { JobPanel } from "../prep/job-brief";
 import { CALL_TAB, CALL_TABS } from "../shared/call-tabs";
 
 const Transcript = memo(TranscriptList);
-/** The transcript and answer pane titles: an icon and a small bold label. */
+/** The answers' title: an icon and a small bold label. */
 const PANE_TITLE =
   "flex items-center gap-2 text-(length:--text-small) font-semibold";
 
@@ -40,7 +42,8 @@ function CallHeader(props: {
         <CallControls view={props.view}>
           {/* The full sidebar shows it. After the buttons, which stay put. */}
           {props.rail ? (
-            <span className="text-xs text-muted-foreground">
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <CallDot status={props.status} />
               {props.status}
             </span>
           ) : null}
@@ -55,6 +58,8 @@ function nothingSaid(view: LiveViewState) {
   if (view.session?.status === "paused") return pausedNote(view);
   const problem = hearingProblem(view);
   if (!problem) return "Waiting for someone to speak…";
+  if (problem.state === "stopped")
+    return problem.status + ". Nestor keeps the sound.";
   return saidByStatus(problem) ? problem.message : problem.status + ".";
 }
 
@@ -69,7 +74,7 @@ function CallView(props: {
   const notice = useCallProblem();
   if (!session) return null;
   const status = callStatus(view);
-  const silent = status === "Audio off";
+  const silent = isDeaf(status);
   return (
     <div
       className="flex min-h-full flex-col min-[760px]:h-full"
@@ -89,17 +94,19 @@ function CallView(props: {
             quiet={silent}
           >
             {!view.brief?.facts.job.id ? (
-              <h2
+              // As the tab it is once the call has a job.
+              <div
                 className={cn(
-                  PANE_TITLE,
-                  "h-10 shrink-0 border-b border-(--border-subtle) px-4",
+                  CALL_TABS,
+                  "shrink-0 border-b border-(--border-subtle)",
                 )}
               >
-                <AudioLines className="size-4 text-primary" />
-                Transcript
-              </h2>
+                <h2 className="-mb-px flex items-center border-b-2 border-primary text-(length:--text-small) font-semibold text-primary">
+                  Transcript
+                </h2>
+              </div>
             ) : null}
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 [overflow-wrap:anywhere]">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 scroll-edge-shadow [--scroll-edge-inset:1rem] [overflow-wrap:anywhere]">
               <Transcript
                 lines={view.lines}
                 other={otherSide(hasInterviewer(session))}

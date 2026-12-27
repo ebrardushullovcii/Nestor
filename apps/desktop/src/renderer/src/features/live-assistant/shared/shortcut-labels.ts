@@ -133,6 +133,27 @@ export function shortcutHint(label: string, combo: string | null | undefined) {
 /** What the bar, the strip and the shortcut send: also words no card shows yet. */
 export const ANSWER_NOW = "Answer what they said so far";
 
+/** What each shortcut does, in every list of them. */
+export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
+  answer_now: ANSWER_NOW,
+  screenshot_and_answer: "Screenshot and answer",
+  toggle_pause: "Pause or resume",
+  toggle_layer: "Hide everything, or bring it back",
+  toggle_popup: "Show or hide only the popup",
+  send_suggestion: "Answer the waiting question",
+  dismiss_suggestion: "Dismiss the waiting question",
+  toggle_stealth: "Stealth on or off",
+  add_screenshot: "Add a screenshot to the chat",
+  send_chat: "Send the chat, or answer what they said",
+  scroll_up: "Scroll the answers up",
+  scroll_down: "Scroll the answers down",
+  toggle_typing: "Type to Nestor from the meeting, or stop",
+  ask_shorter: "Ask: shorter",
+  ask_detail: "Ask: more detail",
+  ask_code: "Ask: write the code",
+  ask_simpler: "Ask: explain it simpler",
+};
+
 export function activeShortcut(
   view: Pick<LiveViewState, "settings" | "status">,
   action: LiveHotkeyAction,

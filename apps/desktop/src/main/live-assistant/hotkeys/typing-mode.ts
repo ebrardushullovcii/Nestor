@@ -4,10 +4,10 @@ import type { PopupWindow } from "../popup/popup-window";
 import type { CallKeys, TypingListener } from "./call-keys";
 
 const ALLOW =
-  "Allow Nestor under System Settings → Privacy & Security → Accessibility, then press the shortcut again.";
+  "Allow Nestor under System Settings › Privacy & Security › Accessibility, then press the shortcut again.";
 /** The computer's question would go over the meeting, and take the keyboard from it. */
 const ALLOW_FIRST =
-  "Typing to Nestor needs Accessibility. Allow Nestor under System Settings → Privacy & Security → Accessibility, or press the shortcut once while you're in Nestor and it asks.";
+  "Typing to Nestor needs Accessibility. Allow Nestor under System Settings › Privacy & Security › Accessibility, or press the shortcut once while you're in Nestor and it asks.";
 const LOST =
   "Typing to Nestor stopped: your computer took the keyboard back for a moment. Press the shortcut to go on.";
 const HIDDEN = "Show Nestor again first: what you type shows in its popup.";

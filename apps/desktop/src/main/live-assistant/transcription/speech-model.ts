@@ -214,6 +214,16 @@ async function* verifiedBytes(
     throw new Error("Couldn’t verify the speech model. Try again.");
 }
 
+/** The computer refused a file: a code says nothing to the person, not even what failed. */
+function unsaved(error: unknown) {
+  if (typeof (error as NodeJS.ErrnoException).code !== "string") return error;
+  console.error("[Captions] Couldn’t save the speech model.", error);
+  return new Error(
+    "The speech model couldn’t be saved on this computer. Try again.",
+    { cause: error },
+  );
+}
+
 /** The one download of the speech model, wherever it was started. */
 export interface SpeechDownload {
   readonly state: () => LiveSpeechDownload;
@@ -246,7 +256,7 @@ export function createSpeechDownload(
         change({ state: "running", percent }),
       );
     } catch (error) {
-      change({ state: "failed", message: plainFailure(error) });
+      change({ state: "failed", message: plainFailure(unsaved(error)) });
       throw error;
     }
     checked = undefined;

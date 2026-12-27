@@ -8,11 +8,11 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
 import { pressed } from "../shared/pressed";
 import { useLiveValue } from "../state/live-store";
 import { SightFix } from "./sight-fix";
 import { wayOut } from "../readiness/call-problem";
+import { Notice, NOTICE_TEXT } from "../readiness/notice";
 import { useAttempt } from "../shared/attempt";
 import { QuietButton } from "../shared/quiet-button";
 import { WindowList } from "./window-list";
@@ -38,9 +38,9 @@ function Connected(props: {
   const { blocked, note, checking } = meeting;
   if (blocked)
     return blocked.message === told ? null : (
-      <div className="shrink-0">
+      <Notice weight="warning">
         <SightFix problem={blocked} />
-      </div>
+      </Notice>
     );
   const status = meetingStatus(meeting, pictures);
   const answerable =
@@ -107,9 +107,9 @@ function offerOf(
       />
     );
   return reason ? (
-    <div className="shrink-0">
+    <Notice weight="warning">
       <SightFix problem={reason} />
-    </div>
+    </Notice>
   ) : null;
 }
 
@@ -129,9 +129,9 @@ export function MeetingBar({ told }: { told: string | undefined }) {
       {meeting ? <Connected meeting={meeting} told={told} /> : null}
       {open ? offerOf(options, told) : null}
       {options?.soundHint ? (
-        <p role="status" className="shrink-0 text-xs text-foreground-soft">
-          {options.soundHint}
-        </p>
+        <Notice weight="quiet">
+          <p className={NOTICE_TEXT}>{options.soundHint}</p>
+        </Notice>
       ) : null}
     </>
   );
@@ -172,12 +172,7 @@ function OfferButtons(props: {
     return (
       <>
         <HintTip content={MEANS}>{connect}</HintTip>
-        <Button
-          size="xs"
-          variant="ghost"
-          className="popup-small:hidden"
-          onClick={props.choose}
-        >
+        <Button size="xs" variant="ghost" onClick={props.choose}>
           <AppWindow />
           Choose another
         </Button>
@@ -219,33 +214,35 @@ function Offer(props: {
       ? "Which meeting is yours?"
       : `Let Nestor see ${another ? "another" : "this"} ${title} call?`;
   return (
-    <section
+    <Notice
+      weight={problem ? "warning" : "quiet"}
+      role="region"
       aria-label="Use this meeting?"
-      className="flex shrink-0 flex-wrap items-center gap-1 text-xs"
     >
-      <p
-        className={cn(
-          "min-w-0 flex-1 text-xs text-foreground-soft",
-          problem && "basis-full",
-        )}
-      >
-        {problem ?? question}
-      </p>
-      <OfferButtons
-        problem={props.problem}
-        failed={!!failed}
-        connect={() => meetingTab("connect")}
-        choose={() => choose(true)}
-        openPrivacy={() =>
-          void attempt(() => window.nestor.liveAssistant.openPrivacy("screen"))
-        }
-      />
-      <QuietButton
-        icon={X}
-        className="order-last"
-        aria-label="Not now"
-        onClick={() => meetingTab("dismiss")}
-      />
-    </section>
+      <div className="flex min-w-0 flex-1 items-start gap-1">
+        {/* Without room for both, the buttons go under the question. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-1">
+          <p className={NOTICE_TEXT}>{problem || question}</p>
+          <div className="flex flex-wrap items-center gap-1">
+            <OfferButtons
+              problem={props.problem}
+              failed={!!failed}
+              connect={() => meetingTab("connect")}
+              choose={() => choose(true)}
+              openPrivacy={() =>
+                void attempt(() =>
+                  window.nestor.liveAssistant.openPrivacy("screen"),
+                )
+              }
+            />
+          </div>
+        </div>
+        <QuietButton
+          icon={X}
+          aria-label="Not now"
+          onClick={() => meetingTab("dismiss")}
+        />
+      </div>
+    </Notice>
   );
 }

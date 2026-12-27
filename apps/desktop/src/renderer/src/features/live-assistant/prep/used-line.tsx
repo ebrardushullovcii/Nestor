@@ -52,7 +52,10 @@ export function UsedLine(props: ChipProps) {
     opened.current = open;
   }, [open]);
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+    <div
+      data-slot="used-line"
+      className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5"
+    >
       <span className="font-medium">Choose what Nestor uses</span>
       <SourceChips
         {...props}

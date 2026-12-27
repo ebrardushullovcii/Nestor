@@ -222,10 +222,12 @@ function FirstCall(props: {
       onClose={props.close}
       footer={
         <>
-          <Button variant="soft" onClick={props.close}>
+          <Button size="sm" variant="soft" onClick={props.close}>
             Not now
           </Button>
-          <Button onClick={props.agree}>Agree and start</Button>
+          <Button size="sm" onClick={props.agree}>
+            Agree and start
+          </Button>
         </>
       }
     >
@@ -238,8 +240,8 @@ function FirstCall(props: {
         </li>
         <li>
           {props.ownSpeech
-            ? "It also gets what you say yourself. Settings → AI model turns this off."
-            : "It doesn’t get what you say yourself, unless you turn that on in Settings → AI model."}
+            ? "It also gets what you say yourself. Settings › AI model turns this off."
+            : "It doesn’t get what you say yourself, unless you turn that on in Settings › AI model."}
         </li>
         <li>
           When it isn’t clear whether they asked something, your AI provider
@@ -252,12 +254,12 @@ function FirstCall(props: {
               ? "After a call"
               : "After an interview"}{" "}
             it gets the whole conversation again, to write a summary and look at
-            your answers. Settings → Automation turns this off.
+            your answers. Settings › Automation turns this off.
           </li>
         ) : null}
         <li>Calls stay on this computer until you delete them.</li>
         <li>
-          {PICTURES[props.keepPictures]} Settings → Automation changes that.
+          {PICTURES[props.keepPictures]} Settings › Automation changes that.
         </li>
       </ul>
     </Dialog>

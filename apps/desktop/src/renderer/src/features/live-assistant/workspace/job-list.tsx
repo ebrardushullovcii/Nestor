@@ -11,9 +11,16 @@ import type { LiveInterviewEntry, LiveSession } from "@nestor/contracts";
 import { cva } from "class-variance-authority";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
+import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 import { formatDateTime } from "@renderer/lib/format-date";
-import { PastGroups, GroupLabel, SavedCall, MoreCalls } from "./past-calls";
+import {
+  EARLIER,
+  PastGroups,
+  GroupLabel,
+  SavedCall,
+  MoreCalls,
+} from "./past-calls";
 import { dayKey, rowTime, entryKey } from "../schedule/round-entries";
 import type { Interviews } from "./use-interviews";
 import {
@@ -26,6 +33,7 @@ import {
 } from "./sidebar-rows";
 import type { JobNavigation } from "./use-call-workspace";
 import { callLook } from "../readiness/hearing";
+import { CallDot } from "../popup/call-dot";
 import { useHistory } from "../review/use-history";
 
 export function InterviewSearch({ schedule }: { schedule: Interviews }) {
@@ -85,7 +93,7 @@ export function InterviewJobs(nav: JobNavigation) {
           Retry loading interviews
         </Button>
       ) : null}
-      <PastGroups nav={nav} previous={grouped.Previous.length > 0} />
+      <PastGroups nav={nav} previous={grouped[EARLIER].length > 0} />
     </div>
   );
 }
@@ -95,7 +103,7 @@ function sections(schedule: Interviews) {
     Today: [] as LiveInterviewEntry[],
     Upcoming: [] as LiveInterviewEntry[],
     "No date yet": [] as LiveInterviewEntry[],
-    Previous: [] as LiveInterviewEntry[],
+    [EARLIER]: [] as LiveInterviewEntry[],
   };
   for (const entry of schedule.jobs) {
     const date = entry.dueAt ? dayKey(new Date(entry.dueAt)) : null;
@@ -106,7 +114,7 @@ function sections(schedule: Interviews) {
           ? "Today"
           : date > schedule.today
             ? "Upcoming"
-            : "Previous";
+            : EARLIER;
     grouped[key].push(entry);
   }
   return grouped;
@@ -156,17 +164,18 @@ function SearchCalendar({ nav }: { nav: JobNavigation }) {
   return (
     <div className="flex min-w-0 items-center gap-1">
       <InterviewSearch schedule={nav.schedule} />
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        aria-label="Schedule"
-        title="Schedule"
-        aria-current={nav.showingSchedule ? "page" : undefined}
-        className="aria-[current]:bg-(--nav-active-surface) aria-[current]:text-(--nav-active-foreground)"
-        onClick={() => nav.agenda(null)}
-      >
-        <CalendarDays />
-      </Button>
+      <HintTip content="Schedule">
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label="Schedule"
+          aria-current={nav.showingSchedule ? "page" : undefined}
+          className="aria-[current]:bg-(--nav-active-surface) aria-[current]:text-(--nav-active-foreground)"
+          onClick={() => nav.agenda(null)}
+        >
+          <CalendarDays />
+        </Button>
+      </HintTip>
     </div>
   );
 }
@@ -213,7 +222,10 @@ function ActiveRound({ nav }: { nav: JobNavigation }) {
         {session.job ? (
           <span className="truncate font-normal">{session.job.company}</span>
         ) : null}
-        <span className="font-normal">{status}</span>
+        <span className="flex items-center gap-1.5 font-normal">
+          <CallDot status={status} />
+          {status}
+        </span>
       </span>
     </button>
   );

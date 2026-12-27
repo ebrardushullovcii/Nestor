@@ -1,4 +1,4 @@
-import { Check, ChevronRight } from "lucide-react";
+import { Check, ChevronRight, CircleAlert } from "lucide-react";
 import {
   type LiveJobLink,
   type LiveSession,
@@ -20,6 +20,9 @@ import type { JobNavigation } from "./use-call-workspace";
 import { useHistory } from "../review/use-history";
 import { LoadingNote } from "../shared/loading-note";
 
+/** Rounds that are over, here and in the schedule. */
+export const EARLIER = "Earlier interviews";
+
 export function SavedCall({
   call,
   nav,
@@ -31,12 +34,17 @@ export function SavedCall({
   among: readonly LiveSession[];
 }) {
   const selected = call.id === nav.reviewId;
+  const cutOff = call.status === "interrupted";
+  const Icon = cutOff ? CircleAlert : Check;
   const label = [
     call.job?.company ?? "Unlinked call",
     call.title,
     LIVE_INTERVIEWS[call.interview ?? "general"],
     formatDateTime(call.startedAt),
-  ].join(" · ");
+    cutOff && "Cut off before it ended",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <button
       title={label}
@@ -45,7 +53,7 @@ export function SavedCall({
       className={cn(navRowVariants({ selected }), "grid gap-0.5")}
     >
       <span className="flex items-start gap-1.5 min-w-0">
-        <Check className="mt-0.5 size-3.5 shrink-0" />
+        <Icon className="mt-0.5 size-3.5 shrink-0" />
         <span className="line-clamp-2 min-w-0 flex-1">{call.title}</span>
         <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
           {callDay(call, among)}
@@ -167,7 +175,7 @@ export function PastGroups({
     );
   return (
     <div ref={list} className="grid min-w-0 gap-0.5">
-      {groups.size && !previous ? <GroupLabel>Previous</GroupLabel> : null}
+      {groups.size && !previous ? <GroupLabel>{EARLIER}</GroupLabel> : null}
       {Array.from(groups, ([key, { job, calls }]) => (
         <details
           key={key}

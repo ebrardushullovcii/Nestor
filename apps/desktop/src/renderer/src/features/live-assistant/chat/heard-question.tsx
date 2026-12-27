@@ -92,19 +92,22 @@ function WordsRow(props: {
   labelled?: boolean;
   words: ReactNode;
   answer: ReactNode;
+  /** Opens and closes them, at their end while the button is below. */
+  more?: ReactNode;
 }) {
-  const { labelled, words, answer } = props;
+  const { labelled, words, answer, more } = props;
   return (
     <div
       data-words
       className={cn(
-        "group/words min-w-0 text-foreground data-beside:flex data-beside:items-end data-beside:gap-2",
+        "group/words relative min-w-0 text-foreground data-beside:flex data-beside:items-end data-beside:gap-2",
         // As tall as this with one line, so its button keeps away from the corner above it.
         labelled &&
           "data-beside:min-h-[calc(2.375rem+max(0px,-1*var(--level)))]",
       )}
     >
       {words}
+      {answer ? more : null}
       {answer ? (
         <div
           data-answer
@@ -133,12 +136,12 @@ function Card(props: {
   const { answer, room, problem = "", waiting } = question;
   const text = wordsOf(question, open);
   const { words, end } = useCut(text, open ? room?.opened : room?.tall);
-  const more = open || end !== null || text !== question.text;
+  const more = !!text && (open || end !== null || text !== question.text);
   return (
     <>
       <LabelRow
         question={question}
-        long={!!text && more}
+        long={more}
         open={open}
         setOpen={props.setOpen}
       />
@@ -146,6 +149,20 @@ function Card(props: {
       <WordsRow
         labelled
         answer={answer}
+        more={
+          more ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="link"
+              className={DOWN_THERE}
+              aria-expanded={open}
+              onClick={() => props.setOpen(!open)}
+            >
+              {open ? "Show less" : "Show all"}
+            </Button>
+          ) : null
+        }
         words={
           text ? (
             <CutText
@@ -239,6 +256,12 @@ const about = ({ label, note, at }: Question) =>
 const timeOf = ({ note, at }: Question) =>
   note === ADDED ? "" : formatTime(at);
 
+/** Beside or among what answers it there is no room below for "Show all". */
+const UP_HERE =
+  "hidden group-has-[:is([data-beside],[data-wide])]/heard:inline-flex";
+const DOWN_THERE =
+  "absolute bottom-1 left-0 px-0 group-has-[:is([data-beside],[data-wide])]/heard:hidden";
+
 /** Who asked, when, and right after it the buttons, not at the far end of the line. */
 function LabelRow(props: {
   question: Question;
@@ -258,11 +281,17 @@ function LabelRow(props: {
       )}
     >
       <HintTip content={about(question)}>
-        <p className="min-w-0 truncate text-xs">
-          {question.label}
-          {question.note ? " · " + question.note : null}
+        {/* A time that has no room goes to the line below, out of sight: never half of it. */}
+        <p className="flex h-4 min-w-0 flex-wrap overflow-hidden text-xs leading-4">
+          <span className="max-w-full truncate">
+            {question.label}
+            {question.note ? " · " + question.note : null}
+          </span>
           {time ? (
-            <time dateTime={question.at} className="tabular-nums">
+            <time
+              dateTime={question.at}
+              className="whitespace-pre tabular-nums"
+            >
               {" · " + time}
             </time>
           ) : null}
@@ -274,6 +303,8 @@ function LabelRow(props: {
             icon={open ? ChevronUp : ChevronDown}
             aria-expanded={open}
             aria-label={open ? "Show less" : "Show the whole question"}
+            // At the end of the words, where there is room for it in words.
+            className={question.answer ? UP_HERE : undefined}
             onClick={() => props.setOpen(!open)}
           />
         ) : null}

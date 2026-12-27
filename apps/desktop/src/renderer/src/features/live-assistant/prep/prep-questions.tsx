@@ -21,6 +21,7 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@renderer/components/ui/input-group";
+import { cn } from "@renderer/lib/utils";
 import { SendButton } from "../ask/send-button";
 import { AskAgain } from "../chat/answer-actions";
 import {
@@ -59,6 +60,16 @@ function received(
   return (jobId ? "the posting and " : "") + "your call details";
 }
 
+/**
+ * "Clear chat" ends the line of what goes along, so it takes none of the chat's
+ * room. Where that needs two lines, it ends the first, beside the heading.
+ */
+const USES_AND_CLEAR = cn(
+  "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5",
+  "*:data-[slot=used-line]:contents [&_[data-slot=used-line]>span]:order-first [&>button]:ml-auto",
+  "@max-[60rem]:[&>button]:-order-1 @max-[60rem]:[&_[role=group]]:basis-full",
+);
+
 export function PrepQuestions(props: PrepQuestionsProps) {
   const { brief, ready, run, context, hasNotes, tools, sources } = props;
   const { interview } = brief;
@@ -72,7 +83,16 @@ export function PrepQuestions(props: PrepQuestionsProps) {
   if (brief.pendingChat) asked.add(brief.pendingChat.question);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
-      {props.uses}
+      {brief.chat?.length ? (
+        <div className="@container shrink-0">
+          <div className={USES_AND_CLEAR}>
+            {props.uses}
+            <ClearChat brief={brief} run={run} />
+          </div>
+        </div>
+      ) : (
+        props.uses
+      )}
       {asked.size ? <PrepChat brief={brief} ask={ask} /> : null}
       {/* Beside the box they fill, also once there is a conversation. */}
       <div className="mt-auto flex flex-wrap items-center gap-2 pb-1">
@@ -95,7 +115,6 @@ export function PrepQuestions(props: PrepQuestionsProps) {
               ))
           : null}
         {tools}
-        {brief.chat?.length ? <ClearChat brief={brief} run={run} /> : null}
       </div>
       {ready ? null : (
         <p className="text-(length:--text-small) text-foreground-soft">
@@ -302,7 +321,6 @@ function ClearChat({
 }) {
   return (
     <DeleteButton
-      className="ml-auto"
       disabled={!!brief.generating}
       title="Clear this prep chat?"
       description="This deletes these questions and answers. Your calls and notes stay."

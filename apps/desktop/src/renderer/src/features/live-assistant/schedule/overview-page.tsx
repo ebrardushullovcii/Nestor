@@ -22,6 +22,7 @@ import { SetupNeeded, useSetupNeeded } from "../readiness/setup-needed";
 import { callType } from "../setup/call-type";
 import { askForSound } from "../transcription/audio-sample";
 import { NextInterview } from "./next-interview";
+import { CallTitle, LIST_ROW } from "./call-title";
 import { atTheTop, entryKey } from "./round-entries";
 import { InterviewList } from "./schedule-agenda";
 import { callDay } from "../shared/call-day";
@@ -256,12 +257,7 @@ function CallAttention(props: {
       </h2>
       <div className="surface-panel-shell grid min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">
         {props.calls.map(({ call, need }) => (
-          <Item
-            asChild
-            key={call.id}
-            variant="list"
-            className="min-h-14 gap-x-3 border-(--surface-panel-border)/60 px-3.5 py-2.5"
-          >
+          <Item asChild key={call.id} variant="list" className={LIST_ROW}>
             <button type="button" onClick={() => props.nav.review(call)}>
               <ItemContent>
                 <ItemTitle
@@ -270,8 +266,7 @@ function CallAttention(props: {
                     .join(" · ")}
                   className="line-clamp-2 whitespace-normal [overflow-wrap:anywhere]"
                 >
-                  {call.job ? call.job.company + " · " : ""}
-                  {call.title}
+                  <CallTitle company={call.job?.company} title={call.title} />
                 </ItemTitle>
                 <ItemDescription>
                   {[callDay(call, calls), NEEDS[need]]
@@ -279,9 +274,6 @@ function CallAttention(props: {
                     .join(" · ")}
                 </ItemDescription>
               </ItemContent>
-              <span className="shrink-0 text-(length:--text-small) font-medium text-primary">
-                Open call
-              </span>
               <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
             </button>
           </Item>

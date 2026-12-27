@@ -193,9 +193,10 @@ export function WorkspaceSidebar(props: {
           className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5"
         >
           <div className="grid min-w-0 shrink-0 gap-0.5">{props.top}</div>
+          {/* No grid: there the shadow at its end would stay below the last row. */}
           <div
             data-scroll-gutter="none"
-            className="grid min-h-0 min-w-0 flex-1 content-start overflow-x-hidden overflow-y-auto overscroll-contain scroll-edge-shadow [--scroll-edge-inset:0px]"
+            className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain scroll-edge-shadow [--scroll-edge-inset:0px]"
             {...{ [marker + "-scroll-region"]: "" }}
           >
             <section

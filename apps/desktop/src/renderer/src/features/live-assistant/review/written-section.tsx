@@ -1,10 +1,13 @@
 import { RotateCcw } from "lucide-react";
+import { LIVE_KEY_PLACE } from "@nestor/contracts";
+import { isKeyFailure } from "@nestor/live-assistant";
 import type { ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Panel } from "@renderer/components/ui/panel";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { Problem, useAttempt } from "../shared/attempt";
 import { LoadingNote } from "../shared/loading-note";
+import { useOpenSettings } from "../shared/open-settings";
 import { SECTION_TITLE } from "./section-titles";
 
 interface WrittenProps {
@@ -85,15 +88,25 @@ export function WrittenSection(props: WrittenProps) {
   );
 }
 
+/** With a missing or refused key another try would only fail again. */
 function Failed(props: { text: string; again: (() => void) | undefined }) {
+  const openSettings = useOpenSettings();
+  const key = isKeyFailure(props.text);
   return (
     <Panel className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-      <Problem text={props.text} />
-      {props.again ? (
-        <Button size="sm" variant="soft" onClick={props.again}>
-          Try again
-        </Button>
-      ) : null}
+      <Problem text={props.text.replace(LIVE_KEY_PLACE, "")} />
+      <div className="flex flex-wrap items-center gap-2">
+        {props.again ? (
+          <Button size="sm" variant="soft" onClick={props.again}>
+            Try again
+          </Button>
+        ) : null}
+        {key ? (
+          <Button size="sm" onClick={() => openSettings("model")}>
+            AI model settings
+          </Button>
+        ) : null}
+      </div>
     </Panel>
   );
 }

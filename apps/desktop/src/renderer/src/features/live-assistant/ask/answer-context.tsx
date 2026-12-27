@@ -5,6 +5,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { cn } from "@renderer/lib/utils";
 import { Progress } from "@renderer/components/ui/progress";
+import { FADING_DIALOG } from "../shared/fading-dialog";
 import { useLiveValue } from "../state/live-store";
 import { failureText } from "../shared/attempt";
 
@@ -171,6 +172,7 @@ export function AnswerContext() {
         <Dialog
           title="What the AI is given"
           size="sm"
+          className={FADING_DIALOG}
           open
           onClose={() => show(false)}
         >

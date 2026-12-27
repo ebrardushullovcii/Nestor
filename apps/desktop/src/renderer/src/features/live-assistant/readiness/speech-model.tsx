@@ -20,7 +20,7 @@ export function SpeechDownload({ lead = false }: { lead?: boolean }) {
   const failure = download?.state === "failed" ? download.message : "";
   if (download?.state === "running")
     return (
-      <div className="grid w-60 max-w-full gap-1.5 text-xs tabular-nums">
+      <div className="grid min-w-0 flex-1 basis-40 gap-1.5 text-xs tabular-nums">
         {/* The bar tells it to screen readers, without announcing each percent. */}
         <span aria-hidden>
           Downloading the speech model · {download.percent}%
@@ -89,8 +89,8 @@ export function SpeechModel({ ready }: { ready: boolean }) {
           <p className="text-sm font-medium">Speech model</p>
           <p className="text-(length:--text-small) text-muted-foreground">
             {ready
-              ? "Installed"
-              : "Needed to hear calls. Downloaded once and checked before use."}{" "}
+              ? "Installed · "
+              : "Needed to hear calls. Downloaded once and checked before use. "}
             <LicenceWord />
           </p>
         </div>

@@ -175,6 +175,7 @@ export function AskBox() {
     >
       <MeetingMessages draft={draft.question} edit={draft.setQuestion} />
       <AttachedRow attached={attached} onRemove={remove} />
+      <AttachedSummary attached={attached} onRemove={remove} />
       <DraftError message={error} />
       <SkippedQuestion run={draft.run} />
       <TypingNote on={!!draft.typing} overLimit={!!limitError} />
@@ -197,7 +198,7 @@ export function AskBox() {
           aria-invalid={!!limitError}
           rows={1}
           // As near to the button before it as a word to its icon, at every text size.
-          className="reading-text placeholder:truncate ml-[-0.25rem] self-center pl-0! max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-tight:max-h-18 popup-short:max-h-13!"
+          className="reading-text placeholder:truncate ml-[-0.25rem] self-center pl-0! max-h-[min(8rem,22dvh)] min-h-8 field-sizing-content popup-tight:max-h-18 popup-short:max-h-[calc(2lh+0.75rem)]! popup-short:border-y-6! popup-short:border-transparent! popup-short:py-0!"
           onChange={(event) => draft.setQuestion(event.target.value)}
           onKeyDown={draft.onKeyDown}
           onPaste={draft.onPaste}
@@ -219,7 +220,6 @@ export function AskBox() {
       </InputGroup>
       {/* Its container is the whole column: were it this row, Chromium could leave the row empty when a card comes. */}
       <div className="group/row flex min-w-0 items-center gap-1">
-        <AttachedSummary attached={attached} onRemove={remove} />
         <ModelSwitch />
         <AnswerContext />
       </div>

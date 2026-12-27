@@ -1,11 +1,12 @@
 import { Button } from "@renderer/components/ui/button";
-import { cn } from "@renderer/lib/utils";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Problem, useAttempt } from "../shared/attempt";
 import { useOpenSettings } from "../shared/open-settings";
 import { OpenPrivacy } from "./privacy-access";
+import { isAsked } from "../chat/shown-turns";
 import { useLiveValue } from "../state/live-store";
 import { hearingProblem, PRIVACY_PAGE, saidByStatus } from "./hearing";
+import { Notice, NOTICE_TEXT, type NoticeWeight } from "./notice";
 
 export function useHearingProblem() {
   const sound = useLiveValue((view) => view.sound);
@@ -56,16 +57,19 @@ function UseAllSound({ attempt }: { attempt: Attempt }) {
 function Fixes({ problem, attempt }: { problem: Hearing; attempt: Attempt }) {
   const { speaker, state } = problem;
   const refused = state === "refused";
+  // Unheard, no question comes that the filled button would belong to.
+  const asked = useLiveValue(isAsked);
+  const lead = weightOf(problem) === "problem" && !asked ? "primary" : "soft";
   return (
     <div className="flex flex-wrap gap-1.5">
       {refused ? (
-        <OpenPrivacy page={PRIVACY_PAGE[speaker]} size="xs" variant="soft" />
+        <OpenPrivacy page={PRIVACY_PAGE[speaker]} size="xs" variant={lead} />
       ) : null}
       {/* Both have to be allowed first, and then it listens again by itself. */}
       {"both" in problem && problem.both ? null : (
         <Button
           size="xs"
-          variant="soft"
+          variant={refused ? "soft" : lead}
           onClick={() =>
             void attempt(() => window.nestor.liveAssistant.retrySound(speaker))
           }
@@ -82,6 +86,12 @@ function Fixes({ problem, attempt }: { problem: Hearing; attempt: Attempt }) {
   );
 }
 
+/** Not hearing the others is the worst there is; a silent call may be fine. */
+function weightOf({ speaker, state }: Hearing): NoticeWeight {
+  if (state === "silent") return "quiet";
+  return speaker === "them" ? "problem" : "warning";
+}
+
 /**
  * What the person can do so the call is heard. The status has the short form,
  * its dot the colour, and alone it says what passes by itself.
@@ -93,15 +103,13 @@ export function HearingNotice() {
   // Nothing is broken: the source may be wrong, or people are only reading.
   const unsure = problem.state === "silent";
   return (
-    <section
+    <Notice
+      weight={weightOf(problem)}
+      role={unsure ? "status" : "alert"}
       aria-label={unsure ? "Sound" : "Sound problem"}
       data-popup-area={unsure ? undefined : "sound-problem"}
-      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-foreground-soft popup-short:gap-y-1"
     >
-      <p
-        role={unsure ? "status" : "alert"}
-        className={cn("min-w-0 text-xs", unsure && "flex-1 basis-40")}
-      >
+      <p className={NOTICE_TEXT}>
         {unsure
           ? "Is the call’s sound on, and playing on this computer?"
           : problem.message}
@@ -112,6 +120,6 @@ export function HearingNotice() {
         <Fixes problem={problem} attempt={attempt} />
       )}
       <Problem text={failed} />
-    </section>
+    </Notice>
   );
 }

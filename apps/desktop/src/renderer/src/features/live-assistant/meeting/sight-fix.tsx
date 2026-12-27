@@ -3,6 +3,7 @@ import { useState } from "react";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { Button } from "@renderer/components/ui/button";
+import { NOTICE_TEXT } from "../readiness/notice";
 import { Problem, useAttempt } from "../shared/attempt";
 import { WindowList } from "./window-list";
 
@@ -85,16 +86,17 @@ export function SightFix({
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-soft",
-        brief && "popup-tight:contents",
+        "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs",
+        brief && "text-foreground-soft popup-tight:contents",
       )}
     >
       <p
         role="status"
         className={cn(
-          "min-w-0 flex-1 basis-40 text-xs",
           // Its own line above the buttons, unless broken sound needs the room.
-          brief && "popup-tight:basis-full popup-unheard:sr-only",
+          brief
+            ? "min-w-0 flex-1 basis-40 text-xs popup-tight:basis-full popup-unheard:sr-only"
+            : NOTICE_TEXT,
         )}
       >
         {message}
@@ -111,7 +113,8 @@ export function SightFix({
         <HintTip content={brief ? message : null}>
           <Button
             type="button"
-            size="xs"
+            // In a question it stands beside its Answer button.
+            size={brief ? "sm" : "xs"}
             variant="soft"
             pending={busy}
             onClick={act}

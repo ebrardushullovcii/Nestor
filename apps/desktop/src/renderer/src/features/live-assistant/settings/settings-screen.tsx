@@ -47,8 +47,6 @@ const sections = [
   label: string;
   Icon: LucideIcon;
 }[];
-/** These show a field to type in, which saves later than a switch. */
-const TYPED = new Set<LiveSettingsSection>(["model", "shortcuts"]);
 const groups = sections.map(({ value, label, Icon }) => ({
   value,
   label: (
@@ -137,7 +135,6 @@ export function SettingsScreen(props: SettingsProps) {
     "idle",
   );
   const latest = useRef(0);
-  const typed = TYPED.has(props.section);
   const save = async (patch: LiveAssistantSettingsPatch) => {
     const request = ++latest.current;
     setState("saving");
@@ -185,9 +182,7 @@ export function SettingsScreen(props: SettingsProps) {
         </div>
         <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-(--border) px-5 py-2 text-xs text-muted-foreground">
           <span>
-            {typed
-              ? "Text saves when you leave the field."
-              : "Changes save by themselves."}
+            Changes save by themselves. Text saves when you leave its field.
           </span>
           {status}
         </div>

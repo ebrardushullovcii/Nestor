@@ -3,7 +3,12 @@ import type { LiveSessionRecord } from "@nestor/contracts";
 import { useMemo } from "react";
 import { cn } from "@renderer/lib/cn";
 import { formatTime } from "@renderer/lib/format-date";
-import { hasInterviewer, heardLabel, theySaid } from "../chat/asked-by";
+import {
+  hasInterviewer,
+  heardLabel,
+  heardLine,
+  theySaid,
+} from "../chat/asked-by";
 import { CopyMessage } from "../chat/copy-message";
 import { HeardQuestion } from "../chat/heard-question";
 import { TurnCard } from "../chat/turn-card";
@@ -123,6 +128,7 @@ function ExchangeRow(props: {
           key={turn.id}
           review
           turn={turn}
+          line={heardLine(turn, entry.them) ?? entry.them[0]}
           asked={!!entry.them.length && turn.sentAs !== "edited"}
           interviewer={hasInterviewer(session)}
           saved={

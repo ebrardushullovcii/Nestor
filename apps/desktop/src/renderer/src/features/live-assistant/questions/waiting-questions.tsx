@@ -180,8 +180,8 @@ function MoreButton(props: {
     <HintTip content={tip}>
       <Button
         size="xs"
-        variant="ghost"
-        className="shrink-0"
+        variant="link"
+        className="shrink-0 px-1"
         aria-expanded={all}
         onClick={() => show(!all)}
       >

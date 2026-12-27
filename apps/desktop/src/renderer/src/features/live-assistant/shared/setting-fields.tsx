@@ -221,7 +221,8 @@ export function ChoiceSelect<T extends string>(props: Choice<T>) {
       <SelectTrigger aria-label={props.label} className="w-full">
         <SelectValue placeholder={props.placeholder} />
       </SelectTrigger>
-      <SelectContent position="popper" align="start">
+      {/* Longer names run on into the page, not past its edge. */}
+      <SelectContent position="popper" align="end" collisionPadding={8}>
         {props.options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}

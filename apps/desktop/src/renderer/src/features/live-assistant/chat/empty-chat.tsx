@@ -1,6 +1,11 @@
 import { CirclePlay } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { callStatus, hearsThem, pausedNote } from "../readiness/hearing";
+import {
+  callStatus,
+  hearsThem,
+  isDeaf,
+  pausedNote,
+} from "../readiness/hearing";
 import { canAnswer } from "../models/answer-route";
 import { Problem, useAttempt } from "../shared/attempt";
 import type { LiveViewState } from "../state/apply-live-event";
@@ -11,7 +16,7 @@ const STILL = " You can still type a question or add a screenshot.";
 function notHearing(view: LiveViewState) {
   const status = callStatus(view);
   if (status === "Paused") return pausedNote(view) + STILL;
-  return status === "Audio off" ? "Nestor isn’t listening." + STILL : null;
+  return isDeaf(status) ? "Nestor isn’t listening." + STILL : null;
 }
 const MIC_ONLY =
   "Only your microphone is on, so Nestor can’t hear their questions. You can type one.";

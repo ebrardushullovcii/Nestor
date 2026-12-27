@@ -90,21 +90,10 @@ function StoryEditor({
   return (
     <div className="grid gap-3">
       <ExampleFields example={editing} edit={write} autoFocus={returned} />
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          pending={busy}
-          disabled={!editing.title.trim() || !editing.body.trim()}
-          onClick={submit}
-        >
-          Save example
-        </Button>
-        <Button variant="ghost" size="sm" disabled={busy} onClick={cancel}>
-          Cancel
-        </Button>
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {editing.id ? (
           <DeleteButton
-            className="ml-auto"
+            className="mr-auto"
             disabled={busy}
             title="Remove this example?"
             description="This deletes it from your examples."
@@ -116,6 +105,17 @@ function StoryEditor({
             Remove
           </DeleteButton>
         ) : null}
+        <Button variant="soft" size="sm" disabled={busy} onClick={cancel}>
+          Cancel
+        </Button>
+        <Button
+          size="sm"
+          pending={busy}
+          disabled={!editing.title.trim() || !editing.body.trim()}
+          onClick={submit}
+        >
+          Save example
+        </Button>
       </div>
       <p role="status" className="empty:absolute">
         {message}
