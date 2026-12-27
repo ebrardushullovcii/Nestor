@@ -37,8 +37,8 @@ export function PassedQuestion({ question }: { question: LiveSuggestion }) {
     <div ref={cursorGoesOn} className="min-w-0" data-asked-by="passed">
       <div className="flex min-w-0 items-center gap-1">
         <HintTip content={text}>
-          <p className="flex min-w-0 flex-1 px-1 text-xs text-muted-foreground">
-            <OneLine text={`Not answered · “${added ? "… " + added : text}”`} />
+          <p className="flex min-w-0 flex-1 text-xs text-muted-foreground">
+            <OneLine text={`Not answered: “${added ? "… " + added : text}”`} />
           </p>
         </HintTip>
         <Button

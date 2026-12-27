@@ -27,9 +27,11 @@ const readingRoom = (item: Element) => askedHeight(item) + answerRoom();
 /**
  * Where the pane rests: the newest question at the top. Its message is made at
  * least as tall as the pane, so it can be there before the answer has any length.
- * That height is the pane's own in CSS (`100cqh`), never one measured before: a
+ * That height is the pane's own in CSS (`100%`), never one measured before: a
  * card that is gone for a moment makes the pane taller, and with too little
- * below, the browser would move it, which looks as if they had scrolled.
+ * below, the browser would move it, which looks as if they had scrolled. And
+ * not `100cqh`: Chromium can lay out a size container without its messages,
+ * and then the pane stays empty.
  */
 function restingPlace(pane: HTMLElement, id: string | undefined) {
   const item = id
@@ -262,10 +264,18 @@ export function useFollowNewest(
     };
     const observer = new ResizeObserver(sized);
     observer.observe(pane);
-    for (const child of pane.children) observer.observe(child);
+    const messages = pane.firstElementChild;
+    const watch = () => {
+      for (const message of messages?.children ?? []) observer.observe(message);
+    };
+    watch();
+    // A question that went by unanswered comes in without a newer one.
+    const added = new MutationObserver(watch);
+    if (messages) added.observe(messages, { childList: true });
     pane.addEventListener("scroll", moved, { passive: true });
     return () => {
       observer.disconnect();
+      added.disconnect();
       pane.removeEventListener("scroll", moved);
     };
   }, [list, id, settle]);

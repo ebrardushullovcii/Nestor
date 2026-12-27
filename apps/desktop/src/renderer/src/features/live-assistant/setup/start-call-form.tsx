@@ -88,10 +88,12 @@ function SetupPanel(props: FormProps & { call: Call; details: ReactNode }) {
   const { call, details, workspace } = props;
   if (workspace.nav.active)
     return details ? (
-      <div className="border-b border-(--border-subtle) p-4">{details}</div>
+      <div className="border-b border-(--border-subtle) p-4 pr-[calc(1rem-var(--lane,0px))]">
+        {details}
+      </div>
     ) : null;
   return (
-    <div className="grid shrink-0 items-start gap-3 border-b border-(--border-subtle) p-4 md:grid-cols-2">
+    <div className="grid shrink-0 items-start gap-3 border-b border-(--border-subtle) p-4 pr-[calc(1rem-var(--lane,0px))] md:grid-cols-2">
       {details}
       <div className={details ? "grid gap-3" : "contents"}>
         {props.visible !== false && !call.pending ? (
@@ -155,11 +157,15 @@ export function StartCallForm(props: FormProps) {
       <PrepBar {...props} setup={setup} showSetup={showSetup} />
       <div
         data-scroll-gutter="none"
-        className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
+        className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px] [container-type:scroll-state]"
       >
-        <div className="flex min-h-full min-w-0 flex-col min-[53rem]:h-full">
+        {/* The scrollbar takes its lane from the space at the end, so what is below ends where the buttons above do. */}
+        <div className="[@container_scroll-state(scrollable:y)]:[--lane:0.5rem] flex min-h-full min-w-0 flex-col min-[53rem]:h-full">
           {error ? (
-            <p role="alert" className="px-4 pt-3 text-sm text-destructive">
+            <p
+              role="alert"
+              className="pt-3 pr-[calc(1rem-var(--lane,0px))] pl-4 text-sm text-destructive"
+            >
               {error}{" "}
               {!call.error ? (
                 <Button variant="soft" size="sm" onClick={prep.retry}>

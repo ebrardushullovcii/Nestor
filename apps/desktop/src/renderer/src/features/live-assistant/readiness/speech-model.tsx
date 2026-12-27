@@ -3,6 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { Progress } from "@renderer/components/ui/progress";
 import { cn } from "@renderer/lib/utils";
+import { TextLink } from "@renderer/components/ui/text-link";
 import { Problem } from "../shared/attempt";
 import { useLiveValue } from "../state/live-store";
 
@@ -37,6 +38,8 @@ export function SpeechDownload({ lead = false }: { lead?: boolean }) {
         size="sm"
         type="button"
         variant={lead ? "primary" : "soft"}
+        // At the smallest popup its words just fit.
+        className="in-[.call-popup]:px-2"
         onClick={start}
       >
         {failure ? "Download again" : "Download speech model (542 MB)"}
@@ -59,9 +62,8 @@ export function LicenceWord() {
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
-        <Button type="button" size="xs" variant="link">
-          License
-        </Button>
+        {/* Taller than its word, without moving the line. */}
+        <TextLink className="py-1.5 text-xs">License</TextLink>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
@@ -88,7 +90,7 @@ export function SpeechModel({ ready }: { ready: boolean }) {
           <p className="text-(length:--text-small) text-muted-foreground">
             {ready
               ? "Installed"
-              : "Needed to hear calls. Downloaded once and checked before use."}
+              : "Needed to hear calls. Downloaded once and checked before use."}{" "}
             <LicenceWord />
           </p>
         </div>

@@ -85,12 +85,14 @@ function AnswerList(props: {
           // Their own question can come in above one on its way. What moves then is decided here.
           preserveScrollOnPrepend={false}
           // Lines leaving the pane fade instead of being sliced; over the sign below, whole ones end.
-          className="[container-type:size] data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--below,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--below,0px)))]"
+          className="data-fades:[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-top,0px),black_calc(100%-var(--below,0px)-var(--fade-bottom,0px)),transparent_calc(100%-var(--below,0px)))]"
         >
           <MessageScrollerContent
             // A log, but never read aloud on its own: the other side of the call could hear it.
             aria-live="off"
-            className="gap-6 py-2"
+            // As tall as the pane, and the messages run on below it: so a message can take
+            // the pane's height in %. The line after them is the space below the last one.
+            className="h-full gap-6 pt-2 after:-mt-6 after:h-2 after:shrink-0 after:content-['']"
           >
             {props.empty}
             {entries.map((entry) =>
@@ -100,7 +102,7 @@ function AnswerList(props: {
                   messageId={entry.turn.id}
                   className={
                     entry.turn === newest
-                      ? "min-h-[calc(100cqh+var(--rest,0px))] content-start"
+                      ? "min-h-[calc(100%+0.5rem+var(--rest,0px))] content-start"
                       : undefined
                   }
                 >

@@ -154,16 +154,21 @@ function ReviewHeader(props: {
     length(session),
   ];
   return (
-    <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
+    // The dot stands before the job, and is cut off where the job starts a line.
+    <header className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 overflow-clip [overflow-clip-margin:4px]">
       <p className="text-(length:--text-small) text-foreground-soft tabular-nums">
         {facts.filter(Boolean).join(" · ")}
-        {session.endedAt && session.job ? (
-          // Only while the job stands on the same line.
-          <span className="hidden @2xl/review:inline"> ·</span>
-        ) : null}
       </p>
       {session.endedAt ? (
-        <LinkCall titled session={session} linked={props.onLink} />
+        <div
+          className={cn(
+            "relative min-w-0",
+            session.job &&
+              "before:absolute before:top-0.5 before:-left-2 before:text-(length:--text-small) before:leading-5 before:text-foreground-soft before:content-['·']",
+          )}
+        >
+          <LinkCall titled session={session} linked={props.onLink} />
+        </div>
       ) : null}
     </header>
   );

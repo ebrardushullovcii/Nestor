@@ -44,6 +44,8 @@ export function ShortcutGuide(props: {
       }
     >
       <ShortcutList
+        // The dialog scrolls, so the keys end where its button does.
+        className="overflow-visible pr-0"
         groups={[
           {
             group: "Workspace",

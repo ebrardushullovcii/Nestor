@@ -51,7 +51,7 @@ export function SetupAudio({
   return (
     <SettingsSection title="Audio">
       {/* Below the line, so it meets the one of the card beside it. */}
-      <p className="pb-2 text-sm text-muted-foreground last:pb-0">
+      <p className="pb-3 text-sm text-muted-foreground last:pb-0">
         {ready
           ? "Nothing is heard until you start the call or run a test."
           : "Without the speech model you can still type questions."}

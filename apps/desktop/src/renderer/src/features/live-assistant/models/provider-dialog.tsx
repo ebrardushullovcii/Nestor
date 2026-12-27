@@ -50,7 +50,7 @@ export function ProviderDialog() {
         ready
           ? // The smallest popup gives the note's room to the list: they have a key.
             "[--scroll-edge-inset:0rem] [@media(max-height:460px)]:[&>:first-child_p]:hidden"
-          : "grid-rows-[auto_minmax(0,1fr)] pb-0 [--scroll-edge-inset:1.25rem] *:data-[slot=dialog-body]:pb-5",
+          : "pb-0 [--scroll-edge-inset:1.25rem] *:data-[slot=dialog-body]:pb-5",
       )}
     >
       <ProviderList />

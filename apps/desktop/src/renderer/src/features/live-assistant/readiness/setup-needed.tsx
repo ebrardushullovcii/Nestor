@@ -214,7 +214,7 @@ export function SetupNeeded(
         )}
         {next ? (
           // What went wrong stands above the button.
-          <div className="flex basis-full flex-wrap items-center gap-2 *:[[role=alert]]:order-first *:[[role=alert]]:basis-full">
+          <div className="flex basis-full flex-wrap items-center gap-x-3 gap-y-2 *:[[role=alert]]:order-first *:[[role=alert]]:basis-full">
             <StepButton
               {...props}
               step={next}

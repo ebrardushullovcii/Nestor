@@ -117,7 +117,7 @@ function StoryEditor({
           </DeleteButton>
         ) : null}
       </div>
-      <p role="status" className="empty:-mt-3">
+      <p role="status" className="empty:absolute">
         {message}
       </p>
     </div>
@@ -148,7 +148,7 @@ export function MyExamples(props: {
       >
         New example
       </Button>
-      <span role="status" className="text-xs empty:-mt-3">
+      <span role="status" className="text-xs empty:absolute">
         {message}
       </span>
       {stories.map((story) => (

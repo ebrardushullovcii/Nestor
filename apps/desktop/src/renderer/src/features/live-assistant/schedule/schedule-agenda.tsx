@@ -84,10 +84,7 @@ function InterviewRow({
           <span className="w-24 shrink-0 text-(length:--text-small) leading-5 text-foreground-soft">
             No date yet
           </span>
-        ) : (
-          // The names of a day stay in one line.
-          <span className="w-18 shrink-0" />
-        )}
+        ) : null}
         <ItemContent>
           <ItemTitle
             title={job.company + " · " + job.title}
@@ -97,7 +94,10 @@ function InterviewRow({
             {job.title}
           </ItemTitle>
           {detail ? (
-            <ItemDescription className="line-clamp-2 [overflow-wrap:anywhere]">
+            <ItemDescription
+              title={detail}
+              className="line-clamp-2 [overflow-wrap:anywhere]"
+            >
               {detail}
             </ItemDescription>
           ) : null}

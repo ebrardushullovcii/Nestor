@@ -22,7 +22,7 @@ function AddMissing({ parts }: { parts: (ReactElement | false)[] }) {
   if (!missing.length) return null;
   const last = missing.length - 1;
   return (
-    <span className="px-1 text-(length:--text-small) leading-5 text-foreground-soft">
+    <span className="text-(length:--text-small) leading-5 text-foreground-soft">
       Add{" "}
       {missing.map((part, i) => (
         <Fragment key={part.key}>

@@ -223,7 +223,11 @@ function Dialog({
         aria-labelledby={titleId}
         aria-modal={presence.exiting ? undefined : "true"}
         className={cn(
-          "surface-panel-shell grid w-full outline-none max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5 shadow-(--modal-shadow)",
+          "surface-panel-shell grid w-full outline-none max-h-[calc(100dvh-3rem)] gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5 shadow-(--modal-shadow)",
+          // Without a footer no row, and no gap above it.
+          shown.footer
+            ? "grid-rows-[auto_minmax(0,1fr)_auto]"
+            : "grid-rows-[auto_minmax(0,1fr)]",
           DIALOG_WIDTH_CLASS[size],
           className,
           GROUNDS[ground].panel,

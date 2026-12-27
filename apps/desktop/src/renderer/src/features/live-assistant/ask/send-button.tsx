@@ -27,10 +27,12 @@ const StopSign = (props: { above: boolean | undefined }) => (
   </>
 );
 
-const SENDS = [
-  shortcutHint("Send", "Enter"),
-  shortcutHint("New line", "Shift+Enter"),
-].join(", ");
+const SENDS = (
+  <>
+    <span className="block">{shortcutHint("Send", "Enter")}</span>
+    <span className="block">{shortcutHint("New line", "Shift+Enter")}</span>
+  </>
+);
 
 /** Send, and in its place Stop while an answer is written and nothing is typed. */
 export function SendButton(props: {

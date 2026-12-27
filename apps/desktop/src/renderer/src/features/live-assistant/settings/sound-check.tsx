@@ -69,7 +69,7 @@ export function SoundCheck(props: {
     cancel.current = sampleAudio(settings, speaker, show);
   }
   return (
-    <div className="grid gap-2 border-t border-(--surface-panel-border) py-4">
+    <div className="grid gap-2 border-t border-(--surface-panel-border) py-3 last:pb-0">
       <div className="flex flex-wrap items-center gap-2">
         {state && !state.done ? (
           <Button

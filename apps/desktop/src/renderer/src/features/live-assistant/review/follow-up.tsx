@@ -33,7 +33,7 @@ export function FollowUp(props: { record: LiveSessionRecord; ready: boolean }) {
       .catch(() => fail("Couldn’t save your changes. Copy them first."));
   }
   return (
-    <section aria-label="Follow-up email" className="grid gap-1">
+    <section aria-label="Follow-up email" className="grid gap-2">
       <div className="flex items-center justify-between gap-2">
         <h2 className={SIDE_TITLE}>Follow-up email</h2>
         {text ? <CopyMessage kind="reply" text={text} /> : null}

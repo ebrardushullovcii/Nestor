@@ -59,7 +59,7 @@ export function QuickSettings({
 }) {
   return (
     <div className="grid gap-6">
-      <Group title="When they ask">
+      <Group title="Answer mode">
         <QuestionMode mode={settings.questions.mode} />
       </Group>
       <Group title="Choose what Nestor uses">

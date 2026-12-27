@@ -19,9 +19,12 @@ import { cn } from "@renderer/lib/utils";
  * different floor. `maxHeight` is applied verbatim - including a value larger
  * than the viewport, which is the solver's business to prevent, not this
  * component's business to silently correct.
+ *
+ * It keeps no empty lane for a scrollbar (globals.css reserves one for other
+ * scrolling panes): a menu that fits would sit 8px off to the left in its box.
  */
 export const POPOVER_SURFACE_CLASS =
-  "fixed z-[70] overflow-y-auto overscroll-contain rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover text-popover-foreground shadow-(--select-shadow)";
+  "fixed z-[70] outline-none overflow-y-auto overscroll-contain [scrollbar-gutter:auto]! rounded-(--radius-panel) border border-(--surface-panel-border) bg-popover text-popover-foreground shadow-(--select-shadow)";
 
 export interface PopoverPlacement {
   readonly top: number;
