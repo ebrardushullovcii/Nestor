@@ -28,8 +28,8 @@ const eitherWay = (first: string, second: string, now: boolean) =>
 const listed = (view: View): readonly (readonly Listed[])[] => [
   [
     { actions: ["answer_now"], label: "Answer" },
-    { actions: ["screenshot_and_answer"], label: "Screenshot" },
-    { actions: ["add_screenshot"], label: "Add picture" },
+    { actions: ["screenshot_and_answer"], label: "Answer screen" },
+    { actions: ["add_screenshot"], label: "Screenshot" },
     { actions: ["toggle_typing"], label: "Type" },
     { actions: ["send_chat"], label: "Send" },
     { actions: ["scroll_up", "scroll_down"], label: "Scroll" },
