@@ -26,7 +26,6 @@ export {
   catchKeys,
   type CaughtKey,
   type KeyCatch,
-  type KeyCatchOptions,
   type KeyHelper,
 } from "./key-catcher";
-export { helperKey, macKey, windowsKey } from "./key-ids";
+export { helperKey } from "./key-ids";

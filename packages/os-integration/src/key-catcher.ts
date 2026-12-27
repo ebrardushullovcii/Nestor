@@ -32,7 +32,7 @@ export interface KeyHelper {
   readonly stop: () => void;
 }
 
-export interface KeyCatchOptions {
+interface KeyCatchOptions {
   /** Electron accelerators of Nestor's shortcuts: the helper catches them before any other app. */
   readonly shortcuts?: readonly string[];
   /** Keys are kept from every app from the start. */

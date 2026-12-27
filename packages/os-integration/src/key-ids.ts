@@ -141,7 +141,7 @@ function parse(accelerator: string, modifiers: Record<string, number>) {
 }
 
 /** "vk:modifiers" for the Windows helper: Alt 1, Shift 2, Control 4, Windows 8. */
-export function windowsKey(accelerator: string) {
+function windowsKey(accelerator: string) {
   const parsed = parse(accelerator, WINDOWS_MODIFIER);
   if (!parsed) return null;
   const { key, mods } = parsed;
@@ -155,7 +155,7 @@ export function windowsKey(accelerator: string) {
 }
 
 /** "keycode:modifiers" for the Mac helper: Option 1, Shift 2, Control 4, Command 8. */
-export function macKey(accelerator: string) {
+function macKey(accelerator: string) {
   const parsed = parse(accelerator, MAC_MODIFIER);
   if (!parsed) return null;
   const { key, mods } = parsed;
