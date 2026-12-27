@@ -76,6 +76,15 @@ export const LivePopupCommandSchema = z.union([
   z.strictObject({ cv: z.literal(true) }),
   /** Something is open in it that has to be readable, such as the opacity slider. */
   z.strictObject({ solid: z.boolean() }),
+  /** How big the shortcut bar's rows are, so its window is as big. Only the bar may ask. */
+  z.strictObject({
+    fit: z.strictObject({
+      width: z.number().int().min(40).max(480),
+      height: z.number().int().min(24).max(1200),
+    }),
+  }),
+  /** The pointer went down on the shortcut bar, moves it, or was let go. Main reads where it is. */
+  z.strictObject({ drag: z.enum(["start", "move", "end"]) }),
   /** `typing`: the chat box has the cursor, for keys from the meeting. */
   z.enum(["dim", "restore", "read", "typing"]),
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),

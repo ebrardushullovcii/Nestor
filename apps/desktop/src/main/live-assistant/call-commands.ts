@@ -13,12 +13,14 @@ import type { EventBroadcast } from "./windows/event-broadcast";
 import type { PopupWindow } from "./popup/popup-window";
 import { finishApplication } from "./transcription/application-audio";
 import { NothingShows } from "./hotkeys/typing-mode";
+import type { QuitPresses } from "./quit-call";
 
 interface CallActions {
   readonly ending: () => boolean;
   readonly core: LiveAssistant;
   readonly broadcast: EventBroadcast;
   readonly popup: PopupWindow;
+  readonly quit: Pick<QuitPresses, "press">;
   /** This computer was asked for a picture of the screen. */
   readonly asked?: () => void;
   readonly typing?: {
@@ -116,6 +118,14 @@ const ACTIONS: Record<
   ask_detail: ask(ASKED.ask_detail),
   ask_code: ask(ASKED.ask_code),
   ask_simpler: ask(ASKED.ask_simpler),
+  toggle_shortcuts: ({ core, popup }) => {
+    if (!core.getState().session || popup.hidden()) return;
+    const shortcutBar = popup.toggleShortcuts();
+    core.updateSettings({ popup: { shortcutBar } });
+  },
+  quit_app: ({ core, quit }) => {
+    if (core.getState().session) quit.press();
+  },
 };
 
 const WORST_FIRST: readonly LiveSoundState[] = [
@@ -154,6 +164,7 @@ export function runningCall(
     paused: session.status === "paused",
     sound: soundOf(core.getState()),
     popupShown: popup.visible(),
+    stealth: popup.stealth(),
     togglePopup: () => run(popup.hidden() ? "toggle_layer" : "toggle_popup"),
     togglePause: () => run("toggle_pause"),
     end: () => void end(session.id, true).catch(() => undefined),
@@ -161,14 +172,16 @@ export function runningCall(
 }
 
 /**
- * What still works while a call ends: how its windows are seen, and typing,
- * so that its shortcut always stops it; the call's end stops it anyway.
+ * What still works while a call ends: how its windows are seen, quitting, and
+ * typing, so that its shortcut always stops it; the call's end stops it anyway.
  */
 const WHILE_ENDING = new Set<LiveHotkeyAction>([
   "toggle_popup",
   "toggle_layer",
   "toggle_stealth",
   "toggle_typing",
+  "toggle_shortcuts",
+  "quit_app",
 ]);
 
 export async function runAction(

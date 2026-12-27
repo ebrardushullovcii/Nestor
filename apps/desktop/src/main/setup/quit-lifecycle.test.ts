@@ -211,7 +211,7 @@ describe("createQuitLifecycleController", () => {
     let answer = false;
     const confirmEnd = vi.fn(() => Promise.resolve(answer));
     const { controller, deps, deferredBackgroundInit } = createHarness({
-      call: { running: () => true, confirmEnd },
+      call: { running: () => true, confirmEnd, end: () => Promise.resolve() },
     });
     const event = () => ({ preventDefault: vi.fn() });
 
@@ -230,8 +230,50 @@ describe("createQuitLifecycleController", () => {
     controller.handleBeforeQuit(event());
     await vi.waitFor(() => expect(deps.requestQuit).toHaveBeenCalledTimes(1));
     controller.handleBeforeQuit(event());
+    await vi.waitFor(() => expect(deps.requestQuit).toHaveBeenCalledTimes(2));
+    controller.handleBeforeQuit(event());
     await vi.waitFor(() => expect(controller.quitting()).toBe(true));
     expect(confirmEnd).toHaveBeenCalledTimes(2);
+    controller.disposeTimersForTests();
+  });
+
+  it("saves the call before the shutdown, and not when an edit keeps Nestor open", async () => {
+    let running = true;
+    const end = vi.fn(() => {
+      running = false;
+      return Promise.reject(new Error("It could not be saved."));
+    });
+    const { controller, deps, deferredBackgroundInit, closeGuard } =
+      createHarness({
+        call: {
+          running: () => running,
+          confirmEnd: () => Promise.resolve(true),
+          end,
+        },
+      });
+    const quit = () => controller.handleBeforeQuit({ preventDefault: vi.fn() });
+    closeGuard.needsQuitConfirmation.mockReturnValue(true);
+    closeGuard.confirmQuit.mockResolvedValue(false);
+
+    quit();
+    await vi.waitFor(() => expect(deps.requestQuit).toHaveBeenCalledTimes(1));
+    quit();
+    await vi.waitFor(() =>
+      expect(deferredBackgroundInit.releaseQuitLatch).toHaveBeenCalledTimes(1),
+    );
+    expect(end).not.toHaveBeenCalled();
+
+    // Confirmed in the popup: neither question comes.
+    closeGuard.confirmQuit.mockClear();
+    controller.approveQuit();
+    quit();
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(deps.runAsyncShutdown).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(deps.requestQuit).toHaveBeenCalledTimes(2));
+    quit();
+    await vi.waitFor(() => expect(controller.quitting()).toBe(true));
+    expect(closeGuard.confirmQuit).not.toHaveBeenCalled();
+    expect(deps.runAsyncShutdown).toHaveBeenCalledTimes(1);
     controller.disposeTimersForTests();
   });
 });

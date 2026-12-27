@@ -53,6 +53,10 @@ export class PopupToolbar {
     const window = this.collapsed ? this.controls : this.chat();
     return window?.isDestroyed() ? null : window;
   }
+  /** The controls, while they are a window of their own. */
+  strip() {
+    return this.controls;
+  }
   private publish(panel?: "settings" | "end" | "notes") {
     const live = this.chat();
     if (!live) return;
@@ -102,7 +106,9 @@ export class PopupToolbar {
     this.settings.close();
     this.dock();
   }
-  closeSettings() {
+  /** The popup is about to be hidden: only itself comes back. */
+  putBack() {
+    this.restore();
     this.settings.close();
   }
   restore() {

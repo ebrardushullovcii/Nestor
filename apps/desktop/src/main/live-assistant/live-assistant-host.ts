@@ -13,6 +13,11 @@ import { stealthCall } from "./windows/stealth-call";
 import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
 import { followCore, followMeeting, type HostParts } from "./follow-core";
 import { runAction, runningCall, runShortcut } from "./call-commands";
+import {
+  createQuitPresses,
+  endCallToQuit,
+  type QuitPresses,
+} from "./quit-call";
 import { createAudioTest } from "./transcription/test-audio";
 import { buildAnswerRoute } from "./models/answer-route";
 import { onAiProviderKeysChange } from "../services/ai-provider-control";
@@ -58,6 +63,7 @@ export interface LiveAssistantHost {
   readonly popup: PopupWindow;
   readonly typing: ReturnType<typeof createTypingMode>;
   readonly endSession: (sessionId: string, closePins: boolean) => Promise<void>;
+  readonly quit: QuitPresses;
   /** End was pressed and the last words are being written down. */
   readonly ending: () => boolean;
   readonly speechDownload: SpeechDownload;
@@ -72,6 +78,7 @@ export interface LiveAssistantHost {
 
 let host: (LiveAssistantHost & HostParts) | null = null;
 let callChanged: () => void = () => undefined;
+let quitting: Parameters<typeof onLiveAssistantQuit>[0] | undefined;
 
 function openCore(
   meeting: MeetingWindow,
@@ -112,6 +119,9 @@ function followStealth(
   stealthCall(!!session && settings.popup.stealth, windows);
 }
 
+const GAVE_UP =
+  "The popup stopped working and was closed. Show popup opens it again.";
+
 /** Reads the call's sound. A model that can't be opened is checked. */
 const speechRoute =
   (dir: string, folder: string): LiveRouteFactories["transcription"] =>
@@ -141,14 +151,12 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   const popup = createPopupWindow({
     currentDir,
     settings: popupSettings,
-    onBounds: (bounds) => core.updateSettings({ popup: { bounds } }),
+    keepPlace: (place) => core.updateSettings({ popup: place }),
     onChanged: (now) => broadcast.send({ type: "popup", ...now }),
-    gaveUp: () =>
-      tell(
-        "The popup stopped working and was closed. Show popup opens it again.",
-      ),
+    gaveUp: () => tell(GAVE_UP),
     openWorkspace,
   });
+  const quit = createQuitPresses({ core, popup, broadcast }, () => quitting);
   const hotkeys = createSessionHotkeys((action) => void run(action), tell);
   const typing = createTypingMode(popup, tell, hotkeys.keys);
   const parts: HostParts = {
@@ -162,6 +170,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     ...parts,
     asked: () => host?.access.asked(),
     typing,
+    quit,
     ...followCore(parts, (ending) => {
       broadcast.send({ type: "ending", ending });
       callChanged();
@@ -204,6 +213,21 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
 /** Runs whenever a call starts, pauses, resumes, ends, or stops being heard. */
 export function onLiveAssistantCall(listener: () => void): void {
   callChanged = listener;
+}
+
+/** What quitting from the popup needs from the rest of Nestor. */
+export function onLiveAssistantQuit(nestor: {
+  /** Job Finder has edits that quitting would lose. */
+  unsaved: () => boolean;
+  /** Quits without a question. */
+  quit: () => void;
+}): void {
+  quitting = nestor;
+}
+
+/** Saves the running call before Nestor quits. */
+export async function endLiveAssistantCallToQuit(): Promise<void> {
+  if (host) await endCallToQuit(host);
 }
 
 /** Typing ends with the call, before its shortcuts go. */

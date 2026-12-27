@@ -100,6 +100,8 @@ export function createPopupLayer(settings: Settings) {
         | { toolbar: string }
         | { settings: string }
         | { cv: true }
+        | { fit: object }
+        | { drag: string }
       >,
     ) {
       const window = windows.get(sender);

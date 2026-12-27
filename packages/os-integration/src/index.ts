@@ -12,6 +12,7 @@ export {
 } from "./call-audio";
 export { createParakeetDecoder } from "./parakeet";
 export {
+  appBehindToFront,
   meetingWindows,
   MeetingUnavailable,
   meetingImage,

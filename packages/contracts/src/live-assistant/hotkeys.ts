@@ -19,6 +19,8 @@ export const LiveHotkeyActionSchema = z.enum([
   "ask_detail",
   "ask_code",
   "ask_simpler",
+  "toggle_shortcuts",
+  "quit_app",
 ]);
 export type LiveHotkeyAction = z.infer<typeof LiveHotkeyActionSchema>;
 
@@ -43,6 +45,9 @@ export const LiveHotkeySettingsSchema = z.object({
   ask_detail: AcceleratorSchema.default("Alt+Shift+2"),
   ask_code: AcceleratorSchema.default("Alt+Shift+3"),
   ask_simpler: AcceleratorSchema.default("Alt+Shift+4"),
+  // Last, so a key someone already gave another action stays with that one.
+  toggle_shortcuts: AcceleratorSchema.default("Alt+Shift+L"),
+  quit_app: AcceleratorSchema.default("Alt+Shift+E"),
 });
 
 export type LiveChatKey = "send" | "up" | "down";

@@ -39,10 +39,11 @@ function backForNews(popup: PopupWindow) {
 
 function callBegan(
   popup: PopupWindow,
-  { showOnStart }: LiveAssistantSettings["popup"],
+  { showOnStart, shortcutBar }: LiveAssistantSettings["popup"],
 ) {
   hideChanges();
   if (showOnStart) popup.show();
+  if (shortcutBar) popup.showShortcuts();
 }
 
 /** The meeting follows the call and its settings; the core and every window hear about the meeting. */

@@ -116,9 +116,12 @@ export function shortcutKeys(
 
 const mac = () => desktopPlatform() === "darwin";
 
-/** As the system writes it: “⌥⇧A” on a Mac, “Alt+Shift+A” elsewhere. */
-export const shortcutText = (combo: string) =>
-  shortcutKeys(combo).join(mac() ? "" : "+");
+/** Keys as the system writes them together: “⌥⇧” on a Mac, “Alt+Shift” elsewhere. */
+export const keysText = (keys: readonly string[]) =>
+  keys.join(mac() ? "" : "+");
+
+/** “⌥⇧A” on a Mac, “Alt+Shift+A” elsewhere. */
+export const shortcutText = (combo: string) => keysText(shortcutKeys(combo));
 
 /** In letters too, because a Mac keyboard can’t type its symbols. */
 export const shortcutExample = () =>
@@ -152,6 +155,8 @@ export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
   ask_detail: "Ask: more detail",
   ask_code: "Ask: write the code",
   ask_simpler: "Ask: explain it simpler",
+  toggle_shortcuts: "Show or hide the shortcut bar",
+  quit_app: "Quit Nestor (press it twice)",
 };
 
 export function activeShortcut(

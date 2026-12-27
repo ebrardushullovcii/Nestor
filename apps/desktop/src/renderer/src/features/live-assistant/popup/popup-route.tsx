@@ -21,6 +21,8 @@ import { AnswerChat } from "../chat/answer-chat";
 import { keepCursor } from "../ask/cursor";
 import { PopupHeader } from "./popup-header";
 import { PopupToolbar } from "./popup-toolbar";
+import { QuitNote } from "./quit-note";
+import { ShortcutBar } from "./shortcut-bar";
 import { popupCommand, watchPopupProblem } from "./popup-view";
 import { SettingsPanel } from "./settings-panel";
 import { usePopupView } from "./use-popup-view";
@@ -92,6 +94,7 @@ function CallPane(props: {
           {ENDING_NOTE}
         </LoadingNote>
       ) : null}
+      <QuitNote stealth={props.appearance === "stealth"} />
       <CallProblem notice={notice} />
       {notes ? <JobNotes session={session} close={close} /> : null}
       {/* Kept mounted, so a typed question and the reading place survive. */}
@@ -167,6 +170,8 @@ function LivePopup({
 export function PopupRoute() {
   const session = useLiveValue((view) => view.session);
   const appearance = usePopupView();
+  if (location.hash.endsWith("/shortcuts"))
+    return session ? <ShortcutBar /> : null;
   return session ? (
     <LivePopup key={session.id} session={session} appearance={appearance} />
   ) : null;

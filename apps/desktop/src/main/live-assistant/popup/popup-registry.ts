@@ -13,6 +13,8 @@ type PopupSettings = LiveAssistantSettings["popup"];
 interface Entry {
   window: BrowserWindow;
   pinned: boolean;
+  /** Seen also while the popup is hidden, until everything is. */
+  stays: boolean;
   ready: boolean;
   suppressed?: boolean;
 }
@@ -34,9 +36,9 @@ export function createRegistry(deps: RegistryOptions) {
   let hidden = false;
   let wanted = false;
 
-  function sync({ window, pinned, ready, suppressed }: Entry) {
+  function sync({ window, pinned, stays, ready, suppressed }: Entry) {
     if (!ready || window.isDestroyed()) return;
-    const show = !suppressed && !hidden && (pinned || wanted);
+    const show = !suppressed && !hidden && (stays || wanted);
     if (show === window.isVisible()) return;
     if (!pinned) setRendererHidden(window.webContents, !show);
     if (show) {
@@ -53,7 +55,8 @@ export function createRegistry(deps: RegistryOptions) {
       chosen,
     });
     const id = window.webContents.id;
-    const entry = { window, pinned, ready: false };
+    const stays = pinned || kind === "shortcuts";
+    const entry = { window, pinned, stays, ready: false };
     entries.set(id, entry);
     layer.track(window, kind === "settings");
     window.once("closed", () => {

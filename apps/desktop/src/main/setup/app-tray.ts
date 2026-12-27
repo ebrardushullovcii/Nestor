@@ -15,6 +15,7 @@ export interface TrayCall {
   readonly paused: boolean;
   readonly sound: "heard" | LiveSoundState;
   readonly popupShown: boolean;
+  readonly stealth: boolean;
   togglePopup(): void;
   togglePause(): void;
   end(): void;
@@ -67,6 +68,9 @@ function callItems(call: TrayCall | null): MenuItemConstructorOptions[] {
 export function createAppTray(nestor: {
   open: () => void;
   call: () => TrayCall | null;
+  /** Quitting now would lose unsaved edits without asking. */
+  loses: () => boolean;
+  quit: () => void;
 }): { update: () => void; remove: () => void } | null {
   const icons = resolveBrandIconPaths(app.getAppPath());
   if (!icons) return null;
@@ -88,7 +92,12 @@ export function createAppTray(nestor: {
       { type: "separator" },
       ...callItems(nestor.call()),
       { type: "separator" },
-      { label: "Quit Nestor", click: () => app.quit() },
+      {
+        label: nestor.loses()
+          ? "Quit Nestor and lose unsaved edits"
+          : "Quit Nestor",
+        click: nestor.quit,
+      },
     ]);
   const update = () => {
     const call = nestor.call();

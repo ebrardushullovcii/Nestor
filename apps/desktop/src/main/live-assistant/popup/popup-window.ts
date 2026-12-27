@@ -10,9 +10,10 @@ import {
 import type { BrowserWindow, Rectangle, WebContents } from "electron";
 import { createRegistry } from "./popup-registry";
 import { createPinWindows } from "./pin-windows";
-import { liveBounds, pinBounds } from "./popup-place";
+import { clearOfBar, liveBounds, pinBounds } from "./popup-place";
 import { PopupToolbar } from "./popup-toolbar";
 import { rememberBounds } from "./popup-native";
+import { createShortcutBar } from "./shortcut-bar";
 import { plainFailure } from "@nestor/live-assistant";
 
 type PopupSettings = LiveAssistantSettings["popup"];
@@ -36,6 +37,10 @@ export interface PopupWindow {
    */
   readonly tellChat: (event: LiveAssistantEvent, reveal?: boolean) => void;
   readonly toggle: () => void;
+  /** The bar with the call's shortcuts, whether or not the popup shows. */
+  readonly showShortcuts: () => void;
+  /** Whether it is there now. */
+  readonly toggleShortcuts: () => boolean;
   /** Nothing takes a click, and nothing comes into view by itself. */
   readonly stealth: () => boolean;
   readonly apply: (settings: PopupSettings) => void;
@@ -43,7 +48,11 @@ export interface PopupWindow {
   readonly readPins: (sender: number) => LivePinGroup | null;
   readonly hidden: () => boolean;
   readonly setHidden: (hidden: boolean) => void;
-  readonly command: (sender: number, command: LivePopupCommand) => void;
+  /** Done once the app behind is in front again, where a press took it from there. */
+  readonly command: (
+    sender: number,
+    command: LivePopupCommand,
+  ) => void | Promise<void>;
   readonly endCall: (closePins?: boolean) => void;
   readonly close: () => void;
 }
@@ -51,7 +60,10 @@ export interface PopupWindow {
 interface PopupDeps {
   readonly currentDir: string;
   readonly settings: PopupSettings;
-  readonly onBounds: (bounds: Rectangle) => void;
+  /** Where the person put the popup or the shortcut bar. */
+  readonly keepPlace: (
+    place: Partial<Pick<PopupSettings, "bounds" | "shortcutBarBounds">>,
+  ) => void;
   readonly onChanged: (now: Windows) => void;
   /** The popup or a pinned note kept crashing and is closed now. */
   readonly gaveUp: () => void;
@@ -63,23 +75,27 @@ function popupCommands(
   { entries, layer }: Registry,
   {
     toolbar,
+    bar,
     openWorkspace,
-  }: { toolbar: PopupToolbar } & Pick<PopupDeps, "openWorkspace">,
+  }: {
+    toolbar: PopupToolbar;
+    bar: ReturnType<typeof createShortcutBar>;
+  } & Pick<PopupDeps, "openWorkspace">,
   pins: ReturnType<typeof createPinWindows>,
 ) {
   return (sender: number, command: LivePopupCommand) => {
-    if (
-      typeof command === "object" &&
-      ("settings" in command || "cv" in command)
-    )
+    if (typeof command === "string") {
+      if (command === "read") toolbar.read(sender);
+      if (command === "restore" && entries.has(sender)) toolbar.restore();
+      return layer.command(sender, command);
+    }
+    if ("settings" in command || "cv" in command)
       return toolbar.owns(sender) ? openWorkspace(command) : undefined;
-    if (typeof command === "object" && "toolbar" in command)
-      return toolbar.command(sender, command.toolbar);
-    if (command === "read") toolbar.read(sender);
-    if (command === "restore" && entries.has(sender)) toolbar.restore();
-    if (typeof command === "object" && "pinId" in command)
-      pins.command(sender, command);
-    else layer.command(sender, command);
+    if ("toolbar" in command) return toolbar.command(sender, command.toolbar);
+    if ("fit" in command) return bar.fit(sender, command.fit);
+    if ("drag" in command) return bar.drag(sender, command.drag);
+    if ("pinId" in command) return pins.command(sender, command);
+    layer.command(sender, command);
   };
 }
 
@@ -108,18 +124,45 @@ function closeWindows({ entries }: Registry, closePins: boolean) {
   }
 }
 
+const pinsIn = ({ entries }: Registry) =>
+  [...entries.values()].filter((entry) => entry.pinned);
+
 const openChat = ({ open }: Registry, saved: Rectangle | null) =>
   open(liveBounds(saved), "chat", saved ?? undefined);
 
 const pinsBeside = (
   registry: Registry,
-  popup: () => { live: BrowserWindow | null; saved: Rectangle | null },
+  popup: () => {
+    live: BrowserWindow | null;
+    settings: PopupSettings;
+    bar: ReturnType<typeof createShortcutBar>;
+  },
 ) =>
   createPinWindows((grouped) => {
-    const { live, saved } = popup();
-    const pinned = registry.entries.size - Number(!!live);
-    const beside = live?.getBounds() ?? liveBounds(saved);
-    return registry.open(pinBounds(beside, pinned, grouped), "pinned");
+    const { live, settings, bar } = popup();
+    const pinned = pinsIn(registry).length;
+    const beside = live?.getBounds() ?? liveBounds(settings.bounds);
+    const free = clearOfBar(pinBounds(beside, pinned, grouped), bar.bounds());
+    return registry.open(free, "pinned");
+  });
+
+const barBeside = (
+  registry: Registry,
+  { keepPlace }: PopupDeps,
+  popup: () => {
+    live: BrowserWindow | null;
+    settings: PopupSettings;
+    toolbar: PopupToolbar;
+  },
+) =>
+  createShortcutBar(registry, () => {
+    const { live, settings, toolbar } = popup();
+    return {
+      saved: settings.shortcutBarBounds,
+      onBounds: (shortcutBarBounds) => keepPlace({ shortcutBarBounds }),
+      popup: live?.getBounds() ?? liveBounds(settings.bounds),
+      strip: toolbar.strip()?.getBounds(),
+    };
   });
 
 /**
@@ -152,20 +195,22 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   let live: BrowserWindow | null = null;
   const visible = () => !!toolbar.window()?.isVisible();
-  const pinned = () =>
-    [...registry.entries.values()].some((entry) => entry.pinned);
+  const pinned = () => pinsIn(registry).length > 0;
   const changed = tellChanges(deps.onChanged, visible, pinned);
   const registry = createRegistry({ ...deps, changed });
   const toolbar = new PopupToolbar(registry, () => live);
   let flushBounds: (() => void) | undefined;
-  const pins = pinsBeside(registry, () => ({ live, saved: settings.bounds }));
+  const bar = barBeside(registry, deps, () => ({ live, settings, toolbar }));
+  const pins = pinsBeside(registry, () => ({ live, settings, bar }));
   const stealth = () => registry.layer.stealth();
   // A shortcut needs a chat box even when hidden: it shows only if wanted.
   const show = () => (registry.want(true), open());
   function open() {
     if (live) return;
     const window = (live = openChat(registry, settings.bounds));
-    flushBounds = rememberBounds(window, deps.onBounds);
+    flushBounds = rememberBounds(window, (bounds) =>
+      deps.keepPlace({ bounds }),
+    );
     window.once("closed", () => {
       if (live !== window) return;
       live = null;
@@ -196,18 +241,15 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     toggle() {
       if (registry.hidden()) return;
       if (registry.wanted()) {
-        toolbar.restore();
-        toolbar.closeSettings();
+        toolbar.putBack();
         registry.want(false);
       } else show();
     },
-    command: popupCommands(registry, { ...deps, toolbar }, pins),
+    ...bar.commands,
+    command: popupCommands(registry, { ...deps, toolbar, bar }, pins),
     hidden: registry.hidden,
     setHidden(hidden) {
-      if (hidden) {
-        toolbar.restore();
-        toolbar.closeSettings();
-      }
+      if (hidden) toolbar.putBack();
       registry.setHidden(hidden);
     },
     pin: (snapshot) => pins.add(snapshot),
@@ -219,6 +261,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     endCall(closePins = true) {
       registry.want(false);
       flushBounds?.();
+      bar.close();
       closeWindows(registry, closePins);
       registry.setHidden(false);
     },

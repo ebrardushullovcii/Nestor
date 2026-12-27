@@ -69,7 +69,9 @@ function helper(file, args) {
   const allowed =
     name === "call-audio"
       ? callSound
-      : name !== "meeting-window" || screen || args?.[0] === "shortcuts";
+      : name !== "meeting-window" ||
+        screen ||
+        ["shortcuts", "behind"].includes(args?.[0]);
   return allowed ? file : path.join(standIns, base);
 }
 for (const name of ["spawn", "execFile", "spawnSync", "execFileSync"]) {

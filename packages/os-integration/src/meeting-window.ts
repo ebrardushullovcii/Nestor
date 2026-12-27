@@ -58,6 +58,7 @@ const limits = {
   list: 8000,
   passive: 8000,
   shortcuts: 8000,
+  behind: 3000,
 };
 
 function invoke(
@@ -92,6 +93,10 @@ function invoke(
     child.stdin?.end(target ? JSON.stringify(target) + "\n" : "");
   });
 }
+
+/** macOS only: Nestor steps back from the front, and its windows stay as they are. */
+export const appBehindToFront = async (binary: string) =>
+  void (await invoke(binary, "behind"));
 
 function isTarget(value: unknown): value is MeetingTarget {
   return (

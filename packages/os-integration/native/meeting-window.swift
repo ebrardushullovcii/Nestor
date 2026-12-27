@@ -232,6 +232,24 @@ private func capture(_ target: Target) async throws {
     write(image)
 }
 
+/// A click on any of Nestor's windows makes it the front app, also on one that
+/// can't have the keyboard. The app with the window in front of all others is in
+/// front again. The click is told to Nestor a moment before it is in front.
+private func appBehindToFront() {
+    let end = Date().addingTimeInterval(0.3)
+    while NSWorkspace.shared.frontmostApplication?.processIdentifier != getppid() {
+        guard Date() < end else { return }
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+    let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
+    for item in shown where item[kCGWindowLayer as String] as? Int == 0 {
+        guard let pid = item[kCGWindowOwnerPID as String] as? Int32, pid != getppid(),
+              let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular else { continue }
+        app.activate(options: [])
+        return
+    }
+}
+
 private func write(_ image: CGImage) {
     guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor:0.85])
     else { exit(2) }
@@ -306,6 +324,7 @@ struct MeetingWindow {
                 try output(CGPreflightScreenCaptureAccess() ? windows() : [])
                 return
             }
+            if args[1] == "behind" { return appBehindToFront() }
             if args[1] == "list" {
                 if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() { throw Unavailable.permission }
                 try output(windows())

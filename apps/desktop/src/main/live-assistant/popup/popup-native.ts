@@ -4,9 +4,14 @@ import path from "node:path";
 import { hideFromShare } from "../windows/window-protection";
 import { chosenFor, openedAt } from "./popup-place";
 
-export type PopupKind = "chat" | "toolbar" | "settings" | "pinned";
+export type PopupKind =
+  | "chat"
+  | "toolbar"
+  | "settings"
+  | "shortcuts"
+  | "pinned";
 
-/** What tells the four popup windows apart. */
+/** What tells the popup windows apart. */
 const KINDS: Record<
   PopupKind,
   { title: string; route: string; page: "pin" | "popup"; minimum: Size }
@@ -29,6 +34,12 @@ const KINDS: Record<
     page: "popup",
     minimum: { width: 280, height: 240 },
   },
+  shortcuts: {
+    title: "Call shortcuts",
+    route: "/shortcuts",
+    page: "popup",
+    minimum: { width: 40, height: 24 },
+  },
   pinned: {
     title: "Pinned reference",
     route: "/pinned",
@@ -37,6 +48,9 @@ const KINDS: Record<
   },
 };
 const sizedByHand = (kind: PopupKind) => kind === "chat" || kind === "pinned";
+/** What only they show. The controls and the settings are in the popup too. */
+const isOnlyPlace = (kind: PopupKind) =>
+  sizedByHand(kind) || kind === "shortcuts";
 
 function load(
   window: BrowserWindow,
@@ -78,7 +92,7 @@ export function keepPage(
     if (window.isDestroyed()) return;
     const again = Date.now() - failedAt < FAILED_AGAIN_MS;
     failedAt = Date.now();
-    if (sizedByHand(kind) && !again) return show();
+    if (isOnlyPlace(kind) && !again) return show();
     window.destroy();
     if (again) gaveUp();
   }
@@ -96,6 +110,18 @@ export function keepPage(
  */
 const EDGE =
   process.platform === "win32" ? { transparent: true, thickFrame: false } : {};
+
+/**
+ * It never has the keyboard. Also without its frame a Mac's window keeps an
+ * unseen title bar, and a press there brings Nestor's main window to the front.
+ * Without round corners it has none, so its page draws them.
+ */
+const ONLY_LOOKED_AT = {
+  focusable: false,
+  acceptFirstMouse: true,
+  roundedCorners: false,
+  transparent: true,
+};
 
 /**
  * On macOS popups are panels: a normal window stays on its own desktop and
@@ -118,6 +144,7 @@ export function createWindow(
     show: false,
     frame: false,
     resizable: sizedByHand(kind),
+    ...(kind === "shortcuts" ? ONLY_LOOKED_AT : {}),
     fullscreenable: false,
     maximizable: false,
     skipTaskbar: true,

@@ -163,6 +163,10 @@ const PopupSettingsSchema = z.object({
   /** Clicks, the mouse and focus go through every Nestor window. Kept for the next call. */
   stealth: z.boolean().default(false),
   bounds: BoundsSchema.nullable().default(null),
+  /** The bar with the call's shortcuts is on screen. Kept for the next call. */
+  shortcutBar: z.boolean().default(false),
+  /** Where the person dragged it. Null: beside the popup. */
+  shortcutBarBounds: BoundsSchema.nullable().default(null),
 });
 
 /**
