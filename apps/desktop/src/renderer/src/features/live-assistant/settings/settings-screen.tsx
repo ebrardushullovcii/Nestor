@@ -115,7 +115,7 @@ function SettingsGroup({
           detail={
             "They work during calls. Type one, like " +
             shortcutExample() +
-            ", or clear a field to turn it off."
+            " or F8, or clear a field to turn it off."
           }
         >
           <HotkeySettings
