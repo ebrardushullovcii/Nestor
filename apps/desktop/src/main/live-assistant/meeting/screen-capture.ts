@@ -145,22 +145,30 @@ function captureScreen(popup: Popup): Promise<LiveImageInput> {
   });
 }
 
-let taking: Promise<boolean> = Promise.resolve(true);
+const TAKEN = Promise.resolve(true);
+/** Who sends this soon after a picture failed hasn't seen yet that it did. */
+const UNSEEN_MS = 1_000;
+let onTheWay = TAKEN;
+let taking = TAKEN;
 /** Once no picture is on its way to the chat box: whether the last one got there. */
 export const pictureTaken = () => taking;
 
 /** A picture into the chat box that `tell` reaches, not sent yet. More can follow. */
-export function screenshotToChat(
+export async function screenshotToChat(
   ...into: Parameters<typeof takeToChat>
 ): Promise<void> {
-  const before = taking;
-  const mine = takeToChat(...into);
-  const all = Promise.all([before, mine]).then((went) => went.every(Boolean));
-  taking = all;
-  // A failure holds back only what was sent while it was on its way.
-  return all.then(() => {
-    if (taking === all) taking = Promise.resolve(true);
-  });
+  const all = Promise.all([onTheWay, takeToChat(...into)]).then((went) =>
+    went.every(Boolean),
+  );
+  onTheWay = taking = all;
+  // A failure holds back only what was sent before it could be seen.
+  const over = () => {
+    if (taking === all) taking = TAKEN;
+  };
+  const went = await all;
+  if (onTheWay === all) onTheWay = TAKEN;
+  if (went) over();
+  else setTimeout(over, UNSEEN_MS);
 }
 
 async function takeToChat(
