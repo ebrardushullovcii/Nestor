@@ -348,13 +348,15 @@ namespace Nestor.KeyCatcher
             }
             else if (message == WM_APP + 1 && held.Count == 0) Environment.Exit(0);
             // Windows drops a hook that once answered too slowly, without a word.
-            // A new one goes in first, so no key passes in between.
-            else if (message == WM_TIMER && held.Count == 0 && !stopping)
+            // Don't wait for a release the old hook may have missed. Both hooks
+            // share held: a suppressed press needn't show in GetAsyncKeyState.
+            // Finish still gives a missing release at most 30 seconds.
+            else if (message == WM_TIMER && !stopping)
             {
                 var fresh = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
                 if (fresh != IntPtr.Zero)
                 {
-                    UnhookWindowsHookEx(hook);
+                    if (!UnhookWindowsHookEx(hook)) Lost();
                     hook = fresh;
                 }
             }

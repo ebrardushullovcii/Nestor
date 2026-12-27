@@ -5,6 +5,7 @@ import type {
 } from "@nestor/contracts";
 import {
   NothingHeard,
+  plainFailure,
   sightProblem,
   type LiveAssistant,
 } from "@nestor/live-assistant";
@@ -12,6 +13,7 @@ import { captureScreen, notAsking } from "../meeting/screen-capture";
 import type { EventBroadcast } from "../event-broadcast";
 import type { PopupWindow } from "../popup/popup-window";
 import { finishApplication } from "../transcription/application-audio";
+import { NothingShows } from "./typing-mode";
 
 interface CallActions {
   readonly ending: () => boolean;
@@ -111,7 +113,15 @@ const ACTIONS: Record<
   send_chat: (parts) => send(parts),
   scroll_up: ({ popup }) => popup.tellChat({ type: "chat-key", key: "up" }),
   scroll_down: ({ popup }) => popup.tellChat({ type: "chat-key", key: "down" }),
-  toggle_typing: ({ typing }) => typing?.toggle(),
+  toggle_typing({ typing, broadcast }) {
+    try {
+      typing?.toggle();
+    } catch (error) {
+      if (!(error instanceof NothingShows)) throw error;
+      const { message } = error;
+      broadcast.send({ type: "problem", message, untilShown: true });
+    }
+  },
   ask_shorter: ask(ASKED.ask_shorter),
   ask_detail: ask(ASKED.ask_detail),
   ask_code: ask(ASKED.ask_code),
@@ -137,14 +147,18 @@ function soundOf({
 
 /** The running call as the menu bar and tray show it. */
 export function runningCall(
-  parts: CallActions,
+  parts: CallActions & { tell: (message: string) => void },
   end: (sessionId: string, closePins: boolean) => Promise<void>,
 ) {
   const { core, popup, broadcast } = parts;
   const { session } = core.getState();
   if (!session) return null;
   const run = (action: LiveHotkeyAction) =>
-    void runAction(parts, action).catch(() => broadcast.reveal());
+    void runAction(parts, action).catch((error: unknown) => {
+      if (core.getState().settings.popup.stealth)
+        parts.tell(plainFailure(error));
+      else broadcast.reveal();
+    });
   return {
     ending: parts.ending(),
     paused: session.status === "paused",

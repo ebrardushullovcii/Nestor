@@ -33,6 +33,8 @@ export interface PopupWindow {
   /** `reveal` false: only an open chat hears it, and nothing is shown for it. */
   readonly tellChat: (event: LiveAssistantEvent, reveal?: boolean) => void;
   readonly toggle: () => void;
+  /** Nothing takes a click, and nothing comes into view by itself. */
+  readonly stealth: () => boolean;
   readonly apply: (settings: PopupSettings) => void;
   readonly pin: (snapshot: LivePin) => void;
   readonly readPins: (sender: number) => LivePinGroup | null;
@@ -117,18 +119,26 @@ const pinsBeside = (
     return registry.open(pinBounds(beside, pinned, grouped), "pinned");
   });
 
-/** What a shortcut puts there is seen, like an answer, also when the chat opens for it. */
+/**
+ * What a shortcut puts there is seen, like an answer, also when the chat opens
+ * for it. In stealth nothing comes into view by itself: the chat gets it while
+ * hidden, and shows it when they show the popup.
+ */
 const tellChat =
   (into: {
     show: () => void;
+    open: () => void;
+    stealth: () => boolean;
     toolbar: PopupToolbar;
     live: () => BrowserWindow | null;
   }) =>
   (event: LiveAssistantEvent, reveal = true) => {
-    if (reveal) into.show();
+    const shown = reveal && !into.stealth();
+    if (shown) into.show();
+    else if (reveal) into.open();
     const live = into.live();
     if (!live || live.isDestroyed()) return;
-    if (reveal) into.toolbar.reveal();
+    if (shown) into.toolbar.reveal();
     const { webContents } = live;
     const send = () => webContents.send(LIVE_ASSISTANT_CHANNELS.event, event);
     if (webContents.isLoading()) webContents.once("did-finish-load", send);
@@ -146,9 +156,10 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   const toolbar = new PopupToolbar(registry, () => live);
   let flushBounds: (() => void) | undefined;
   const pins = pinsBeside(registry, () => ({ live, saved: settings.bounds }));
-  function show() {
-    if (registry.hidden()) return;
-    registry.want(true);
+  const stealth = () => registry.layer.stealth();
+  // A shortcut needs a chat box even when hidden: it shows only if wanted.
+  const show = () => (registry.want(true), open());
+  function open() {
     if (live) return;
     const window = (live = openChat(registry, settings.bounds));
     flushBounds = rememberBounds(window, deps.onBounds);
@@ -171,14 +182,14 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       return live.webContents;
     },
     show() {
+      if (registry.hidden()) return;
       show();
       toolbar.reveal();
     },
-    comeBack() {
-      if (live) registry.want(true);
-    },
-    reveal: () => toolbar.reveal(),
-    tellChat: tellChat({ show, toolbar, live: () => live }),
+    comeBack: () => void (live && !stealth() && registry.want(true)),
+    reveal: () => void (stealth() || toolbar.reveal()),
+    tellChat: tellChat({ show, open, stealth, toolbar, live: () => live }),
+    stealth,
     toggle() {
       if (registry.hidden()) return;
       if (registry.wanted()) {
@@ -199,10 +210,8 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     pin: (snapshot) => pins.add(snapshot),
     readPins: (id) => pins.read(id),
     apply(next) {
-      const begins = next.stealth && !settings.stealth;
-      registry.apply((settings = next));
-      // After the layer knows: a window closing now must not give focus back.
-      if (begins) toolbar.stealth();
+      settings = next;
+      registry.apply(next);
     },
     endCall(closePins = true) {
       registry.want(false);

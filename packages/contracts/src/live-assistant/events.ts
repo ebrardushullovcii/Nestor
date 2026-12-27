@@ -226,6 +226,8 @@ export type LiveAssistantEvent =
       readonly question?: string;
       /** There was nothing to answer. Over once they said something. */
       readonly untilHeard?: boolean;
+      /** Nestor or its popup was hidden. Over once it shows again. */
+      readonly untilShown?: boolean;
     }
   /** A screenshot for the chat box of the window that receives it. Not sent yet. */
   | { readonly type: "draft-image"; readonly image: LiveImageInput }

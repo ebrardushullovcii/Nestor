@@ -90,7 +90,8 @@ export function followCore(
       event.turn.trigger === "screenshot" &&
       event.turn.status === "streaming"
     ) {
-      parts.popup.show();
+      // In stealth nothing comes into view by itself.
+      if (!settings.popup.stealth) parts.popup.show();
     } else if (
       event.type === "session" &&
       inCall !== (event.session !== null)
@@ -101,7 +102,8 @@ export function followCore(
       if (!inCall) {
         parts.popup.endCall(ending?.closePins);
         parts.broadcast.send({ type: "layer", hidden: false });
-        parts.broadcast.minimize(false);
+        // In stealth the main window stays where it is until they open it.
+        if (!settings.popup.stealth) parts.broadcast.minimize(false);
       }
     }
   };

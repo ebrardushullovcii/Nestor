@@ -9,6 +9,7 @@ import {
 } from "@nestor/live-assistant";
 import { app, net } from "electron";
 import path from "node:path";
+import { stealthCall } from "./stealth-call";
 import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
 import { followCore, followMeeting, type HostParts } from "./follow-core";
 import { runAction, runningCall, runShortcut } from "./hotkeys/call-actions";
@@ -58,6 +59,7 @@ export interface LiveAssistantHost {
   readonly speechDownload: SpeechDownload;
   readonly access: PrivacyAccess;
   readonly broadcast: EventBroadcast;
+  readonly tell: (message: string) => void;
   readonly runAction: (action: LiveHotkeyAction) => Promise<void>;
   readonly testHotkeys: () => Promise<LiveHotkeyAction | null>;
   readonly hotkeys: SessionHotkeys;
@@ -114,6 +116,8 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     broadcast.send({ type: "problem", message });
   followMeeting(core, meeting, broadcast);
   core.subscribe((event) => {
+    const { session, settings } = core.getState();
+    stealthCall(!!session && settings.popup.stealth, broadcast);
     if (event.type === "session" || event.type === "sound") callChanged();
   });
   const popup = createPopupWindow({
@@ -161,6 +165,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     meeting,
     audioTest: createAudioTest(core, transcription),
     ...calls,
+    tell,
     speechDownload: createSpeechDownload(
       speechModelFolder(home),
       (download) => broadcast.send({ type: "speech-model", download }),
@@ -193,7 +198,7 @@ const endingTyping =
 /** Says something in the windows of the running call. False when there is none. */
 export function tellLiveAssistantCall(message: string): boolean {
   if (!host?.core.getState().session) return false;
-  host.broadcast.send({ type: "problem", message });
+  host.tell(message);
   return true;
 }
 

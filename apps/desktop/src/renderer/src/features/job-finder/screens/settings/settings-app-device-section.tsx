@@ -7,6 +7,7 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
+import { isMacPlatform } from "@renderer/features/job-lists/platform-keys";
 import { ToggleField } from "../../components/toggle-field";
 import {
   applyAppearancePreference,
@@ -16,6 +17,7 @@ import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
 import { SettingsSectionHeading } from "./settings-section-heading";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
 import { SettingsRow } from "./settings-row";
+import { SettingsMenuBarIcon } from "./settings-menu-bar-icon";
 import { SettingsExternalBrowserSection } from "./settings-external-browser-section";
 import { SettingsSpeedControl } from "./settings-speed-control";
 import {
@@ -353,6 +355,12 @@ export function SettingsAppDeviceSection({
               : {})}
             label="Collapse the side menu while the assistant is open"
             onCheckedChange={updateCollapseSideMenu}
+          />
+        ) : null}
+        {onUpdateWorkspaceBehavior && isMacPlatform() ? (
+          <SettingsMenuBarIcon
+            onUpdateWorkspaceBehavior={onUpdateWorkspaceBehavior}
+            settings={settings}
           />
         ) : null}
         {onUpdateWorkspaceBehavior ? (

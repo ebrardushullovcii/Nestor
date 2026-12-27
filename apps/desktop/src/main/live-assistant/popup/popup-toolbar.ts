@@ -104,11 +104,6 @@ export class PopupToolbar {
   closeSettings() {
     this.settings.close();
   }
-  /** Stealth began: nothing can be clicked, so nothing stays open to click. */
-  stealth() {
-    this.settings.close();
-    if (this.menu.close()) this.publish();
-  }
   restore() {
     if (this.lent && !this.collapsed) this.dock();
   }
@@ -123,7 +118,8 @@ export class PopupToolbar {
   }
   command(id: number, action: Command) {
     const live = this.chat();
-    if (!live || !this.owns(id)) return;
+    // A hover timer can still ask for the strip's names after stealth starts.
+    if (!live || !this.owns(id) || this.registry.layer.stealth()) return;
     if (action === "menu") {
       this.menu.toggle();
       return this.publish();

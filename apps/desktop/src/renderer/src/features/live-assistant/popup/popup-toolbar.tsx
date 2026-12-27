@@ -4,10 +4,11 @@ import {
   CirclePlay,
   CircleStop,
   Ellipsis,
+  Ghost,
   Minimize2,
 } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useRef, useState, type ComponentProps } from "react";
 import type {
   LiveAssistantState,
   LiveHotkeyAction,
@@ -122,19 +123,13 @@ function More({ strip, names, ...props }: Props & Shown) {
   const chosen = useRef(false);
   const back = useBackToQuestion();
   const stealth = appearance === "stealth";
-  // Nothing can be clicked in stealth: it closes, and focus stays where it is.
-  useEffect(() => {
-    if (!stealth || !open) return;
-    chosen.current = true;
-    setOpen(false);
-  }, [stealth, open]);
   const button = (
     <StripButton
-      icon={Ellipsis}
-      label="More popup actions"
+      icon={stealth ? Ghost : Ellipsis}
+      label={stealth ? "More popup actions · Stealth on" : "More popup actions"}
       aria-haspopup="menu"
       aria-expanded={floating ? !!layout?.menu : open}
-      tip="Notes, hiding and settings"
+      tip={stealth ? "Stealth on" : "Notes, hiding and settings"}
       names={names}
       {...(floating ? { onClick: () => popupCommand("menu") } : {})}
     />

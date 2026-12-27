@@ -13,13 +13,12 @@ import { useFileDrop } from "./use-file-drop";
 import { useAnswerDraft } from "./use-answer-draft";
 import { AnswerContext } from "./answer-context";
 import { canAnswer } from "../settings/answer-route";
-import { useLiveValue } from "../state/live-store";
+import { useChatCommand, useLiveValue } from "../state/live-store";
 import { SendButton } from "./send-button";
 import { SkippedQuestion } from "./skipped-question";
 import { isAnswering, stopsAbove } from "./shown-turns";
 import { ModelSwitch } from "../models/model-switch";
 import {
-  useEffect,
   useRef,
   type ClipboardEvent,
   type FormEvent,
@@ -49,15 +48,11 @@ function useQuestion() {
     reading,
   } = useAttachments();
   const field = useRef<HTMLTextAreaElement>(null);
-  const shot = useLiveValue((view) => view.draftImage);
-  const last = useRef(shot);
-  useEffect(() => {
-    if (!shot || last.current === shot) return;
-    last.current = shot;
-    add(shot);
-    // The next thing to do is type about it.
-    field.current?.focus();
-  }, [shot, add]);
+  const hidden = useLiveValue((view) => view.layerHidden || view.windowHidden);
+  useChatCommand("draft-image", ({ image }) => {
+    add(image);
+    if (!hidden && document.hasFocus()) field.current?.focus();
+  });
   const { failure, setFailure } = useFailure();
   const empty = reading || (!question.trim() && attached.length === 0);
   // What is missing stands above the answers; the words stay until it is there.

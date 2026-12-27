@@ -1,6 +1,5 @@
 import type { LiveChatKey } from "@nestor/contracts";
-import { useEffect, useRef } from "react";
-import { useLiveValue } from "../state/live-store";
+import { useChatCommand } from "../state/live-store";
 
 interface ChatKey {
   readonly key: LiveChatKey;
@@ -12,17 +11,7 @@ export function useChatKey(
   keys: readonly LiveChatKey[],
   act: (pressed: ChatKey) => void,
 ) {
-  const pressed = useLiveValue((view) => view.chatKey);
-  const last = useRef(pressed);
-  const latest = useRef(act);
-  useEffect(() => {
-    latest.current = act;
-  });
-  useEffect(() => {
-    if (!pressed || last.current === pressed) return;
-    last.current = pressed;
-    if (keys.includes(pressed.key)) latest.current(pressed);
-  }, [pressed, keys]);
+  useChatCommand("chat-key", act, keys);
 }
 
 /** The chat box with words added after it, on a line of their own. */

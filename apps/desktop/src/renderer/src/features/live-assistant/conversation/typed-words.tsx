@@ -1,5 +1,5 @@
-import { useEffect, useRef, type FormEvent } from "react";
-import { useLiveValue } from "../state/live-store";
+import type { FormEvent } from "react";
+import { useChatCommand, useLiveValue } from "../state/live-store";
 import { useChatKey, withAdded } from "./chat-keys";
 
 const SEND = ["send"] as const;
@@ -13,13 +13,9 @@ export function useTyped(
   setQuestion: (text: string) => void,
 ) {
   const typing = useLiveValue((view) => view.typing);
-  const before = useRef(typing);
-  useEffect(() => {
-    const was = before.current;
-    before.current = typing;
-    if (was?.on && typing && !typing.on && typing.text.trim())
-      setQuestion(withAdded(question, typing.text));
-  }, [typing, question, setQuestion]);
+  useChatCommand("typing", ({ text }) =>
+    setQuestion(withAdded(question, text)),
+  );
   return typing?.on ? typing : undefined;
 }
 

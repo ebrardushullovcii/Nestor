@@ -11,12 +11,17 @@ const ALLOW_FIRST =
 const LOST =
   "Typing to Nestor stopped: your computer took the keyboard back for a moment. Press the shortcut to go on.";
 const HIDDEN = "Show Nestor again first: what you type shows in its popup.";
+/** In stealth the popup never comes into view by itself. */
+const UNSEEN = "Show the popup first: what you type shows there.";
+/** Nothing would show what is typed. */
+export class NothingShows extends Error {}
 const IDLE_MS = 10_000;
 
 function canType(popup: PopupWindow) {
   if (process.platform !== "darwin" && process.platform !== "win32")
     throw new Error("Typing from the meeting needs macOS or Windows.");
-  if (popup.hidden()) throw new Error(HIDDEN);
+  if (popup.hidden()) throw new NothingShows(HIDDEN);
+  if (popup.stealth() && !popup.visible()) throw new NothingShows(UNSEEN);
   if (
     process.platform === "darwin" &&
     !systemPreferences.isTrustedAccessibilityClient(false)

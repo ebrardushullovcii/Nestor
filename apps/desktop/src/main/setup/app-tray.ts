@@ -67,7 +67,7 @@ function callItems(call: TrayCall | null): MenuItemConstructorOptions[] {
 export function createAppTray(nestor: {
   open: () => void;
   call: () => TrayCall | null;
-}): { update: () => void } | null {
+}): { update: () => void; remove: () => void } | null {
   const icons = resolveBrandIconPaths(app.getAppPath());
   if (!icons) return null;
   const mac = process.platform === "darwin";
@@ -100,5 +100,5 @@ export function createAppTray(nestor: {
   tray.on("right-click", open);
   tray.on("click", mac ? open : nestor.open);
   update();
-  return { update };
+  return { update, remove: () => tray.destroy() };
 }

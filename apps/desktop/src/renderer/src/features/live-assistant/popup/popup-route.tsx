@@ -20,25 +20,22 @@ import { PopupToolbar } from "./popup-toolbar";
 import { popupCommand, watchPopupProblem } from "./popup-view";
 import { SettingsPanel } from "./settings-panel";
 import { usePopupView } from "./use-popup-view";
-import { shortcutText } from "../settings/shortcut-labels";
+import { activeShortcut, shortcutText } from "../settings/shortcut-labels";
 
 type Layout = NonNullable<LiveAssistantState["toolbar"]>;
 
 /**
  * What the strip asked to show in here. The notes stay until closed; other
- * panels go with the next command. Stealth closes them all: nothing in here
- * can be clicked then, and the answers must show.
+ * panels go with the next command. Stealth leaves them as they are: turning
+ * it off makes them clickable again.
  */
-function usePanel(layout: Layout | undefined, stealth: boolean) {
+function usePanel(layout: Layout | undefined) {
   const [open, setOpen] = useState<Layout["panel"]>();
   useEffect(
     () =>
       setOpen((now) => layout?.panel ?? (now === "notes" ? now : undefined)),
     [layout],
   );
-  useEffect(() => {
-    if (stealth) setOpen(undefined);
-  }, [stealth]);
   const close = useCallback(() => setOpen(undefined), []);
   return { open, close };
 }
@@ -46,7 +43,10 @@ function usePanel(layout: Layout | undefined, stealth: boolean) {
 const closeSettings = () => popupCommand("settings");
 
 /** Nothing here can be clicked now, so it says how to get out. */
-function StealthNote({ shortcut }: { shortcut: string | null }) {
+function StealthNote() {
+  const shortcut = useLiveValue((view) =>
+    activeShortcut(view, "toggle_stealth"),
+  );
   return (
     <p className="shrink-0 text-xs text-foreground-soft">
       {shortcut
@@ -66,10 +66,7 @@ function CallPane(props: {
   problem: OwnProblem;
 }) {
   const { session, settings } = props;
-  const { open, close } = usePanel(
-    props.layout,
-    props.appearance === "stealth",
-  );
+  const { open, close } = usePanel(props.layout);
   const notes = open === "notes";
   const notice = useCallProblem(props.problem);
   return (
@@ -80,9 +77,7 @@ function CallPane(props: {
       <PopupHeader
         names={[session.job?.company ?? "", session.title].filter(Boolean)}
       />
-      {props.appearance === "stealth" ? (
-        <StealthNote shortcut={settings.hotkeys.toggle_stealth} />
-      ) : null}
+      {props.appearance === "stealth" ? <StealthNote /> : null}
       {props.ending ? (
         <LoadingNote className="shrink-0 text-xs text-foreground-soft">
           {ENDING_NOTE}
@@ -109,14 +104,19 @@ function CallPane(props: {
   );
 }
 
-function LivePopup({ session }: { session: LiveSession }) {
+function LivePopup({
+  session,
+  appearance,
+}: {
+  session: LiveSession;
+  appearance: LivePopupView;
+}) {
   const route = location.hash.split("/").at(-1);
   const floating = route === "toolbar";
   const layout = useLiveValue((view) => view.toolbar);
   const settings = useLiveValue((view) => view.settings);
   const status = useLiveValue((view) => view.status);
   const ending = !!useLiveValue((view) => view.ending);
-  const appearance = usePopupView();
   const { failure: error, setFailure } = useFailure();
   useEffect(() => watchPopupProblem(setFailure), [setFailure]);
   if (!settings || !status) return null;
@@ -157,5 +157,8 @@ function LivePopup({ session }: { session: LiveSession }) {
 
 export function PopupRoute() {
   const session = useLiveValue((view) => view.session);
-  return session ? <LivePopup key={session.id} session={session} /> : null;
+  const appearance = usePopupView();
+  return session ? (
+    <LivePopup key={session.id} session={session} appearance={appearance} />
+  ) : null;
 }

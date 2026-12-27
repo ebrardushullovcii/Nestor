@@ -761,6 +761,9 @@ export function createProfileService(options: ProfileServiceOptions) {
         if (parsed.writeResumesOnShortlist !== undefined) {
           next.writeResumesOnShortlist = parsed.writeResumesOnShortlist;
         }
+        if (parsed.showInMenuBar !== undefined) {
+          next.showInMenuBar = parsed.showInMenuBar;
+        }
         if (parsed.speedLevel !== undefined) {
           next.speedLevel = parsed.speedLevel;
           // Choosing a preset clears any prior custom overrides unless custom

@@ -2,26 +2,24 @@ import {
   LIVE_STATE_LIMITS,
   type LiveAssistantEvent,
   type LiveAssistantState,
-  type LiveChatState,
-  type LiveImageInput,
   type LiveSpeaker,
   type LiveTurn,
 } from "@nestor/contracts";
 import {
   asking,
+  inView,
   problemAfter,
   toProblem,
   withStatus,
   type CallProblem,
 } from "./call-problem";
 import { renameLines } from "./rename-lines";
+import { chatHandlers, emptyChat, type ChatState } from "./chat-commands";
 
 /** What a window shows: main's state and what only this window keeps. */
-export interface LiveViewState extends LiveAssistantState, LiveChatState {
+export interface LiveViewState extends LiveAssistantState, ChatState {
   readonly windowHidden?: boolean;
   readonly problem: CallProblem | null;
-  /** The last picture added to this window's chat box; a new object each time. */
-  readonly draftImage?: LiveImageInput;
   readonly captionSpeaker?: string | null | undefined;
   readonly captions: Partial<Record<LiveSpeaker, string>>;
   /** Bumps when the list of past calls changed. */
@@ -29,7 +27,8 @@ export interface LiveViewState extends LiveAssistantState, LiveChatState {
 }
 
 export function initialViewState(state: LiveAssistantState): LiveViewState {
-  return { ...state, problem: null, captions: {}, historyVersion: 0 };
+  const view = { ...state, ...emptyChat };
+  return { ...view, problem: null, captions: {}, historyVersion: 0 };
 }
 
 const keepLast = <T>(items: readonly T[], limit: number) =>
@@ -113,21 +112,16 @@ const HANDLERS: Handlers = {
     windowHidden: event.hidden,
   }),
   problem: (state, event) => ({ ...state, problem: toProblem(event) }),
-  "draft-image": (state, event) => ({ ...state, draftImage: event.image }),
-  "chat-key": (state, chatKey) => ({ ...state, chatKey }),
-  typing: (state, typing) => ({ ...state, typing }),
-  layer: (state, event) => ({ ...state, layerHidden: event.hidden }),
+  ...chatHandlers,
+  layer: (state, { hidden }) => inView(state, { layerHidden: hidden }, !hidden),
   ending: (state, event) => ({ ...state, ending: event.ending }),
   "speech-model": (state, event) => ({
     ...state,
     speechDownload: event.download,
   }),
   access: (state, { access }) => ({ ...state, access }),
-  popup: (state, { shown, pinned }) => ({
-    ...state,
-    popupShown: shown,
-    pinned,
-  }),
+  popup: (state, { shown, pinned }) =>
+    inView(state, { popupShown: shown, pinned }, shown),
   toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
   "current-question": (state, { question }) => asking(state, question),
   draft: (state, event) =>
@@ -179,6 +173,7 @@ const HANDLERS: Handlers = {
           meeting: null,
           answerContext: null,
           draft: null,
+          ...emptyChat,
           currentQuestion: null,
           coming: [],
           lines: [],

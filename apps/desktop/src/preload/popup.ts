@@ -79,6 +79,12 @@ async function invoke<T>(name: string, ...input: unknown[]) {
   }
 }
 
+// A shortcut can arrive at did-finish-load, before React subscribes.
+const early: LiveAssistantEvent[] = [];
+const buffer = (_event: unknown, event: LiveAssistantEvent) =>
+  early.push(event);
+ipcRenderer.on(channel.event, buffer);
+
 const liveAssistant: PopupBridge = {
   suggestionPicture: (input) => invoke(channel.suggestionPicture, input),
   addScreenshot: () => invoke(channel.addScreenshot),
@@ -131,7 +137,9 @@ const liveAssistant: PopupBridge = {
     const events = frameEvents(listener);
     const receive = (_event: unknown, event: LiveAssistantEvent) =>
       events.push(event);
+    ipcRenderer.removeListener(channel.event, buffer);
     ipcRenderer.on(channel.event, receive);
+    for (const event of early.splice(0)) events.push(event);
     void invoke(channel.subscribe).catch(() => undefined);
     return () => {
       ipcRenderer.removeListener(channel.event, receive);

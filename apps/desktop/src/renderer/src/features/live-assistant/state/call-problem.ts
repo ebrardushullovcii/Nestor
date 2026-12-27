@@ -11,6 +11,7 @@ import type { LiveViewState } from "./apply-live-event";
 export type CallProblem = LiveSightProblem & {
   question?: string;
   untilHeard?: boolean;
+  untilShown?: boolean;
 };
 
 export function toProblem({
@@ -18,6 +19,7 @@ export function toProblem({
   question,
   fix,
   untilHeard,
+  untilShown,
 }: Extract<LiveAssistantEvent, { type: "problem" }>): CallProblem | null {
   if (!message) return null;
   return {
@@ -25,6 +27,7 @@ export function toProblem({
     ...(question === undefined ? {} : { question }),
     ...(fix ? { fix } : {}),
     ...(untilHeard ? { untilHeard } : {}),
+    ...(untilShown ? { untilShown } : {}),
   };
 }
 
@@ -39,6 +42,17 @@ export const asking = (
   ...state,
   currentQuestion: question,
   problem: question && state.problem?.untilHeard ? null : state.problem,
+});
+
+/** What asked to show Nestor or its popup is over once it shows. */
+export const inView = (
+  state: LiveViewState,
+  change: Pick<LiveViewState, "layerHidden" | "popupShown" | "pinned">,
+  shown: boolean,
+): LiveViewState => ({
+  ...state,
+  ...change,
+  problem: shown && state.problem?.untilShown ? null : state.problem,
 });
 
 /** What failed for want of a key is over once another key or company answers. */

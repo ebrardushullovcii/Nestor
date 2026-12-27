@@ -180,6 +180,18 @@ function restOnOwn(pane: HTMLElement | null, view: View, own: string) {
   view.seen = own;
 }
 
+function recordMove(pane: HTMLElement, state: View, id: string | undefined) {
+  if (Math.abs(pane.scrollTop - state.placed) <= 1) return;
+  const { target, end } = restingPlace(pane, id);
+  const away = Math.abs(pane.scrollTop - target);
+  // The first small step away already counts; only coming back settles.
+  state.following = away < NEAR && away < Math.abs(state.placed - target);
+  release(state);
+  state.placed = pane.scrollTop;
+  state.atEnd = end - pane.scrollTop < NEAR;
+  return true;
+}
+
 /**
  * Shows the start of the newest answer under its question and holds it there
  * while text streams in, so the reader never chases moving words. Someone who
@@ -247,15 +259,7 @@ export function useFollowNewest(
       const state = view.current;
       // A resized popup moves its own scroll place; nobody scrolled.
       if (size !== pane.clientWidth + "x" + pane.clientHeight) return sized();
-      if (Math.abs(pane.scrollTop - state.placed) <= 1) return;
-      const { target, end } = restingPlace(pane, id);
-      const away = Math.abs(pane.scrollTop - target);
-      // The first small step away already counts; only coming back settles.
-      state.following = away < NEAR && away < Math.abs(state.placed - target);
-      release(state);
-      state.placed = pane.scrollTop;
-      state.atEnd = end - pane.scrollTop < NEAR;
-      settle();
+      if (recordMove(pane, state, id)) settle();
     };
     const observer = new ResizeObserver(sized);
     observer.observe(pane);
@@ -272,5 +276,9 @@ export function useFollowNewest(
     release(view.current);
     settle();
   }, [settle]);
-  return { behind, catchUp, more, spare };
+  // A hidden window may not get a scroll event until it comes back.
+  const moved = (pane: HTMLElement) => {
+    if (recordMove(pane, view.current, id)) settle();
+  };
+  return { behind, catchUp, more, spare, moved };
 }

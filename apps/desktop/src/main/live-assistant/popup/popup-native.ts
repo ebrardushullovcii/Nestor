@@ -122,7 +122,10 @@ export function createWindow(
     maximizable: false,
     skipTaskbar: true,
     ...EDGE,
+    // Out of Alt+Tab and Win+Tab on Windows: only a tool window is, and
+    // skipTaskbar alone leaves it there.
     ...(process.platform === "darwin" ? { type: "panel" } : {}),
+    ...(process.platform === "win32" ? { type: "toolbar" } : {}),
     webPreferences: {
       preload: path.join(currentDir, "../preload", page + ".cjs"),
       contextIsolation: true,
