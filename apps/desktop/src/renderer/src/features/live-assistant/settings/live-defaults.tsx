@@ -9,7 +9,7 @@ const NOTE = "p-5 text-sm text-muted-foreground";
 /** Live Assistant's side of the Settings popup when it opens over Job Finder. */
 export function LiveDefaults() {
   const snapshot = useLiveStore();
-  const [section, select] = useState<LiveSettingsSection>("audio");
+  const [section, select] = useState<LiveSettingsSection>("model");
   if (snapshot.status === "error")
     return (
       <p role="status" className={NOTE}>

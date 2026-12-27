@@ -21346,7 +21346,7 @@ export async function captureFullVisualEvidence({
           .waitFor({ state: "visible", timeout: 3_000 })
           .catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
-        for (const section of ["Audio", "Questions", "Automation", "AI model", "Shortcuts", "Popup"]) {
+        for (const section of ["AI model", "Audio", "Answers", "Popup", "Shortcuts", "Automation"]) {
           await page
             .getByRole("tab", { name: section })
             .or(page.getByRole("button", { name: section, exact: true }))

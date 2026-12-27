@@ -101,7 +101,7 @@ function CallSettings({ view }: { view: LiveViewState }) {
             settings={view.settings}
             openAll={() => {
               show(false);
-              openAll("questions");
+              openAll("answers");
             }}
           />
         </Popover.Content>

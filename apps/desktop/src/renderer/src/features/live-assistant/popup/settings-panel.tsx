@@ -80,7 +80,7 @@ export function SettingsPanel({
           settings={settings}
           layout={<Layout />}
           openAll={() => {
-            openSettings("questions");
+            openSettings("answers");
             close();
           }}
         />

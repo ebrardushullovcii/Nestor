@@ -4,7 +4,6 @@ import { Button } from "@renderer/components/ui/button";
 import { SpeechQuestion, sentUntilNow } from "../setup/speech-question";
 import {
   SettingRow,
-  SettingsSection,
   TextSetting,
   ToggleSetting,
   type SaveSettings,
@@ -16,23 +15,20 @@ interface StyleProps {
 }
 
 /** What live answers go by besides the call, whichever model writes them. */
-export function AnswerStyle({ settings, save }: StyleProps) {
+export function StandingInstructions({ settings, save }: StyleProps) {
   return (
-    <SettingsSection title="Answers">
-      <TextSetting
-        label="Standing instructions"
-        hint="Applies to live answers across all call types."
-        multiline
-        value={settings.answer.instructions}
-        placeholder="Keep answers under 60 words."
-        onSave={(instructions) => save({ answer: { instructions } })}
-      />
-      <OwnSpeech settings={settings} save={save} />
-    </SettingsSection>
+    <TextSetting
+      label="Standing instructions"
+      hint="How you want every answer, in any type of call."
+      multiline
+      value={settings.answer.instructions}
+      placeholder="e.g. Keep answers under 60 words."
+      onSave={(instructions) => save({ answer: { instructions } })}
+    />
   );
 }
 
-function OwnSpeech({ settings: { ownSpeech }, save }: StyleProps) {
+export function OwnSpeech({ settings: { ownSpeech }, save }: StyleProps) {
   const [asking, ask] = useState(false);
   const label = "Send what I say";
   if (typeof ownSpeech !== "object")

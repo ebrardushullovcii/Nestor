@@ -55,7 +55,7 @@ type WorkspaceProps = {
 function Workspace(props: WorkspaceProps) {
   const { view, workspace, rail, shortcuts, close } = props;
   const { nav, tab, select: setTab } = workspace;
-  const [section, setSection] = useState<LiveSettingsSection>("audio");
+  const [section, setSection] = useState<LiveSettingsSection>("model");
   useCallCapture(view.session, {
     settings: view.settings,
     sound: view.sound,

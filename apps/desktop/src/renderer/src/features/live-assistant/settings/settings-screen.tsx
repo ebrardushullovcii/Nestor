@@ -19,7 +19,6 @@ import {
   SegmentedControl,
   type SegmentedControlOption,
 } from "@renderer/components/ui/segmented-control";
-import { AnswerStyle } from "./answer-style";
 import { AnswerSettings } from "./answer-settings";
 import {
   PROVIDER_NOTE,
@@ -31,17 +30,18 @@ import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
 import { CLEAR_KEY } from "./pressed-keys";
 import { PopupSettings } from "./popup-settings";
-import { QuestionSettings } from "./question-settings";
+import { ModelSettings } from "./model-settings";
 import { AutomationSettings } from "./automation-settings";
 import { SettingsSection, type SaveSettings } from "../shared/setting-fields";
 
+/** What Nestor needs first, then what people change most. */
 const sections = [
-  { value: "audio", label: "Audio", Icon: AudioLines },
-  { value: "questions", label: "Questions", Icon: MessagesSquare },
-  { value: "automation", label: "Automation", Icon: Settings2 },
   { value: "model", label: "AI model", Icon: Brain },
-  { value: "shortcuts", label: "Shortcuts", Icon: Keyboard },
+  { value: "audio", label: "Audio", Icon: AudioLines },
+  { value: "answers", label: "Answers", Icon: MessagesSquare },
   { value: "popup", label: "Popup", Icon: PanelsTopLeft },
+  { value: "shortcuts", label: "Shortcuts", Icon: Keyboard },
+  { value: "automation", label: "Automation", Icon: Settings2 },
 ] satisfies readonly {
   value: LiveSettingsSection;
   label: string;
@@ -81,8 +81,8 @@ function SettingsGroup({
           save={save}
         />
       );
-    case "questions":
-      return <QuestionSettings settings={settings} save={save} />;
+    case "answers":
+      return <AnswerSettings settings={settings} save={save} />;
     case "automation":
       return <AutomationSettings settings={settings} save={save} />;
     case "model":
@@ -103,8 +103,7 @@ function SettingsGroup({
           >
             <ProviderList />
           </SettingsSection>
-          <AnswerSettings settings={settings} status={status} save={save} />
-          <AnswerStyle settings={settings} save={save} />
+          <ModelSettings settings={settings} status={status} save={save} />
         </>
       );
     case "shortcuts":
