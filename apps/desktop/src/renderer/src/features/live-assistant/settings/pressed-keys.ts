@@ -39,6 +39,11 @@ function plainKey({ code, keyCode }: KeyboardEvent) {
     : placed;
 }
 
+/** As it is written on this keyboard. */
+export const CLEAR_KEY =
+  desktopPlatform() === "darwin" ? "Delete" : "Backspace";
+const clears = (key: string) => key === "Backspace" || key === "Delete";
+
 const heldKeys = (event: KeyboardEvent) =>
   [
     event.metaKey && desktopPlatform() === "darwin" && "Cmd",
@@ -53,11 +58,15 @@ const edits = (event: KeyboardEvent, key: string) =>
 
 /**
  * The shortcut pressed in a field, as Electron writes it, or undefined for a
- * key that is only typing or editing there.
+ * key that is only typing or editing there. Empty turns the shortcut off.
  */
-export function pressedKeys(event: KeyboardEvent): string | undefined {
+export function pressedKeys(
+  event: KeyboardEvent,
+  typing: boolean,
+): string | undefined {
   if (event.getModifierState("AltGraph")) return undefined;
   const held = heldKeys(event);
+  if (!typing && !held.length && clears(event.key)) return "";
   if (/^F\d{1,2}$/u.test(event.key)) return [...held, event.key].join("+");
   if (!held.some((name) => name !== "Shift")) return undefined;
   const named = NAMED[event.key];

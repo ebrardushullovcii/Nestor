@@ -109,8 +109,8 @@ export function TextSetting(
     multiline?: boolean;
     placeholder?: string;
     invalid?: boolean;
-    /** What a key press means as a whole. It is the new value at once. */
-    pressed?: (event: KeyboardEvent) => string | undefined;
+    /** What a key press means as a whole. It is the new value at once. `typing` while a new one is being written. */
+    pressed?: (event: KeyboardEvent, typing: boolean) => string | undefined;
     onSave: (value: string) => Promise<void>;
   },
 ) {
@@ -138,9 +138,10 @@ export function TextSetting(
       ) : (
         <Input
           {...shared}
+          spellCheck={!props.pressed}
           onChange={(event) => setDraft({ text: event.target.value })}
           onKeyDown={(event) => {
-            const text = props.pressed?.(event);
+            const text = props.pressed?.(event, !!draft);
             if (text === undefined) {
               if (event.key === "Enter") event.currentTarget.blur();
               return;

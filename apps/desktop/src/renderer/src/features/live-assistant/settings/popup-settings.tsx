@@ -2,6 +2,7 @@ import {
   LIVE_MIN_OPACITY,
   LIVE_TEXT_SIZE,
   type LiveAssistantSettings,
+  type LiveAssistantStatus,
 } from "@nestor/contracts";
 import {
   PercentSlider,
@@ -10,18 +11,37 @@ import {
   ToggleSetting,
   type SaveSettings,
 } from "../shared/setting-fields";
+import { activeShortcut, shortcutText } from "../shared/shortcut-labels";
 
-export function PopupSettings({
-  popup,
-  save,
-}: {
-  popup: LiveAssistantSettings["popup"];
+type Now = Pick<PopupSettingsProps, "settings" | "status">;
+
+/** What only the keys can do then, with the keys as they are set. */
+function stealthHint(now: Now) {
+  const type = activeShortcut(now, "toggle_typing");
+  const off = activeShortcut(now, "toggle_stealth");
+  const ways = [
+    ...(type ? [shortcutText(type) + " types to Nestor"] : []),
+    off ? shortcutText(off) + " turns this off" : "this switch turns it off",
+  ];
+  return (
+    "Use Nestor without leaving the page in front: clicks go through the popup to it, and it keeps the keyboard. In a call, " +
+    ways.join(" and ") +
+    "."
+  );
+}
+
+interface PopupSettingsProps {
+  settings: LiveAssistantSettings;
+  status: LiveAssistantStatus;
   save: SaveSettings;
-}) {
+}
+
+export function PopupSettings({ settings, status, save }: PopupSettingsProps) {
+  const { popup } = settings;
   return (
     <SettingsSection
       title="Popup"
-      detail="The small window with your answers during a call, and the notes you pin from it."
+      detail="The small window with your answers in a call, and the notes you pin. Drag an edge to resize."
     >
       <SettingRow
         layout="below"
@@ -57,7 +77,7 @@ export function PopupSettings({
       />
       <ToggleSetting
         label="Stealth"
-        hint="Clicks and the mouse go through the popup to the page below, and Nestor never takes the keyboard from it. Use the shortcuts, also to turn this off."
+        hint={stealthHint({ settings, status })}
         checked={popup.stealth}
         onChange={(stealth) => save({ popup: { stealth } })}
       />

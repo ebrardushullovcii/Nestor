@@ -1,5 +1,6 @@
 import {
   ACTION_LABEL,
+  SHORTCUT_GROUPS,
   blocks,
   shortcutText,
   shortcutConflict,
@@ -16,13 +17,47 @@ import { Button } from "@renderer/components/ui/button";
 import { SettingRow, TextSetting } from "../shared/setting-fields";
 import { pressedKeys } from "./pressed-keys";
 
-/** One field per action: pressing the keys sets it, their names can be typed too, and empty turns it off. */
-export function HotkeySettings(props: {
+interface Props {
   hotkeys: LiveAssistantSettings["hotkeys"];
   conflicts: readonly LiveHotkeyConflict[];
   keyboardApps?: LiveAssistantStatus["keyboardApps"] | undefined;
   onSave: (patch: Partial<LiveAssistantSettings["hotkeys"]>) => Promise<void>;
-}) {
+}
+
+/** Pressing the keys sets it, their names can be typed too, and empty turns it off. */
+function ShortcutField(
+  props: Omit<Props, "keyboardApps"> & { action: LiveHotkeyAction },
+) {
+  const { action, onSave } = props;
+  const conflict = props.conflicts.find((entry) => entry.action === action);
+  return (
+    <TextSetting
+      label={ACTION_LABEL[action]}
+      hint={conflict ? shortcutConflict(conflict.reason) : undefined}
+      invalid={Boolean(conflict && blocks(conflict))}
+      footer={
+        conflict?.alternative ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="soft"
+            className="justify-self-start"
+            onClick={() => void onSave({ [action]: conflict.alternative })}
+          >
+            Use {shortcutText(conflict.alternative)}
+          </Button>
+        ) : null
+      }
+      placeholder="Off"
+      pressed={pressedKeys}
+      value={shortcutText(props.hotkeys[action] ?? "")}
+      onSave={(value) => onSave({ [action]: shortcutInput(value) || null })}
+    />
+  );
+}
+
+/** One field per action, grouped by what they are for. */
+export function HotkeySettings({ keyboardApps, ...props }: Props) {
   // Another app may have taken one since the last look.
   useEffect(() => {
     void window.nestor.liveAssistant.checkHotkeys().catch(() => undefined);
@@ -30,41 +65,23 @@ export function HotkeySettings(props: {
   return (
     <>
       {/* First, so what it found is never under the fold. */}
-      <TestShortcuts apps={props.keyboardApps} />
-      {(Object.keys(ACTION_LABEL) as LiveHotkeyAction[]).map((action) => {
-        const conflict = props.conflicts.find(
-          (entry) => entry.action === action,
-        );
-        return (
-          <TextSetting
-            key={action}
-            label={ACTION_LABEL[action]}
-            hint={conflict ? shortcutConflict(conflict.reason) : undefined}
-            invalid={Boolean(conflict && blocks(conflict))}
-            footer={
-              conflict?.alternative ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="soft"
-                  className="justify-self-start"
-                  onClick={() =>
-                    void props.onSave({ [action]: conflict.alternative })
-                  }
-                >
-                  Use {shortcutText(conflict.alternative)}
-                </Button>
-              ) : null
-            }
-            placeholder="Off"
-            pressed={pressedKeys}
-            value={shortcutText(props.hotkeys[action] ?? "")}
-            onSave={(value) =>
-              props.onSave({ [action]: shortcutInput(value) || null })
-            }
-          />
-        );
-      })}
+      <TestShortcuts apps={keyboardApps} />
+      {SHORTCUT_GROUPS.map(({ title, actions }) => (
+        <section
+          key={title}
+          aria-label={title}
+          className="border-t border-(--surface-panel-border) py-5 last:pb-0"
+        >
+          <h3 className="pb-3 text-(length:--text-item) font-semibold text-(--text-headline)">
+            {title}
+          </h3>
+          <div>
+            {actions.map((action) => (
+              <ShortcutField key={action} action={action} {...props} />
+            ))}
+          </div>
+        </section>
+      ))}
     </>
   );
 }

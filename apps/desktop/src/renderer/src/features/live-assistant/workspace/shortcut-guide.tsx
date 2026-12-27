@@ -1,5 +1,6 @@
 import {
   ACTION_LABEL,
+  SHORTCUT_GROUPS,
   blocks,
   shortcutKeys,
   shortcutConflict,
@@ -11,7 +12,6 @@ import {
 } from "@renderer/components/workspace/platform";
 import type {
   LiveAssistantSettings,
-  LiveHotkeyAction,
   LiveHotkeyConflict,
 } from "@nestor/contracts";
 import { Dialog } from "@renderer/components/ui/dialog";
@@ -66,28 +66,26 @@ export function ShortcutGuide(props: {
               },
             ],
           },
-          {
-            group: "During a call · works in other apps too",
-            entries: (Object.keys(ACTION_LABEL) as LiveHotkeyAction[]).map(
-              (action) => {
-                const combo = props.hotkeys[action];
-                const conflict = props.conflicts.find(
-                  (item) => item.action === action && blocks(item),
-                );
-                return {
-                  rowId: action,
-                  label: ACTION_LABEL[action],
-                  ...(conflict
-                    ? { scope: shortcutConflict(conflict.reason) }
-                    : !combo
-                      ? { scope: "Off" }
-                      : {}),
-                  combos:
-                    combo && !conflict ? [shortcutKeys(combo, platform)] : [],
-                };
-              },
-            ),
-          },
+          ...SHORTCUT_GROUPS.map(({ title, actions }) => ({
+            group: "During a call, in any app · " + title,
+            entries: actions.map((action) => {
+              const combo = props.hotkeys[action];
+              const conflict = props.conflicts.find(
+                (item) => item.action === action && blocks(item),
+              );
+              return {
+                rowId: action,
+                label: ACTION_LABEL[action],
+                ...(conflict
+                  ? { scope: shortcutConflict(conflict.reason) }
+                  : !combo
+                    ? { scope: "Off" }
+                    : {}),
+                combos:
+                  combo && !conflict ? [shortcutKeys(combo, platform)] : [],
+              };
+            }),
+          })),
           composerGroup(platform),
         ]}
       />

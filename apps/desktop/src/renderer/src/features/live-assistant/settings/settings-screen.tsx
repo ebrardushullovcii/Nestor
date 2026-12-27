@@ -29,6 +29,7 @@ import {
 import { DeveloperSection } from "./developer-section";
 import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
+import { CLEAR_KEY } from "./pressed-keys";
 import { PopupSettings } from "./popup-settings";
 import { QuestionSettings } from "./question-settings";
 import { AutomationSettings } from "./automation-settings";
@@ -70,7 +71,6 @@ function SettingsGroup({
   active,
   save,
 }: SettingsProps & { save: SaveSettings }) {
-  const { popup } = settings;
   switch (section) {
     case "audio":
       return (
@@ -111,7 +111,7 @@ function SettingsGroup({
       return (
         <SettingsSection
           title="Keyboard shortcuts"
-          detail="They work during calls. Click one and press the new keys, or clear it to turn it off."
+          detail={`They work during calls. Click one and press the new keys, or ${CLEAR_KEY} to turn it off.`}
         >
           <HotkeySettings
             hotkeys={settings.hotkeys}
@@ -122,7 +122,7 @@ function SettingsGroup({
         </SettingsSection>
       );
     case "popup":
-      return <PopupSettings popup={popup} save={save} />;
+      return <PopupSettings settings={settings} status={status} save={save} />;
   }
 }
 export function SettingsScreen(props: SettingsProps) {
