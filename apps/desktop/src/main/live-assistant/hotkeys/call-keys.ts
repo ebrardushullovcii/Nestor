@@ -18,6 +18,8 @@ export interface CallKeys {
   readonly end: () => void;
   /** Hands every key to `listener`, or none with undefined. False: no helper can run. */
   readonly type: (listener: TypingListener | undefined) => boolean;
+  /** In stealth the page doesn't see the shortcuts' Alt and Shift either. */
+  readonly hide: (on: boolean) => void;
 }
 
 interface Wanted {
@@ -73,6 +75,7 @@ export function createCallKeys(
   let running = "";
   let wanted: Wanted | undefined;
   let typist: TypingListener | undefined;
+  let hiding = false;
   const drop = () => {
     const was = typist;
     typist = undefined;
@@ -93,6 +96,7 @@ export function createCallKeys(
       toggle: wanted.toggle,
       typing,
     });
+    if (hiding) helper.hide(true);
   }
   const again = restarter(() => {
     if (wanted && !helper && guarding()) start(false);
@@ -143,6 +147,11 @@ export function createCallKeys(
       typist = listener;
       helper.type(!!listener);
       return true;
+    },
+    hide(on) {
+      if (hiding === on) return;
+      hiding = on;
+      helper?.hide(on);
     },
   };
 }

@@ -28,7 +28,7 @@ if (process.platform === "darwin") {
       "meeting-target.swift",
       "meeting-cover.swift",
     ],
-    "key-catcher": ["key-catcher.swift"],
+    "key-catcher": ["key-catcher.swift", "key-catcher-modifiers.swift"],
   };
   for (const [name, sources] of Object.entries(SOURCES))
     compile(name, sources, (files, temp) => {

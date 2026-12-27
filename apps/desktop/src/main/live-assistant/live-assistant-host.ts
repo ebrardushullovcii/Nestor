@@ -113,10 +113,12 @@ function openCore(
 /** Reading the state reads the database, so not for every caption and word. */
 function followStealth(
   core: LiveAssistant,
-  windows: Parameters<typeof stealthCall>[1],
+  parts: Pick<HostParts, "broadcast" | "popup" | "hotkeys">,
 ) {
   const { session, settings } = core.getState();
-  stealthCall(!!session && settings.popup.stealth, windows);
+  const stealth = !!session && settings.popup.stealth;
+  stealthCall(stealth, parts);
+  parts.hotkeys.keys.hide(stealth);
 }
 
 const GAVE_UP =
@@ -145,7 +147,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   followMeeting(core, meeting, broadcast);
   core.subscribe((event) => {
     if (event.type === "session" || event.type === "settings")
-      followStealth(core, { broadcast, popup });
+      followStealth(core, { broadcast, popup, hotkeys });
     if (event.type === "session" || event.type === "sound") callChanged();
   });
   const popup = createPopupWindow({
