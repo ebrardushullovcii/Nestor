@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { fitTexts, splitCall, type CallRow } from "./call-text";
+import { type CallRow, fitTexts, splitCall } from "./call-text";
 
 const row = (speaker: CallRow["speaker"], n: number): CallRow => ({
   speaker,

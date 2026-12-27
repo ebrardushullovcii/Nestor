@@ -1,6 +1,6 @@
 import { LIVE_INTERVIEWS, type LiveSessionRecord } from "@nestor/contracts";
-import { interviewFocus } from "../session/call-focus";
-import type { CallPart } from "./call-parts";
+import { interviewFocus } from "../prompt/call-focus";
+import type { CallPart } from "./call-requests";
 import { fitTexts, sidesRecorded, typedPrivately } from "./call-text";
 import type { ReviewReply } from "./review-reply";
 import type { ReviewRow } from "./review-rows";

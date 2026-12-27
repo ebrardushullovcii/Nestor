@@ -1,8 +1,8 @@
 import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
-import type { LiveServices } from "../live-services";
-import type { LiveRoutes } from "../live-routes";
-import { interviewFocus } from "../session/call-focus";
+import type { LiveRoutes, LiveServices } from "../ports";
+import { interviewFocus } from "../prompt/call-focus";
 import { readMaterial, type SourceOf } from "../session/call-sources";
+
 type Request = Extract<
   LivePrepare,
   { action: "summarize" | "company" | "compare" | "ask" }

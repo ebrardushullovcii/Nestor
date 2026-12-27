@@ -1,12 +1,17 @@
-import { createAnswerContext } from "./answer-context";
 import type {
   LiveJobLink,
   LiveSession,
   LiveStartSessionInputSchema,
 } from "@nestor/contracts";
-import type { LiveRoutes } from "../live-routes";
-import type { JobPreparation, createInterviewPrep } from "../prep/call-prep";
-import { isoAt, type LiveServices } from "../live-services";
+import type {
+  JobPreparation,
+  LiveRoutes,
+  LiveServices,
+  Resolved,
+  ResolveJob,
+} from "../ports";
+import { isoAt } from "../timing";
+import { createAnswerContext } from "./answer-context";
 
 /**
  * The one open session and its counters. `epoch` changes on every pause,
@@ -61,17 +66,14 @@ function newSession(
   };
 }
 
-type Resolved = { job: LiveJobLink; context: string; prep: JobPreparation };
-/** `context`: the posting and the CV as one text, as asked for. */
-export type ResolveJob = (
-  id: number,
-  resume: boolean,
-  includePosting?: boolean,
-) => Resolved;
-
 interface JobDeps {
   resolveJob: ResolveJob | undefined;
-  prep: ReturnType<typeof createInterviewPrep>;
+  /** The prep of this call, which follows its job. */
+  prep: {
+    adopt(this: void, sessionId: string): void;
+    link(this: void, session: LiveSession, job?: JobPreparation): void;
+    start(this: void, context: string, posting?: boolean): void;
+  };
 }
 function findJob({ resolveJob }: JobDeps, id: number): Resolved {
   const job = resolveJob?.(id, false);

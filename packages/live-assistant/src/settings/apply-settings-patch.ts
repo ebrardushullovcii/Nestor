@@ -1,8 +1,8 @@
 import {
-  LiveAssistantSettingsPatchSchema,
-  LiveAssistantSettingsSchema,
   type LiveAssistantSettings,
   type LiveAssistantSettingsPatch,
+  LiveAssistantSettingsPatchSchema,
+  LiveAssistantSettingsSchema,
 } from "@nestor/contracts";
 
 function defined<T extends object>(value: T | undefined): Partial<T> {

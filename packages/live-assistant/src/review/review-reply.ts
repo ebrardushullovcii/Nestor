@@ -1,9 +1,9 @@
 import {
+  type LiveCallReview,
   LiveCallReviewSchema,
   LivePracticePointSchema,
-  LiveReviewedAnswerSchema,
-  type LiveCallReview,
   type LiveReviewedAnswer,
+  LiveReviewedAnswerSchema,
 } from "@nestor/contracts";
 
 type Item = Record<string, unknown>;

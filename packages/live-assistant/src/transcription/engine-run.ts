@@ -3,20 +3,10 @@ import type {
   LiveSpeechWorkerInput,
   LiveSpeechWorkerOutput,
 } from "@nestor/contracts";
+import type { LaunchSpeech } from "../ports";
 import { isPacket, type soundBacklog, type Waiting } from "./sound-backlog";
 
 type SpokenWords = Extract<LiveSpeechWorkerOutput, { chunk: unknown }>;
-
-/** One process that turns sound into words. */
-interface SpeechProcess {
-  send(this: void, input: LiveSpeechWorkerInput): void;
-  /** `now`: it no longer answers, so asking it to close is no use. */
-  stop(this: void, now: boolean): void;
-}
-export type LaunchSpeech = (on: {
-  message: (output: LiveSpeechWorkerOutput) => void;
-  exit: (reason: string) => void;
-}) => SpeechProcess;
 
 export interface SpeechEvents {
   readonly caption: (heard: SpokenWords) => void;

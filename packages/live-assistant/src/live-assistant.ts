@@ -1,37 +1,29 @@
 import {
   LIVE_STATE_LIMITS,
-  type LiveAskInput,
   type LiveAnswerDraft,
   type LiveAssistantEvent,
   type LiveAssistantSettings,
   type LiveAssistantSettingsPatch,
   type LiveAssistantState,
-  type LiveAudioChunkInput,
   type LiveHotkeyReport,
-  type LiveImageInput,
-  type LiveSendSuggestionInput,
-  type LiveSuggestionPictureInput,
-  type LiveSession,
-  type LiveSoundReport,
-  type LiveSpeaker,
   type LivePrepare,
-  type LiveStartSessionInput,
+  type LiveSession,
   type LiveTurn,
-  type LiveCoachingBridge,
-  type LiveAnswerAction,
 } from "@nestor/contracts";
-import { interviewCoach } from "./prep/call-coach";
-import { coaching } from "./prep/coaching-actions";
 import type { LiveAssistantStore } from "@nestor/db";
-import { callPipelines, callActions } from "./call-pipelines";
-import { createLiveRoutes } from "./live-routes";
+import { callPipelines } from "./call-pipelines";
 import {
-  isoAt,
-  servicesFor,
-  subscribeTo,
-  type LiveAssistantDeps,
-  type LiveServices,
-} from "./live-services";
+  callCommands,
+  type CallCommands,
+  sessionCommands,
+  sourceCommands,
+} from "./commands";
+import { createLiveRoutes } from "./live-routes";
+import { servicesFor, subscribeTo } from "./live-services";
+import type { LiveAssistantDeps, LiveServices } from "./ports";
+import { interviewCoach } from "./prep/call-coach";
+import { createInterviewPrep } from "./prep/call-prep";
+import { afterCall } from "./review/after-call";
 import {
   createSessionReview,
   type SessionReview,
@@ -40,34 +32,15 @@ import {
   createSessionController,
   type SessionController,
 } from "./session/session-controller";
-import { sourceActions, type SourceActions } from "./session/source-actions";
-import { createInterviewPrep } from "./prep/call-prep";
-import { afterCall } from "./review/after-call";
-
-import type { ScreenshotFrom } from "./answering/screenshot-action";
 import {
   affectsContext,
   applySettingsPatch,
 } from "./settings/apply-settings-patch";
+import { isoAt } from "./timing";
 
 /** The Live Assistant core: one call at a time, every change sent as an event. */
-export interface LiveAssistant
-  extends
-    SessionReview,
-    SourceActions,
-    Pick<LiveCoachingBridge, "practice" | "draftEmail"> {
-  readonly markPart: (
-    input: Parameters<LiveCoachingBridge["markPart"]>[0],
-  ) => void;
-  readonly compactContext: () => void;
-  readonly editSpeaker: (
-    input: Parameters<LiveCoachingBridge["editSpeaker"]>[0],
-  ) => void;
-  readonly saveFollowUp: LiveAssistantStore["interviews"]["saveFollowUp"];
+export interface LiveAssistant extends SessionReview, CallCommands {
   readonly plans: LiveAssistantStore["plans"];
-  readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn | null>;
-  readonly suggestionPicture: (input: LiveSuggestionPictureInput) => void;
-  readonly meetingChanged: () => void;
   readonly getState: () => LiveAssistantState;
   readonly subscribe: (
     listener: (event: LiveAssistantEvent) => void,
@@ -78,31 +51,7 @@ export interface LiveAssistant
   readonly reportHotkeyConflicts: (report: LiveHotkeyReport) => void;
   readonly updateDraft: (draft: LiveAnswerDraft) => void;
   readonly prepare: (input: LivePrepare) => Promise<void>;
-  readonly startSession: (input: LiveStartSessionInput) => LiveSession;
   readonly endSession: (finishCapture?: () => Promise<void>) => Promise<void>;
-  readonly togglePause: () => void;
-  readonly receiveAudio: (chunk: LiveAudioChunkInput) => void;
-  readonly reportSound: (input: LiveSoundReport) => void;
-  readonly retrySound: (speaker: LiveSpeaker) => void;
-  readonly ask: (input: LiveAskInput) => Promise<LiveTurn>;
-  /** Null when it was stopped, or nothing was left to ask by the time their words were read. */
-  readonly answerNow: () => Promise<LiveTurn | null>;
-  /** Sends one suggestion, or the newest when none is named. */
-  readonly sendSuggestion: (
-    input?: LiveSendSuggestionInput,
-  ) => Promise<LiveTurn | null>;
-  /** The newest answer on its way. A question nothing was written for waits on its card again. */
-  readonly stopAnswers: () => void;
-  /** Dismisses one suggestion, or the newest when none is named. */
-  readonly dismissSuggestion: (id?: string) => void;
-  /** Puts what they ask now on a card. */
-  readonly holdQuestion: () => string | null;
-  /** The window in front, the connected meeting, or once its full tab whatever the crop setting. */
-  readonly screenshotAndAnswer: (
-    question: string,
-    from?: ScreenshotFrom,
-  ) => Promise<LiveTurn | null>;
-  readonly turnImages: (turnId: string) => readonly LiveImageInput[];
   readonly shutdown: () => void;
 }
 
@@ -157,7 +106,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
     return session.end(status);
   };
   return {
-    ...coaching({ services, session, coach, written, pipelines }),
+    ...sessionCommands({ services, session, coach, written, pipelines }),
     ...createSessionReview(services, { session, resolveJob }, written),
     updateDraft(next) {
       if (next.sessionId !== session.current()?.id) return;
@@ -198,13 +147,13 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       hotkeys = report;
       emitStatus();
     },
-    ...sourceActions(services, session, resolveJob),
+    ...sourceCommands(services, session, resolveJob),
     plans: deps.store.plans,
     endSession: endCall(session, pipelines, (id) => {
       stopCall("ended");
       written.ended(id);
     }),
-    ...callActions(pipelines, { services, session }, deps),
+    ...callCommands(pipelines, { services, session }, deps),
     shutdown() {
       stopCall("interrupted");
       coach.cancel();

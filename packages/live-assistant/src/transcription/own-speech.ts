@@ -1,4 +1,4 @@
-import { isSmallTalk } from "../answering/question-intent";
+import { isSmallTalk } from "../language/question-intent";
 
 export interface OwnPhrase {
   readonly text: string;

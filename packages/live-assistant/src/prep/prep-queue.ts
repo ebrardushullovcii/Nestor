@@ -1,8 +1,9 @@
 import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
-import type { LiveServices } from "../live-services";
-import type { LiveRoutes } from "../live-routes";
-import { lookup, type worker, type JobPreparation } from "./prep-work";
+import { plainFailure } from "../plain-failure";
+import type { JobPreparation, LiveRoutes, LiveServices } from "../ports";
+import { isoAt, untilStopped } from "../timing";
 import { generate } from "./prep-answer";
+
 type Request = Extract<
   LivePrepare,
   { action: "ask" | "summarize" | "company" | "compare" }
@@ -103,5 +104,56 @@ export function roleSearch(
     const found = brief?.openings !== before.openings;
     if (selected === job && brief && found && automatic)
       await compare(brief, services, enqueue);
+  };
+}
+
+type Update = Partial<LiveInterviewBrief>;
+type Publish = (patch: Update) => void;
+export function worker(publish: Publish, kind: "model" | "board") {
+  let pending: AbortController | undefined;
+  return {
+    cancel: () => pending?.abort(),
+    async run(start: Update, work: (signal: AbortSignal) => Promise<Update>) {
+      pending?.abort();
+      pending = new AbortController();
+      const { signal } = pending;
+      publish(start);
+      try {
+        const result = await untilStopped(signal, work(signal));
+        if (!signal.aborted) publish(result);
+      } catch (reason) {
+        const error = plainFailure(reason);
+        if (!signal.aborted)
+          publish(
+            kind === "model"
+              ? { generating: null, pendingChat: null, error }
+              : { searching: false, searchError: error },
+          );
+      }
+    },
+  };
+}
+
+function lookup(
+  job: JobPreparation,
+  region: string,
+  clock: LiveServices["clock"],
+) {
+  return async (signal: AbortSignal): Promise<Update> => {
+    const { roles, source, partial } = await job.openings(signal);
+    const matches = roles.filter((role) =>
+      role.location.toLowerCase().includes(region.toLowerCase()),
+    );
+    return {
+      comparison: null,
+      searching: false,
+      openings: {
+        roles: matches.slice(0, 12),
+        region,
+        source,
+        checkedAt: isoAt(clock()),
+        more: partial || matches.length > 12,
+      },
+    };
   };
 }

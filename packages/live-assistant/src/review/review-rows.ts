@@ -1,5 +1,5 @@
 import type { LiveImageInput, LiveSessionRecord } from "@nestor/contracts";
-import { inOrder, isInterview, spokenRow, type CallRow } from "./call-text";
+import { type CallRow, inOrder, isInterview, spokenRow } from "./call-text";
 
 export interface ReviewRow extends CallRow {
   /** A picture sent at this point, which the AI has not described yet. */

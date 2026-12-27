@@ -1,16 +1,16 @@
 import {
   LIVE_TAB_AUDIO,
-  type LiveCaptionDelay,
-  LiveSoundReportSchema,
   type LiveAssistantSettings,
   type LiveAudioChunkInput,
+  type LiveCaptionDelay,
   type LiveSession,
   type LiveSound,
   type LiveSoundProblem,
   type LiveSoundReport,
+  LiveSoundReportSchema,
   type LiveSpeaker,
 } from "@nestor/contracts";
-import type { LiveServices } from "../live-services";
+import type { LiveServices } from "../ports";
 import { audioChange } from "../settings/apply-settings-patch";
 
 const SPEAKERS = ["me", "them"] as const;

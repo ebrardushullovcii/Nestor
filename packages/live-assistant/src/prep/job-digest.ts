@@ -3,10 +3,8 @@ import {
   type LiveInterview,
   type LiveInterviewBrief,
 } from "@nestor/contracts";
-import type { LiveRoutes } from "../live-routes";
-import type { LiveServices } from "../live-services";
+import type { JobPreparation, LiveRoutes, LiveServices } from "../ports";
 import { generate } from "./prep-answer";
-import { postingKey, type JobPreparation } from "./prep-work";
 
 const ACTIONS = { summary: "summarize", companySummary: "company" } as const;
 type Part = keyof typeof ACTIONS;
@@ -88,3 +86,7 @@ export function jobDigests(
   }
   return { read, keep, start };
 }
+
+/** The same as long as neither the job nor its posting changed. */
+export const postingKey = ({ facts, posting }: JobPreparation) =>
+  JSON.stringify([facts.job, facts.url, posting]);

@@ -7,14 +7,17 @@ import { liveAssistantEntries } from "../eslint.live-assistant.mjs";
 /**
  * Live Assistant's structure rules (docs/plans/live-assistant-rebuild.md §12),
  * the part ESLint can't see: where files live and what they're called, that
- * nothing exports by default or exports what no one uses, and that the
- * renderer feature neither reaches into nor is reached from other features.
+ * nothing exports by default or exports what no one uses, that files don't
+ * import each other in a circle, and that the renderer feature neither reaches
+ * into nor is reached from other features.
  */
 
 /**
  * One folder per job, named the same in every layer that has code for it, so
  * work on a job opens the same folder in the core, main and the renderer. A
- * layer's root holds only its wiring (composition, IPC, events, the page).
+ * layer's root holds only its wiring (composition, IPC, events, the page) and
+ * the few helpers that all its folders use.
+ * In the core, answering is five jobs of its own (ANSWERING).
  */
 const JOBS = [
   "transcription",
@@ -27,6 +30,8 @@ const JOBS = [
   "review",
   "settings",
 ];
+/** From what they said to the answer, in the order the core uses them. */
+const ANSWERING = ["language", "pictures", "prompt", "answers", "questions"];
 const pick = (...names) => {
   const unknown = names.filter((name) => !JOBS.includes(name));
   if (unknown.length) throw new Error(`Not a Live Assistant job: ${unknown}`);
@@ -36,15 +41,10 @@ const AREAS = [
   { root: "packages/contracts/src/live-assistant", folders: [] },
   {
     root: "packages/live-assistant/src",
-    folders: pick(
-      "transcription",
-      "answering",
-      "session",
-      "prep",
-      "hotkeys",
-      "review",
-      "settings",
-    ),
+    folders: [
+      ...ANSWERING,
+      ...pick("transcription", "session", "prep", "review", "settings"),
+    ],
   },
   { root: "packages/ai-providers/src/live-assistant", folders: [] },
   { root: "packages/db/src/live-assistant", folders: [] },
@@ -88,8 +88,54 @@ const RETIRED = [
   "packages/ai-providers/src/live-assistant.ts",
   "packages/db/src/live-assistant-repository.ts",
 ];
+const LIVE_MAIN = "apps/desktop/src/main/live-assistant/";
+const LIVE_UI = "apps/desktop/src/renderer/src/features/live-assistant/";
+const LIVE_CONTRACTS = "packages/contracts/src/live-assistant/";
+/**
+ * Circles from before this check. Never add one or a file to one: move what
+ * both files need into a file of its own. Remove here what you untangle.
+ */
+const KNOWN_CYCLES = [
+  ["popup-place", "strip-menu", "popup-bounds"].map(
+    (name) => `${LIVE_MAIN}popup/${name}.ts`,
+  ),
+  ["round-reminders", "live-assistant-host"].map(
+    (name) => `${LIVE_MAIN}${name}.ts`,
+  ),
+  [
+    "state/chat-commands.ts",
+    "state/call-problem.ts",
+    "state/apply-live-event.ts",
+  ].map((name) => `${LIVE_UI}${name}`),
+  ["conversation/answer-actions.tsx", "conversation/adjust-answer.tsx"].map(
+    (name) => `${LIVE_UI}${name}`,
+  ),
+  ["setup/draft-job.tsx", "setup/call-details.tsx"].map(
+    (name) => `${LIVE_UI}${name}`,
+  ),
+  [
+    "state/use-navigation.ts",
+    "sidebar/past-calls.tsx",
+    "sidebar/round-list.tsx",
+    "sidebar/job-list.tsx",
+    "sidebar/workspace-navigation.tsx",
+    "state/on-screen.ts",
+    "state/use-call-workspace.ts",
+  ].map((name) => `${LIVE_UI}${name}`),
+  [
+    "suggestion",
+    "sound",
+    "history",
+    "plans",
+    "commands",
+    "diagnostics",
+    "events",
+    "session",
+    "interview",
+    "coaching",
+  ].map((name) => `${LIVE_CONTRACTS}${name}.ts`),
+];
 const RENDERER_FEATURES = "apps/desktop/src/renderer/src/features/";
-const LIVE_RENDERER = `${RENDERER_FEATURES}live-assistant/`;
 const KEBAB_FILE = /^[a-z0-9]+(-[a-z0-9]+)*(\.test)?\.tsx?$/;
 const CONTRACT_NAME = /^(Live|LIVE_|DesktopLiveAssistant)/;
 const SOURCE = /\.(ts|tsx|mts|mjs)$/;
@@ -153,7 +199,7 @@ function importsOf(text) {
   );
 }
 
-function resolveRendererImport(file, specifier) {
+function resolveImport(file, specifier) {
   if (specifier.startsWith("@renderer/"))
     return `apps/desktop/src/renderer/src/${specifier.slice("@renderer/".length)}`;
   if (specifier.startsWith("."))
@@ -165,11 +211,11 @@ function resolveRendererImport(file, specifier) {
 
 function checkRendererBoundary(file, text) {
   const problems = [];
-  const insideFeature = file.startsWith(LIVE_RENDERER);
+  const insideFeature = file.startsWith(LIVE_UI);
   for (const specifier of importsOf(text)) {
-    const target = resolveRendererImport(file, specifier);
+    const target = resolveImport(file, specifier);
     if (!target?.startsWith(RENDERER_FEATURES)) continue;
-    const targetIsLive = target.startsWith(LIVE_RENDERER);
+    const targetIsLive = target.startsWith(LIVE_UI);
     if (insideFeature && !targetIsLive)
       problems.push(
         `${file}: imports another feature (${specifier}); share it from components/ or lib/`,
@@ -177,6 +223,98 @@ function checkRendererBoundary(file, text) {
     if (!insideFeature && targetIsLive && file.includes("/features/"))
       problems.push(`${file}: imports Live Assistant internals (${specifier})`);
   }
+  return problems;
+}
+
+/** The Live Assistant files each of them imports, types included. */
+function importGraph(texts) {
+  const graph = new Map();
+  for (const [file, text] of texts) {
+    const targets = importsOf(text).flatMap((specifier) => {
+      const target = resolveImport(file, specifier);
+      if (!target) return [];
+      return [target, `${target}.ts`, `${target}.tsx`].filter(
+        (name) => name !== file && texts.has(name),
+      );
+    });
+    graph.set(file, new Set(targets));
+  }
+  return graph;
+}
+
+/** Everything that can be reached from a file by following its imports. */
+function reachedFrom(graph, file) {
+  const reached = new Set();
+  const left = [...graph.get(file)];
+  while (left.length) {
+    const next = left.pop();
+    if (reached.has(next)) continue;
+    reached.add(next);
+    left.push(...graph.get(next));
+  }
+  return reached;
+}
+
+/** Groups of files that import each other in a circle. */
+function cyclesIn(graph) {
+  const reach = new Map(
+    [...graph.keys()].map((file) => [file, reachedFrom(graph, file)]),
+  );
+  const cycles = new Map();
+  for (const [file, reached] of reach) {
+    if (!reached.has(file)) continue;
+    const group = [...reached].filter((other) => reach.get(other).has(file));
+    cycles.set(group.sort().join(), group);
+  }
+  return [...cycles.values()];
+}
+
+/** The shortest way from a file back to itself. */
+function loopFrom(graph, file) {
+  const ways = [[file]];
+  const seen = new Set();
+  for (const way of ways)
+    for (const next of graph.get(way.at(-1))) {
+      if (next === file) return [...way, file];
+      if (seen.has(next)) continue;
+      seen.add(next);
+      ways.push([...way, next]);
+    }
+  return [];
+}
+
+function shortestLoop(graph, cycle) {
+  const loops = cycle.map((file) => loopFrom(graph, file));
+  return loops.sort((a, b) => a.length - b.length)[0];
+}
+
+function checkCycles(rootDir, files) {
+  const production = files.filter((file) => !isTest(file));
+  const texts = new Map(
+    production.map((file) => [
+      file,
+      readFileSync(path.join(rootDir, file), "utf8"),
+    ]),
+  );
+  const graph = importGraph(texts);
+  const cycles = cyclesIn(graph);
+  const problems = cycles
+    .filter(
+      (cycle) =>
+        !KNOWN_CYCLES.some((known) =>
+          cycle.every((file) => known.includes(file)),
+        ),
+    )
+    .map(
+      (cycle) =>
+        `${shortestLoop(graph, cycle).join(" -> ")}: files import each other in a circle`,
+    );
+  const inCycle = new Set(cycles.flat());
+  for (const file of KNOWN_CYCLES.flat())
+    if (!inCycle.has(file))
+      problems.push(
+        `${file}: no longer in a circle; remove it from KNOWN_CYCLES`,
+      );
   return problems;
 }
 
@@ -237,8 +375,12 @@ function checkRetired(rootDir, files) {
 export function checkLiveAssistantStructure(rootDir) {
   const files = sourceFiles(rootDir);
   const index = identifierIndex(rootDir, files);
-  const problems = checkRetired(rootDir, files);
-  for (const file of liveAssistantFiles(files)) {
+  const liveFiles = liveAssistantFiles(files);
+  const problems = [
+    ...checkRetired(rootDir, files),
+    ...checkCycles(rootDir, liveFiles),
+  ];
+  for (const file of liveFiles) {
     const text = readFileSync(path.join(rootDir, file), "utf8");
     problems.push(...checkLayout(file), ...checkExports(file, text, index));
   }

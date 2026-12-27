@@ -1,9 +1,7 @@
 import type { LiveAudioChunkInput, LiveCaptionDelay } from "@nestor/contracts";
-import { captionDelay } from "./caption-delay";
-import { engineFailures } from "./engine-failures";
-import { engineRun, type LaunchSpeech, type SpeechEvents } from "./engine-run";
-import { soundBacklog, type SoundSpan } from "./sound-backlog";
-import { unreadWords } from "./unread-words";
+import type { LaunchSpeech } from "../ports";
+import { engineRun, type SpeechEvents } from "./engine-run";
+import { soundBacklog, type SoundSpan, type Waiting } from "./sound-backlog";
 
 export type SpeechStream = ReturnType<typeof speechEngine>;
 
@@ -186,5 +184,135 @@ function soundIn(
       else reader.again();
       return finished;
     },
+  };
+}
+
+/** Engines that may stop at the same sound before it is skipped. */
+const ATTEMPTS = 3;
+const RETRY_MS = [0, 1000, 3000, 10_000, 30_000] as const;
+
+/** Counts the engines that stop, and where. */
+function engineFailures() {
+  let count = 0;
+  let same = 0;
+  let at: Waiting | undefined;
+  return {
+    count: () => count,
+    /** Until the next attempt. */
+    wait: () => RETRY_MS[Math.min(count, RETRY_MS.length) - 1] ?? 0,
+    /** Nothing works, so more attempts are unlikely to help. */
+    hopeless: () => count >= ATTEMPTS,
+    /** Each engine that hangs at the same sound gives the next one longer. */
+    patience: () => 2 ** same,
+    /** `worked`: this engine had read other sound. True when no engine gets past `item`. */
+    add(item: Waiting | undefined, worked: boolean) {
+      count++;
+      same = !worked ? 0 : item && item === at ? same + 1 : 1;
+      at = item;
+      if (same < ATTEMPTS) return false;
+      at = undefined;
+      same = 0;
+      return true;
+    },
+    /** Past the sound where the last one stopped, so all is well again. */
+    passed(item: Waiting | undefined) {
+      if (at && item !== at) return;
+      at = undefined;
+      count = same = 0;
+    },
+  };
+}
+
+/** Then a press goes out with the words there are. */
+const PATIENCE_MS = 1500;
+
+/** Lets a press wait for what they had already said by then. */
+function unreadWords<E extends SpeechEvents>(
+  { words }: ReturnType<typeof soundBacklog>,
+  events: E,
+) {
+  let waiting: { until: string; done: () => void }[] = [];
+  function check() {
+    for (const { until, done } of waiting) if (words.reach(until)) done();
+  }
+  return {
+    /** Undefined when their words are there. */
+    wait: (): Promise<void> | undefined => {
+      const until = words.missing(events.clock());
+      if (!until) return undefined;
+      return new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(limit);
+          waiting = waiting.filter((one) => one !== entry);
+          resolve();
+        };
+        const entry = { until, done };
+        const limit = setTimeout(done, PATIENCE_MS);
+        waiting = [...waiting, entry];
+      });
+    },
+    events: {
+      ...events,
+      caption: (heard) => {
+        events.caption(heard);
+        check();
+      },
+      read: (chunk) => {
+        events.read(chunk);
+        check();
+      },
+    } satisfies E,
+  };
+}
+
+/** Shown from here until they are nearly level again. */
+const SHOW_MS = 2000;
+const HIDE_MS = 1000;
+/** Loading the model at the start of a call is normal. */
+const LOADING_MS = 3000;
+
+const ago = (ms: number) =>
+  ms < 90_000 ? Math.round(ms / 1000) + " s" : Math.round(ms / 60_000) + " min";
+
+/** Says how far the words are behind the call, and stops when they aren’t. */
+function captionDelay(publish: (delay: LiveCaptionDelay | null) => void) {
+  let shown: LiveCaptionDelay | null = null;
+  let worked = false;
+  let stopped = "";
+  function show(next: LiveCaptionDelay | null) {
+    if (next?.message === shown?.message) return;
+    shown = next;
+    publish(next);
+  }
+  function current(ms: number): LiveCaptionDelay | null {
+    if (stopped)
+      return {
+        state: "stopped",
+        message:
+          "Captions stopped. Nestor keeps the sound and tries again." +
+          (worked ? "" : " " + stopped),
+      };
+    if (!worked)
+      return ms > LOADING_MS
+        ? { state: "starting", message: "Captions are starting…" }
+        : null;
+    return ms > (shown ? HIDE_MS : SHOW_MS)
+      ? {
+          state: "behind",
+          message: `Captions are ${ago(ms)} behind, catching up`,
+        }
+      : null;
+  }
+  return {
+    update: (ms: number) => show(current(ms)),
+    working() {
+      worked = true;
+      stopped = "";
+    },
+    /** One engine that stops is replaced at once, so it only counts as a delay. */
+    failed(times: number, reason: string) {
+      if (times > (worked ? 2 : 1)) stopped = reason;
+    },
+    clear: () => show(null),
   };
 }

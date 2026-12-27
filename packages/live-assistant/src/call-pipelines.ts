@@ -1,34 +1,28 @@
-import { partTracker } from "./answering/part-tracker";
-import { audioChange } from "./settings/apply-settings-patch";
-import {
-  LiveAskInputSchema,
-  LiveSendSuggestionInputSchema,
-  LiveSuggestionPictureInputSchema,
-  type LiveAnswerAction,
-  type LiveAssistantSettings,
-  type LiveAssistantSettingsPatch,
+import type {
+  LiveAnswerAction,
+  LiveAssistantSettings,
+  LiveAssistantSettingsPatch,
 } from "@nestor/contracts";
-import type { LiveAssistant } from "./live-assistant";
-import type { LiveAssistantDeps, LiveServices } from "./live-services";
-import type { SessionController } from "./session/session-controller";
+import { runAnswerAction } from "./answers/answer-actions";
+import { answerTask, createAnswerPipeline } from "./answers/answer-pipeline";
+import { openConnection } from "./answers/open-connection";
 import type { createLiveRoutes } from "./live-routes";
+import type { LiveServices } from "./ports";
+import { createQuestionFlow } from "./questions/question-flow";
+import { createSuggestions } from "./questions/suggestions";
+import { checkedParts } from "./session/checked-parts";
+import type { SessionController } from "./session/session-controller";
+import { audioChange } from "./settings/apply-settings-patch";
 import { createCallAudio } from "./transcription/call-audio";
 import { ownSpeech } from "./transcription/own-speech";
 import { soundHealth } from "./transcription/sound-health";
-import { runAnswerAction } from "./answering/answer-actions";
-import { createAnswerPipeline } from "./answering/answer-pipeline";
-import { screenshotAction } from "./answering/screenshot-action";
-import { openConnection } from "./answering/open-connection";
-import { createQuestionFlow } from "./answering/question-flow";
-import { answerTask } from "./answering/stream-text";
-import { createSuggestions } from "./answering/suggestions";
 
 export function callPipelines(
   services: LiveServices,
   session: SessionController,
   routes: ReturnType<typeof createLiveRoutes>,
 ) {
-  const parts = partTracker(services, session);
+  const parts = checkedParts(services, session);
   const answers = createAnswerPipeline(services, {
     session,
     model: routes.model,
@@ -130,90 +124,6 @@ function settingsChange(
     // What needs a check can depend on them.
     flow.refresh();
   };
-}
-
-export function callActions(
-  {
-    answers,
-    flow,
-    audio,
-    connect,
-    sound,
-    suggestions,
-  }: ReturnType<typeof callPipelines>,
-  { services, session }: { services: LiveServices; session: SessionController },
-  deps: LiveAssistantDeps,
-) {
-  let connected = false;
-  return {
-    suggestionPicture: (input) =>
-      flow.changePicture(LiveSuggestionPictureInputSchema.parse(input)),
-    meetingChanged: () => {
-      flow.sourceChanged();
-      const before = connected;
-      connected = !!services.meeting?.selected();
-      // A question about a meeting that was closed isn't asked again with its picture.
-      if (before && !connected) answers.retry.clear();
-    },
-    receiveAudio(chunk) {
-      sound.hear(chunk);
-      audio.receive(chunk);
-    },
-    reportSound: (input) => sound.report(input),
-    retrySound(speaker) {
-      // Also starts the speech model, when that is what stopped.
-      audio.retry();
-      if (speaker === "me") audio.endMicrophone();
-      sound.retry(speaker);
-    },
-    togglePause() {
-      session.setPaused(session.current()?.status === "active");
-      audio.rest();
-      answers.stayOffline();
-      answers.retry.clear();
-      flow.sourceChanged();
-      sound.restart();
-    },
-    // Beside whatever they ask, which goes its own way.
-    ask: (input) =>
-      answers.ask({ trigger: "typed", ...LiveAskInputSchema.parse(input) }),
-    answerNow: () => flow.answerNow(),
-    sendSuggestion: (input) =>
-      flow.send(input && LiveSendSuggestionInputSchema.parse(input)),
-    dismissSuggestion(id) {
-      // In Manual the question they see is on no card.
-      const manual = services.settings().questions.mode === "manual";
-      flow.dismiss(id ?? ((manual && flow.hold()) || undefined));
-    },
-    holdQuestion: () => flow.hold(),
-    stopAnswers: () => flow.stop(),
-    turnImages: (id) => [...answers.images(id), ...flow.cardImages(id)],
-    screenshotAndAnswer: screenshotAction(services, session, {
-      answers,
-      capture(from) {
-        const { meeting } = deps;
-        connect("vision");
-        if (from !== "screen" && meeting?.selected())
-          return meeting.capture(from === "whole-tab");
-        // Never the window in front when they asked for the meeting.
-        if (from === "meeting")
-          throw new Error("The meeting isn’t connected any more.");
-        return deps.captureScreen();
-      },
-      caughtUp: () => audio.unread(),
-      coming: flow.coming,
-      reserve(given, press) {
-        const request = flow.reserve(given, press);
-        if (!given) return request;
-        /** A question that is on a card as well is answered with this. */
-        function settle() {
-          const card = suggestions.list().find((s) => s.text === given);
-          if (card) flow.dismiss(card.id);
-        }
-        return { ...request, settle };
-      },
-    }),
-  } satisfies Partial<LiveAssistant>;
 }
 
 function expireRetry(
