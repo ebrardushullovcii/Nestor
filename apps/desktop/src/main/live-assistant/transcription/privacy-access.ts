@@ -30,35 +30,54 @@ function createAllSound(
     return process.platform === "darwin" && systemAudio && !application;
   };
   let was = chosen();
-  let access = "";
-  let asking = false;
+  let access = "unknown";
+  let pending: Promise<void> | undefined;
+  let again = false;
+  // A focus change or manual recheck during a probe needs a fresh result.
+  async function probe(helper: string) {
+    do {
+      again = false;
+      let result = "unknown";
+      try {
+        result = (await allSoundAccess(helper)) || "unknown";
+      } catch (error) {
+        console.error("[Call audio] The Mac didn't say.", error);
+      }
+      if (!again && chosen()) {
+        access = result;
+        answered();
+      }
+    } while (again && chosen());
+  }
   return {
-    refused: () => access === "denied" && chosen(),
-    /** The person switched to or from all of the computer's sound. */
+    current: () => (chosen() ? access : undefined),
     chosenAnew() {
       const before = was;
       was = chosen();
+      if (was !== before) access = "unknown";
       return was !== before;
     },
-    async ask() {
+    async ask(fresh = true) {
       const helper = audioHelper();
-      if (asking || !helper || !chosen()) return;
-      asking = true;
-      try {
-        access = await allSoundAccess(helper);
-        answered();
-      } catch (error) {
-        console.error("[Call audio] The Mac didn't say.", error);
-      } finally {
-        asking = false;
+      if (!helper || !chosen()) return;
+      if (pending) {
+        if (fresh) again = true;
+        return pending;
       }
+      pending = probe(helper).finally(() => {
+        pending = undefined;
+      });
+      return pending;
     },
   };
 }
 
 /** macOS reports a screen denial even before the first request. All-app audio
  * can also be denied separately while pictures still work. */
-function readAccess(asked: boolean, audioRefused: boolean): LivePrivacyAccess {
+function readAccess(
+  asked: boolean,
+  allSound: string | undefined,
+): LivePrivacyAccess {
   const mac = process.platform === "darwin";
   const screen = mac
     ? systemPreferences.getMediaAccessStatus("screen")
@@ -66,8 +85,11 @@ function readAccess(asked: boolean, audioRefused: boolean): LivePrivacyAccess {
   const recording = screen === "denied" && !asked ? "not-determined" : screen;
   return {
     microphone: systemPreferences.getMediaAccessStatus("microphone"),
-    screen: recording === "granted" && audioRefused ? "denied" : recording,
+    screen: recording === "granted" ? (allSound ?? recording) : recording,
     screenRecording: recording,
+    ...(mac
+      ? { macApp: app.isPackaged ? ("Nestor" as const) : ("Electron" as const) }
+      : {}),
     accessibility: !mac
       ? "not required"
       : systemPreferences.isTrustedAccessibilityClient(false)
@@ -86,7 +108,7 @@ export function createPrivacyAccess(
 ) {
   const allSound = createAllSound(core, () => compare());
   const read = () =>
-    readAccess(!!core.getState().settings.soundAskedAt, allSound.refused());
+    readAccess(!!core.getState().settings.soundAskedAt, allSound.current());
   let last = read();
   let looking: ReturnType<typeof setInterval> | undefined;
   /** What was just allowed is heard at once, if the computer lets it without opening Nestor again. */
@@ -104,17 +126,18 @@ export function createPrivacyAccess(
         core.retrySound(speaker);
     }
   };
-  const check = () => {
+  const check = (fresh = true) => {
     compare();
-    void allSound.ask();
+    return allSound.ask(fresh);
   };
   // The person comes back from the computer's question or its settings.
-  app.on("browser-window-focus", check);
+  const onFocus = () => void check();
+  app.on("browser-window-focus", onFocus);
   // It can be taken away during a call, which nothing but the missing sound tells.
   const unsubscribe = core.subscribe((event) => {
-    if (event.type === "settings" && allSound.chosenAnew()) check();
+    if (event.type === "settings" && allSound.chosenAnew()) void check();
     if (event.type !== "sound") return;
-    if (event.sound.me.problem ?? event.sound.them.problem) check();
+    if (event.sound.me.problem ?? event.sound.them.problem) void check(false);
   });
   void allSound.ask();
   return {
@@ -124,7 +147,7 @@ export function createPrivacyAccess(
     asked() {
       if (core.getState().settings.soundAskedAt) return;
       core.updateSettings({ soundAskedAt: new Date().toISOString() });
-      check();
+      void check();
     },
     /** They allow it in another app, so no window of Nestor is told. */
     async open(page: LivePrivacyPage) {
@@ -135,13 +158,13 @@ export function createPrivacyAccess(
           "not-determined"
       ) {
         await systemPreferences.askForMediaAccess("microphone");
-        check();
+        await check();
         return;
       }
       let looks = LOOKS;
       clearInterval(looking);
       looking = setInterval(() => {
-        check();
+        void check(false);
         if (last[page] === "granted" || !--looks) clearInterval(looking);
       }, LOOK_MS);
       return openPrivacy(page);
@@ -149,7 +172,7 @@ export function createPrivacyAccess(
     close() {
       clearInterval(looking);
       unsubscribe();
-      app.off("browser-window-focus", check);
+      app.off("browser-window-focus", onFocus);
     },
   };
 }

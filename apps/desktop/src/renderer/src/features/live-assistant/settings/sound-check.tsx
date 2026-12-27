@@ -7,7 +7,7 @@ import type {
 import { useRef, useState, useEffect } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
-import { isKeptOut, KEPT_OUT, PRIVACY_PAGE } from "../readiness/hearing";
+import { isKeptOut, blockedMessage, PRIVACY_PAGE } from "../readiness/hearing";
 import { useLiveValue } from "../state/live-store";
 import {
   sampleAudio,
@@ -22,20 +22,25 @@ function useRefused(state: Tested | null) {
   const keptOut = useLiveValue(
     (view) => !!state && isKeptOut(view, state.speaker),
   );
-  if (!state?.unheard) return null;
-  return keptOut || state.unheard === "refused" ? state.speaker : null;
+  useEffect(() => {
+    if (state?.unheard)
+      void window.nestor.liveAssistant.refreshPrivacy().catch(() => {});
+  }, [state?.unheard]);
+  return state?.unheard && keptOut ? state.speaker : null;
 }
 
 /** How the test goes, or what it found. Refused, it says so as a call does. */
 function Outcome(props: Tested & { refused: LiveSpeaker | null }) {
   const { message, error, refused } = props;
+  const access = useLiveValue((view) => view.access);
+  const reason = refused && blockedMessage(access, refused);
   return (
     <>
       <p
         role={error ? "alert" : "status"}
         className={cn("text-sm", error ? "text-destructive" : "break-words")}
       >
-        {refused ? KEPT_OUT[refused] : message}
+        {reason ?? message}
       </p>
       {refused ? (
         <div>

@@ -47,6 +47,7 @@ export const soundRoutes = {
     core.reportSound(LiveSoundReportSchema.parse(input)),
   retrySound: ({ core }: Host, input: unknown) =>
     core.retrySound(LiveSpeakerSchema.parse(input)),
+  refreshPrivacy: ({ access }: Host) => access.check(),
   openPrivacy: ({ access }: Host, input: unknown) =>
     access.open(LivePrivacyPageSchema.parse(input)),
   finishCapture: (

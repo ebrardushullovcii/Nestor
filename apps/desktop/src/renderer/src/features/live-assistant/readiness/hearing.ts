@@ -2,6 +2,7 @@ import {
   LIVE_TAB_AUDIO,
   type LiveCaptionDelay,
   type LivePrivacyPage,
+  type LivePrivacyAccess,
   type LiveSoundProblem,
   type LiveSpeaker,
 } from "@nestor/contracts";
@@ -101,10 +102,21 @@ export const PRIVACY_NAMES: Record<LivePrivacyPage, string> = {
   accessibility: "Accessibility",
   screen: "Screen & System Audio Recording",
 };
-/** A Mac can give the permission only to an app that is opened again. */
-export const KEPT_OUT: Record<LiveSpeaker, string> = {
-  me: "This computer doesn’t let Nestor use your microphone.",
-  them: `Your Mac blocks the call’s sound. Turn Nestor on under ${PRIVACY_NAMES.screen}. Still nothing? Quit Nestor and open it again.`,
+export const MIC_BLOCKED =
+  "This computer doesn’t let Nestor use your microphone.";
+export function blockedMessage(
+  access: LivePrivacyAccess | undefined,
+  speaker: LiveSpeaker,
+) {
+  if (speaker === "me") return MIC_BLOCKED;
+  const name = access?.macApp ?? "Nestor";
+  return access?.screenRecording === "granted"
+    ? `Screen recording is allowed. macOS reports system audio is blocked for ${name}. In Audio, you can select the call app instead of All apps.`
+    : `macOS reports screen recording is blocked. Enable ${name} under ${PRIVACY_NAMES.screen}.`;
+}
+export const CAPTURE_FAILED: Record<LiveSpeaker, string> = {
+  them: "Couldn’t start call audio. Check the call source in Audio and try again.",
+  me: "Couldn’t open the microphone. Check the input in Audio and try again.",
 };
 const BOTH_KEPT_OUT =
   "Your Mac blocks the call’s sound and your microphone. Allow both, then quit Nestor and open it again.";
@@ -130,8 +142,14 @@ function problemOf(view: Hearing, speaker: LiveSpeaker) {
   const mute =
     speaker === "them" && !heard && view.settings.capture.systemAudio;
   if (problem ? problem.state === "unread" : !(keptOut && mute)) return problem;
-  return keptOut || problem?.state === "refused"
-    ? ({ state: "refused", message: KEPT_OUT[speaker] } as const)
+  if (keptOut)
+    return {
+      state: "refused",
+      message: blockedMessage(view.access, speaker),
+    } as const;
+  // A rejected capture request can also be a cancelled picker or an unavailable source.
+  return problem?.state === "refused"
+    ? ({ state: "lost", message: CAPTURE_FAILED[speaker] } as const)
     : problem;
 }
 

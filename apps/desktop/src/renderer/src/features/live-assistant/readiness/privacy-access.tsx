@@ -7,7 +7,7 @@ import { CircleDashed, ShieldAlert } from "lucide-react";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
-import { isRefused, KEPT_OUT, PRIVACY_NAMES } from "./hearing";
+import { isRefused, MIC_BLOCKED, PRIVACY_NAMES } from "./hearing";
 import { Notice, NOTICE_TEXT } from "./notice";
 import { Problem, useAttempt } from "../shared/attempt";
 import type { LiveViewState } from "../state/apply-live-event";
@@ -80,7 +80,7 @@ export function MicrophoneRefused(props: { settings: LiveAssistantSettings }) {
   if (!props.settings.capture.microphone || !isRefused(access)) return null;
   return (
     <Notice weight="warning">
-      <p className={NOTICE_TEXT}>{KEPT_OUT.me}</p>
+      <p className={NOTICE_TEXT}>{MIC_BLOCKED}</p>
       <OpenPrivacy page="microphone" size="xs" />
     </Notice>
   );

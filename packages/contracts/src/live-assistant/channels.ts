@@ -32,6 +32,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   listAudioApplications: "live-assistant:list-audio-applications",
   reportSound: "live-assistant:report-sound",
   retrySound: "live-assistant:retry-sound",
+  refreshPrivacy: "live-assistant:refresh-privacy",
   openPrivacy: "live-assistant:open-privacy",
   captureApplication: "live-assistant:capture-application",
   stopApplication: "live-assistant:stop-application",
