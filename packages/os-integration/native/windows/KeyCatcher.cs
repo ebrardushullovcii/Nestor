@@ -39,6 +39,8 @@ namespace Nestor.KeyCatcher
          * stopped, the rest of the words would go to the meeting.
          */
         private const uint AWAY_MS = 80;
+        /** After Caps Lock is let go, its real state is read this much later. */
+        private const uint CAPS_MS = 50;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct KBDLLHOOKSTRUCT { public int vkCode; public int scanCode; public int flags; public int time; public IntPtr extra; }
@@ -82,7 +84,7 @@ namespace Nestor.KeyCatcher
         private static readonly WinEventProc frontProc = Front;
         private static IntPtr hook, mouseHook;
         private static uint mainThread;
-        /** Caps Lock as this helper follows it, read afresh whenever typing starts. */
+        /** Caps Lock as this helper follows it, read afresh whenever typing starts and after each press. */
         private static bool caps, capsDown;
         /** A dead key (an accent) waiting for the letter it goes on. */
         private static string dead;
@@ -98,6 +100,7 @@ namespace Nestor.KeyCatcher
         private static volatile bool typing, stopping;
         /** The window in front when typing started, and the look whether it still is. */
         private static IntPtr meeting, awayTimer;
+        private static IntPtr capsTimer;
         /** Shortcuts held down now. */
         private static readonly HashSet<int> shortcuts = new HashSet<int>();
 
@@ -211,8 +214,11 @@ namespace Nestor.KeyCatcher
             int count = ToUnicodeEx((uint)key.vkCode, (uint)key.scanCode, state, text, 8, 4, layout);
             if (count < 0)
             {
-                dead = text.Length > 0 ? text.ToString(0, 1) : null;
-                return "";
+                // A second accent writes both, as Windows does.
+                var accent = text.ToString();
+                var both = dead == null ? "" : dead + accent;
+                dead = dead == null && accent.Length > 0 ? accent : null;
+                return both;
             }
             if (count == 0) return "";
             var result = text.ToString(0, count);
@@ -239,8 +245,11 @@ namespace Nestor.KeyCatcher
             {
                 if (down && !capsDown) caps = !caps;
                 capsDown = down;
+                // Another program may keep the key for itself (a Hyper key): then nothing changed.
+                if (up && typing) capsTimer = SetTimer(IntPtr.Zero, capsTimer, CAPS_MS, IntPtr.Zero);
             }
-            if (typing && (uint)Environment.TickCount - (uint)key.time > LATE_MS) Lost();
+            // The Control that Windows lets go when the keyboard's language changes has no time.
+            if (typing && key.time != 0 && (uint)Environment.TickCount - (uint)key.time > LATE_MS) Lost();
             if (Passes(key.vkCode)) return CallNextHookEx(hook, code, wParam, lParam);
             if (up)
             {
@@ -289,10 +298,15 @@ namespace Nestor.KeyCatcher
             if (alt && !control && !again) Mask();
             if (Edits(key.vkCode, control, alt))
             {
-                dead = null;
+                // An accent waits on for its letter meanwhile, as in any text box.
+                if (key.vkCode == VK_BACK) dead = null;
                 lines.Add("{\"edit\":{\"code\":" + key.vkCode + ",\"modifiers\":" + modifiers + "}}");
             }
-            else if (key.vkCode == VK_RETURN && shift) lines.Add("{\"text\":\"\\n\"}");
+            else if (key.vkCode == VK_RETURN && shift)
+            {
+                lines.Add("{\"text\":" + Quote(dead + "\n") + "}");
+                dead = null;
+            }
             // Enter sends and stops typing here at once: the next keys are the meeting's.
             else if (key.vkCode == VK_RETURN) { SetTyping(false); lines.Add("{\"key\":\"enter\"}"); }
             else if (key.vkCode == VK_ESCAPE) { }
@@ -358,6 +372,13 @@ namespace Nestor.KeyCatcher
                 KillTimer(IntPtr.Zero, timer);
                 awayTimer = IntPtr.Zero;
                 if (GetForegroundWindow() != meeting) Left();
+                return;
+            }
+            if (message == WM_TIMER && timer == capsTimer)
+            {
+                KillTimer(IntPtr.Zero, timer);
+                capsTimer = IntPtr.Zero;
+                ReadCaps();
                 return;
             }
             if (message == WM_APP)
