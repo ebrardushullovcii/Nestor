@@ -4,7 +4,8 @@ import type { PrivacyAccess } from "./privacy-access";
 /**
  * Microphone and call-audio access for the app's own pages only. System
  * audio comes from `getDisplayMedia` loopback: native on Windows, and on
- * macOS 14.2+ through Chromium's ScreenCaptureKit loopback features. The Copy
+ * macOS 14.2+ through Chromium's Core Audio tap, which needs its own permission
+ * and is silent without it (`privacy-access.ts`). The Copy
  * buttons need a permission here too: what isn't named is refused.
  */
 const COPY = "clipboard-sanitized-write";

@@ -761,6 +761,13 @@ export function extractAllowedAiHosts(aiEnv = {}) {
   return [...hosts];
 }
 
+/**
+ * A new Electron makes a Mac ask the owner for their password before it reads
+ * the saved key, and the run stands still. Made-up data doesn't need the real one.
+ */
+const madeUpKeychain = (isRealData) =>
+  isRealData ? [] : ["--use-mock-keychain"];
+
 export function buildLaunchEnv(
   appDir,
   dataDir,
@@ -1460,6 +1467,7 @@ async function runOpenInteractive(options) {
     app = await _electron.launch({
       executablePath: requireDesktop("electron"),
       args: [
+        ...madeUpKeychain(isRealData),
         "--disable-backgrounding-occluded-windows",
         "-r",
         path.join(import.meta.dirname, "instance-patch.cjs"),
@@ -1743,6 +1751,7 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       const launchedApp = await _electron.launch({
         executablePath: requireDesktop("electron"),
         args: [
+          ...madeUpKeychain(isRealData),
           "--disable-backgrounding-occluded-windows",
           "-r",
           path.join(import.meta.dirname, "instance-patch.cjs"),

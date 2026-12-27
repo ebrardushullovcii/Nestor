@@ -44,12 +44,31 @@ private final class AudioOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 
+/**
+ * Whether this Mac lets Nestor hear all of its sound, without asking. macOS has
+ * no public way to know: a refused app only hears silence. Empty when it can't tell.
+ */
+private func allSoundAccess() -> String {
+    typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int
+    guard let tcc = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY),
+          let found = dlsym(tcc, "TCCAccessPreflight") else { return "" }
+    switch unsafeBitCast(found, to: Preflight.self)("kTCCServiceAudioCapture" as CFString, nil) {
+    case 0: return "granted"
+    case 1: return "denied"
+    default: return ""
+    }
+}
+
 @main
 struct CallAudio {
     static func main() async {
         let args = CommandLine.arguments
         guard args.count == 2 else { fail("Choose an application.") }
         let id = args[1]
+        if id == "--access" {
+            FileHandle.standardOutput.write(Data(allSoundAccess().utf8))
+            return
+        }
         let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         if id == "--list" {
             let sources = apps.compactMap { app -> Source? in

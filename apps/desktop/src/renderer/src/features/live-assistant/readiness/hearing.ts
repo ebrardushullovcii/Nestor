@@ -123,9 +123,13 @@ export function isKeptOut(view: Hearing, speaker: LiveSpeaker) {
 
 /** The source can say it was refused, or only stay silent while the computer's settings say so. */
 function problemOf(view: Hearing, speaker: LiveSpeaker) {
-  const problem = view.sound?.[speaker].problem;
-  if (!problem || problem.state === "unread") return problem;
-  return isKeptOut(view, speaker) || problem.state === "refused"
+  const { problem, heard = true } = view.sound?.[speaker] ?? {};
+  const keptOut = isKeptOut(view, speaker);
+  // The call's sound opens even when a Mac refuses it, so nothing else tells.
+  const mute =
+    speaker === "them" && !heard && view.settings.capture.systemAudio;
+  if (problem ? problem.state === "unread" : !(keptOut && mute)) return problem;
+  return keptOut || problem?.state === "refused"
     ? ({ state: "refused", message: KEPT_OUT[speaker] } as const)
     : problem;
 }
