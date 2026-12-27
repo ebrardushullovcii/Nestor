@@ -4,7 +4,7 @@ import {
   shortcutText,
   shortcutConflict,
   shortcutInput,
-} from "./shortcut-labels";
+} from "../shared/shortcut-labels";
 import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
@@ -13,7 +13,7 @@ import type {
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { SettingRow, TextSetting } from "./setting-fields";
+import { SettingRow, TextSetting } from "../shared/setting-fields";
 
 export const ACTION_LABEL: Record<LiveHotkeyAction, string> = {
   answer_now: ANSWER_NOW,

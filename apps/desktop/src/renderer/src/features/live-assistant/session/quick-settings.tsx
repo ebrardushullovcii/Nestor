@@ -8,7 +8,7 @@ import { ArrowUpRight } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { MeetingChoice } from "../meeting/meeting-choice";
 import { UsedInCall } from "../prep/used-in-call";
-import { PercentSlider } from "../settings/percent-slider";
+import { PercentSlider } from "../shared/setting-fields";
 import { QuestionMode } from "./question-mode";
 
 function Group({ title, children }: { title: string; children: ReactNode }) {

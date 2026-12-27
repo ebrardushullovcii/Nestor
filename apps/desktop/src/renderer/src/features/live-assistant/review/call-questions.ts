@@ -4,7 +4,7 @@ import type {
   LiveCallPicture,
   LiveSessionRecord,
 } from "@nestor/contracts";
-import { titleOf } from "../conversation/asked-by";
+import { titleOf } from "../chat/asked-by";
 
 type Exchange = ReturnType<typeof interviewTimeline>[number];
 

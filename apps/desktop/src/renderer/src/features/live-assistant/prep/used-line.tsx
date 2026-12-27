@@ -10,10 +10,10 @@ import { Link } from "react-router-dom";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { useOpenSettings } from "../settings/open-settings";
-import { QuietButton } from "../shell/quiet-button";
+import { useOpenSettings } from "../shared/open-settings";
+import { QuietButton } from "../shared/quiet-button";
 import { SourceChips, useExampleCount, type ChipProps } from "./source-chips";
-import { StoryLibrary } from "./story-library";
+import { MyExamples } from "./my-examples";
 import { useSourceFacts } from "./use-source-facts";
 
 /** "Add your CV, your projects or an example": what isn't there yet, in one line. */
@@ -107,7 +107,7 @@ export function UsedLine(props: ChipProps) {
       />
       {open ? (
         <Dialog open title="My examples" size="md" onClose={() => show(false)}>
-          <StoryLibrary
+          <MyExamples
             added={() => change({ examples: true })}
             close={() => show(false)}
           />

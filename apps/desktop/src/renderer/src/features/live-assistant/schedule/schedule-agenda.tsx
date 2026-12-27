@@ -1,6 +1,6 @@
 import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
 import { CalendarDays, ChevronRight } from "lucide-react";
-import type { JobNavigation } from "../sidebar/job-list";
+import type { JobNavigation } from "../workspace/use-call-workspace";
 import {
   Empty,
   EmptyDescription,
@@ -16,7 +16,7 @@ import {
 } from "@renderer/components/ui/item";
 import { cn } from "@renderer/lib/utils";
 import { formatDate, formatTime } from "@renderer/lib/format-date";
-import { entryKey, isPastToday } from "./schedule";
+import { entryKey, isPastToday } from "./round-entries";
 
 const NEAR_DAYS: Record<number, string> = {
   [-1]: "Yesterday",

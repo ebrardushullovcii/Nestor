@@ -1,27 +1,26 @@
-import { memo } from "react";
-import { cn } from "@renderer/lib/utils";
-
+import { memo, type ReactNode, useState } from "react";
 import { AudioLines, MessagesSquare } from "lucide-react";
+import type { LiveInterviewBrief } from "@nestor/contracts";
+import { cn } from "@renderer/lib/utils";
+import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import {
   callStatus,
   ENDING_NOTE,
   hearingProblem,
   pausedNote,
   saidByStatus,
-} from "./hearing";
-
-import { AnswerChat } from "../conversation/popup-chat";
-import { keepCursor } from "../conversation/cursor";
-
+} from "../readiness/hearing";
+import { AnswerChat } from "../chat/answer-chat";
+import { keepCursor } from "../ask/cursor";
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
-import { answerRoute } from "../settings/answer-route";
-import { LoadingNote } from "../shell/loading-note";
-import { CallProblem } from "./call-problem";
-import { useCallProblem } from "./use-call-problem";
-import { CallReference } from "./call-reference";
+import { answerRoute } from "../models/answer-route";
+import { LoadingNote } from "../shared/loading-note";
+import { CallProblem, useCallProblem } from "../readiness/call-problem";
 import { CallControls } from "./call-controls";
-import { hasInterviewer, otherSide } from "../conversation/asked-by";
+import { hasInterviewer, otherSide } from "../chat/asked-by";
 import { TranscriptList } from "./transcript-list";
+import { JobPanel } from "../prep/job-brief";
+import { CALL_TAB, CALL_TABS } from "../shared/call-tabs";
 
 const Transcript = memo(TranscriptList);
 /** The transcript and answer pane titles: an icon and a small bold label. */
@@ -140,5 +139,50 @@ function AnswerPane({ told }: { told: string | undefined }) {
         <AnswerChat told={told} />
       </div>
     </section>
+  );
+}
+
+type Section = "live" | "job";
+const SECTIONS: { value: Section; label: string }[] = [
+  { value: "live", label: "Transcript" },
+  { value: "job", label: "The job" },
+];
+
+/** The transcript, and beside it the job's brief when the call has a job. */
+function CallReference(props: {
+  brief: LiveInterviewBrief | null | undefined;
+  context: string;
+  ready: boolean;
+  /** Nothing is being heard, so the brief is the more useful side to open on. */
+  quiet: boolean;
+  children: ReactNode;
+}) {
+  const { brief, context, ready, children, quiet } = props;
+  const [selected, select] = useState<Section>();
+  const section = selected ?? (quiet ? "job" : "live");
+  if (!brief?.facts.job.id) return children;
+  return (
+    <>
+      <SegmentedControl
+        variant="tabs"
+        label="Call view"
+        value={section}
+        className={CALL_TABS + " gap-4 px-4"}
+        segmentClassName={CALL_TAB}
+        onValueChange={select}
+        options={SECTIONS}
+      />
+      {section === "live" ? (
+        children
+      ) : (
+        <div
+          className="min-h-0 flex-1 overflow-y-auto p-4 scroll-edge-shadow [--scroll-edge-inset:1rem]"
+          // Someone who started using the brief stays on it when speech starts.
+          onFocusCapture={() => select(section)}
+        >
+          <JobPanel context={context} brief={brief} ready={ready} />
+        </div>
+      )}
+    </>
   );
 }

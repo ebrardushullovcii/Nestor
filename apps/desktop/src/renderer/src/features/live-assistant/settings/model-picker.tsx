@@ -10,7 +10,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { AddKey } from "../models/provider-dialog";
 import { useProviders } from "../models/use-providers";
-import { ChoiceSetting } from "./setting-fields";
+import { ChoiceSetting } from "../shared/setting-fields";
 import { EFFORT_LEVELS, useModelChoices } from "../models/model-choices";
 
 /** Companies with a key, plus the one in use. A custom one is set up in Job Finder. */

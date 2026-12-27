@@ -6,7 +6,7 @@ import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
 import { AnswerLabel } from "./answer-label";
 import type { CallQuestion } from "./call-questions";
-import { SIDE_TITLE } from "./next-round";
+import { SIDE_TITLE } from "./section-titles";
 
 interface ListProps {
   questions: readonly CallQuestion[];

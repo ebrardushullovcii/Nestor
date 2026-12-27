@@ -1,17 +1,20 @@
-import type { LiveInterviewBrief, LivePrepare } from "@nestor/contracts";
-import { ArrowLeft, ArrowRight } from "lucide-react";
-import { useState } from "react";
-import { Button } from "@renderer/components/ui/button";
 import {
-  PinButton,
-  briefSnapshot,
-  companySnapshot,
-  rolesSnapshot,
-} from "../conversation/pin-button";
-import { BriefPart } from "./brief-part";
-import { JobFacts } from "./job-facts";
+  type LiveInterviewBrief,
+  type LivePrepare,
+  type LivePin,
+  LIVE_INTERVIEWS,
+} from "@nestor/contracts";
+import { ArrowLeft, ArrowRight, RefreshCw } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { Button } from "@renderer/components/ui/button";
+import { Spinner } from "@renderer/components/ui/spinner";
+import { formatDate, formatDateTime } from "@renderer/lib/format-date";
+import { PinButton } from "../shared/pin-button";
+import { JobFacts, SavedPosting } from "./job-posting";
 import { OtherRoles } from "./other-roles";
-import { SavedPosting } from "./saved-posting";
+import { AnswerMarkdown } from "../chat/answer-markdown";
+import { AiAction } from "../shared/ai-action";
+import { QuietButton } from "../shared/quiet-button";
 
 interface JobProps {
   brief: LiveInterviewBrief;
@@ -132,4 +135,126 @@ function CompanyPart({ brief, ready, run }: JobProps) {
       write={() => run({ action: "company", jobId: facts.job.id, interview })}
     />
   );
+}
+
+/** One thing the AI writes about the job: its text, or the button that asks for it. */
+function BriefPart(props: {
+  title: string;
+  label: string;
+  /** What the AI reads for it. */
+  note: string;
+  text: string | null | undefined;
+  /** Stands there until it is written. */
+  children?: ReactNode;
+  pin: ReactNode;
+  ready: boolean;
+  pending: boolean;
+  disabled: boolean;
+  write: () => void;
+}) {
+  const { title, text, ready, pending, disabled, write } = props;
+  return (
+    <section className="grid min-w-0 content-start gap-2">
+      <div className="flex min-h-6 items-center gap-1">
+        <h3 className="mr-1 text-sm leading-5 font-semibold">{title}</h3>
+        {text && pending ? (
+          <Spinner className="size-3.5" aria-label="Writing it again" />
+        ) : text && ready ? (
+          <QuietButton
+            icon={RefreshCw}
+            aria-label={props.label + " again"}
+            hint={"Write it again. " + props.note}
+            disabled={disabled}
+            onClick={write}
+          />
+        ) : null}
+        {props.pin}
+      </div>
+      {text ? (
+        <div className="max-w-[75ch] text-sm leading-6" aria-live="polite">
+          <AnswerMarkdown content={text} />
+        </div>
+      ) : (
+        <>
+          {props.children}
+          <AiAction
+            label={props.label}
+            again={props.label}
+            note={props.note}
+            ready={ready}
+            disabled={disabled}
+            pending={pending}
+            done={false}
+            onClick={write}
+          />
+        </>
+      )}
+    </section>
+  );
+}
+
+function briefSnapshot(brief: LiveInterviewBrief): LivePin {
+  const { facts, interview, summary } = brief;
+  const detail = [
+    LIVE_INTERVIEWS[interview],
+    [facts.domain, facts.team, facts.location].filter(Boolean).join(" · "),
+    facts.pay && "Advertised pay · " + facts.pay,
+    facts.submittedAt && "Applied " + formatDate(facts.submittedAt),
+    facts.skills.join(" · "),
+    facts.source,
+    !summary && facts.overview,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return {
+    kind: "brief",
+    title: facts.job.company + " · " + facts.job.title,
+    detail,
+    answer: summary,
+  };
+}
+
+function companySnapshot(brief: LiveInterviewBrief): LivePin {
+  const { facts, companySummary } = brief;
+  const detail = [
+    facts.domain,
+    facts.team && "Team · " + facts.team,
+    facts.location && "Role location · " + facts.location,
+    facts.source,
+    !companySummary && facts.overview,
+  ];
+  return {
+    kind: "company",
+    title: facts.job.company,
+    detail: detail.filter(Boolean).join("\n"),
+    answer: companySummary,
+  };
+}
+
+function rolesSnapshot(brief: LiveInterviewBrief): LivePin {
+  const { openings } = brief;
+  const roles = openings?.roles.map((role) =>
+    [
+      role.title,
+      role.location,
+      role.pay || "Pay not listed",
+      role.postedAt && formatDate(role.postedAt),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  );
+  const source = [
+    openings?.source,
+    openings?.region,
+    openings?.checkedAt && formatDateTime(openings.checkedAt),
+    openings?.more && "Partial results",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return {
+    kind: "roles",
+    answer: brief.comparison ?? undefined,
+    title: brief.facts.job.company + " · Advertised roles",
+    detail: [source, ...(roles ?? [])].join("\n\n"),
+  };
 }

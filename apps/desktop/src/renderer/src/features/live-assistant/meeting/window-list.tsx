@@ -3,11 +3,11 @@ import { X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { QuietButton } from "../shell/quiet-button";
-import { pressed } from "../shell/pressed";
+import { QuietButton } from "../shared/quiet-button";
+import { pressed } from "../shared/pressed";
 import { useLiveValue } from "../state/live-store";
-import { useDismiss } from "../shell/use-dismiss";
-import { failureText } from "../shell/attempt";
+import { useDismiss } from "../shared/use-dismiss";
+import { failureText } from "../shared/attempt";
 
 const bridge = () => window.nestor.liveAssistant;
 

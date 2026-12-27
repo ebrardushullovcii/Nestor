@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { LiveHotkeyAction } from "@nestor/contracts";
-import { shortcutKeys } from "../settings/shortcut-labels";
+import { shortcutKeys } from "../shared/shortcut-labels";
 import { arrangement, type Arranged, type PopupAction } from "./arrangement";
 import { popupCommand } from "./popup-view";
 import { useSolidPopup } from "./use-popup-view";

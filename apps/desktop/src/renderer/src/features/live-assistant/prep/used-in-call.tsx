@@ -1,6 +1,6 @@
 import type { LiveSources } from "@nestor/contracts";
 import { useEffect, type ComponentType } from "react";
-import { Problem, useAttempt } from "../shell/attempt";
+import { Problem, useAttempt } from "../shared/attempt";
 import { useLiveValue } from "../state/live-store";
 import { SourceChips, type ChipProps } from "./source-chips";
 

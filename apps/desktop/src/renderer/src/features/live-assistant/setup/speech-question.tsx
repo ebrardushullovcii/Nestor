@@ -2,7 +2,7 @@ import type { LiveEarlierSpeech } from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { pressed } from "../shell/pressed";
+import { pressed } from "../shared/pressed";
 
 const sent = (yes: boolean) => (yes ? "sent" : "not sent");
 

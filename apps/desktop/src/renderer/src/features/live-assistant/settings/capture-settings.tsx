@@ -9,13 +9,12 @@ import {
   TextSetting,
   ToggleSetting,
   type SaveSettings,
-} from "./setting-fields";
-import { AdvancedSettings } from "./advanced-settings";
-
+  AdvancedSettings,
+} from "../shared/setting-fields";
 import { Microphones, CallApplications } from "./audio-devices";
-import { AudioTest } from "./audio-test";
-import { PrivacyAccess } from "./privacy-access";
-import { SpeechModel } from "./speech-model";
+import { SoundCheck } from "./sound-check";
+import { PrivacyAccess } from "../readiness/privacy-access";
+import { SpeechModel } from "../readiness/speech-model";
 
 /** Kept visible before every call so the person knows which audio is shared. */
 export function AudioSources({
@@ -58,7 +57,7 @@ export function AudioSources({
         <CallApplications capture={capture} save={save} />
       ) : null}
       {canTest ? (
-        <AudioTest
+        <SoundCheck
           key={JSON.stringify(capture)}
           settings={settings}
           names={setTested}

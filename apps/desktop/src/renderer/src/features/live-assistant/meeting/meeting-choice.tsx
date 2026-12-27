@@ -3,8 +3,8 @@ import { Button } from "@renderer/components/ui/button";
 import type { LiveViewState } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
 import { meetingStatus } from "./meeting-bar";
-import { Problem, useAttempt } from "../shell/attempt";
-import { pressed } from "../shell/pressed";
+import { Problem, useAttempt } from "../shared/attempt";
+import { pressed } from "../shared/pressed";
 import { WindowList } from "./window-list";
 
 const bridge = () => window.nestor.liveAssistant;

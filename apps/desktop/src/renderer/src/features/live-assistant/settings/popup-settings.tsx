@@ -1,15 +1,15 @@
-import { PercentSlider } from "./percent-slider";
 import {
   LIVE_MIN_OPACITY,
   LIVE_TEXT_SIZE,
   type LiveAssistantSettings,
 } from "@nestor/contracts";
 import {
+  PercentSlider,
   SettingRow,
   SettingsSection,
   ToggleSetting,
   type SaveSettings,
-} from "./setting-fields";
+} from "../shared/setting-fields";
 
 export function PopupSettings({
   popup,

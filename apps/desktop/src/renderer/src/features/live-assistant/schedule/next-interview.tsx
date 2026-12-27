@@ -1,10 +1,10 @@
 import { LiveMeetingPlace, type LiveInterviewEntry } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { formatDateTime } from "@renderer/lib/format-date";
-import { useSetupNeeded } from "../settings/setup-needed";
+import { useSetupNeeded } from "../readiness/setup-needed";
 import { callType } from "../setup/call-type";
 import { StartButton } from "../setup/start-button";
-import type { JobNavigation } from "../sidebar/job-list";
+import type { JobNavigation } from "../workspace/use-call-workspace";
 import { isOnline, OpenMeeting } from "./meeting-place";
 
 const MINUTE = 60_000;

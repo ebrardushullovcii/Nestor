@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import type { LivePractice } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { AnswerMarkdown } from "../conversation/answer-markdown";
-import type { LivePractice } from "@nestor/contracts";
+import { Dialog } from "@renderer/components/ui/dialog";
+import { AnswerMarkdown } from "../chat/answer-markdown";
 import type { Draft } from "../setup/call-details";
-import { failureText } from "../shell/attempt";
+import { failureText } from "../shared/attempt";
 
 type RoundDraft = Pick<
   Draft,
@@ -190,5 +191,37 @@ export function PracticeRound({
         </div>
       )}
     </div>
+  );
+}
+
+/** With the prep chat's own suggestions: practice answers. */
+export function PracticeTool(props: {
+  /** An AI model is set up. */
+  ready: boolean;
+  draft: Draft;
+}) {
+  const [open, show] = useState(false);
+  return (
+    <>
+      <Button
+        variant="soft"
+        size="sm"
+        type="button"
+        disabled={!props.ready}
+        onClick={() => show(true)}
+      >
+        Practice with me
+      </Button>
+      {open ? (
+        <Dialog
+          open
+          title="Practice with me"
+          size="md"
+          onClose={() => show(false)}
+        >
+          <PracticeRound draft={props.draft} />
+        </Dialog>
+      ) : null}
+    </>
   );
 }

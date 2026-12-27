@@ -2,12 +2,11 @@ import type { LiveModelSettings } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { useOpenSettings } from "../settings/open-settings";
+import { useOpenSettings } from "../shared/open-settings";
 import { useLiveValue } from "../state/live-store";
-import { useModelChoices } from "./model-choices";
+import { useModelChoices, useModelActions } from "./model-choices";
 import { ModelMenu } from "./model-menu";
 import { openKeyWindow } from "./provider-dialog";
-import { useModelActions } from "./use-model-actions";
 
 /** The model that answers, and all it could be changed to. */
 function useModelMenu() {

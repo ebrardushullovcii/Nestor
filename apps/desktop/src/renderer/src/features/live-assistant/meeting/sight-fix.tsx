@@ -3,7 +3,7 @@ import { useState } from "react";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { Button } from "@renderer/components/ui/button";
-import { Problem, useAttempt } from "../shell/attempt";
+import { Problem, useAttempt } from "../shared/attempt";
 import { WindowList } from "./window-list";
 
 const LABEL: Record<LiveScreenshotFix, string> = {

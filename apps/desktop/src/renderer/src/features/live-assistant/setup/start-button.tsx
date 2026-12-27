@@ -1,6 +1,6 @@
 import { AudioLines } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { startLabel, type useSetupNeeded } from "../settings/setup-needed";
+import { startLabel, type useSetupNeeded } from "../readiness/setup-needed";
 
 /** Starts a call. It leads, and shows sound, only once the call can do all it should. */
 export function StartButton(props: {

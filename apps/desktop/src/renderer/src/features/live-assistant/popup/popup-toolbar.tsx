@@ -8,31 +8,36 @@ import {
   Minimize2,
 } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useRef, useState, type ComponentProps } from "react";
+import {
+  useRef,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import type {
   LiveAssistantState,
   LiveHotkeyAction,
   LivePopupView,
 } from "@nestor/contracts";
+import { cva, type VariantProps } from "class-variance-authority";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/utils";
-import { canAnswer } from "../settings/answer-route";
+import { Button } from "@renderer/components/ui/button";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { canAnswer } from "../models/answer-route";
 import {
   ANSWER_NOW,
   activeShortcut,
   shortcutKeys,
-} from "../settings/shortcut-labels";
+} from "../shared/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
 import { MoreMenu } from "./more-menu";
-import { AnswerIcon } from "../conversation/answer-icon";
-import { useBackToQuestion } from "../conversation/cursor";
-import {
-  answerNowLeads,
-  answerNowLeadsAlone,
-} from "../conversation/shown-turns";
+import { AnswerIcon } from "../questions/answer-button";
+import { useBackToQuestion } from "../ask/cursor";
+import { answerNowLeads, answerNowLeadsAlone } from "../chat/shown-turns";
 import { useLiveValue } from "../state/live-store";
 import { StripColumn } from "./strip-window";
-import { StripButton } from "./strip-button";
 import { popupAttempt, popupCommand } from "./popup-view";
 
 type Props = {
@@ -222,5 +227,86 @@ export function PopupToolbar(props: Props) {
         </div>
       ) : null}
     </>
+  );
+}
+
+// Unusable it is only fainter: a filled square would read as "on".
+const FAINT = "disabled:border-transparent disabled:bg-transparent";
+const stripButton = cva("[&_svg]:size-4.5", {
+  variants: {
+    look: {
+      main: FAINT,
+      /** The main one, while something else is what to press. */
+      second: FAINT,
+      /** What it opened is still there. */
+      quiet: "aria-expanded:bg-accent aria-expanded:text-foreground",
+      end: "text-destructive hover:text-destructive",
+    },
+  },
+  defaultVariants: { look: "quiet" },
+});
+
+const VARIANT = {
+  main: "primary",
+  second: "ghost",
+  quiet: "ghost",
+  end: "ghost",
+} as const;
+
+/** One button on the strip: its icon, with its name and shortcut in a tip. */
+function StripButton({
+  icon: Icon,
+  label,
+  tip,
+  shortcut,
+  names,
+  look,
+  ...props
+}: {
+  icon: ComponentType<{ className?: string }>;
+  /** Its name, read aloud. */
+  label: string;
+  /** Said instead of the name, when that needs more words. */
+  tip?: ReactNode;
+  shortcut?: string | undefined;
+  /** The floating strip has no room for a tip: pointed at, it shows its names on one side. */
+  names: "none" | "left" | "right" | undefined;
+} & Pick<VariantProps<typeof stripButton>, "look"> &
+  Omit<ComponentProps<typeof Button>, "variant" | "size">) {
+  return (
+    <HintTip
+      content={tip ?? label}
+      shortcut={shortcut}
+      side="left"
+      delayDuration={100}
+      disabled={!!names || !!props["aria-expanded"]}
+    >
+      <Button
+        type="button"
+        size="icon"
+        variant={VARIANT[look ?? "quiet"]}
+        aria-label={label}
+        className={stripButton({ look })}
+        {...props}
+      >
+        <Icon />
+        {names === "left" || names === "right" ? (
+          <span
+            aria-hidden
+            className={cn(
+              "absolute text-(length:--text-small) whitespace-nowrap text-foreground",
+              names === "left" ? "right-full mr-5" : "left-full ml-5",
+            )}
+          >
+            {label}
+            {shortcut ? (
+              <span className="ml-2 text-xs text-muted-foreground">
+                {shortcut}
+              </span>
+            ) : null}
+          </span>
+        ) : null}
+      </Button>
+    </HintTip>
   );
 }

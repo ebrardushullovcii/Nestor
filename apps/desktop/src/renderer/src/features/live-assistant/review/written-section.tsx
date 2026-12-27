@@ -3,12 +3,9 @@ import type { ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Panel } from "@renderer/components/ui/panel";
 import { Spinner } from "@renderer/components/ui/spinner";
-import { Problem, useAttempt } from "../shell/attempt";
-import { LoadingNote } from "../shell/loading-note";
-
-/** Small, so that what is written below it stands out. */
-export const SECTION_TITLE =
-  "text-(length:--text-title) font-semibold text-(--text-headline)";
+import { Problem, useAttempt } from "../shared/attempt";
+import { LoadingNote } from "../shared/loading-note";
+import { SECTION_TITLE } from "./section-titles";
 
 interface WrittenProps {
   title: string;

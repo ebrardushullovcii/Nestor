@@ -19,18 +19,18 @@ import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
-import { AnswerIcon } from "../conversation/answer-icon";
-import { useBackToQuestion } from "../conversation/cursor";
-import { answerNowLeads } from "../conversation/shown-turns";
-import { canAnswer } from "../settings/answer-route";
-import { useOpenSettings } from "../settings/open-settings";
+import { AnswerIcon } from "../questions/answer-button";
+import { useBackToQuestion } from "../ask/cursor";
+import { answerNowLeads } from "../chat/shown-turns";
+import { canAnswer } from "../models/answer-route";
+import { useOpenSettings } from "../shared/open-settings";
 import {
   ANSWER_NOW,
   activeShortcut,
   shortcutHint,
-} from "../settings/shortcut-labels";
+} from "../shared/shortcut-labels";
 import type { LiveViewState } from "../state/apply-live-event";
-import { useAttempt } from "../shell/attempt";
+import { useAttempt } from "../shared/attempt";
 import { EndSession } from "./end-session";
 import { QuickSettings } from "./quick-settings";
 

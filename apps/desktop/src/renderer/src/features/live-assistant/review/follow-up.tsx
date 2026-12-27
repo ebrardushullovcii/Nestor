@@ -1,10 +1,10 @@
 import type { LiveSessionRecord } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { CopyMessage } from "../conversation/copy-message";
-import { AiAction } from "../shell/ai-action";
-import { failureText } from "../shell/attempt";
-import { SIDE_TITLE } from "./next-round";
+import { CopyMessage } from "../chat/copy-message";
+import { AiAction } from "../shared/ai-action";
+import { failureText } from "../shared/attempt";
+import { SIDE_TITLE } from "./section-titles";
 
 /** The follow-up email: written on request, edited here, kept with the call. */
 export function FollowUp(props: { record: LiveSessionRecord; ready: boolean }) {

@@ -184,7 +184,6 @@
   "apps/desktop/src/renderer/src/features/job-lists/use-job-list.ts": {"types": ["JobListFilter"]},
   "apps/desktop/src/renderer/src/features/job-lists/use-stage-counts.ts": {"exports": ["STAGE_COUNTS_COALESCE_MS", "sameStageCounts"]},
   "apps/desktop/src/renderer/src/features/job-lists/use-store-list.ts": {"exports": ["LIST_PAGE_SIZE"], "types": ["StoreList", "StoreListPage", "StoreListState"]},
-  "apps/desktop/src/renderer/src/features/live-assistant/conversation/suggestion-list.tsx": {"types": ["Held"]},
   "apps/desktop/src/renderer/src/features/needs-you/answer-field.tsx": {"exports": ["segmentedWidth"]},
   "apps/desktop/src/renderer/src/features/needs-you/answer-progress.tsx": {"exports": ["PROGRESS_ROWS_SHOWN", "answerValueText"]},
   "apps/desktop/src/renderer/src/features/needs-you/employer-answers.tsx": {"exports": ["employerAnswerHistory"]},

@@ -3,10 +3,20 @@ import {
   markdownContent,
   markdownLayout,
   type ElementLook,
+  type CodeBlock,
 } from "@renderer/components/markdown-content";
-import { pinCode } from "./pin-code";
-import { installTips } from "./pin-tips";
 import { watchPopupView } from "./popup-view";
+import {
+  CODE_LOOK,
+  codeLines,
+  languageName,
+  type CodeLine,
+} from "../chat/code-lines";
+import {
+  loadColours,
+  partsOfCode,
+  type ColourCode,
+} from "../chat/load-colours";
 
 const labels = {
   answer: "Pinned answer",
@@ -181,4 +191,95 @@ export function showPinnedReference() {
       pending.forEach(update);
       pending.length = 0;
     });
+}
+
+function span(className: string, text: string) {
+  const node = document.createElement("span");
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function drawLine({ lead, indent, parts, end }: CodeLine) {
+  const line = span(CODE_LOOK.line, "");
+  line.style.setProperty("--code-indent", indent);
+  if (lead) line.append(span(CODE_LOOK.lead, lead));
+  for (const { text, look } of parts)
+    line.append(look ? span(look, text) : text);
+  line.append(end);
+  return line;
+}
+
+function copies(button: HTMLButtonElement, text: string) {
+  const result = button.querySelector("[role=status]")!;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  button.onclick = async () => {
+    result.textContent = await navigator.clipboard.writeText(text).then(
+      () => "Copied",
+      () => "Copy failed",
+    );
+    clearTimeout(timer);
+    timer = setTimeout(() => (result.textContent = ""), 1800);
+  };
+}
+
+/** The code box of the chat (chat/answer-markdown.tsx) for a window without React. */
+function pinCode({ content, language }: CodeBlock): HTMLElement {
+  const template = document.querySelector<HTMLTemplateElement>("#code")!;
+  const box = template.content.firstElementChild!.cloneNode(
+    true,
+  ) as HTMLElement;
+  const code = box.querySelector("code")!;
+  const name = languageName(language);
+  box.className = CODE_LOOK.box;
+  box.querySelector("header")!.className = CODE_LOOK.head;
+  code.className = CODE_LOOK.code;
+  const label = box.querySelector("span")!;
+  label.className = CODE_LOOK.language;
+  label.textContent = name;
+  copies(box.querySelector("button")!, content);
+  const draw = (colour?: ColourCode) =>
+    code.replaceChildren(
+      ...codeLines(partsOfCode(content, name.toLowerCase(), colour)).map(
+        drawLine,
+      ),
+    );
+  draw();
+  if (name) void loadColours().then((colour) => colour && draw(colour));
+  return box;
+}
+
+/**
+ * Tips for the pin windows, which load no React. A native tooltip opens behind
+ * a window that stays on top, so this one is drawn inside it from `data-tip`.
+ */
+function installTips() {
+  const tip = document.createElement("div");
+  tip.setAttribute("role", "tooltip");
+  tip.hidden = true;
+  tip.className =
+    "pointer-events-none fixed z-[70] max-w-[calc(100vw-1rem)] rounded-(--radius-field) border border-(--control-border) bg-popover px-3 py-2 text-(length:--text-small) leading-5 text-popover-foreground shadow-(--select-shadow)";
+  document.body.append(tip);
+  const hide = () => {
+    tip.hidden = true;
+  };
+  const show = ({ target }: Event) => {
+    const source =
+      target instanceof Element && target.closest<HTMLElement>("[data-tip]");
+    if (!source) return hide();
+    tip.textContent = source.dataset.tip!;
+    tip.hidden = false;
+    const at = source.getBoundingClientRect();
+    const { offsetWidth: width, offsetHeight: height } = tip;
+    const left = Math.min(at.left, innerWidth - width - 8);
+    const below = at.bottom + 6;
+    const top = below + height > innerHeight ? at.top - height - 6 : below;
+    tip.style.left = Math.max(8, left) + "px";
+    tip.style.top = Math.max(8, top) + "px";
+  };
+  document.addEventListener("pointerover", show);
+  document.addEventListener("focusin", show);
+  document.addEventListener("pointerdown", hide);
+  document.addEventListener("focusout", hide);
+  document.documentElement.addEventListener("pointerleave", hide);
 }

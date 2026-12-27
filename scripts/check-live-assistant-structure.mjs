@@ -17,11 +17,10 @@ import { liveAssistantEntries } from "../eslint.live-assistant.mjs";
  * work on a job opens the same folder in the core, main and the renderer. A
  * layer's root holds only its wiring (composition, IPC, events, the page) and
  * the few helpers that all its folders use.
- * In the core, answering is five jobs of its own (ANSWERING).
+ * Answering is several jobs, which differ by layer: ANSWERING in the core.
  */
 const JOBS = [
   "transcription",
-  "answering",
   "session",
   "prep",
   "meeting",
@@ -62,15 +61,19 @@ const AREAS = [
   },
   {
     root: "apps/desktop/src/renderer/src/features/live-assistant",
-    // Answering has two sides here: the questions and answers every screen
-    // shows, and choosing a model. The rest is only on screen: the sidebar,
-    // small shared helpers, the store, call setup and the schedule.
+    // Answering is four parts here: the chat with its answers, the questions
+    // heard in the call, the box to ask in, and choosing a model. The rest is
+    // only on screen: the sidebar with its page, what a call still needs, small
+    // shared helpers, the store, call setup and the schedule.
     folders: [
-      ...JOBS.filter((name) => name !== "hotkeys" && name !== "answering"),
-      "conversation",
+      ...JOBS.filter((name) => name !== "hotkeys"),
+      "chat",
+      "questions",
+      "ask",
       "models",
-      "sidebar",
-      "shell",
+      "readiness",
+      "shared",
+      "workspace",
       "state",
       "setup",
       "schedule",
@@ -79,7 +82,6 @@ const AREAS = [
 ];
 const RETIRED = [
   "apps/desktop/src/renderer/src/features/live-assistant/capture",
-  "apps/desktop/src/renderer/src/features/live-assistant/ask",
   "apps/desktop/src/renderer/src/features/live-assistant/history",
   "apps/desktop/src/main/services/live-assistant",
   "apps/desktop/src/main/routes/live-assistant.ts",
@@ -96,26 +98,6 @@ const LIVE_CONTRACTS = "packages/contracts/src/live-assistant/";
  * both files need into a file of its own. Remove here what you untangle.
  */
 const KNOWN_CYCLES = [
-  [
-    "state/chat-commands.ts",
-    "state/call-problem.ts",
-    "state/apply-live-event.ts",
-  ].map((name) => `${LIVE_UI}${name}`),
-  ["conversation/answer-actions.tsx", "conversation/adjust-answer.tsx"].map(
-    (name) => `${LIVE_UI}${name}`,
-  ),
-  ["setup/draft-job.tsx", "setup/call-details.tsx"].map(
-    (name) => `${LIVE_UI}${name}`,
-  ),
-  [
-    "state/use-navigation.ts",
-    "sidebar/past-calls.tsx",
-    "sidebar/round-list.tsx",
-    "sidebar/job-list.tsx",
-    "sidebar/workspace-navigation.tsx",
-    "state/on-screen.ts",
-    "state/use-call-workspace.ts",
-  ].map((name) => `${LIVE_UI}${name}`),
   [
     "suggestion",
     "sound",

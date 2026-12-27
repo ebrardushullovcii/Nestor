@@ -1,9 +1,9 @@
 import { LIVE_MISSING_SOUND } from "@nestor/contracts";
-import { hasInterviewer, otherSide } from "../conversation/asked-by";
+import { hasInterviewer, otherSide } from "../chat/asked-by";
 import { captionSpeaker } from "../state/apply-live-event";
 import { useLiveValue } from "../state/live-store";
-import { pausedNote } from "../session/hearing";
-import { AudioSettings, useHearingProblem } from "../session/hearing-notice";
+import { pausedNote } from "../readiness/hearing";
+import { AudioSettings, useHearingProblem } from "../readiness/hearing-notice";
 
 const SHOWN = 3;
 

@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
 import { openMicrophone } from "../transcription/audio-recorder";
-import { ChoiceSetting, type SaveSettings } from "./setting-fields";
+import { ChoiceSetting, type SaveSettings } from "../shared/setting-fields";
 
 type Props = { capture: LiveAssistantSettings["capture"]; save: SaveSettings };
 const defaultDevice = "__default__";

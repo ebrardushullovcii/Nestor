@@ -1,9 +1,9 @@
 import { GripHorizontal } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 import type { LiveAssistantState } from "@nestor/contracts";
-import { CallDot } from "../session/call-dot";
-import { isAsked } from "../conversation/shown-turns";
-import { callLook, callStatus } from "../session/hearing";
+import { CallDot } from "./call-dot";
+import { isAsked } from "../chat/shown-turns";
+import { callLook, callStatus } from "../readiness/hearing";
 import { useLiveValue } from "../state/live-store";
 import { cn } from "@renderer/lib/utils";
 import { dragRegion, popupCommand, toolbarVariants } from "./popup-view";

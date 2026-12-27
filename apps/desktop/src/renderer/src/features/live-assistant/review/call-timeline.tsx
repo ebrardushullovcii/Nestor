@@ -3,10 +3,10 @@ import type { LiveSessionRecord } from "@nestor/contracts";
 import { useMemo } from "react";
 import { cn } from "@renderer/lib/cn";
 import { formatTime } from "@renderer/lib/format-date";
-import { hasInterviewer, heardLabel, theySaid } from "../conversation/asked-by";
-import { CopyMessage } from "../conversation/copy-message";
-import { HeardQuestion } from "../conversation/heard-question";
-import { TurnCard } from "../conversation/turn-card";
+import { hasInterviewer, heardLabel, theySaid } from "../chat/asked-by";
+import { CopyMessage } from "../chat/copy-message";
+import { HeardQuestion } from "../chat/heard-question";
+import { TurnCard } from "../chat/turn-card";
 import { CallPictures, turnPictures } from "./call-picture";
 import { answered, placesIn } from "./call-questions";
 
