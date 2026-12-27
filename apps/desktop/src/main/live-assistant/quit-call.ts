@@ -17,7 +17,7 @@ export interface QuitPresses {
  * that would come up over the meeting and take its keyboard.
  */
 export function createQuitPresses(
-  { core, popup, broadcast }: Pick<HostParts, "core" | "popup" | "broadcast">,
+  { core, broadcast }: Pick<HostParts, "core" | "broadcast">,
   nestor: () => { unsaved: () => boolean; quit: () => void } | undefined,
 ): QuitPresses {
   let asked: LiveQuitAsked | null = null;
@@ -46,9 +46,8 @@ export function createQuitPresses(
         say(null);
         return app.quit();
       }
+      // Said only in what is on screen. No window comes into view for it.
       say({ unsaved: app.unsaved() });
-      // In stealth nothing comes into view by itself.
-      if (!popup.stealth() && !popup.visible()) popup.show();
     },
   };
 }

@@ -3,7 +3,7 @@ import type { LiveDeveloperRoute } from "./developer";
 import type { LiveHotkeyConflict, LiveKeyboardApps } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
 import type { LiveImageInput } from "./attachments";
-import type { LiveAnswerDraft } from "./commands";
+import type { LiveAnswerDraft, LiveDraftAttachments } from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
 import type { LiveCvKind, LiveSourceFacts, LiveSources } from "./sources";
@@ -195,6 +195,7 @@ export interface LiveAssistantState extends LiveHearing {
   readonly coming?: readonly LiveComingAnswer[];
   readonly checklists?: LiveChecklists;
   readonly draft?: LiveAnswerDraft | null;
+  readonly draftAttachments?: LiveDraftAttachments | null;
   readonly browsing?: LiveInterviewBrief | null;
   readonly brief?: LiveInterviewBrief | null;
   readonly settings: LiveAssistantSettings;
@@ -259,6 +260,10 @@ export type LiveAssistantEvent =
       readonly question: LiveCurrentQuestion | null;
     }
   | { readonly type: "draft"; readonly draft: LiveAnswerDraft }
+  | {
+      readonly type: "draft-attachments";
+      readonly attachments: LiveDraftAttachments;
+    }
   | {
       readonly type: "prep-text";
       readonly surface: "brief" | "browsing";

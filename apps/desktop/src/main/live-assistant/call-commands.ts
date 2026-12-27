@@ -8,7 +8,7 @@ import {
   plainFailure,
   type LiveAssistant,
 } from "@nestor/live-assistant";
-import { screenshotToChat } from "./meeting/screen-capture";
+import { pictureTaken, screenshotToChat } from "./meeting/screen-capture";
 import type { EventBroadcast } from "./windows/event-broadcast";
 import type { PopupWindow } from "./popup/popup-window";
 import { finishApplication } from "./transcription/application-audio";
@@ -26,24 +26,32 @@ interface CallActions {
   readonly typing?: {
     readonly toggle: () => void;
     readonly end: () => void;
-    readonly after: (send: () => void) => void;
+    readonly after: (send: () => unknown) => void;
   };
 }
 
-/** Sent as their own message, with whatever is in the chat box. */
+/** Sent as their own message. The code also needs what is in the chat box, such as a screenshot of the task. */
 const ASKED = {
   ask_shorter: "Make that answer shorter: only what I need to say.",
   ask_detail: "Go deeper on that answer, with more detail.",
   ask_code: "Write the code for this.",
   ask_simpler: "Explain that more simply.",
 } as const;
-/** Sends the chat box, with `asked` after its words. */
-function send({ popup, typing }: CallActions, text = "") {
-  const tell = () => popup.tellChat({ type: "chat-key", key: "send", text });
+/**
+ * Sends the chat box, with `text` after its words, or `text` alone. A
+ * screenshot on its way goes with it; without that nothing is sent.
+ */
+function send({ popup, typing }: CallActions, text = "", alone = false) {
+  const tell = async () => {
+    if (alone || (await pictureTaken()))
+      popup.tellChat({ type: "chat-key", key: "send", text, alone });
+  };
   if (typing) typing.after(tell);
-  else tell();
+  else void tell();
 }
-const ask = (asked: string) => (parts: CallActions) => send(parts, asked);
+/** About the last answer: what waits in the chat box stays there. */
+const askAlone = (asked: string) => (parts: CallActions) =>
+  send(parts, asked, true);
 
 const addScreenshot = ({ popup, asked }: CallActions) =>
   screenshotToChat(
@@ -114,10 +122,10 @@ const ACTIONS: Record<
       broadcast.send({ type: "problem", message, untilShown: true });
     }
   },
-  ask_shorter: ask(ASKED.ask_shorter),
-  ask_detail: ask(ASKED.ask_detail),
-  ask_code: ask(ASKED.ask_code),
-  ask_simpler: ask(ASKED.ask_simpler),
+  ask_shorter: askAlone(ASKED.ask_shorter),
+  ask_detail: askAlone(ASKED.ask_detail),
+  ask_code: (parts) => send(parts, ASKED.ask_code),
+  ask_simpler: askAlone(ASKED.ask_simpler),
   toggle_shortcuts: ({ core, popup }) => {
     if (!core.getState().session || popup.hidden()) return;
     const shortcutBar = popup.toggleShortcuts();
@@ -165,7 +173,12 @@ export function runningCall(
     sound: soundOf(core.getState()),
     popupShown: popup.visible(),
     stealth: popup.stealth(),
-    togglePopup: () => run(popup.hidden() ? "toggle_layer" : "toggle_popup"),
+    togglePopup() {
+      if (!popup.hidden()) return run("toggle_popup");
+      run("toggle_layer");
+      // It can have been hidden by itself before everything was.
+      popup.show();
+    },
     togglePause: () => run("toggle_pause"),
     end: () => void end(session.id, true).catch(() => undefined),
   };

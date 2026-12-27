@@ -245,7 +245,7 @@ function FirstCall(props: {
         </li>
         <li>
           When it isn’t clear whether they asked something, your AI provider
-          gets those sentences by itself and decides, except in Manual mode.
+          gets those sentences by itself and decides, except in On demand mode.
         </li>
         {props.afterCall === "every" ||
         (props.afterCall === "interviews" && props.ownSpeech) ? (

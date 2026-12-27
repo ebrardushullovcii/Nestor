@@ -360,7 +360,12 @@ function createMainWindowSafely(): BrowserWindow | null {
       }
       if (!comesBack) return false;
       event.preventDefault();
-      hideWindow(closing, { inCall: !!currentCall(), icon: !!tray });
+      const call = currentCall();
+      hideWindow(closing, {
+        inCall: !!call,
+        stealth: !!call?.stealth,
+        icon: !!tray,
+      });
       return true;
     });
     attachEmbeddedBrowserWhenLoaded(window);

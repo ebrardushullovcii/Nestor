@@ -23,7 +23,7 @@ function canType(popup: PopupWindow) {
   if (process.platform !== "darwin" && process.platform !== "win32")
     throw new Error("Typing from the meeting needs macOS or Windows.");
   if (popup.hidden()) throw new NothingShows(HIDDEN);
-  if (popup.stealth() && !popup.visible()) throw new NothingShows(UNSEEN);
+  if (popup.stealth() && !popup.chatVisible()) throw new NothingShows(UNSEEN);
   if (
     process.platform === "darwin" &&
     !systemPreferences.isTrustedAccessibilityClient(false)
@@ -118,7 +118,7 @@ export function createTypingMode(
     /** The chat says that its box has the cursor. */
     ready: box.ready,
     /** Runs a send or request once every letter typed before it is in the chat box. */
-    after(send: () => void) {
+    after(send: () => unknown) {
       if (on) idle.awake();
       box.after(send);
     },

@@ -1,5 +1,6 @@
 import type { EditKey } from "@nestor/os-integration";
 import { BrowserWindow, clipboard, type WebContents } from "electron";
+import { pictureTaken } from "../meeting/screen-capture";
 import type { PopupWindow } from "../popup/popup-window";
 import { clipboardUse, editingPress } from "./editing-keys";
 
@@ -143,8 +144,12 @@ export function createChatBoxKeys(popup: PopupWindow, gone: () => void) {
         if (popup.stealth() && (await unseen(page, key))) return;
         await page.press(press);
       }),
-    /** The box's own Enter: it sends what it holds. */
-    enter: () => next(() => page?.press({ type: "rawKeyDown", key: "Enter" })),
+    /** The box's own Enter: it sends what it holds, with a screenshot on its way. */
+    enter: () =>
+      next(async () => {
+        if (await pictureTaken())
+          await page?.press({ type: "rawKeyDown", key: "Enter" });
+      }),
     /** Once every key so far is in the box. */
     after: next,
     /** Nothing in the box waits to be sent. */

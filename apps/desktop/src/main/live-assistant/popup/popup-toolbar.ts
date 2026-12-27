@@ -106,13 +106,8 @@ export class PopupToolbar {
     this.settings.close();
     this.dock();
   }
-  /** The popup is about to be hidden: only itself comes back. */
-  putBack() {
-    this.restore();
+  closeSettings() {
     this.settings.close();
-  }
-  restore() {
-    if (this.lent && !this.collapsed) this.dock();
   }
   read(id: number) {
     if (this.owns(id)) this.publish();

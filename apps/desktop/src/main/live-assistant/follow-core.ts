@@ -42,6 +42,7 @@ function callBegan(
   { showOnStart, shortcutBar }: LiveAssistantSettings["popup"],
 ) {
   hideChanges();
+  popup.beginCall();
   if (showOnStart) popup.show();
   if (shortcutBar) popup.showShortcuts();
 }

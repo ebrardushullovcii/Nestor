@@ -79,6 +79,7 @@ export function createLiveAssistantBridge(
     endSession: (input) => call(CHANNEL.endSession, input),
     runAction: (action) => call(CHANNEL.runAction, action),
     updateDraft: (input) => call(CHANNEL.updateDraft, input),
+    shareAttachments: (input) => call(CHANNEL.shareAttachments, input),
     ask: (input) => call(CHANNEL.ask, input),
     sendSuggestion: (input) => call(CHANNEL.sendSuggestion, input),
     dismissSuggestion: (id) => call(CHANNEL.dismissSuggestion, id),

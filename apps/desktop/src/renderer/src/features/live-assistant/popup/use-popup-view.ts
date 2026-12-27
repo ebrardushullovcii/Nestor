@@ -15,7 +15,6 @@ export function useSolidPopup(needed = true) {
   }, [needed]);
 }
 
-/** Keep Esc local to assistant windows. No global key listener or call data for pins. */
 export function usePopupView() {
   const [view, setView] = useState<LivePopupView>("normal");
   useEffect(() => watchPopupView(setView), []);

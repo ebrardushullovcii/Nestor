@@ -156,7 +156,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     gaveUp: () => tell(GAVE_UP),
     openWorkspace,
   });
-  const quit = createQuitPresses({ core, popup, broadcast }, () => quitting);
+  const quit = createQuitPresses({ core, broadcast }, () => quitting);
   const hotkeys = createSessionHotkeys((action) => void run(action), tell);
   const typing = createTypingMode(popup, tell, hotkeys.keys);
   const parts: HostParts = {

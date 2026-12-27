@@ -80,7 +80,7 @@ export function SpeechQuestion(props: {
           <p>
             When it isn’t clear whether they asked something, your AI provider
             gets those sentences and decides. That goes for every call, except
-            in Manual mode. Until now it was off for you.
+            in On demand mode. Until now it was off for you.
           </p>
         )}
         <p className="text-xs text-foreground-soft">

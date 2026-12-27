@@ -3,27 +3,11 @@ import {
   type LiveAssistantSettings,
   type LivePopupCommand,
   type LivePopupLook,
-  type LivePopupView,
 } from "@nestor/contracts";
 import type { BrowserWindow } from "electron";
 import { resizePopup } from "./popup-place";
 
 type Settings = LiveAssistantSettings["popup"];
-
-function viewFor(settings: Settings, dim: boolean): LivePopupView {
-  if (settings.stealth) return "stealth";
-  return dim ? "dimmed" : "normal";
-}
-
-/** Dimmed, in percent. */
-const DIMMED = 42;
-
-/** How strong all of a window is, in percent. Dimmed is never stronger than what the person chose. */
-function opacity(settings: Settings, view: LivePopupView) {
-  return view === "dimmed"
-    ? Math.min(DIMMED, settings.opacity)
-    : settings.opacity;
-}
 
 /** Windows that stay readable whatever the opacity: always, or while something is open in them. */
 function solidWindows() {
@@ -38,7 +22,7 @@ function solidWindows() {
 }
 
 /**
- * Appearance is transient. Pinned windows receive only their own display state.
+ * Pinned windows receive only their own display state.
  * In stealth no window takes a click, the mouse or focus: the meeting's page
  * under them can't tell they are there.
  */
@@ -46,13 +30,12 @@ export function createPopupLayer(settings: Settings) {
   const windows = new Map<number, BrowserWindow>();
   const ignored = new WeakSet<BrowserWindow>();
   const solid = solidWindows();
-  /** Someone chose "Dim for now". Working in one window never dims the others. */
-  let dim = false;
+  let inCall = false;
+  const stealth = () => inCall && settings.stealth;
 
   function paint(window: BrowserWindow) {
     if (window.isDestroyed()) return;
-    const view = viewFor(settings, dim);
-    const through = settings.stealth;
+    const through = stealth();
     if (ignored.has(window) !== through) {
       // Never setFocusable: on Windows taking it away deactivates the window,
       // and Windows then activates the next one, not the meeting. Without
@@ -61,14 +44,12 @@ export function createPopupLayer(settings: Settings) {
       if (through) ignored.add(window);
       else ignored.delete(window);
     }
-    window.setOpacity(solid.has(window) ? 1 : opacity(settings, view) / 100);
-    const look: LivePopupLook = { view, textSize: settings.textSize };
+    window.setOpacity(solid.has(window) ? 1 : settings.opacity / 100);
+    const look: LivePopupLook = {
+      view: through ? "stealth" : "normal",
+      textSize: settings.textSize,
+    };
     window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, look);
-  }
-  function select(next: boolean) {
-    if (dim === next) return;
-    dim = next;
-    windows.forEach(paint);
   }
   return {
     /** `opaque`: readable whatever the opacity being chosen in it. */
@@ -78,7 +59,6 @@ export function createPopupLayer(settings: Settings) {
       windows.set(id, window);
       window.once("closed", () => {
         windows.delete(id);
-        if (!windows.size) select(false);
       });
       window.once("ready-to-show", () => paint(window));
     },
@@ -90,8 +70,11 @@ export function createPopupLayer(settings: Settings) {
       settings = next;
       if (changed) windows.forEach(paint);
     },
-    reset: () => select(false),
-    stealth: () => settings.stealth,
+    stealth,
+    during(call: boolean) {
+      inCall = call;
+      windows.forEach(paint);
+    },
     command(
       sender: number,
       command: Exclude<
@@ -112,11 +95,8 @@ export function createPopupLayer(settings: Settings) {
         solid.hold(window, opened && command.solid);
         return paint(window);
       }
-      if (command === "restore") return select(false);
-      if (settings.stealth || !window.isVisible()) return;
-      if (typeof command === "object")
-        return resizePopup(window, command.resize);
-      select(true);
+      if (stealth() || !window.isVisible()) return;
+      if (typeof command === "object") resizePopup(window, command.resize);
     },
   };
 }

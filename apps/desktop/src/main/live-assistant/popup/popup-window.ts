@@ -24,6 +24,8 @@ export interface PopupWindow {
   /** The window with the chat box for a button pressed in any of them. */
   readonly chatFor: (sender: WebContents) => WebContents;
   readonly visible: () => boolean;
+  /** The chat box is on screen, not only the controls. */
+  readonly chatVisible: () => boolean;
   /** There are pinned notes. */
   readonly pinned: () => boolean;
   readonly show: () => void;
@@ -53,6 +55,8 @@ export interface PopupWindow {
     sender: number,
     command: LivePopupCommand,
   ) => void | Promise<void>;
+  /** Stealth holds from here to the call's end. */
+  readonly beginCall: () => void;
   readonly endCall: (closePins?: boolean) => void;
   readonly close: () => void;
 }
@@ -72,7 +76,7 @@ interface PopupDeps {
 }
 
 function popupCommands(
-  { entries, layer }: Registry,
+  { layer }: Registry,
   {
     toolbar,
     bar,
@@ -86,7 +90,6 @@ function popupCommands(
   return (sender: number, command: LivePopupCommand) => {
     if (typeof command === "string") {
       if (command === "read") toolbar.read(sender);
-      if (command === "restore" && entries.has(sender)) toolbar.restore();
       return layer.command(sender, command);
     }
     if ("settings" in command || "cv" in command)
@@ -191,6 +194,22 @@ const tellChat =
     else send();
   };
 
+function togglePopup(
+  registry: Registry,
+  toolbar: PopupToolbar,
+  show: () => void,
+) {
+  if (registry.hidden()) return;
+  if (registry.wanted()) {
+    toolbar.closeSettings();
+    registry.want(false);
+  } else {
+    show();
+    // Its button to show the answers can't be clicked then.
+    if (registry.layer.stealth()) toolbar.reveal();
+  }
+}
+
 export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   let live: BrowserWindow | null = null;
@@ -203,8 +222,8 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   const bar = barBeside(registry, deps, () => ({ live, settings, toolbar }));
   const pins = pinsBeside(registry, () => ({ live, settings, bar }));
   const stealth = () => registry.layer.stealth();
-  // A shortcut needs a chat box even when hidden: it shows only if wanted.
   const show = () => (registry.want(true), open());
+  // A shortcut needs a chat box even when hidden: it shows only if wanted.
   function open() {
     if (live) return;
     const window = (live = openChat(registry, settings.bounds));
@@ -223,6 +242,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   return {
     bounds: () => (visible() ? toolbar.window()?.getBounds() : undefined),
     visible,
+    chatVisible: () => !!live?.isVisible(),
     pinned,
     chatFor(sender) {
       if (!live || !toolbar.owns(sender.id)) return sender;
@@ -238,18 +258,12 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     reveal: () => void (stealth() || toolbar.reveal()),
     tellChat: tellChat({ show, open, stealth, toolbar, live: () => live }),
     stealth,
-    toggle() {
-      if (registry.hidden()) return;
-      if (registry.wanted()) {
-        toolbar.putBack();
-        registry.want(false);
-      } else show();
-    },
+    toggle: () => togglePopup(registry, toolbar, show),
     ...bar.commands,
     command: popupCommands(registry, { ...deps, toolbar, bar }, pins),
     hidden: registry.hidden,
     setHidden(hidden) {
-      if (hidden) toolbar.putBack();
+      if (hidden) toolbar.closeSettings();
       registry.setHidden(hidden);
     },
     pin: (snapshot) => pins.add(snapshot),
@@ -258,7 +272,10 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       settings = next;
       registry.apply(next);
     },
+    beginCall: () => registry.layer.during(true),
+    // The shortcuts end with the call, so the pins left take clicks again.
     endCall(closePins = true) {
+      registry.layer.during(false);
       registry.want(false);
       flushBounds?.();
       bar.close();

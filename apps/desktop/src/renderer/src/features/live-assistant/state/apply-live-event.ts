@@ -151,6 +151,10 @@ const HANDLERS: Handlers = {
     inCall(state, event.draft.sessionId)
       ? { ...state, draft: event.draft }
       : state,
+  "draft-attachments": (state, { attachments }) =>
+    inCall(state, attachments.sessionId)
+      ? { ...state, draftAttachments: attachments }
+      : state,
   "prep-text": (state, { surface, answer }) => {
     const brief = state[surface];
     if (!brief?.pendingChat) return state;
@@ -196,6 +200,7 @@ const HANDLERS: Handlers = {
           meeting: null,
           answerContext: null,
           draft: null,
+          draftAttachments: null,
           ...emptyChat,
           currentQuestion: null,
           coming: [],

@@ -84,7 +84,6 @@ export function createRegistry(deps: RegistryOptions) {
     wanted: () => wanted,
     want(next: boolean) {
       wanted = next;
-      if (!next) layer.reset();
       entries.forEach(sync);
     },
     apply(next: PopupSettings) {
@@ -96,7 +95,6 @@ export function createRegistry(deps: RegistryOptions) {
     },
     setHidden(next: boolean) {
       hidden = next;
-      if (hidden) layer.reset();
       entries.forEach(sync);
     },
   };

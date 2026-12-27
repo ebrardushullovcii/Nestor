@@ -8,7 +8,7 @@ import type { LiveViewState } from "../state/apply-live-event";
 
 type View = Pick<
   LiveViewState,
-  "settings" | "status" | "session" | "popupShown"
+  "settings" | "status" | "session" | "popupShown" | "quitAsked"
 >;
 
 interface Listed {
@@ -17,6 +17,8 @@ interface Listed {
   readonly label: string;
   /** What it says at another time. The bar keeps room for it, so it never changes its size. */
   readonly or?: string;
+  /** Said now, for a moment. */
+  readonly news?: boolean;
 }
 
 const eitherWay = (first: string, second: string, now: boolean) =>
@@ -44,7 +46,11 @@ const listed = (view: View): readonly (readonly Listed[])[] => [
       ...eitherWay("Pause", "Resume", view.session?.status === "paused"),
     },
     { actions: ["toggle_shortcuts"], label: "Hide this" },
-    { actions: ["quit_app"], label: "Quit (twice)" },
+    {
+      actions: ["quit_app"],
+      ...eitherWay("Quit (twice)", "Press again", !!view.quitAsked),
+      news: !!view.quitAsked,
+    },
   ],
 ];
 

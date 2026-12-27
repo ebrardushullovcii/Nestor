@@ -15,6 +15,7 @@ const AT_ONCE: ReadonlySet<LiveAssistantEvent["type"]> = new Set([
   "chat-key",
   "draft",
   "draft-image",
+  "draft-attachments",
   "typing",
   "settings",
   "session",

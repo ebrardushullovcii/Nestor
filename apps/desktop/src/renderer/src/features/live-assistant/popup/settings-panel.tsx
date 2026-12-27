@@ -8,17 +8,16 @@ import { Button } from "@renderer/components/ui/button";
 import { useDismiss } from "../shared/use-dismiss";
 import { useOpenSettings } from "../shared/open-settings";
 import { useLiveValue } from "../state/live-store";
-import { arrangement, type Arranged } from "./arrangement";
+import { arrangement } from "./arrangement";
 import { dragRegion } from "./popup-view";
 import { useSolidPopup } from "./use-popup-view";
 
 /** Set once before a call, so it is not in the menu of the strip. */
-function Layout({ appearance }: Pick<Arranged, "appearance">) {
+function Layout() {
   const layout = useLiveValue((view) => view.toolbar);
   const actions = arrangement({
     collapsed: !!layout?.collapsed,
     detached: !!layout?.detached,
-    appearance,
   });
   return (
     <div className="flex flex-wrap gap-2">
@@ -41,12 +40,10 @@ function Layout({ appearance }: Pick<Arranged, "appearance">) {
 /** Quick settings: a window of its own, or in place of the popup when there's no room beside it. */
 export function SettingsPanel({
   settings,
-  appearance,
   close,
   inside = false,
 }: {
   settings: LiveAssistantSettings;
-  appearance: Arranged["appearance"];
   close: () => void;
   inside?: boolean;
 }) {
@@ -81,7 +78,7 @@ export function SettingsPanel({
       <div className="min-h-0 flex-1 overflow-y-auto p-4 scroll-edge-shadow [--scroll-edge-inset:1rem]">
         <QuickSettings
           settings={settings}
-          layout={<Layout appearance={appearance} />}
+          layout={<Layout />}
           openAll={() => {
             openSettings("questions");
             close();

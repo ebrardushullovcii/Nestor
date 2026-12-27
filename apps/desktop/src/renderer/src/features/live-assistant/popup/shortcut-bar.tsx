@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/utils";
 import { useLiveValue } from "../state/live-store";
 import { popupAttempt, popupSend } from "./popup-view";
 import { shortcutRows } from "./shortcut-rows";
@@ -39,6 +40,7 @@ function useRows() {
   const status = useLiveValue((view) => view.status);
   const session = useLiveValue((view) => view.session);
   const popupShown = useLiveValue((view) => view.popupShown);
+  const quitAsked = useLiveValue((view) => view.quitAsked);
   return useMemo(
     () =>
       settings && status
@@ -46,20 +48,25 @@ function useRows() {
             settings,
             status,
             session: session ?? null,
+            quitAsked: quitAsked ?? null,
             ...(popupShown === undefined ? {} : { popupShown }),
           })
         : null,
-    [settings, status, session, popupShown],
+    [settings, status, session, popupShown, quitAsked],
   );
 }
 
-function Rows(props: {
-  rows: readonly { label: string; or?: string; keys: readonly string[] }[];
-}) {
+function Rows(props: { rows: ReturnType<typeof shortcutRows>["others"] }) {
   return (
     <ul className="col-span-2 grid grid-cols-subgrid gap-y-1 border-t border-(--surface-panel-border) py-2">
-      {props.rows.map(({ label, or, keys }) => (
-        <li key={label} className="col-span-2 grid grid-cols-subgrid">
+      {props.rows.map(({ label, or, news, keys }) => (
+        <li
+          key={label}
+          className={cn(
+            "col-span-2 grid grid-cols-subgrid rounded-(--radius-small)",
+            news && "bg-primary/15 font-semibold",
+          )}
+        >
           <kbd className="flex h-5 min-w-7.5 items-center justify-center justify-self-start rounded-(--radius-small) border border-(--surface-panel-border) bg-(--input) px-1 font-sans text-xs font-medium text-foreground">
             {/* Arrows need no space between them, names such as PageDown do. */}
             {keys.join(keys.some((key) => key.length > 1) ? " " : "")}
