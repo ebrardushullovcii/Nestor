@@ -22,9 +22,7 @@ export function useUrlRequest(
   useEffect(() => {
     if (!settings && (!round || schedule.status === "loading")) return;
     if (settings)
-      openSettings(
-        LiveSettingsSectionSchema.catch("questions").parse(settings),
-      );
+      openSettings(LiveSettingsSectionSchema.catch("answers").parse(settings));
     const entry =
       round && schedule.entries.find((e) => LiveInterviewKey(e) === round);
     if (entry) open(entry);

@@ -12,7 +12,7 @@ A desktop app for job search, in development. Job Finder searches selected job s
 4. **Apply.** Fill forms and attach the resume. Sending modes support confirmation before final submission or automatic submission with saved permission. Filling a form can send details or upload files to the job site before final submission. Saved sign-ins and additional browser permissions are optional.
 5. **Track.** Review application progress and items that need your attention.
 
-Live Assistant provides answer and transcript overlays during live interviews, with a hide shortcut and requested screen-capture exclusion. Exclusion across meeting apps has not been verified. Its use depends on the interview's rules and the participants' permission.
+Live Assistant provides answer and transcript overlays during live interviews, with a hide shortcut and requested screen-capture exclusion. Exclusion across meeting apps has not been verified. Its use depends on the interview's rules and the participants' permission. [Using Live Assistant](docs/LIVE_ASSISTANT_GUIDE.md) explains its modes, what is on from the start and the shortcuts.
 
 ## Data and AI
 

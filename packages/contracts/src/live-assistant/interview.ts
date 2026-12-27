@@ -141,12 +141,12 @@ export interface LiveSentApplication {
 
 /** The pages of Live Assistant settings; a link to one always names it. */
 export const LiveSettingsSectionSchema = z.enum([
-  "audio",
-  "questions",
-  "automation",
   "model",
-  "shortcuts",
+  "audio",
+  "answers",
   "popup",
+  "shortcuts",
+  "automation",
 ]);
 export type LiveSettingsSection = z.infer<typeof LiveSettingsSectionSchema>;
 

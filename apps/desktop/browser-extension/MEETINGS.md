@@ -6,7 +6,7 @@ Job Finder and Live Assistant share one browser installation and desktop connect
 
 The extension is optional. Without it, Nestor takes pictures of the meeting window. With it, Nestor can also see a meeting in Chrome or Edge behind other tabs and windows, and hear only that tab.
 
-In **Settings → Questions → Browser extension**, press **Set it up**. Two steps remain in the browser: turn on Developer mode on the Extensions page, then drag the highlighted folder onto it. Nestor connects by itself. If it doesn’t, the panel shows a code to type into the extension. Do it once per browser profile. Job Finder uses the same installation and may then use that browser when a site doesn’t work in its own. Its settings have the switch.
+In **Settings → Answers → Browser extension**, press **Set it up**. Two steps remain in the browser: turn on Developer mode on the Extensions page, then drag the highlighted folder onto it. Nestor connects by itself. If it doesn’t, the panel shows a code to type into the extension. Do it once per browser profile. Job Finder uses the same installation and may then use that browser when a site doesn’t work in its own. Its settings have the switch.
 
 Leave Developer mode on. Chrome turns an unpacked extension off without it.
 
@@ -23,9 +23,9 @@ The extension loads its new files by itself after a Nestor update, from version 
 
 ## Options
 
-These are off by default and sit under **Settings → Questions**.
+These are off by default and sit under **Settings → Answers**.
 
-- **Speaker names** uses the names the meeting itself marks as speaking, captions that changed during the sentence, or in Zoom the only other person in a call of two. Meet’s captions must be on and in English, and a line under about three seconds is too short to be sure from captions. When it is unsure, the line stays "Interviewer" or "Them".
+- **Speaker names** (Advanced) uses the names the meeting itself marks as speaking, captions that changed during the sentence, or in Zoom the only other person in a call of two. Meet’s captions must be on and in English, and a line under about three seconds is too short to be sure from captions. When it is unsure, the line stays "Interviewer" or "Them".
 - **Meeting chat** (Advanced) adds a line above the chat box that opens the last three visible messages of up to 1,200 characters. Click one to add it to the chat box. The reader does not open panels, follow links or submit messages.
 - **Send only the shared screen** (Advanced) needs one identifiable remote screen-share video or canvas. Nestor checks its location before and after capture, looks again for about a second while the layout settles and retakes a frame once if the page moved. If the region is unavailable or ambiguous, it gives the reason and offers to send the whole tab this time. Controls inside that rectangle can still appear. It does not limit window or screen pictures.
 
