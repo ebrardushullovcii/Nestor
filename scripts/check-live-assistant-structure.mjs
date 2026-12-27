@@ -50,14 +50,15 @@ const AREAS = [
   { root: "packages/db/src/live-assistant", folders: [] },
   {
     root: "apps/desktop/src/main/live-assistant",
-    folders: pick(
-      "transcription",
-      "answering",
-      "meeting",
-      "popup",
-      "hotkeys",
-      "review",
-    ),
+    // `models` chooses and connects the AI, `jobs` is everything from Job
+    // Finder, and `windows` is what goes for all of Nestor's windows.
+    folders: [
+      ...pick("transcription", "meeting", "popup", "hotkeys"),
+      "pictures",
+      "models",
+      "jobs",
+      "windows",
+    ],
   },
   {
     root: "apps/desktop/src/renderer/src/features/live-assistant",
@@ -88,7 +89,6 @@ const RETIRED = [
   "packages/ai-providers/src/live-assistant.ts",
   "packages/db/src/live-assistant-repository.ts",
 ];
-const LIVE_MAIN = "apps/desktop/src/main/live-assistant/";
 const LIVE_UI = "apps/desktop/src/renderer/src/features/live-assistant/";
 const LIVE_CONTRACTS = "packages/contracts/src/live-assistant/";
 /**
@@ -96,12 +96,6 @@ const LIVE_CONTRACTS = "packages/contracts/src/live-assistant/";
  * both files need into a file of its own. Remove here what you untangle.
  */
 const KNOWN_CYCLES = [
-  ["popup-place", "strip-menu", "popup-bounds"].map(
-    (name) => `${LIVE_MAIN}popup/${name}.ts`,
-  ),
-  ["round-reminders", "live-assistant-host"].map(
-    (name) => `${LIVE_MAIN}${name}.ts`,
-  ),
   [
     "state/chat-commands.ts",
     "state/call-problem.ts",

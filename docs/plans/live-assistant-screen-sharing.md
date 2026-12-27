@@ -14,7 +14,7 @@ display and keep Nestor on the other one.
 
 - **Screen sharing protection** defaults on for new profiles. Electron requests protection
   for [the live popup and pins](../../apps/desktop/src/main/live-assistant/popup/popup-native.ts)
-  and [the main window while it shows Live Assistant](../../apps/desktop/src/main/live-assistant/event-broadcast.ts).
+  and [the main window while it shows Live Assistant](../../apps/desktop/src/main/live-assistant/windows/window-protection.ts).
   The setting records what Nestor requests. It cannot tell us what another person sees.
 - **Hide or restore** (Option+Shift+V on Mac by default) hides the popups locally and
   minimizes the workspace. Transcription can continue. Dimming a popup only changes its opacity.

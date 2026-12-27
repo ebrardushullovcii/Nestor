@@ -11,6 +11,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import type { LiveSpeechDownload } from "@nestor/contracts";
+import { plainFailure } from "@nestor/live-assistant";
 
 // Silero VAD v6.2 (MIT), converted for transcribe.cpp, detects speech.
 const silero = [
@@ -64,7 +66,7 @@ const remove = (folder: string) =>
 const SILENCE_MS = 30_000;
 
 /** What a download left behind when Nestor was closed in the middle of it. */
-export async function removeUnfinished(folder: string) {
+async function removeUnfinished(folder: string) {
   const names = await readdir(folder).catch(() => []);
   for (const name of names)
     if (name.startsWith(UNFINISHED)) await remove(path.join(folder, name));
@@ -85,7 +87,7 @@ async function isDamaged(file: string, digest: string, size: number) {
 }
 
 /** Removes the files that aren't what was downloaded. False when all are. */
-export async function removeDamaged(folder: string) {
+async function removeDamaged(folder: string) {
   let removed = false;
   for (const [name, , digest, size] of files) {
     const file = path.join(folder, name);
@@ -109,7 +111,7 @@ async function checkRoom(folder: string, bytes: number) {
 }
 
 /** `progress` hears each new whole percent. */
-export async function installSpeechModel(
+async function installSpeechModel(
   folder: string,
   progress: (percent: number) => void,
 ) {
@@ -210,4 +212,63 @@ async function* verifiedBytes(
   }
   if (hash.digest("hex") !== digest)
     throw new Error("Couldn’t verify the speech model. Try again.");
+}
+
+/** The one download of the speech model, wherever it was started. */
+export interface SpeechDownload {
+  readonly state: () => LiveSpeechDownload;
+  /** Joins the download that is running, if there is one. */
+  readonly install: () => Promise<void>;
+  /** The model can't be opened. A damaged one goes, so it is offered again. */
+  readonly check: () => void;
+}
+
+export function createSpeechDownload(
+  folder: string,
+  tell: (now: LiveSpeechDownload) => void,
+  changed: () => void,
+): SpeechDownload {
+  let now: LiveSpeechDownload = { state: "idle" };
+  let running: Promise<void> | null = null;
+  const tidied = removeUnfinished(folder);
+  /** Once for each download: a sound model that can't be opened has another reason. */
+  let checked: Promise<void> | undefined;
+  function change(next: LiveSpeechDownload) {
+    now = next;
+    tell(next);
+  }
+  async function run() {
+    change({ state: "running", percent: 0 });
+    try {
+      await tidied;
+      await checked;
+      await installSpeechModel(folder, (percent) =>
+        change({ state: "running", percent }),
+      );
+    } catch (error) {
+      change({ state: "failed", message: plainFailure(error) });
+      throw error;
+    }
+    checked = undefined;
+    // First that it can listen, so no window offers the download again.
+    changed();
+    change({ state: "idle" });
+  }
+  return {
+    state: () => now,
+    install: () =>
+      (running ??= run().finally(() => {
+        running = null;
+      })),
+    check() {
+      if (running) return;
+      checked ??= removeDamaged(folder).then(
+        (removed) => {
+          if (removed) changed();
+        },
+        (error: unknown) =>
+          console.error("[Captions] Couldn’t remove a damaged model.", error),
+      );
+    },
+  };
 }

@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron";
-import { keepOutOfDock } from "../setup/dock-presence";
-import { getRegisteredMainWindow } from "../setup/finished-work-notifier-instance";
+import { keepOutOfDock } from "../../setup/dock-presence";
+import { getRegisteredMainWindow } from "../../setup/finished-work-notifier-instance";
 import type { EventBroadcast } from "./event-broadcast";
 
 let on = false;

@@ -4,10 +4,13 @@ import {
   LiveProxyConnectionSchema,
 } from "@nestor/contracts";
 import type { LiveAssistant } from "@nestor/live-assistant";
-import { chooseDeveloperModel, developerSwitchedOn } from "./developer-choice";
-import { readConnection } from "./developer-connections";
+import {
+  chooseDeveloperModel,
+  developerSwitchedOn,
+  readConnection,
+  toolRoute,
+} from "./developer-connections";
 import { saveProxy } from "./developer-proxy";
-import { toolRoute } from "./developer-route";
 import { askShortly } from "./test-model";
 
 type Host = { core: Pick<LiveAssistant, "getState" | "updateSettings"> };

@@ -4,12 +4,12 @@ import type {
   LiveSession,
 } from "@nestor/contracts";
 import { waitingSuggestions, type LiveAssistant } from "@nestor/live-assistant";
-import type { EventBroadcast } from "./event-broadcast";
+import type { EventBroadcast } from "./windows/event-broadcast";
 import type { SessionHotkeys } from "./hotkeys/session-hotkeys";
-import type { MeetingWindow } from "./meeting/meeting-window";
+import type { MeetingWindow } from "./meeting/call-meeting";
 import type { PopupWindow } from "./popup/popup-window";
 import { finishApplication } from "./transcription/application-audio";
-import { hideChanges, hideWorkspace } from "./window-protection";
+import { hideChanges, hideWorkspace } from "./windows/window-protection";
 
 export interface HostParts {
   readonly broadcast: EventBroadcast;

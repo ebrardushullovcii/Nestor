@@ -1,16 +1,12 @@
 import {
-  LIVE_ASSISTANT_CHANNELS as CHANNEL,
   LiveInterviewKey,
   LiveMeetingPlace,
   type LiveInterviewEntry,
   type LiveOpenTarget,
 } from "@nestor/contracts";
-import { showWindow } from "../setup/background-window";
-import {
-  getRegisteredMainWindow,
-  showAppNotification,
-} from "../setup/finished-work-notifier-instance";
+import { showAppNotification } from "../../setup/finished-work-notifier-instance";
 import { listInterviews } from "./job-context-port";
+import { openWorkspace } from "../windows/open-workspace";
 
 /** Minutes before a round: one heads-up to prepare, one to join. */
 const LEADS = [15, 60] as const;
@@ -71,13 +67,6 @@ function dueReminders(
   });
 }
 
-export function openWorkspace(target: LiveOpenTarget) {
-  const window = getRegisteredMainWindow();
-  if (!window || window.isDestroyed()) return;
-  showWindow(window);
-  window.webContents.send(CHANNEL.openRound, target);
-}
-
 /**
  * Checks the schedule every minute while the app runs. `allowed` reads the
  * person's setting and drops rounds already finished in Live Assistant, or
@@ -124,7 +113,7 @@ export function startLiveAssistantReminders(
 ) {
   return startReminderChecks(async (due) => {
     await loadLiveAssistant();
-    const { getLiveAssistantHost } = await import("./live-assistant-host");
+    const { getLiveAssistantHost } = await import("../live-assistant-host");
     const { core } = getLiveAssistantHost(currentDir);
     const { session, settings } = core.getState();
     if (!settings.interviewTools.reminders) return [];

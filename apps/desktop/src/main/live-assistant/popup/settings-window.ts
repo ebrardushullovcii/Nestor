@@ -1,5 +1,5 @@
 import type { BrowserWindow, Rectangle } from "electron";
-import { besideBounds } from "./popup-bounds";
+import { besideBounds } from "./popup-place";
 import type { createRegistry } from "./popup-registry";
 
 const SIZE = { width: 320, height: 488 };

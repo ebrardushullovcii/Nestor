@@ -16,8 +16,8 @@ import {
   type Display,
   type Rectangle,
 } from "electron";
-import { hiddenWhile } from "../window-protection";
-import { meetingHelper } from "./meeting-helper";
+import { hiddenWhile } from "../windows/window-protection";
+import { meetingHelper } from "../native-helpers";
 import { NoPicture } from "./meeting-words";
 import { inApp, inSight, isShared, provider } from "./window-details";
 

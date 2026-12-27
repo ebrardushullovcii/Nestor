@@ -5,33 +5,22 @@ import {
   type LiveApplicationCapture,
   type LiveApplicationPacket,
   type LiveAssistantState,
+  type LiveAudioChunkInput,
 } from "@nestor/contracts";
 import {
-  callAudioHelper,
   captureApplicationAudio,
   listAudioApplications,
 } from "@nestor/os-integration";
 import { plainFailure, type LiveAssistant } from "@nestor/live-assistant";
-import { app, type WebContents } from "electron";
-import path from "node:path";
-import type { MeetingWindow } from "../meeting/meeting-window";
-import { isWorkspace } from "../window-protection";
+import type { WebContents } from "electron";
+import type { MeetingWindow } from "../meeting/call-meeting";
+import { isWorkspace } from "../windows/window-protection";
 import type { PrivacyAccess } from "./privacy-access";
-import { applicationStream } from "./application-stream";
-
-function binary() {
-  const helper = callAudioHelper(process.platform, process.getSystemVersion());
-  if (!helper) return null;
-  return path.join(
-    app.isPackaged
-      ? process.resourcesPath
-      : path.join(app.getAppPath(), "dist"),
-    helper,
-  );
-}
+import { audioHelper } from "../native-helpers";
+import { packetize } from "../../../shared/pcm-packets";
 
 export async function audioApplications(sender: WebContents) {
-  const helper = binary();
+  const helper = audioHelper();
   if (!helper || !isWorkspace(sender)) return null;
   const list = await listAudioApplications(helper);
   if (!Array.isArray(list)) throw new Error("Cannot list applications.");
@@ -85,7 +74,7 @@ function selectedHelper(input: LiveApplicationCapture) {
       );
     return null;
   }
-  const helper = binary();
+  const helper = audioHelper();
   if (!helper) throw new Error("Check the selected call app and try again.");
   return helper;
 }
@@ -172,4 +161,46 @@ function watchSource(
     if (event.type !== "settings" && event.type !== "session") return;
     if (!matches(input, core.getState())) stop();
   });
+}
+
+// Selected applications and tabs already arrive in main as 16 kHz mono.
+// Keep the same packet boundaries as the microphone worklet.
+function applicationStream(
+  sessionId: string,
+  receive: (chunk: LiveAudioChunkInput) => void,
+  heartbeat: () => void,
+) {
+  const push = packetize();
+  let nextPulse = 0;
+  function send(samples: Int16Array) {
+    const now = Date.now();
+    receive({
+      sessionId,
+      speaker: "them",
+      mimeType: "audio/pcm",
+      bytes: new Uint8Array(
+        samples.buffer,
+        samples.byteOffset,
+        samples.byteLength,
+      ),
+      startedAt: new Date(now - samples.length / 16).toISOString(),
+      endedAt: new Date(now).toISOString(),
+      endOfUtterance: false,
+    });
+  }
+  return {
+    write(frame: Float32Array) {
+      const packet = push(frame);
+      if (!packet) return;
+      send(packet.samples);
+      if (Date.now() >= nextPulse) {
+        nextPulse = Date.now() + 2000;
+        heartbeat();
+      }
+    },
+    finish() {
+      const tail = push.flush();
+      if (tail) send(tail.samples);
+    },
+  };
 }

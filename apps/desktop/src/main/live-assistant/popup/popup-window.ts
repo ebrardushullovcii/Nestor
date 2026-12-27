@@ -10,9 +10,10 @@ import {
 import type { BrowserWindow, Rectangle, WebContents } from "electron";
 import { createRegistry } from "./popup-registry";
 import { createPinWindows } from "./pin-windows";
-import { liveBounds, pinBounds } from "./popup-bounds";
+import { liveBounds, pinBounds } from "./popup-place";
 import { PopupToolbar } from "./popup-toolbar";
 import { rememberBounds } from "./popup-native";
+import { plainFailure } from "@nestor/live-assistant";
 
 type PopupSettings = LiveAssistantSettings["popup"];
 
@@ -224,4 +225,26 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       registry.setHidden(false);
     },
   };
+}
+
+/**
+ * Runs what a popup button asked for. The detached controls have no room for
+ * a message, so their failures show in the window with the answers.
+ */
+export async function explainInChat(
+  popup: PopupWindow,
+  sender: WebContents,
+  action: () => unknown,
+) {
+  try {
+    await action();
+  } catch (error) {
+    const chat = popup.chatFor(sender);
+    if (chat === sender || chat.isDestroyed()) throw error;
+    const event: LiveAssistantEvent = {
+      type: "problem",
+      message: plainFailure(error),
+    };
+    chat.send(LIVE_ASSISTANT_CHANNELS.event, event);
+  }
 }

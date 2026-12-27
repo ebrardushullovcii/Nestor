@@ -9,11 +9,11 @@ import {
   sightProblem,
   type LiveAssistant,
 } from "@nestor/live-assistant";
-import { captureScreen, notAsking } from "../meeting/screen-capture";
-import type { EventBroadcast } from "../event-broadcast";
-import type { PopupWindow } from "../popup/popup-window";
-import { finishApplication } from "../transcription/application-audio";
-import { NothingShows } from "./typing-mode";
+import { captureScreen, notAsking } from "./meeting/screen-capture";
+import type { EventBroadcast } from "./windows/event-broadcast";
+import type { PopupWindow } from "./popup/popup-window";
+import { finishApplication } from "./transcription/application-audio";
+import { NothingShows } from "./hotkeys/typing-mode";
 
 interface CallActions {
   readonly ending: () => boolean;

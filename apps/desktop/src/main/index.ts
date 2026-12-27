@@ -65,7 +65,7 @@ import type * as CandidateAssetLibraryApi from "./services/job-finder/candidate-
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
 import { carryOnAfterErrors } from "./setup/carry-on-after-errors";
 import type * as LiveAssistantHost from "./live-assistant/live-assistant-host";
-import { followWorkspace } from "./live-assistant/window-protection";
+import { followWorkspace } from "./live-assistant/windows/window-protection";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 registerDesktopProcessTrace(
@@ -479,7 +479,7 @@ void app
     // Interview reminders run whichever module is open; Live Assistant itself
     // loads only when a reminder is due.
     setTimeout(() => {
-      void import("./live-assistant/round-reminders").then((reminders) =>
+      void import("./live-assistant/jobs/round-reminders").then((reminders) =>
         reminders.startLiveAssistantReminders(
           currentDir,
           ensureLiveAssistantRoutesReady,

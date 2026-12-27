@@ -1,7 +1,7 @@
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import type { BrowserWindow, Rectangle } from "electron";
 import { hidePopup, keepFocusedControl } from "../../setup/background-window";
-import { setRendererHidden } from "../event-broadcast";
+import { setRendererHidden } from "../windows/event-broadcast";
 import { createPopupLayer } from "./popup-layer";
 import {
   applyTo,

@@ -4,10 +4,11 @@ import {
   type LivePopupCommand,
 } from "@nestor/contracts";
 import { screen, type BrowserWindow } from "electron";
-import { besideBounds } from "./popup-bounds";
+import { besideBounds } from "./popup-place";
 import type { createRegistry } from "./popup-registry";
 import { createSettingsWindow } from "./settings-window";
-import { stripMenu, STRIP } from "./strip-menu";
+import { stripMenu } from "./strip-menu";
+import { STRIP } from "./popup-place";
 
 type Command = Extract<LivePopupCommand, { toolbar: string }>["toolbar"];
 

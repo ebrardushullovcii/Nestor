@@ -9,31 +9,34 @@ import {
 } from "@nestor/live-assistant";
 import { app, net } from "electron";
 import path from "node:path";
-import { stealthCall } from "./stealth-call";
+import { stealthCall } from "./windows/stealth-call";
 import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
 import { followCore, followMeeting, type HostParts } from "./follow-core";
-import { runAction, runningCall, runShortcut } from "./hotkeys/call-actions";
+import { runAction, runningCall, runShortcut } from "./call-commands";
 import { createAudioTest } from "./transcription/test-audio";
-import { buildAnswerRoute } from "./answering/answer-route";
+import { buildAnswerRoute } from "./models/answer-route";
 import { onAiProviderKeysChange } from "../services/ai-provider-control";
 import { onModelCatalogChange } from "../services/model-catalog";
-import { createEventBroadcast, type EventBroadcast } from "./event-broadcast";
-import { hideWorkspace } from "./window-protection";
+import {
+  createEventBroadcast,
+  type EventBroadcast,
+} from "./windows/event-broadcast";
+import { hideWorkspace } from "./windows/window-protection";
 import { createPopupWindow, type PopupWindow } from "./popup/popup-window";
-import { openWorkspace } from "./round-reminders";
-import { MeetingWindow } from "./meeting/meeting-window";
+import { openWorkspace } from "./windows/open-workspace";
+import { MeetingWindow } from "./meeting/call-meeting";
 import { captureWindow, notAsking } from "./meeting/screen-capture";
-import { hotkeyArming } from "./hotkeys/arm-hotkeys";
 import { createTypingMode } from "./hotkeys/typing-mode";
 import {
   createSessionHotkeys,
+  hotkeyArming,
   type SessionHotkeys,
 } from "./hotkeys/session-hotkeys";
 import {
   createSpeechDownload,
+  speechModelFolder,
   type SpeechDownload,
-} from "./transcription/speech-download";
-import { speechModelFolder } from "./transcription/speech-model";
+} from "./transcription/speech-model";
 import {
   createPrivacyAccess,
   type PrivacyAccess,
@@ -42,10 +45,10 @@ import {
   streamingRoute,
   waitForSpeechWorkers,
 } from "./transcription/streaming-route";
-import { readCv, readProjects, resolveJob } from "./job-context-port";
-import { titleExports } from "./review/export-dialog";
-import { PICTURE_FOLDER, pictureFiles } from "./review/picture-files";
-import { smallerPicture } from "./review/smaller-picture";
+import { readCv, readProjects, resolveJob } from "./jobs/job-context-port";
+import { titleExports } from "./windows/export-dialog";
+import { PICTURE_FOLDER, pictureFiles } from "./pictures/picture-files";
+import { smallerPicture } from "./pictures/smaller-picture";
 
 /** Live Assistant inside Electron main: the core plus its windows and hotkeys. */
 export interface LiveAssistantHost {

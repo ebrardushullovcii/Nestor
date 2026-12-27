@@ -12,8 +12,8 @@ import {
   readJobSubmissionDate,
   readProfileWithRevision,
 } from "@nestor/db/job-store";
-import { getJobStore } from "../services/job-store";
-import { companyOpenings, postingUrl } from "../services/company-openings";
+import { getJobStore } from "../../services/job-store";
+import { companyOpenings, postingUrl } from "../../services/company-openings";
 import { lastSentApplication, sentContext } from "./sent-application";
 
 export const listInterviews = () => readInterviews(getJobStore());

@@ -2,7 +2,7 @@ import type {
   ApplicationDetails,
   LiveSentApplication,
 } from "@nestor/contracts";
-import { readLatestSentApplication } from "../routes/latest-sent-application";
+import { readLatestSentApplication } from "../../routes/latest-sent-application";
 
 /**
  * The latest read for each job. Answer context is built synchronously when a

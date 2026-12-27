@@ -9,8 +9,8 @@ import {
   putAway,
   showQuietly,
   showWindow,
-} from "../setup/background-window";
-import { getRegisteredMainWindow } from "../setup/finished-work-notifier-instance";
+} from "../../setup/background-window";
+import { getRegisteredMainWindow } from "../../setup/finished-work-notifier-instance";
 import { isWorkspace } from "./window-protection";
 
 export interface EventBroadcast {

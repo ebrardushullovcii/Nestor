@@ -3,17 +3,8 @@ import {
   type KeyCatch,
   type KeyHelper,
 } from "@nestor/os-integration";
-import { app, systemPreferences } from "electron";
-import path from "node:path";
-
-function keyCatcher() {
-  return path.join(
-    app.isPackaged
-      ? process.resourcesPath
-      : path.join(app.getAppPath(), "dist"),
-    process.platform === "win32" ? "key-catcher.exe" : "key-catcher",
-  );
-}
+import { systemPreferences } from "electron";
+import { keyCatcher } from "../native-helpers";
 
 /** Where typed keys go while typing to Nestor. */
 export type TypingListener = Pick<

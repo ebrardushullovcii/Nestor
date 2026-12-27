@@ -1,8 +1,14 @@
-import type { LiveHotkeyAction } from "@nestor/contracts";
-import type { HotkeyBinding } from "@nestor/live-assistant";
+import type { LiveHotkeyAction, LiveHotkeyConflict } from "@nestor/contracts";
+import {
+  type HotkeyBinding,
+  otherShortcuts,
+  planHotkeys,
+  type LiveAssistant,
+} from "@nestor/live-assistant";
 import { helperKey } from "@nestor/os-integration";
-import { globalShortcut } from "electron";
+import { globalShortcut, systemPreferences } from "electron";
 import { createCallKeys, type CallKeys } from "./call-keys";
+import { takenOnMac, keyboardWatchers } from "./system-shortcuts";
 
 const TEST_MS = 10_000;
 
@@ -130,5 +136,69 @@ export function createSessionHotkeys(
       }
       return action;
     },
+  };
+}
+
+/**
+ * In a call the key helper catches Nestor's shortcuts before other apps: on
+ * Windows always, on a Mac once Accessibility is allowed. Another app's then
+ * only shares one.
+ */
+const helperFirst = () =>
+  process.platform === "win32" ||
+  (process.platform === "darwin" &&
+    systemPreferences.isTrustedAccessibilityClient(false));
+
+/** The shortcuts that won't work on this computer, each with a free one to use instead, and the ones another app shares. */
+async function findConflicts(
+  core: LiveAssistant,
+  hotkeys: Pick<SessionHotkeys, "refused">,
+): Promise<LiveHotkeyConflict[]> {
+  const { bindings, conflicts } = planHotkeys(core.getState().settings.hotkeys);
+  const refused = hotkeys.refused(bindings.map((item) => item.accelerator));
+  const taken = await takenOnMac(bindings.map((item) => item.accelerator));
+  const other = helperFirst() ? "shared" : "in_use";
+  const all: LiveHotkeyConflict[] = [...conflicts];
+  for (const { action, accelerator } of bindings) {
+    const found = taken.get(accelerator);
+    const reason =
+      found === "system"
+        ? found
+        : found || refused.has(accelerator)
+          ? other
+          : undefined;
+    if (reason) all.push({ action, accelerator, reason });
+  }
+  if (!all.some((item) => item.reason !== "shared")) return all;
+  const used = new Set(bindings.map((item) => item.accelerator));
+  const spare = otherShortcuts().filter((name) => !used.has(name));
+  const busy = [hotkeys.refused(spare), await takenOnMac(spare)];
+  const free = spare.filter((name) => !busy.some((names) => names.has(name)));
+  return all.map((conflict) => {
+    if (conflict.reason === "shared") return conflict;
+    const alternative = free.shift();
+    return alternative ? { ...conflict, alternative } : conflict;
+  });
+}
+
+/** Holds the shortcuts during a call, and reports the ones that clash at any time. */
+export function hotkeyArming(core: LiveAssistant, hotkeys: SessionHotkeys) {
+  let round = 0;
+  return () => {
+    const { settings, session } = core.getState();
+    if (session) hotkeys.register(planHotkeys(settings.hotkeys).bindings);
+    else hotkeys.release();
+    const mine = ++round;
+    void Promise.all([findConflicts(core, hotkeys), keyboardWatchers()]).then(
+      ([conflicts, names]) => {
+        if (mine !== round) return;
+        core.reportHotkeyConflicts({
+          hotkeyConflicts: conflicts,
+          ...(names.length && {
+            keyboardApps: { names, nestorFirst: helperFirst() },
+          }),
+        });
+      },
+    );
   };
 }

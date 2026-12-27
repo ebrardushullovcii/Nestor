@@ -1,6 +1,6 @@
 import { LiveInterviewKey, LivePlansSchema } from "@nestor/contracts";
 import { listInterviews } from "./job-context-port";
-import type { LiveAssistantHost } from "./live-assistant-host";
+import type { LiveAssistantHost } from "../live-assistant-host";
 
 /** Those of Job Finder, ticked off as well when they were held with Nestor. */
 function rounds({ core }: LiveAssistantHost) {

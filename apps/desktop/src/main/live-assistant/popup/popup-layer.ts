@@ -6,7 +6,7 @@ import {
   type LivePopupView,
 } from "@nestor/contracts";
 import type { BrowserWindow } from "electron";
-import { resizePopup } from "./popup-resize";
+import { resizePopup } from "./popup-place";
 
 type Settings = LiveAssistantSettings["popup"];
 
