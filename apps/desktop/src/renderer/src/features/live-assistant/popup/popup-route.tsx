@@ -28,6 +28,7 @@ import { activeShortcut, shortcutText } from "../shared/shortcut-labels";
 import { JobPanel } from "../prep/job-brief";
 import { LinkCall } from "../prep/link-call";
 import { answerRoute } from "../models/answer-route";
+import { useCloseWhileTyping } from "../shared/use-close-while-typing";
 
 type Layout = NonNullable<LiveAssistantState["toolbar"]>;
 
@@ -44,6 +45,7 @@ function usePanel(layout: Layout | undefined) {
     [layout],
   );
   const close = useCallback(() => setOpen(undefined), []);
+  useCloseWhileTyping(!!open, close);
   return { open, close };
 }
 

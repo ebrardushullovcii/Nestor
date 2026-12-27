@@ -6,8 +6,8 @@ import CoreGraphics
 // of a call, from its start once Accessibility is allowed, else from the first
 // typing; stdin lines "type" and "guard" switch it. Nestor's own shortcuts (args) are caught all call, press and release,
 // before any app with the same shortcut gets them, and named on stdout. While
-// typing, other keys are caught too and their letters go out on stdout, one
-// JSON line each. Modifier keys and Command+Tab still reach the system. A click, another
+// typing, other keys are caught too and go out on stdout, one JSON line each:
+// the letters they type, or the key that edits and its modifiers. Modifier keys and Command+Tab still reach the system. A click, another
 // app in front, Escape, Enter or the typing shortcut end typing here at once, and so
 // does Secure Event Input (a password field somewhere), which keys would go to
 // instead. A key whose press was kept has its release and repeats kept too.
@@ -20,8 +20,9 @@ private func say(_ line: [String: Any]) {
     FileHandle.standardOutput.write(data + Data("\n".utf8))
 }
 
-private let NAMED: [Int64: String] = [
-    51: "backspace", 117: "delete", 36: "enter", 76: "enter", 53: "escape",
+/** Backspace, Delete, Home, End, Page Up, Page Down and the arrows, as Windows numbers them: Nestor knows keys by that. */
+private let EDITING: [Int64: Int] = [
+    51: 8, 117: 46, 115: 36, 119: 35, 116: 33, 121: 34, 123: 37, 124: 39, 125: 40, 126: 38,
 ]
 private let args = CommandLine.arguments
 private let shortcuts = Set((args.count > 3 ? args[3] : "").split(separator: ",").map(String.init))
@@ -48,51 +49,61 @@ private func setTyping(_ on: Bool, _ why: String? = nil) {
     if let why { say([why: true]) }
 }
 
-private func id(_ code: Int64, _ flags: CGEventFlags) -> String {
+private func modifiers(_ flags: CGEventFlags) -> Int {
     var mods = 0
     if flags.contains(.maskAlternate) { mods |= 1 }
     if flags.contains(.maskShift) { mods |= 2 }
     if flags.contains(.maskControl) { mods |= 4 }
     if flags.contains(.maskCommand) { mods |= 8 }
-    return "\(code):\(mods)"
+    return mods
 }
 
-private func eventLetters(_ event: CGEvent) -> String {
-    var length = 0
-    var chars = [UniChar](repeating: 0, count: 8)
-    event.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &length, unicodeString: &chars)
-    return String(utf16CodeUnits: chars, count: length)
-}
+private func id(_ code: Int64, _ flags: CGEventFlags) -> String { "\(code):\(modifiers(flags))" }
 
-/** The keyboard layout's letters for a key, accents put on as an app's text field does. */
-private func layoutLetters(_ code: Int64, _ flags: CGEventFlags) -> String? {
+/** The keyboard layout's letters for a key. `dead`: the accent before it, and after it. */
+private func layoutLetters(_ code: Int64, _ mods: UInt32, _ dead: inout UInt32) -> String? {
     guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
           let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
     else { return nil }
     let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
-    var mods: UInt32 = 0
-    if flags.contains(.maskShift) { mods |= UInt32(shiftKey >> 8) }
-    if flags.contains(.maskAlphaShift) { mods |= UInt32(alphaLock >> 8) }
-    if flags.contains(.maskAlternate) { mods |= UInt32(optionKey >> 8) }
-    if flags.contains(.maskControl) { mods |= UInt32(controlKey >> 8) }
     var length = 0
     var chars = [UniChar](repeating: 0, count: 8)
     let status = data.withUnsafeBytes { buffer -> OSStatus in
         guard let layout = buffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return -1 }
         return UCKeyTranslate(
             layout, UInt16(code), UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()), 0,
-            &deadState, 8, &length, &chars)
+            &dead, 8, &length, &chars)
     }
     return status == noErr ? String(utf16CodeUnits: chars, count: length) : nil
 }
 
+/** Not a control character, nor what stands for a key like F1. */
+private func typed(_ text: String) -> Bool {
+    text.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 && !(0xF700...0xF7FF).contains($0.value) }
+}
+
+/** What a key types, accents put on as an app's text field does. */
 private func letters(_ event: CGEvent, _ code: Int64) -> String {
-    let given = eventLetters(event)
+    // The event's own string can still follow a Shift or Control let go just before; this doesn't.
+    let given = NSEvent(cgEvent: event)?.characters ?? ""
     let waiting = deadState != 0
-    let made = layoutLetters(code, event.flags)
+    var mods: UInt32 = 0
+    if event.flags.contains(.maskShift) { mods |= UInt32(shiftKey >> 8) }
+    if event.flags.contains(.maskAlphaShift) { mods |= UInt32(alphaLock >> 8) }
+    if event.flags.contains(.maskAlternate) { mods |= UInt32(optionKey >> 8) }
+    let made = layoutLetters(code, mods, &deadState)
     // Characters typed by software or an input method come with the event itself.
-    let text = (made == nil || (!waiting && !given.isEmpty && made != given)) ? given : made!
-    return text.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 } ? text : ""
+    let text = (made == nil || (!waiting && !given.isEmpty && made != given && typed(given))) ? given : made!
+    return typed(text) ? text : ""
+}
+
+/** A key that moves or deletes, or a letter with Command or Control, by the letter the layout gives it under Command. */
+private func editing(_ code: Int64, _ flags: CGEventFlags) -> Int? {
+    if let key = EDITING[code] { return key }
+    guard flags.contains(.maskCommand) || flags.contains(.maskControl) else { return nil }
+    var none: UInt32 = 0
+    let letter = layoutLetters(code, UInt32(cmdKey >> 8), &none)?.uppercased().unicodeScalars.first
+    return letter.flatMap { ("A"..."Z").contains($0) ? Int($0.value) : nil }
 }
 
 private func keyDown(_ event: CGEvent, _ code: Int64) -> Unmanaged<CGEvent>? {
@@ -118,19 +129,15 @@ private func keyDown(_ event: CGEvent, _ code: Int64) -> Unmanaged<CGEvent>? {
     if flags.contains(.maskCommand) && (code == 48 || code == 49) { return Unmanaged.passUnretained(event) }
     held.insert(code)
     if code == 53 { return nil }
-    if code == 51 && flags.contains(.maskAlternate) {
-        say(["key": "word"])
-    } else if code == 9 && flags.contains(.maskCommand) {
-        say(["key": "paste"])
-    } else if (code == 36 || code == 76) && flags.contains(.maskShift) {
+    if (code == 36 || code == 76) && flags.contains(.maskShift) {
         say(["text": "\n"])
     } else if code == 36 || code == 76 {
         // Enter sends and stops typing here at once: the next keys are the meeting's.
         setTyping(false)
         say(["key": "enter"])
-    } else if let name = NAMED[code] {
-        if code == 51 { deadState = 0 }
-        say(["key": name])
+    } else if let key = editing(code, flags) {
+        deadState = 0
+        say(["edit": ["code": key, "modifiers": modifiers(flags)]])
     } else if !flags.contains(.maskCommand) && !flags.contains(.maskControl) {
         let text = letters(event, code)
         if !text.isEmpty { say(["text": text]) }

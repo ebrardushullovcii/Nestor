@@ -27,7 +27,9 @@ namespace Nestor.KeyCatcher
         private const uint EVENT_SYSTEM_FOREGROUND = 3;
         private const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
         private const int FINISH_MS = 30000;
-        private const int VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_DELETE = 0x2E;
+        private const int VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_INSERT = 0x2D, VK_DELETE = 0x2E;
+        /** Page Up, Page Down, End, Home and the arrows are all from the first to the second. */
+        private const int VK_PRIOR = 0x21, VK_DOWN = 0x28;
         private const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_CAPITAL = 0x14;
         /** A key that reaches the hook this late may already have gone on to the app (LowLevelHooksTimeout). */
         private const uint LATE_MS = 300;
@@ -122,6 +124,13 @@ namespace Nestor.KeyCatcher
             // volume and media keys.
             return (vk >= 0xA0 && vk <= 0xB7) || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
                 vk == 0x5B || vk == 0x5C || vk == VK_CAPITAL || vk == 0x90 || vk == 0x91;
+        }
+
+        /** Moves in text or edits it, or a letter with Control. Control with Alt is AltGr, which types. */
+        private static bool Edits(int vk, bool control, bool alt)
+        {
+            return vk == VK_BACK || vk == VK_DELETE || vk == VK_INSERT || (vk >= VK_PRIOR && vk <= VK_DOWN) ||
+                (control && !alt && vk >= 'A' && vk <= 'Z');
         }
 
         private static string Quote(string text)
@@ -245,7 +254,8 @@ namespace Nestor.KeyCatcher
             if (stopping) return CallNextHookEx(hook, code, wParam, lParam);
             bool alt = Down(VK_MENU), shift = Down(VK_SHIFT), control = Down(VK_CONTROL);
             bool windows = Down(0x5B) || Down(0x5C);
-            string id = key.vkCode + ":" + ((alt ? 1 : 0) | (shift ? 2 : 0) | (control ? 4 : 0) | (windows ? 8 : 0));
+            int modifiers = (alt ? 1 : 0) | (shift ? 2 : 0) | (control ? 4 : 0) | (windows ? 8 : 0);
+            string id = key.vkCode + ":" + modifiers;
             // A shortcut of Nestor's: press and release are both kept from every app, so
             // Windows never thinks the key is still down. Nestor is told here.
             if (guard.Contains(id))
@@ -267,10 +277,11 @@ namespace Nestor.KeyCatcher
                 return CallNextHookEx(hook, code, wParam, lParam);
             held.Add(key.vkCode);
             if (alt && !control && !again) Mask();
-            if (key.vkCode == VK_BACK && control && !alt) lines.Add("{\"key\":\"word\"}");
-            else if (key.vkCode == 0x56 && control && !alt) lines.Add("{\"key\":\"paste\"}");
-            else if (key.vkCode == VK_BACK) { dead = null; lines.Add("{\"key\":\"backspace\"}"); }
-            else if (key.vkCode == VK_DELETE) lines.Add("{\"key\":\"delete\"}");
+            if (Edits(key.vkCode, control, alt))
+            {
+                dead = null;
+                lines.Add("{\"edit\":{\"code\":" + key.vkCode + ",\"modifiers\":" + modifiers + "}}");
+            }
             else if (key.vkCode == VK_RETURN && shift) lines.Add("{\"text\":\"\\n\"}");
             // Enter sends and stops typing here at once: the next keys are the meeting's.
             else if (key.vkCode == VK_RETURN) { SetTyping(false); lines.Add("{\"key\":\"enter\"}"); }

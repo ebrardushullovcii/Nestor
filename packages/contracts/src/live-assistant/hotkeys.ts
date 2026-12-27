@@ -58,13 +58,13 @@ export type LiveChatEvent =
       readonly key: LiveChatKey;
       readonly text?: string;
     }
-  /** Typing to Nestor from the meeting: what was typed since it began, not in the chat box yet. */
-  | { readonly type: "typing"; readonly on: boolean; readonly text: string };
+  /** Typing to Nestor from the meeting: the chat box gets the keys. */
+  | { readonly type: "typing"; readonly on: boolean };
 
 /** What a window with the chat box keeps of them. */
 export interface LiveChatState {
   /** The last chat shortcut pressed for this window; a new object each time. */
   readonly chatKey?: Extract<LiveChatEvent, { type: "chat-key" }>;
-  /** Typing to Nestor from the meeting, and what came since it began. */
+  /** Typing to Nestor from the meeting. */
   readonly typing?: Extract<LiveChatEvent, { type: "typing" }>;
 }

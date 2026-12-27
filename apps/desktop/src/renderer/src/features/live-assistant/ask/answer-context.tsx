@@ -6,6 +6,7 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import { cn } from "@renderer/lib/utils";
 import { Progress } from "@renderer/components/ui/progress";
 import { FADING_DIALOG } from "../shared/fading-dialog";
+import { useCloseWhileTyping } from "../shared/use-close-while-typing";
 import { useLiveValue } from "../state/live-store";
 import { failureText } from "../shared/attempt";
 
@@ -138,6 +139,7 @@ function ContextDetails({ context }: { context: LiveAnswerContext }) {
 export function AnswerContext() {
   const context = useLiveValue((view) => view.answerContext);
   const [open, show] = useState(false);
+  useCloseWhileTyping(open, () => show(false));
   if (!context) return null;
   const share = context.last ? contextShare(context.last) : 0;
   const busy = context.compaction?.state === "updating";

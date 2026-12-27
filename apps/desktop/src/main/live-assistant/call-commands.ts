@@ -24,7 +24,7 @@ interface CallActions {
   readonly typing?: {
     readonly toggle: () => void;
     readonly end: () => void;
-    readonly take: (send: (typed: string) => void) => void;
+    readonly after: (send: () => void) => void;
   };
 }
 
@@ -35,14 +35,11 @@ const ASKED = {
   ask_code: "Write the code for this.",
   ask_simpler: "Explain that more simply.",
 } as const;
-/** Sends the chat box, with the words typed from the meeting and `asked` after it. */
-function send({ popup, typing }: CallActions, asked = "") {
-  const tell = (typed: string) => {
-    const text = [typed.trimEnd(), asked].filter(Boolean).join("\n");
-    popup.tellChat({ type: "chat-key", key: "send", text });
-  };
-  if (typing) typing.take(tell);
-  else tell("");
+/** Sends the chat box, with `asked` after its words. */
+function send({ popup, typing }: CallActions, text = "") {
+  const tell = () => popup.tellChat({ type: "chat-key", key: "send", text });
+  if (typing) typing.after(tell);
+  else tell();
 }
 const ask = (asked: string) => (parts: CallActions) => send(parts, asked);
 

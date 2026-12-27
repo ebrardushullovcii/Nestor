@@ -1,7 +1,7 @@
-import type { CaughtKey } from "@nestor/os-integration";
-import { BrowserWindow, clipboard, systemPreferences } from "electron";
+import { BrowserWindow, systemPreferences } from "electron";
 import type { PopupWindow } from "../popup/popup-window";
 import type { CallKeys, TypingListener } from "./call-keys";
+import { createChatBoxKeys } from "./chat-box-keys";
 
 const ALLOW =
   "Allow Nestor under System Settings › Privacy & Security › Accessibility, then press the shortcut again.";
@@ -10,6 +10,8 @@ const ALLOW_FIRST =
   "Typing to Nestor needs Accessibility. Allow Nestor under System Settings › Privacy & Security › Accessibility, or press the shortcut once while you're in Nestor and it asks.";
 const LOST =
   "Typing to Nestor stopped: your computer took the keyboard back for a moment. Press the shortcut to go on.";
+const GONE =
+  "Typing to Nestor stopped: its popup was closed or loaded again. Press the shortcut to go on.";
 const HIDDEN = "Show Nestor again first: what you type shows in its popup.";
 /** In stealth the popup never comes into view by itself. */
 const UNSEEN = "Show the popup first: what you type shows there.";
@@ -32,47 +34,28 @@ function canType(popup: PopupWindow) {
   }
 }
 
-/** `done` after a quiet while; each `awake` starts the wait again. */
-function quiet(done: () => void) {
+/** `done` after a quiet while with nothing to wait for; each `awake` starts the wait again. */
+function quiet(nothing: () => Promise<boolean>, done: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const over = async () => {
+    const mine = timer;
+    if ((await nothing()) && timer === mine) done();
+  };
   return {
     awake: () => {
       clearTimeout(timer);
-      timer = setTimeout(done, IDLE_MS);
+      timer = setTimeout(() => void over(), IDLE_MS);
     },
-    stop: () => clearTimeout(timer),
-  };
-}
-
-/** Keys after a paste wait for it, so they land after its words. */
-function inOrder() {
-  let waiting: (() => void)[] | undefined;
-  return {
-    run(step: () => void) {
-      if (waiting) waiting.push(step);
-      else step();
-    },
-    cancel() {
-      const pending = !!waiting;
-      waiting = undefined;
-      return pending;
-    },
-    async paste(append: (text: string) => void) {
-      const steps: (() => void)[] = [];
-      waiting = steps;
-      const pasted = await clipboard.readText().catch(() => "");
-      // A click can end typing and a new turn can start before the read returns.
-      if (waiting !== steps) return;
-      waiting = undefined;
-      if (pasted) append(pasted);
-      for (const step of steps) this.run(step);
+    stop: () => {
+      clearTimeout(timer);
+      timer = undefined;
     },
   };
 }
 
 /**
  * Typing to Nestor while the meeting keeps the keyboard: keys are caught
- * before any app gets them and their letters go to the popup's chat box.
+ * before any app gets them and typed in the popup's chat box.
  * The popup says so only once keys are caught. Enter sends and stops it, so
  * the next keys are the meeting's again; Escape, the shortcut again, a click,
  * another app in front, hiding Nestor, the call's end, or 10 seconds without a
@@ -85,49 +68,32 @@ export function createTypingMode(
   keys: CallKeys,
 ) {
   let on = false;
-  let text = "";
+  const box = createChatBoxKeys(popup, () => end(GONE));
   // Typing goes on while keys come, and while words wait to be sent.
-  const idle = quiet(() => (text ? undefined : end()));
-  const order = inOrder();
-  const show = (shown: boolean) =>
-    popup.tellChat({ type: "typing", on: shown, text }, shown);
+  const idle = quiet(box.empty, () => end());
   function end(why?: string) {
     if (!on) return;
     on = false;
     idle.stop();
     keys.type(undefined);
-    show(false);
-    text = "";
-    const canceled = order.cancel();
+    box.close();
     if (why) tell(why);
-    else if (canceled)
-      tell("Typing stopped before the paste finished. Paste again.");
-  }
-  function append(typed: string) {
-    if (!on) return;
-    idle.awake();
-    text += typed;
-    show(true);
-  }
-  function key(name: CaughtKey) {
-    if (name === "escape") return end();
-    idle.awake();
-    if (name === "paste") return void order.paste(append);
-    if (name === "enter") {
-      // The helper stopped typing already. An Enter with nothing typed sends nothing.
-      if (text.trim()) popup.tellChat({ type: "chat-key", key: "send", text });
-      text = "";
-      return end();
-    }
-    if (name === "word") text = text.replace(/\S*\s*$/u, "");
-    else text = [...text].slice(0, -1).join("");
-    show(true);
   }
   const listener: TypingListener = {
-    // Steps that waited for a paste are dropped if typing ended meanwhile.
-    text: (typed) => order.run(() => append(typed)),
-    key: (name) => order.run(() => on && key(name)),
-    typing: (caught) => (caught ? show(true) : end()),
+    text(typed) {
+      idle.awake();
+      box.text(typed);
+    },
+    edit(key) {
+      idle.awake();
+      box.edit(key);
+    },
+    key(name) {
+      // The helper stopped typing already.
+      if (name === "enter") box.enter();
+      end();
+    },
+    typing: (caught) => (caught ? box.open() : end()),
     // Some keys may have reached the meeting: better to stop than type on.
     lost: () => end(LOST),
     // A click or another app in front: the person is working elsewhere.
@@ -136,11 +102,11 @@ export function createTypingMode(
   };
   function start() {
     canType(popup);
-    text = "";
     on = true;
     idle.awake();
     if (!keys.type(listener)) {
       on = false;
+      idle.stop();
       throw new Error(
         "Typing to Nestor needs its keyboard helper, which isn't running. End the call and start it again.",
       );
@@ -149,16 +115,12 @@ export function createTypingMode(
   return {
     toggle: () => (on ? end() : start()),
     end: () => end(),
-    /** Hands the words typed and not sent yet to a send or request, which takes them along. */
-    take(send: (typed: string) => void) {
-      order.run(() => {
-        const typed = text;
-        text = "";
-        send(typed);
-        if (!on) return;
-        idle.awake();
-        show(true);
-      });
+    /** The chat says that its box has the cursor. */
+    ready: box.ready,
+    /** Runs a send or request once every letter typed before it is in the chat box. */
+    after(send: () => void) {
+      if (on) idle.awake();
+      box.after(send);
     },
   };
 }

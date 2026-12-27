@@ -56,6 +56,7 @@ export interface LiveAssistantHost {
   readonly core: LiveAssistant;
   readonly audioTest: ReturnType<typeof createAudioTest>;
   readonly popup: PopupWindow;
+  readonly typing: ReturnType<typeof createTypingMode>;
   readonly endSession: (sessionId: string, closePins: boolean) => Promise<void>;
   /** End was pressed and the last words are being written down. */
   readonly ending: () => boolean;
