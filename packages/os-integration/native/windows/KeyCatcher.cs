@@ -12,8 +12,8 @@ using System.Threading;
 // "type", while typing to Nestor, also: every other key is caught before any
 // app gets it, and its letters go out on stdout, one JSON line each.
 // Modifier, lock and media keys, Windows-key combinations and Alt+Tab still
-// reach the system. A click, another window in front, Escape, Enter or the typing
-// shortcut end typing here at once, without waiting for Nestor. A key whose
+// reach the system. A click, another window in front (one that stays), Escape,
+// Enter or the typing shortcut end typing here, without waiting for Nestor. A key whose
 // press was kept has its release and repeats kept too. When stdin closes it
 // stops catching and ends once no kept key is still down (or Nestor, the pid
 // in args, is gone).
@@ -27,10 +27,20 @@ namespace Nestor.KeyCatcher
         private const uint EVENT_SYSTEM_FOREGROUND = 3;
         private const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
         private const int FINISH_MS = 30000;
-        private const int VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_DELETE = 0x2E;
+        private const int VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_INSERT = 0x2D, VK_DELETE = 0x2E;
+        /** Page Up, Page Down, End, Home and the arrows are all from the first to the second. */
+        private const int VK_PRIOR = 0x21, VK_DOWN = 0x28;
         private const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_CAPITAL = 0x14;
         /** A key that reaches the hook this late may already have gone on to the app (LowLevelHooksTimeout). */
         private const uint LATE_MS = 300;
+        /**
+         * A program that opens and closes a window is in front for some
+         * milliseconds. Typing goes on when the meeting is back after this:
+         * stopped, the rest of the words would go to the meeting.
+         */
+        private const uint AWAY_MS = 80;
+        /** After Caps Lock is let go, its real state is read this much later. */
+        private const uint CAPS_MS = 50;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct KBDLLHOOKSTRUCT { public int vkCode; public int scanCode; public int flags; public int time; public IntPtr extra; }
@@ -45,6 +55,7 @@ namespace Nestor.KeyCatcher
         [DllImport("user32.dll")] private static extern int GetMessage(out MSG msg, IntPtr window, uint min, uint max);
         [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint thread, int message, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] private static extern IntPtr SetTimer(IntPtr window, IntPtr id, uint ms, IntPtr proc);
+        [DllImport("user32.dll")] private static extern bool KillTimer(IntPtr window, IntPtr id);
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] private static extern short GetKeyState(int key);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -73,7 +84,7 @@ namespace Nestor.KeyCatcher
         private static readonly WinEventProc frontProc = Front;
         private static IntPtr hook, mouseHook;
         private static uint mainThread;
-        /** Caps Lock as this helper follows it, read afresh whenever typing starts. */
+        /** Caps Lock as this helper follows it, read afresh whenever typing starts and after each press. */
         private static bool caps, capsDown;
         /** A dead key (an accent) waiting for the letter it goes on. */
         private static string dead;
@@ -87,6 +98,9 @@ namespace Nestor.KeyCatcher
         /** The typing shortcut: typing switches here at once, not when Nestor gets to it. */
         private static string toggle = "";
         private static volatile bool typing, stopping;
+        /** The window in front when typing started, and the look whether it still is. */
+        private static IntPtr meeting, awayTimer;
+        private static IntPtr capsTimer;
         /** Shortcuts held down now. */
         private static readonly HashSet<int> shortcuts = new HashSet<int>();
 
@@ -95,6 +109,7 @@ namespace Nestor.KeyCatcher
         /** Switches typing and has the hook thread follow: the mouse hook only runs while typing. */
         private static void SetTyping(bool on)
         {
+            if (on) meeting = GetForegroundWindow();
             typing = on;
             PostThreadMessage(mainThread, WM_APP, IntPtr.Zero, IntPtr.Zero);
         }
@@ -122,6 +137,13 @@ namespace Nestor.KeyCatcher
             // volume and media keys.
             return (vk >= 0xA0 && vk <= 0xB7) || vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
                 vk == 0x5B || vk == 0x5C || vk == VK_CAPITAL || vk == 0x90 || vk == 0x91;
+        }
+
+        /** Moves in text or edits it, or a letter with Control. Control with Alt is AltGr, which types. */
+        private static bool Edits(int vk, bool control, bool alt)
+        {
+            return vk == VK_BACK || vk == VK_DELETE || vk == VK_INSERT || (vk >= VK_PRIOR && vk <= VK_DOWN) ||
+                (control && !alt && vk >= 'A' && vk <= 'Z');
         }
 
         private static string Quote(string text)
@@ -192,8 +214,11 @@ namespace Nestor.KeyCatcher
             int count = ToUnicodeEx((uint)key.vkCode, (uint)key.scanCode, state, text, 8, 4, layout);
             if (count < 0)
             {
-                dead = text.Length > 0 ? text.ToString(0, 1) : null;
-                return "";
+                // A second accent writes both, as Windows does.
+                var accent = text.ToString();
+                var both = dead == null ? "" : dead + accent;
+                dead = dead == null && accent.Length > 0 ? accent : null;
+                return both;
             }
             if (count == 0) return "";
             var result = text.ToString(0, count);
@@ -220,8 +245,11 @@ namespace Nestor.KeyCatcher
             {
                 if (down && !capsDown) caps = !caps;
                 capsDown = down;
+                // Another program may keep the key for itself (a Hyper key): then nothing changed.
+                if (up && typing) capsTimer = SetTimer(IntPtr.Zero, capsTimer, CAPS_MS, IntPtr.Zero);
             }
-            if (typing && (uint)Environment.TickCount - (uint)key.time > LATE_MS) Lost();
+            // The Control that Windows lets go when the keyboard's language changes has no time.
+            if (typing && key.time != 0 && (uint)Environment.TickCount - (uint)key.time > LATE_MS) Lost();
             if (Passes(key.vkCode)) return CallNextHookEx(hook, code, wParam, lParam);
             if (up)
             {
@@ -245,7 +273,8 @@ namespace Nestor.KeyCatcher
             if (stopping) return CallNextHookEx(hook, code, wParam, lParam);
             bool alt = Down(VK_MENU), shift = Down(VK_SHIFT), control = Down(VK_CONTROL);
             bool windows = Down(0x5B) || Down(0x5C);
-            string id = key.vkCode + ":" + ((alt ? 1 : 0) | (shift ? 2 : 0) | (control ? 4 : 0) | (windows ? 8 : 0));
+            int modifiers = (alt ? 1 : 0) | (shift ? 2 : 0) | (control ? 4 : 0) | (windows ? 8 : 0);
+            string id = key.vkCode + ":" + modifiers;
             // A shortcut of Nestor's: press and release are both kept from every app, so
             // Windows never thinks the key is still down. Nestor is told here.
             if (guard.Contains(id))
@@ -267,11 +296,17 @@ namespace Nestor.KeyCatcher
                 return CallNextHookEx(hook, code, wParam, lParam);
             held.Add(key.vkCode);
             if (alt && !control && !again) Mask();
-            if (key.vkCode == VK_BACK && control && !alt) lines.Add("{\"key\":\"word\"}");
-            else if (key.vkCode == 0x56 && control && !alt) lines.Add("{\"key\":\"paste\"}");
-            else if (key.vkCode == VK_BACK) { dead = null; lines.Add("{\"key\":\"backspace\"}"); }
-            else if (key.vkCode == VK_DELETE) lines.Add("{\"key\":\"delete\"}");
-            else if (key.vkCode == VK_RETURN && shift) lines.Add("{\"text\":\"\\n\"}");
+            if (Edits(key.vkCode, control, alt))
+            {
+                // An accent waits on for its letter meanwhile, as in any text box.
+                if (key.vkCode == VK_BACK) dead = null;
+                lines.Add("{\"edit\":{\"code\":" + key.vkCode + ",\"modifiers\":" + modifiers + "}}");
+            }
+            else if (key.vkCode == VK_RETURN && shift)
+            {
+                lines.Add("{\"text\":" + Quote(dead + "\n") + "}");
+                dead = null;
+            }
             // Enter sends and stops typing here at once: the next keys are the meeting's.
             else if (key.vkCode == VK_RETURN) { SetTyping(false); lines.Add("{\"key\":\"enter\"}"); }
             else if (key.vkCode == VK_ESCAPE) { }
@@ -302,7 +337,7 @@ namespace Nestor.KeyCatcher
 
         private static void Front(IntPtr hook, uint type, IntPtr window, int item, int child, uint thread, uint time)
         {
-            Left();
+            if (typing && awayTimer == IntPtr.Zero) awayTimer = SetTimer(IntPtr.Zero, IntPtr.Zero, AWAY_MS, IntPtr.Zero);
         }
 
         /**
@@ -330,8 +365,22 @@ namespace Nestor.KeyCatcher
         }
 
         /** Runs on the hook thread: the mouse hook while typing, and a fresh keyboard hook now and then. */
-        private static void Follow(uint message)
+        private static void Follow(uint message, IntPtr timer)
         {
+            if (message == WM_TIMER && timer == awayTimer)
+            {
+                KillTimer(IntPtr.Zero, timer);
+                awayTimer = IntPtr.Zero;
+                if (GetForegroundWindow() != meeting) Left();
+                return;
+            }
+            if (message == WM_TIMER && timer == capsTimer)
+            {
+                KillTimer(IntPtr.Zero, timer);
+                capsTimer = IntPtr.Zero;
+                ReadCaps();
+                return;
+            }
             if (message == WM_APP)
             {
                 if (typing && mouseHook == IntPtr.Zero)
@@ -418,7 +467,7 @@ namespace Nestor.KeyCatcher
             stdin.IsBackground = true;
             stdin.Start();
             MSG msg;
-            while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) Follow(msg.message);
+            while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) Follow(msg.message, msg.wParam);
             UnhookWindowsHookEx(hook);
             if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook);
             return 0;

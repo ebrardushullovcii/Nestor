@@ -4,6 +4,7 @@ import {
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
+  type RefObject,
   useLayoutEffect,
   useState,
 } from "react";
@@ -48,6 +49,12 @@ function useQuestion() {
     reading,
   } = useAttachments();
   const field = useRef<HTMLTextAreaElement>(null);
+  // Not the textarea's `value`: React then writes to it after each letter, and
+  // undo takes back letters one by one.
+  useLayoutEffect(() => {
+    const box = field.current;
+    if (box && box.value !== question) box.value = question;
+  }, [question]);
   const hidden = useLiveValue((view) => view.layerHidden || view.windowHidden);
   useChatCommand("draft-image", ({ image }) => {
     add(image);
@@ -89,8 +96,8 @@ function useQuestion() {
       }
     });
   };
-  useSendKey(submit, empty && !reading ? run : undefined);
-  const typing = useTyped(question, setQuestion);
+  useSendKey(submit, run, { ready, nothing: empty && !reading });
+  const typing = useTyping(field);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) submit(event);
   };
@@ -146,8 +153,7 @@ function DraftError({ message }: { message: string | null }) {
 export function AskBox() {
   const draft = useQuestion();
   const { attached, blocked, submit } = draft;
-  const shown = shownQuestion(draft);
-  const excess = shown.length - LIVE_QUESTION_LIMIT;
+  const excess = draft.question.length - LIVE_QUESTION_LIMIT;
   const limitError =
     excess > 0
       ? `Remove ${excess.toLocaleString()} ${excess === 1 ? "character" : "characters"} to send (limit ${LIVE_QUESTION_LIMIT.toLocaleString()}).`
@@ -178,7 +184,7 @@ export function AskBox() {
       <AttachedSummary attached={attached} onRemove={remove} />
       <DraftError message={error} />
       <SkippedQuestion run={draft.run} />
-      <TypingNote on={!!draft.typing} overLimit={!!limitError} />
+      <TypingNote on={draft.typing} overLimit={!!limitError} />
       <InputGroup size="composer" className="relative">
         {over ? (
           <div
@@ -205,9 +211,6 @@ export function AskBox() {
           placeholder={
             draft.reading ? "Reading the file…" : placeholder(attached)
           }
-          // The keys go to the words from the meeting until typing stops.
-          readOnly={!!draft.typing}
-          value={shown}
         />
         <InputGroupAddon align="inline-end" className={ONE_LINE}>
           <SendButton
@@ -230,39 +233,41 @@ export function AskBox() {
 const SEND = ["send"] as const;
 
 /**
- * Typing to Nestor from the meeting: the words show after the chat box's
- * while it goes on, and are put in it when it stops without sending them.
+ * Typing to Nestor from the meeting: its keys are typed in this page, so the
+ * cursor goes where it last was in the chat box, or after its words.
  */
-function useTyped(question: string, setQuestion: (text: string) => void) {
+function useTyping(field: RefObject<HTMLTextAreaElement | null>) {
   const typing = useLiveValue((view) => view.typing);
-  useChatCommand("typing", ({ text }) =>
-    setQuestion(withAdded(question, text)),
-  );
-  return typing?.on ? typing : undefined;
+  useLayoutEffect(() => {
+    const box = field.current;
+    if (!typing?.on || !box) return;
+    if (document.activeElement !== box) {
+      box.setSelectionRange(box.value.length, box.value.length);
+      box.focus();
+    }
+    void window.nestor.liveAssistant
+      .setPopupView("typing")
+      .catch(() => undefined);
+  }, [field, typing]);
+  return !!typing?.on;
 }
 
 /**
- * The send shortcut, from the meeting. Given `answer`, there is nothing to
- * send, and it answers what was just said instead.
+ * The send shortcut, from the meeting. With `nothing` to send, it answers what
+ * was just said instead. A request that goes alone leaves what is in the box
+ * there, unsent; it waits there too where nothing can answer.
  */
 function useSendKey(
   submit: (event?: FormEvent, added?: string) => void,
-  answer?: (action: () => Promise<unknown>) => void,
+  run: (action: () => Promise<unknown>) => void,
+  { ready, nothing }: { ready: boolean | undefined; nothing: boolean },
 ) {
-  useChatKey(SEND, ({ text }) => {
-    if (text?.trim() || !answer) return submit(undefined, text);
-    answer(() => window.nestor.liveAssistant.runAction("answer_now"));
+  useChatKey(SEND, ({ text, alone }) => {
+    if (text && alone && ready)
+      return run(() => window.nestor.liveAssistant.ask({ question: text }));
+    if (text?.trim() || !nothing) return submit(undefined, text);
+    run(() => window.nestor.liveAssistant.runAction("answer_now"));
   });
-}
-
-/** What the chat box shows: its words, and those typed from the meeting after them. */
-function shownQuestion(draft: {
-  question: string;
-  typing?: { text: string } | undefined;
-}) {
-  return draft.typing
-    ? withAdded(draft.question, draft.typing.text)
-    : draft.question;
 }
 
 function TypingNote({ on, overLimit }: { on: boolean; overLimit: boolean }) {

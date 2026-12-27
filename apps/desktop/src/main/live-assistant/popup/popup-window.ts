@@ -23,6 +23,8 @@ export interface PopupWindow {
   /** The window with the chat box for a button pressed in any of them. */
   readonly chatFor: (sender: WebContents) => WebContents;
   readonly visible: () => boolean;
+  /** The chat box is on screen, not only the controls. */
+  readonly chatVisible: () => boolean;
   /** There are pinned notes. */
   readonly pinned: () => boolean;
   readonly show: () => void;
@@ -44,6 +46,8 @@ export interface PopupWindow {
   readonly hidden: () => boolean;
   readonly setHidden: (hidden: boolean) => void;
   readonly command: (sender: number, command: LivePopupCommand) => void;
+  /** Stealth holds from here to the call's end. */
+  readonly beginCall: () => void;
   readonly endCall: (closePins?: boolean) => void;
   readonly close: () => void;
 }
@@ -60,7 +64,7 @@ interface PopupDeps {
 }
 
 function popupCommands(
-  { entries, layer }: Registry,
+  { layer }: Registry,
   {
     toolbar,
     openWorkspace,
@@ -76,7 +80,6 @@ function popupCommands(
     if (typeof command === "object" && "toolbar" in command)
       return toolbar.command(sender, command.toolbar);
     if (command === "read") toolbar.read(sender);
-    if (command === "restore" && entries.has(sender)) toolbar.restore();
     if (typeof command === "object" && "pinId" in command)
       pins.command(sender, command);
     else layer.command(sender, command);
@@ -107,6 +110,9 @@ function closeWindows({ entries }: Registry, closePins: boolean) {
     if ((!pinned || closePins) && !window.isDestroyed()) window.destroy();
   }
 }
+
+const hasPins = ({ entries }: Registry) =>
+  [...entries.values()].some((entry) => entry.pinned);
 
 const openChat = ({ open }: Registry, saved: Rectangle | null) =>
   open(liveBounds(saved), "chat", saved ?? undefined);
@@ -152,16 +158,15 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   let settings = deps.settings;
   let live: BrowserWindow | null = null;
   const visible = () => !!toolbar.window()?.isVisible();
-  const pinned = () =>
-    [...registry.entries.values()].some((entry) => entry.pinned);
+  const pinned = () => hasPins(registry);
   const changed = tellChanges(deps.onChanged, visible, pinned);
   const registry = createRegistry({ ...deps, changed });
   const toolbar = new PopupToolbar(registry, () => live);
   let flushBounds: (() => void) | undefined;
   const pins = pinsBeside(registry, () => ({ live, saved: settings.bounds }));
   const stealth = () => registry.layer.stealth();
-  // A shortcut needs a chat box even when hidden: it shows only if wanted.
   const show = () => (registry.want(true), open());
+  // A shortcut needs a chat box even when hidden: it shows only if wanted.
   function open() {
     if (live) return;
     const window = (live = openChat(registry, settings.bounds));
@@ -178,6 +183,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   return {
     bounds: () => (visible() ? toolbar.window()?.getBounds() : undefined),
     visible,
+    chatVisible: () => !!live?.isVisible(),
     pinned,
     chatFor(sender) {
       if (!live || !toolbar.owns(sender.id)) return sender;
@@ -196,18 +202,18 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     toggle() {
       if (registry.hidden()) return;
       if (registry.wanted()) {
-        toolbar.restore();
         toolbar.closeSettings();
         registry.want(false);
-      } else show();
+      } else {
+        show();
+        // Its button to show the answers can't be clicked then.
+        if (stealth()) toolbar.reveal();
+      }
     },
     command: popupCommands(registry, { ...deps, toolbar }, pins),
     hidden: registry.hidden,
     setHidden(hidden) {
-      if (hidden) {
-        toolbar.restore();
-        toolbar.closeSettings();
-      }
+      if (hidden) toolbar.closeSettings();
       registry.setHidden(hidden);
     },
     pin: (snapshot) => pins.add(snapshot),
@@ -216,7 +222,10 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
       settings = next;
       registry.apply(next);
     },
+    beginCall: () => registry.layer.during(true),
+    // The shortcuts end with the call, so the pins left take clicks again.
     endCall(closePins = true) {
+      registry.layer.during(false);
       registry.want(false);
       flushBounds?.();
       closeWindows(registry, closePins);

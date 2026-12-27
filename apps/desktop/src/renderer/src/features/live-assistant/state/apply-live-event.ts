@@ -84,7 +84,7 @@ export const captionSpeaker = (view: LiveViewState) =>
   view.captions.them ? view.captionSpeaker : view.meeting?.speaker;
 
 type Command =
-  | LiveChatEvent
+  | Extract<LiveChatEvent, { type: "chat-key" }>
   | Extract<LiveAssistantEvent, { type: "draft-image" }>;
 
 interface ChatState {
@@ -102,12 +102,10 @@ function enqueue(state: LiveViewState, event: Command) {
 const chatHandlers = {
   "draft-image": enqueue,
   "chat-key": enqueue,
-  typing(state: LiveViewState, typing: NonNullable<ChatState["typing"]>) {
-    // Only the last words matter while typing. Once stopped, they go
-    // into the draft before any Send that came after them.
-    const next = { ...state, typing };
-    return !typing.on && typing.text.trim() ? enqueue(next, typing) : next;
-  },
+  typing: (state: LiveViewState, typing: NonNullable<ChatState["typing"]>) => ({
+    ...state,
+    typing,
+  }),
 };
 
 const HANDLERS: Handlers = {
@@ -151,6 +149,10 @@ const HANDLERS: Handlers = {
   draft: (state, event) =>
     inCall(state, event.draft.sessionId)
       ? { ...state, draft: event.draft }
+      : state,
+  "draft-attachments": (state, { attachments }) =>
+    inCall(state, attachments.sessionId)
+      ? { ...state, draftAttachments: attachments }
       : state,
   "prep-text": (state, { surface, answer }) => {
     const brief = state[surface];
@@ -197,6 +199,7 @@ const HANDLERS: Handlers = {
           meeting: null,
           answerContext: null,
           draft: null,
+          draftAttachments: null,
           ...emptyChat,
           currentQuestion: null,
           coming: [],

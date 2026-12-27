@@ -11,6 +11,7 @@ import {
   LiveModelTaskSchema,
   LiveAskInputSchema,
   LiveAnswerDraftSchema,
+  LiveDraftAttachmentsSchema,
   LiveAssistantSettingsPatchSchema,
   LiveEndSessionSchema,
   LiveExportInputSchema,
@@ -87,9 +88,11 @@ const HANDLERS: Record<Routed, Handler> = {
   checkHotkeys: (host) => host.armHotkeys(),
   ...soundRoutes,
   popupView: (host, input, event) =>
-    explainInChat(host.popup, event.sender, () =>
-      host.popup.command(event.sender.id, LivePopupCommandSchema.parse(input)),
-    ),
+    explainInChat(host.popup, event.sender, () => {
+      const command = LivePopupCommandSchema.parse(input);
+      if (command === "typing") host.typing.ready(event.sender);
+      else host.popup.command(event.sender.id, command);
+    }),
   pauseForSwitch: (host, input) => {
     const id = NonEmptyStringSchema.parse(input);
     const { session } = host.core.getState();
@@ -175,6 +178,8 @@ const HANDLERS: Record<Routed, Handler> = {
     ),
   updateDraft: (host, input) =>
     host.core.updateDraft(LiveAnswerDraftSchema.parse(input)),
+  shareAttachments: (host, input) =>
+    host.core.shareAttachments(LiveDraftAttachmentsSchema.parse(input)),
   ask: async (host, input) => {
     await host.core.ask(LiveAskInputSchema.parse(input));
   },

@@ -42,6 +42,7 @@ function callBegan(
   { showOnStart }: LiveAssistantSettings["popup"],
 ) {
   hideChanges();
+  popup.beginCall();
   if (showOnStart) popup.show();
 }
 

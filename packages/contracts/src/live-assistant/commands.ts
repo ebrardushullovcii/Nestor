@@ -76,11 +76,12 @@ export const LivePopupCommandSchema = z.union([
   z.strictObject({ cv: z.literal(true) }),
   /** Something is open in it that has to be readable, such as the opacity slider. */
   z.strictObject({ solid: z.boolean() }),
-  z.enum(["dim", "restore", "read"]),
+  /** `typing`: the chat box has the cursor, for keys from the meeting. */
+  z.enum(["read", "typing"]),
   z.object({ resize: z.union([resizeEdge, z.enum(["move", "end"])]) }).strict(),
 ]);
 export type LivePopupCommand = z.infer<typeof LivePopupCommandSchema>;
-export type LivePopupView = "normal" | "dimmed" | "stealth";
+export type LivePopupView = "normal" | "stealth";
 /** How a popup window is to look now. A pinned note learns nothing else of the settings. */
 export interface LivePopupLook {
   readonly view: LivePopupView;
@@ -131,6 +132,19 @@ export const LiveAnswerDraftSchema = z.object({
   sequence: z.number().int().nonnegative(),
 });
 export type LiveAnswerDraft = z.infer<typeof LiveAnswerDraftSchema>;
+
+/** What is attached in the chat box, the same in every window. */
+export const LiveDraftAttachmentsSchema = z.object({
+  sessionId: z.string().min(1),
+  source: z.string().uuid(),
+  attached: z.array(
+    z.union([
+      z.object({ input: LiveImageInputSchema }),
+      z.object({ read: LiveFileSchema }),
+    ]),
+  ),
+});
+export type LiveDraftAttachments = z.infer<typeof LiveDraftAttachmentsSchema>;
 
 /** The question to send with a whole-tab screenshot; empty uses recent speech. */
 export const LiveScreenshotQuestionSchema = z
@@ -241,6 +255,7 @@ export interface DesktopLiveAssistantBridge
   endSession(input: z.infer<typeof LiveEndSessionSchema>): Promise<void>;
   runAction(action: LiveHotkeyAction): Promise<void>;
   updateDraft(input: LiveAnswerDraft): Promise<void>;
+  shareAttachments(input: LiveDraftAttachments): Promise<void>;
   ask(input: LiveAskInput): Promise<void>;
   sendSuggestion(input: LiveSendSuggestionInput): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;

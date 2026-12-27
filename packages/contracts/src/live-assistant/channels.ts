@@ -40,6 +40,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   pin: "live-assistant:pin",
   readPins: "live-assistant:read-pins",
   updateDraft: "live-assistant:update-draft",
+  shareAttachments: "live-assistant:share-attachments",
   prepare: "live-assistant:prepare",
   openPosting: "live-assistant:open-posting",
   installSpeechModel: "live-assistant:install-speech-model",

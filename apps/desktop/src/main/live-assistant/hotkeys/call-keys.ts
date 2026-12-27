@@ -9,7 +9,7 @@ import { keyCatcher } from "../native-helpers";
 /** Where typed keys go while typing to Nestor. */
 export type TypingListener = Pick<
   KeyCatch,
-  "text" | "key" | "typing" | "lost" | "ended" | "left"
+  "text" | "key" | "edit" | "typing" | "lost" | "ended" | "left"
 >;
 
 export interface CallKeys {
@@ -100,6 +100,7 @@ export function createCallKeys(
   const on: KeyCatch = {
     text: (text) => typist?.text(text),
     key: (key) => typist?.key(key),
+    edit: (key) => typist?.edit(key),
     // The helper switches by itself on the typing shortcut, Escape, a click or
     // another app in front, before Nestor hears of it, and follows Nestor
     // after: typing shows once it has switched.

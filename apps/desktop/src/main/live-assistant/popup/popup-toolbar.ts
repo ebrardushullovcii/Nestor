@@ -105,9 +105,6 @@ export class PopupToolbar {
   closeSettings() {
     this.settings.close();
   }
-  restore() {
-    if (this.lent && !this.collapsed) this.dock();
-  }
   read(id: number) {
     if (this.owns(id)) this.publish();
   }

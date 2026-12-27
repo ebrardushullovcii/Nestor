@@ -4,6 +4,7 @@ import { useChatCommand } from "../state/live-store";
 interface ChatKey {
   readonly key: LiveChatKey;
   readonly text?: string;
+  readonly alone?: boolean;
 }
 
 /** Runs `act` once for each press of one of `keys`, the shortcuts for the chat window. */

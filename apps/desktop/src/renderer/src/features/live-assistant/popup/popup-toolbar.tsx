@@ -122,6 +122,9 @@ function ScreenshotTip({ keys }: { keys: string }) {
   );
 }
 
+/** It comes back by itself, so it says when. */
+const HIDE_TIP = "Hide popup until the next question or answer";
+
 function More({ strip, names, ...props }: Props & Shown) {
   const { floating, layout, appearance } = props;
   const [open, setOpen] = useState(false);
@@ -166,7 +169,6 @@ function More({ strip, names, ...props }: Props & Shown) {
             {...strip}
             collapsed={!!layout?.collapsed}
             detached={false}
-            appearance={appearance}
             close={(picked) => {
               chosen.current = picked;
               setOpen(false);
@@ -179,7 +181,7 @@ function More({ strip, names, ...props }: Props & Shown) {
 }
 
 export function PopupToolbar(props: Props) {
-  const { floating, appearance, view } = props;
+  const { floating, view } = props;
   const menu = floating ? props.layout?.menu : undefined;
   const strip = useStrip(props);
   const names = floating ? (props.layout?.names ?? "none") : undefined;
@@ -194,6 +196,7 @@ export function PopupToolbar(props: Props) {
         <StripButton
           icon={Minimize2}
           label="Hide popup"
+          tip={HIDE_TIP}
           shortcut={strip.keys("toggle_popup")}
           names={names}
           onClick={() => strip.run("toggle_popup")}
@@ -221,7 +224,6 @@ export function PopupToolbar(props: Props) {
             {...strip}
             collapsed={!!props.layout?.collapsed}
             detached
-            appearance={appearance}
             close={() => popupCommand("menu")}
           />
         </div>

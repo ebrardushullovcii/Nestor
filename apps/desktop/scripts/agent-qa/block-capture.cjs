@@ -66,6 +66,9 @@ const standIns =
 /** The made-up helper, or a file that isn't there: the app sees it as missing. */
 function helper(file, args) {
   const { base, name } = path.parse(String(file));
+  // A copy without its keyboard helper would say in every call that it stopped.
+  if (name === "key-catcher" && process.platform === "darwin")
+    return fs.existsSync(file) ? file : path.join(standIns, base);
   const allowed =
     name === "call-audio"
       ? callSound

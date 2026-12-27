@@ -124,11 +124,9 @@ function mainWindowAway() {
       putAway(window);
     },
     bringBack(window: BrowserWindow, stealth: boolean) {
-      if (!away.delete(window)) return;
-      // Windows can lose its maximized size unless it is made active.
-      if (stealth || process.platform === "darwin")
-        showQuietly(window, stealth);
-      else showWindow(window);
+      // Not made active: Windows doesn't let it in front of another app, but
+      // Nestor takes it for active then, and a click in the popup puts it there.
+      if (away.delete(window)) showQuietly(window, stealth);
     },
   };
 }
