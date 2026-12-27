@@ -39,6 +39,8 @@ const ready = () =>
  */
 export const guarding = () => process.platform === "win32" || ready();
 
+const named = (one: Wanted) => [...one.accelerators, one.toggle].join(",");
+
 /** A helper that stops by itself is started again this many times in a call. */
 const RESTARTS = 3;
 
@@ -71,8 +73,7 @@ export function createCallKeys(
   shortcut: (id: string) => void,
   tell: (message: string) => void,
 ): CallKeys {
-  let helper: KeyHelper | undefined;
-  let running = "";
+  let helper: (KeyHelper & { readonly keys: string }) | undefined;
   let wanted: Wanted | undefined;
   let typist: TypingListener | undefined;
   let hiding = false;
@@ -81,21 +82,19 @@ export function createCallKeys(
     typist = undefined;
     return was;
   };
-  const named = (one: Wanted) => [...one.accelerators, one.toggle].join(",");
   function stop() {
     helper?.stop();
     helper = undefined;
-    running = "";
     drop()?.typing(false);
   }
   function start(typing: boolean) {
     if (!wanted) return;
-    running = named(wanted);
-    helper = catchKeys(keyCatcher(), on, {
-      shortcuts: wanted.accelerators,
-      toggle: wanted.toggle,
-      typing,
-    });
+    const { accelerators, toggle } = wanted;
+    const options = { shortcuts: accelerators, toggle, typing };
+    helper = {
+      ...catchKeys(keyCatcher(), on, options),
+      keys: named(wanted),
+    };
     if (hiding) helper.hide(true);
   }
   const again = restarter(() => {
@@ -117,7 +116,6 @@ export function createCallKeys(
     left: () => drop()?.left?.(),
     ended: (message, denied) => {
       helper = undefined;
-      running = "";
       console.error("[Hotkeys] The keyboard helper stopped.", message);
       drop()?.ended(message, denied);
       if (wanted && !denied) again.after();
@@ -127,7 +125,7 @@ export function createCallKeys(
     hold(accelerators, toggle) {
       const next = { accelerators, toggle };
       wanted = next;
-      if (helper && named(next) === running) return;
+      if (helper?.keys === named(next)) return;
       stop();
       again.reset();
       if (process.platform === "win32" ? accelerators.length > 0 : ready())
@@ -149,7 +147,6 @@ export function createCallKeys(
       return true;
     },
     hide(on) {
-      if (hiding === on) return;
       hiding = on;
       helper?.hide(on);
     },

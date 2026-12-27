@@ -58,9 +58,20 @@ final class HeldModifiers {
         return held != .maskShift && sets.contains { $0.isSuperset(of: held) }
     }
 
+    /** Which of the eight keys are down. Keys pressed by software don't say which side: the left one then. */
+    private static func sides(_ flags: CGEventFlags) -> UInt64 {
+        var sides = flags.rawValue & SIDES
+        for code in [58, 56, 59, 55] as [Int64] {
+            let (flag, left) = KEYS[code]!
+            let both = KEYS.values.reduce(0) { $1.0 == flag ? $0 | $1.1 : $0 }
+            if flags.contains(flag) && sides & both == 0 { sides |= left }
+        }
+        return sides
+    }
+
     /** Without those the app doesn't know of. */
     private func cleaned(_ flags: CGEventFlags) -> CGEventFlags {
-        var sides = flags.rawValue & HeldModifiers.SIDES
+        var sides = HeldModifiers.sides(flags)
         for (code, _) in back { sides &= ~HeldModifiers.KEYS[code]!.1 }
         return HeldModifiers.with(sides, flags)
     }
@@ -74,7 +85,7 @@ final class HeldModifiers {
 
     /** The app gets them now, before what comes next. */
     private func give(_ proxy: CGEventTapProxy, _ now: CGEventFlags) {
-        var sides = cleaned(now).rawValue & HeldModifiers.SIDES
+        var sides = HeldModifiers.sides(cleaned(now))
         for (code, event) in back {
             sides |= HeldModifiers.KEYS[code]!.1
             event.flags = HeldModifiers.with(sides, event.flags)
@@ -87,12 +98,13 @@ final class HeldModifiers {
         let code = event.getIntegerValueField(.keyboardEventKeycode)
         guard let (_, side) = HeldModifiers.KEYS[code] else { return other(event) }
         let flags = event.flags
-        if flags.rawValue & side != 0 {
+        let down = HeldModifiers.sides(flags)
+        if down & side != 0 {
             if wanted(flags), let copy = event.copy() {
                 back.append((code, copy))
                 return nil
             }
-            if !used { give(proxy, CGEventFlags(rawValue: flags.rawValue & ~side)) }
+            if !used { give(proxy, HeldModifiers.with(down & ~side, flags)) }
             return other(event)
         }
         guard let at = back.firstIndex(where: { $0.code == code }) else { return other(event) }
