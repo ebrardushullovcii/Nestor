@@ -13,7 +13,7 @@ export type LiveMeetingApp = z.infer<typeof LiveMeetingAppSchema>;
 
 export const LIVE_TAB_AUDIO = {
   id: "nestor.meeting-tab",
-  label: "Connected meeting tab",
+  label: "Browser meeting tab",
 } as const;
 
 /**

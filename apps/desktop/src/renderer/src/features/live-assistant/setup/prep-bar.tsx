@@ -1,3 +1,5 @@
+import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { useOpenSettings } from "../shared/open-settings";
 import { SlidersHorizontal } from "lucide-react";
 import { LiveMeetingPlace } from "@nestor/contracts";
 import { Link } from "react-router-dom";
@@ -20,6 +22,7 @@ export function PrepBar(
   const { workspace, settings, status, setup, showSetup } = props;
   const { draft, change, entry, nav } = workspace;
   const audio = useAudioLabel(settings);
+  const openSettings = useOpenSettings();
   const role = draft.job?.title;
   // Without a name for the round, the role is the page's title.
   const named = !!draft.title && draft.title !== role;
@@ -45,6 +48,16 @@ export function PrepBar(
         </div>
         <div className="flex items-center gap-2">
           <CallType draft={draft} change={change} />
+          {setup && desktopPlatform() === "darwin" ? (
+            <Button
+              type="button"
+              variant="soft"
+              size="sm"
+              onClick={() => openSettings("permissions")}
+            >
+              Permissions
+            </Button>
+          ) : null}
           <Button
             size="sm"
             variant="soft"

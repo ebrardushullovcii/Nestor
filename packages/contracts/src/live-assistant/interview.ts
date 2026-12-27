@@ -143,6 +143,7 @@ export interface LiveSentApplication {
 export const LiveSettingsSectionSchema = z.enum([
   "model",
   "audio",
+  "permissions",
   "answers",
   "popup",
   "shortcuts",

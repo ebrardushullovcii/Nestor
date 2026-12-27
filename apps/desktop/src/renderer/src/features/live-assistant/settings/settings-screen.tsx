@@ -5,6 +5,7 @@ import type {
   LiveSettingsSection,
 } from "@nestor/contracts";
 import {
+  ShieldCheck,
   AudioLines,
   MessagesSquare,
   Brain,
@@ -19,6 +20,8 @@ import {
   SegmentedControl,
   type SegmentedControlOption,
 } from "@renderer/components/ui/segmented-control";
+import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { Permissions } from "./permissions";
 import { AnswerSettings } from "./answer-settings";
 import {
   PROVIDER_NOTE,
@@ -38,6 +41,7 @@ import { SettingsSection, type SaveSettings } from "../shared/setting-fields";
 const sections = [
   { value: "model", label: "AI model", Icon: Brain },
   { value: "audio", label: "Audio", Icon: AudioLines },
+  { value: "permissions", label: "Permissions", Icon: ShieldCheck },
   { value: "answers", label: "Answers", Icon: MessagesSquare },
   { value: "popup", label: "Popup", Icon: PanelsTopLeft },
   { value: "shortcuts", label: "Shortcuts", Icon: Keyboard },
@@ -47,15 +51,19 @@ const sections = [
   label: string;
   Icon: LucideIcon;
 }[];
-const groups = sections.map(({ value, label, Icon }) => ({
-  value,
-  label: (
-    <>
-      <Icon />
-      {label}
-    </>
-  ),
-}));
+const groups = sections
+  .filter(
+    ({ value }) => value !== "permissions" || desktopPlatform() === "darwin",
+  )
+  .map(({ value, label, Icon }) => ({
+    value,
+    label: (
+      <>
+        <Icon />
+        {label}
+      </>
+    ),
+  }));
 interface SettingsProps {
   active: boolean;
   settings: LiveAssistantSettings;
@@ -72,6 +80,8 @@ function SettingsGroup({
   save,
 }: SettingsProps & { save: SaveSettings }) {
   switch (section) {
+    case "permissions":
+      return <Permissions />;
     case "audio":
       return (
         <CaptureSettings

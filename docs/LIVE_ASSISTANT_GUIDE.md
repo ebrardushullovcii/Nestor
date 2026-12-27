@@ -10,8 +10,10 @@ The Overview shows the next step until all of this is done:
 
 1. Download the speech model (about 542 MB). It turns speech into text on your computer.
 2. Add a key from one AI company. The company may charge you for what Nestor asks it.
-3. On a Mac, allow the microphone and the call's sound.
+3. On a Mac, open **Settings → Permissions** to check the microphone and call sound. Accessibility is optional for typing into Nestor from another app and showing speaker names.
 4. Press **New call**, then **Start call**. The first time, a window says what stays on your computer and what your AI gets, and lets you switch parts of it off.
+
+For sound from just one Chrome or Edge tab, open **Call setup → Call source → Browser meeting tab**. Choose **Set up extension** if needed. After starting the call, click the Nestor icon on the meeting tab to share its sound and picture. The extension is optional when using the whole computer’s sound.
 
 ## Who starts an answer
 

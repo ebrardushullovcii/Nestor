@@ -6,6 +6,7 @@ import {
   isDeaf,
   pausedNote,
 } from "../readiness/hearing";
+import { AudioSettings } from "../readiness/hearing-notice";
 import { canAnswer } from "../models/answer-route";
 import { Problem, useAttempt } from "../shared/attempt";
 import type { LiveViewState } from "../state/apply-live-event";
@@ -62,6 +63,9 @@ export function EmptyChat() {
           <CirclePlay />
           Resume
         </Button>
+      ) : null}
+      {deaf && !paused ? (
+        <AudioSettings>Open audio settings</AudioSettings>
       ) : null}
       <Problem text={problem} />
     </div>

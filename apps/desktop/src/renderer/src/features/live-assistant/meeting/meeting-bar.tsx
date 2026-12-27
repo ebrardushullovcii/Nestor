@@ -22,9 +22,14 @@ export function meetingStatus(meeting: LiveMeetingState, pictures: boolean) {
   if (meeting.checking) return "Checking " + meeting.title + "…";
   if (!pictures) return meeting.title + " · Pictures are off in settings";
   if (meeting.loading) return meeting.title + " · Their screen is loading";
-  return (
-    meeting.title + (meeting.sharing ? " · Shared screen" : " · Connected")
-  );
+  if (meeting.sharing) return meeting.title + " · Shared screen";
+  const source =
+    meeting.kind === "tab"
+      ? "Tab connected"
+      : meeting.kind === "window"
+        ? "Window connected"
+        : "Connected";
+  return meeting.title + " · " + source;
 }
 
 function Connected(props: {
@@ -195,7 +200,7 @@ function OfferButtons(props: {
   );
 }
 
-/** "Let Nestor see this call?" on one line, so the answers keep the room. A problem takes its own. */
+/** Ask before taking meeting pictures on one line, so the answers keep the room. A problem takes its own. */
 function Offer(props: {
   offer: NonNullable<LiveMeetingOptions["offer"]>;
   problem?: LiveSightProblem;
@@ -212,7 +217,7 @@ function Offer(props: {
   const question =
     props.problem?.fix === "choose-source"
       ? "Which meeting is yours?"
-      : `Let Nestor see ${another ? "another" : "this"} ${title} call?`;
+      : `Allow pictures of ${another ? "another" : "this"} ${title} call?`;
   return (
     <Notice
       weight={problem ? "warning" : "quiet"}

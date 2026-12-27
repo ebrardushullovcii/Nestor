@@ -80,11 +80,20 @@ export const LiveSoundReportSchema = z.object({
 export type LiveSoundReport = z.infer<typeof LiveSoundReportSchema>;
 
 /** The pages of the computer's privacy settings Nestor depends on. */
-export const LivePrivacyPageSchema = z.enum(["microphone", "screen"]);
+export const LivePrivacyPageSchema = z.enum([
+  "microphone",
+  "screen",
+  "accessibility",
+]);
 export type LivePrivacyPage = z.infer<typeof LivePrivacyPageSchema>;
 
 /** "granted", or what the computer says instead; "not-determined" until it was asked. */
-export type LivePrivacyAccess = Readonly<Record<LivePrivacyPage, string>>;
+export type LivePrivacyAccess = Readonly<
+  Record<LivePrivacyPage, string> & {
+    /** Window capture can be allowed while the Mac blocks all computer audio. */
+    screenRecording: string;
+  }
+>;
 
 /** What this computer still needs before Nestor can hear a call. */
 export interface LiveHearing {

@@ -7,6 +7,7 @@ import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { useEffect, useState } from "react";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
+import { MeetingTabSetup } from "../meeting/browser-extension";
 import { openMicrophone } from "../transcription/audio-recorder";
 import { ChoiceSetting, type SaveSettings } from "../shared/setting-fields";
 
@@ -110,6 +111,7 @@ export function CallApplications({ capture, save }: Props) {
   >(null);
   const [error, setError] = useState("");
   const selected = capture.application;
+  const tab = selected?.id === LIVE_TAB_AUDIO.id;
   async function refresh() {
     try {
       setApps(await window.nestor.liveAssistant.listAudioApplications());
@@ -141,8 +143,8 @@ export function CallApplications({ capture, save }: Props) {
         label="Call source"
         onOpen={() => void refresh()}
         hint={
-          selected?.id === LIVE_TAB_AUDIO.id
-            ? "Only the meeting tab is heard. Once the call has started, click the Nestor icon on that tab in your browser."
+          tab
+            ? "Requires the Nestor extension in Chrome or Edge."
             : applicationHint(!!missing)
         }
         options={[{ value: defaultDevice, label: "All apps" }, ...options]}
@@ -162,6 +164,7 @@ export function CallApplications({ capture, save }: Props) {
             });
         }}
       />
+      {tab ? <MeetingTabSetup /> : null}
       <AudioSuggestions apps={apps} selected={selected?.id} save={save} />
       {error ? (
         // A list that didn't load is retried by reopening it: a calm

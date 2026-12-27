@@ -46,7 +46,7 @@ export function AnswerSettings(props: {
         <ToggleSetting
           label="Screen questions"
           hint="When they ask about something on screen, a picture of the connected meeting goes to your AI with the question."
-          footer={<PrivacyAccess page="screen" />}
+          footer={<PrivacyAccess page="screen" pictures />}
           checked={questions.screenQuestions}
           onChange={(screenQuestions) => save({ screenQuestions })}
         />

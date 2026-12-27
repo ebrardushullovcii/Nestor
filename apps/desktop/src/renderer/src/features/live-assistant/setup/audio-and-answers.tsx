@@ -1,3 +1,4 @@
+import { LIVE_TAB_AUDIO } from "@nestor/contracts";
 import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
@@ -25,13 +26,28 @@ const callSound = (app: string | undefined, only: string) =>
 
 /** What the call will hear, in one phrase, and whether that needs a look. */
 export function useAudioLabel({ capture }: LiveAssistantSettings) {
-  const { microphone, systemAudio, application } = capture;
+  const { microphone, systemAudio } = capture;
   const kept = !!useLiveValue(soundAccess);
-  const mine = useLiveValue(hearsMicrophone);
+  const mine = !!useLiveValue(hearsMicrophone);
   if (!microphone && !systemAudio)
     return { text: "Audio is off", warning: true };
   const theirs = systemAudio && !kept;
   if (!mine && !theirs) return { text: "Hears nothing yet", warning: true };
+  return audioSummary(capture, mine, theirs);
+}
+
+function audioSummary(
+  { microphone, systemAudio, application }: LiveAssistantSettings["capture"],
+  mine: boolean,
+  theirs: boolean,
+) {
+  if (theirs && application?.id === LIVE_TAB_AUDIO.id)
+    return {
+      text: mine
+        ? "Selected your microphone and the meeting tab"
+        : "Selected the meeting tab only",
+      warning: false,
+    };
   const only = microphone && systemAudio && mine !== theirs ? "only " : "";
   const sources = [
     mine && "your microphone",

@@ -32,6 +32,7 @@ export const hearsMicrophone = (view: LiveViewState) =>
 
 export function OpenPrivacy(props: {
   page: LivePrivacyPage;
+  label?: string;
   size?: "xs" | "sm";
   variant?: "soft" | "primary";
 }) {
@@ -43,11 +44,14 @@ export function OpenPrivacy(props: {
         type="button"
         size={size}
         variant={variant}
+        aria-label={
+          props.label ? props.label + " · " + PRIVACY_NAMES[page] : undefined
+        }
         onClick={() =>
           void attempt(() => window.nestor.liveAssistant.openPrivacy(page))
         }
       >
-        Open privacy settings
+        {props.label ?? "Open privacy settings"}
       </Button>
       <Problem text={problem} />
     </>
@@ -83,8 +87,16 @@ export function MicrophoneRefused(props: { settings: LiveAssistantSettings }) {
 }
 
 /** What keeps Nestor from the microphone or from other apps, with the way to change it. */
-export function PrivacyAccess({ page }: { page: LivePrivacyPage }) {
-  const access = useLiveValue((view) => view.access?.[page]);
+export function PrivacyAccess({
+  page,
+  pictures,
+}: {
+  page: LivePrivacyPage;
+  pictures?: boolean;
+}) {
+  const access = useLiveValue((view) =>
+    pictures ? view.access?.screenRecording : view.access?.[page],
+  );
   // Only a Mac asks before Nestor can see windows or hear other apps.
   if (page === "screen" && desktopPlatform() !== "darwin") return null;
   if (!access || access === "granted") return null;
