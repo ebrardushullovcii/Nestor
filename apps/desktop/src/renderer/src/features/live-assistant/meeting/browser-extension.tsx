@@ -1,5 +1,5 @@
 import type { CompanionStatus } from "@nestor/contracts";
-import { useState, useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Spinner } from "@renderer/components/ui/spinner";
 import { Problem, useAttempt } from "../shared/attempt";
@@ -223,8 +223,13 @@ function ExtensionSetup({
   done: () => void;
 }) {
   const { pairing } = status;
+  const steps = useRef<HTMLDivElement>(null);
+  // They open below the button, where the settings may already end.
+  useEffect(() => {
+    steps.current?.scrollIntoView({ block: "nearest" });
+  }, []);
   return (
-    <>
+    <div ref={steps} className="scroll-mb-4">
       <Steps status={status} attempt={attempt} />
       <SettingRow
         label={pairing ? "Waiting for the extension" : "This took too long"}
@@ -267,7 +272,7 @@ function ExtensionSetup({
           </Button>
         </div>
       </SettingRow>
-    </>
+    </div>
   );
 }
 

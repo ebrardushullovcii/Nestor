@@ -54,12 +54,17 @@ async function inCall({ id: tabId }: chrome.tabs.Tab, app: MeetingApp) {
   return frames.some(({ result }) => result);
 }
 
-/** Tabs whose call ended while Nestor used them. Their address still names it. */
-const left = new Set<number>();
-export const leftCall = (tabId: number) => left.add(tabId);
-/** Not one they left, until they are in a call there again. */
+/** Tabs whose call ended while Nestor used them, with the address that still names it. */
+const left = new Map<number, string | undefined>();
+export const leftCall = ({ tabId, url }: MeetingSession) =>
+  left.set(tabId, url);
+/** Not the call they left there, until they are in it again. Another one in that tab is. */
 async function stillOpen(tab: chrome.tabs.Tab, app: MeetingApp) {
   if (tab.id === undefined || !left.has(tab.id)) return true;
+  const [ended, now] = await Promise.all(
+    [left.get(tab.id), tab.url].map(fingerprint),
+  );
+  if (ended !== now) return true;
   const back = await inCall(tab, app);
   if (back) left.delete(tab.id);
   return back;

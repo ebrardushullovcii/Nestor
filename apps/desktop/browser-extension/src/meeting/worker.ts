@@ -51,7 +51,7 @@ function stopMeeting(left?: true): void {
   const old = session;
   release();
   if (!old) return;
-  if (left) leftCall(old.tabId);
+  if (left) leftCall(old);
   transport(old.id, { type: "closed", ...(left && { left }) });
 }
 
