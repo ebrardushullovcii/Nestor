@@ -2,7 +2,11 @@ export { isKeyFailure, plainFailure } from "./plain-failure";
 export { waitingSuggestion, waitingSuggestions } from "./questions/suggestions";
 export { addedWords } from "./language/compare-words";
 export { isCorrection } from "./language/question-intent";
-export { alternateReading, reviseTerm } from "./transcription/technical-terms";
+export {
+  alternateReading,
+  reviseTerm,
+  speechVocabulary,
+} from "./transcription/technical-terms";
 export { phraseEndMs, soundsLikeRequest } from "./language/phrase-end";
 export { createLiveAssistant, type LiveAssistant } from "./live-assistant";
 export type {

@@ -16,6 +16,7 @@ import {
 } from "../pictures/question-pictures";
 import type { LiveServices } from "../ports";
 import { type AnswerAsk, withPictures } from "../prompt/answer-request";
+import { isLate } from "../timing";
 import { autoAnswer } from "./auto-answer";
 import type { CurrentQuestion } from "./current-question";
 import type { Suggestions } from "./suggestions";
@@ -157,6 +158,8 @@ function cardPictures(
       if (!suggestions.find(card)) removed.delete(card);
   }
   function add(card: string, question: Question, by: By = "card") {
+    // A delayed model verdict can arrive after the screen has changed.
+    if (by === "card" && isLate(services, question)) return;
     prune();
     if (removed.has(card)) return;
     drop(card);

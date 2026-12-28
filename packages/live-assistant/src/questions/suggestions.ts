@@ -18,7 +18,7 @@ const MAX_PASSED = 30;
 const NEWER_MS = 20_000;
 
 /** So far behind that it is only kept to be found. */
-const TOO_LATE_MS = 30_000;
+export const TOO_LATE_MS = 30_000;
 /** Said by the person since the question: they answered it themselves. */
 export const ANSWERED_WORDS = 20;
 

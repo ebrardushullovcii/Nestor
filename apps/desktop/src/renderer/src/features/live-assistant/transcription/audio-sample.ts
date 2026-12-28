@@ -18,7 +18,7 @@ function inputLevel(frame: Int16Array) {
 
 const HEARD_NOTHING: Record<LiveSpeaker, string> = {
   me: "Nestor heard nothing. Check that your microphone isn’t muted and try again.",
-  them: "Nestor heard nothing. Play a video and try again.",
+  them: "No sound detected. Play a video with speech and check the call audio source.",
 };
 
 function sampleResult(text: string, latencyMs: number): AudioTestProgress {
@@ -27,7 +27,7 @@ function sampleResult(text: string, latencyMs: number): AudioTestProgress {
     error: !text,
     message: text
       ? "“" + text + "” · Transcribed in " + latencyMs + " ms"
-      : "Nestor heard sound, but nobody speaking. Try again.",
+      : "Sound detected, but no clear words. Try again with a short spoken sentence.",
   };
 }
 
@@ -81,7 +81,7 @@ export function sampleAudio(
     release();
     clearTimeout(timer);
     processing = true;
-    update({ message: "Transcribing…" });
+    update({ message: "Sound detected. Checking for speech…" });
     const { text, latencyMs } = await window.nestor.liveAssistant.testAudio({
       speaker,
       bytes: new Uint8Array(samples.buffer),
@@ -106,14 +106,13 @@ export function sampleAudio(
       );
       samples.set(frame, size);
       size += frame.length;
-      update(countdown(speaker, samples.length - size, frame));
-      if (size === samples.length) {
-        try {
-          await recognize();
-        } catch (error) {
-          processing = false;
-          fail(error instanceof Error ? error.message : String(error));
-        }
+      if (size < samples.length)
+        return update(countdown(speaker, samples.length - size, frame));
+      try {
+        await recognize();
+      } catch (error) {
+        processing = false;
+        fail(error instanceof Error ? error.message : String(error));
       }
     },
   });

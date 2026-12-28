@@ -1,5 +1,6 @@
 import {
   LiveAttachmentSchema,
+  LiveCaptionTimingSchema,
   LiveFileSchema,
   LiveInterviewSchema,
   type LiveNote,
@@ -56,6 +57,13 @@ export function toLine(row: Row): LiveTranscriptLine {
     endedAt: text(row, "ended_at"),
     engine: text(row, "engine"),
     engineMs: count(row, "engine_ms"),
+    ...(row.timing
+      ? {
+          timing: LiveCaptionTimingSchema.parse(
+            JSON.parse(text(row, "timing")),
+          ),
+        }
+      : {}),
     ...(row.utterance_id ? { utteranceId: text(row, "utterance_id") } : {}),
   };
 }
@@ -118,6 +126,7 @@ export function lineValues(line: LiveTranscriptLine) {
     line.engineMs,
     line.utteranceId ?? null,
     line.speakerName ?? null,
+    line.timing ? JSON.stringify(line.timing) : null,
   ] as const;
 }
 

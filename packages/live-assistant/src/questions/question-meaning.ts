@@ -17,6 +17,7 @@ import {
 } from "../language/speech";
 import type { LiveServices } from "../ports";
 import { checksUnclear } from "../settings/speech-consent";
+import { isLate } from "../timing";
 import type { OwnSpeech } from "../transcription/own-speech";
 import { belongs, combine } from "./joined-words";
 import type { questionCards } from "./question-cards";
@@ -42,6 +43,7 @@ export interface ThreadOptions {
   readonly sessionId: () => string;
   /** Neither paused nor ending. */
   readonly awake: () => boolean;
+  readonly stillCurrent: (speech: Utterance) => boolean;
   readonly cards: ReturnType<typeof questionCards>;
   readonly own: OwnSpeech;
   readonly press: () => PressedWords;
@@ -144,6 +146,17 @@ function checking(
   };
 }
 
+/** Keep an older, complete card separate when catching up on two new
+ * requests within the usual three-second window for joining questions. */
+function separate(services: LiveServices, topic: Topic, intent: Intent) {
+  return (
+    intent.kind === "new" &&
+    !!topic.card &&
+    !topic.incomplete &&
+    isLate(services, topic.speech)
+  );
+}
+
 /** What their words mean next to what they said before. */
 export function questionMeaning(
   services: LiveServices,
@@ -160,7 +173,7 @@ export function questionMeaning(
   /** What this belongs to, counting what is still being answered. */
   function parent(speech: Utterance, intent: Intent) {
     const topic = topics.recent(speech);
-    if (!topic) return null;
+    if (!topic || separate(services, topic, intent)) return null;
     const answering = topics.answering(topic, speech);
     // The AI waits for the rest of it.
     if (topic.sent && auto.unfinished() && !answering) return topic;

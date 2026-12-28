@@ -30,7 +30,7 @@ export function prepareStatements(database: DatabaseSync) {
       "UPDATE sessions SET status = 'interrupted', ended_at = COALESCE(ended_at, ?) WHERE status IN ('active', 'paused')",
     ),
     appendLine: sql(
-      "INSERT INTO transcript_lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO transcript_lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ),
     insertTurn: sql(
       // An answer can take the place of one that began on half a question.

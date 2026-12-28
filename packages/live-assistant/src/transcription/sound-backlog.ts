@@ -82,17 +82,22 @@ function theirWords(
 ) {
   let until = "";
   const theirs = ({ speaker }: Packet) => speaker === "them";
+  const after = (at: string) =>
+    [...phrases.all(), ...unread()].filter(
+      (packet) => theirs(packet) && packet.endedAt > at,
+    );
   return {
     heard({ endedAt }: Packet) {
       until = endedAt;
     },
+    /** A delayed question may already have been followed by more speech. */
+    newer(this: void, at: string) {
+      return until > at || !!spoken(after(at));
+    },
     /** The end of their voice without words, once the words are behind. */
     missing(this: void, now: number) {
       if (behind(unread(), now) < BEHIND_MS) return undefined;
-      const left = [...phrases.all(), ...unread()]
-        .filter(theirs)
-        .filter(({ endedAt }) => endedAt > until);
-      return spoken(left)?.endedAt;
+      return spoken(after(until))?.endedAt;
     },
     /** The words up to there are out, or nothing came of it. */
     reach: (at: string) =>
@@ -111,12 +116,30 @@ function overflow(waiting: readonly Waiting[], newest: Packet) {
     .filter(({ endedAt }) => Date.parse(endedAt) <= start + DROP_MS);
 }
 
+// Up to ten queued packets can get the question through its closing pause
+// before a long microphone read. Never wait for audio or cross a source change.
+const CALL_LEAD_MS = 960;
+function takeNext(waiting: Waiting[]) {
+  const first = waiting[0];
+  if (isPacket(first) && first.speaker === "me" && waiting.length > 1) {
+    const limit = Date.parse(first.endedAt) + CALL_LEAD_MS;
+    for (let i = 1; i < waiting.length; i++) {
+      const next = waiting[i];
+      if (!isPacket(next) || Date.parse(next.endedAt) > limit) break;
+      if (next.speaker === "them") return waiting.splice(i, 1)[0];
+    }
+  }
+  return waiting.shift();
+}
+
 /**
  * The call's sound until its words are final. A phrase stays here until then,
  * so another engine can read it from its start when the first one stops.
  */
 export function soundBacklog() {
   const phrases = openPhrases();
+  const arrivals = new WeakMap<Packet, number>();
+  let restarts = 0;
   /** What the engine has now. */
   let current: Waiting | undefined;
   let currentFinal = false;
@@ -129,8 +152,17 @@ export function soundBacklog() {
     current = undefined;
   }
   return {
+    timing(packet: Packet, now: number) {
+      const arrived = arrivals.get(packet) ?? now;
+      return {
+        captureMs: Math.max(0, arrived - Date.parse(packet.endedAt)),
+        queueMs: Math.max(0, now - arrived),
+        restarts,
+      };
+    },
     /** Returns what no longer fits. */
-    add(packet: Packet): SoundSpan | null {
+    add(packet: Packet, now: number): SoundSpan | null {
+      arrivals.set(packet, now);
       waiting.push(packet);
       const dropped = overflow(waiting, packet);
       if (!dropped) return null;
@@ -149,7 +181,7 @@ export function soundBacklog() {
       return waiting.some(isPacket);
     },
     next(): Waiting | undefined {
-      current = waiting.shift();
+      current = takeNext(waiting);
       currentFinal = false;
       return current;
     },
@@ -170,6 +202,7 @@ export function soundBacklog() {
     },
     /** Another engine starts at the beginning of every open phrase. */
     rewind() {
+      restarts++;
       const item = current && !currentFinal ? [current] : [];
       const again = [...phrases.all(), ...item, ...waiting];
       clear();

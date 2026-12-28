@@ -14,6 +14,7 @@ import {
   type Utterance,
 } from "../language/speech";
 import type { LiveRoutes, LiveServices } from "../ports";
+import { isLate } from "../timing";
 import type { OwnPhrase, OwnSpeech } from "../transcription/own-speech";
 import { currentQuestion } from "./current-question";
 import { openPhrase, type OpenPhrase } from "./open-phrase";
@@ -21,7 +22,7 @@ import type { SendDeps } from "./pressed-question";
 import { questionCards } from "./question-cards";
 import { questionThread } from "./question-thread";
 import { questionSender } from "./send-question";
-import { ANSWERED_WORDS, type Suggestions } from "./suggestions";
+import { ANSWERED_WORDS, type Suggestions, TOO_LATE_MS } from "./suggestions";
 
 interface FlowDeps {
   readonly answers: AnswerPipeline;
@@ -33,6 +34,7 @@ interface FlowDeps {
   readonly ending: () => boolean;
   /** Until what they have said by now is read. Undefined when it is. */
   readonly unread: () => Promise<void> | undefined;
+  readonly newerSpeech: (at: string) => boolean;
 }
 
 export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
@@ -64,6 +66,11 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   );
   const thread = questionThread(services, {
     cards,
+    stillCurrent: (speech) =>
+      !isLate(services, speech, TOO_LATE_MS) &&
+      !suggestions.overtaken(speech) &&
+      deps.own.words(speech.heardAt) < ANSWERED_WORDS &&
+      !deps.newerSpeech(speech.heardAt),
     own: deps.own,
     press: () => sender,
     model: () => deps.routes.model("compaction"),

@@ -44,6 +44,7 @@ export function callPipelines(
     session: session.current,
     ending: () => audio.ending(),
     unread: () => audio.unread(),
+    newerSpeech: (at) => audio.newerSpeech(at),
   });
   const act = (input: LiveAnswerAction) =>
     runAnswerAction(input, session, { services, answers, again: flow.again });

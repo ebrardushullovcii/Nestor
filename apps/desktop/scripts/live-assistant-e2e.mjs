@@ -335,6 +335,8 @@ const SAYS = {
   screen: "What number do you see on the shared screen?",
   slides: "Can you explain the diagram on the shared screen?",
   thread: "What is the difference between a process and a thread?",
+  cache: "How would you design a cache?",
+  index: "Can you explain what a database index does?",
   weather: "Great. By the way, the weather here is lovely today.",
   why: "Why do you want to work here?",
 };
@@ -716,7 +718,7 @@ async function pausedQuestion({ state, win }, { send, answered }, popup) {
   step("automatic: one answer after a conversational lead-in", true);
 }
 
-async function automaticMode({ la, state, win }, { send, answered }, popup) {
+async function automaticMode({ state, win }, { send, answered }, popup) {
   const caption = popup.getByLabel("Live caption");
   const live = popup.locator("[data-live-question]");
   await Promise.all([
@@ -796,14 +798,56 @@ async function automaticMode({ la, state, win }, { send, answered }, popup) {
     "Small talk was taken for a question",
   );
   step("automatic: small talk", { answered: false });
+}
+
+/** Both questions arrive late. Only the second is still current. */
+async function delayedQuestions({ app, la, state }, { send, answered }) {
+  const before = await state();
+  const worker = () =>
+    app.evaluate(
+      ({ app }) =>
+        app.getAppMetrics().find((item) => item.name === "Live captions")?.pid,
+    );
+  const pid = await worker();
+  assert.ok(pid, "Missing caption worker in the disposable app");
+  process.kill(pid, "SIGSTOP");
+  try {
+    await send("them", "cache");
+    await sleep(2200);
+    await send("them", "index");
+    await sleep(11_500);
+  } finally {
+    if ((await worker()) === pid) process.kill(pid, "SIGCONT");
+  }
+  const fresh = (turn) => !before.turns.some((old) => old.id === turn.id);
+  const turn = await answered("automatic:catch up", fresh, Date.now());
+  assert.match(turn.question, /database index/iu);
+  assert.doesNotMatch(turn.question, /cache/iu);
+  const after = await state();
+  const lines = after.lines.slice(before.lines.length);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0].text, /cache/iu);
+  assert.match(lines[1].text, /database index/iu);
+  assert.ok(lines.every((line) => line.engineMs > 10_000));
+  assert.equal(after.turns.filter(fresh).length, 1);
+  const older = after.suggestions.find((one) => /cache/iu.test(one.text));
+  assert.ok(
+    older?.late && older.passed,
+    "Older question should remain available in history",
+  );
+  await la((id) => window.nestor.liveAssistant.dismissSuggestion(id), older.id);
+  step("automatic: only the latest delayed question was answered", {
+    delays: lines.map((line) => line.engineMs),
+    answer: turn.question,
+  });
+}
+
+async function manualMode({ la, win, state }, { send, answered }) {
   await la(() =>
     window.nestor.liveAssistant.updateSettings({
       questions: { mode: "manual" },
     }),
   );
-}
-
-async function manualMode({ win, state }, { send, answered }) {
   const before = (await state()).turns.length;
   await send("them", "why");
   await until("why line", state, (s) =>
@@ -841,6 +885,16 @@ async function bothAtOnce({ state }, { send }) {
         heard(s, "them", /weather/iu) >= before + round &&
         heard(s, "me", /thread/iu) >= round,
     );
+  }
+  const lines = (await state()).lines;
+  for (const speaker of ["them", "me"]) {
+    const latest = lines.filter((line) => line.speaker === speaker).slice(-3);
+    assert.equal(latest.length, 3);
+    for (const line of latest) {
+      assert.ok(line.timing?.backend, "Missing speech engine timing");
+      assert.equal(line.timing.restarts, 0, "Speech worker restarted");
+      assert.ok(line.engineMs < 2000, "Overlapping speech stalled captions");
+    }
   }
   step("both voices at once", { rounds: 3 });
 }
@@ -970,6 +1024,25 @@ async function firstUse() {
   }
 }
 
+async function testSoundSetup({ win, state }, { send }) {
+  const button = (name) =>
+    win.getByRole("button", { name, exact: true }).first();
+  await button("Test my setup").click();
+  for (const [speaker, name, clip, result] of [
+    ["me", "Test microphone", "aside", /Microphone working.*second/iu],
+    ["them", "Test call audio", "thread", /Call audio working.*thread/iu],
+  ]) {
+    await button(name).click();
+    await win.getByRole("meter", { name: "Input level" }).waitFor();
+    await send(speaker, clip);
+    await win.getByText(result).waitFor({ timeout: 12500 });
+  }
+  await win.getByText(/Microphone working.*second/iu).waitFor();
+  assert.equal((await state()).lines.length, 0);
+  await button("Close settings").click();
+  step("setup: both audio tests show their words outside the call", true);
+}
+
 async function mainFlow() {
   const page = await open("main");
   const { app, win, la, state } = page;
@@ -994,6 +1067,7 @@ async function mainFlow() {
     });
     await win.getByRole("button", { name: "New call" }).first().click();
     await win.getByLabel("Call name").fill("E2E call");
+    await testSoundSetup(page, kit);
     await win
       .getByLabel("About this call", { exact: true })
       .fill("Senior backend engineer interview.");
@@ -1058,6 +1132,7 @@ async function mainFlow() {
     await spokenOnly(page, kit, popup);
     await pausedQuestion(page, kit, popup);
     await automaticMode(page, kit, popup);
+    await delayedQuestions(page, kit);
     await manualMode(page, kit);
     await bothAtOnce(page, kit);
 
@@ -1157,6 +1232,8 @@ async function mainFlow() {
     await win.getByText("Call timing", { exact: true }).click();
     await win.getByText(/^Captions from their last audio chunk/).waitFor();
     await win.getByText(/^AI request to first text/).waitFor();
+    await win.getByText(/^Microphone captions/).waitFor();
+    await win.getByText(/^Speech engine .*Recognition/).waitFor();
     step("review: caption and answer timing", true);
     const exported = await la(
       (id) =>
