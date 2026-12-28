@@ -26,14 +26,15 @@ const needed = () => developerSwitchedOn() || refuse();
 const routes = {
   async developerConnections({ core }: Host) {
     if (!developerSwitchedOn()) return null;
-    // Routes look for the tools when built, and one may be installed since.
-    core.updateSettings({});
     const { developer } = core.getState().settings;
-    return Promise.all(
+    const connections = await Promise.all(
       LiveDeveloperToolSchema.options.map((tool) =>
         readConnection(tool, developer),
       ),
     );
+    // Apply the new login results, including signing in from a terminal.
+    core.updateSettings({});
+    return connections;
   },
   async testDeveloperRoute({ core }: Host, input: unknown) {
     needed();

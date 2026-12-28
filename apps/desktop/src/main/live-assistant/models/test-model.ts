@@ -41,6 +41,7 @@ export function testModel(
     model: task === "chat" ? answer : (answer[task] ?? answer),
     stage: task === "summary" ? "afterCall" : "live",
     developer,
+    ...(task === "chat" ? {} : { task }),
   });
   return askShortly(route, { picture: task === "vision", seconds: 30 });
 }

@@ -102,24 +102,29 @@ export const PRIVACY_NAMES: Record<LivePrivacyPage, string> = {
   accessibility: "Accessibility",
   screen: "Screen & System Audio Recording",
 };
-export const MIC_BLOCKED =
-  "This computer doesn’t let Nestor use your microphone.";
+const MIC_BLOCKED = "This computer doesn’t let Nestor use your microphone.";
 export function blockedMessage(
   access: LivePrivacyAccess | undefined,
   speaker: LiveSpeaker,
 ) {
-  if (speaker === "me") return MIC_BLOCKED;
-  const name = access?.macApp ?? "Nestor";
+  const name =
+    access?.macApp === "Electron"
+      ? "your terminal, editor or Electron"
+      : "Nestor";
+  if (speaker === "me")
+    return access?.macApp === "Electron"
+      ? "Allow microphone access for the app that launched Nestor or for Electron."
+      : MIC_BLOCKED;
   return access?.screenRecording === "granted"
     ? `Screen recording is allowed. macOS reports system audio is blocked for ${name}. In Audio, you can select the call app instead of All apps.`
-    : `macOS reports screen recording is blocked. Enable ${name} under ${PRIVACY_NAMES.screen}.`;
+    : `macOS reports screen recording is blocked. Look for ${name} under ${PRIVACY_NAMES.screen}.`;
 }
 export const CAPTURE_FAILED: Record<LiveSpeaker, string> = {
   them: "Couldn’t start call audio. Check the call source in Audio and try again.",
   me: "Couldn’t open the microphone. Check the input in Audio and try again.",
 };
 const BOTH_KEPT_OUT =
-  "Your Mac blocks the call’s sound and your microphone. Allow both, then quit Nestor and open it again.";
+  "Allow call audio and microphone access in System Settings.";
 export const isRefused = (access: string | undefined) =>
   access === "denied" || access === "restricted";
 

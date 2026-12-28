@@ -63,10 +63,18 @@ function Fixes({ problem, attempt }: { problem: Hearing; attempt: Attempt }) {
   return (
     <div className="flex flex-wrap gap-1.5">
       {refused ? (
-        <OpenPrivacy page={PRIVACY_PAGE[speaker]} size="xs" variant={lead} />
+        <OpenPrivacy
+          page={PRIVACY_PAGE[speaker]}
+          label={
+            "both" in problem && problem.both ? "Allow call audio" : undefined
+          }
+          size="xs"
+          variant={lead}
+        />
       ) : null}
-      {/* Both have to be allowed first, and then it listens again by itself. */}
-      {"both" in problem && problem.both ? null : (
+      {"both" in problem && problem.both ? (
+        <OpenPrivacy page="microphone" label="Allow microphone" size="xs" />
+      ) : (
         <Button
           size="xs"
           variant={refused ? "soft" : lead}

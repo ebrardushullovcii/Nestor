@@ -1,7 +1,9 @@
 import { HintTip } from "@renderer/components/ui/tooltip";
+import { waitLabel } from "./automatic-progress";
 import { AnswerActions } from "./answer-actions";
 import {
   LIVE_NO_ANSWER_MARKER,
+  type LiveComingAnswer,
   type LiveTranscriptLine,
   type LiveTurn,
 } from "@nestor/contracts";
@@ -93,6 +95,7 @@ function SkippedTurn(props: { turn: LiveTurn }) {
 }
 
 interface TurnProps {
+  waitingFor?: LiveComingAnswer["waitingFor"];
   turn: LiveTurn;
   /** What they said, when the transcript has it: who, and when. */
   line?: LiveTranscriptLine | undefined;
@@ -157,8 +160,14 @@ function NoAnswer(props: TurnProps) {
   // Holds the first lines of the answer and its actions, so nothing moves when they arrive.
   return (
     <div className="min-h-19">
-      <p role="status" className={ANSWER_TEXT + " text-muted-foreground"}>
-        {turn.quiet ? "The model is taking long…" : "Answering…"}
+      <p
+        role="status"
+        data-wait={props.waitingFor}
+        className={ANSWER_TEXT + " text-muted-foreground"}
+      >
+        {turn.quiet
+          ? "Still waiting for AI…"
+          : waitLabel(props.waitingFor ?? "ai")}
       </p>
       {actions}
     </div>

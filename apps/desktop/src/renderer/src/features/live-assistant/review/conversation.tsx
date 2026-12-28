@@ -6,6 +6,7 @@ import { TurnCard } from "../chat/turn-card";
 import { TranscriptList } from "../session/transcript-list";
 import { callQuestions, type CallQuestion } from "./call-questions";
 import { CallPictures, turnPictures } from "./call-picture";
+import { CallTiming } from "./call-timing";
 import { CallTimeline } from "./call-timeline";
 import { useQuestionInView } from "./question-in-view";
 import { QuestionList, QuestionMenu } from "./question-list";
@@ -107,6 +108,7 @@ export function Conversation(props: {
             </div>
           ) : null}
         </div>
+        <CallTiming record={record} />
         <Talk record={record} view={view} />
       </div>
       {many ? (

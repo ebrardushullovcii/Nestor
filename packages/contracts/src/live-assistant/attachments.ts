@@ -31,6 +31,8 @@ const BytesSchema = z.custom<Uint8Array>(
 export const LiveImageInputSchema = z.object({
   name: z.string().trim().min(1).max(255),
   mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  /** The camera could only capture the whole display. Show this in both drafts. */
+  wholeDisplay: z.literal(true).optional(),
   // The turn that keeps it can't be read back without a size.
   bytes: BytesSchema.refine(
     ({ byteLength }) => byteLength > 0 && byteLength <= LIVE_IMAGE_MAX_BYTES,

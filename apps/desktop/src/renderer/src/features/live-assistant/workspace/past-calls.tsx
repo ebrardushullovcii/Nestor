@@ -163,7 +163,12 @@ export function PastGroups({
   );
   const { groups, unlinked } = archived(nav, history.sessions ?? []);
   const list = useOpenRowInView(nav.opening, !!history.sessions);
-  if (nav.schedule.query && !nav.schedule.jobs.length && nothing(history))
+  if (
+    nav.schedule.query &&
+    !nav.namedDraft &&
+    !nav.schedule.jobs.length &&
+    nothing(history)
+  )
     return (
       <p
         role="status"

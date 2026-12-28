@@ -115,18 +115,20 @@ export function AnswerActions({
   const actions = useActions(turn);
   const { run, busy, error } = actions;
   const failure = useTurnFailure(turn);
-  const able = useLiveValue(canAnswer) && failure?.fix !== "key";
+  const picture = turn.attachments.length > 0;
+  const able =
+    useLiveValue((view) => canAnswer(view, picture)) && failure?.fix !== "key";
   const { status } = turn;
   const askAgain = status !== "done";
   const action = askAgain ? (
     <AskAgain
       busy={busy}
-      picture={turn.attachments.length > 0}
+      picture={picture}
       retry={able ? () => void run("retry") : undefined}
       quiet={!!failure?.refused}
     >
       <Remedy turn={turn} />
-      {status === "streaming" ? <ModelSwitch /> : null}
+      {status === "streaming" ? <ModelSwitch picture={picture} /> : null}
     </AskAgain>
   ) : (
     <AdjustAnswer turn={turn} actions={actions} />

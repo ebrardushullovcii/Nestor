@@ -61,8 +61,18 @@ export function speechQueue(on: Events) {
     tell();
   }
   return {
+    // A queued question check also keeps the queue busy, even in silence.
+    isSpeaking: () => speaking,
     speaking: (active: boolean) => {
       speaking = active;
+      // A final read can be empty or the words may have gone out manually.
+      // Discard the provisional read so it cannot block later questions.
+      const last = items.at(-1);
+      if (!active && last && !last.said.finished) {
+        last.controller.abort();
+        items.pop();
+        on.changed();
+      }
       tell();
     },
     settled: (speech: Utterance) => {

@@ -1,5 +1,6 @@
 import {
   catchKeys,
+  helperKey,
   type KeyCatch,
   type KeyHelper,
 } from "@nestor/os-integration";
@@ -41,6 +42,13 @@ export const guarding = () => process.platform === "win32" || ready();
 
 const named = (one: Wanted) => [...one.accelerators, one.toggle].join(",");
 
+/** Electron may have bindings the Mac helper can't catch (e.g. F24). */
+function nativeBindings(accelerators: readonly string[]) {
+  return process.platform === "darwin"
+    ? accelerators.filter((key) => helperKey(key) !== null)
+    : accelerators;
+}
+
 /** A helper that stops by itself is started again this many times in a call. */
 const RESTARTS = 3;
 
@@ -62,12 +70,13 @@ function restarter(start: () => void, tell: (message: string) => void) {
 }
 
 /**
- * One helper for the rest of a call. It catches Nestor's shortcuts, press and
+ * One helper while there are shortcuts to guard. It catches their press and
  * release, before any other app with the same shortcut, so no app sees their
  * letter and the system never thinks it is still down. On Windows it runs from
  * the call's start; on a Mac from its start once Accessibility is allowed,
  * else from the first typing, which asks for it.
- * Typing switches in the running helper, so it starts at once.
+ * Typing switches in the running helper, so it starts at once. A Mac without
+ * shortcuts only needs a helper for the duration of explicit typing.
  */
 export function createCallKeys(
   shortcut: (id: string) => void,
@@ -98,7 +107,7 @@ export function createCallKeys(
     if (hiding) helper.hide(true);
   }
   const again = restarter(() => {
-    if (wanted && !helper && guarding()) start(false);
+    if (wanted?.accelerators.length && !helper && guarding()) start(false);
   }, tell);
   const on: KeyCatch = {
     text: (text) => typist?.text(text),
@@ -118,18 +127,17 @@ export function createCallKeys(
       helper = undefined;
       console.error("[Hotkeys] The keyboard helper stopped.", message);
       drop()?.ended(message, denied);
-      if (wanted && !denied) again.after();
+      if (wanted?.accelerators.length && !denied) again.after();
     },
   };
   return {
     hold(accelerators, toggle) {
-      const next = { accelerators, toggle };
+      const next = { accelerators: nativeBindings(accelerators), toggle };
       wanted = next;
       if (helper?.keys === named(next)) return;
       stop();
       again.reset();
-      if (process.platform === "win32" ? accelerators.length > 0 : ready())
-        start(false);
+      if (next.accelerators.length && guarding()) start(false);
     },
     end() {
       wanted = undefined;
@@ -143,7 +151,8 @@ export function createCallKeys(
       }
       if (!helper) return !listener;
       typist = listener;
-      helper.type(!!listener);
+      if (!listener && !wanted?.accelerators.length) stop();
+      else helper.type(!!listener);
       return true;
     },
     hide(on) {

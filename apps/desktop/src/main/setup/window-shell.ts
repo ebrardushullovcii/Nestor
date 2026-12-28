@@ -306,6 +306,9 @@ export function resolveRendererLoadTarget(
     : resolveTrustedRendererDevUrl(rendererUrl);
 
   if (trustedRendererUrl) {
+    // An explicit Live Assistant launch should bypass Job Finder onboarding.
+    if (!trustedRendererUrl.hash && process.env.NESTOR_LIVE_LOCAL_CLI)
+      trustedRendererUrl.hash = "/live-assistant";
     return {
       kind: "dev",
       url: trustedRendererUrl.toString(),

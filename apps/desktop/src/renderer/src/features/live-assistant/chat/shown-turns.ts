@@ -91,7 +91,13 @@ export function useShownTurns() {
     if (!turns || !suggestions) return null;
     const begun = new Set(turns.map((turn) => turn.id));
     const onTheirWay = coming.filter(({ turn }) => !begun.has(turn.id));
-    const all = [...turns, ...onTheirWay.map(({ turn }) => turn)];
+    // The live question already shows a tentative automatic answer. Leave
+    // the previous answer in place until the new one is confirmed.
+    const visible = onTheirWay.filter(
+      ({ unsure, pressed, waitingFor }) =>
+        !unsure || pressed || (!waitingFor && !turns.length),
+    );
+    const all = [...turns, ...visible.map(({ turn }) => turn)];
     const cards = new Set(coming.map(({ card }) => card));
     const replaced = new Set(
       all.filter((turn, at) => isReplaced(turn, all.slice(at + 1))),

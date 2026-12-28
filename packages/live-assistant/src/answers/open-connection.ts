@@ -14,10 +14,18 @@ export function openConnection(
   { clock }: Pick<LiveServices, "clock">,
   model: (task: LiveModelTask) => LiveAnswerModel | null,
 ) {
-  const opened = new Map<LiveModelTask, number>();
+  // Tasks can share a connection. Switching providers replaces the probe,
+  // even when the task name stays the same.
+  const opened = new WeakMap<
+    NonNullable<LiveAnswerModel["reachable"]>,
+    number
+  >();
   return (task: LiveModelTask) => {
-    if (clock() - (opened.get(task) ?? 0) < OPEN_MS) return;
-    opened.set(task, clock());
-    void model(task)?.reachable?.();
+    const probe = model(task)?.reachable;
+    if (!probe) return;
+    const now = clock();
+    if (now < (opened.get(probe) ?? 0)) return;
+    opened.set(probe, now + OPEN_MS);
+    void probe();
   };
 }

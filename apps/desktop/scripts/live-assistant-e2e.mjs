@@ -36,7 +36,14 @@
  */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -60,6 +67,8 @@ const speechCache =
 const effort = flag("--effort");
 const realCallSound = process.argv.includes("--real-call-sound");
 const work = await mkdtemp(path.join(os.tmpdir(), "nestor-la-e2e-"));
+const meetingLog = path.join(work, "meeting-captures.log");
+const captures = () => readFile(meetingLog, "utf8");
 const report = { steps: {}, latencies: [], consoleErrors: [] };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const step = (name, value) => {
@@ -136,7 +145,9 @@ async function open(name) {
   // Share one verified model download across throwaway profiles.
   await mkdir(speechCache, { recursive: true });
   await mkdir(profile, { recursive: true });
-  await symlink(speechCache, path.join(profile, "speech"), "dir");
+  if (name !== "first-use")
+    await symlink(speechCache, path.join(profile, "speech"), "dir");
+  await writeFile(meetingLog, "");
   const app = await electron.launch({
     args: [
       "--use-mock-keychain",
@@ -148,6 +159,7 @@ async function open(name) {
     env: {
       ...env,
       NESTOR_USER_DATA_DIR: profile,
+      NESTOR_TEST_MEETING_LOG: name === "main" ? meetingLog : "",
       NESTOR_TEST_REAL_CAPTURE: realCallSound ? "call-sound" : "",
     },
   });
@@ -195,9 +207,11 @@ async function open(name) {
         },
       });
     }, stubUrl);
-  const started = Date.now();
-  await la(() => window.nestor.liveAssistant.installSpeechModel());
-  step(`speech model (${name})`, { readyMs: Date.now() - started });
+  if (name !== "first-use") {
+    const started = Date.now();
+    await la(() => window.nestor.liveAssistant.installSpeechModel());
+    step(`speech model (${name})`, { readyMs: Date.now() - started });
+  }
   return {
     app,
     win,
@@ -308,10 +322,18 @@ async function loopbackProbe() {
 
 const SAYS = {
   aside: "Sure, give me one second.",
+  considering:
+    "Let me take a moment to consider all the details of that question. I want to make sure that I understand what you are asking before I give you my answer.",
   outage1: "Can you tell me about a time",
   outage2: "you handled a production outage?",
+  explain: "Can you explain",
+  hesitant: "So, could you explain",
+  subject: "what the main trade-offs are?",
+  dns: "how a network handles a missing record?",
   limiter: "How would you design a rate limiter?",
   deadlock: "What is a deadlock?",
+  screen: "What number do you see on the shared screen?",
+  slides: "Can you explain the diagram on the shared screen?",
   thread: "What is the difference between a process and a thread?",
   weather: "Great. By the way, the weather here is lovely today.",
   why: "Why do you want to work here?",
@@ -427,6 +449,28 @@ async function suggestMode({ state }, { send, answered, suggested, list }) {
     send("them", null),
   );
   assert.match(whole.text, /tell me.*outage/iu);
+  const beforeReply = (await state()).lines.length;
+  await send("me", "considering");
+  const afterReply = await until(
+    "spoken reply",
+    state,
+    (s) =>
+      s.lines
+        .slice(beforeReply)
+        .filter((line) => line.speaker === "me")
+        .map((line) => line.text)
+        .join(" ")
+        .trim()
+        .split(/\s+/u).length >= 20,
+  );
+  assert.ok(
+    afterReply.suggestions.some((item) => item.id === whole.id && !item.passed),
+  );
+  assert.ok(
+    await list.isVisible(),
+    "The newest question disappeared during speech",
+  );
+  step("suggest: still available after speaking", true);
   let since = Date.now();
   await list
     .getByRole("button", { name: "Answer this question" })
@@ -488,13 +532,245 @@ async function suggestMode({ state }, { send, answered, suggested, list }) {
   });
 }
 
-async function automaticMode({ la, state }, { send, answered }) {
-  await send("them", "thread");
+/** The camera stages a picture. Only the explicit action pairs it with the spoken question. */
+async function pictureSuggestion(
+  { win, state },
+  { send, suggested, answered },
+  popup,
+) {
+  await win.getByRole("button", { name: "Quick settings" }).click();
+  const pictures = win.getByRole("switch", {
+    name: "Automatic screenshots",
+    exact: true,
+  });
+  if (await pictures.isChecked()) await pictures.click();
+  await until(
+    "automatic pictures off",
+    state,
+    (s) => !s.settings.questions.screenQuestions,
+  );
+  await win.getByText("Meeting window", { exact: true }).click();
+  await win.getByRole("button", { name: "Choose a window" }).click();
+  await win.getByRole("button", { name: /Shared slides/ }).click();
+  await until(
+    "selected without pictures",
+    state,
+    (s) => s.meeting && !s.settings.questions.screenQuestions,
+  );
+  await win.keyboard.press("Escape");
+  const before = (await state()).turns.length;
+  const heard = await suggested("suggest:screen", Date.now(), () =>
+    send("them", "screen"),
+  );
+  assert.match(heard.text, /shared screen/iu);
+  assert.ok(!heard.picture);
+  await popup
+    .getByRole("button", { name: "Add a screenshot to the chat box" })
+    .click();
+  const together = popup.getByRole("button", { name: "Answer with picture" });
+  await together.waitFor();
+  // A short popup puts the thumbnail and its source inside the count button.
+  const summary = popup.getByRole("button", { name: "1 picture", exact: true });
+  const compact = await summary.isVisible();
+  if (compact) await summary.click();
+  const source = popup
+    .getByRole("list", { name: "Attached" })
+    .getByText("Stand-in.jpg", { exact: true });
+  await source.waitFor({ timeout: 5000 });
+  assert.ok(
+    await source.evaluate((label) => label.scrollWidth <= label.clientWidth),
+    "The screenshot source was cut off in the popup",
+  );
+  if (compact) await popup.keyboard.press("Escape");
+  assert.equal((await state()).turns.length, before);
+  const draft = popup.getByLabel("Question", { exact: true });
+  await draft.fill("My own question");
+  await together.waitFor({ state: "hidden" });
+  await draft.fill("");
+  const since = Date.now();
+  await together.click();
+  const turn = await answered(
+    "suggest:picture",
+    (t) => t.trigger === "suggestion" && t.heard === heard.text,
+    since,
+  );
+  assert.equal(turn.attachments.length, 1);
+  assert.equal(turn.sentAs, "as_is");
+  const after = await state();
+  assert.equal(after.turns.length, before + 1);
+  assert.ok(!after.suggestions.some((item) => item.id === heard.id));
+  assert.equal(after.settings.questions.screenQuestions, false);
+  await popup
+    .getByRole("button", { name: "1 picture", exact: true })
+    .waitFor({ state: "hidden" });
+  step("suggest: one manual picture with automatic pictures off", true);
+}
+
+/** The popup changes the same two settings as the call, independently. */
+async function spokenOnly({ state }, { send, answered }, popup) {
+  await popup.getByRole("button", { name: "Answer mode: Ask first" }).click();
+  const menu = popup.getByRole("dialog", { name: "Answer mode" });
+  await menu.getByRole("button", { name: "Automatic", exact: true }).click();
+  const pictures = menu.getByRole("switch", { name: "Automatic screenshots" });
+  await until(
+    "automatic, still without screenshots",
+    state,
+    (s) =>
+      s.settings.questions.mode === "automatic" &&
+      !s.settings.questions.screenQuestions,
+  );
+  assert.equal(await pictures.isChecked(), false);
+  assert.equal(
+    await captures(),
+    "",
+    "Selecting a window took a picture after opt-out",
+  );
+  await pictures.click();
+  await until("connected test picture", captures, (log) =>
+    log.includes("capture"),
+  );
+  await until(
+    "window checked",
+    state,
+    (s) => s.meeting && !s.meeting.checking && !s.meeting.blocked,
+  );
+  await pictures.click();
+  await until(
+    "spoken answers only",
+    state,
+    (s) => !s.settings.questions.screenQuestions,
+  );
+  await popup.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  const before = await captures();
+  await send("them", "slides");
+  const turn = await answered(
+    "automatic:spoken only",
+    (t) => t.trigger === "detected_question" && /diagram/iu.test(t.question),
+    Date.now(),
+  );
+  assert.equal(turn.attachments.length, 0);
+  assert.ok(!turn.missingPicture);
+  assert.equal(
+    await captures(),
+    before,
+    "Disabling pictures or hearing a screen question took a screenshot",
+  );
+  step("automatic: spoken screen question without capture", true);
+}
+
+/** A pause after the introduction to a story is not a second question. */
+async function pausedQuestion({ state, win }, { send, answered }, popup) {
+  const previous = new Set((await state()).turns.map((turn) => turn.id));
+  await send("them", "outage1");
+  await sleep(3600);
+  const paused = await state();
+  assert.ok(
+    !paused.turns.some((turn) => !previous.has(turn.id)) &&
+      !paused.coming.length,
+    "Automatic started answering an unfinished request for a story",
+  );
+  for (const page of [win, popup]) {
+    const live = page.locator("[data-live-question]");
+    assert.match(await live.getByLabel("Live caption").innerText(), /time/iu);
+    assert.equal(await live.locator("[data-wait=continuation]").count(), 1);
+  }
+  await send("them", "outage2");
+  const whole = await answered(
+    "automatic:paused question",
+    (turn) => !previous.has(turn.id) && /outage/iu.test(turn.question),
+    Date.now(),
+  );
+  assert.match(whole.question, /tell me.*time.*outage/iu);
+  assert.equal((await state()).turns.length, previous.size + 1);
+  step("automatic: one answer after a long mid-question pause", true);
+
+  await send("them", "explain");
+  await sleep(3500);
+  const waiting = await state();
+  assert.equal(waiting.turns.length, previous.size + 1);
+  assert.equal(waiting.coming.length, 0);
+  await send("them", "dns");
+  const explained = await answered(
+    "automatic:missing object",
+    (turn) => /missing record/iu.test(turn.question),
+    Date.now(),
+  );
+  assert.match(explained.question, /explain.*missing record/iu);
+  assert.equal((await state()).turns.length, previous.size + 2);
+  step("automatic: wait for the subject of an explanation", true);
+
+  await send("them", "hesitant");
+  await sleep(3200);
+  const during = await state();
+  assert.equal(during.turns.length, previous.size + 2);
+  assert.equal(during.coming.length, 0);
+  await send("them", "subject");
+  const complete = await answered(
+    "automatic: hesitant request",
+    (turn) => /trade[- ]?offs/iu.test(turn.question),
+    Date.now(),
+  );
+  assert.match(complete.question, /explain.*trade[- ]?offs/iu);
+  assert.equal((await state()).turns.length, previous.size + 3);
+  step("automatic: one answer after a conversational lead-in", true);
+}
+
+async function automaticMode({ la, state, win }, { send, answered }, popup) {
+  const caption = popup.getByLabel("Live caption");
+  const live = popup.locator("[data-live-question]");
+  await Promise.all([
+    send("them", "thread"),
+    live
+      .getByLabel("Live caption")
+      .filter({ hasText: /difference/iu })
+      .waitFor({ timeout: 6000 }),
+  ]);
   await until("thread line", state, (s) =>
     s.lines.some((line) => /thread/iu.test(line.text)),
   );
   const since = Date.now();
-  await send("them", null);
+  // A fast local reply can already exist while the speaker continues.
+  // Keep the previous answer on screen and explain the hold in both windows.
+  if (stubUrl) {
+    const held = live.locator('[data-wait="speech"]');
+    const previous = popup.getByRole("article").last();
+    const before = await previous.getAttribute("data-turn-id");
+    await Promise.all([
+      send("them", "considering"),
+      (async () => {
+        await sleep(4900);
+        assert.equal(
+          await previous.getAttribute("data-turn-id"),
+          before,
+          "A draft replaced the previous answer during continued speech",
+        );
+      })(),
+      (async () => {
+        await Promise.all([
+          held.waitFor({ timeout: 4500 }),
+          win.locator('[data-wait="speech"]').waitFor({ timeout: 4500 }),
+          caption
+            .filter({ hasText: /thread.*moment/iu })
+            .waitFor({ timeout: 4500 }),
+        ]);
+        const words = await caption.boundingBox();
+        const status = await held.boundingBox();
+        assert.ok(
+          words && status && status.y >= words.y + words.height - 1,
+          "The live question overlapped its status",
+        );
+        assert.match(await held.innerText(), /Still talking/iu);
+        assert.equal(await previous.getAttribute("data-turn-id"), before);
+        assert.equal(await popup.locator('[data-wait="ai"]').count(), 0);
+      })(),
+    ]);
+    await held.waitFor({ state: "hidden", timeout: 5000 });
+    step(
+      "automatic: live words and a held answer during continued speech",
+      true,
+    );
+  }
   const auto = await answered(
     "automatic:question",
     (turn) =>
@@ -569,6 +845,131 @@ async function bothAtOnce({ state }, { send }) {
   step("both voices at once", { rounds: 3 });
 }
 
+/** A wide screenshot must show both edges, even before opening the preview. */
+async function checkCameraDraft(win, popup) {
+  const ask = win.getByRole("form", { name: "Ask" });
+  const tile = ask.locator('[data-slot="attachment-media"] img');
+  await tile.waitFor();
+  assert.equal(
+    await tile.evaluate(async (image) => {
+      await image.decode();
+      return (
+        image.naturalWidth > image.naturalHeight &&
+        getComputedStyle(image).objectFit === "contain"
+      );
+    }),
+    true,
+    "The draft cut off the sides of the screenshot",
+  );
+  await ask.getByRole("button", { name: /^Enlarge / }).click();
+  const preview = win.getByRole("dialog").locator("img");
+  await preview.waitFor();
+  assert.ok(
+    await preview.evaluate(async (image) => {
+      await image.decode();
+      const box = image.getBoundingClientRect();
+      return (
+        box.left >= 0 &&
+        box.right <= innerWidth &&
+        box.top >= 0 &&
+        box.bottom <= innerHeight &&
+        getComputedStyle(image).objectFit === "contain"
+      );
+    }),
+    "The screenshot preview overflowed the window",
+  );
+  await win.getByRole("button", { name: "Close preview" }).click();
+  await popup
+    .getByText("Full display", { exact: true })
+    .first()
+    .waitFor({ state: "hidden" });
+}
+
+/** A whole-display fallback should be obvious before writing or sending. */
+async function checkDisplayFallback({ win, state }, popup) {
+  const before = (await state()).turns.length;
+  const marker = meetingLog + ".display";
+  await writeFile(marker, "");
+  try {
+    await popup
+      .getByRole("button", { name: "Add a screenshot to the chat box" })
+      .click();
+    for (const page of [popup, win])
+      await page
+        .getByRole("form", { name: "Ask" })
+        .getByText("Full display", { exact: true })
+        .filter({ visible: true })
+        .first()
+        .waitFor();
+    await win.getByRole("button", { name: "Remove Full display.jpg" }).click();
+    await popup
+      .locator('[aria-label="Remove Full display.jpg"]')
+      .waitFor({ state: "detached" });
+    assert.equal((await state()).turns.length, before);
+    step(
+      "camera: whole display labelled in both drafts, removed without sending",
+      true,
+    );
+  } finally {
+    await rm(marker, { force: true });
+  }
+}
+
+/** A new user may want to practice without downloading the speech model. */
+async function firstUse() {
+  const page = await open("first-use");
+  const { win } = page;
+  try {
+    const button = (name) =>
+      win.getByRole("button", { name, exact: true }).first();
+    await button("New call").click();
+    await win.getByLabel("Call name").fill("Juniper 785");
+    const before = await page.state();
+    await button("Test my setup").click();
+    await button("Preview window").click();
+    await button("Enlarge Stand-in.jpg").waitFor({ timeout: 5000 });
+    await button("Clear preview").click();
+    await button("Edit shortcuts").click();
+    await win.getByRole("heading", { name: "Keyboard shortcuts" }).waitFor();
+    await button("Privacy & history").click();
+    await win.getByRole("switch", { name: "Send what I say" }).waitFor();
+    await button("Close settings").click();
+    const after = await page.state();
+    assert.equal(after.session, null);
+    assert.equal(after.turns.length, 0);
+    assert.equal(after.lines.length, 0);
+    assert.deepEqual(after.settings.questions, before.settings.questions);
+    assert.equal(after.settings.acknowledgedAt, before.settings.acknowledgedAt);
+    assert.equal(await win.getByLabel("Call name").inputValue(), "Juniper 785");
+    step(
+      "setup: local preview leaves the draft, consent and history intact",
+      true,
+    );
+    await button("Call setup").click();
+    const toggle = (name) =>
+      win.getByRole("switch", { name, exact: true }).click();
+    const download = win.getByRole("button", { name: /Download speech model/ });
+    await toggle("Your microphone");
+    await toggle("Call audio");
+    await win.getByText("Audio is off", { exact: true }).waitFor();
+    assert.equal(await download.count(), 0);
+    await toggle("Your microphone");
+    await download.waitFor();
+    await toggle("Your microphone");
+    await download.waitFor({ state: "detached" });
+    await toggle("Call audio");
+    await download.waitFor();
+    step("setup: download only when a source is enabled", true);
+    await button("Overview").click();
+    await win.getByPlaceholder("Search by name").fill("juniper");
+    await win.getByRole("button", { name: /Juniper 785.*Prep draft/ }).click();
+    assert.equal(await win.getByLabel("Call name").inputValue(), "Juniper 785");
+    step("setup: saved prep draft reopens from search", true);
+  } finally {
+    await closeApp(page);
+  }
+}
+
 async function mainFlow() {
   const page = await open("main");
   const { app, win, la, state } = page;
@@ -603,10 +1004,33 @@ async function mainFlow() {
     await mic.click();
     await until("mic on", state, (s) => s.settings.capture.microphone);
     step("choose call audio sources", true);
-    // Without the call's sound the button says so.
-    await win.getByRole("button", { name: /^Start (?:call|without)/ }).click();
+    // A user can configure write-ups in Automation before their first call.
+    await la(() =>
+      window.nestor.liveAssistant.updateSettings({ afterCall: "every" }),
+    );
+    // Setup warnings belong beside the action. The action keeps its name.
+    await win.getByRole("button", { name: "Start", exact: true }).click();
+    const writeUp = win
+      .getByRole("dialog")
+      .getByRole("switch", { name: "Write up calls", exact: true });
+    await writeUp.click();
+    await until("write-ups off", state, (s) => s.settings.afterCall === "off");
+    await writeUp.click();
+    await until(
+      "write-ups restored",
+      state,
+      (s) => s.settings.afterCall === "every",
+    );
+    await writeUp.click();
+    await until(
+      "write-ups declined",
+      state,
+      (s) => s.settings.afterCall === "off",
+    );
+    step("first call: preserve Every call and accept opt-out", true);
     await win.getByRole("button", { name: "Agree and start" }).click();
     await until("call start", state, (s) => s.session?.status === "active");
+    assert.equal((await state()).settings.afterCall, "off");
     step("start", {
       acknowledged: (await state()).settings.acknowledgedAt !== null,
     });
@@ -630,16 +1054,10 @@ async function mainFlow() {
     );
     assert.equal(await card.getAttribute("data-turn-status"), "done");
     step("popup", { open: true, showsAnswer: true });
-    await win.getByRole("button", { name: "Quick settings" }).click();
-    await win.getByRole("button", { name: "Automatic", exact: true }).click();
-    await win.keyboard.press("Escape");
-    await until(
-      "mode sync",
-      state,
-      (s) => s.settings.questions.mode === "automatic",
-    );
-    step("switch mode during the call", true);
-    await automaticMode(page, kit);
+    await pictureSuggestion(page, kit, popup);
+    await spokenOnly(page, kit, popup);
+    await pausedQuestion(page, kit, popup);
+    await automaticMode(page, kit, popup);
     await manualMode(page, kit);
     await bothAtOnce(page, kit);
 
@@ -682,6 +1100,7 @@ async function mainFlow() {
       ).answer.slice(0, 160),
     );
 
+    await checkDisplayFallback(page, popup);
     sentAt = Date.now();
     await popup
       .getByRole("button", { name: "Add a screenshot to the chat box" })
@@ -691,6 +1110,7 @@ async function mainFlow() {
       .locator('[aria-label^="Remove "]')
       .first()
       .waitFor({ state: "attached" });
+    await checkCameraDraft(win, popup);
     const added = (await state()).turns.length;
     await popup.getByLabel("Question", { exact: true }).fill("What is this?");
     await popup.getByLabel("Question", { exact: true }).press("Enter");
@@ -731,6 +1151,13 @@ async function mainFlow() {
     });
 
     await win.getByRole("heading", { name: "E2E call" }).first().waitFor();
+    await win
+      .getByRole("button", { name: "Conversation", exact: true })
+      .click();
+    await win.getByText("Call timing", { exact: true }).click();
+    await win.getByText(/^Captions from their last audio chunk/).waitFor();
+    await win.getByText(/^AI request to first text/).waitFor();
+    step("review: caption and answer timing", true);
     const exported = await la(
       (id) =>
         Promise.all(
@@ -799,7 +1226,10 @@ async function mainFlow() {
 
 try {
   if (!process.argv.includes("--flow-only")) await loopbackProbe();
-  if (!process.argv.includes("--loopback-only")) await mainFlow();
+  if (!process.argv.includes("--loopback-only")) {
+    await firstUse();
+    await mainFlow();
+  }
 } catch (error) {
   report.error = error instanceof Error ? error.message : String(error);
   process.exitCode = 1;

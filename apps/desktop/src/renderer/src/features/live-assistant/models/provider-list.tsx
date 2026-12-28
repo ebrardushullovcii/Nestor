@@ -41,7 +41,9 @@ function statusLine(item: LiveProviderStatus, inUse: boolean) {
     return "Key refused · " + (item.maskedKey ?? "from environment");
   if (item.fromEnvironment)
     return `${inUse ? "In use · key" : "Key"} from environment`;
-  return `${inUse ? "In use" : "Connected"} · ${item.maskedKey ?? "key saved"}`;
+  return [inUse ? "In use" : "Key saved", item.maskedKey]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** Choosing the company, and opening its key. */

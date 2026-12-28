@@ -1,12 +1,10 @@
 import type { LiveListedTab } from "@nestor/contracts";
 import type { MeetingTarget } from "@nestor/os-integration";
 import { BrowserLine, type OpenTab } from "./browser-line";
-import type { ConnectedTab } from "./call-link";
 import { MeetingSource } from "./meeting-source";
 import { MeetingWays, type Current } from "./meeting-ways";
 import { afterPress, lostTab, type Standing, type Why } from "./meeting-words";
 import { OpenMeetings } from "./open-meetings";
-import { maybeSame } from "./window-details";
 
 /** People often join after pressing Start, so keep looking during the call. */
 const LOOK_MS = 8000;
@@ -49,11 +47,6 @@ class NextLook {
 }
 
 type SourceEvents = ConstructorParameters<typeof MeetingSource>[0];
-interface FinderEvents extends SourceEvents {
-  /** The person connected a meeting. Never sent for what Nestor does by itself. */
-  chosen: () => void;
-}
-
 /**
  * Finds the meeting of a call, connects it and gets back to it. The only place
  * that decides: it does one thing at a time, and one timer says when it looks
@@ -84,7 +77,7 @@ export class MeetingFinder {
   private dismissed = false;
   /** Why they have to do something. Forgotten when what is open or connected changes, or why it can't be seen. */
   private failed: { why: Why; open: string; state: string } | undefined;
-  constructor(private readonly events: FinderEvents) {
+  constructor(private readonly events: SourceEvents) {
     this.source = new MeetingSource({
       ...events,
       changed: () => {
@@ -106,12 +99,21 @@ export class MeetingFinder {
     const deaf = this.active && line.audio && !source.audible && line.mute;
     return {
       ...{ title, kind, seen, standIn, sharedOnly, offered, connecting },
+      picturesEnabled: source.picturesEnabled,
       why,
       outdated: line.outdated && kind === "tab",
       namesRefused: false,
       problem: this.failed?.why,
       deaf: deaf || undefined,
     };
+  }
+  screenAllowed() {
+    if (this.failed?.why === "permission") {
+      this.failed = undefined;
+      this.events.changed();
+    }
+    if (this.active && this.source.why === "permission")
+      void this.source.check();
   }
   /** The one reason there is no picture of the connected meeting now. */
   get why(): Why | undefined {
@@ -163,6 +165,7 @@ export class MeetingFinder {
   }
   configure({ offers, audio }: { offers: boolean; audio: boolean }) {
     this.offers = offers;
+    if (!offers && this.failed?.why === "permission") this.failed = undefined;
     if (audio === this.line.audio) return;
     const pressed = this.connecting;
     this.stop();
@@ -226,46 +229,28 @@ export class MeetingFinder {
     if (!this.active) throw new Error("Resume your call first.");
     if (this.connecting) return;
     const { offered, ways } = this;
-    const { known } = this.source;
-    await this.pressed(
-      (current) => ways.press(offered, current),
-      () => this.allow(known, !!offered),
-    );
+    await this.pressed((current) => ways.press(offered, current));
   }
   tabs = () => this.line.tabs();
   /** One of those, for certain. */
   chooseTab = (tab: LiveListedTab) =>
-    this.pressed(
-      (current) => this.ways.listed(tab, current),
-      () => this.events.chosen(),
-    );
-  private pressed(
-    way: (current: Current) => Promise<Why | undefined>,
-    connected: () => void,
-  ) {
+    this.pressed((current) => this.ways.listed(tab, current));
+  private pressed(way: (current: Current) => Promise<Why | undefined>) {
     return this.work(async (current) => {
       this.connecting = true;
       this.failed = undefined;
       this.events.changed();
       const why = await way(current);
       if (why) await this.fail(why, current);
-      else if (current()) connected();
     });
   }
   private async fail(why: Why, current: Current) {
     const open = await this.meetings.all();
     if (current()) this.failed = { why, open, state: this.source.state };
   }
-  /** Pictures stay as they set them for a meeting they had already connected. */
-  private allow(before: ConnectedTab | undefined, offered = false) {
-    const { known } = this.source;
-    if (offered || !before || !known || !maybeSame(before, known))
-      this.events.chosen();
-  }
   choose(target: MeetingTarget) {
     this.line.release();
     this.use(() => this.ways.chosen(target));
-    this.events.chosen();
   }
   /** "Not now", or they let go of it. */
   dismiss(letGo: boolean) {
@@ -282,7 +267,6 @@ export class MeetingFinder {
     if (!tab.everywhere && (!back || tab.meeting !== back))
       return this.line.refuse(tab);
     this.use(() => this.source.useTab(tab));
-    if (tab.everywhere) this.allow(known);
   }
   /** Whatever else was going on, this is the meeting now. */
   private use(connect: () => void) {

@@ -3,7 +3,7 @@ import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
 } from "@nestor/contracts";
-import { QuestionMode } from "../session/question-mode";
+import { QuestionMode, AutomaticScreenshots } from "../session/question-mode";
 import { AudioSources } from "../settings/capture-settings";
 import {
   SettingsSection,
@@ -25,12 +25,16 @@ const callSound = (app: string | undefined, only: string) =>
   app ?? (only ? "the" : "all") + " sound on this computer";
 
 /** What the call will hear, in one phrase, and whether that needs a look. */
-export function useAudioLabel({ capture }: LiveAssistantSettings) {
+export function useAudioLabel(
+  { capture }: LiveAssistantSettings,
+  ready: boolean,
+) {
   const { microphone, systemAudio } = capture;
   const kept = !!useLiveValue(soundAccess);
   const mine = !!useLiveValue(hearsMicrophone);
   if (!microphone && !systemAudio)
-    return { text: "Audio is off", warning: true };
+    return { text: "Audio is off", warning: false };
+  if (!ready) return null;
   const theirs = systemAudio && !kept;
   if (!mine && !theirs) return { text: "Hears nothing yet", warning: true };
   return audioSummary(capture, mine, theirs);
@@ -44,8 +48,8 @@ function audioSummary(
   if (theirs && application?.id === LIVE_TAB_AUDIO.id)
     return {
       text: mine
-        ? "Selected your microphone and the meeting tab"
-        : "Selected the meeting tab only",
+        ? "Microphone and browser tab · Tab audio needs the extension"
+        : "Browser tab only · Tab audio needs the extension",
       warning: false,
     };
   const only = microphone && systemAudio && mine !== theirs ? "only " : "";
@@ -53,7 +57,7 @@ function audioSummary(
     mine && "your microphone",
     theirs && callSound(application?.label, only),
   ];
-  const text = "Hears " + only + sources.filter(Boolean).join(" and ");
+  const text = "Audio · " + only + sources.filter(Boolean).join(" and ");
   return { text, warning: false };
 }
 
@@ -64,19 +68,17 @@ export function SetupAudio({
 }: SetupProps & { save: SaveSettings }) {
   const { ready } = status.transcription;
   const above = useDownloadInNotice();
+  const listening = settings.capture.microphone || settings.capture.systemAudio;
   return (
     <SettingsSection title="Audio">
       {/* Below the line, so it meets the one of the card beside it. */}
       <p className="pb-3 text-sm text-muted-foreground last:pb-0">
-        {ready
+        {listening
           ? "Nothing is heard until you start the call or run a test."
-          : "Without the speech model you can still type questions."}
+          : "Type questions or attach pictures without turning on audio."}
       </p>
-      {ready ? (
-        <AudioSources settings={settings} save={save} canTest />
-      ) : above ? null : (
-        <SpeechModel ready={false} />
-      )}
+      <AudioSources settings={settings} save={save} canTest={ready} inSetup />
+      {listening && !ready && !above ? <SpeechModel ready={false} /> : null}
     </SettingsSection>
   );
 }
@@ -90,6 +92,7 @@ export function SetupAnswers({
       <div className="grid gap-3 pb-3">
         <QuestionMode mode={settings.questions.mode} />
       </div>
+      <AutomaticScreenshots questions={settings.questions} save={save} />
       <ToggleSetting
         label="Show the popup when a call starts"
         checked={settings.popup.showOnStart}

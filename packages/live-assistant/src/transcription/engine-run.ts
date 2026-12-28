@@ -9,6 +9,7 @@ import { isPacket, type soundBacklog, type Waiting } from "./sound-backlog";
 type SpokenWords = Extract<LiveSpeechWorkerOutput, { chunk: unknown }>;
 
 export interface SpeechEvents {
+  readonly vocabulary?: () => string[];
   readonly caption: (heard: SpokenWords) => void;
   /** This sound has been read. */
   readonly read: (chunk: LiveAudioChunkInput) => void;
@@ -63,6 +64,7 @@ export function engineRun(run: Run) {
   let busy = false;
   let read = 0;
   let silent = 0;
+  let sent: string[] | undefined;
   const engine = run.launch({
     message: (output) => live && receive(output),
     // Whatever a replaced engine still says no longer counts.
@@ -80,7 +82,15 @@ export function engineRun(run: Run) {
     if (next === "rest") return send(null);
     if (!isPacket(next)) return next && send(next);
     const late = sound.behindMs(run.clock()) > LATE_MS;
-    send({ ...next, mimeType: "audio/pcm", late });
+    // The first packet of a replacement worker needs the vocabulary again.
+    const vocabulary = run.vocabulary?.();
+    send({
+      ...next,
+      mimeType: "audio/pcm",
+      late,
+      ...(vocabulary !== sent ? { vocabulary } : {}),
+    });
+    sent = vocabulary;
   }
   function receive(output: LiveSpeechWorkerOutput) {
     silent = 0;

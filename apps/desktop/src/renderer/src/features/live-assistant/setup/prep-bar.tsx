@@ -7,7 +7,6 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { formatDateTime } from "@renderer/lib/format-date";
 import { RoundOffer } from "../schedule/round-offer";
-import { MicrophoneRefused } from "../readiness/privacy-access";
 import { SetupNeeded } from "../readiness/setup-needed";
 import { askForSound } from "../transcription/audio-sample";
 import { CallType, DraftJob } from "./call-details";
@@ -21,8 +20,7 @@ export function PrepBar(
 ) {
   const { workspace, settings, status, setup, showSetup } = props;
   const { draft, change, entry, nav } = workspace;
-  const audio = useAudioLabel(settings);
-  const openSettings = useOpenSettings();
+  const audio = useAudioLabel(settings, status.transcription.ready);
   const role = draft.job?.title;
   // Without a name for the round, the role is the page's title.
   const named = !!draft.title && draft.title !== role;
@@ -39,7 +37,7 @@ export function PrepBar(
             />
           ) : null}
           {entry ? null : <WhichInterview workspace={workspace} />}
-          {!nav.active && status.transcription.ready ? (
+          {!nav.active && audio ? (
             <p
               className={cn(
                 "text-(length:--text-small) leading-5 text-foreground-soft",
@@ -50,18 +48,9 @@ export function PrepBar(
             </p>
           ) : null}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <CallType draft={draft} change={change} />
-          {setup && desktopPlatform() === "darwin" ? (
-            <Button
-              type="button"
-              variant="soft"
-              size="sm"
-              onClick={() => openSettings("permissions")}
-            >
-              Permissions
-            </Button>
-          ) : null}
+          <SetupLinks active={!!nav.active} setup={setup} />
           <Button
             size="sm"
             variant="soft"
@@ -75,10 +64,11 @@ export function PrepBar(
         </div>
       </div>
       {nav.active ? null : (
-        <>
-          <SetupNeeded interview={draft.interview} ask={askForSound} />
-          <MicrophoneRefused settings={settings} />
-        </>
+        <SetupNeeded
+          interview={draft.interview}
+          ask={askForSound}
+          setupOpen={setup}
+        />
       )}
     </div>
   );
@@ -146,5 +136,33 @@ function RoundFacts(props: {
         ? " · Join the meeting, then start Live Assistant here."
         : null}
     </p>
+  );
+}
+
+function SetupLinks({ active, setup }: { active: boolean; setup: boolean }) {
+  const openSettings = useOpenSettings();
+  return (
+    <>
+      {!active ? (
+        <Button
+          type="button"
+          variant="soft"
+          size="sm"
+          onClick={() => openSettings("tests")}
+        >
+          Test my setup
+        </Button>
+      ) : null}
+      {setup && desktopPlatform() === "darwin" ? (
+        <Button
+          type="button"
+          variant="soft"
+          size="sm"
+          onClick={() => openSettings("permissions")}
+        >
+          Permissions
+        </Button>
+      ) : null}
+    </>
   );
 }

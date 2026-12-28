@@ -86,8 +86,9 @@ function CallSettings({ view }: { view: LiveViewState }) {
           // The mode that is on, or the ring beside it would look like a second one.
           onOpenAutoFocus={(event) => {
             const panel = event.currentTarget as HTMLElement;
-            const chosen =
-              panel.querySelector<HTMLElement>('[data-state="on"]');
+            const chosen = panel.querySelector<HTMLElement>(
+              '[aria-pressed="true"]',
+            );
             if (!chosen) return;
             event.preventDefault();
             chosen.focus();
@@ -196,7 +197,7 @@ export function CallControls(props: {
         <ControlButton
           icon={Camera}
           hint={
-            "Adds a picture of your screen to the chat box. " +
+            "Preview the front window, or the screen if unavailable. Press Enter to send. " +
             hint("Answer it right away", "screenshot_and_answer")
           }
           onClick={() =>

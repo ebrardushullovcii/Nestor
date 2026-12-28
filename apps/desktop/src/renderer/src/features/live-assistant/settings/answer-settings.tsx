@@ -1,4 +1,3 @@
-import { OwnSpeech, StandingInstructions } from "./answer-style";
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import {
   AI_REQUESTS,
@@ -9,13 +8,16 @@ import {
   type SaveSettings,
   AdvancedSettings,
 } from "../shared/setting-fields";
-import { PrivacyAccess } from "../readiness/privacy-access";
 import {
   BrowserExtension,
   extensionState,
   useExtension,
 } from "../meeting/browser-extension";
-import { answerModeHint, QuestionMode } from "../session/question-mode";
+import {
+  answerModeHint,
+  QuestionMode,
+  AutomaticScreenshots,
+} from "../session/question-mode";
 
 type Questions = LiveAssistantSettings["questions"];
 
@@ -37,18 +39,15 @@ export function AnswerSettings(props: {
       >
         <QuestionMode bare mode={questions.mode} />
       </SettingRow>
-      <StandingInstructions {...props} />
-      <OwnSpeech {...props} />
-      <ToggleSetting
-        label="Screen questions"
-        hint="When they ask about something on screen, a picture of the connected meeting goes to your AI with the question."
-        footer={<PrivacyAccess page="screen" pictures />}
-        checked={questions.screenQuestions}
-        onChange={(screenQuestions) => save({ screenQuestions })}
+      <AutomaticScreenshots
+        questions={questions}
+        save={props.save}
+        showAccess
       />
-      <BrowserExtension extension={extension} />
+
       <AdvancedAnswers
         {...props}
+        extension={extension}
         save={save}
         saveAll={props.save}
         connected={!!status && !!extensionState(status).connected}
@@ -63,7 +62,9 @@ function AdvancedAnswers({
   save,
   saveAll,
   connected,
+  extension,
 }: {
+  extension: ReturnType<typeof useExtension>;
   settings: LiveAssistantSettings;
   save: (patch: Partial<Questions>) => Promise<void>;
   saveAll: SaveSettings;
@@ -73,7 +74,8 @@ function AdvancedAnswers({
   const { questions, interviewTools, capture } = settings;
   const missing = connected ? [] : [needs("the browser extension")];
   return (
-    <AdvancedSettings>
+    <AdvancedSettings note="Browser extension, chat and more">
+      <BrowserExtension extension={extension} />
       {capture.systemAudio ? (
         <ToggleSetting
           label="Speaker names"

@@ -29,6 +29,11 @@ const picture = (name: string, bytes: Uint8Array): LiveImageInput => ({
   bytes,
 });
 
+const fullDisplay = (bytes: Uint8Array): LiveImageInput => ({
+  ...picture("Full display", bytes),
+  wholeDisplay: true,
+});
+
 /** The shared screen, while Teams shows it in a window beside the call's. */
 export async function sharedBeside(target: MeetingTarget) {
   if (provider(target) !== "Teams" || !inApp(target)) return;
@@ -76,7 +81,7 @@ async function readDisplay({ id, size, scaleFactor }: Display) {
   });
   const source = sources.find((entry) => entry.display_id === String(id));
   if (!source || source.thumbnail.isEmpty()) throw new NoPicture("permission");
-  return picture("Screen", new Uint8Array(source.thumbnail.toJPEG(85)));
+  return fullDisplay(new Uint8Array(source.thumbnail.toJPEG(85)));
 }
 
 /** Without the helper: the display, with Nestor's windows left out of it. */
@@ -91,8 +96,7 @@ const under = (popup: Popup) => popup && screen.getDisplayMatching(popup);
  * the focused window while the popup is hidden. Nestor stays on screen and is
  * never in the picture.
  */
-async function frontWindow(popup: Popup) {
-  const display = under(popup);
+async function frontWindow(display: Display | undefined) {
   const look = () => lookedAtImage(meetingHelper(), display && areaOf(display));
   const { app, bytes } = await look().catch((error: unknown) => {
     // It can close while its picture is taken. Then another one is in front.
@@ -118,7 +122,7 @@ export const notAsking = () =>
 /** For a picture that goes out at once: that window, never all of the screen. */
 export function captureWindow(popup: Popup): Promise<LiveImageInput> {
   if (notAsking()) return Promise.reject(new NoPicture("permission"));
-  return frontWindow(popup).catch((error: unknown) => {
+  return frontWindow(under(popup)).catch((error: unknown) => {
     if (cause(error) === "permission") throw new NoPicture("permission");
     throw new CaptureProblem(
       cause(error) === "slow"
@@ -131,15 +135,18 @@ export function captureWindow(popup: Popup): Promise<LiveImageInput> {
 /** For a picture they see before it goes out: that window, or else the display. */
 function captureScreen(popup: Popup): Promise<LiveImageInput> {
   if (notAsking()) return Promise.reject(new NoPicture("permission"));
-  return frontWindow(popup).catch(async (error: unknown) => {
+  const target = under(popup);
+  const display =
+    target ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  return frontWindow(target).catch(async (error: unknown) => {
     if (cause(error) === "permission") throw new NoPicture("permission");
-    const display =
-      under(popup) ??
-      screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    // A monitor may have disconnected while the window capture was pending.
+    if (screen.getDisplayMatching(display.bounds).id !== display.id)
+      throw new CaptureProblem("Display changed. Take the screenshot again.");
     // A helper that hangs isn't asked again.
     if (cause(error) === "slow") return readWithout(display);
     return displayImage(meetingHelper(), areaOf(display)).then(
-      (bytes) => picture("Screen", bytes),
+      fullDisplay,
       () => readWithout(display),
     );
   });

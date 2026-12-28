@@ -124,23 +124,28 @@ export class MeetingWays {
   async sameWindow({ app, meeting }: ConnectedTab, current: Current) {
     const { source } = this;
     const { going } = this.meetings;
-    if (!meeting) return false;
+    if (!meeting || !source.picturesEnabled) return false;
     for (const target of (await allowedWindows()).filter(going)) {
+      if (!current() || !source.picturesEnabled) return false;
       if (fingerprint(target) !== meeting) continue;
       const problem = await tryPicture(target);
       if (!current() || source.seen) return true;
       if (problem) continue;
-      const tab = !!source.title && source.kind === "tab";
-      const gone = !source.title || (tab && source.lost);
-      source.useWindow(target, {
-        standIn: tab || source.standIn,
-        awaits: gone ? { app, meeting } : source.awaits,
-      });
+      this.replaceWithWindow(target, { app, meeting });
       return true;
     }
     return false;
   }
 
+  private replaceWithWindow(target: MeetingTarget, known: ConnectedTab) {
+    const { source } = this;
+    const tab = !!source.title && source.kind === "tab";
+    const gone = !source.title || (tab && source.lost);
+    source.useWindow(target, {
+      standIn: tab || source.standIn,
+      awaits: gone ? known : source.awaits,
+    });
+  }
   /** One press: the meeting that is offered, else the one they had, else the only one open. Or why none. */
   async press(
     offered: Standing["offered"],
@@ -152,7 +157,7 @@ export class MeetingWays {
     await line.look();
     if (!known || other) return this.only(offered?.app, current);
     if (!source.lost) {
-      if (await source.check()) return;
+      if (!source.picturesEnabled || (await source.check())) return;
       if (this.stays) return this.instead(current);
     }
     // What is offered can't be told from the one they had, so it is meant.
@@ -208,6 +213,7 @@ export class MeetingWays {
     return this.prove(current);
   }
   private async prove(current: Current) {
+    if (!this.source.picturesEnabled) return;
     return (await this.source.check()) ? undefined : this.instead(current);
   }
   /** Without a window of the same meeting the tab stays, says why and is tried again. */
@@ -234,7 +240,7 @@ export class MeetingWays {
     let why: Why | undefined;
     for (const target of windows.slice(0, 3)) {
       if (!current()) return;
-      why = await tryPicture(target);
+      why = this.source.picturesEnabled ? await tryPicture(target) : undefined;
       if (!current()) return;
       if (why && !comesBack(why)) continue;
       this.source.useWindow(target, { awaits: sameTab(target) });

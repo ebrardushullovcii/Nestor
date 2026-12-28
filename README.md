@@ -27,12 +27,16 @@ Profile, job, resume and application records are stored locally in SQLite. AI fe
 
 ## Building from source
 
-Use Node.js 24 and pnpm 10.8.0. Install dependencies, configure a local `.env` using [.env.example](.env.example), and follow [AI provider setup](docs/AI_PROVIDER_SETUP.md) for the AI features.
+Use Node.js 24 and pnpm 10.8.0. On a Mac, install Xcode Command Line Tools (`xcode-select --install`) if `swiftc` is missing. The development build compiles native helpers before launching Electron.
 
 ```bash
 pnpm install
 pnpm desktop:dev
 ```
+
+For Live Assistant with a signed-in Codex CLI, use `NESTOR_LIVE_LOCAL_CLI=codex pnpm desktop:dev` as the launch command. See [first-call setup](docs/LIVE_ASSISTANT_GUIDE.md#before-the-first-call) for permissions, sound and screenshots. The downloaded app uses a provider API key.
+
+An environment file is optional. See [.env.example](.env.example) and [AI provider setup](docs/AI_PROVIDER_SETUP.md). Shell values take priority, followed by the root `.env` and then `.env.local`. Even an empty value counts, so define a variable in only one place.
 
 ## Checks
 

@@ -5,15 +5,16 @@ import {
 } from "@nestor/contracts";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Button } from "@renderer/components/ui/button";
 import { MeetingChoice } from "../meeting/meeting-choice";
 import { UsedInCall } from "../prep/used-in-call";
 import { PercentSlider } from "../shared/setting-fields";
-import { QuestionMode } from "./question-mode";
+import { CallAnswerSettings } from "./question-mode";
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="grid gap-2">
+    <section className="grid min-w-0 gap-2">
       <h3 className="text-sm font-semibold text-foreground">{title}</h3>
       {children}
     </section>
@@ -58,32 +59,36 @@ export function QuickSettings({
   openAll: () => void;
 }) {
   return (
-    <div className="grid gap-6">
+    <div className="grid min-w-0 gap-3">
       <Group title="Answer mode">
-        <QuestionMode mode={settings.questions.mode} />
+        <CallAnswerSettings questions={settings.questions} />
       </Group>
-      <Group title="Choose what Nestor uses">
-        <UsedInCall />
-        <p className="text-(length:--text-small) leading-5 text-foreground-soft">
-          Changes count from the next answer.
-        </p>
-      </Group>
-      <Group title="Meeting">
-        <MeetingChoice />
-      </Group>
-      <PopupLook
-        look="opacity"
-        label="Popup opacity"
-        value={settings.popup.opacity}
-        min={LIVE_MIN_OPACITY}
-      />
-      <PopupLook
-        look="textSize"
-        label="Popup text size"
-        value={settings.popup.textSize}
-        {...LIVE_TEXT_SIZE}
-      />
-      {layout ? <Group title="Popup layout">{layout}</Group> : null}
+      <div className="grid gap-1 border-t border-(--surface-panel-border) pt-2">
+        <Disclosure summary="Meeting window">
+          <MeetingChoice />
+        </Disclosure>
+        <Disclosure summary="Choose what Nestor uses">
+          <UsedInCall />
+          <p className="pt-2 text-(length:--text-small) leading-5 text-foreground-soft">
+            Applies to the next answer.
+          </p>
+        </Disclosure>
+        <Disclosure summary="Popup appearance" contentClassName="grid gap-3">
+          <PopupLook
+            look="opacity"
+            label="Popup opacity"
+            value={settings.popup.opacity}
+            min={LIVE_MIN_OPACITY}
+          />
+          <PopupLook
+            look="textSize"
+            label="Popup text size"
+            value={settings.popup.textSize}
+            {...LIVE_TEXT_SIZE}
+          />
+          {layout ? <Group title="Popup layout">{layout}</Group> : null}
+        </Disclosure>
+      </div>
       <Button
         type="button"
         variant="link"

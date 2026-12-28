@@ -1,8 +1,13 @@
+import {
+  AutomaticScreenshots,
+  answerModeName,
+  answerModeHint,
+} from "../session/question-mode";
 import type {
   LiveAssistantSettings,
   LiveKeepPictures,
 } from "@nestor/contracts";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import {
@@ -35,7 +40,8 @@ interface ChoicesProps {
 
 function WriteUp({ ownSpeech, settings, save }: ChoicesProps) {
   const { afterCall } = settings;
-  const every = afterCall === "every";
+  // Turning the switch off and back on restores the scope chosen in Automation.
+  const [every] = useState(afterCall === "every");
   const label = every ? "Write up calls" : "Write up interviews";
   // Without their own words, interviews aren't written up by themselves.
   if (!ownSpeech && !every)
@@ -50,9 +56,15 @@ function WriteUp({ ownSpeech, settings, save }: ChoicesProps) {
   return (
     <ToggleSetting
       label={label}
-      hint="Your AI gets the whole conversation again afterwards, for a summary and what to practice."
+      hint={
+        every
+          ? "After every call, send the full transcript for a summary. Interviews also get practice tips."
+          : "After interviews, send the full transcript for a summary and practice tips."
+      }
       checked={afterCall !== "off"}
-      onChange={(on) => save({ afterCall: on ? "interviews" : "off" })}
+      onChange={(on) =>
+        save({ afterCall: on ? (every ? "every" : "interviews") : "off" })
+      }
     />
   );
 }
@@ -68,12 +80,7 @@ function Choices(props: ChoicesProps) {
         checked={ownSpeech}
         onChange={(send) => save({ ownSpeech: send })}
       />
-      <ToggleSetting
-        label="Send pictures of the meeting"
-        hint="Your AI gets a picture when someone asks about the connected screen."
-        checked={settings.questions.screenQuestions}
-        onChange={(screenQuestions) => save({ questions: { screenQuestions } })}
-      />
+      <AutomaticScreenshots questions={settings.questions} save={save} />
       <WriteUp {...props} />
     </div>
   );
@@ -105,15 +112,18 @@ export function FirstCall(
       }
     >
       <div className="grid gap-4 text-sm leading-6">
+        <Part title={answerModeName(props.settings.questions.mode)}>
+          {answerModeHint(props.settings.questions.mode)} Change this anytime in
+          the popup.
+        </Part>
         <Part title="Stays on this computer">
-          The sound becomes text here and isn’t saved. Your calls stay until you
-          delete them. {PICTURES[props.settings.keepPictures]}
+          Audio becomes text here. Nestor saves transcripts until you delete
+          them and discards the audio. {PICTURES[props.settings.keepPictures]}
         </Part>
         <Part title="Goes to your AI provider">
-          What the others say, as text, with your notes, what is switched on in
-          Prep, such as your CV, and screenshots you send. To spot questions,
-          Nestor sends unclear sentences even before you press Answer, except in
-          On demand mode.
+          Your AI gets their words, your notes, selected Prep material and
+          screenshots you send. In Ask first and Automatic, it can check unclear
+          speech before you press Answer.
         </Part>
         <Choices {...choices} />
         <p className="text-xs text-foreground-soft">

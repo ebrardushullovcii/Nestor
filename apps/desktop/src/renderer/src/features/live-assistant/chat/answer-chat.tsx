@@ -14,6 +14,7 @@ import type {
 } from "@nestor/contracts";
 import { askedBy, hasInterviewer, heardLine, ownIsRead } from "./asked-by";
 import { useQuestionRoom } from "../questions/question-room";
+import { AutomaticProgress } from "./automatic-progress";
 import { BelowSign } from "./below-sign";
 import { useLiveValue } from "../state/live-store";
 import { AskBox } from "../ask/ask-box";
@@ -108,6 +109,10 @@ function AnswerList(props: {
                 >
                   <Message
                     turn={entry.turn}
+                    waitingFor={
+                      onTheirWay.find((one) => one.turn === entry.turn)
+                        ?.waitingFor
+                    }
                     line={heardLine(entry.turn, lines)}
                     interviewer={interviewer}
                     older={entry.turn !== newest}
@@ -124,14 +129,7 @@ function AnswerList(props: {
             )}
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        <BelowSign
-          list={list}
-          newest={newest}
-          thinking={
-            newest?.status === "done" && onTheirWay.some(({ unsure }) => unsure)
-          }
-          {...below}
-        />
+        <BelowSign list={list} newest={newest} {...below} />
       </MessageScroller>
       <QuestionRail turns={turns} list={list} />
     </MessageScrollerProvider>
@@ -148,6 +146,17 @@ function inFront({
   return all.findLast((turn) => !unsure.includes(turn)) ?? all.at(-1);
 }
 
+/** First question at the top. Subsequent ones grow below the previous answer. */
+function questionProgress(
+  { turns, onTheirWay }: NonNullable<ReturnType<typeof useShownTurns>>,
+  { automatic, empty }: { automatic: boolean; empty: boolean },
+) {
+  const fallback = empty ? <EmptyChat /> : null;
+  const pending = onTheirWay.findLast((one) => !!one.waitingFor);
+  if (!automatic || (pending && turns.includes(pending.turn))) return fallback;
+  return <AutomaticProgress pending={pending} fallback={fallback} />;
+}
+
 export function AnswerChat(props: {
   /** The meeting's reason that the notice above has. */
   told: string | undefined;
@@ -162,6 +171,10 @@ export function AnswerChat(props: {
   const rooms = useQuestionRoom({ list, waiting, newest, alone });
   if (!shown || !mode) return null;
   const { turns, onTheirWay, replaced } = shown;
+  const progress = questionProgress(shown, {
+    automatic: mode === "automatic" && !ending && !waits.length,
+    empty,
+  });
   return (
     <>
       {ending ? null : (
@@ -186,16 +199,19 @@ export function AnswerChat(props: {
             onTheirWay={onTheirWay}
             passed={passed}
             waiting={waits.length > 0}
-            empty={empty ? <EmptyChat /> : null}
+            empty={empty ? progress : null}
           />
         </section>
+        {!empty ? progress : null}
         <WaitingQuestions
           box={waiting}
           rooms={rooms}
           waits={waits}
           inUse={inUse}
         />
-        <Composer />
+        <Composer
+          card={waits.length === 1 && !inUse.editing ? waits[0] : undefined}
+        />
       </fieldset>
     </>
   );

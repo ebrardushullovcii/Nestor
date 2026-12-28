@@ -15,7 +15,6 @@ import { AnswerChat } from "../chat/answer-chat";
 import { CallDot } from "../popup/call-dot";
 import { keepCursor } from "../ask/cursor";
 import { captionSpeaker, type LiveViewState } from "../state/apply-live-event";
-import { answerRoute } from "../models/answer-route";
 import { LoadingNote } from "../shared/loading-note";
 import { CallProblem, useCallProblem } from "../readiness/call-problem";
 import { CallControls } from "./call-controls";
@@ -90,7 +89,7 @@ function CallView(props: {
           <CallReference
             brief={view.brief}
             context={session.context}
-            ready={answerRoute(view.status, session.interview).ready}
+            ready={view.status.answer.ready}
             quiet={silent}
           >
             {!view.brief?.facts.job.id ? (

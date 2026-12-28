@@ -2,7 +2,7 @@ import { net } from "electron";
 import { developerRoute } from "./developer-connections";
 import { connectedCompanies } from "./model-choices";
 import { isRefused, watchKey } from "./key-refusals";
-import { modelConnection } from "./model-connection";
+import { customEndpoint, modelConnection } from "./model-connection";
 import {
   createLiveAnswerModel,
   type LiveAnswerModel,
@@ -34,6 +34,14 @@ const providerFetch: typeof fetch = async (input, init) => {
   }
 };
 
+function missingConnection() {
+  const custom = customEndpoint();
+  return (custom && resolveAiProviderCredential("custom", custom).apiKey) ||
+    connectedCompanies().length
+    ? LIVE_NO_MODEL
+    : LIVE_NO_AI;
+}
+
 /** Live Assistant's own model and effort, connected as `modelConnection` decides. */
 export function buildAnswerRoute(
   choice: LiveAnswerChoice,
@@ -61,7 +69,7 @@ export function buildAnswerRoute(
       ok: false,
       label,
       // Without a key no company counts as chosen, so none is named.
-      detail: connectedCompanies().length ? LIVE_NO_MODEL : LIVE_NO_AI,
+      detail: missingConnection(),
     };
   const model = createLiveAnswerModel({
     apiKey,

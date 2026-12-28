@@ -131,14 +131,16 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       settings = next;
       // What the call still has to decide is decided by the new ones.
       pipelines.configure(before, patch);
-      // Saving a drag must not reopen credentials or probe the speech engine.
-      const popupOnly = patch.popup && Object.keys(patch).length === 1;
-      if (!popupOnly) routes.rebuild(settings);
+      // Empty updates announce a changed key, catalog, login or speech download.
+      // Mode, audio source and appearance changes reuse the current routes.
+      const rebuild =
+        !!patch.answer || !!patch.developer || !Object.keys(patch).length;
+      if (rebuild) routes.rebuild(settings);
       if (affectsContext(patch))
         session.context.configure(session.current()?.turnCount ?? 0);
       services.emit({ type: "settings", settings });
       pipelines.sound.sourcesChanged(before);
-      if (!popupOnly) emitStatus();
+      if (rebuild) emitStatus();
       return settings;
     },
     reportHotkeyConflicts(report) {

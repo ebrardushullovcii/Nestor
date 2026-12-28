@@ -2,9 +2,9 @@ import AppKit
 import Carbon
 import CoreGraphics
 
-// Typing to Nestor without leaving the meeting. One helper runs for the rest
-// of a call, from its start once Accessibility is allowed, else from the first
-// typing; stdin lines "type" and "guard" switch it. Nestor's own shortcuts (args) are caught all call, press and release,
+// Typing to Nestor without leaving the meeting. With Accessibility allowed,
+// one helper guards shortcuts for a call. Without shortcuts it runs only for
+// typing. Stdin lines "type" and "guard" switch it. Nestor's own shortcuts (args) are caught all call, press and release,
 // before any app with the same shortcut gets them, and named on stdout. While
 // typing, other keys are caught too and go out on stdout, one JSON line each:
 // the letters they type, or the key that edits and its modifiers. Modifier keys and Command+Tab still reach the system;
@@ -39,6 +39,7 @@ private var taps: [CFMachPort] = []
 /** Keys the HID tap let through, which the session tap sees again and leaves be. */
 private var passed: [UInt64] = []
 private var typing = false
+private var secureTimer: Timer?
 private var stopping = false
 /** What the app in front doesn't get of the modifiers, and the tap for it: the last one, and only on when needed. */
 private let modifiersBack = HeldModifiers(
@@ -52,6 +53,8 @@ private func setTyping(_ on: Bool, _ why: String? = nil) {
     typing = on
     modifiersBack.typing = on
     deadState = 0
+    secureTimer?.invalidate()
+    secureTimer = on ? Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in secureCheck() } : nil
     if let why { say([why: true]) }
 }
 
@@ -206,7 +209,10 @@ private let lastCallback: CGEventTapCallBack = { proxy, type, event, _ in
 
 private func followHiding() {
     guard let lastTap else { return }
-    CGEvent.tapEnable(tap: lastTap, enable: modifiersBack.on || !modifiersBack.isEmpty)
+    let needed = modifiersBack.on || !modifiersBack.isEmpty
+    // Disabling even an already disabled tap sends another disabled callback.
+    guard CGEvent.tapIsEnabled(tap: lastTap) != needed else { return }
+    CGEvent.tapEnable(tap: lastTap, enable: needed)
 }
 
 /** Once the last release is kept: exiting in the tap would let it through. */
@@ -316,7 +322,6 @@ struct KeyCatcher {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil
         ) { _ in setTyping(false, "left") }
-        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in secureCheck() }
         if args.count > 2 && args[2] == "type" { setTyping(true) }
         // Ends with Nestor, also when stdin isn't closed.
         let parent = args.count > 1 ? Int32(args[1]) ?? 0 : 0

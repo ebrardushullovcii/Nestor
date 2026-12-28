@@ -1,6 +1,7 @@
 import {
   asksBefore,
   leftOpen,
+  needsCompletion,
   soundsLikeRequest,
   wholeBefore,
 } from "../language/phrase-end";
@@ -35,13 +36,30 @@ const doubts = ({ unclear, mixed }: Question) => ({
   ...(mixed ? { mixed } : {}),
 });
 
+/** Only revise the same person's exact prior question. An edited card,
+ * a question read aloud by someone else and the saved lines keep their words. */
+function priorQuestion(
+  before: Question,
+  speech: Utterance,
+  revision: Utterance["revision"],
+) {
+  if (speech.rest?.asked) return { text: speech.rest.asked };
+  return revision &&
+    revision.before === before.text &&
+    !before.mixed &&
+    !speech.mixed &&
+    before.speakerName === speech.speakerName
+    ? { text: revision.revised, revises: before.utteranceId }
+    : { text: before.text };
+}
+
 /** What they said, behind the question it belongs to. */
 export function combine(
   speech: Utterance,
   intent: Intent,
   topic: Topic | null,
 ): Question {
-  const { rest, ...words } = speech;
+  const { rest, revision, ...words } = speech;
   const next = alone(words, intent);
   const asked = rest?.asked;
   if (!topic)
@@ -49,19 +67,30 @@ export function combine(
       ? { ...next, ...joined(asked, next.text), update: true }
       : { ...next, ...(rest ? { behind: rest.after } : {}) };
   const { speech: before, sent } = topic;
+  const previous = priorQuestion(before, speech, revision);
   return {
     ...next,
     ...(sent ? {} : doubts(before)),
-    ...joined(asked ?? before.text, next.text),
+    ...previous,
+    ...joined(previous.text, next.text, topic.incomplete),
     plain: next.plain || before.plain,
     update: sent || before.update,
     scope: next.scope ?? before.scope,
     visual: next.visual || before.visual,
   };
 }
-const joined = (before: string, text: string) => ({
+const joined = (before: string, text: string, incomplete = false) => ({
   continued: true,
-  text: (before + " " + text).slice(-16000),
+  // A pause can produce "Can you explain? How ...". Keep the transcript
+  // intact but give the answer model and checklist a single request.
+  text: [
+    incomplete && needsCompletion(before)
+      ? before.replace(/[.?!]+$/u, "")
+      : before,
+    text,
+  ]
+    .join(" ")
+    .slice(-16000),
 });
 
 interface Between {
@@ -78,8 +107,8 @@ interface Between {
  * answered about the wrong thing, with the wrong picture. In the same breath
  * "Technical mistake you made." only sounds like one.
  */
-const isWhole = ({ kind, replied }: Intent & Between, text: string) =>
-  soundsLikeRequest(text) || (kind === "new" && replied);
+const isWhole = ({ kind, replied, seen }: Intent & Between, text: string) =>
+  soundsLikeRequest(text) || (kind === "new" && (seen || replied));
 
 /** Once a question is dealt with, "Imagine a slow service." is for the next one. */
 const begins = (on: Intent & Between, text: string) =>

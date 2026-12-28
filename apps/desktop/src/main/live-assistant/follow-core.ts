@@ -56,10 +56,6 @@ export function followMeeting(
   meeting.watch(core.getState().settings, {
     emit: (event) => broadcast.send(event),
     changed: () => core.meetingChanged(),
-    allowPictures: () => {
-      if (!core.getState().settings.questions.screenQuestions)
-        core.updateSettings({ questions: { screenQuestions: true } });
-    },
   });
   core.subscribe((event) => meeting.event(event));
 }

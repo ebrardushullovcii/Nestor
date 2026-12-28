@@ -96,6 +96,7 @@ export function comingAnswers(
   on: {
     /** The answer as it will begin, or null when it can't be asked. */
     readonly preview: (ask: Ask) => LiveTurn | null;
+    readonly waitingFor: (id: string) => LiveComingAnswer["waitingFor"];
     /** An answer was asked for, or came. */
     readonly changed: () => void;
   },
@@ -108,8 +109,22 @@ export function comingAnswers(
     list = next;
     on.changed();
   }
+  // Keep the same array while captions change. Only a change of stage
+  // needs a new suggestions event in both windows.
+  function snapshot() {
+    for (const entry of list) {
+      const waitingFor = entry.pressed
+        ? undefined
+        : on.waitingFor(entry.turn.id);
+      if (waitingFor !== entry.waitingFor)
+        list = list.map((one) =>
+          one === entry ? { ...entry, waitingFor } : one,
+        );
+    }
+    return list;
+  }
   return {
-    list: () => list,
+    list: snapshot,
     changed: on.changed,
     pressed: presses.any,
     pressedSince: presses.since,
@@ -139,8 +154,10 @@ export function comingAnswers(
       else timer = setTimeout(show, after);
       return () => {
         clearTimeout(timer);
-        if (mine && list.includes(mine))
-          publish(list.filter((entry) => entry !== mine));
+        // The stage can change, but a replacement has a new preview, even
+        // when a growing question reuses the same id.
+        if (mine && list.some((entry) => entry.turn === mine?.turn))
+          publish(list.filter((entry) => entry.turn !== mine?.turn));
       };
     },
     press: presses.press,

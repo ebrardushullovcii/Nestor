@@ -1,13 +1,9 @@
-import {
-  LIVE_TAB_AUDIO,
-  type LiveAssistantSettings,
-  type LivePrivacyPage,
-} from "@nestor/contracts";
+import { LIVE_TAB_AUDIO, type LivePrivacyPage } from "@nestor/contracts";
 import { CircleDashed, ShieldAlert } from "lucide-react";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
-import { isRefused, MIC_BLOCKED, PRIVACY_NAMES } from "./hearing";
+import { blockedMessage, isRefused, PRIVACY_NAMES } from "./hearing";
 import { Notice, NOTICE_TEXT } from "./notice";
 import { Problem, useAttempt } from "../shared/attempt";
 import type { LiveViewState } from "../state/apply-live-event";
@@ -32,7 +28,7 @@ export const hearsMicrophone = (view: LiveViewState) =>
 
 export function OpenPrivacy(props: {
   page: LivePrivacyPage;
-  label?: string;
+  label?: string | undefined;
   size?: "xs" | "sm";
   variant?: "soft" | "primary";
 }) {
@@ -66,7 +62,14 @@ export function AllowSound(props: {
 }) {
   const variant = props.lead ? "primary" : "soft";
   if (props.access === "refused")
-    return <OpenPrivacy page="screen" size="sm" variant={variant} />;
+    return (
+      <OpenPrivacy
+        page="screen"
+        label="Allow call audio"
+        size="sm"
+        variant={variant}
+      />
+    );
   return (
     <Button type="button" size="sm" variant={variant} onClick={props.ask}>
       Allow call sound
@@ -75,13 +78,12 @@ export function AllowSound(props: {
 }
 
 /** Said before a call when the computer refuses the microphone it would use. */
-export function MicrophoneRefused(props: { settings: LiveAssistantSettings }) {
-  const access = useLiveValue((view) => view.access?.microphone);
-  if (!props.settings.capture.microphone || !isRefused(access)) return null;
+export function MicrophoneRefused() {
+  const access = useLiveValue((view) => view.access);
   return (
     <Notice weight="warning">
-      <p className={NOTICE_TEXT}>{MIC_BLOCKED}</p>
-      <OpenPrivacy page="microphone" size="xs" />
+      <p className={NOTICE_TEXT}>{blockedMessage(access, "me")}</p>
+      <OpenPrivacy page="microphone" label="Allow microphone" size="sm" />
     </Notice>
   );
 }
@@ -99,7 +101,7 @@ export function PrivacyAccess({
   );
   // Only a Mac asks before Nestor can see windows or hear other apps.
   if (page === "screen" && desktopPlatform() !== "darwin") return null;
-  if (!access || access === "granted") return null;
+  if (!isRefused(access) && access !== "not-determined") return null;
   const unasked = access === "not-determined";
   const Icon = unasked ? CircleDashed : ShieldAlert;
   return (
@@ -109,7 +111,12 @@ export function PrivacyAccess({
         className="h-auto font-normal whitespace-normal"
       >
         <Icon aria-hidden />
-        {PRIVACY_NAMES[page]}: {unasked ? "not asked yet" : "not allowed"}
+        {PRIVACY_NAMES[page]}:{" "}
+        {unasked
+          ? "not asked yet"
+          : access === "restricted"
+            ? "restricted"
+            : "not allowed"}
       </Badge>
       {unasked ? null : <OpenPrivacy page={page} size="xs" />}
     </div>

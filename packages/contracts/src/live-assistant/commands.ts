@@ -187,6 +187,8 @@ export type LiveSuggestionPictureInput = z.infer<
 export const LiveSendSuggestionInputSchema = z.object({
   id: NonEmptyStringSchema,
   question: z.string().trim().min(1).max(16_000).optional(),
+  /** A manually attached picture explicitly sent with this card. */
+  image: LiveImageInputSchema.optional(),
   /** The words on the card that `question` was edited from. */
   heard: z.string().max(16_000).optional(),
 });

@@ -5,6 +5,7 @@ import {
   type LiveSession,
   type LiveSessionRecord,
 } from "@nestor/contracts";
+import { reviewTurns } from "@nestor/live-assistant";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const pageSize = LIVE_HISTORY_PAGE;
@@ -89,7 +90,8 @@ export function useReview(sessionId: string, version: number) {
     window.nestor.liveAssistant.getSession(sessionId).then(
       (next) => {
         if (!next) fail("This call is no longer available.");
-        else if (token === generation.current) setRecord(next);
+        else if (token === generation.current)
+          setRecord({ ...next, turns: reviewTurns(next.turns) });
       },
       () => fail("Couldn’t load the call. Try again."),
     );

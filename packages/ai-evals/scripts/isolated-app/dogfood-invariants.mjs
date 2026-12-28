@@ -21332,6 +21332,8 @@ export async function captureFullVisualEvidence({
           .first()
           .waitFor({ state: "visible", timeout: 5_000 });
         await waitForUiSettled(page, { frames: 2 });
+        await shell.getByRole("button", { name: "Start", exact: true }).filter({ visible: true }).first()
+          .waitFor({ state: "visible", timeout: 4_000 });
         await both("prep", "Live Assistant › Prep", "round-prep");
         await narrow("prep", "Live Assistant › Prep", "round-prep");
         if (interviews)
@@ -21344,12 +21346,10 @@ export async function captureFullVisualEvidence({
           await setup.click({ timeout: 4_000 });
         });
       });
-      const sections = ["AI model", "Audio"];
+      const sections = ["General", "Audio & access", "AI", "Popup & shortcuts", "Privacy & history"];
       if (process.platform === "darwin") {
-        sections.push("Permissions");
         missingMacPermissions = new Set(["Microphone", "Screen & System Audio Recording", "Accessibility"]);
       }
-      sections.push("Answers", "Popup", "Shortcuts", "Automation");
       await step("settings", async () => {
         await shell.getByRole("button", { name: "Settings", exact: true }).last().click({ timeout: 4_000 });
         await page
@@ -21365,7 +21365,7 @@ export async function captureFullVisualEvidence({
             .first()
             .click({ timeout: 4_000 });
           await waitForUiSettled(page, { frames: 2 });
-          if (section === "Permissions") {
+          if (section === "Audio & access" && missingMacPermissions) {
             const dialog = page.locator('[role="dialog"]:visible');
             for (const name of missingMacPermissions) {
               if (await dialog.getByText(name, { exact: true }).first().isVisible())
@@ -21373,11 +21373,28 @@ export async function captureFullVisualEvidence({
             }
           }
           await both(
-            `settings-${section.toLowerCase().replace(/\s+/g, "-")}`,
+            `settings-${section.toLowerCase().replace(/\s+(?:& )?/g, "-")}`,
             `Live Assistant › Settings › ${section}`,
             "settings-dialog",
           );
-          const more = page.locator('[role="dialog"]:visible').getByText(/^Advanced(?: ·|$)/).first();
+          const dialog = page.locator('[role="dialog"]:visible');
+          if (section === "Audio & access") {
+            const tests = dialog.getByText("Test my setup", { exact: true });
+            await tests.click({ timeout: 4_000 });
+            await dialog.getByRole("button", { name: "Preview window" }).waitFor({ timeout: 4_000 });
+            await both("settings-setup-tests", "Live Assistant › Settings › Test my setup", "settings-dialog");
+            await tests.click({ timeout: 4_000 });
+          }
+          const subsection = {
+            "General": "Automation",
+            "Popup & shortcuts": "Keyboard shortcuts",
+            "Privacy & history": "Call history",
+            "Audio & access": process.platform === "darwin" ? "Mac permissions" : "Transcription",
+            "AI": "Answer style",
+          }[section];
+          await dialog.getByRole("heading", { name: subsection, exact: true }).scrollIntoViewIfNeeded({ timeout: 4_000 });
+          await both(`settings-${subsection.toLowerCase().replaceAll(" ", "-")}`, `Live Assistant › Settings › ${subsection}`, "settings-dialog");
+          const more = dialog.getByText(/^Advanced(?: ·|$)/).first();
           const opened = (await more.count()) > 0;
           if (opened) await more.click({ timeout: 4_000 });
           await waitForUiSettled(page, { frames: 2 });
@@ -21393,7 +21410,7 @@ export async function captureFullVisualEvidence({
           if (!opened && !scrolled) continue;
           await waitForUiSettled(page, { frames: 2 });
           await both(
-            `settings-${section.toLowerCase().replace(/\s+/g, "-")}-${opened ? "advanced" : "end"}`,
+            `settings-${section.toLowerCase().replace(/\s+(?:& )?/g, "-")}-${opened ? "advanced" : "end"}`,
             `Live Assistant › Settings › ${section} › ${opened ? "Advanced" : "End"}`,
             opened ? "settings-advanced-open" : "settings-scrolled-to-end",
           );
@@ -21474,6 +21491,44 @@ export async function captureFullVisualEvidence({
           await sizePopup(app, 320, 340);
           await waitForUiSettled(popup, { frames: 2 });
           await checkStrip("smallest popup strip");
+          await step("popup answer mode and automatic screenshots", async () => {
+            const button = popup.getByRole("button", { name: /^Answer mode: / });
+            const menu = popup.getByRole("dialog", { name: "Answer mode" });
+            await button.click({ timeout: 4_000 });
+            const original = await menu.locator('button[aria-pressed="true"]').innerText({ timeout: 4_000 });
+            const pictures = menu.getByRole("switch", { name: "Automatic screenshots" });
+            const enabled = await pictures.isChecked();
+            await menu.getByRole("button", { name: "Automatic", exact: true }).click();
+            if (enabled) await pictures.click();
+            await popup.getByRole("button", { name: "Answer mode: Automatic" }).waitFor({ timeout: 4_000 });
+            await menu.locator('[role="switch"][aria-checked="false"]').waitFor({ timeout: 4_000 });
+            await shotPopup("-mode", "smallest-popup-automatic-voice-only");
+            const cut = await menu.evaluate((panel) => {
+              const pane = document.querySelector(".call-popup");
+              const header = pane?.querySelector("header");
+              if (!pane || !header || pane.scrollLeft || pane.scrollWidth > pane.clientWidth + 1)
+                return "The mode menu moved the call sideways";
+              for (const button of header.querySelectorAll("button")) {
+                const rect = button.getBoundingClientRect();
+                const label = button.firstElementChild?.getBoundingClientRect();
+                if (!label || label.left < rect.left || label.right > rect.right)
+                  return "The listening status or mode overlaps another control";
+              }
+              const box = panel.getBoundingClientRect();
+              if (box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight)
+                return "The mode menu leaves the popup";
+              for (const control of panel.querySelectorAll("button")) {
+                const rect = control.getBoundingClientRect();
+                if (rect.left < box.left || rect.right > box.right || rect.bottom > box.bottom)
+                  return "A mode or screenshot control is clipped";
+              }
+            });
+            if (cut) throw new Error(cut);
+            await menu.getByRole("button", { name: original, exact: true }).click();
+            if (enabled) await pictures.click();
+            await popup.keyboard.press("Escape");
+            await menu.waitFor({ state: "hidden", timeout: 4_000 });
+          });
           await step("popup tip", async () => {
             await popup.getByRole("button", { name: "Hide popup" }).hover({ timeout: 4_000 });
             await popup.getByRole("tooltip").first().waitFor({ state: "attached", timeout: 4_000 });

@@ -4,7 +4,7 @@ import type {
   LiveTurn,
 } from "@nestor/contracts";
 import type { Press } from "../answers/coming-answers";
-import { hasQuestion } from "../language/compare-words";
+import { hasQuestion, includesQuestion } from "../language/compare-words";
 import type { Question, Topic, Utterance } from "../language/speech";
 import type { AnswerAsk } from "../prompt/answer-request";
 import { untilStopped } from "../timing";
@@ -155,10 +155,10 @@ export function questionSender(deps: SendDeps) {
   const answer = answering(deps, pressed);
   /** One card, as it is shown. The newest goes out with what is being added to it. */
   function sendCard(input: LiveSendSuggestionInput | undefined, press: Press) {
-    const card = suggestions.find(input?.id);
+    const { id, question, image } = input ?? {};
+    const card = suggestions.find(id);
     if (!card) throw new Error("There is no suggestion to send.");
-    const question = input?.question;
-    if (question === undefined && read()?.card?.id === card.id)
+    if (question === undefined && !image && read()?.card?.id === card.id)
       return answer(press, { one: true });
     const { utteranceId, update } = card;
     const { heard, take } = editing(
@@ -174,7 +174,7 @@ export function questionSender(deps: SendDeps) {
       utteranceId,
       update,
       sentAs: text === heard ? "as_is" : "edited",
-      images: [],
+      images: image ? [image] : [],
     };
     return sendOut(deps, ask, { card, take, press });
   }
@@ -264,8 +264,8 @@ function addedToPress(deps: SendDeps, pressed: ReturnType<typeof pressing>) {
   return {
     /** Whether the answer to it has begun. Undefined when nobody pressed for it. */
     pressedFor: (topic: Topic) => {
-      const held = deps.cards.auto.pressed()?.text;
-      return held && hasQuestion(topic.speech.text, held)
+      const held = deps.cards.auto.pressed();
+      return held && includesQuestion(topic.speech, held)
         ? "waiting"
         : pressed.pressedFor(topic);
     },
@@ -317,7 +317,7 @@ async function sendOut(
   question: AnswerAsk,
   { card, look, take, press }: Send,
 ): Promise<LiveTurn> {
-  const problem = answers.textProblem();
+  const problem = !question.images.length && answers.textProblem();
   if (problem && card?.picture?.state !== "ready") throw new Error(problem);
   const ask = { ...question, id: press.id };
   const request = cards.reserve(card?.id);
@@ -325,14 +325,14 @@ async function sendOut(
   const hide = coming.add(ask, { card: card?.id });
   let out = false;
   try {
-    const whole = await untilStopped<AnswerAsk>(
-      press.signal,
-      card?.picture
-        ? cards.forCard(ask, card.id)
-        : look
-          ? cards.forNow(ask, look, request.signal)
-          : ask,
-    );
+    // An explicit picture already belongs to these words. Never replace it
+    // with a later frame from the meeting.
+    const withPicture = () => {
+      if (ask.images.length) return ask;
+      if (card?.picture) return cards.forCard(ask, card.id);
+      return look ? cards.forNow(ask, look, request.signal) : ask;
+    };
+    const whole = await untilStopped<AnswerAsk>(press.signal, withPicture());
     if (!request.current()) throw new Error(OVERTAKEN);
     return answers.ask(whole, {
       at: press.at,

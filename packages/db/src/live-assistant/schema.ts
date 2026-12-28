@@ -82,6 +82,10 @@ const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX call_pictures_session ON call_pictures (session_id, created_at);`,
   `ALTER TABLE sessions ADD COLUMN sources TEXT;`,
+  `CREATE TABLE speech_terms (
+    turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    term TEXT NOT NULL
+  );`,
 ];
 
 /** All steps or none: a stopped update leaves the file as it was. */

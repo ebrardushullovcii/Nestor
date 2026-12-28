@@ -73,9 +73,13 @@ function fromEnvironment(): LiveDeveloperRoute | null {
 function developerChoice({
   developer,
   stage,
-}: Pick<LiveAnswerChoice, "developer" | "stage">): LiveDeveloperRoute | null {
+  task,
+}: Pick<
+  LiveAnswerChoice,
+  "developer" | "stage" | "task"
+>): LiveDeveloperRoute | null {
   if (!developerSwitchedOn()) return null;
-  const chosen = developer[stage];
+  const chosen = (task && developer[task]) ?? developer[stage];
   if (chosen) return chosen === "provider" ? null : chosen;
   const named = fromEnvironment();
   return named && { ...named, ...picked };
@@ -99,6 +103,44 @@ export function chooseDeveloperModel(
   core.updateSettings({});
 }
 
+type Tool = "claude" | "codex";
+type Login = ReturnType<typeof localCliStatus>;
+const checking = new Map<Tool, Login>();
+const signedIn = new Map<Tool, boolean | null>();
+
+// Routes are built synchronously. Share the same asynchronous check between
+// startup and Settings, without running a login command for every question.
+function checkLogin(cli: NonNullable<ReturnType<typeof findLocalCli>>) {
+  const { tool } = cli;
+  const pending = checking.get(tool);
+  if (pending) return pending;
+  const check = localCliStatus(cli)
+    .then((result) => {
+      signedIn.set(tool, result.signedIn);
+      return result;
+    })
+    .finally(() => checking.delete(tool));
+  checking.set(tool, check);
+  return check;
+}
+
+/** Check only selected tools at launch, without asking a model or reading a key. */
+export function checkSelectedLogins(core: LiveAssistant, rebuild: () => void) {
+  if (!developerSwitchedOn()) return;
+  const { status } = core.getState();
+  const routes = [
+    status.answer,
+    status.practice,
+    ...Object.values(status.overrides ?? {}),
+  ];
+  const tools = new Set(routes.map((route) => route?.local?.tool));
+  for (const tool of tools) {
+    if (!tool || tool === "proxy") continue;
+    const cli = findLocalCli(tool);
+    if (cli) void checkLogin(cli).then(rebuild);
+  }
+}
+
 function cliRoute(
   local: LiveDeveloperRoute & { tool: "claude" | "codex" },
 ): LiveRoute<LiveAnswerModel> {
@@ -107,6 +149,16 @@ function cliRoute(
   const cli = findLocalCli(local.tool);
   if (!cli)
     return { ok: false, label, local, detail: `${name} isn’t installed.` };
+  const login = signedIn.get(local.tool);
+  if (!login) {
+    const detail =
+      login === undefined
+        ? `Checking ${name} sign-in…`
+        : login === false
+          ? `Sign in to ${name}, then check again in AI model settings.`
+          : `Couldn’t check ${name} sign-in. Try again in AI model settings.`;
+    return { ok: false, label, local, detail };
+  }
   return {
     ok: true,
     label,
@@ -162,11 +214,18 @@ async function command(
   });
   if (!cli) return not("Not installed.", INSTALL[tool]);
   const [{ version, signedIn }, models] = await Promise.all([
-    localCliStatus(cli),
+    checkLogin(cli),
     localCliModels(cli),
   ]);
+  if (signedIn === null)
+    return {
+      tool,
+      ready: false,
+      detail: "Couldn’t check sign-in. Try again.",
+      models: [],
+    };
   if (!signedIn) return not("Not signed in.", LOCAL_CLI_SIGN_IN[tool]);
-  const detail = version ? "Version " + version : "Signed in";
+  const detail = version ? "Signed in · Version " + version : "Signed in";
   return { tool, ready: true, detail, models };
 }
 
@@ -190,22 +249,33 @@ const MAKER = { claude: "Claude", codex: "OpenAI", proxy: null };
 export async function developerModels(
   developer: LiveDeveloperSettings,
 ): Promise<LiveModelChoice[]> {
-  const tool = developerChoice({ developer, stage: "live" })?.tool;
-  if (!tool) return [];
-  const { models } = await readConnection(tool, developer);
+  const tools = new Set<LiveDeveloperTool>();
+  const live = developerChoice({ developer, stage: "live" });
+  if (live) tools.add(live.tool);
+  for (const task of ["technical", "vision"] as const) {
+    const selected = developerChoice({ developer, stage: "live", task });
+    if (selected) tools.add(selected.tool);
+  }
+  const connections = await Promise.all(
+    [...tools].map((tool) => readConnection(tool, developer)),
+  );
   const catalog = modelCatalog();
-  return models.map(({ model, label, efforts }) => ({
-    providerId: "custom",
-    provider: providerName(tool),
-    model,
-    label,
-    maker: MAKER[tool] ?? modelMaker(model) ?? "Other",
-    family: null,
-    released: null,
-    status: null,
-    contextWindowTokens: liveContextWindow(catalog, "custom", model),
-    reasoning: true,
-    tool,
-    efforts,
-  }));
+  return connections.flatMap(({ tool, models }) =>
+    models.map(
+      ({ model, label, efforts }): LiveModelChoice => ({
+        providerId: "custom",
+        provider: providerName(tool),
+        model,
+        label,
+        maker: MAKER[tool] ?? modelMaker(model) ?? "Other",
+        family: null,
+        released: null,
+        status: null,
+        contextWindowTokens: liveContextWindow(catalog, "custom", model),
+        reasoning: true,
+        tool,
+        efforts,
+      }),
+    ),
+  );
 }

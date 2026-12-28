@@ -1,6 +1,6 @@
 import type { LiveSuggestion } from "@nestor/contracts";
 import { leftOpen, soundsLikeRequest } from "../language/phrase-end";
-import { invites } from "../language/question-intent";
+import { invites, possibleExtension } from "../language/question-intent";
 import type { Intent, Question, Topic, Utterance } from "../language/speech";
 import type { LiveServices } from "../ports";
 import { isLate, isoAt } from "../timing";
@@ -13,9 +13,19 @@ import { type Said, speechQueue } from "./speech-queue";
 import { questionTopics, setUpBehind } from "./topics";
 
 /** What the check will probably say, so the answer can be asked for meanwhile. Nobody sees that unless the check agrees. */
-function likely(speech: Utterance, intent: Intent): Intent {
+function likely(speech: Utterance, intent: Intent, pending?: Question): Intent {
   // A person looks at doubtful words first, whatever the check says.
   const alone = !speech.unclear && !speech.mixed && !speech.rest;
+  // Prepare a text draft alongside the check only for a likely addition
+  // to an unseen question. The check still decides whether it belongs.
+  if (
+    alone &&
+    pending &&
+    !pending.visual &&
+    !intent.visual &&
+    possibleExtension(speech.text)
+  )
+    return { ...intent, kind: "continue" };
   const kind = alone && invites(speech.text) ? "new" : "ignore";
   return { ...intent, kind };
 }
@@ -33,8 +43,9 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
     options.cards.heard(speech);
     return words.read(speech);
   }
-  const unsure = (said: Said) =>
+  const unsure = (said: Said) => {
     void words.check(said).then((verdict) => decide(said, verdict));
+  };
   /** By then what came before it is decided, the words can be clearer, and an answer can have begun. */
   const decide = (said: Said, verdict?: Intent) =>
     queue.decide(said, () => {
@@ -48,7 +59,7 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
     const known = words.plain(speech, intent) || !words.mayCheck();
     if (known) decide(said);
     else unsure(said);
-    const asks = known ? intent : likely(speech, intent);
+    const asks = known ? intent : likely(speech, intent, auto.waiting());
     const answers = automatic(speech) && /new|continue/.test(asks.kind);
     if (answers && !topics.isStopped(speech, words.parent(speech, asks)))
       auto.prepare(words.question(speech, asks), !known);
@@ -73,6 +84,7 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
   });
   return {
     speaking: queue.speaking,
+    isSpeaking: queue.isSpeaking,
     settled: queue.settled,
     finished: (speech: Utterance) => {
       queue.finished(speech);

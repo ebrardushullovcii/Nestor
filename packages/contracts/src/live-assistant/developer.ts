@@ -31,6 +31,11 @@ export const LiveDeveloperSettingsSchema = z.object({
   live: route,
   /** The summary, the review of the answers, practice and the follow-up email. */
   afterCall: route,
+  /** Null inherits live for in-call tasks and afterCall for summary. */
+  technical: route,
+  vision: route,
+  compaction: route,
+  summary: route,
   /** Where the proxy listens on this computer. Its key is stored with the provider keys. */
   proxyUrl: z.string().trim().url().max(300).nullable().default(null),
 });

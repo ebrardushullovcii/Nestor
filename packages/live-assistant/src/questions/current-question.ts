@@ -198,6 +198,15 @@ const pointsAt = (question?: Question) => ({
   scope: question?.scope,
 });
 
+/** A finalized caption can still be under review or waiting for the next clause. */
+function betweenPhrases(from: Sources, { speech, within }: Seen) {
+  if (within.length) return { waitingFor: "check" as const };
+  const topic = from.waiting();
+  return topic?.incomplete && samePhrase(speech, topic.speech)
+    ? { waitingFor: "continuation" as const }
+    : {};
+}
+
 /**
  * The only place that decides what they are asking now, and that tells the
  * windows. The card shows it, and every way of answering sends it.
@@ -223,7 +232,7 @@ export function currentQuestion(services: LiveServices, from: Sources) {
       ...(card ? { card: card.id } : {}),
       ...(pressed ? { pressed } : {}),
       ...(adds ? { adds } : {}),
-      ...(unfinished ? { unfinished } : {}),
+      ...(unfinished ? { unfinished } : betweenPhrases(from, now)),
     };
   }
   function tell() {

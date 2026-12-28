@@ -114,7 +114,7 @@ test("what was chosen per kind of call holds until they answer, here and in an o
 function beforeNewest() {
   reopened();
   const old = new DatabaseSync(filePath);
-  old.exec("ALTER TABLE sessions DROP COLUMN sources");
+  old.exec("DROP TABLE speech_terms");
   const newest = versionOf(old);
   old.exec(`PRAGMA user_version = ${newest - 1}`);
   old.close();
@@ -163,13 +163,12 @@ test("it opens and updates when no copy can be made", () => {
 test("an update that stops half-way leaves the file as it was", () => {
   const newest = beforeNewest();
   // Two steps behind, and the second of them can't be done.
-  edit("DROP TABLE call_reviews");
-  edit("DROP TABLE call_pictures");
-  edit("ALTER TABLE sessions ADD COLUMN sources TEXT");
-  edit(`PRAGMA user_version = ${newest - 2}`);
-  expect(reopened).toThrow("sources");
-  expect(storedVersion()).toBe(newest - 2);
   edit("ALTER TABLE sessions DROP COLUMN sources");
+  edit("CREATE TABLE speech_terms (term TEXT)");
+  edit(`PRAGMA user_version = ${newest - 2}`);
+  expect(reopened).toThrow("speech_terms");
+  expect(storedVersion()).toBe(newest - 2);
+  edit("DROP TABLE speech_terms");
   reopened();
   expect(storedVersion()).toBe(newest);
 });

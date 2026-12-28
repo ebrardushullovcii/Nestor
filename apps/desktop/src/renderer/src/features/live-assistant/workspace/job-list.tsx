@@ -72,6 +72,21 @@ export function InterviewJobs(nav: JobNavigation) {
   const grouped = sections(schedule);
   return (
     <div className="grid min-w-0 gap-0.5">
+      {nav.namedDraft ? (
+        <button
+          type="button"
+          className={navRowVariants({
+            size: "job",
+            selected: nav.selectedKey === "",
+          })}
+          aria-current={nav.selectedKey === "" ? "page" : undefined}
+          title={nav.namedDraft}
+          onClick={() => nav.open()}
+        >
+          <span className={NAV_ROW_TITLE}>{nav.namedDraft}</span>
+          <span className={NAV_ROW_DETAIL}>Prep draft</span>
+        </button>
+      ) : null}
       {Object.entries(grouped).map(([label, entries]) =>
         entries.length ? (
           <section className="grid min-w-0 gap-0.5" key={label}>

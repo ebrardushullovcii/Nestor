@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { LiveImageInput } from "./attachments";
 import type { LiveDeveloperRoute } from "./developer";
 import { LiveSpeakerSchema } from "./session";
 import type {
@@ -73,6 +74,8 @@ export type LiveSpeechDownload =
 export interface LiveDiagnosticBridge {
   /** Downloads and verifies the local English speech model once. `speechDownload` in the state says how far it is. */
   installSpeechModel(): Promise<void>;
+  /** Local preview of the front window. Never attaches, saves or sends it. */
+  testScreenshot(): Promise<LiveImageInput>;
   testModel(
     task: LiveModelTask,
   ): Promise<{ latencyMs: number; firstTextMs: number | null }>;
@@ -84,6 +87,7 @@ export interface LiveDiagnosticBridge {
   testHotkeys(): Promise<LiveHotkeyAction | null>;
   /** Looks for shortcut clashes again; the result arrives in the status. */
   checkHotkeys(): Promise<void>;
+  cancelHotkeyTest(): Promise<void>;
   /** Every provider the app can call, and whether a key is saved for it. */
   listProviders(): Promise<readonly LiveProviderStatus[]>;
   /** Checks the key with the provider, then saves it encrypted; rejects a key the provider refuses. */

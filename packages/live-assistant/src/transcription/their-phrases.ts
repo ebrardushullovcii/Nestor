@@ -11,6 +11,7 @@ function attribution(speaker: Speaker) {
 }
 
 interface Source {
+  readonly revision?: Utterance["revision"];
   readonly speaker?: Speaker;
   readonly unclear?: boolean | undefined;
 }
@@ -25,9 +26,10 @@ export function theirPhrases(
   const soFar = (
     chunk: LiveAudioChunkInput,
     text: string,
-    { speaker, unclear }: Source = {},
+    { speaker, unclear, revision }: Source = {},
   ): Utterance => ({
     ...attribution(speaker),
+    ...(revision ? { revision } : {}),
     ...(unclear ? { unclear } : {}),
     utteranceId: identify(),
     text,

@@ -142,7 +142,17 @@ const HANDLERS: Handlers = {
     ...state,
     speechDownload: event.download,
   }),
-  access: (state, { access }) => ({ ...state, access }),
+  access: (state, { access }) => ({
+    ...state,
+    access,
+    // A manual screenshot is never retried without another press.
+    problem:
+      state.problem?.fix === "allow-access" &&
+      access.screenRecording === "granted" &&
+      state.access?.screenRecording !== "granted"
+        ? null
+        : state.problem,
+  }),
   popup: (state, { shown, pinned }) =>
     inView(state, { popupShown: shown, pinned }, shown),
   toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
@@ -232,7 +242,13 @@ const HANDLERS: Handlers = {
       ? {
           ...state,
           turns: upsertTurn(state.turns, event.turn),
-          problem: problemAfter(state, { turnId: event.turn.id }),
+          // A text answer can arrive while someone reads a screenshot error.
+          problem:
+            event.turn.attachments.length &&
+            event.turn.status === "done" &&
+            state.problem?.question !== undefined
+              ? null
+              : state.problem,
         }
       : state,
   "turn-delta": (state, event) => ({
@@ -318,15 +334,14 @@ function withStatus(
   return { ...state, status, problem: over ? null : state.problem };
 }
 
-/** A failed picture is history once an answer followed or the meeting is back. */
+/** Reconnecting resolves a meeting failure, not a separate screenshot failure. */
 function problemAfter(
-  { problem, meeting, turns }: LiveViewState,
-  next: { meeting: LiveViewState["meeting"] } | { turnId: string },
+  { problem, meeting }: LiveViewState,
+  next: Pick<LiveViewState, "meeting">,
 ) {
-  if (problem?.question === undefined) return problem;
-  const settled =
-    "turnId" in next
-      ? !turns.some(({ id }) => id === next.turnId)
-      : inSight(next.meeting) && !inSight(meeting);
-  return settled ? null : problem;
+  const reconnect =
+    problem?.fix === "reconnect" || problem?.fix === "choose-source";
+  return reconnect && inSight(next.meeting) && !inSight(meeting)
+    ? null
+    : problem;
 }

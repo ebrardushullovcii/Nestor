@@ -5,7 +5,7 @@ import type {
 } from "@nestor/contracts";
 import type { LiveAssistant } from "@nestor/live-assistant";
 import { allSoundAccess } from "@nestor/os-integration";
-import { app, shell, systemPreferences } from "electron";
+import { app, powerMonitor, shell, systemPreferences } from "electron";
 import { audioHelper } from "../native-helpers";
 
 /** Which side of a call each page lets in. */
@@ -104,7 +104,7 @@ export function createPrivacyAccess(
     LiveAssistant,
     "getState" | "updateSettings" | "retrySound" | "subscribe"
   >,
-  tell: (access: LivePrivacyAccess) => void,
+  tell: (access: LivePrivacyAccess, before: LivePrivacyAccess) => void,
 ) {
   const allSound = createAllSound(core, () => compare());
   const read = () =>
@@ -115,7 +115,7 @@ export function createPrivacyAccess(
   const compare = () => {
     const before = last;
     last = read();
-    if (JSON.stringify(last) !== JSON.stringify(before)) tell(last);
+    if (JSON.stringify(last) !== JSON.stringify(before)) tell(last, before);
     const { session, sound } = core.getState();
     for (const page of ["microphone", "screen"] as const) {
       const allowed = last[page] === "granted" && before[page] !== "granted";
@@ -133,6 +133,7 @@ export function createPrivacyAccess(
   // The person comes back from the computer's question or its settings.
   const onFocus = () => void check();
   app.on("browser-window-focus", onFocus);
+  powerMonitor.on("resume", onFocus);
   // It can be taken away during a call, which nothing but the missing sound tells.
   const unsubscribe = core.subscribe((event) => {
     if (event.type === "settings" && allSound.chosenAnew()) void check();
@@ -173,6 +174,7 @@ export function createPrivacyAccess(
       clearInterval(looking);
       unsubscribe();
       app.off("browser-window-focus", onFocus);
+      powerMonitor.off("resume", onFocus);
     },
   };
 }

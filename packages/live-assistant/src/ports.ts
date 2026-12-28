@@ -51,6 +51,8 @@ interface MeetingSource {
   view?(at: number): LiveImageInput | undefined;
   /** Why there can be no picture right now. Every part of a call uses this answer. */
   blocked(): LiveSightProblem | undefined;
+  /** Changes when another meeting replaces this one, even with the same title. */
+  readonly connection?: number;
   selected(): boolean;
   sharing(): boolean;
   /** `wholeTab` ignores `cropPresentation` for this one picture. */
@@ -108,6 +110,7 @@ export interface LiveAnswerChoice {
   readonly model: LiveModelSettings;
   /** A development build can have another tool answer at each of these. */
   readonly stage: "live" | "afterCall";
+  readonly task?: Exclude<LiveModelTask, "chat">;
   readonly developer: LiveDeveloperSettings;
 }
 
@@ -143,6 +146,8 @@ interface SpeechProcess {
 
 /** What the recognizer has of the current phrase. */
 export interface Heard {
+  readonly alternateTerm?: string | undefined;
+  readonly revision?: { before: string; revised: string } | undefined;
   readonly text: string;
   /** Its average certainty, 0 to 1, when known. */
   readonly confidence?: number | undefined;

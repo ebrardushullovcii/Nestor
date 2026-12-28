@@ -55,7 +55,7 @@ type WorkspaceProps = {
 function Workspace(props: WorkspaceProps) {
   const { view, workspace, rail, shortcuts, close } = props;
   const { nav, tab, select: setTab } = workspace;
-  const [section, setSection] = useState<LiveSettingsSection>("model");
+  const [section, setSection] = useState<LiveSettingsSection>("answers");
   useCallCapture(view.session, {
     settings: view.settings,
     sound: view.sound,
@@ -99,6 +99,7 @@ function Workspace(props: WorkspaceProps) {
               active={active}
               settings={view.settings}
               status={view.status}
+              interview={workspace.draft.interview}
               section={section}
               select={setSection}
             />

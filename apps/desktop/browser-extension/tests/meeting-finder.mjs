@@ -22,14 +22,14 @@ const B = "bbb-bbbb-bbb";
 let nestorFails = false;
 
 /** A started call, and what the person sees and presses in it. */
-async function call(world, { mode = "suggest", sound } = {}) {
+async function call(world, { mode = "suggest", sound, pictures = true } = {}) {
   globalThis.world = world;
   const clock = fakeClock();
   const settings = structuredClone(
     contracts.LiveAssistantSettingsSchema.parse({}),
   );
   settings.questions.mode = mode;
-  settings.questions.screenQuestions = true;
+  settings.questions.screenQuestions = pictures;
   const events = [];
   const meeting = new MeetingWindow({ dir: "/", home: "/" });
   meeting.watch(settings, {
@@ -39,7 +39,6 @@ async function call(world, { mode = "suggest", sound } = {}) {
       events.push({ type: "changed", at: clock.now() });
       if (nestorFails) throw new Error("the core failed");
     },
-    allowPictures: () => events.push({ type: "pictures on" }),
   });
   nestorFails = false;
   const session = (status) =>
@@ -90,8 +89,6 @@ async function call(world, { mode = "suggest", sound } = {}) {
       const state = meeting.state();
       return !!state && !state.blocked && !state.checking;
     },
-    picturesOn: () =>
-      events.filter(({ type }) => type === "pictures on").length,
     changes: () => events.filter(({ type }) => type === "changed").length,
   };
   return nestor;
@@ -178,7 +175,7 @@ const reconnects = {
       w.sight(w.tabs[0], "behind");
       await n.clock.pass(1000);
     },
-    said: /Another tab is in front/,
+    said: /Return to the meeting tab.*Extensions menu/,
     not: ["connect"],
   },
   "tab's pictures fail, the icon's only": {
@@ -196,7 +193,7 @@ const reconnects = {
       await clicked(n, w);
       await fail(n, w.tabs[0], { streamFails: true });
     },
-    said: /still hears the call. Click the Nestor icon/,
+    said: /still hears the call.*choose Nestor in the Extensions menu/,
     hint: undefined,
     not: ["connect"],
     async then(n, w) {
@@ -296,7 +293,7 @@ const reconnects = {
       w.go(w.tabs[0], {});
       await n.clock.pass(3000);
     },
-    said: /Click the Nestor icon on it once/,
+    said: /Lost the meeting tab.*choose Nestor in the Extensions menu/,
   },
   "tab lost, browser closed": {
     tabs: [A],
@@ -818,7 +815,7 @@ const cases = {
     const n = await call(w);
     await press(n);
     for (const [sight, words] of [
-      ["behind", /Another tab is in front/],
+      ["behind", /Return to the meeting tab.*Extensions menu/],
       ["covered", /Another window or desktop hides/],
     ]) {
       w.sight(one, sight);
@@ -1061,7 +1058,10 @@ const cases = {
     await n.clock.pass(9000);
     only(w, A);
     await shows(n, A);
-    assert.match(n.meeting.choices().soundHint, /click the Nestor icon/);
+    assert.match(
+      n.meeting.choices().soundHint,
+      /open the meeting tab and choose Nestor in the browser’s Extensions menu/,
+    );
     w.click(w.tabs[0]);
     await n.clock.pass(1000);
     assert.equal(n.meeting.choices().soundHint, undefined);
@@ -1143,14 +1143,12 @@ const cases = {
     await shows(n, A);
   },
 
-  // code-review/REPORT-2.md, 1.
-  async "only a person's press switches pictures on"() {
+  async "a meeting with pictures enabled stays visible across reconnects"() {
     const one = tab(A);
     const w = world({ extension: "new", tabs: [one], windows: [window(A)] });
     const n = await call(w);
     await press(n);
-    const asked = n.picturesOn();
-    assert.ok(asked, "Use it");
+    await shows(n, A);
     // Reloaded, the browser gone, its window instead, the tab again, the sound changed.
     w.closeTab(one);
     w.tabs = [one];
@@ -1167,25 +1165,47 @@ const cases = {
     n.session("paused");
     n.session("active");
     await n.clock.pass(3000);
-    assert.equal(n.picturesOn(), asked, "by itself");
+    await shows(n, A);
     w.click(one);
     await n.clock.pass(1000);
     assert.equal(n.now().kind, "tab");
     assert.equal(n.meeting.choices().soundHint, undefined);
-    assert.equal(n.picturesOn(), asked, "the icon, only for the sound (M8)");
+    await shows(n, A);
     const other = tab(B);
     w.tabs.push(other);
     w.click(other);
     await n.clock.pass(1000);
-    assert.equal(n.picturesOn(), asked + 1, "the icon of another meeting");
+    await shows(n, B);
     await n.choose(A, "tab");
     await n.clock.pass(1000);
-    assert.equal(n.picturesOn(), asked + 2, "from the list");
+    await shows(n, A);
   },
-  async "a press that connects nothing doesn't switch pictures on"() {
-    const n = await call(world({ windows: [window(A), window(B)] }));
+  async "choosing a meeting and reconnecting respect the picture opt-out"() {
+    const one = tab(A);
+    const w = world({ extension: "new", tabs: [one], windows: [window(B)] });
+    const n = await call(w, { pictures: false });
+    assert.equal(n.offer(), null);
+    w.click(one);
+    await n.clock.pass(1000);
+    assert.equal(n.now().kind, "tab");
+    n.heard("nestor.meeting-tab");
+    n.session("paused");
+    n.session("active");
+    await n.clock.pass(9000);
+    assert.equal(n.now().kind, "tab");
+    await n.choose(B);
+    await n.clock.pass(1000);
+    assert.equal(n.now().kind, "window");
+    await n.choose(A, "tab");
+    await n.clock.pass(1000);
+    assert.equal(n.now().kind, "tab");
+    only(w, null);
+  },
+  async "a press that connects nothing takes no pictures"() {
+    const w = world({ windows: [window(A), window(B)] });
+    const n = await call(w, { pictures: false });
     await press(n);
-    assert.equal(n.picturesOn(), 0);
+    only(w, null);
   },
   // 9.
   async "a pause ends connecting"() {
@@ -1269,7 +1289,10 @@ const cases = {
     const w = world({ extension: "0.3.0", tabs: [one] });
     const n = await call(w, { sound: "nestor.meeting-tab" });
     await n.clock.pass(5 * MIN);
-    assert.match(n.meeting.choices().soundHint, /click the Nestor icon/);
+    assert.match(
+      n.meeting.choices().soundHint,
+      /open the meeting tab and choose Nestor in the browser’s Extensions menu/,
+    );
     w.click(one);
     await n.clock.pass(1000);
     await shows(n, A);
@@ -1411,7 +1434,7 @@ const cases = {
     w.click(one);
     await n.clock.pass(3000);
     await shows(n, A);
-    assert.equal(n.picturesOn(), 1);
+    assert.ok(n.changes() > 0);
     w.go(one, {});
     await n.clock.pass(3000);
     await shows(n, A);
@@ -1433,7 +1456,10 @@ const cases = {
       const w = world({ extension: "new", tabs: [one], helper });
       const n = await call(w, { sound: "nestor.meeting-tab" });
       for (const hint of hints(n).filter(Boolean))
-        assert.match(hint, /click the Nestor icon/);
+        assert.match(
+          hint,
+          /open the meeting tab and choose Nestor in the browser’s Extensions menu/,
+        );
       w.click(one);
       await n.clock.pass(1000);
       n.events.length = 0;
@@ -1447,7 +1473,10 @@ const cases = {
     const n = await call(world({ browser: null }), {
       sound: "nestor.meeting-tab",
     });
-    assert.match(n.meeting.choices().soundHint, /set up in Settings/);
+    assert.match(
+      n.meeting.choices().soundHint,
+      /Settings → Audio and choose Set up extension/,
+    );
   },
   async "M9: a window they chose stays while its tab shows nothing"() {
     for (const facts of [{ sight: "behind" }, { fails: "no-frame" }]) {
@@ -1489,9 +1518,15 @@ const cases = {
     await shows(n, A);
     w.go(one, {});
     await n.clock.pass(200);
-    assert.match(n.said(), /Click the Nestor icon/);
+    assert.match(
+      n.said(),
+      /Lost the meeting tab.*choose Nestor in the Extensions menu/,
+    );
     await n.clock.pass(MIN);
-    assert.match(n.said(), /Click the Nestor icon/);
+    assert.match(
+      n.said(),
+      /Lost the meeting tab.*choose Nestor in the Extensions menu/,
+    );
     w.click(one);
     await n.clock.pass(1000);
     await shows(n, A);

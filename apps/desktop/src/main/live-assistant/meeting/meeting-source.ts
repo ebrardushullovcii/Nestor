@@ -155,6 +155,10 @@ export class MeetingSource {
   get why() {
     return this.told ?? this.failed;
   }
+  /** A selected source can still supply tab audio, chat and names without any pictures. */
+  get picturesEnabled() {
+    return !!this.options?.detectSharing;
+  }
   /** Not called connected until a picture has worked. */
   get seen() {
     return this.worked && !this.why;
@@ -165,7 +169,9 @@ export class MeetingSource {
   }
   /** The tab to try instead of this window now. */
   get wanted() {
-    return this.declined && this.seen ? undefined : this.awaits;
+    return !this.picturesEnabled || (this.declined && this.seen)
+      ? undefined
+      : this.awaits;
   }
   /** Its pictures fail and nothing says why it can't be seen. */
   get failing() {
@@ -216,7 +222,7 @@ export class MeetingSource {
     this.begin();
   }
   works({ link }: OpenTab) {
-    return !!this.options && tabWorks(link, this.options);
+    return !!this.options?.detectSharing && tabWorks(link, this.options);
   }
   clear() {
     this.replace();
@@ -252,6 +258,10 @@ export class MeetingSource {
   /** Settings changed, or the call was paused or resumed. */
   configure(options: LiveTabSettings) {
     this.options = options;
+    if (!options.detectSharing) {
+      this.failed = undefined;
+      this.worked = false;
+    }
     this.halt();
     this.begin();
   }
@@ -281,6 +291,8 @@ export class MeetingSource {
   }
   /** Takes a picture that goes nowhere, to know rather than assume it works. */
   check(): Promise<boolean> {
+    // Neither a settings change nor a reconnection should take a test picture after opt-out.
+    if (!this.picturesEnabled) return Promise.resolve(false);
     // Everyone who asks while one is being taken gets the same answer.
     if (this.checking) return this.checking;
     const task = this.test().finally(() => {

@@ -1,5 +1,9 @@
 import type { LiveSuggestion, LiveTurn } from "@nestor/contracts";
-import { hasQuestion, heardAgain } from "../language/compare-words";
+import {
+  hasQuestion,
+  heardAgain,
+  includesQuestion,
+} from "../language/compare-words";
 import { asksBefore, leftOpen } from "../language/phrase-end";
 import {
   type Intent,
@@ -266,7 +270,7 @@ function topicList() {
         (phrases.includes(topic.speech.utteranceId) &&
           !(behind && hasQuestion(behind, topic.speech.text)) &&
           heardAgain(speech.text, topic.speech.text)) ||
-        hasQuestion(speech.text, topic.speech.text);
+        includesQuestion(speech, topic.speech);
       for (const topic of topics) if (has(topic)) topic.follower ??= next;
       const others = topics.filter((topic) => !within.includes(topic));
       for (const topic of others) withoutSetUp(topic, within);
@@ -329,7 +333,7 @@ function askedTopics(
     asked(speech: Question, card: string | undefined) {
       const within = topics
         .all()
-        .filter((topic) => hasQuestion(speech.text, topic.speech.text));
+        .filter((topic) => includesQuestion(speech, topic.speech));
       const sources = sourcesOf(speech, within);
       undecided = undecided.filter(({ id }) => !sources.phrases.includes(id));
       const first = within.findLast(({ since }) => since);
@@ -355,8 +359,10 @@ function askedTopics(
       };
     },
     /** It has all of a stopped one in it. */
-    addsToStopped: ({ text }: Question) =>
-      topics.all().some((t) => t.stopped && hasQuestion(text, t.speech.text)),
+    addsToStopped: (question: Question) =>
+      topics
+        .all()
+        .some((t) => t.stopped && includesQuestion(question, t.speech)),
     /** Nothing answers it by itself, whatever is added. */
     isStopped: (speech: Utterance, joined: Topic | null) =>
       !!joined?.stopped ||

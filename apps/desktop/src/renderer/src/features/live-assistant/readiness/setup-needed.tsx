@@ -2,14 +2,18 @@ import { LIVE_NO_MODEL, type LiveInterview } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { ChooseModel } from "../models/model-switch";
-import { openKeyWindow } from "../models/provider-dialog";
-import { blockedMessage } from "./hearing";
+import { blockedMessage, isRefused } from "./hearing";
 import { Notice } from "./notice";
 import { isAsked } from "../chat/shown-turns";
 import { useLiveValue } from "../state/live-store";
 import { answerRoute } from "../models/answer-route";
 import { useOpenSettings } from "../shared/open-settings";
-import { AllowSound, hearsMicrophone, soundAccess } from "./privacy-access";
+import {
+  AllowSound,
+  soundAccess,
+  MicrophoneRefused,
+  OpenPrivacy,
+} from "./privacy-access";
 import { LicenceWord, SpeechDownload, useSpeechDownload } from "./speech-model";
 
 interface Needed {
@@ -19,8 +23,6 @@ interface Needed {
   kept: boolean;
   /** The Mac doesn't let the call's sound in. */
   sound: ReturnType<typeof soundAccess>;
-  /** Nothing keeps the microphone out. */
-  microphone: boolean;
   /**
    * Why no AI answers: no company has a key, its model isn't chosen, or the
    * tool a development build uses instead can't.
@@ -30,37 +32,26 @@ interface Needed {
 
 /** What is missing for that type of call, or null. */
 export function useSetupNeeded(interview?: LiveInterview): Needed | null {
-  const deaf = !!useLiveValue((view) => !view.status.transcription.ready);
+  const deaf = !!useLiveValue(
+    ({ settings: { capture }, status, sound }) =>
+      !status.transcription.ready &&
+      (capture.microphone ||
+        capture.systemAudio ||
+        sound?.captions?.state === "stopped"),
+  );
   const kept = !!useLiveValue(
     (view) => view.sound?.captions?.state === "stopped",
   );
   const sound = useLiveValue(soundAccess) ?? null;
-  const microphone = !!useLiveValue(hearsMicrophone);
   const unanswered =
     useLiveValue(({ status, session }) => {
       const route = answerRoute(status, interview ?? session?.interview);
       if (route.ready) return null;
-      if (route.local) return "tool";
+      if (route.local || (route !== status.answer && status.answer.ready))
+        return "tool";
       return route.detail === LIVE_NO_MODEL ? "model" : "key";
     }) ?? null;
-  return deaf || sound || unanswered
-    ? { deaf, kept, sound, microphone, unanswered }
-    : null;
-}
-
-/** The button that starts a call says what the call can't do yet. */
-export function startLabel(needed: Needed | null) {
-  if (!needed) return "Start call";
-  const { deaf, sound, microphone, unanswered } = needed;
-  if (deaf || (sound && !microphone))
-    return unanswered
-      ? "Start without sound or answers"
-      : "Start without listening";
-  if (sound)
-    return unanswered
-      ? "Start with microphone only"
-      : "Start without call sound";
-  return "Start without answers";
+  return deaf || sound || unanswered ? { deaf, kept, sound, unanswered } : null;
 }
 
 type Step = "sound" | "speech" | "key" | "model" | "tool";
@@ -81,20 +72,27 @@ function stepsOf({ deaf, sound, unanswered }: Needed, downloading: boolean) {
 const LATER: Record<Step, string> = {
   sound: "allow call sound",
   speech: "download the speech model",
-  key: "set up AI",
+  key: "choose a connection",
   model: "choose a model",
   tool: "check the AI in settings",
 };
 
 const WHY: Record<Exclude<Step, "sound">, string> = {
-  speech: "Nestor can’t hear calls until its speech model is downloaded.",
-  key: "Set up AI for practice questions and live answers.",
+  speech:
+    "Only spoken questions need the speech model. You can practice by typing once AI is connected.",
+  key: "Choose a connection for live answers.",
   model: LIVE_NO_MODEL,
-  tool: "The AI chosen in settings can’t answer yet.",
+  tool: "Check the connection selected for this call.",
 };
-const whyOf = (step: Step, { sound, kept }: Needed, soundMessage: string) => {
+const whyOf = (
+  step: Step,
+  { sound, kept, unanswered }: Needed,
+  soundMessage: string,
+) => {
   if (step === "speech" && kept)
     return "Nestor keeps the sound, and writes it down once its speech model is downloaded.";
+  if (step === "speech" && !unanswered)
+    return "You can type now. Download the speech model to hear calls.";
   if (step !== "sound") return WHY[step];
   return sound === "refused"
     ? soundMessage
@@ -123,7 +121,7 @@ export function useDownloadInNotice() {
 }
 
 const STEP_BUTTON = {
-  key: "Set up AI",
+  key: "AI settings",
   model: "Choose a model",
   tool: "Open settings",
 };
@@ -156,7 +154,7 @@ function StepButton(
     <Button
       size="sm"
       variant={lead ? "primary" : "soft"}
-      onClick={step === "key" ? openKeyWindow : () => openSettings("model")}
+      onClick={() => openSettings("model")}
     >
       {STEP_BUTTON[step]}
     </Button>
@@ -168,11 +166,7 @@ function LaterStep({ step }: { step: Step }) {
   const openSettings = useOpenSettings();
   if (step === "sound" || step === "speech") return LATER[step];
   return (
-    <TextLink
-      onClick={step === "key" ? openKeyWindow : () => openSettings("model")}
-    >
-      {LATER[step]}
-    </TextLink>
+    <TextLink onClick={() => openSettings("model")}>{LATER[step]}</TextLink>
   );
 }
 
@@ -185,6 +179,15 @@ function weightOf(
   return is.calling && deaf && !kept ? "problem" : "warning";
 }
 
+function useMicrophoneReminder(setupOpen: boolean | undefined) {
+  return useLiveValue(
+    (view) =>
+      setupOpen === false &&
+      view.settings.capture.microphone &&
+      isRefused(view.access?.microphone),
+  );
+}
+
 /**
  * What has to be set up before Nestor can hear a call and answer in it: the
  * next step with its button, and what comes after it in a few words. One
@@ -194,6 +197,8 @@ export function SetupNeeded(
   props: Ask & {
     /** The type of call it is for; the running call's own by default. */
     interview?: LiveInterview | undefined;
+    /** Only Prep needs a microphone reminder. Expanded audio controls already show it. */
+    setupOpen?: boolean;
   },
 ) {
   const needed = useSetupNeeded(props.interview);
@@ -201,14 +206,15 @@ export function SetupNeeded(
   const calling = !!useLiveValue((view) => view.session);
   const download = useSpeechDownload()?.state;
   const downloading = download === "running";
-  if (!needed) return null;
+  const remind = useMicrophoneReminder(props.setupOpen);
+  if (!needed) return remind ? <MicrophoneRefused /> : null;
   const [next, ...later] = stepsOf(needed, downloading);
   return (
     <Notice
       weight={weightOf(needed, { calling, downloading })}
       className="py-2.5 popup-short:py-1.5"
     >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-y-2 popup-short:gap-y-1">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 popup-short:gap-y-1">
         {needed.deaf && downloading ? <SpeechDownload /> : null}
         {/* After a failed download the button says why itself. */}
         {next === "speech" && download === "failed" ? null : (
@@ -220,7 +226,7 @@ export function SetupNeeded(
         )}
         {next ? (
           // What went wrong stands above the button.
-          <div className="flex basis-full flex-wrap items-center gap-x-3 gap-y-2 *:[[role=alert]]:order-first *:[[role=alert]]:basis-full">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 *:[[role=alert]]:order-first *:[[role=alert]]:basis-full">
             <StepButton
               {...props}
               step={next}
@@ -228,6 +234,9 @@ export function SetupNeeded(
               calling={calling}
             />
           </div>
+        ) : null}
+        {remind ? (
+          <OpenPrivacy page="microphone" label="Allow microphone" size="sm" />
         ) : null}
         {later.length ? (
           <span className="basis-full text-xs font-normal text-foreground-soft">

@@ -18,7 +18,7 @@ import { OpenPrivacy } from "../readiness/privacy-access";
 type Tested = AudioTestProgress & { speaker: LiveSpeaker };
 
 /** The source the computer kept the test from. */
-function useRefused(state: Tested | null) {
+function useRefused(state: Tested | null, clear: (value: null) => void) {
   const keptOut = useLiveValue(
     (view) => !!state && isKeptOut(view, state.speaker),
   );
@@ -26,6 +26,16 @@ function useRefused(state: Tested | null) {
     if (state?.unheard)
       void window.nestor.liveAssistant.refreshPrivacy().catch(() => {});
   }, [state?.unheard]);
+  const permission = useLiveValue((view) =>
+    state ? view.access?.[PRIVACY_PAGE[state.speaker]] : undefined,
+  );
+  const blockedTest = useRef<Tested | null>(null);
+  useEffect(() => {
+    if (!state?.unheard) blockedTest.current = null;
+    else if (keptOut) blockedTest.current = state;
+    else if (permission === "granted" && blockedTest.current === state)
+      clear(null);
+  }, [state, keptOut, permission, clear]);
   return state?.unheard && keptOut ? state.speaker : null;
 }
 
@@ -52,30 +62,41 @@ function Outcome(props: Tested & { refused: LiveSpeaker | null }) {
 }
 
 function testSource({
+  microphone,
   systemAudio,
   application,
 }: LiveAssistantSettings["capture"]) {
   const tab = systemAudio && application?.id === LIVE_TAB_AUDIO.id;
   return {
     tab,
-    hint: tab
-      ? "Tab audio is available only during a call."
-      : "Speak or play a voice for four seconds. Test transcripts stay out of call history.",
+    hint: [
+      microphone && "Speak for the microphone test.",
+      tab && "Tab audio is available only during a call.",
+      systemAudio &&
+        !tab &&
+        (application
+          ? "Play speech in " + application.label + " for the call audio test."
+          : "Play speech on this computer for the call audio test."),
+      "Tests stay out of call history.",
+    ]
+      .filter(Boolean)
+      .join(" "),
   };
 }
 
 export function SoundCheck(props: {
   settings: LiveAssistantSettings;
   /** The privacy setting its result names, which then needs saying only there. */
-  names: (page: LivePrivacyPage | null) => void;
+  names?: (page: LivePrivacyPage | null) => void;
 }) {
   const { settings, names } = props;
   const [state, setState] = useState<Tested | null>(null);
-  const refused = useRefused(state);
+  const [heard, remember] = useState<Partial<Record<LiveSpeaker, string>>>({});
+  const refused = useRefused(state, setState);
   const page = refused && PRIVACY_PAGE[refused];
   useEffect(() => {
-    names(page);
-    return () => names(null);
+    names?.(page);
+    return () => names?.(null);
   }, [names, page]);
   const cancel = useRef<() => void>(undefined);
   useEffect(() => () => cancel.current?.(), []);
@@ -83,8 +104,12 @@ export function SoundCheck(props: {
   const { tab, hint } = testSource(settings.capture);
   if (!microphone && !systemAudio) return null;
   function test(speaker: LiveSpeaker) {
-    const show = (progress: AudioTestProgress) =>
+    remember((previous) => ({ ...previous, [speaker]: "" }));
+    const show = (progress: AudioTestProgress) => {
+      if (progress.done && !progress.error)
+        remember((previous) => ({ ...previous, [speaker]: progress.message }));
       setState({ ...progress, speaker });
+    };
     show({ message: "Opening audio…" });
     cancel.current = sampleAudio(settings, speaker, show);
   }
@@ -132,11 +157,36 @@ export function SoundCheck(props: {
           <meter aria-label="Input level" min={0} max={1} value={state.level} />
         ) : null}
       </div>
-      {state ? (
-        <Outcome {...state} refused={refused} />
-      ) : (
-        <p className="text-xs text-muted-foreground">{hint}</p>
-      )}
+      <TestResults state={state} heard={heard} refused={refused} hint={hint} />
     </div>
+  );
+}
+
+function TestResults({
+  state,
+  heard,
+  refused,
+  hint,
+}: {
+  state: Tested | null;
+  heard: Partial<Record<LiveSpeaker, string>>;
+  refused: LiveSpeaker | null;
+  hint: string;
+}) {
+  return (
+    <>
+      {(["me", "them"] as const).map((speaker) =>
+        heard[speaker] ? (
+          <p key={speaker} role="status" className="text-sm break-words">
+            {speaker === "me" ? "Microphone" : "Call audio"} · {heard[speaker]}
+          </p>
+        ) : null,
+      )}
+      {state && (!state.done || state.error) ? (
+        <Outcome {...state} refused={refused} />
+      ) : !heard.me || !heard.them ? (
+        <p className="text-xs text-muted-foreground">{hint}</p>
+      ) : null}
+    </>
   );
 }

@@ -22,6 +22,7 @@ import {
   DEVELOPER_TOOLS,
 } from "./developer-route-choice";
 import { SettingsSection, type SaveSettings } from "../shared/setting-fields";
+import { DeveloperTasks } from "./developer-tasks";
 import { MakerIcon } from "../models/maker-icon";
 import { useLiveValue } from "../state/live-store";
 
@@ -49,11 +50,16 @@ export function DeveloperSection({ status, save }: SectionProps) {
   const { connections, problem, busy, read } = useDeveloperConnections();
   if (!connections && !problem) return null;
   const live = status.answer.local;
-  const afterCall = (status.overrides?.summary ?? status.answer).local;
+  const afterCall = (status.practice ?? status.answer).local;
+  const used = [
+    live,
+    afterCall,
+    ...Object.values(status.overrides ?? {}).map((route) => route.local),
+  ];
   return (
     <SettingsSection
       title="Developer connections"
-      detail="Use a tool you are signed in to on this computer instead of an API key. Only in development builds, for your own use."
+      detail="Live answers shows which tool Nestor uses. Press Test to check that it answers."
     >
       <Problem text={problem} />
       {connections ? (
@@ -61,9 +67,16 @@ export function DeveloperSection({ status, save }: SectionProps) {
           <ItemGroup aria-label="Developer connections" className="pb-4">
             {connections.map((connection) => (
               <DeveloperRow
-                key={connection.tool}
+                key={JSON.stringify([
+                  connection.tool,
+                  connection.ready,
+                  tested(connection, used),
+                  connection.detail,
+                ])}
                 connection={connection}
-                test={tested(connection, [live, afterCall])}
+                test={tested(connection, used)}
+                live={live?.tool === connection.tool}
+                save={save}
                 busy={busy}
                 read={read}
               />
@@ -72,7 +85,7 @@ export function DeveloperSection({ status, save }: SectionProps) {
           <DeveloperRouteChoice
             stage="live"
             label="Live answers"
-            hint="Answers during a call and the prep chat. Claude Code and Codex start anew for every question and need about 1 to 6 seconds before the first words, so they suit the work after a call better."
+            hint="For prep chat and calls. Codex and Claude Code start a new process per question, which can delay answers."
             route={live}
             connections={connections}
             save={save}
@@ -85,6 +98,11 @@ export function DeveloperSection({ status, save }: SectionProps) {
             connections={connections}
             save={save}
           />
+          <DeveloperTasks
+            status={status}
+            connections={connections}
+            save={save}
+          />
         </>
       ) : null}
     </SettingsSection>
@@ -92,6 +110,8 @@ export function DeveloperSection({ status, save }: SectionProps) {
 }
 
 interface RowProps {
+  live: boolean;
+  save: SaveSettings;
   connection: LiveDeveloperConnection;
   /** What a test asks; null when it has no model to ask. */
   test: LiveDeveloperRoute | null;
@@ -128,7 +148,7 @@ function State({ connection }: Pick<RowProps, "connection">) {
           className="mr-1 inline size-3.5 align-text-bottom text-positive"
         />
       ) : null}
-      {ready ? "Ready · " + detail : detail}
+      {detail}
       {command ? (
         <code className="mt-1 block font-mono text-xs text-foreground select-text [overflow-wrap:anywhere]">
           {command}
@@ -138,8 +158,28 @@ function State({ connection }: Pick<RowProps, "connection">) {
   );
 }
 
+function LiveChoice({
+  live,
+  save,
+  route,
+}: Pick<RowProps, "live" | "save"> & { route: LiveDeveloperRoute | null }) {
+  if (live)
+    return <span className="text-xs text-foreground-soft">Live answers</span>;
+  if (!route) return null;
+  return (
+    <Button
+      type="button"
+      variant="soft"
+      size="compact"
+      onClick={() => void save({ developer: { live: route } })}
+    >
+      Use for live answers
+    </Button>
+  );
+}
+
 /** One tool: whether it can answer, and the one thing to do when it can't. */
-function DeveloperRow({ connection, test, busy, read }: RowProps) {
+function DeveloperRow({ connection, test, busy, read, live, save }: RowProps) {
   const { tool, ready } = connection;
   const [editing, setEditing] = useState(false);
   const { run, testing, seconds, problem } = useTest(test);
@@ -165,6 +205,11 @@ function DeveloperRow({ connection, test, busy, read }: RowProps) {
             {editing ? "Cancel" : ready ? "Change" : "Set up"}
           </Button>
         ) : null}
+        <LiveChoice
+          live={live && ready}
+          save={save}
+          route={ready ? test : null}
+        />
         {ready ? (
           <Button
             type="button"

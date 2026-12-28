@@ -85,6 +85,7 @@ const HANDLERS: Record<Routed, Handler> = {
     testModel(LiveModelTaskSchema.parse(input), host.core.getState().settings),
   ...providerRoutes,
   testHotkeys: (host) => host.testHotkeys(),
+  cancelHotkeyTest: (host) => host.hotkeys.cancelTest(),
   checkHotkeys: (host) => host.armHotkeys(),
   ...soundRoutes,
   popupView: (host, input, event) =>

@@ -164,7 +164,7 @@ removed; use the resume lane in `docs/TESTING.md`.
 
 While developing Nestor you can let Live Assistant answer through a tool you
 are signed in to, without an API key. Set `NESTOR_DEV_CONNECTIONS=1` and start
-the development build. Settings → AI model then has a **Developer connections**
+the development build. Settings → AI then has a **Developer connections**
 section with three tools:
 
 - **Claude Code** and **Codex**: the installed official command. Install it and
@@ -174,8 +174,15 @@ section with three tools:
   (loopback only) and key; the key is kept in the encrypted key storage.
 
 Choose separately who gives live answers and who does the work after the call
-(summary, review, practice, email), each with model and effort. Changes apply
-at once. Claude Code and Codex start anew for every question, so they suit the
+(summary, review, practice, email), each with model and effort. Under **Advanced**
+you can give Technical, Screenshots, Background or Summary its own connection,
+model and effort. Background checks unclear questions and shortens long calls.
+Summary covers notes, answer reviews and the follow-up email. Practice keeps
+the after-call default. Choose **Same as Live answers** or **Same as After the
+call** to follow that default again. **Your provider** uses the model settings
+for that task under AI model. Changes apply at once.
+
+Claude Code and Codex start anew for every question, so they suit the
 work after the call better. In one short run each on a Mac at low effort, the
 first words came after about 1 second (Claude Code, Haiku) and 3 to 6 seconds
 (Codex, its default model).

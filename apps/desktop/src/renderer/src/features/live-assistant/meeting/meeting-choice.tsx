@@ -18,7 +18,9 @@ function choiceStatus(
     return meeting.blocked?.message ?? meetingStatus(meeting, pictures);
   return (
     options?.problem?.message ??
-    "None chosen. Without one, Nestor answers from the sound and your screenshots."
+    (pictures
+      ? "Choose the window for automatic screenshots."
+      : "The camera works without a connected meeting.")
   );
 }
 

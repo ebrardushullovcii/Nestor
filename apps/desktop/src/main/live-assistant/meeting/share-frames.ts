@@ -122,20 +122,23 @@ export class ShareFrames {
         : [...views.slice(-5), newest],
     );
   }
-  /** The view on screen at that moment. Without one from then, the newest. */
+  /** Reuse a historical view only inside its observed interval. After a
+   * change or missed sample, capture again instead of sending the old slide. */
   at(moment: number, now: number): LiveImageInput | undefined {
     this.prune(now);
     const then = this.views.findLast(
-      ({ since, time }) =>
-        (since ?? time) <= moment && moment - time < freshness,
+      ({ since, time }) => (since ?? time) <= moment && moment <= time,
     );
-    const newest = this.ready ? this.views.at(-1) : undefined;
-    return (then ?? newest)?.image;
+    if (then) return then.image;
+    const last = this.views.at(-1);
+    if (this.ready && last && now - last.time < freshness) return last.image;
+    return undefined;
   }
   miss() {
     this.ready = false;
     this.repeats = 0;
     this.candidate = undefined;
+    this.newest = undefined;
   }
   prune(now: number) {
     this.views = this.views.filter((frame) => now - frame.time < lifetime);
@@ -148,13 +151,14 @@ export class ShareFrames {
       this.miss();
       return 750;
     }
-    this.newest = view;
     if (!this.candidate || !same(this.candidate, sample)) {
       this.miss();
       this.lastChange = time;
+      this.newest = view;
       this.candidate = sample;
       return 340;
     }
+    this.newest = view;
     this.ready = true;
     const index = this.views.findIndex((prev) => same(prev.sample, sample));
     // Still the same view as last time, so it has been there since then.

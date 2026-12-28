@@ -19,6 +19,7 @@ import {
   type QuitPresses,
 } from "./quit-call";
 import { createAudioTest } from "./transcription/test-audio";
+import { checkSelectedLogins } from "./models/developer-connections";
 import { buildAnswerRoute } from "./models/answer-route";
 import { onAiProviderKeysChange } from "../services/ai-provider-control";
 import { onModelCatalogChange } from "../services/model-catalog";
@@ -130,6 +131,21 @@ const speechRoute =
   () =>
     streamingRoute(dir, { folder }, () => host?.speechDownload.check());
 
+function followAccess(
+  core: LiveAssistant,
+  meeting: MeetingWindow,
+  broadcast: EventBroadcast,
+) {
+  return createPrivacyAccess(core, (access, before) => {
+    broadcast.send({ type: "access", access });
+    if (
+      access.screenRecording === "granted" &&
+      before.screenRecording !== "granted"
+    )
+      meeting.screenAllowed();
+  });
+}
+
 export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   if (host) return host;
   const speechFolder = speechModelFolder(resolveDesktopUserDataDirectory(app));
@@ -187,6 +203,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
   const rebuild = () => {
     if (host?.core === core) core.updateSettings({});
   };
+  if (import.meta.env.DEV) checkSelectedLogins(core, rebuild);
   onModelCatalogChange(rebuild);
   // A key saved from any screen reaches the next answer.
   onAiProviderKeysChange(rebuild);
@@ -200,9 +217,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
       (download) => broadcast.send({ type: "speech-model", download }),
       rebuild,
     ),
-    access: createPrivacyAccess(core, (access) =>
-      broadcast.send({ type: "access", access }),
-    ),
+    access: followAccess(core, meeting, broadcast),
     runAction: (action) => runAction(calls, action),
     testHotkeys: () =>
       parts.hotkeys.test(

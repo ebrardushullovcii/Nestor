@@ -7,7 +7,6 @@ import { Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { InterviewBrief, PrepArea } from "../prep/job-brief";
-import { answerRoute } from "../models/answer-route";
 import { useSetupNeeded } from "../readiness/setup-needed";
 import { SentApplication } from "../prep/sent-application";
 import { PracticeTool } from "../prep/practice-round";
@@ -94,7 +93,7 @@ function SetupPanel(props: FormProps & { call: Call; details: ReactNode }) {
     <div className="grid shrink-0 items-start gap-3 border-b border-(--border-subtle) p-4 pr-[calc(1rem-var(--lane,0px))] md:grid-cols-2">
       {details}
       <div className={details ? "grid gap-3" : "contents"}>
-        {props.visible !== false && !call.pending ? (
+        {props.visible !== false && !call.pending && !workspace.settingsOpen ? (
           <SetupAudio {...props} save={call.save} />
         ) : null}
         <SetupAnswers settings={props.settings} save={call.save} />
@@ -104,10 +103,8 @@ function SetupPanel(props: FormProps & { call: Call; details: ReactNode }) {
 }
 
 /** The prep chat, what it and the call may use, and what is known about the job. */
-function CallBrief(
-  props: FormProps & { brief: LiveInterviewBrief; ready: boolean },
-) {
-  const { brief, ready } = props;
+function CallBrief(props: FormProps & { brief: LiveInterviewBrief }) {
+  const { brief, status } = props;
   const { draft, change, nav } = props.workspace;
   return (
     <InterviewBrief
@@ -115,7 +112,7 @@ function CallBrief(
       hasNotes={!!draft.context.trim()}
       browse={nav.active}
       brief={brief}
-      ready={ready}
+      ready={status.answer.ready}
       sent={<SentApplication jobId={brief.facts.job.id} />}
       uses={
         <UsedBeforeCall
@@ -125,7 +122,14 @@ function CallBrief(
         />
       }
       sources={LiveSourcesSchema.parse(draft)}
-      tools={nav.active ? null : <PracticeTool ready={ready} draft={draft} />}
+      tools={
+        nav.active ? null : (
+          <PracticeTool
+            ready={(status.practice ?? status.answer).ready}
+            draft={draft}
+          />
+        )
+      }
     />
   );
 }
@@ -137,7 +141,6 @@ export function StartCallForm(props: FormProps) {
   const call = useStart(props);
   const [setup, showSetup] = useState(false);
   const linked = !!draft.job;
-  const { ready } = answerRoute(props.status, draft.interview);
   const error = call.error || (prep.failed && "Couldn’t load prep.");
   const details = (
     <CallDetails
@@ -181,9 +184,7 @@ export function StartCallForm(props: FormProps) {
           ) : null}
           <PrepArea linked={linked}>
             {linked ? null : details}
-            {prep.brief ? (
-              <CallBrief {...props} brief={prep.brief} ready={ready} />
-            ) : null}
+            {prep.brief ? <CallBrief {...props} brief={prep.brief} /> : null}
           </PrepArea>
         </div>
       </div>

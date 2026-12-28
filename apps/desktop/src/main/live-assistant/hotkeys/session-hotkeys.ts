@@ -19,6 +19,7 @@ export interface SessionHotkeys {
   /** The ones this computer won't give us, asked by taking each for an instant. */
   readonly refused: (accelerators: readonly string[]) => Set<string>;
   readonly release: () => void;
+  readonly cancelTest: () => void;
   /** The accelerators held now. */
   readonly accelerators: () => readonly string[];
   /** Waits for one press without running it: the action that arrived, or null. */
@@ -113,21 +114,16 @@ export function createSessionHotkeys(
   }
   return {
     register(bindings) {
+      // A pre-call test must never consume the first real shortcut.
+      if (!inCall) heard?.(null);
       inCall = true;
       bind(bindings);
     },
     accelerators,
     keys,
-    refused: (asked) =>
-      new Set(
-        asked.filter((accelerator) => {
-          if (accelerators().includes(accelerator)) return false;
-          const free = take(accelerator, () => undefined);
-          if (free) globalShortcut.unregister(accelerator);
-          return !free;
-        }),
-      ),
+    refused: (asked) => unavailable(asked, accelerators()),
     release,
+    cancelTest: () => heard?.(null),
     async test(bindings) {
       heard?.(null);
       if (!inCall) bind(bindings);
@@ -203,4 +199,15 @@ export function hotkeyArming(core: LiveAssistant, hotkeys: SessionHotkeys) {
       },
     );
   };
+}
+
+function unavailable(asked: readonly string[], ours: readonly string[]) {
+  return new Set(
+    asked.filter((accelerator) => {
+      if (ours.includes(accelerator)) return false;
+      const free = take(accelerator, () => undefined);
+      if (free) globalShortcut.unregister(accelerator);
+      return !free;
+    }),
+  );
 }

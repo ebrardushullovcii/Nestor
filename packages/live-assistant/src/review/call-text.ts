@@ -2,6 +2,7 @@ import {
   LIVE_MISSING_SOUND,
   type LiveSessionRecord,
   type LiveTranscriptLine,
+  type LiveTurn,
 } from "@nestor/contracts";
 
 /** One line of the call as the AI reads it. */
@@ -43,9 +44,36 @@ export function sidesRecorded(lines: LiveSessionRecord["lines"]) {
   return heard.has("them") ? "only the others" : "nothing";
 }
 
+const typedOnly = (turn: LiveTurn) =>
+  turn.trigger === "typed" && !turn.attachments.length && !turn.files?.length;
+
+function failedAttempt(turn: LiveTurn | undefined, question: string) {
+  return (
+    turn?.status === "failed" &&
+    !turn.answer &&
+    typedOnly(turn) &&
+    turn.question === question
+  );
+}
+
+/** Keep the original attempts on disk and in exports. In Review a failed
+ * text-only attempt immediately retried with the same words is one question. */
+export function reviewTurns(turns: LiveSessionRecord["turns"]) {
+  const result: LiveTurn[] = [];
+  for (const turn of turns) {
+    if (turn.status === "done" && turn.question && typedOnly(turn)) {
+      while (failedAttempt(result.at(-1), turn.question)) result.pop();
+    }
+    result.push(turn);
+  }
+  return result;
+}
+
 /** Typed to Nestor during the call, never said to anyone. */
 export const typedPrivately = ({ turns }: LiveSessionRecord) =>
-  turns.filter((turn) => !turn.heard && turn.question).map((t) => t.question);
+  reviewTurns(turns)
+    .filter((turn) => !turn.heard && turn.question)
+    .map((t) => t.question);
 
 /** Where they last began to speak again, so that a question stays with its reply. */
 function lastQuestion(rows: readonly CallRow[]) {

@@ -22,9 +22,12 @@ export function AudioSources({
   settings,
   save,
   canTest,
+  inSetup = false,
 }: {
   settings: LiveAssistantSettings;
   canTest: boolean;
+  /** The setup banner already has the call sound permission action. */
+  inSetup?: boolean;
   save: SaveSettings;
 }) {
   const { capture } = settings;
@@ -37,7 +40,7 @@ export function AudioSources({
       <ToggleSetting
         label="Your microphone"
         hint="Writes down what you say."
-        footer={access("microphone")}
+        footer={capture.microphone && access("microphone")}
         checked={capture.microphone}
         onChange={(microphone) => save({ capture: { microphone } })}
       />
@@ -53,7 +56,7 @@ export function AudioSources({
               ? "Use sound from " + capture.application.label + " only."
               : "Use sound from all apps. Pause music and videos first."
         }
-        footer={tab ? null : access("screen")}
+        footer={capture.systemAudio && !tab && !inSetup && access("screen")}
         checked={capture.systemAudio}
         onChange={(systemAudio) => save({ capture: { systemAudio } })}
       />
@@ -75,18 +78,13 @@ export function AudioSources({
 export function CaptureSettings(props: {
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
-  active: boolean;
   save: SaveSettings;
 }) {
   const { settings, status, save } = props;
   return (
     <>
       <SettingsSection title="Listening">
-        <AudioSources
-          settings={settings}
-          save={save}
-          canTest={!props.active && status.transcription.ready}
-        />
+        <AudioSources settings={settings} save={save} canTest={false} />
       </SettingsSection>
       <SettingsSection
         title="Transcription"

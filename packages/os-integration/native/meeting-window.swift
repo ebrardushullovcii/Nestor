@@ -282,9 +282,13 @@ private func lookedAt(_ display: CGRect?) -> (id: UInt32, app: String?)? {
 }
 
 @available(macOS 14.0, *)
-private func picture(_ filter: SCContentFilter, _ size: CGSize) async throws -> CGImage {
+private func picture(_ filter: SCContentFilter, _ size: CGSize, region: CGRect? = nil) async throws -> CGImage {
     let config = SCStreamConfiguration()
     config.showsCursor = false
+    if let region {
+        config.ignoreShadowsSingleWindow = true
+        config.sourceRect = region
+    }
     let scale = min(2, 1920 / max(size.width, size.height, 1))
     config.width = max(1, Int(size.width * scale))
     config.height = max(1, Int(size.height * scale))
@@ -295,9 +299,18 @@ private func picture(_ filter: SCContentFilter, _ size: CGSize) async throws -> 
 private func captureLookedAt(_ display: CGRect?) async throws {
     async let listed = shareable(desktop: false)
     guard let front = lookedAt(display) else { throw Unavailable.hidden }
-    guard let window = try await listed.windows.first(where: { $0.windowID == front.id })
+    let content = try await listed
+    guard let window = content.windows.first(where: { $0.windowID == front.id })
     else { throw Unavailable.closed }
-    let image = try await picture(SCContentFilter(desktopIndependentWindow: window), window.frame.size)
+    // An independent window can extend past the display or onto a second one.
+    // With the popup hidden, use the display showing the most of the focused window.
+    let frame = window.frame
+    let visible = display.map { frame.intersection($0) } ?? content.displays
+        .map { frame.intersection($0.frame) }
+        .max { $0.width * $0.height < $1.width * $1.height }
+    guard let visible, !visible.isEmpty else { throw Unavailable.hidden }
+    let region = visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
+    let image = try await picture(SCContentFilter(desktopIndependentWindow: window), region.size, region: region)
     try output(Shown(app: front.app))
     write(image)
 }
@@ -307,7 +320,7 @@ private func captureLookedAt(_ display: CGRect?) async throws {
 private func captureDisplay(_ display: CGRect?) async throws {
     let content = try await shareable(desktop: true)
     let middle = display.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGEvent(source: nil)?.location ?? .zero
-    guard let screen = content.displays.first(where: { $0.frame.contains(middle) }) ?? content.displays.first
+    guard let screen = content.displays.first(where: { $0.frame.contains(middle) })
     else { throw Unavailable.hidden }
     let own = content.applications.filter { $0.processID == getppid() }
     write(try await picture(
