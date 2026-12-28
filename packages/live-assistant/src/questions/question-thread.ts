@@ -40,7 +40,7 @@ export function questionThread(services: LiveServices, options: ThreadOptions) {
 
   function read({ speech }: Pick<Said, "speech">) {
     words.sharing.hear(speech.text);
-    options.cards.heard(speech);
+    if (!isLate(services, speech)) options.cards.heard(speech);
     return words.read(speech);
   }
   const unsure = (said: Said) => {
@@ -256,9 +256,12 @@ function placement(
   /** What came before Manual still gets its card. */
   const manual = (speech: Utterance) =>
     services.settings().questions.mode === "manual" && since(speech);
-  /** Nothing goes out for words from a while ago, or from Manual. */
-  const automatic = (speech: Utterance) =>
-    cards.automatic() && !isLate(services, speech) && since(speech);
+  /** Never start speculative work on a delayed transcript. Only the final
+   * text can still be current, and the screen may have changed by now. */
+  const automatic = (speech: Utterance, finalText = false) =>
+    cards.automatic() &&
+    since(speech) &&
+    (!isLate(services, speech) || (finalText && options.stillCurrent(speech)));
   /** Manual shows its question on no card, every other mode only on one. */
   function manualTurned() {
     turned = isoAt(services.clock());
@@ -288,7 +291,7 @@ function placement(
   function present(next: Question, card: string | undefined, asks: boolean) {
     const { unclear, mixed } = next;
     // Maybe another language or two voices at once: a person looks first.
-    if (automatic(next) && !unclear && !mixed && !asks) {
+    if (!unclear && !mixed && !asks && automatic(next, !next.visual)) {
       // The answer takes the card's place, for a question the person has seen.
       if (card) cards.withdraw(card);
       cards.auto.accept(card ? { ...next, seen: true } : next);

@@ -32,12 +32,13 @@ export function createParakeetDecoder(options: SpeechOptions) {
   const acquire = async () =>
     idle.pop() ?? (await model.load()).createSession({ nThreads: THREADS });
   return {
-    create: (corrections = true) =>
+    create: (callAudio = true, preview?: (text: string) => void) =>
       speaker(createSpeechActivity(detector.load), {
         acquire,
         release: (session) => idle.push(session),
         options,
-        corrections,
+        callAudio,
+        preview,
       }),
     /** Reads the models from disk now, so the first words do not wait for it. */
     async warm() {
@@ -47,6 +48,10 @@ export function createParakeetDecoder(options: SpeechOptions) {
       await vad.streamFeed(silence.subarray(0, 512));
       await session.run(silence, { timestamps: "none" });
       idle.push(session);
+      const { deviceType, kind } = (await model.load()).device;
+      if (kind === "metal") return "GPU (Metal)";
+      if (deviceType === "cpu") return "CPU";
+      return kind.toUpperCase() || deviceType.toUpperCase();
     },
     dispose() {
       idle.length = 0;
@@ -60,7 +65,8 @@ interface SpeakerDeps {
   acquire: () => Promise<Session>;
   release: (session: Session) => void;
   options: SpeechOptions;
-  corrections: boolean;
+  callAudio: boolean;
+  preview: ((text: string) => void) | undefined;
 }
 
 const RATE = 16;
@@ -68,6 +74,7 @@ const RATE = 16;
 const LONGEST_READ = 30_000 * RATE;
 /** Past this, what a pause has read is kept and the next words start afresh. */
 const LONG_ENOUGH = 20_000 * RATE;
+const STABLE_PREFIX = 8_000 * RATE;
 /** Without drafts this much waits for one full-context pass. */
 const UNDRAFTED = 25_000 * RATE;
 /** Soft first sounds before the voice was noticed again. */
@@ -104,7 +111,8 @@ function phraseAudio() {
       length <= LONGEST_READ ? audio.subarray(0, length + tail) : undefined,
     fits: () => length <= UNDRAFTED,
     tail: () => audio.slice(Math.max(0, length - LEAD), length),
-    long: () => length > LONG_ENOUGH,
+    long: (stable: boolean) =>
+      length > LONG_ENOUGH || (stable && length >= STABLE_PREFIX),
     durationMs: () => total / RATE,
     forget() {
       audio.fill(0, 0, length);
@@ -122,10 +130,10 @@ function phraseAudio() {
 // they go on: the runtime allows one of the two at a time.
 function speaker(
   activity: ReturnType<typeof createSpeechActivity>,
-  { acquire, release, options, corrections }: SpeakerDeps,
+  { acquire, release, options, callAudio, preview }: SpeakerDeps,
 ) {
   const audio = phraseAudio();
-  const reader = phraseReader(options, corrections);
+  const reader = phraseReader(options, callAudio);
   let behind = false;
   let session: Session | undefined;
   let stream: Stream | undefined;
@@ -150,24 +158,35 @@ function speaker(
     const drafted = stream ? stream.text.full.trim() : "";
     stream?.reset();
     stream = undefined;
-    const result = whole && (await reader.read(current, whole, behind));
     const streamed = joined(before, drafted);
+    // Surface the last words while the full read checks them. A preview is
+    // never a settled question and cannot start an automatic answer.
+    if (whole && drafted && streamed.length > previous.length)
+      preview?.(streamed);
+    const result = whole && (await reader.read(current, whole, behind));
     if (!result) return { text: streamed, confidence: undefined };
     const text = joined(kept, result.text);
-    return corrections && drafted && text !== streamed
+    return callAudio && drafted && text !== streamed
       ? { ...result, text, streamed }
       : { ...result, text };
   }
-  async function readPause(current: Session) {
+  async function readPause(current: Session, confirmed: boolean) {
+    const started = performance.now();
     settled = await read(current);
     before = previous = settled.text;
     const silence = options.endAfterMs(settled.text);
     activity.endAfter(silence);
     // A complete request can start work on the first whole-phrase read.
     // Incomplete and ambiguous speech still waits for the longer pause.
-    sharedPause = silence <= 500;
+    sharedPause = confirmed || silence <= 500;
     const early = sharedPause ? settled : undefined;
-    if (audio.long()) {
+    // Keep context on fast reads. If checking the whole phrase already
+    // takes a quarter second, reuse a clear sentence at its next pause.
+    const stable =
+      performance.now() - started >= 250 &&
+      (settled.confidence ?? 0) >= 0.9 &&
+      settled.text.endsWith(".");
+    if (audio.long(stable)) {
       kept = settled.text;
       audio.forget();
     }
@@ -209,9 +228,25 @@ function speaker(
   }
   /** Skipping drafts lets a slow computer catch up; the words are read in full anyway. */
   async function skipsDraft(current: Session, late: boolean) {
-    undrafted ||= late && !stream;
-    if (!undrafted || audio.fits()) return undrafted;
-    // Too long for one pass, so the stream takes the phrase from its start.
+    // Resume live words promptly after a brief stall. A longer backlog
+    // stays on the cheaper pause-only path until the next phrase.
+    // Give an opening already in progress one chance to show their first
+    // words. Otherwise a slow machine can stay blank until a long pause.
+    const openingCall =
+      callAudio &&
+      !previous &&
+      (stream || opening.length) &&
+      audio.durationMs() < 2000;
+    if (late && !undrafted && !openingCall && audio.fits()) {
+      // Drop even a running preview. The full phrase is still in audio.
+      stream?.reset();
+      stream = undefined;
+      opening = [];
+      undrafted = true;
+    }
+    if (!undrafted) return false;
+    if (audio.fits() && (late || audio.durationMs() >= 2000)) return true;
+    opening = [];
     stream = await openStream(current);
     await stream.feed(audio.whole(0)!);
     before = kept;
@@ -270,8 +305,10 @@ function speaker(
       settled = undefined;
       const result = await draft(session, frames, late);
       if (phase === "ended") return finish();
-      if (phase === "paused") {
-        const early = await readPause(session);
+      // When behind, skip the speculative read at a 128 ms gap between
+      // words. A sustained pause still gets the full read at 224 ms.
+      if (phase === "settled" || (!late && phase === "paused")) {
+        const early = await readPause(session, phase === "settled");
         if (!early) return;
         return {
           ...early,

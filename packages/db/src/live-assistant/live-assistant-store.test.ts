@@ -74,7 +74,10 @@ describe("createLiveAssistantStore", () => {
       filePath: path.join(tempFolder(), "live.sqlite"),
     });
     store.insertSession(session);
-    for (let seq = 0; seq < 5; seq += 1) store.appendLine(line(seq));
+    const peaks = { captureMs: 45, queueMs: 829, decodeMs: 412 };
+    const timing = { backend: "CPU", restarts: 1, ...peaks };
+    store.appendLine({ ...line(0), timing });
+    for (let seq = 1; seq < 5; seq += 1) store.appendLine(line(seq));
     store.insertTurn(turn(0));
     store.finishTurn({
       ...turn(0),
@@ -95,6 +98,8 @@ describe("createLiveAssistantStore", () => {
       store.readTail("s1", { lines: 2, turns: 5 }).lines.map((l) => l.seq),
     ).toEqual([3, 4]);
     const record = store.readRecord("s1");
+    expect(record?.lines[0]?.timing).toEqual(timing);
+    expect(record?.lines[1]?.timing).toBeUndefined();
     expect(record?.lines[0]?.utteranceId).toBe("voice-1");
     expect(record?.session).toMatchObject({ lineCount: 5, turnCount: 1 });
     expect(record?.turns[0]).toMatchObject({

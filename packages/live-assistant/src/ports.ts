@@ -5,6 +5,7 @@ import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
   LiveCallPicture,
+  LiveCaptionTiming,
   LiveCvKind,
   LiveDeveloperRoute,
   LiveDeveloperSettings,
@@ -146,6 +147,7 @@ interface SpeechProcess {
 
 /** What the recognizer has of the current phrase. */
 export interface Heard {
+  readonly timing?: LiveCaptionTiming | undefined;
   readonly alternateTerm?: string | undefined;
   readonly revision?: { before: string; revised: string } | undefined;
   readonly text: string;

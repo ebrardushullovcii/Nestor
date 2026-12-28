@@ -59,7 +59,7 @@ function insertSession(database: DatabaseSync, old: LegacySession): void {
       session.endedAt,
     );
   const line = database.prepare(
-    "INSERT INTO transcript_lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO transcript_lines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   const lines = toLines(old);
   for (const entry of lines) line.run(...lineValues(entry));

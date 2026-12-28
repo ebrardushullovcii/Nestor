@@ -27,6 +27,7 @@ export interface CallAudio {
   readonly retry: () => void;
   /** Until what they have said by now is read. Undefined when it is. */
   readonly unread: () => Promise<void> | undefined;
+  readonly newerSpeech: (at: string) => boolean;
 }
 
 interface CallAudioDeps {
@@ -132,6 +133,7 @@ export function createCallAudio(
     endMicrophone: captions.endMicrophone,
     retry: captions.retry,
     unread: captions.unread,
+    newerSpeech: captions.newerSpeech,
     ending: () => ending,
     async finish(finishCapture) {
       ending = true;
@@ -220,6 +222,7 @@ function storeLine(
     endedAt: chunk.endedAt,
     engine: result.engine,
     engineMs: result.engineMs,
+    ...(result.timing ? { timing: result.timing } : {}),
   };
   services.store.appendLine(line);
   services.emit({ type: "line", line });

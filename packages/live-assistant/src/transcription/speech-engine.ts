@@ -121,7 +121,7 @@ export function speechEngine(launch: LaunchSpeech, events: Events) {
   }
   return {
     ...soundIn(
-      { sound, end, missing },
+      { sound, end, missing, clock: events.clock },
       {
         idle: () => !engine && !retry,
         start,
@@ -142,7 +142,9 @@ function soundIn(
     sound,
     end,
     missing,
+    clock,
   }: {
+    clock: () => number;
     sound: ReturnType<typeof soundBacklog>;
     end: ReturnType<typeof callEnd>;
     missing: (span: SoundSpan | null) => void;
@@ -164,9 +166,10 @@ function soundIn(
   }
   const rest = () => mark("rest");
   return {
+    newerSpeech: sound.words.newer,
     write(chunk: LiveAudioChunkInput) {
       if (end.begun()) return;
-      missing(sound.add(chunk));
+      missing(sound.add(chunk, clock()));
       if (reader.idle()) reader.start();
       else reader.pump();
     },

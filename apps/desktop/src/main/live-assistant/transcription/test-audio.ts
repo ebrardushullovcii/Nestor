@@ -1,12 +1,17 @@
 import type { LiveAssistantState, LiveAudioTest } from "@nestor/contracts";
 import {
   speechEngine,
+  speechVocabulary,
   type LiveAssistant,
   type LiveRouteFactories,
   type StreamingEngine,
 } from "@nestor/live-assistant";
 
 const nothing = () => undefined;
+// Only the four-second setup sample. A live call still drains its entire queue.
+const TEST_RECOGNITION_MS = 8_000;
+const FAILED =
+  "Sound detected, but the speech model couldn’t read it. Try the test again.";
 
 async function captions(
   engine: StreamingEngine,
@@ -17,19 +22,27 @@ async function captions(
   let error: string | undefined;
   const stream = speechEngine(engine.launch, {
     clock: Date.now,
+    vocabulary: speechVocabulary().current,
     read: nothing,
-    missing: nothing,
+    missing: () => {
+      error ??= FAILED;
+    },
     rested: nothing,
     caption: ({ chunk, text }) => {
       if (chunk.endOfUtterance) lines.push(text);
     },
     delay: (delay) => {
       if (delay?.state !== "stopped") return;
-      error = delay.message;
+      error = FAILED;
       close();
     },
   });
   const close = () => stream.close();
+  const timer = setTimeout(() => {
+    error =
+      "Sound detected, but speech recognition took too long. Try the test again.";
+    close();
+  }, TEST_RECOGNITION_MS);
   signal.addEventListener("abort", close, { once: true });
   try {
     const now = new Date().toISOString();
@@ -45,6 +58,7 @@ async function captions(
     if (error) throw new Error(error);
     return lines.join(" ");
   } finally {
+    clearTimeout(timer);
     signal.removeEventListener("abort", close);
     close();
   }

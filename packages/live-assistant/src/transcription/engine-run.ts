@@ -27,7 +27,8 @@ interface Run extends SpeechEvents {
 }
 
 /** Drafts are left out from here on, which makes reading several times faster. */
-const LATE_MS = 2000;
+// Let the microphone give up its drafts first to keep their question live.
+const LATE_MS = { me: 384, them: 750 };
 /**
  * Seconds without any sign of life. A busy computer has taken 7 s for one packet and
  * finished it, so this is well above. The first packet waits for the model to load.
@@ -81,13 +82,15 @@ export function engineRun(run: Run) {
     const next = sound.next();
     if (next === "rest") return send(null);
     if (!isPacket(next)) return next && send(next);
-    const late = sound.behindMs(run.clock()) > LATE_MS;
+    const timing = sound.timing(next, run.clock());
+    const late = timing.captureMs + timing.queueMs > LATE_MS[next.speaker];
     // The first packet of a replacement worker needs the vocabulary again.
     const vocabulary = run.vocabulary?.();
     send({
       ...next,
       mimeType: "audio/pcm",
       late,
+      timing,
       ...(vocabulary !== sent ? { vocabulary } : {}),
     });
     sent = vocabulary;

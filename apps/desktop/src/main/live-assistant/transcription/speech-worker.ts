@@ -1,4 +1,5 @@
 import {
+  type LiveCaptionTiming,
   type LiveSpeechWorkerInput,
   type LiveSpeaker,
   type LiveSpeechWorkerOutput,
@@ -29,8 +30,11 @@ const parakeet = createParakeetDecoder({
 });
 // Told on the first sound, not the first words: silence would count as read, so
 // the app would think that this works and start one process after another.
+let backend = "Unknown";
 const loading = parakeet.warm().then(
-  () => undefined,
+  (name) => {
+    backend = name;
+  },
   (reason: unknown) => ({ reason }),
 );
 const create = parakeet.create;
@@ -38,8 +42,38 @@ const create = parakeet.create;
 function publishToHost(message: LiveSpeechWorkerOutput) {
   process.parentPort.postMessage(message);
 }
+// One small summary per line, including the expensive pause reads that
+// often finish several packets before the line itself becomes final.
+function packetTiming() {
+  let started = 0;
+  let captureMs = 0;
+  let queueMs = 0;
+  let decodeMs = 0;
+  let restarts = 0;
+  return {
+    start(input?: Packet["timing"]) {
+      started = performance.now();
+      if (!input) return;
+      captureMs = Math.max(captureMs, input.captureMs);
+      queueMs = Math.max(queueMs, input.queueMs);
+      restarts = input.restarts;
+    },
+    measure() {
+      decodeMs = Math.max(decodeMs, Math.round(performance.now() - started));
+    },
+    finish(): LiveCaptionTiming {
+      const summary = { backend, captureMs, queueMs, decodeMs, restarts };
+      captureMs = queueMs = decodeMs = 0;
+      return summary;
+    },
+  };
+}
+
 function speakerStream(speaker: LiveSpeaker) {
-  const decoder = create(speaker === "them");
+  const decoder = create(speaker === "them", (text) =>
+    publish({ text, final: false }),
+  );
+  const timing = packetTiming();
   let last: Packet | undefined;
   let start: string | undefined;
   function publish(result: Awaited<ReturnType<typeof decoder.push>>) {
@@ -61,6 +95,7 @@ function speakerStream(speaker: LiveSpeaker) {
     publishToHost({
       chunk,
       text: result.text,
+      ...(result.final ? { timing: timing.finish() } : {}),
       ...(alternateTerm ? { alternateTerm } : {}),
       ...(result.revision ? { revision: result.revision } : {}),
       ...(confidence === undefined ? {} : { confidence }),
@@ -70,7 +105,8 @@ function speakerStream(speaker: LiveSpeaker) {
   }
   return {
     async write(chunk: Packet) {
-      const { vocabulary: terms, ...packet } = chunk;
+      const { vocabulary: terms, timing: arrival, ...packet } = chunk;
+      timing.start(arrival);
       if (terms) vocabulary = terms;
       last = packet;
       const pcm = new Int16Array(
@@ -81,10 +117,17 @@ function speakerStream(speaker: LiveSpeaker) {
       for (let i = 0; i < pcm.length; i += 512) {
         const frame = new Float32Array(Math.min(512, pcm.length - i));
         for (let j = 0; j < frame.length; j++) frame[j] = pcm[i + j]! / 32768;
-        publish(await decoder.push(frame, chunk.late));
+        const result = await decoder.push(frame, chunk.late);
+        timing.measure();
+        publish(result);
       }
     },
-    finish: async () => publish(await decoder.finish()),
+    async finish() {
+      timing.start();
+      const result = await decoder.finish();
+      timing.measure();
+      publish(result);
+    },
   };
 }
 

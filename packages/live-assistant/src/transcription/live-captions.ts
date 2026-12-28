@@ -21,7 +21,7 @@ const CLEAR_SPEECH = 0.9;
 
 function readCaption(
   chunk: LiveAudioChunkInput,
-  { text, confidence = 1, revision, alternateTerm }: Heard,
+  { text, confidence = 1, revision, alternateTerm, timing }: Heard,
   engine: { label: string; now: number },
 ) {
   return {
@@ -29,6 +29,7 @@ function readCaption(
     chunk,
     text: cleanTranscript(text),
     alternateTerm,
+    ...(timing ? { timing } : {}),
     ...(revision ? { revision } : {}),
     engine: engine.label,
     engineMs: Math.max(0, engine.now - Date.parse(chunk.endedAt)),
@@ -96,6 +97,7 @@ export function createLiveCaptions(
     endMicrophone: connection.endMicrophone,
     retry: connection.retry,
     unread: connection.unread,
+    newerSpeech: connection.newerSpeech,
     push(engine: StreamingEngine, chunk: LiveAudioChunkInput) {
       if (chunk.bytes.byteLength === 3072) connection.push(engine, chunk);
     },
@@ -150,6 +152,7 @@ function captionConnection(
     rest: () => stream?.rest(),
     retry: () => stream?.retry(),
     unread: () => stream?.unread(),
+    newerSpeech: (at: string) => stream?.newerSpeech(at) ?? false,
     finish: () => stream?.finish(),
     /** Words still on their way are marked as missing. */
     stop() {
@@ -214,6 +217,7 @@ function cleanTranscript(text: string): string | null {
 
 /** A final caption for one stretch of speech, ready to store and group. */
 export interface TranscribedChunk {
+  readonly timing?: Heard["timing"];
   readonly alternateTerm?: string | undefined;
   readonly revision?: Heard["revision"];
   /** The recognizer was unsure of its own words, as with another language. */

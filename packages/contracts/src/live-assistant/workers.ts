@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LiveCaptionTimingSchema } from "./session";
 import { LiveAudioChunkInputSchema } from "./sound";
 
 const folder = z.string().min(1);
@@ -14,6 +15,11 @@ const pcm = LiveAudioChunkInputSchema.extend({
 export const LiveSpeechWorkerInputSchema = z.union([
   pcm
     .extend({
+      timing: LiveCaptionTimingSchema.pick({
+        captureMs: true,
+        queueMs: true,
+        restarts: true,
+      }).optional(),
       vocabulary: z.array(z.string().min(1).max(64)).max(32).optional(),
     })
     .refine(
@@ -33,6 +39,7 @@ export const LiveSpeechWorkerOutputSchema = z.union([
   z.null(),
   z.object({
     chunk: pcm,
+    timing: LiveCaptionTimingSchema.optional(),
     text: z.string(),
     alternateTerm: z.string().min(1).max(64).optional(),
     revision: z

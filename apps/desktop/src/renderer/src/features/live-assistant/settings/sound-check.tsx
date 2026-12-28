@@ -17,6 +17,8 @@ import { OpenPrivacy } from "../readiness/privacy-access";
 
 type Tested = AudioTestProgress & { speaker: LiveSpeaker };
 
+const source = { me: "Microphone", them: "Call audio" } as const;
+
 /** The source the computer kept the test from. */
 function useRefused(state: Tested | null, clear: (value: null) => void) {
   const keptOut = useLiveValue(
@@ -50,7 +52,7 @@ function Outcome(props: Tested & { refused: LiveSpeaker | null }) {
         role={error ? "alert" : "status"}
         className={cn("text-sm", error ? "text-destructive" : "break-words")}
       >
-        {reason ?? message}
+        {reason ?? source[props.speaker] + " · " + message}
       </p>
       {refused ? (
         <div>
@@ -178,7 +180,7 @@ function TestResults({
       {(["me", "them"] as const).map((speaker) =>
         heard[speaker] ? (
           <p key={speaker} role="status" className="text-sm break-words">
-            {speaker === "me" ? "Microphone" : "Call audio"} · {heard[speaker]}
+            {source[speaker]} working · {heard[speaker]}
           </p>
         ) : null,
       )}

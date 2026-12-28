@@ -86,6 +86,7 @@ const MIGRATIONS: readonly string[] = [
     turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     term TEXT NOT NULL
   );`,
+  `ALTER TABLE transcript_lines ADD COLUMN timing TEXT;`,
 ];
 
 /** All steps or none: a stopped update leaves the file as it was. */

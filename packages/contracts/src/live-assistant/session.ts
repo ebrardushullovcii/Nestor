@@ -43,7 +43,19 @@ export type LiveSpeaker = z.infer<typeof LiveSpeakerSchema>;
 /** The engine of a line that only says words are missing there. */
 export const LIVE_MISSING_SOUND = "Missing sound";
 
+/** Peak packet times since the previous caption on this channel. Independent maxima. */
+export const LiveCaptionTimingSchema = z.object({
+  backend: z.string().min(1).max(64),
+  captureMs: z.number().int().nonnegative(),
+  queueMs: z.number().int().nonnegative(),
+  decodeMs: z.number().int().nonnegative(),
+  /** Cumulative failed worker replacements, excluding normal pause/resume. */
+  restarts: z.number().int().nonnegative(),
+});
+export type LiveCaptionTiming = z.infer<typeof LiveCaptionTimingSchema>;
+
 export interface LiveTranscriptLine {
+  readonly timing?: LiveCaptionTiming;
   readonly speakerName?: string;
   /** Identifies the same stretch of call audio across chunks, edits and replies. */
   readonly utteranceId?: string;
@@ -55,7 +67,7 @@ export interface LiveTranscriptLine {
   readonly startedAt: string;
   readonly endedAt: string;
   readonly engine: string;
-  /** How long the engine took for this chunk. */
+  /** Age of the last audio packet when the caption arrived. */
   readonly engineMs: number;
 }
 

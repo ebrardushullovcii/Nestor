@@ -11,6 +11,7 @@ import { includesQuestion } from "../language/compare-words";
 import type { Question } from "../language/speech";
 import type { LiveServices } from "../ports";
 import type { Verdict } from "../prompt/answer-verdict";
+import { isLate } from "../timing";
 
 /** From their pause on, however fast the AI is: many go on after a second. */
 const SURE_MS = 1100;
@@ -61,6 +62,21 @@ function waitingFor(
   if (speaking) return "speech";
   if (!item.asked()) return "picture";
   return "known" in item && item.known ? "pause" : "ai";
+}
+
+/** A second request needs Automatic to still be active and any picture
+ * to still correspond to what the speaker was asking about. */
+function needsCard(
+  services: LiveServices,
+  on: Options["automatic"],
+  item: Held,
+) {
+  if (item.known === "wait") return !on();
+  return (
+    item.known === "look" &&
+    !item.question.visual &&
+    (!on() || isLate(services, item.question))
+  );
 }
 
 /** The one reply that is written but not on screen yet. */
@@ -117,9 +133,9 @@ function heldAnswer(
     const item = held;
     if (busy || !item?.known) return;
     const { id, question, known: verdict } = item;
-    const look = verdict === "look" && !question.visual;
-    if ((verdict === "wait" || look) && !on.automatic()) return toCard();
-    if (look) return hold(prepare({ ...question, visual: true }, { id }));
+    if (needsCard(services, on.automatic, item)) return toCard();
+    if (verdict === "look" && !question.visual)
+      return hold(prepare({ ...question, visual: true }, { id }));
     const ms = remaining(item, services.clock());
     if (ms > 0) timer = setTimeout(advance, ms);
     else if (verdict === "ignore") leave(on.skipped);
