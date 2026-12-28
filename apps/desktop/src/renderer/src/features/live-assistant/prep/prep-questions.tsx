@@ -15,6 +15,7 @@ import {
   type RefObject,
 } from "react";
 import { TextLink } from "@renderer/components/ui/text-link";
+import { useLiveValue } from "../state/live-store";
 import { useOpenSettings } from "../shared/open-settings";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
@@ -76,6 +77,7 @@ export function PrepQuestions(props: PrepQuestionsProps) {
   const { brief, ready, run, context, hasNotes, tools, sources } = props;
   const openSettings = useOpenSettings();
   const { interview } = brief;
+  const local = useLiveValue(({ status }) => status.answer.local?.tool);
   const jobId = brief.facts.job.id;
   const ask = (question: string) =>
     run({ context, jobId, interview, action: "ask", question, sources });
@@ -121,9 +123,10 @@ export function PrepQuestions(props: PrepQuestionsProps) {
       </div>
       {ready ? null : (
         <p className="text-(length:--text-small) text-foreground-soft">
-          <TextLink onClick={() => openSettings("model")}>Set up AI</TextLink>{" "}
-          to practice or ask questions. You only need the speech model for
-          listening.
+          <TextLink onClick={() => openSettings("model")}>
+            {local ? "Check your AI connection" : "Choose a model"}
+          </TextLink>{" "}
+          for prep chat.
         </p>
       )}
       <PrepAsk brief={brief} ready={ready} ask={ask} stop={stop} />
@@ -230,7 +233,7 @@ function PrepChat({
               </ChatReply>
             </div>
           ) : (
-            <p className={ANSWER_TEXT}>Thinking…</p>
+            <p className={ANSWER_TEXT}>Waiting for AI…</p>
           )}
         </div>
       ) : null}

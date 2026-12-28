@@ -69,7 +69,7 @@ export function PopupSettings({ settings, status, save }: PopupSettingsProps) {
       </SettingRow>
       <ToggleSetting
         label="Hide from screen share"
-        hint="Asks your computer to leave Nestor out of what you share. Some apps still show it, so check your share preview."
+        hint="Hides the Live Assistant window, popup and pinned notes where supported. Check your share preview."
         checked={popup.hideFromScreenShare}
         onChange={(hideFromScreenShare) =>
           save({ popup: { hideFromScreenShare } })

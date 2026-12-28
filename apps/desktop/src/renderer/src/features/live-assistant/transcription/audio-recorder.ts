@@ -67,18 +67,25 @@ export function recordChunks(stream: MediaStream, options: RecordingOptions) {
   const context = new AudioContext({ sampleRate: 16_000 });
   let stopped = false;
   let pulse = performance.now();
+  // Try the existing source immediately after a system audio interruption.
+  // If it stays suspended the watchdog replaces just this recorder.
+  context.onstatechange = () => {
+    if (!stopped && node && context.state === "suspended")
+      void context.resume().catch(() => undefined);
+  };
   const watchdog = setInterval(() => {
     // A suspended processor cannot deliver frames. Let short OS interruptions
     // resolve, but keep the longer grace period for a busy running processor.
     const timeout = node && context.state === "suspended" ? 2000 : 8500;
     if (performance.now() - pulse > timeout)
       fail(new Error("Audio frames stopped."));
-  }, 3000);
+  }, 1000);
   let node: AudioWorkletNode | undefined;
   const stop = () => {
     if (stopped) return;
     stopped = true;
     clearInterval(watchdog);
+    context.onstatechange = null;
     complete?.();
     node?.port.close();
     node?.disconnect();

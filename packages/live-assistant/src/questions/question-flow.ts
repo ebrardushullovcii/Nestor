@@ -43,6 +43,7 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
   const coming = comingAnswers(services, {
     preview: answers.preview,
     changed: () => current.refresh(),
+    waitingFor: (id) => cards.auto.waitingFor(id, thread.isSpeaking()),
   });
   const phrase = openPhrase(services, {
     changed: () => current.refresh(),
@@ -229,7 +230,11 @@ function automation(
       // An answer whose picture went with it takes no more words.
       current.refresh();
     },
-    picturesOff: cards.pictures.clear,
+    picturesOff() {
+      // Drop only unseen visual drafts. Explicitly attached images stay manual.
+      cards.auto.halt((item) => item.question.visual);
+      cards.pictures.clear();
+    },
     changePicture: cards.pictures.change,
     cardImages: cards.pictures.read,
   };

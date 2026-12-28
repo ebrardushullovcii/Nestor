@@ -175,6 +175,7 @@ export interface Standing extends Record<keyof typeof notes, boolean> {
   kind: "tab" | "window";
   /** A picture has worked. */
   seen: boolean;
+  picturesEnabled: boolean;
   why: Why | undefined;
   offered:
     | { app: LiveMeetingApp; another: boolean; several: Why | undefined }
@@ -221,7 +222,7 @@ function status(now: Standing, onScreen: OnScreen): LiveMeetingState | null {
     title,
     kind,
     ...(why ? { blocked: blocked(why, !!offered) } : {}),
-    ...(!why && !seen ? { checking: true } : {}),
+    ...(now.picturesEnabled && !why && !seen ? { checking: true } : {}),
     ...(note ? { note: notes[note] } : {}),
   };
 }

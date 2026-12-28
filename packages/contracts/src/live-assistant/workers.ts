@@ -12,12 +12,16 @@ const pcm = LiveAudioChunkInputSchema.extend({
   late: z.boolean().optional(),
 });
 export const LiveSpeechWorkerInputSchema = z.union([
-  pcm.refine(
-    ({ bytes }) =>
-      bytes.byteLength > 0 &&
-      bytes.byteLength % 2 === 0 &&
-      bytes.byteOffset % 2 === 0,
-  ),
+  pcm
+    .extend({
+      vocabulary: z.array(z.string().min(1).max(64)).max(32).optional(),
+    })
+    .refine(
+      ({ bytes }) =>
+        bytes.byteLength > 0 &&
+        bytes.byteLength % 2 === 0 &&
+        bytes.byteOffset % 2 === 0,
+    ),
   /** The person's phrase ends here, for another microphone. */
   z.literal("end-microphone"),
   z.literal("cancel"),
@@ -30,6 +34,10 @@ export const LiveSpeechWorkerOutputSchema = z.union([
   z.object({
     chunk: pcm,
     text: z.string(),
+    alternateTerm: z.string().min(1).max(64).optional(),
+    revision: z
+      .object({ before: z.string().min(1), revised: z.string().min(1) })
+      .optional(),
     // The recognizer's average certainty. Long turns have none.
     confidence: z.number().min(0).max(1).optional(),
     // started: a voice, before its first words. settled: a short silence, with

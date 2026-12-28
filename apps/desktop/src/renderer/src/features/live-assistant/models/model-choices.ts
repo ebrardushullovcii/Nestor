@@ -4,6 +4,7 @@ import {
   type AiReasoningEffort,
   type LiveDeveloperTool,
   type LiveModelChoice,
+  type LiveModelSettings,
   type LiveDeveloperRoute,
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
@@ -48,7 +49,9 @@ export function useModelChoices(
   /** Another one after each change to the keys or the settings. */
   const route = useLiveValue((view) => view.status.answer);
   useEffect(() => {
-    const known = !chosen || cached?.some(({ model }) => model === chosen);
+    const known =
+      !chosen ||
+      cached?.some((item) => item.model === chosen && item.tool === tool);
     if (cached && known && !fresh) return;
     let live = true;
     window.nestor.liveAssistant.listModels().then(
@@ -63,7 +66,7 @@ export function useModelChoices(
     return () => {
       live = false;
     };
-  }, [fresh, chosen, route]);
+  }, [fresh, chosen, route, tool]);
   return { choices: choices?.filter((item) => item.tool === tool), failed };
 }
 
@@ -132,24 +135,33 @@ export function filterChoices(
  * is called. `local` is the tool that answers instead in a development build,
  * which has its own settings.
  */
-export function useModelActions(local: LiveDeveloperRoute | undefined) {
+export function useModelActions(
+  local: LiveDeveloperRoute | undefined,
+  task: "technical" | "vision" | undefined,
+  answer: LiveModelSettings | undefined,
+) {
   const { attempt, problem } = useAttempt();
   const live = window.nestor.liveAssistant;
+  const save = (patch: Partial<LiveModelSettings>) =>
+    attempt(async () => {
+      if (local) {
+        const next = {
+          ...local,
+          model: patch.model ?? local.model,
+          reasoningEffort: patch.reasoningEffort ?? local.reasoningEffort,
+        };
+        if (task) return live.updateSettings({ developer: { [task]: next } });
+        return live.chooseLocalModel(next);
+      }
+      return live.updateSettings({
+        answer: task && answer ? { [task]: { ...answer, ...patch } } : patch,
+      });
+    });
   return {
     problem,
     choose: ({ providerId, model }: LiveModelChoice) =>
-      attempt(() =>
-        local
-          ? live.chooseLocalModel({ ...local, model })
-          : live.updateSettings({
-              answer: { providerId, model, apiMode: null, baseUrl: null },
-            }),
-      ),
+      save({ providerId, model, apiMode: null, baseUrl: null }),
     chooseEffort: (reasoningEffort: AiReasoningEffort) =>
-      attempt(() =>
-        local
-          ? live.chooseLocalModel({ ...local, reasoningEffort })
-          : live.updateSettings({ answer: { reasoningEffort } }),
-      ),
+      save({ reasoningEffort }),
   };
 }

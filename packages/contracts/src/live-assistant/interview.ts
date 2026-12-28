@@ -144,6 +144,8 @@ export const LiveSettingsSectionSchema = z.enum([
   "model",
   "audio",
   "permissions",
+  "tests",
+  "privacy",
   "answers",
   "popup",
   "shortcuts",

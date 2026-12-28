@@ -19,7 +19,11 @@ export function Permissions() {
   return (
     <SettingsSection
       title="Mac permissions"
-      detail={`Look for ${access?.macApp ?? "Nestor"} in System Settings. Nestor checks again when you return.`}
+      detail={
+        access?.macApp === "Electron"
+          ? "Look for the app that launched Nestor (your terminal or editor) or Electron. Nestor checks again when you return."
+          : "Look for Nestor in System Settings. Nestor checks again when you return."
+      }
     >
       <Permission
         page="microphone"
@@ -28,7 +32,7 @@ export function Permissions() {
       <Permission
         page="screen"
         recording
-        hint="For meeting window pictures and sound from a selected app."
+        hint="For screenshots, meeting pictures and sound from a selected app."
       >
         {askSound ? (
           <Button type="button" variant="soft" size="sm" onClick={askForSound}>
@@ -43,7 +47,7 @@ export function Permissions() {
           hint={
             access.screen === "granted"
               ? "For sound from all apps on this Mac."
-              : "In Audio, choose a single call app or use Test call audio to check the source."
+              : "Use Test my setup above to check call audio, or choose one app under Listening."
           }
         />
       ) : null}

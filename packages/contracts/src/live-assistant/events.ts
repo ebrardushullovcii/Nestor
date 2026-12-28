@@ -33,6 +33,8 @@ export interface LiveAssistantStatus {
     /** Development only: the tool and model that answer instead of the provider. */
     local?: LiveDeveloperRoute;
   };
+  /** The after-call default, independent of the summary override. */
+  readonly practice?: LiveAssistantStatus["answer"];
   readonly overrides?: Partial<
     Record<Exclude<LiveModelTask, "chat">, LiveAssistantStatus["answer"]>
   >;
@@ -150,6 +152,8 @@ export interface LiveMeetingState extends LiveMeetingDetails {
 export interface LiveComingAnswer {
   /** The answer as it will begin, under the id it will have. */
   readonly turn: LiveTurn;
+  /** Why an automatic answer has not been shown yet. */
+  readonly waitingFor?: "speech" | "pause" | "picture" | "ai" | undefined;
   /** The card it was on, whose place it takes. */
   readonly card?: string;
   /** It may turn out to need no answer. */

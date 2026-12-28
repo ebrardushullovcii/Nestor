@@ -152,7 +152,11 @@ export function createAnswerPipeline(
   async function ask(next: AnswerAsk, press?: Sent) {
     const run = draft(next, press?.at);
     written.replace(next);
-    run.show();
+    const turn = run.show();
+    if (press && turn.sentAs === "edited") {
+      const term = session.context.vocabulary.learn(turn);
+      if (term) services.store.rememberSpeechTerm(turn.id, term);
+    }
     press?.accepted();
     return run.done;
   }

@@ -6,14 +6,11 @@ import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/utils";
 import { CallDot } from "./call-dot";
-import {
-  callLook,
-  callStatus,
-  isDeaf,
-  saidByStatus,
-} from "../readiness/hearing";
+import { callStatus, isDeaf, saidByStatus } from "../readiness/hearing";
 import { useHearingProblem } from "../readiness/hearing-notice";
-import { answerModeName } from "../session/question-mode";
+import { useBackToQuestion } from "../ask/cursor";
+import { useSolidPopup } from "./use-popup-view";
+import { answerModeName, CallAnswerSettings } from "../session/question-mode";
 import { useLiveValue } from "../state/live-store";
 import { dragRegion } from "./popup-view";
 import { RecentTranscript } from "./recent-transcript";
@@ -37,12 +34,6 @@ export function PopupHeader({ names }: { names: readonly string[] }) {
   const title = names.join(" · ");
   const status = useLiveValue(callStatus);
   const problem = useHearingProblem();
-  const mode = useLiveValue((view) => view.settings.questions.mode);
-  /** Whether answers come by themselves. Not while the status has something to say. */
-  const does =
-    mode && status && callLook(status) === "heard"
-      ? answerModeName(mode)
-      : undefined;
   /** What the status has no room for, and nothing else says. */
   const more =
     problem && saidByStatus(problem)
@@ -50,15 +41,16 @@ export function PopupHeader({ names }: { names: readonly string[] }) {
       : "";
   const [open, setOpen] = useState(false);
   const Chevron = open ? ChevronUp : ChevronDown;
+  const reconnecting = status?.startsWith("Reconnecting");
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Anchor asChild>
-        <header className="flex shrink-0 items-center gap-2">
+        <header className="flex shrink-0 items-center gap-2 [@media(width<384px)]:gap-1">
           <HintTip content={title}>
             <h1
               style={dragRegion}
               // Up to the window's edge, so there is nothing to miss above it.
-              className="-mt-2.5 min-w-0 flex-1 pt-3.5 pb-1 text-(length:--text-small) font-semibold popup-short:-mt-1.5 popup-short:pt-2.5"
+              className="-mt-2.5 min-w-10 flex-1 pt-3.5 pb-1 text-(length:--text-small) font-semibold popup-short:-mt-1.5 popup-short:pt-2.5"
             >
               <CallNames names={names} />
             </h1>
@@ -73,26 +65,29 @@ export function PopupHeader({ names }: { names: readonly string[] }) {
               <Button
                 size="xs"
                 variant="ghost"
-                // The chevron ends where the conversation does.
-                className="-mr-1.5"
-                aria-label={
-                  [status, does].filter(Boolean).join(", ") +
-                  ". Latest transcript"
-                }
+                aria-label={status + ". Latest transcript"}
+                className="min-w-0 shrink [&>span]:min-w-0 [&>span]:gap-1"
               >
                 <CallDot status={status} />
-                <span>
-                  {status}
-                  {does ? (
-                    <span className="font-normal text-muted-foreground [@media(width<384px)]:hidden">
-                      {" · " + does}
-                    </span>
-                  ) : null}
+                <span className="truncate">
+                  {reconnecting ? (
+                    <>
+                      <span className="[@media(width<384px)]:hidden">
+                        {status}
+                      </span>
+                      <span className="[@media(width>=384px)]:hidden">
+                        Reconnecting
+                      </span>
+                    </>
+                  ) : (
+                    status
+                  )}
                 </span>
-                <Chevron />
+                <Chevron className="[@media(width<384px)]:hidden" />
               </Button>
             </Popover.Trigger>
           </HintTip>
+          <ModeMenu />
         </header>
       </Popover.Anchor>
       <Popover.Portal>
@@ -107,6 +102,54 @@ export function PopupHeader({ names }: { names: readonly string[] }) {
           )}
         >
           <RecentTranscript off={isDeaf(status)} />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/** Changing how answers arrive should never open another window. */
+function ModeMenu() {
+  const questions = useLiveValue((view) => view.settings.questions);
+  const [open, show] = useState(false);
+  const back = useBackToQuestion();
+  useSolidPopup(open);
+  if (!questions) return null;
+  const mode = answerModeName(questions.mode);
+  return (
+    <Popover.Root open={open} onOpenChange={show}>
+      <Popover.Trigger asChild>
+        <Button
+          size="xs"
+          variant="soft"
+          className="-mr-1.5"
+          aria-label={"Answer mode: " + mode}
+        >
+          {mode}
+          <ChevronDown />
+        </Button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          {...back}
+          aria-label="Answer mode"
+          align="end"
+          collisionPadding={8}
+          sideOffset={4}
+          onOpenAutoFocus={(event) => {
+            const chosen = (
+              event.currentTarget as HTMLElement
+            ).querySelector<HTMLElement>('[aria-pressed="true"]');
+            if (!chosen) return;
+            event.preventDefault();
+            chosen.focus();
+          }}
+          className={cn(
+            POPOVER_SURFACE_CLASS,
+            "static max-h-(--radix-popover-content-available-height) w-76 max-w-(--radix-popover-content-available-width) overflow-y-auto p-3",
+          )}
+        >
+          <CallAnswerSettings questions={questions} />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

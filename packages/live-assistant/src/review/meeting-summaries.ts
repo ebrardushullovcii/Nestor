@@ -31,7 +31,7 @@ export function createMeetingSummaries(
         model.answer({
           conversationKey: "live-summary:" + id,
           signal,
-          system: summaryPrompt(interview),
+          system: summaryPrompt(record, interview),
           messages: [{ role: "user", text: summaryMessage(record, part) }],
           onText: () => undefined,
         }),

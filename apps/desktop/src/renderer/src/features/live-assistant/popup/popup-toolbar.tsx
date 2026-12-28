@@ -114,7 +114,7 @@ function CallButtons(props: Pick<Props, "view" | "layout"> & Shown) {
 function ScreenshotTip({ keys }: { keys: string }) {
   return (
     <>
-      Add a screenshot to the chat box
+      Preview the front window or screen. Press Enter to send.
       <span className="block text-xs text-muted-foreground">
         {keys} also answers it
       </span>

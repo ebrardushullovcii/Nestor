@@ -11,7 +11,6 @@ import { InterviewBrief, PrepArea } from "../prep/job-brief";
 import { LinkCall } from "../prep/link-call";
 import { UsedInCall } from "../prep/used-in-call";
 import { UsedLine } from "../prep/used-line";
-import { answerRoute } from "../models/answer-route";
 import { SentApplication } from "../prep/sent-application";
 import { LiveCallView } from "./live-call-view";
 import { RoundHeader } from "../setup/round-header";
@@ -160,7 +159,7 @@ function SessionPrep({
           <InterviewBrief
             brief={brief}
             context={context}
-            ready={answerRoute(view.status, interview).ready}
+            ready={view.status.answer.ready}
             browse={browse}
             {...(own
               ? {

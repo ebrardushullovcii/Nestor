@@ -2,12 +2,13 @@ import {
   asksBefore,
   beginsRequest,
   leftOpen,
+  needsCompletion,
   soundsLikeRequest,
 } from "./phrase-end";
 import type { Intent, Utterance } from "./speech";
 
 const reference =
-  /\b(?:look at (?:this|(?:the|my) (?:screen|chart|code|diagram|slide|example))|on (?:the|my|your) screen|(?:this|that|(?:these|those)(?: (?:two|three|four|five|six|[2-6]))?|the following) (?:function|diagram|chart|slide|graph|snippet|query|screenshot|error|code|table|image|puzzle|task|exercise|files?|folders?|problem|challenge|test case)|(?:shown|visible) (?:here|above|below)|what (?:can|do) you see here|what[’']?s wrong (?:here|with this))\b/i;
+  /\b(?:look at (?:this|(?:the|my|your) (?:(?:shared )?screen|chart|code|diagram|slide|example))|(?:on|from) (?:the|my|your|this) (?:shared )?screen|(?:this|that|(?:these|those)(?: (?:two|three|four|five|six|[2-6]))?|the following) (?:function|diagram|chart|slide|graph|snippet|query|screenshot|error|code|table|image|puzzle|task|exercise|files?|folders?|problem|challenge|test case)|(?:shown|visible) (?:here|above|below)|what (?:can|do) you see here|what[’']?s wrong (?:here|with this))\b/i;
 const demand =
   /^(?:(?:and|also|but|so)\s+)?(?:assuming|assume|let[’']?s (?:say|assume)|given that|without |it (?:must|should|needs)|we (?:need|want)|one (?:more|other) (?:requirement|constraint)|specifically|for example|i mean|in other words)\b/i;
 /** Behind an answer, "That makes sense." and "We have ten minutes left." ask for nothing. */
@@ -17,7 +18,7 @@ const relative =
 const fragment =
   /^(?:from|for|in|on|at|by|to|using|like|especially|including|when|if|(?!some|any|every|noth)\w+ing (?:with|on|in|at|for|to|a|an|the|your|it))\b(?:[ ][\w\u2019'-]+){1,5}[.\s]*$/i;
 const reaction =
-  "(?:thanks|thank you|nice|okay|ok|alright|all right|right|yes|yeah|no|good|great|excellent|cool|perfect|exactly|interesting|i see|got it|sounds good|sure|hello|hi|mm[ -]?hmm|take your time|no rush|no worries)\\b";
+  "(?:thanks|thank you|nice|okay|ok|alright|all right|right|yes|yeah|no|good|great|excellent|cool|perfect|exactly|interesting|i see|got it|sounds good|that makes sense|sure|hello|hi|mm[ -]?hmm|take your time|no rush|no worries)\\b";
 const filler = new RegExp(`^(?:${reaction}[.!, ]*)+$`, "i");
 const opening = new RegExp(`^(?:${reaction}[, ]*)+[.!]+ `, "i");
 
@@ -38,6 +39,18 @@ const invitation =
  * it was wrong about 3.
  */
 export const invites = (text: string) => invitation.test(text);
+
+/** A correction may change the task. Draft it alongside the Background check,
+ * which still decides whether the words actually belong together. */
+const correction =
+  /^(?:(?:sorry|actually|no|rather)[, ]+)*(?:i (?:mean|meant)|let me rephrase|make that)\b/i;
+export const isCorrection = (text: string) => correction.test(text);
+export const possibleExtension = (text: string) =>
+  (isCorrection(text) ||
+    /^(?:for|with|using|including|especially|given|assuming|without)\s/i.test(
+      text,
+    )) &&
+  !leftOpen(text);
 
 export const isSmallTalk = (text: string) => filler.test(text.trim());
 /** What comes behind "Okay, great." */
@@ -146,8 +159,8 @@ export function fallbackIntent(
 }
 
 /**
- * Plainly a request, so nothing has to confirm it first. "Let's say a customer
- * calls" can be for the question before it or for the next one.
+ * Whether the local decision is clear enough to skip the Background check.
+ * "Let's say a customer calls" could introduce a new task or constrain the last one.
  */
 export function plainRequest(
   { kind }: Intent,
@@ -157,8 +170,16 @@ export function plainRequest(
   // Its beginning was asked already, and only a check can tell a remark behind that.
   if (rest?.asked) return isSmallTalk(text) || !remarks(text);
   if (unclear || mixed) return false;
+  // Only an entire acknowledgment can skip the check. A request after
+  // “Yeah, but …” still goes through the normal question path.
+  if (kind === "ignore") return isSmallTalk(text);
+  // A previous example in the call can make an unfinished request sound
+  // answerable to the model. Wait for the speaker to supply the event.
+  if (kind === "wait") return needsCompletion(text) || asksBefore(text);
   if (kind === "continue") return open && !setupLead.test(text.trim());
-  return kind === "new" || (kind === "wait" && asksBefore(text));
+  // A reported question may only be background. Let the check decide
+  // whether the interviewer also asked the person to do something.
+  return beginsRequest(text) || !/\b(?:asked|asks)\b/i.test(text);
 }
 
 export function closingInvitation(text: string) {

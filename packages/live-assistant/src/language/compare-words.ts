@@ -1,4 +1,5 @@
 import type { LiveTurn } from "@nestor/contracts";
+import type { Question } from "./speech";
 import { isNumber, lettersOf, type Spoken, spokenWords } from "./spoken-words";
 
 /**
@@ -32,6 +33,12 @@ export function hasQuestion(text: string, question: string) {
     return have === wanted && (!finished || !!all[at - 1]?.ends);
   });
 }
+
+/** Re-reading a term can change the words of an unseen draft. It is still
+ * the same question, so releasing its original answer would publish twice. */
+export const includesQuestion = (next: Question, prior: Question) =>
+  (next.revises !== undefined && next.revises === prior.utteranceId) ||
+  hasQuestion(next.text, prior.text);
 
 /** Every number counts alike here: one that was heard wrong still has its place. */
 const NUMBER = "0";

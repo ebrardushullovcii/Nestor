@@ -63,8 +63,8 @@ function FirstTime({ start }: { start: () => void }) {
           <h2>Get help during your calls</h2>
         </EmptyTitle>
         <EmptyDescription>
-          Nestor listens, spots their questions and suggests answers. Interviews
-          you add in Job Finder show up here.
+          Choose New call to practice by typing or get answers during a meeting.
+          Interviews you add in Job Finder show up here.
         </EmptyDescription>
       </EmptyHeader>
       <Button variant={needed ? "soft" : "primary"} onClick={start}>

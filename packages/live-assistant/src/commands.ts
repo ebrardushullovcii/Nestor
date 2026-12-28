@@ -171,17 +171,10 @@ export function callCommands(
   { services, session }: { services: LiveServices; session: SessionController },
   deps: LiveAssistantDeps,
 ) {
-  let connected = false;
   return {
     suggestionPicture: (input) =>
       flow.changePicture(LiveSuggestionPictureInputSchema.parse(input)),
-    meetingChanged: () => {
-      flow.sourceChanged();
-      const before = connected;
-      connected = !!services.meeting?.selected();
-      // A question about a meeting that was closed isn't asked again with its picture.
-      if (before && !connected) answers.retry.clear();
-    },
+    meetingChanged: meetingUpdates(services, { answers, flow }),
     receiveAudio(chunk) {
       sound.hear(chunk);
       audio.receive(chunk);
@@ -241,4 +234,21 @@ export function callCommands(
       },
     }),
   } satisfies Partial<CallCommands>;
+}
+
+/** Discard unsent pictures even when one connected window directly replaces another. */
+function meetingUpdates(
+  { meeting }: LiveServices,
+  { answers, flow }: Pick<ReturnType<typeof callPipelines>, "answers" | "flow">,
+) {
+  let connection: number | undefined;
+  return () => {
+    const before = connection;
+    connection = meeting?.selected() ? (meeting.connection ?? 0) : undefined;
+    if (before !== undefined && connection !== before) {
+      answers.retry.clear();
+      flow.picturesOff();
+    }
+    flow.sourceChanged();
+  };
 }

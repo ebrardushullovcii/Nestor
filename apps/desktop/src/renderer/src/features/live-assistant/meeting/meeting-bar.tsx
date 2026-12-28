@@ -20,7 +20,7 @@ import { WindowList } from "./window-list";
 /** One plain line: whether Nestor can see the meeting, and what is on it. */
 export function meetingStatus(meeting: LiveMeetingState, pictures: boolean) {
   if (meeting.checking) return "Checking " + meeting.title + "…";
-  if (!pictures) return meeting.title + " · Pictures are off in settings";
+  if (!pictures) return meeting.title + " · Automatic screenshots off";
   if (meeting.loading) return meeting.title + " · Their screen is loading";
   if (meeting.sharing) return meeting.title + " · Shared screen";
   const source =
@@ -61,7 +61,7 @@ function Connected(props: {
           )}
           <HintTip content={status}>
             <span className="truncate">
-              {answerable ? "Shared screen" : status}
+              {answerable ? "Shared screen · " + meeting.title : status}
             </span>
           </HintTip>
         </p>
@@ -123,12 +123,18 @@ function offerOf(
  * The reason that is `told` in the notice above isn't said again.
  */
 export function MeetingBar({ told }: { told: string | undefined }) {
-  const meeting = useLiveValue((view) => view.meeting);
+  const meeting = useLiveValue((view) =>
+    view.settings.questions.screenQuestions ? view.meeting : null,
+  );
   const options = useLiveValue((view) => view.meetingOptions);
   const paused = useLiveValue((view) => view.session?.status !== "active");
+  const pictures = useLiveValue(
+    (view) => view.settings.questions.screenQuestions,
+  );
   if (options?.connecting) return <Connecting />;
   // A meeting that can't be seen says why itself, and leaves room for another that is open.
-  const open = options && !paused && (!meeting?.blocked || options.offer);
+  const open =
+    pictures && options && !paused && (!meeting?.blocked || options.offer);
   return (
     <>
       {meeting ? <Connected meeting={meeting} told={told} /> : null}
@@ -217,7 +223,7 @@ function Offer(props: {
   const question =
     props.problem?.fix === "choose-source"
       ? "Which meeting is yours?"
-      : `Allow pictures of ${another ? "another" : "this"} ${title} call for screen questions sent to your AI?`;
+      : `Let your AI see ${another ? "another" : "this"} ${title} call for screen questions?`;
   return (
     <Notice
       weight={problem ? "warning" : "quiet"}

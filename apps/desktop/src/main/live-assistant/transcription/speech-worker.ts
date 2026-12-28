@@ -5,7 +5,12 @@ import {
   LiveSpeechWorkerInputSchema,
   LiveSpeechWorkerOptionsSchema,
 } from "@nestor/contracts";
-import { phraseEndMs } from "@nestor/live-assistant";
+import {
+  alternateReading,
+  phraseEndMs,
+  isCorrection,
+  reviseTerm,
+} from "@nestor/live-assistant";
 import { createParakeetDecoder } from "@nestor/os-integration";
 
 // The Parakeet binding owns process-wide native callbacks, so each call gets
@@ -14,7 +19,14 @@ type Packet = Extract<LiveSpeechWorkerInput, { speaker: LiveSpeaker }>;
 const { folder } = LiveSpeechWorkerOptionsSchema.parse({
   folder: process.argv[2]!,
 });
-const parakeet = createParakeetDecoder({ folder, endAfterMs: phraseEndMs });
+let vocabulary: string[] = [];
+const parakeet = createParakeetDecoder({
+  folder,
+  endAfterMs: phraseEndMs,
+  vocabulary: () => vocabulary,
+  isCorrection,
+  revise: reviseTerm,
+});
 // Told on the first sound, not the first words: silence would count as read, so
 // the app would think that this works and start one process after another.
 const loading = parakeet.warm().then(
@@ -26,8 +38,8 @@ const create = parakeet.create;
 function publishToHost(message: LiveSpeechWorkerOutput) {
   process.parentPort.postMessage(message);
 }
-function speakerStream() {
-  const decoder = create();
+function speakerStream(speaker: LiveSpeaker) {
+  const decoder = create(speaker === "them");
   let last: Packet | undefined;
   let start: string | undefined;
   function publish(result: Awaited<ReturnType<typeof decoder.push>>) {
@@ -44,10 +56,13 @@ function speakerStream() {
             ).toISOString(),
       endOfUtterance: result.final,
     };
-    const { confidence, phase } = result;
+    const { confidence, phase, streamed } = result;
+    const alternateTerm = streamed && alternateReading(result.text, streamed);
     publishToHost({
       chunk,
       text: result.text,
+      ...(alternateTerm ? { alternateTerm } : {}),
+      ...(result.revision ? { revision: result.revision } : {}),
       ...(confidence === undefined ? {} : { confidence }),
       ...(phase ? { phase } : {}),
     });
@@ -55,7 +70,9 @@ function speakerStream() {
   }
   return {
     async write(chunk: Packet) {
-      last = chunk;
+      const { vocabulary: terms, ...packet } = chunk;
+      if (terms) vocabulary = terms;
+      last = packet;
       const pcm = new Int16Array(
         chunk.bytes.buffer,
         chunk.bytes.byteOffset,
@@ -110,7 +127,9 @@ async function processAudio(chunk: Packet | "end-microphone" | null) {
       publishToHost("ready");
     } else if (chunk) {
       if (failed) throw failed.reason;
-      await (speakers[chunk.speaker] ??= speakerStream()).write(chunk);
+      await (speakers[chunk.speaker] ??= speakerStream(chunk.speaker)).write(
+        chunk,
+      );
       publishToHost("ready");
     } else {
       await speakers.me?.finish();

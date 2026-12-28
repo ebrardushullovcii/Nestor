@@ -36,6 +36,8 @@ type DraftFile = { id: number; read: LiveFile };
 export type Attached = DraftImage | DraftFile;
 export const isImage = (one: Attached): one is DraftImage => "input" in one;
 export const isFile = (one: Attached): one is DraftFile => "read" in one;
+const hasDisplay = (attached: readonly Attached[]) =>
+  attached.some((one) => isImage(one) && one.input.wholeDisplay);
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
@@ -143,6 +145,8 @@ export function useAttachments() {
 /** In words: "2 pictures", "1 file", "3 attachments". */
 function countOf(attached: readonly Attached[]) {
   const { length } = attached;
+  if (hasDisplay(attached))
+    return length === 1 ? "Full display" : `Full display + ${length - 1}`;
   const kind = attached.every(isImage)
     ? "picture"
     : attached.every(isFile)
@@ -155,7 +159,10 @@ export function AttachedRow(props: {
   attached: readonly Attached[];
   onRemove: (id: number) => void;
 }) {
-  if (props.attached.length === 0) return null;
+  const [first] = props.attached;
+  if (!first) return null;
+  const single =
+    props.attached.length === 1 && isImage(first) ? first.input : null;
   return (
     <AttachmentGroup
       role="list"
@@ -185,6 +192,15 @@ export function AttachedRow(props: {
           <FileChip key={one.id} file={one.read} remove={remove} />
         );
       })}
+      {hasDisplay(props.attached) ? (
+        <span className="text-xs text-foreground-soft">Full display</span>
+      ) : single ? (
+        <HintTip content={single.name}>
+          <span className="max-w-36 truncate text-xs text-foreground-soft">
+            {single.name}
+          </span>
+        </HintTip>
+      ) : null}
     </AttachmentGroup>
   );
 }

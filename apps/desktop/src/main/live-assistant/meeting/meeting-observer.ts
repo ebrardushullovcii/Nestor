@@ -20,8 +20,6 @@ export interface MeetingListeners {
   emit(event: LiveAssistantEvent): void;
   /** Another meeting, lost, or in sight again. */
   changed(): void;
-  /** The person connected a meeting, which is the choice to use its pictures. */
-  allowPictures(): void;
 }
 
 export function signalSettings({ questions, capture }: LiveAssistantSettings) {

@@ -81,6 +81,7 @@ export function preparing(deps: PrepareDeps) {
       const mayDecline = declining(question);
       const may = { mayLook, mayDecline };
       started = answers.draft(withPictures({ ...ask, ...may }, found));
+      if (visual) coming.changed();
       return started;
     }
     const run = start().catch(() => null);

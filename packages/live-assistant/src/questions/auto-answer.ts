@@ -1,4 +1,4 @@
-import type { LiveTurn } from "@nestor/contracts";
+import type { LiveComingAnswer, LiveTurn } from "@nestor/contracts";
 import type { AnswerPipeline } from "../answers/answer-pipeline";
 import type { AnswerRun } from "../answers/answer-run";
 import {
@@ -7,13 +7,11 @@ import {
   type PrepareDeps,
   preparing,
 } from "../answers/prepared-answer";
-import { hasQuestion } from "../language/compare-words";
+import { includesQuestion } from "../language/compare-words";
 import type { Question } from "../language/speech";
 import type { LiveServices } from "../ports";
 import type { Verdict } from "../prompt/answer-verdict";
 
-/** They went on talking: an answer waits this long to see if it still fits. */
-const HOLD_MS = 4000;
 /** From their pause on, however fast the AI is: many go on after a second. */
 const SURE_MS = 1100;
 /** Unfinished words that nothing followed are answered as they are. */
@@ -21,8 +19,6 @@ const UNFINISHED_MS = 2500;
 
 interface Held extends Prepared {
   readonly since: number;
-  /** Asked for before the check said that it is a question. */
-  readonly unsure?: boolean;
   known?: Verdict;
 }
 
@@ -43,17 +39,28 @@ interface Options extends Omit<PrepareDeps, "services"> {
   readonly skipped: (question: Question) => void;
 }
 
-/** Milliseconds until this verdict may be acted on. */
-function remaining(item: Held, now: number, talking: number) {
-  const { since, known, askedAt, unsure } = item;
-  const heard = now - Math.max(since, talking);
-  if (talking && heard < HOLD_MS) return HOLD_MS - heard;
+/** Count silence from the first pause. Classification and generation overlap
+ * that pause, so neither adds a second silence period when it finishes. */
+function remaining({ since, known, askedAt, question }: Held, now: number) {
   if (known === "wait") return since + UNFINISHED_MS - now;
-  // Asked for beside the check, the answer can be there while they only pause
-  // in the middle. The silence counts from the check, or is twice as long in all.
-  return unsure
-    ? Math.min(since, askedAt + SURE_MS) + SURE_MS - now
-    : askedAt + SURE_MS - now;
+  // Final captions include silence already measured by the speech worker.
+  // Leave room for a one-second hesitation plus voice detection and a packet.
+  const said = Date.parse(question.saidAt ?? "");
+  const deadline = askedAt + SURE_MS;
+  return (
+    (Number.isFinite(said) ? Math.min(deadline, said + 1250) : deadline) - now
+  );
+}
+
+function waitingFor(
+  item: Held | Early | undefined,
+  id: string,
+  speaking: boolean,
+): LiveComingAnswer["waitingFor"] {
+  if (item?.id !== id) return;
+  if (speaking) return "speech";
+  if (!item.asked()) return "picture";
+  return "known" in item && item.known ? "pause" : "ai";
 }
 
 /** The one reply that is written but not on screen yet. */
@@ -64,8 +71,9 @@ function heldAnswer(
 ) {
   let held: Held | undefined;
   const others = answersOnTheirWay(on);
-  /** When they started, or 0 while they are quiet. */
-  let talking = 0;
+  // The speech queue stays busy through the check on the newest words.
+  // A long continuation must never publish the older, incomplete draft.
+  let busy = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function release() {
@@ -74,14 +82,14 @@ function heldAnswer(
     item?.drop();
     return item;
   }
-  function hold(next: Prepared & Pick<Held, "unsure">) {
+  function hold(next: Prepared) {
     if (others.grew(next.question)) return next.drop();
     const item: Held = { ...next, since: services.clock() };
     const before = held;
     held = item;
     item.appear();
     // A question of its own leaves the one before to its own answer.
-    if (before && !hasQuestion(next.question.text, before.question.text))
+    if (before && !includesQuestion(next.question, before.question))
       others.leave(before);
     else before?.drop();
     void next.verdict.then((verdict) => {
@@ -98,27 +106,26 @@ function heldAnswer(
     if (item) to(item.question);
   }
   const toCard = () => leave(on.toCard);
+  async function show(item: Held) {
+    const run = await item.run;
+    if (busy || held !== item || !run) return;
+    held = undefined;
+    others.onScreen(item, run);
+  }
   function advance() {
     clearTimeout(timer);
     const item = held;
-    if (!item?.known) return;
+    if (busy || !item?.known) return;
     const { id, question, known: verdict } = item;
-    const again =
-      verdict === "wait" || (verdict === "look" && !question.visual);
-    if (again && !on.automatic()) return toCard();
-    if (verdict === "look" && !question.visual)
-      return hold(prepare({ ...question, visual: true }, { id }));
-    const ms = remaining(item, services.clock(), talking);
-    if (ms > 0) timer = setTimeout(advance, ms + 20);
+    const look = verdict === "look" && !question.visual;
+    if ((verdict === "wait" || look) && !on.automatic()) return toCard();
+    if (look) return hold(prepare({ ...question, visual: true }, { id }));
+    const ms = remaining(item, services.clock());
+    if (ms > 0) timer = setTimeout(advance, ms);
     else if (verdict === "ignore") leave(on.skipped);
     else if (verdict === "wait")
       hold(prepare(question, { id, trigger: "suggestion" }));
-    else
-      void item.run.then((run) => {
-        if (held !== item || !run) return;
-        held = undefined;
-        others.onScreen(item, run);
-      });
+    else void show(item);
   }
   return {
     current: () => held,
@@ -130,7 +137,7 @@ function heldAnswer(
     toCard,
     release,
     talking: (active: boolean) => {
-      talking = active ? talking || services.clock() : 0;
+      busy = active;
       if (!active) advance();
     },
     others,
@@ -143,6 +150,10 @@ function heldAnswer(
   };
 }
 
+/** Joined to such a question, it adds to nothing. */
+const whole = (question: Question, before: Prepared | undefined) =>
+  before ? { ...question, update: before.question.update } : question;
+
 /**
  * Automatic answers. The question goes to the model as soon as they pause and
  * its reply stays hidden until it is clear that they are done, so the wait is
@@ -152,16 +163,11 @@ function heldAnswer(
 export function autoAnswer(services: LiveServices, options: Options) {
   const prepare = preparing({ ...options, services });
   let early: Early | undefined;
-  const { current, others, hold, giveUp, toCard, release, talking, now } =
-    heldAnswer(services, prepare, options);
+  const pending = heldAnswer(services, prepare, options);
+  const { current, others, hold, release } = pending;
   /** The question it goes on with, while nobody has seen an answer to that. */
-  function heldFor({ text }: Question) {
-    const held = current();
-    return held && hasQuestion(text, held.question.text) ? held : undefined;
-  }
-  /** Joined to such a question, it adds to nothing. */
-  const whole = (question: Question, before: Prepared | undefined) =>
-    before ? { ...question, update: before.question.update } : question;
+  const heldFor = (question: Question, held = current()) =>
+    held && includesQuestion(question, held.question) ? held : undefined;
   /** What they see as one question stays one while it grows. */
   function ask(question: Question) {
     const before = heldFor(question);
@@ -179,6 +185,8 @@ export function autoAnswer(services: LiveServices, options: Options) {
     release();
   };
   return {
+    waitingFor: (id: string, speaking: boolean) =>
+      waitingFor(early?.id === id ? early : current(), id, speaking),
     /** Not shown yet, so whatever follows can still join it. */
     waiting: () => current()?.question,
     /** The same, or one that waits only for its first words. */
@@ -208,7 +216,10 @@ export function autoAnswer(services: LiveServices, options: Options) {
         !!ready.question.seen === !!question.seen &&
         // An answer that came on screen meanwhile keeps its place.
         ready.joins === heldFor(question)?.id;
-      if (ready && same) return hold(ready);
+      // The draft started at a provisional pause. Only the final read knows
+      // how much silence followed the last word.
+      if (ready && same)
+        return hold({ ...ready, question: whole(question, heldFor(question)) });
       ready?.drop();
       hold(ask(question));
     },
@@ -222,11 +233,11 @@ export function autoAnswer(services: LiveServices, options: Options) {
       };
     },
     dropEarly,
-    talking,
+    talking: pending.talking,
     wentOut: others.wentOut,
     pressed: others.pressed,
-    now,
-    giveUp,
+    now: pending.now,
+    giveUp: pending.giveUp,
     clear,
     /** It goes out some other way. One they asked since is still on its way. */
     taken: (question: Question) => {
@@ -237,7 +248,7 @@ export function autoAnswer(services: LiveServices, options: Options) {
     halt(stopped: (one: Prepared) => boolean) {
       if (early && stopped(early)) dropEarly();
       const held = current();
-      if (held && stopped(held)) toCard();
+      if (held && stopped(held)) pending.toCard();
       others.stopped(stopped).forEach(options.toCard);
     },
     /** Also the one the person asked for. */
@@ -373,8 +384,7 @@ function answersOnTheirWay(
      */
     grew: (next: Question) =>
       going.stop(
-        ({ item, pressed }) =>
-          pressed && hasQuestion(next.text, item.question.text),
+        ({ item, pressed }) => pressed && includesQuestion(next, item.question),
         () => ({ question: next }),
       ).length > 0,
     /** They asked something else, so nothing is added to it any more. */
@@ -392,8 +402,8 @@ function answersOnTheirWay(
       return last.outcome;
     },
     /** It goes out some other way, and no answer comes for its beginning. */
-    wentOut: ({ text }: Question) =>
-      void going.stop(({ item }) => hasQuestion(text, item.question.text)),
+    wentOut: (question: Question) =>
+      void going.stop(({ item }) => includesQuestion(question, item.question)),
     /** Nothing answers by itself now. */
     giveUp() {
       going.stop((one) => !one.pressed).forEach(on.toCard);

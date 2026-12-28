@@ -181,6 +181,9 @@ export function useExtension() {
   return { status, setStatus, attempt, problem };
 }
 
+const PAIRING_NOTE =
+  "Pairing lets Job Finder switch to this browser if needed. To opt out, choose Job Finder → Settings → App & device → Built-in browser only.";
+
 export function extensionState(status: CompanionStatus, forAudio = false) {
   const browser = status.pairedBrowsers.find(
     ({ id }) => id === status.pinnedBrowserId,
@@ -207,7 +210,11 @@ export function extensionState(status: CompanionStatus, forAudio = false) {
     };
   return {
     label: "Not set up",
-    hint: "Optional. Hear just one Chrome or Edge tab and see the meeting behind other tabs. Set up once per browser profile. Job Finder can use this browser too, unless you opt out in its settings.",
+    hint:
+      (forAudio
+        ? "To skip the extension, select All apps or your meeting app under Call source. "
+        : "Optional for Chrome and Edge. Isolate one tab’s audio and capture it behind other tabs. ") +
+      PAIRING_NOTE,
     action: "Set it up",
   };
 }

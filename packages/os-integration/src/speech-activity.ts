@@ -4,6 +4,12 @@ import { sharedModel } from "./transcribe-runtime";
 
 export interface SpeechOptions {
   folder: string;
+  vocabulary?: () => readonly string[];
+  isCorrection?: (text: string) => boolean;
+  revise?: (
+    words: { before: string; correction: string; joined: string },
+    vocabulary: readonly string[],
+  ) => string | undefined;
   /** How long a silence ends the phrase, from what was said so far. */
   endAfterMs: (text: string) => number;
 }

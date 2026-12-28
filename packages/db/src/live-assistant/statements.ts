@@ -8,6 +8,12 @@ export const SESSION_SELECT = `SELECT s.*,
 export function prepareStatements(database: DatabaseSync) {
   const sql = (query: string) => database.prepare(query);
   return {
+    rememberSpeechTerm: sql(
+      "INSERT OR REPLACE INTO speech_terms (turn_id, term) VALUES (?, ?)",
+    ),
+    recentSpeechTerms: sql(
+      "SELECT term FROM speech_terms ORDER BY rowid DESC LIMIT 32",
+    ),
     readSettings: sql("SELECT value FROM settings WHERE id = 1"),
     writeSettings: sql(
       "INSERT INTO settings (id, value) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET value = excluded.value",

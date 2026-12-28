@@ -21,19 +21,22 @@ const CLEAR_SPEECH = 0.9;
 
 function readCaption(
   chunk: LiveAudioChunkInput,
-  { text, confidence = 1 }: Heard,
+  { text, confidence = 1, revision, alternateTerm }: Heard,
   engine: { label: string; now: number },
 ) {
   return {
     ...(confidence < CLEAR_SPEECH ? { unclear: true } : {}),
     chunk,
     text: cleanTranscript(text),
+    alternateTerm,
+    ...(revision ? { revision } : {}),
     engine: engine.label,
     engineMs: Math.max(0, engine.now - Date.parse(chunk.endedAt)),
   };
 }
 
 interface CaptionEvents {
+  readonly vocabulary: () => string[];
   readonly append: (result: TranscribedChunk) => void;
   /** Their phrase so far, read again during a short pause. */
   readonly settled: (result: TranscribedChunk) => void;
@@ -84,8 +87,9 @@ export function createLiveCaptions(
         now: services.clock(),
       });
       if (!final) return settled(result);
-      if (them) speaking(false);
+      // Queue the final words before releasing any answer held during speech.
       append(result);
+      if (them) speaking(false);
     },
   });
   return {
@@ -108,7 +112,10 @@ interface Connection {
     heard: Heard,
     engine: StreamingEngine,
   ) => void;
-  readonly events: Pick<CaptionEvents, "delay" | "missing" | "unread">;
+  readonly events: Pick<
+    CaptionEvents,
+    "vocabulary" | "delay" | "missing" | "unread"
+  >;
 }
 
 function captionConnection(
@@ -207,6 +214,8 @@ function cleanTranscript(text: string): string | null {
 
 /** A final caption for one stretch of speech, ready to store and group. */
 export interface TranscribedChunk {
+  readonly alternateTerm?: string | undefined;
+  readonly revision?: Heard["revision"];
   /** The recognizer was unsure of its own words, as with another language. */
   readonly unclear?: boolean;
   readonly chunk: LiveAudioChunkInput;

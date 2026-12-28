@@ -8,6 +8,7 @@ import {
 } from "@nestor/contracts";
 import type { LiveCv, LiveRoutes, LiveServices, ResolveJob } from "../ports";
 import { sendsOwnSpeech } from "../settings/speech-consent";
+import { speechVocabulary } from "../transcription/technical-terms";
 import { CallCompaction } from "./call-compaction";
 import {
   type Material,
@@ -62,6 +63,8 @@ const counts = (material: Material) => ({
 
 /** The job of the call and the CV that goes with it. */
 function callSources(services: LiveServices) {
+  const vocabulary = speechVocabulary();
+  let notes = "";
   let from: SourceOf | undefined;
   let linked = false;
   let cv: LiveCv | null = null;
@@ -69,7 +72,29 @@ function callSources(services: LiveServices) {
   /** Read when it is chosen, not for each answer. One added since is found. */
   const readCv = () => (cv = services.readCv(jobId()));
   return {
-    use(sessionId: string, job: Job) {
+    vocabulary,
+    clear() {
+      vocabulary.clear();
+      notes = "";
+      cv = null;
+      from = undefined;
+      linked = false;
+    },
+    select(chosen: LiveSources) {
+      if (!from) return;
+      const material = readMaterial(services, from, { ...chosen, cv });
+      vocabulary.select([
+        notes,
+        material.posting,
+        ...material.prep.flatMap(({ question, answer }) => [question, answer]),
+        material.cv?.text ?? "",
+        ...material.projects.map((project) => JSON.stringify(project)),
+        ...material.examples.map((example) => example.body),
+        ...material.summaries.map((round) => round.summary),
+      ]);
+    },
+    use(sessionId: string, job: Job, context: string) {
+      notes = context;
       linked = !!job;
       from = {
         job: job?.job ?? services.store.prepChat.ofCall(sessionId),
@@ -84,6 +109,19 @@ function callSources(services: LiveServices) {
       if (sources.resume && !cv) readCv();
       return readMaterial(services, from, { ...sources, cv });
     },
+  };
+}
+
+/** Keep the local vocabulary and the saved review choices in sync. */
+function saveChoices(
+  services: LiveServices,
+  sources: ReturnType<typeof callSources>,
+  publish: (context: LiveAnswerContext) => void,
+) {
+  return (context: LiveAnswerContext) => {
+    sources.select(context);
+    services.store.sources.save(context.sessionId, context);
+    publish(context);
   };
 }
 
@@ -103,12 +141,9 @@ export function createAnswerContext(
     snapshot = context;
     services.emit({ type: "answer-context", context });
   }
-  /** The choices also stay with the call, for the review of the answers. */
-  function choose(context: LiveAnswerContext) {
-    services.store.sources.save(context.sessionId, context);
-    publish(context);
-  }
+  const choose = saveChoices(services, sources, publish);
   return {
+    vocabulary: sources.vocabulary,
     current: () => snapshot,
     get compaction() {
       return compaction;
@@ -117,6 +152,7 @@ export function createAnswerContext(
       compaction?.pause(true);
       compaction = undefined;
       snapshot = null;
+      sources.clear();
     },
     start(sessionId: string, input: Input, job?: Job) {
       interview = !!job || input.interview !== "general";
@@ -128,7 +164,8 @@ export function createAnswerContext(
             publish({ ...snapshot, compaction: status });
         },
       );
-      sources.use(sessionId, job);
+      sources.use(sessionId, job, input.context);
+      sources.vocabulary.restore(services.store.recentSpeechTerms());
       choose({
         sessionId,
         includeMySpeech: includeSpeech(),
@@ -147,7 +184,7 @@ export function createAnswerContext(
     link(session: LiveSession, job: Job, before: boolean) {
       if (!snapshot) return;
       interview = !!job || session.interview !== "general";
-      sources.use(session.id, job);
+      sources.use(session.id, job, session.context);
       choose({
         ...snapshot,
         ...LiveSourcesFor(snapshot, { before, now: !!job }),

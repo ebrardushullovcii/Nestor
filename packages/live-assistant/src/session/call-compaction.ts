@@ -95,10 +95,13 @@ export class CallCompaction {
       this.remoteOnly = remoteOnly;
       this.saved = empty(this.fromTurn);
     }
-    const { answer } = this.services.settings();
+    const { answer, developer } = this.services.settings();
     // Chat instructions and other task overrides do not affect the summary route.
+    const local = this.routes.status("compaction").answer.local;
     const routeKey = JSON.stringify(
-      LiveModelSettingsSchema.parse(answer.compaction ?? answer),
+      local
+        ? [local, local.tool === "proxy" ? developer.proxyUrl : null]
+        : LiveModelSettingsSchema.parse(answer.compaction ?? answer),
     );
     if (!changed && routeKey === this.routeKey && this.retryAfter !== Infinity)
       return;

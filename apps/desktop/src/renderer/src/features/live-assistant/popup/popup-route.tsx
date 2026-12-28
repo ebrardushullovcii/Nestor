@@ -29,7 +29,6 @@ import { usePopupView } from "./use-popup-view";
 import { activeShortcut, shortcutText } from "../shared/shortcut-labels";
 import { JobPanel } from "../prep/job-brief";
 import { LinkCall } from "../prep/link-call";
-import { answerRoute } from "../models/answer-route";
 import { useCloseWhileTyping } from "../shared/use-close-while-typing";
 
 type Layout = NonNullable<LiveAssistantState["toolbar"]>;
@@ -65,7 +64,7 @@ function StealthNote() {
         ...(type ? [shortcutText(type) + " to type"] : []),
         off
           ? shortcutText(off) + " to exit"
-          : "off in Nestor’s Settings › Popup",
+          : "off in Nestor’s Settings › Popup & shortcuts",
       ].join(" · ")}
     </p>
   );
@@ -189,9 +188,7 @@ function useWaiting() {
 function JobNotes(props: { session: LiveSession; close: () => void }) {
   const { session } = props;
   const brief = useLiveValue((view) => view.brief);
-  const ready = useLiveValue(
-    (view) => answerRoute(view.status, session.interview).ready,
-  );
+  const ready = useLiveValue((view) => view.status.answer.ready);
   const waiting = useWaiting();
   return (
     <section

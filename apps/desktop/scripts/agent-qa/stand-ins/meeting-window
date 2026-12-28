@@ -1,8 +1,26 @@
 #!/bin/sh
-# Made-up screen for test copies: one picture in front, no meeting windows.
+# One made-up front window. The call exercise can also select it and count meeting pictures.
+if [ -n "$NESTOR_TEST_MEETING_LOG" ]; then
+  case "$1" in
+    list)
+      echo '[{"id":42,"pid":7654321,"appName":"Zen","title":"Shared slides"}]'
+      exit 0 ;;
+    watch)
+      read -r target
+      while read -r sample; do echo '{"labels":[]}'; done
+      exit 0 ;;
+    capture)
+      echo capture >> "$NESTOR_TEST_MEETING_LOG"
+      cat "$(dirname "$0")/screen.jpg"
+      exit 0 ;;
+  esac
+fi
 case "$1" in
   list | passive) echo "[]" ;;
   looked-at)
+    if [ -n "$NESTOR_TEST_MEETING_LOG" ] && [ -f "$NESTOR_TEST_MEETING_LOG.display" ]; then
+      exit 3 # no front window
+    fi
     echo '{"app":"Stand-in"}'
     cat "$(dirname "$0")/screen.jpg"
     ;;

@@ -3,13 +3,12 @@ import type {
   LiveAssistantSettingsPatch,
   LiveAssistantStatus,
   LiveSettingsSection,
+  LiveInterview,
 } from "@nestor/contracts";
 import {
   ShieldCheck,
   AudioLines,
-  MessagesSquare,
   Brain,
-  Keyboard,
   PanelsTopLeft,
   Check,
   Settings2,
@@ -21,6 +20,10 @@ import {
   type SegmentedControlOption,
 } from "@renderer/components/ui/segmented-control";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { Disclosure } from "@renderer/components/ui/disclosure";
+import { providerRoute } from "../models/answer-route";
+import { OwnSpeech, StandingInstructions } from "./answer-style";
+import { SetupTests } from "./setup-tests";
 import { Permissions } from "./permissions";
 import { AnswerSettings } from "./answer-settings";
 import {
@@ -34,38 +37,81 @@ import { HotkeySettings } from "./hotkey-settings";
 import { CLEAR_KEY } from "./pressed-keys";
 import { PopupSettings } from "./popup-settings";
 import { ModelSettings } from "./model-settings";
-import { AutomationSettings } from "./automation-settings";
-import { SettingsSection, type SaveSettings } from "../shared/setting-fields";
+import { AutomationSettings, PictureSettings } from "./automation-settings";
+import { Button } from "@renderer/components/ui/button";
+import { pictureHint } from "../session/question-mode";
+import {
+  SettingRow,
+  SettingsSection,
+  type SaveSettings,
+} from "../shared/setting-fields";
 
 /** What Nestor needs first, then what people change most. */
 const sections = [
-  { value: "model", label: "AI model", Icon: Brain },
-  { value: "audio", label: "Audio", Icon: AudioLines },
-  { value: "permissions", label: "Permissions", Icon: ShieldCheck },
-  { value: "answers", label: "Answers", Icon: MessagesSquare },
-  { value: "popup", label: "Popup", Icon: PanelsTopLeft },
-  { value: "shortcuts", label: "Shortcuts", Icon: Keyboard },
-  { value: "automation", label: "Automation", Icon: Settings2 },
+  { value: "answers", label: "General", Icon: Settings2 },
+  { value: "audio", label: "Audio & access", Icon: AudioLines },
+  { value: "model", label: "AI", Icon: Brain },
+  { value: "popup", label: "Popup & shortcuts", Icon: PanelsTopLeft },
+  { value: "privacy", label: "Privacy & history", Icon: ShieldCheck },
 ] satisfies readonly {
   value: LiveSettingsSection;
   label: string;
   Icon: LucideIcon;
 }[];
-const groups = sections
-  .filter(
-    ({ value }) => value !== "permissions" || desktopPlatform() === "darwin",
-  )
-  .map(({ value, label, Icon }) => ({
-    value,
-    label: (
-      <>
-        <Icon />
-        {label}
-      </>
-    ),
-  }));
+// Older links still open the relevant controls within the combined page.
+function groupOf(section: LiveSettingsSection) {
+  switch (section) {
+    case "permissions":
+    case "tests":
+      return "audio";
+    case "automation":
+      return "answers";
+    case "shortcuts":
+      return "popup";
+    default:
+      return section;
+  }
+}
+const groups = sections.map(({ value, label, Icon }) => ({
+  value,
+  label: (
+    <>
+      <Icon />
+      {label}
+    </>
+  ),
+}));
+function ProviderSettings({ status }: { status: LiveAssistantStatus }) {
+  if (!providerRoute(status))
+    return (
+      <Disclosure size="block" summary="API keys · Optional">
+        <p className="py-3 text-sm text-foreground-soft">{PROVIDER_NOTE}</p>
+        <ProviderList />
+      </Disclosure>
+    );
+  return (
+    <SettingsSection
+      title={
+        status.answer.local
+          ? "AI companies"
+          : status.answer.ready
+            ? "Your AI"
+            : PROVIDER_QUESTION
+      }
+      detail={
+        status.answer.local
+          ? "For tasks set to Your provider. Your local connection handles live answers."
+          : PROVIDER_NOTE
+      }
+    >
+      <ProviderList />
+    </SettingsSection>
+  );
+}
+
 interface SettingsProps {
   active: boolean;
+  interview?: LiveInterview;
   settings: LiveAssistantSettings;
   status: LiveAssistantStatus;
   section: LiveSettingsSection;
@@ -77,61 +123,77 @@ function SettingsGroup({
   status,
   section,
   active,
+  interview = "general",
+  select,
   save,
 }: SettingsProps & { save: SaveSettings }) {
-  switch (section) {
-    case "permissions":
-      return <Permissions />;
+  const target = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (groupOf(section) !== section && section !== "tests")
+      target.current?.scrollIntoView({ block: "start" });
+  }, [section]);
+  const anchor = <div ref={target} />;
+  switch (groupOf(section)) {
     case "audio":
       return (
-        <CaptureSettings
-          active={active}
-          settings={settings}
-          status={status}
-          save={save}
-        />
+        <>
+          {!active ? (
+            <SetupTests
+              interview={interview}
+              settings={settings}
+              status={status}
+              expanded={section === "tests"}
+              select={select}
+            />
+          ) : null}
+          <CaptureSettings settings={settings} status={status} save={save} />
+          {anchor}
+          {desktopPlatform() === "darwin" ? <Permissions /> : null}
+        </>
       );
     case "answers":
-      return <AnswerSettings settings={settings} save={save} />;
-    case "automation":
-      return <AutomationSettings settings={settings} save={save} />;
+      return (
+        <>
+          <AnswerSettings settings={settings} save={save} />
+          {anchor}
+          <AutomationSettings settings={settings} save={save} />
+        </>
+      );
+    case "privacy":
+      return (
+        <PrivacySettings settings={settings} select={select} save={save} />
+      );
     case "model":
       return (
         <>
           {import.meta.env.DEV ? (
             <DeveloperSection status={status} save={save} />
           ) : null}
-          <SettingsSection
-            title={
-              status.answer.local
-                ? "AI companies"
-                : status.answer.ready
-                  ? "Your AI"
-                  : PROVIDER_QUESTION
-            }
-            detail={PROVIDER_NOTE}
-          >
-            <ProviderList />
-          </SettingsSection>
+          <ProviderSettings status={status} />
           <ModelSettings settings={settings} status={status} save={save} />
+          <SettingsSection title="Answer style">
+            <StandingInstructions settings={settings} save={save} />
+          </SettingsSection>
         </>
       );
-    case "shortcuts":
-      return (
-        <SettingsSection
-          title="Keyboard shortcuts"
-          detail={`They work during calls. Click one and press the new keys, or ${CLEAR_KEY} to turn it off.`}
-        >
-          <HotkeySettings
-            hotkeys={settings.hotkeys}
-            conflicts={status.hotkeyConflicts}
-            keyboardApps={status.keyboardApps}
-            onSave={(hotkeys) => save({ hotkeys })}
-          />
-        </SettingsSection>
-      );
     case "popup":
-      return <PopupSettings settings={settings} status={status} save={save} />;
+      return (
+        <>
+          <PopupSettings settings={settings} status={status} save={save} />
+          {anchor}
+          <SettingsSection
+            title="Keyboard shortcuts"
+            detail={`They work during calls. Click one and press the new keys, or ${CLEAR_KEY} to turn it off.`}
+          >
+            <HotkeySettings
+              hotkeys={settings.hotkeys}
+              conflicts={status.hotkeyConflicts}
+              keyboardApps={status.keyboardApps}
+              onSave={(hotkeys) => save({ hotkeys })}
+            />
+          </SettingsSection>
+        </>
+      );
   }
 }
 export function SettingsScreen(props: SettingsProps) {
@@ -167,7 +229,7 @@ export function SettingsScreen(props: SettingsProps) {
     <div className={LAYOUT}>
       <SettingsNavigation
         options={groups}
-        section={props.section}
+        section={groupOf(props.section)}
         select={props.select}
       />
       <div className="flex min-h-0 min-w-0 flex-col">
@@ -197,7 +259,7 @@ export function SettingsScreen(props: SettingsProps) {
 
 /* In the settings dialog: sections on the left, one column below 740px. */
 const LAYOUT =
-  "grid h-full grid-cols-[10.5rem_minmax(0,1fr)] max-[740px]:grid-cols-[minmax(0,1fr)] max-[740px]:grid-rows-[auto_minmax(0,1fr)] [&_.screen-scroll-area>[data-slot=card]]:rounded-none [&_.screen-scroll-area>[data-slot=card]]:border-0 [&_[data-slot=card-header]]:border-b-0 [&_[data-slot=card-header]]:pb-0 [&_[data-slot=card-description]]:text-(length:--text-small)";
+  "grid h-full grid-cols-[12.5rem_minmax(0,1fr)] max-[740px]:grid-cols-[minmax(0,1fr)] max-[740px]:grid-rows-[auto_minmax(0,1fr)] [&_.screen-scroll-area>[data-slot=card]]:rounded-none [&_.screen-scroll-area>[data-slot=card]]:border-0 [&_[data-slot=card-header]]:border-b-0 [&_[data-slot=card-header]]:pb-0 [&_[data-slot=card-description]]:text-(length:--text-small)";
 
 /** Sections run down the left of the Settings popup, and across it below 740px. */
 function SettingsNavigation<T extends string>(props: {
@@ -237,5 +299,36 @@ function SettingsNavigation<T extends string>(props: {
         segmentClassName="m-0 h-8.5 justify-start gap-2.5 rounded-(--radius-button) border-0 px-2.5 text-(length:--text-small) hover:bg-accent aria-pressed:bg-(--nav-active-surface) aria-pressed:font-semibold aria-pressed:text-primary aria-pressed:hover:bg-(--nav-active-surface) [&_svg]:size-4"
       />
     </nav>
+  );
+}
+
+function PrivacySettings({
+  settings,
+  select,
+  save,
+}: Pick<SettingsProps, "settings" | "select"> & { save: SaveSettings }) {
+  return (
+    <>
+      <SettingsSection
+        title="What your AI receives"
+        detail="Live answers use their words, your notes and the prep material you choose. In Ask first and Automatic, your AI can check unclear speech before you press Answer."
+      >
+        <OwnSpeech settings={settings} save={save} />
+        <SettingRow
+          label="Automatic screenshots"
+          hint={pictureHint(settings.questions)}
+        >
+          <Button variant="soft" size="sm" onClick={() => select("answers")}>
+            Change in General
+          </Button>
+        </SettingRow>
+      </SettingsSection>
+      <SettingsSection
+        title="Call history"
+        detail="Audio is transcribed on this computer and discarded. Transcripts stay here until you delete the call from its review."
+      >
+        <PictureSettings keep={settings.keepPictures} save={save} />
+      </SettingsSection>
+    </>
   );
 }

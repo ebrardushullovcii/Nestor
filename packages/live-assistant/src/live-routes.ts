@@ -48,8 +48,11 @@ function answerRoutes(
   settings: LiveAssistantSettings,
 ) {
   const { answer, developer } = settings;
-  const build = (model: LiveModelSettings, stage: LiveAnswerChoice["stage"]) =>
-    factories.answer({ model, stage, developer });
+  const build = (
+    model: LiveModelSettings,
+    stage: LiveAnswerChoice["stage"],
+    task?: LiveAnswerChoice["task"],
+  ) => factories.answer({ model, stage, developer, ...(task ? { task } : {}) });
   const chat = build(answer, "live");
   const afterCall =
     developer.afterCall === developer.live ? chat : build(answer, "afterCall");
@@ -57,11 +60,12 @@ function answerRoutes(
   const route = (task: Exclude<LiveModelTask, "chat">) => {
     const later = task === "summary";
     const selected = answer[task];
-    const result = selected
-      ? build(selected, later ? "afterCall" : "live")
-      : later
-        ? afterCall
-        : chat;
+    const result =
+      selected || developer[task]
+        ? build(selected ?? answer, later ? "afterCall" : "live", task)
+        : later
+          ? afterCall
+          : chat;
     if (result !== chat) overrides[task] = describe(result);
     return result;
   };
@@ -98,6 +102,7 @@ export function createLiveRoutes(
     status: (task = "chat") => ({
       transcription: describe(engine),
       answer: describe(answers.models[task]),
+      practice: describe(answers.models.practice),
       overrides: answers.overrides,
       ...(changedAt ? { aiChangedAt: changedAt } : {}),
     }),

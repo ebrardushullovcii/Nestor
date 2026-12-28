@@ -57,10 +57,6 @@ export function sameTab(target: MeetingTarget): ConnectedTab | undefined {
   return meeting ? { app: "Meet", meeting } : undefined;
 }
 
-/** Nothing says that these are two meetings. Not every address or title names its own. */
-export const maybeSame = (a: ConnectedTab, b: ConnectedTab) =>
-  a.app === b.app && (!a.meeting || !b.meeting || a.meeting === b.meeting);
-
 /**
  * A call in the app itself, so not the window around a browser tab, that doesn't
  * say which one it is. An app installed from a browser is still its tab.

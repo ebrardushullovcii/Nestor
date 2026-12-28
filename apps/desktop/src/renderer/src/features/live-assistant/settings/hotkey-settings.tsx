@@ -89,7 +89,7 @@ export function HotkeySettings({ keyboardApps, ...props }: Props) {
 }
 
 const HOW_TO_TEST =
-  "Press one within ten seconds. Its action doesn’t run. If another app reacts too, use a different one here.";
+  "Press a saved shortcut within ten seconds. Its action won’t run.";
 
 const inWords = (names: readonly string[]) =>
   names.length > 1
@@ -110,7 +110,9 @@ function keyboardAppsNote(apps: LiveAssistantStatus["keyboardApps"]) {
 }
 
 /** Two Mac apps can both register one shortcut, so only a real press tells. */
-function TestShortcuts(props: { apps: LiveAssistantStatus["keyboardApps"] }) {
+export function TestShortcuts(props: {
+  apps: LiveAssistantStatus["keyboardApps"];
+}) {
   const accessibility = useLiveValue((view) => view.access?.accessibility);
   const note = keyboardAppsNote(
     props.apps && accessibility === "granted"
@@ -119,6 +121,14 @@ function TestShortcuts(props: { apps: LiveAssistantStatus["keyboardApps"] }) {
   );
   const [waiting, setWaiting] = useState(false);
   const [result, setResult] = useState("");
+  useEffect(() => {
+    if (waiting)
+      return () => {
+        void window.nestor.liveAssistant
+          .cancelHotkeyTest()
+          .catch(() => undefined);
+      };
+  }, [waiting]);
   const test = async () => {
     setWaiting(true);
     setResult("");
@@ -127,7 +137,7 @@ function TestShortcuts(props: { apps: LiveAssistantStatus["keyboardApps"] }) {
       setResult(
         action
           ? "Nestor received “" + ACTION_LABEL[action] + "”."
-          : "Nothing reached Nestor. If you pressed a shortcut from this list, another app or the system may be taking it.",
+          : "Nothing reached Nestor. If you pressed a saved shortcut, another app or the system may be taking it.",
       );
     } catch {
       setResult("Couldn’t test shortcuts. Try again.");

@@ -55,11 +55,14 @@ export async function localCliModels(
 /** Only whether it is signed in. Its login is never read, and who it belongs to is dropped. */
 async function signedIn(cli: LocalCli) {
   if (cli.tool === "claude") {
-    const { out } = await readLocalCli(cli, ["auth", "status"]);
-    return !/"loggedIn":\s*false/u.test(out);
+    const { ok, out } = await readLocalCli(cli, ["auth", "status"]);
+    if (/"loggedIn":\s*false/u.test(out)) return false;
+    return ok && /"loggedIn":\s*true/u.test(out) ? true : null;
   }
-  const { out } = await readLocalCli(cli, ["login", "status"]);
-  return !/not logged in/iu.test(out);
+  // Codex reports success on stderr and signals it with the exit code.
+  const { ok, out } = await readLocalCli(cli, ["login", "status"]);
+  if (/not logged in/iu.test(out)) return false;
+  return ok ? true : null;
 }
 
 /** Its version, and whether a question would be answered. Asks none. */

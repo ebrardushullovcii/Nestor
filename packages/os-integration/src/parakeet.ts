@@ -5,6 +5,7 @@ import {
   speechDetector,
   type SpeechOptions,
 } from "./speech-activity";
+import { phraseReader, TAIL, type Read } from "./phrase-read";
 import { sharedModel } from "./transcribe-runtime";
 
 /** For the parts that run on the processor; 0 lets the library choose. */
@@ -17,6 +18,9 @@ export interface Heard {
   /** started: a voice, no words yet. settled: a pause, the phrase may go on. */
   phase?: "started" | "settled";
   durationMs?: number;
+  revision?: Read["revision"];
+  /** Same audio decoded by the stream before the whole-phrase read. */
+  streamed?: string;
 }
 
 // One model serves both voices, with a session for each: a second model would
@@ -28,11 +32,12 @@ export function createParakeetDecoder(options: SpeechOptions) {
   const acquire = async () =>
     idle.pop() ?? (await model.load()).createSession({ nThreads: THREADS });
   return {
-    create: () =>
+    create: (corrections = true) =>
       speaker(createSpeechActivity(detector.load), {
         acquire,
         release: (session) => idle.push(session),
-        endAfterMs: options.endAfterMs,
+        options,
+        corrections,
       }),
     /** Reads the models from disk now, so the first words do not wait for it. */
     async warm() {
@@ -51,32 +56,11 @@ export function createParakeetDecoder(options: SpeechOptions) {
   };
 }
 
-/** The decoder's own average certainty about the words it chose, 0 to 1. */
-function certainty(tokens: readonly { p: number }[]) {
-  if (!tokens.length) return;
-  return tokens.reduce((sum, { p }) => sum + p, 0) / tokens.length;
-}
-
-type Read = { text: string; confidence: number | undefined };
-
-/** The whole phrase read once with full context, more accurate than the stream. */
-async function readWhole(
-  session: Session,
-  audio: Float32Array,
-): Promise<Read | undefined> {
-  const result = await session.run(audio, {
-    // Same text as "none". Only token timestamps expose certainty.
-    timestamps: "token",
-  });
-  const text = result.text.trim();
-  if (result.truncated || result.aborted || !text) return;
-  return { text, confidence: certainty(result.tokens) };
-}
-
 interface SpeakerDeps {
   acquire: () => Promise<Session>;
   release: (session: Session) => void;
-  endAfterMs: SpeechOptions["endAfterMs"];
+  options: SpeechOptions;
+  corrections: boolean;
 }
 
 const RATE = 16;
@@ -90,9 +74,10 @@ const UNDRAFTED = 25_000 * RATE;
 const LEAD = 320 * RATE;
 
 /** Heard frames, pre-roll included, after which the first words are read. */
-const EARLY_READS = [24, 36];
-/** Silence after the sound. Without it a read can come back empty, or without its "?". */
-const TAIL = 320 * RATE;
+const EARLY_READS = [21, 36];
+// A slower first word may still be incomplete at 21 frames. In that case
+// keep the original 24-frame opportunity rather than wait for frame 36.
+const EMPTY_RETRY = 24;
 
 /** The first words, before the stream has any. The last one is still being said, so it waits. */
 async function readStart(session: Session, start: Float32Array) {
@@ -137,9 +122,11 @@ function phraseAudio() {
 // they go on: the runtime allows one of the two at a time.
 function speaker(
   activity: ReturnType<typeof createSpeechActivity>,
-  { acquire, release, endAfterMs }: SpeakerDeps,
+  { acquire, release, options, corrections }: SpeakerDeps,
 ) {
   const audio = phraseAudio();
+  const reader = phraseReader(options, corrections);
+  let behind = false;
   let session: Session | undefined;
   let stream: Stream | undefined;
   /** Text shown last, so an unchanged draft is not sent again. */
@@ -148,13 +135,14 @@ function speaker(
   let before = "";
   /** Read earlier and no longer in `audio`. */
   let kept = "";
-  let settled: Read | undefined;
+  let settled: (Read & { streamed?: string }) | undefined;
+  let sharedPause = false;
   /** Frames the stream gets once the early reads are done. */
   let opening: Float32Array[] = [];
   /** Heard too late for a draft: this phrase is only read at its pauses. */
   let undrafted = false;
 
-  async function read(current: Session): Promise<Read> {
+  async function read(current: Session): Promise<Read & { streamed?: string }> {
     const whole = audio.whole();
     opening = [];
     undrafted = false;
@@ -162,19 +150,28 @@ function speaker(
     const drafted = stream ? stream.text.full.trim() : "";
     stream?.reset();
     stream = undefined;
-    const result = whole && (await readWhole(current, whole));
-    return result
-      ? { ...result, text: joined(kept, result.text) }
-      : { text: joined(before, drafted), confidence: undefined };
+    const result = whole && (await reader.read(current, whole, behind));
+    const streamed = joined(before, drafted);
+    if (!result) return { text: streamed, confidence: undefined };
+    const text = joined(kept, result.text);
+    return corrections && drafted && text !== streamed
+      ? { ...result, text, streamed }
+      : { ...result, text };
   }
   async function readPause(current: Session) {
     settled = await read(current);
     before = previous = settled.text;
-    activity.endAfter(endAfterMs(settled.text));
+    const silence = options.endAfterMs(settled.text);
+    activity.endAfter(silence);
+    // A complete request can start work on the first whole-phrase read.
+    // Incomplete and ambiguous speech still waits for the longer pause.
+    sharedPause = silence <= 500;
+    const early = sharedPause ? settled : undefined;
     if (audio.long()) {
       kept = settled.text;
       audio.forget();
     }
+    return early;
   }
   function clear() {
     stream?.reset();
@@ -189,11 +186,14 @@ function speaker(
     if (!session) return;
     const result = settled ?? (await read(session));
     const durationMs = audio.durationMs();
+    reader.remember(kept ? undefined : audio.whole(0), result);
     clear();
     return { ...result, final: true, durationMs };
   }
   function shown(text: string): Heard | undefined {
-    if (!text || text === previous) return;
+    // The first streamed chunk can trail the early whole-audio read.
+    // Don't erase a suffix while it catches up. Pause reads always win.
+    if (!text || previous.startsWith(text)) return;
     previous = text;
     return { text, final: false };
   }
@@ -201,7 +201,9 @@ function speaker(
   async function begin(current: Session, frames: readonly Float32Array[]) {
     const had = opening.length;
     opening.push(...frames);
-    const due = EARLY_READS.some((at) => had < at && opening.length >= at);
+    const reached = (at: number) => had < at && opening.length >= at;
+    const due =
+      EARLY_READS.some(reached) || (!previous && reached(EMPTY_RETRY));
     const whole = due && audio.whole();
     return whole ? shown(await readStart(current, whole)) : undefined;
   }
@@ -249,13 +251,15 @@ function speaker(
       late = false,
     ): Promise<Heard | undefined> {
       const speech = await activity.hear(samples);
+      reader.advance(samples.length, !!speech);
       if (!speech) return;
+      behind = late;
       const { frames, phase, still } = speech;
       session ??= await acquire();
       if (settled && still) {
         for (const frame of frames) audio.add(frame);
         if (phase === "ended") return finish();
-        if (phase !== "settled") return;
+        if (phase !== "settled" || sharedPause) return;
         return {
           ...settled,
           final: false,
@@ -266,7 +270,16 @@ function speaker(
       settled = undefined;
       const result = await draft(session, frames, late);
       if (phase === "ended") return finish();
-      if (phase === "paused") return void (await readPause(session));
+      if (phase === "paused") {
+        const early = await readPause(session);
+        if (!early) return;
+        return {
+          ...early,
+          final: false,
+          phase: "settled",
+          durationMs: audio.durationMs(),
+        };
+      }
       return phase === "started" ? { text: "", final: false, phase } : result;
     },
     finish,

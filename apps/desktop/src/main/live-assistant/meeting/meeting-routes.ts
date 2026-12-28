@@ -8,12 +8,16 @@ import {
 } from "@nestor/contracts";
 import type { IpcMainInvokeEvent } from "electron";
 import type { LiveAssistantHost } from "../live-assistant-host";
-import { screenshotToChat } from "./screen-capture";
+import { captureWindow, screenshotToChat } from "./screen-capture";
 
 type Host = Pick<LiveAssistantHost, "access" | "core" | "meeting" | "popup">;
 
 /** Choosing the meeting and the pictures taken from it. */
 export const meetingRoutes = {
+  testScreenshot: ({ access }: Host) => {
+    access.asked();
+    return captureWindow(undefined);
+  },
   suggestionPicture: ({ core }: Host, input: unknown) =>
     core.suggestionPicture(LiveSuggestionPictureInputSchema.parse(input)),
   /** The detached strip has no chat box, so its picture goes to the popup's. */

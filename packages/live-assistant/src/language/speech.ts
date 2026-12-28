@@ -1,5 +1,7 @@
 /** Something they said, from start to pause. */
 export interface Utterance {
+  /** An alternate reading only for the question this corrects. */
+  readonly revision?: { before: string; revised: string };
   readonly utteranceId: string;
   readonly text: string;
   readonly startedAt?: string;
@@ -26,6 +28,8 @@ export type Intent = {
 };
 
 export interface Question extends Utterance {
+  /** The earlier utterance whose spelling changed on a joint read. */
+  revises?: string;
   visual: boolean;
   scope?: Intent["scope"];
   continued: boolean;

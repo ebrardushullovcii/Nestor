@@ -153,10 +153,12 @@ function modelBridge(
   call: <T>(channel: string, input?: unknown) => Promise<T>,
 ): Pick<
   DesktopLiveAssistantBridge,
+  | "testScreenshot"
   | "testModel"
   | "listModels"
   | "chooseLocalModel"
   | "testHotkeys"
+  | "cancelHotkeyTest"
   | "checkHotkeys"
   | "listProviders"
   | "connectProvider"
@@ -164,10 +166,12 @@ function modelBridge(
   | "openProviderKeyPage"
 > {
   return {
+    testScreenshot: () => call(CHANNEL.testScreenshot),
     testModel: (task) => call(CHANNEL.testModel, task),
     listModels: () => call(CHANNEL.listModels),
     chooseLocalModel: (input) => call(CHANNEL.chooseLocalModel, input),
     testHotkeys: () => call(CHANNEL.testHotkeys),
+    cancelHotkeyTest: () => call(CHANNEL.cancelHotkeyTest),
     checkHotkeys: () => call(CHANNEL.checkHotkeys),
     listProviders: () => call(CHANNEL.listProviders),
     connectProvider: (input) => call(CHANNEL.connectProvider, input),

@@ -72,7 +72,7 @@ function SummaryProgress(props: {
     updating: "Shortening in the background. You can keep asking.",
     ready: "The older part is shortened and ready.",
     failed: "Shortening failed. It tries again shortly.",
-    unavailable: "Set up an AI in Settings › AI model.",
+    unavailable: "Check the background model in Settings › AI.",
   };
   return (
     <div className="grid gap-1 border-t border-(--border) pt-3">
@@ -280,7 +280,7 @@ const HINTS = {
 
 const PROBLEMS = {
   failed: "Couldn’t shorten it. Try again.",
-  unavailable: "Set up an AI in Settings › AI model.",
+  unavailable: "Check the background model in Settings › AI.",
 };
 type Failure = keyof typeof PROBLEMS;
 

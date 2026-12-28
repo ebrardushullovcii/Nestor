@@ -1,4 +1,7 @@
-import { LIVE_QUESTION_LIMIT } from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
+import { pressed } from "../shared/pressed";
+import { standsAlone, useCardWords } from "../questions/current-question";
+import { LIVE_QUESTION_LIMIT, type LiveSuggestion } from "@nestor/contracts";
 import {
   useRef,
   type ClipboardEvent,
@@ -25,6 +28,8 @@ import {
 } from "./attachments";
 import { MeetingMessages } from "./meeting-messages";
 import { AnswerContext } from "./answer-context";
+import { useOpenSettings } from "../shared/open-settings";
+import { TextLink } from "@renderer/components/ui/text-link";
 import { canAnswer } from "../models/answer-route";
 import { useChatCommand, useLiveValue } from "../state/live-store";
 import { SendButton } from "./send-button";
@@ -63,7 +68,7 @@ function useQuestion() {
   const { failure, setFailure } = useFailure();
   const empty = reading || (!question.trim() && attached.length === 0);
   // What is missing stands above the answers; the words stay until it is there.
-  const ready = useLiveValue(canAnswer);
+  const ready = useLiveValue((view) => canAnswer(view, attached.some(isImage)));
 
   const run = (action: () => Promise<unknown>) => {
     setFailure("");
@@ -133,10 +138,9 @@ const ONE_LINE = "min-h-[calc(2rem*var(--reading-size,1))]";
 
 function placeholder(attached: readonly Attached[]) {
   if (!attached.length) return "Ask a question";
-  if (attached.length > 1) return "Ask about these";
-  return attached.every(isImage)
-    ? "Ask about the picture"
-    : "Ask about the file";
+  return attached.length === 1 && attached.every(isFile)
+    ? "Ask about the file"
+    : "Enter to send";
 }
 
 function DraftError({ message }: { message: string | null }) {
@@ -150,7 +154,88 @@ function DraftError({ message }: { message: string | null }) {
   ) : null;
 }
 
-export function AskBox() {
+function PictureModelNotice() {
+  const openSettings = useOpenSettings();
+  const needsVision = useLiveValue(
+    (view) =>
+      !canAnswer(view, true) &&
+      (canAnswer(view) || !!view.status.overrides?.vision),
+  );
+  if (!needsVision) return null;
+  return (
+    <p role="status" className="text-xs text-foreground-soft">
+      Picture attached.{" "}
+      <TextLink onClick={() => openSettings("model")}>
+        Choose a screenshot model
+      </TextLink>{" "}
+      to send it.
+    </p>
+  );
+}
+
+type Draft = ReturnType<typeof useQuestion>;
+type DraftProps = { card: LiveSuggestion | undefined; draft: Draft };
+
+/** A staged picture never leaves the draft on an ordinary Answer press. */
+function PictureAnswer({
+  card,
+  draft,
+}: {
+  card: LiveSuggestion;
+  draft: Draft;
+}) {
+  const { words } = useCardWords(card);
+  const newer = useLiveValue(standsAlone);
+  const [picture] = draft.attached;
+  if (newer || !picture || !isImage(picture)) return null;
+  const send = () => {
+    draft.setAttached((all) => all.filter((one) => one.id !== picture.id));
+    draft.run(async () => {
+      try {
+        await window.nestor.liveAssistant.sendSuggestion({
+          id: card.id,
+          question: words.text,
+          heard: words.text,
+          image: picture.input,
+        });
+      } catch (reason) {
+        draft.setAttached((added) => [picture, ...added]);
+        throw reason;
+      }
+    });
+  };
+  return (
+    <Button type="button" size="xs" variant="soft" onClick={pressed(send)}>
+      Answer with picture
+    </Button>
+  );
+}
+
+function DraftAttachments({ card, draft }: DraftProps) {
+  const { attached, setAttached } = draft;
+  if (!attached.length) return null;
+  const remove = (id: number) =>
+    setAttached((all) => all.filter((one) => one.id !== id));
+  const together =
+    card &&
+    !card.passed &&
+    card.picture?.state !== "ready" &&
+    card.picture?.state !== "taking" &&
+    !draft.blocked &&
+    !draft.question.trim() &&
+    attached.length === 1;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <AttachedRow attached={attached} onRemove={remove} />
+      <AttachedSummary attached={attached} onRemove={remove} />
+      {together ? (
+        <PictureAnswer key={card.id} card={card} draft={draft} />
+      ) : null}
+    </div>
+  );
+}
+
+export function AskBox({ card }: Pick<DraftProps, "card">) {
   const draft = useQuestion();
   const { attached, blocked, submit } = draft;
   const excess = draft.question.length - LIVE_QUESTION_LIMIT;
@@ -170,8 +255,6 @@ export function AskBox() {
   const stop = answering
     ? () => draft.run(() => window.nestor.liveAssistant.stopAnswers())
     : undefined;
-  const remove = (id: number) =>
-    draft.setAttached((all) => all.filter((one) => one.id !== id));
   return (
     <form
       ref={form}
@@ -180,9 +263,9 @@ export function AskBox() {
       aria-label="Ask"
     >
       <MeetingMessages draft={draft.question} edit={draft.setQuestion} />
-      <AttachedRow attached={attached} onRemove={remove} />
-      <AttachedSummary attached={attached} onRemove={remove} />
+      <DraftAttachments card={card} draft={draft} />
       <DraftError message={error} />
+      {blocked && attached.some(isImage) ? <PictureModelNotice /> : null}
       <SkippedQuestion run={draft.run} />
       <TypingNote on={draft.typing} overLimit={!!limitError} />
       <InputGroup size="composer" className="relative">
@@ -223,7 +306,7 @@ export function AskBox() {
       </InputGroup>
       {/* Its container is the whole column: were it this row, Chromium could leave the row empty when a card comes. */}
       <div className="group/row flex min-w-0 items-center gap-1">
-        <ModelSwitch />
+        <ModelSwitch picture={attached.some(isImage)} />
         <AnswerContext />
       </div>
     </form>

@@ -199,6 +199,8 @@ function cardPictures(
       const entry = cards.get(card);
       if (!entry) return null;
       const found = entry.found ?? (await inTime(entry, services.clock()));
+      // Removal, replacement or disabling pictures can race a pending send.
+      if (cards.get(card) !== entry || !pictures.enabled()) return null;
       return found.problem === PAUSED
         ? pictures.take(entry.question, entry.controller.signal, "press")
         : found;

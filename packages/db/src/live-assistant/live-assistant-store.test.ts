@@ -116,6 +116,23 @@ describe("createLiveAssistantStore", () => {
     store.close();
   });
 
+  test("speech terms follow the edited turn across restarts and call deletion", () => {
+    const filePath = path.join(tempFolder(), "live.sqlite");
+    const first = createLiveAssistantStore({ filePath });
+    first.insertSession(session);
+    first.insertTurn(turn(0));
+    first.rememberSpeechTerm("t0", "Terraform");
+    first.close();
+    const reopened = createLiveAssistantStore({ filePath });
+    try {
+      expect(reopened.recentSpeechTerms()).toEqual(["Terraform"]);
+      reopened.deleteSession("s1");
+      expect(reopened.recentSpeechTerms()).toEqual([]);
+    } finally {
+      reopened.close();
+    }
+  });
+
   test("keeps settings and marks open sessions interrupted after a restart", () => {
     const filePath = path.join(tempFolder(), "live.sqlite");
     const first = createLiveAssistantStore({ filePath });

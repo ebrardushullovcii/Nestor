@@ -59,11 +59,15 @@ function wanted(
 const spoken =
   (services: LiveServices, phrases: ReturnType<typeof theirPhrases>) =>
   (
-    { chunk, unclear }: Pick<TranscribedChunk, "chunk" | "unclear">,
+    {
+      chunk,
+      unclear,
+      revision,
+    }: Pick<TranscribedChunk, "chunk" | "unclear" | "revision">,
     text: string,
   ) => {
     const { speaker } = speechLink({ chunk }, phrases.identify, services);
-    return phrases.soFar(chunk, text, { speaker, unclear });
+    return phrases.soFar(chunk, text, { speaker, unclear, revision });
   };
 
 export function createCallAudio(
@@ -74,12 +78,13 @@ export function createCallAudio(
   const utterances = theirPhrases(services, onUtterance);
   const soFar = spoken(services, utterances);
 
-  const correct = correctSpelling(services);
+  const vocabulary = deps.session.context.vocabulary;
+  const read = readPhrase(services, vocabulary, utterances.identify);
   let ending = false;
   /** Stays when its model goes during the call: the sound waits for the next one. */
   let engine: StreamingEngine | null = null;
   function onResult(input: TranscribedChunk): void {
-    const result = correct(input);
+    const result = read(input);
     const { chunk, text, unclear } = result;
     if (text === null) {
       if (chunk.speaker === "them") onHearing(null);
@@ -87,12 +92,17 @@ export function createCallAudio(
     }
     const { speaker, link } = speechLink(result, utterances.identify, services);
     storeLine(services, deps, { result, link });
-    utterances.hear(chunk, text, { speaker, unclear });
+    if (chunk.speaker === "them" && !unclear) vocabulary.hear(text);
+    utterances.hear(chunk, text, {
+      speaker,
+      unclear,
+      revision: result.revision,
+    });
   }
 
   // Work starts on what they said before it is certain they are done.
   function settled(input: TranscribedChunk) {
-    const result = correct(input);
+    const result = read(input);
     if (!result.text) return;
     deps.onSettled(soFar(result, result.text));
   }
@@ -102,6 +112,7 @@ export function createCallAudio(
   }
   const captions = createLiveCaptions(services, {
     append,
+    vocabulary: vocabulary.current,
     settled,
     hearing: (chunk, text) => onHearing(soFar({ chunk }, text)),
     stopped: () => onHearing(null),
@@ -215,16 +226,26 @@ function storeLine(
   if (chunk.speaker === "me") onOwn(line);
 }
 
-function correctSpelling(services: LiveServices) {
+function readPhrase(
+  services: LiveServices,
+  terms: SessionController["context"]["vocabulary"],
+  identify: () => string,
+) {
   const spell = vocabulary();
-  return (input: TranscribedChunk) =>
-    input.text
-      ? {
-          ...input,
-          text: spell(
-            services.settings().interviewTools.vocabulary,
-            input.text,
-          ),
-        }
-      : input;
+  return (input: TranscribedChunk) => {
+    if (!input.text) return input;
+    const text = spell(
+      services.settings().interviewTools.vocabulary,
+      input.text,
+    );
+    if (input.chunk.speaker === "them") {
+      // A literal spelling chosen by the user always outranks the stream.
+      terms.record(
+        identify(),
+        text,
+        text === input.text ? input.alternateTerm : undefined,
+      );
+    }
+    return { ...input, text };
+  };
 }

@@ -48,6 +48,9 @@ export interface LiveAssistantStore {
   readonly contextBatch: ReturnType<typeof contextBatch>;
   readonly prepChat: ReturnType<typeof prepChat>;
   readonly overview: ReturnType<typeof callOverview>;
+  /** Catalog terms from recent edits. Deleting a call forgets its contributions. */
+  readonly recentSpeechTerms: () => string[];
+  readonly rememberSpeechTerm: (turnId: string, term: string) => void;
   readSettings(): LiveAssistantSettings;
   writeSettings(settings: LiveAssistantSettings): void;
   insertSession(session: LiveSession): void;
@@ -184,6 +187,10 @@ export function createLiveAssistantStore(
     pictures,
     sources,
     plans: callPlans(database, writes.write),
+    recentSpeechTerms: () =>
+      q.recentSpeechTerms.all().map((row) => String(row.term)),
+    rememberSpeechTerm: (id, term) =>
+      writes.write(() => q.rememberSpeechTerm.run(id, term)),
     previousSummaries: previousSummaries(database),
     prepChat: prep,
     overview: callOverview(database, SESSION_SELECT),

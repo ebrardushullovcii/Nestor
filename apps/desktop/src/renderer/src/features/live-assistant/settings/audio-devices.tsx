@@ -7,6 +7,8 @@ import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { useEffect, useState } from "react";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import { Button } from "@renderer/components/ui/button";
+import { useLiveValue } from "../state/live-store";
+import { isRefused } from "../readiness/hearing";
 import { MeetingTabSetup } from "../meeting/browser-extension";
 import { openMicrophone } from "../transcription/audio-recorder";
 import { ChoiceSetting, type SaveSettings } from "../shared/setting-fields";
@@ -26,6 +28,7 @@ async function microphones() {
 }
 
 export function Microphones({ capture, save }: Props) {
+  const access = useLiveValue((view) => view.access?.microphone);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [error, setError] = useState("");
   async function refresh() {
@@ -43,14 +46,15 @@ export function Microphones({ capture, save }: Props) {
     changed();
     media.addEventListener("devicechange", changed);
     return () => media.removeEventListener("devicechange", changed);
-  }, []);
+  }, [access]);
   async function allow() {
     try {
       const stream = await openMicrophone();
       stream.getTracks().forEach((track) => track.stop());
       await refresh();
     } catch {
-      setError("Allow microphone access in system settings, then retry.");
+      await window.nestor.liveAssistant.refreshPrivacy().catch(() => {});
+      setError("Couldn’t open the microphone. Check the input and try again.");
     }
   }
   const options = devices.map((d, i) => ({
@@ -71,7 +75,7 @@ export function Microphones({ capture, save }: Props) {
             : "Choose a mic or follow system settings."
         }
         footer={
-          devices.some((d) => d.label) ? null : (
+          isRefused(access) || devices.some((d) => d.label) ? null : (
             <Button
               variant="soft"
               type="button"
@@ -94,7 +98,7 @@ export function Microphones({ capture, save }: Props) {
           })
         }
       />
-      {error ? (
+      {error && !isRefused(access) ? (
         // A list that didn't load is retried by reopening it: a calm
         // notice beside the setting, not a sentence in the error colour (C2).
         <Alert variant="warning" size="compact">
@@ -106,6 +110,7 @@ export function Microphones({ capture, save }: Props) {
 }
 
 export function CallApplications({ capture, save }: Props) {
+  const recording = useLiveValue((view) => view.access?.screenRecording);
   const [apps, setApps] = useState<
     (LiveAudioApplication & { suggestedFor?: string })[] | null
   >(null);
@@ -122,7 +127,7 @@ export function CallApplications({ capture, save }: Props) {
   }
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [recording]);
 
   const options = (apps ?? []).map((app) => ({
     value: app.id,
@@ -130,7 +135,10 @@ export function CallApplications({ capture, save }: Props) {
       ? app.label + " · " + app.suggestedFor + " detected"
       : app.label,
   }));
-  options.unshift({ value: LIVE_TAB_AUDIO.id, label: LIVE_TAB_AUDIO.label });
+  options.unshift({
+    value: LIVE_TAB_AUDIO.id,
+    label: LIVE_TAB_AUDIO.label + " · Chrome or Edge extension",
+  });
   const missing = selected && !options.some((o) => o.value === selected.id);
   if (missing)
     options.push({

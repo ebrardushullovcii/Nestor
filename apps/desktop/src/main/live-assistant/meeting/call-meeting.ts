@@ -27,7 +27,6 @@ export class MeetingWindow {
   private readonly observer = new MeetingObserver(() => this.publish());
   private readonly finder: MeetingFinder = new MeetingFinder({
     changed: () => this.changed(),
-    chosen: () => this.listeners?.allowPictures(),
     read: (data) => this.observer.read(data, this.options()),
     sampling: () => this.tracker.running,
   });
@@ -50,10 +49,14 @@ export class MeetingWindow {
     this.listeners = listeners;
     this.configure(settings);
   }
+  screenAllowed = () => this.finder.screenAllowed();
   listenAudio = this.source.listenAudio;
   speaker = this.observer.samples.during;
   state = () => this.current;
   choices = () => this.asked;
+  get connection() {
+    return this.source.connection;
+  }
   selected = () => !!this.source.title;
   blocked = () => this.current?.blocked;
   sharing = () => this.observer.sharing;
@@ -83,15 +86,15 @@ export class MeetingWindow {
   }
   private configure(settings: LiveAssistantSettings) {
     const { questions, capture } = settings;
-    const offers = questions.mode !== "manual";
+    // Choosing an audio source or window never opts someone back into pictures.
+    const offers = questions.screenQuestions && questions.mode !== "manual";
     const audio =
       capture.systemAudio && capture.application?.id === LIVE_TAB_AUDIO.id;
     this.finder.configure({ offers, audio });
     const signals = signalSettings(settings);
-    const follow = questions.screenQuestions && offers;
-    if (this.follow === follow && same(this.signals, signals))
+    if (this.follow === offers && same(this.signals, signals))
       return this.publish();
-    this.follow = follow;
+    this.follow = offers;
     this.signals = signals;
     this.restart();
   }

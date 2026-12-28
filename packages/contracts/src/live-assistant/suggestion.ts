@@ -45,4 +45,6 @@ export interface LiveCurrentQuestion {
   readonly adds?: boolean;
   /** They are still in its last sentence. */
   readonly unfinished?: boolean;
+  /** A pause has ended the caption, but this question is still open. */
+  readonly waitingFor?: "continuation" | "check";
 }

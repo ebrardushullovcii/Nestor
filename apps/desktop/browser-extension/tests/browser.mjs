@@ -217,7 +217,10 @@ try {
     await other.setContent('<body style="background:red">Decoy</body>');
     await other.bringToFront();
     await waitFor(() => showing.at(-1) === false, "Switch was not reported");
-    await assert.rejects(capture, /Another tab is in front/);
+    await assert.rejects(capture, {
+      why: "tab-not-showing",
+      message: /Return to the meeting tab.*Extensions menu/,
+    });
     await page.bringToFront();
     await waitFor(() => showing.at(-1) === true, "Return was not reported");
     await sleep(600);

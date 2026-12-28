@@ -43,5 +43,5 @@ export function audioChange(
 
 /** What the next answers of a call know depends on it. */
 export function affectsContext(patch: LiveAssistantSettingsPatch) {
-  return patch.answer || patch.ownSpeech !== undefined;
+  return patch.answer || patch.developer || patch.ownSpeech !== undefined;
 }

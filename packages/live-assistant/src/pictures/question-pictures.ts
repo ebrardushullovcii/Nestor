@@ -16,7 +16,7 @@ type Meeting = NonNullable<LiveServices["meeting"]>;
 
 // A few questions can be waiting at once; older pictures are never used.
 const KEPT = 4;
-const OFF: LiveSightProblem = { message: "Screen questions are off." };
+const OFF: LiveSightProblem = { message: "Automatic screenshots are off." };
 /** Nothing is looked at in Pause, unless the person asks for it. */
 export const PAUSED: LiveSightProblem = {
   message: "Paused, so no picture was taken.",
@@ -31,10 +31,11 @@ async function single(
   at: number,
   wholeTab = false,
 ): Promise<Pictures> {
-  const kept = wholeTab ? undefined : meeting.view?.(at);
-  if (kept) return { images: [kept] };
+  // Revocation or a hidden window takes precedence over a cached slide.
   const problem = meeting.blocked();
   if (problem && !wholeTab) return { images: [], problem };
+  const kept = wholeTab ? undefined : meeting.view?.(at);
+  if (kept) return { images: [kept] };
   try {
     return { images: [await meeting.capture(wholeTab)] };
   } catch (error) {
@@ -96,7 +97,16 @@ function questionShots({ clock }: LiveServices, refused: Refused) {
         shots.get(asked.utteranceId) ??
         start(meeting, asked, { by, since: began });
       const found = await wait(first);
-      if (found.images.length || found === TOO_LATE) return found;
+      // A dismissed card, replacement window or permission failure cannot
+      // benefit from immediately asking the same source for another frame.
+      if (
+        found.images.length ||
+        found === TOO_LATE ||
+        found.problem?.fix ||
+        shots.get(asked.utteranceId) !== first ||
+        refused(by)
+      )
+        return found;
       const since = Math.max(began, first.since);
       return wait(start(meeting, asked, { by, since }));
     },
@@ -139,7 +149,8 @@ export function questionPictures(services: LiveServices, awake: () => boolean) {
     // What they are about to show takes its time, but not after a press.
     const within = by === "press" ? WAIT_MS : undefined;
     const read = () => shots.read(meeting, asked, { began, by });
-    if (refused(by)) return read();
+    const problem = refused(by);
+    if (problem) return { images: [], problem };
     const unfolding = asked.scope === "unfolding";
     if (unfolding || asked.scope === "sequence") {
       const views = await meeting
@@ -150,6 +161,7 @@ export function questionPictures(services: LiveServices, awake: () => boolean) {
     }
     if (announcesShare(asked.text) && !meeting.sharing()) {
       await shareStarts(meeting, signal, within ?? SHARE_STARTS_MS);
+      signal.throwIfAborted();
       const since = within ? began : services.clock();
       shots.start(meeting, asked, { by, since });
     }

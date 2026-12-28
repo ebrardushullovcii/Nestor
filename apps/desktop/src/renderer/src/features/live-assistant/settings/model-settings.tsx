@@ -20,24 +20,7 @@ import { providerRoute } from "../models/answer-route";
 import { ModelPicker, useProviderOptions } from "./model-picker";
 import { AddKey } from "../models/provider-dialog";
 import { failureText } from "../shared/attempt";
-
-const tasks = [
-  { value: "technical", label: "Technical" },
-  { value: "vision", label: "Screenshots" },
-  { value: "compaction", label: "Background" },
-  { value: "summary", label: "Summary" },
-] as const;
-type Task = (typeof tasks)[number]["value"];
-const hints: Record<Task, string> = {
-  technical:
-    "For text and spoken questions in Technical and Introduction + technical calls.",
-  vision:
-    "For screenshots and attached images in any call. Choose a model that can read images.",
-  compaction:
-    "Decides whether unclear speech was a question, and shortens long calls. Clear questions don’t wait for it.",
-  summary:
-    "Creates notes from the full transcript after a call. Choose a model that handles long conversations.",
-};
+import { tasks, hints, type Task } from "./model-tasks";
 
 interface ModelProps {
   settings: LiveAssistantSettings;
@@ -47,8 +30,21 @@ interface ModelProps {
 
 /** Those the provider does. In a development build other tools can do some. */
 function tasksOf({ answer, overrides }: LiveAssistantStatus) {
-  if (answer.local) return [];
-  return tasks.filter(({ value }) => !overrides?.[value]?.local);
+  return tasks.filter(({ value }) => !(overrides?.[value] ?? answer).local);
+}
+
+function providerDefault(
+  { status, settings }: ModelProps,
+  own: ReturnType<typeof tasksOf>,
+) {
+  const defaultTask = status.answer.local
+    ? own.find(({ value }) => !settings.answer[value])?.value
+    : "chat";
+  const route =
+    defaultTask && defaultTask !== "chat"
+      ? status.overrides?.[defaultTask]
+      : providerRoute(status);
+  return { defaultTask, route } as const;
 }
 
 /** One model for everything; the rest is only for who wants more than one. */
@@ -59,7 +55,7 @@ export function ModelSettings(props: ModelProps) {
   const own = tasksOf(status);
   const others = own.filter(({ value }) => settings.answer[value]).length;
   const saved = useProviderOptions(null);
-  const route = providerRoute(status);
+  const { defaultTask, route } = providerDefault(props, own);
   if (!route) return null;
   // Without a key there is no model to choose; the companies above ask for one.
   if (!route.ready && chat.providerId !== "custom" && !saved.length)
@@ -69,8 +65,8 @@ export function ModelSettings(props: ModelProps) {
       title="AI model"
       detail={
         own.length
-          ? "Nestor uses this one for everything, unless you choose another for some tasks under Advanced."
-          : "Nestor uses this one for the work after a call."
+          ? "Your provider’s default model. Choose a different model for individual tasks under Advanced."
+          : "Your provider’s default model."
       }
     >
       <ModelPicker
@@ -78,13 +74,15 @@ export function ModelSettings(props: ModelProps) {
         connected={route.ready}
         save={(model) => void save({ answer: model })}
       >
-        <ModelTest
-          key={JSON.stringify(chat)}
-          task={own.length ? "chat" : "summary"}
-          route={route}
-          model={modelLabel(chat.model, choices)}
-          canAddKey={chat.providerId !== "custom"}
-        />
+        {defaultTask ? (
+          <ModelTest
+            key={JSON.stringify([defaultTask, chat])}
+            task={defaultTask}
+            route={route}
+            model={modelLabel(chat.model, choices)}
+            canAddKey={chat.providerId !== "custom"}
+          />
+        ) : null}
       </ModelPicker>
       {own.length ? (
         <div className="pt-4">
@@ -109,10 +107,12 @@ function TaskModels(
   const { status, save, chat, own } = props;
   const { answer } = props.settings;
   // Opens on what they set themselves.
-  const [task, setTask] = useState<Task>(
-    () => own.find(({ value }) => answer[value])?.value ?? "technical",
+  const [picked, setTask] = useState<Task>(
+    () => own.find(({ value }) => answer[value])?.value ?? own[0]!.value,
   );
   const { choices } = useModelChoices(false, chat.model);
+  const task =
+    own.find(({ value }) => value === picked)?.value ?? own[0]!.value;
   const override = answer[task];
   const selected = override ?? chat;
   const route = status.overrides?.[task] ?? status.answer;
@@ -140,7 +140,7 @@ function TaskModels(
       <p className="pb-3 text-sm text-foreground-soft">{hints[task]}</p>
       <ToggleSetting
         label="Use the same model"
-        hint={status.answer.ready ? modelLabel(chat.model, choices) : undefined}
+        hint={modelLabel(chat.model, choices)}
         checked={!override}
         onChange={(same) => save({ answer: { [task]: same ? null : chat } })}
       />
@@ -180,14 +180,16 @@ function TestNotice(props: {
 }
 
 /** Tries the chosen model, or says what it still needs. */
-function ModelTest({
+export function ModelTest({
   task,
   route,
   model,
   canAddKey = false,
+  setup = false,
 }: {
   task: LiveModelTask;
   /** False for a custom provider: Job Finder's settings hold its key. */
+  setup?: boolean;
   canAddKey?: boolean;
   route: LiveAssistantStatus["answer"];
   model: string;
@@ -196,6 +198,7 @@ function ModelTest({
   const [result, setResult] = useState("");
   const [problem, setProblem] = useState("");
   const vision = task === "vision";
+  const waiting = setup ? model : "Not tested yet";
   async function check() {
     setBusy(true);
     setProblem("");
@@ -227,12 +230,10 @@ function ModelTest({
           {vision ? "Test image support" : "Test connection"}
         </Button>
         <span role="status" className="text-sm">
-          {busy
-            ? "Testing…"
-            : result || (route.ready ? "Not tested yet" : null)}
+          {busy ? "Testing…" : result || (route.ready ? waiting : null)}
         </span>
       </div>
-      {route.ready ? (
+      {route.ready && !setup ? (
         <p className="text-xs text-muted-foreground">
           Tests <strong>{model}</strong> with{" "}
           {vision ? "a generated color chart" : "a short prompt"}. The company

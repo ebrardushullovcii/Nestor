@@ -17,6 +17,9 @@ const STILL = " You can still type a question or add a screenshot.";
 function notHearing(view: LiveViewState) {
   const status = callStatus(view);
   if (status === "Paused") return pausedNote(view) + STILL;
+  const { microphone, systemAudio } = view.settings.capture;
+  if (!microphone && !systemAudio)
+    return "Audio is off. Type a question or add a screenshot.";
   return isDeaf(status) ? "Nestor isn’t listening." + STILL : null;
 }
 const MIC_ONLY =

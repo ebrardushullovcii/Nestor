@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Bubble, BubbleContent } from "@renderer/components/ui/bubble";
 import { Button } from "@renderer/components/ui/button";
 import { Message } from "@renderer/components/ui/message";
@@ -182,6 +182,33 @@ function Card(props: {
   );
 }
 
+/** Follow the last complete line as the recognizer revises the sentence. */
+function LiveWords({ question }: { question: Question }) {
+  const words = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = words.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [question.text]);
+  return (
+    <>
+      <span
+        className="truncate text-xs text-foreground-soft popup-short:hidden"
+        title={question.label}
+      >
+        {question.label}
+      </span>
+      <div
+        ref={words}
+        aria-label="Live caption"
+        title={question.text}
+        className="reading-text max-h-[3lh] overflow-y-auto text-foreground [overflow-wrap:anywhere] popup-short:max-h-[2lh]"
+      >
+        {question.text}
+      </div>
+    </>
+  );
+}
+
 /**
  * A question from the call: a tinted box across the full width, so it is
  * neither the person's own bubble nor the answer below it. Only the newest that
@@ -206,7 +233,9 @@ export function HeardQuestion(props: Question) {
             props.answer && !row && "px-3 pt-2 pb-3 popup-short:pb-2",
           )}
         >
-          {row ? (
+          {props.live ? (
+            <LiveWords question={props} />
+          ) : row ? (
             <WordsRow
               answer={props.answer}
               words={<Line question={props} open={() => setOpen(true)} />}
@@ -222,6 +251,7 @@ export function HeardQuestion(props: Question) {
 }
 
 type Question = {
+  live?: boolean;
   label: string;
   /** Said after the label: when it was heard, or what to check. */
   at?: string | undefined;

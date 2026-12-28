@@ -59,6 +59,19 @@ function leftBehind(entries: readonly LiveSuggestion[], over: Over) {
   );
 }
 
+/** In Ask first, speaking while considering the latest card isn't a dismissal. */
+function answeredAloud(
+  services: LiveServices,
+  own: OwnSpeech,
+  asking?: string,
+): Over {
+  const keepNewest = services.settings().questions.mode === "suggest";
+  return ({ id, heardAt }, place) =>
+    (!keepNewest || place > 0) &&
+    id !== asking &&
+    own.words(heardAt) >= ANSWERED_WORDS;
+}
+
 /** Preserve the card identity and any open editor when a question grows. */
 export function createSuggestions(
   services: LiveServices,
@@ -87,7 +100,6 @@ export function createSuggestions(
     if (next.some((entry, index) => entry !== entries[index])) publish(next);
   }
   const old = (entry: LiveSuggestion) => isLate(services, entry, OLD_MS);
-  const answered = (since: string) => own.words(since) >= ANSWERED_WORDS;
   return {
     list: () => entries,
     waiting,
@@ -96,9 +108,7 @@ export function createSuggestions(
     /** The whole question that has these words, also one the call left behind. */
     holding: (text: string) =>
       entries.find((entry) => entry.text.includes(text))?.text,
-    /** The person answered some of them aloud, but not the one still being asked. */
-    answering: (asking?: string) =>
-      pass(({ id, heardAt }) => id !== asking && answered(heardAt)),
+    answering: (asking?: string) => pass(answeredAloud(services, own, asking)),
     add(
       utterance: Utterance,
       flags: Pick<LiveSuggestion, "closing" | "passed" | "skipped"> = {},

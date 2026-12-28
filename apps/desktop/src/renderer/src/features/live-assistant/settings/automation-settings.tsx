@@ -60,7 +60,6 @@ export function AutomationSettings(props: {
         checked={autoRoles || autoCompare}
         onChange={(value) => save({ autoRoles: value, autoCompare: value })}
       />
-      <PictureSettings keep={settings.keepPictures} save={save} />
     </SettingsSection>
   );
 }
@@ -145,7 +144,7 @@ function SavedPictures() {
 }
 
 /** How long pictures sent to the AI stay after a call. */
-function PictureSettings(props: {
+export function PictureSettings(props: {
   keep: LiveKeepPictures;
   save: SaveSettings;
 }) {

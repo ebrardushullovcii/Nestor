@@ -94,7 +94,7 @@ export function useStart(props: FormProps) {
   };
 }
 
-/** "Start call" on the overview opens this screen and presses its button. */
+/** "Start" on the overview opens this screen and presses its button. */
 function useBegin({ workspace, visible }: FormProps, start: () => void) {
   const { starting, setStarting, nav } = workspace;
   const press = useRef(start);

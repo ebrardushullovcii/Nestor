@@ -114,7 +114,7 @@ function NeedsModel() {
         Nestor needs an AI model to write the summary and look at your answers.
       </p>
       <Button size="sm" onClick={() => openSettings("model")}>
-        Set up an AI model
+        Choose a review model
       </Button>
     </Panel>
   );

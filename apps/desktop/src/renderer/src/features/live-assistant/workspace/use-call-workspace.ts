@@ -173,6 +173,7 @@ export function useCallWorkspace(
   );
   const nav = {
     schedule,
+    namedDraft: active ? undefined : matchingDraft(plans, schedule.query),
     selected,
     active,
     session,
@@ -226,6 +227,13 @@ export function useCallWorkspace(
     isRound,
     removeRound,
   };
+}
+
+function matchingDraft({ calls }: Plans, query: string) {
+  const title = calls[""]?.title?.trim();
+  return title?.toLowerCase().includes(query.trim().toLowerCase())
+    ? title
+    : undefined;
 }
 
 /** The one call or round the page shows. On the other pages there is none. */

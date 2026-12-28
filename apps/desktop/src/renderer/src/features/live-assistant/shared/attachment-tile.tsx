@@ -72,7 +72,7 @@ export function PictureTile({
       state={failed ? "error" : url ? "done" : "processing"}
       className={className}
     >
-      <AttachmentMedia variant="image">
+      <AttachmentMedia variant="image" className="*:[img]:object-contain">
         {failed ? (
           <ImageOff className="size-4" />
         ) : url ? (
@@ -83,7 +83,7 @@ export function PictureTile({
             alt=""
             draggable={false}
             onError={() => setBroken(true)}
-            className="size-full min-h-0 object-cover"
+            className="size-full min-h-0"
           />
         ) : null}
       </AttachmentMedia>

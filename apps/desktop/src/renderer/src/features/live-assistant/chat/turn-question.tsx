@@ -20,10 +20,13 @@ function Pictures({ turn, review, saved }: QuestionProps) {
   if (!images) return null;
   const you = askedBy(turn) === "you";
   const kind = turn.trigger === "screenshot" ? "screenshot" : "picture";
-  const from =
-    you || kind === "screenshot"
-      ? `You sent ${images === 1 ? "a " + kind : `${images} ${kind}s`}`
-      : "From the meeting screen";
+  const sent =
+    you ||
+    kind === "screenshot" ||
+    turn.attachments.some((file) => file.kind === "image");
+  const from = sent
+    ? `You sent ${images === 1 ? "a " + kind : `${images} ${kind}s`}`
+    : "From the meeting screen";
   if (review)
     return (
       <div
@@ -35,7 +38,7 @@ function Pictures({ turn, review, saved }: QuestionProps) {
         }
       >
         <p className="text-xs text-muted-foreground">
-          {from + (you ? "" : " · " + count(images))}
+          {from + (sent ? "" : " · " + count(images))}
         </p>
         {saved}
       </div>

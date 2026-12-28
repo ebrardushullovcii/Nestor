@@ -14,9 +14,12 @@ import {
   type SaveSettings,
 } from "../shared/setting-fields";
 
-type Stage = "live" | "afterCall";
+import type { Task } from "./model-tasks";
+
+type Stage = "live" | "afterCall" | Task;
 interface ChoiceProps {
   stage: Stage;
+  inherit?: { label: string; local: LiveDeveloperRoute | undefined };
   label: string;
   hint: string;
   /** The tool that answers then; undefined while the provider does. */
@@ -108,32 +111,53 @@ function ModelAndEffort(props: {
 
 /** Who answers at that time: the provider under AI model, or one of the tools. */
 export function DeveloperRouteChoice(props: ChoiceProps) {
-  const { stage, label, route, connections, save } = props;
+  const { stage, label, route, connections, save, inherit } = props;
   const chosen = useLiveValue((view) => view.settings.developer[stage]);
-  const choose = (next: LiveDeveloperRoute | "provider") =>
+  const inherited = inherit && !chosen;
+  const choose = (next: LiveDeveloperRoute | "provider" | null) =>
     save({ developer: { [stage]: next } });
   const models = (tool: LiveDeveloperTool) =>
     connections.find((item) => item.tool === tool)?.models ?? [];
-  const pick = (tool: LiveDeveloperTool | "provider") => {
+  const pick = (tool: LiveDeveloperTool | "provider" | "inherit") => {
+    if (tool === "inherit") return void choose(null);
     if (tool === "provider") return void choose(tool);
-    const model = models(tool)[0]?.model;
-    if (model) void choose({ tool, model, reasoningEffort: EFFORT[stage] });
+    const available = models(tool);
+    const base = inherit?.local;
+    if (base?.tool === tool) {
+      const listed = available.find(({ model }) => model === base.model);
+      return void choose(withModel(base, base.model, listed));
+    }
+    const first = available[0];
+    if (!first) return;
+    const later = stage === "afterCall" || stage === "summary";
+    const reasoningEffort = later ? EFFORT.afterCall : EFFORT.live;
+    void choose(
+      withModel(
+        { tool, model: first.model, reasoningEffort },
+        first.model,
+        first,
+      ),
+    );
   };
   return (
     <ChoiceSetting
       label={label}
       hint={
-        route && !chosen
-          ? props.hint +
-            " NESTOR_LIVE_LOCAL_CLI chose this one, until you choose here."
+        route && !chosen && !inherit
+          ? props.hint + " Selected from your local configuration."
           : props.hint
       }
-      value={route?.tool ?? PROVIDER.value}
+      value={inherited ? "inherit" : (route?.tool ?? PROVIDER.value)}
       options={[
+        ...(inherit
+          ? [{ value: "inherit" as const, label: inherit.label }]
+          : []),
         PROVIDER,
         // One that can't answer isn't offered; its row says what it needs.
         ...connections
-          .filter(({ tool, ready }) => ready || tool === route?.tool)
+          .filter(
+            ({ tool, ready }) => ready || (!inherited && tool === route?.tool),
+          )
           .map(({ tool }) => ({
             value: tool,
             label: DEVELOPER_TOOLS[tool].name,
@@ -141,7 +165,7 @@ export function DeveloperRouteChoice(props: ChoiceProps) {
       ]}
       onChange={pick}
       more={
-        route ? (
+        route && !inherited ? (
           <ModelAndEffort
             key={route.tool}
             label={label}
