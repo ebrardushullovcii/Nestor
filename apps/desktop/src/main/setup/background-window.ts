@@ -12,7 +12,7 @@ import { resolveDesktopUserDataDirectory } from "./user-data-directory";
 
 export function showWindow(window: BrowserWindow | null | undefined): void {
   if (!window || window.isDestroyed()) return;
-  keepOutOfDock("window closed", false);
+  keepOutOfDock("hide everything", false);
   leavingDock.get(window)?.();
   if (window.isMinimized()) window.restore();
   keepFocusedControl(window);
@@ -152,7 +152,7 @@ function keepBehind(window: BrowserWindow) {
  * others there before it is seen.
  */
 export function showQuietly(window: BrowserWindow, behind = true): void {
-  keepOutOfDock("window closed", false);
+  keepOutOfDock("hide everything", false);
   leavingDock.get(window)?.();
   if (process.platform !== "darwin") return window.showInactive();
   keepKeyboard(window, () => {
@@ -174,11 +174,11 @@ const leavingDock = new WeakMap<BrowserWindow, () => void>();
  * it leaves the Dock first, unseen and untouched, and is hidden once it is out:
  * before that a Mac ignores it. Opened meanwhile, it isn't hidden any more.
  */
-function takeOutOfDock(window: BrowserWindow) {
+function takeOutOfDock(window: BrowserWindow, hideIcon: boolean) {
   if (leavingDock.has(window)) return;
   let faded: NodeJS.Timeout | undefined;
   const out = () => {
-    putAway(window);
+    putAway(window, hideIcon);
     faded = setTimeout(seen, FADED_MS);
   };
   const seen = () => {
@@ -241,17 +241,17 @@ export function hidePopup(window: BrowserWindow): void {
 /** Those that already wait to be shown again. */
 const putAwayNow = new WeakSet<BrowserWindow>();
 
-/** Out of view and out of the Dock or taskbar, until it is shown again in any way. */
-export function putAway(window: BrowserWindow): void {
+/** Hide everything also hides the Dock icon. An ordinary close respects the Mac icon settings. */
+export function putAway(window: BrowserWindow, hideIcon = true): void {
   if (process.platform === "darwin" && window.isMinimized())
-    return takeOutOfDock(window);
+    return takeOutOfDock(window, hideIcon);
   const focused = window.isFocused();
   keepKeyboard(window, () => window.hide());
   // Windows leaves the keyboard with a hidden window: what is typed next goes
   // nowhere. Minimizing the window itself hands it on too, but shown again that
   // one counts as active, and a click in the popup brings it over the meeting.
   if (process.platform === "win32" && focused) letKeyboardGo();
-  keepOutOfDock("window closed", true);
+  keepOutOfDock("hide everything", hideIcon);
   giveAppBefore(window);
   if (putAwayNow.has(window)) return;
   putAwayNow.add(window);
@@ -260,7 +260,7 @@ export function putAway(window: BrowserWindow): void {
     if (!window.isVisible()) return;
     window.off("show", shown);
     putAwayNow.delete(window);
-    keepOutOfDock("window closed", false);
+    keepOutOfDock("hide everything", false);
   };
   window.on("show", shown);
 }
@@ -275,7 +275,7 @@ interface CloseNote {
 
 /** Closing the window leaves Nestor running: calls, applications and searches go on. */
 export function hideWindow(window: BrowserWindow, note: CloseNote): void {
-  const hide = () => putAway(window);
+  const hide = () => putAway(window, false);
   // A full-screen Mac window leaves an empty black space behind when hidden.
   if (process.platform === "darwin" && window.isFullScreen()) {
     window.once("leave-full-screen", hide);
@@ -289,7 +289,7 @@ function howToReopen(icon: boolean) {
     return "Open Nestor from its icon near the clock. To quit, right-click it.";
   return icon
     ? "Open Nestor from its icon in the menu bar. To quit, click it and choose Quit Nestor."
-    : "Open Nestor again from Spotlight or Raycast. To quit, open it and press Command-Q.";
+    : "Click this notification to reopen Nestor. To quit, open it and press Command-Q.";
 }
 
 function explainOnce(window: BrowserWindow, { inCall, icon }: CloseNote) {

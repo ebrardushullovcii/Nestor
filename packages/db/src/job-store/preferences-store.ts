@@ -76,6 +76,7 @@ const SETTINGS_TABLE: ScalarTable = {
     "collapseSideMenuWithAssistant",
     "writeResumesOnShortlist",
     "showInMenuBar",
+    "showInDock",
     "humanReviewRequired",
     "allowAutoSubmitOverride",
     "convertSalaryCurrency",
@@ -163,12 +164,14 @@ const newProfileSettings = () =>
       browserPermissions: NEW_PROFILE_BROWSER_PERMISSIONS,
     }),
   });
-/** Whether the Mac's menu bar shows Nestor. Read before any screen, so it writes nothing. */
-export function readShowInMenuBar(store: JobStore): boolean {
+/** Read at startup without initializing an empty profile. */
+export function readMacIcons(store: JobStore) {
   const row = store
-    .sql("SELECT show_in_menu_bar AS shown FROM profile_settings WHERE id=1")
-    .get() as { shown: number | null } | undefined;
-  return row?.shown !== 0;
+    .sql(
+      "SELECT show_in_menu_bar AS menu, show_in_dock AS dock FROM profile_settings WHERE id=1",
+    )
+    .get() as { menu: number | null; dock: number | null } | undefined;
+  return { showInMenuBar: row?.menu !== 0, showInDock: row?.dock !== 0 };
 }
 export type ApplyingPermissionsFact = {
   representMe: boolean;

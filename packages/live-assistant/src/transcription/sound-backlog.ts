@@ -37,29 +37,36 @@ function spoken(packets: readonly Packet[]): SoundSpan | null {
 export const isPacket = (item: Waiting | undefined): item is Packet =>
   typeof item === "object";
 
-/** How long ago the sound was made that is read next. */
-const behind = ([oldest]: readonly Packet[], now: number) =>
-  oldest ? Math.max(0, now - Date.parse(oldest.endedAt)) : 0;
+/** Reporting lag only needs the first packet, even with a long queue. */
+function behind(current: Waiting | undefined, waiting: Waiting[], now: number) {
+  const oldest = isPacket(current) ? current : waiting.find(isPacket);
+  return oldest ? Math.max(0, now - Date.parse(oldest.endedAt)) : 0;
+}
 
-/** Quiet sound is kept only as the start of what may come. */
-function trimmed(packets: readonly Packet[], speaker: LiveSpeaker) {
-  const own = packets.filter((packet) => packet.speaker === speaker);
-  let extra = own.length - PRE_ROLL;
-  return packets.filter((packet) => packet.speaker !== speaker || extra-- <= 0);
+/** Appending one quiet packet can displace at most one from this source.
+ * Leave the other source's open phrase in order for a possible replay. */
+function trimPreRoll(packets: Packet[], speaker: LiveSpeaker) {
+  let left = PRE_ROLL;
+  for (let i = packets.length - 1; i >= 0; i--) {
+    if (packets[i]!.speaker !== speaker) continue;
+    if (left-- === 0) {
+      packets.splice(i, 1);
+      return;
+    }
+  }
 }
 
 /** Sound that was read, but whose words can still change. */
 function openPhrases() {
-  let packets: readonly Packet[] = [];
+  let packets: Packet[] = [];
   const speaking = new Set<LiveSpeaker>();
   return {
     all: () => packets,
     open: (speaker: LiveSpeaker) => speaking.has(speaker),
     begun: (speaker: LiveSpeaker) => void speaking.add(speaker),
     add(packet: Packet) {
-      packets = [...packets, packet];
-      if (!speaking.has(packet.speaker))
-        packets = trimmed(packets, packet.speaker);
+      packets.push(packet);
+      if (!speaking.has(packet.speaker)) trimPreRoll(packets, packet.speaker);
     },
     /** Returns what there was of it. */
     over(speaker: LiveSpeaker) {
@@ -79,6 +86,7 @@ function openPhrases() {
 function theirWords(
   phrases: ReturnType<typeof openPhrases>,
   unread: () => readonly Packet[],
+  behindMs: (now: number) => number,
 ) {
   let until = "";
   const theirs = ({ speaker }: Packet) => speaker === "them";
@@ -96,7 +104,7 @@ function theirWords(
     },
     /** The end of their voice without words, once the words are behind. */
     missing(this: void, now: number) {
-      if (behind(unread(), now) < BEHIND_MS) return undefined;
+      if (behindMs(now) < BEHIND_MS) return undefined;
       return spoken(after(until))?.endedAt;
     },
     /** The words up to there are out, or nothing came of it. */
@@ -145,7 +153,8 @@ export function soundBacklog() {
   let currentFinal = false;
   let waiting: Waiting[] = [];
   const unread = () => [current, ...waiting].filter(isPacket);
-  const words = theirWords(phrases, unread);
+  const behindMs = (now: number) => behind(current, waiting, now);
+  const words = theirWords(phrases, unread, behindMs);
   function clear() {
     phrases.clear();
     waiting = [];
@@ -220,7 +229,7 @@ export function soundBacklog() {
     /** Everything not final yet. */
     left: () => spoken([...phrases.all(), ...unread()]),
     words,
-    behindMs: (now: number) => behind(unread(), now),
+    behindMs,
     clear,
   };
 }

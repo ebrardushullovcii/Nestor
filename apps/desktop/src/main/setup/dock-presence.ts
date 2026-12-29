@@ -2,7 +2,7 @@ import { app } from "electron";
 import { getRegisteredMainWindow } from "./finished-work-notifier-instance";
 
 /** Why Nestor is out of the Dock now. Any one is enough. */
-type Reason = "window closed" | "stealth call" | "quitting";
+type Reason = "dock setting" | "hide everything" | "stealth call" | "quitting";
 const reasons = new Set<Reason>();
 let policy: "regular" | "accessory" = "regular";
 
@@ -30,7 +30,7 @@ function comeBack() {
 
 /**
  * The only place that takes a Mac's Nestor out of the Dock and Command+Tab:
- * while its main window is closed, and while a call runs in stealth (a shared
+ * by preference, while explicitly hidden, and while a call runs in stealth (a shared
  * screen shows the Dock, and Command+Tab lists the apps). Its other windows
  * and the menu-bar icon stay. Not app.dock.hide/show: show() makes Nestor the
  * active app to bring its menus back, which would take the keyboard from the

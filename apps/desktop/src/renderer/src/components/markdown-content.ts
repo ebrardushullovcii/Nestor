@@ -414,7 +414,11 @@ function renderBlock<T>(
         block.type === "ordered-list" ? "ol" : "ul",
         block.type === "ordered-list"
           ? {
-              className: "grid list-decimal gap-1 pl-5 text-foreground",
+              // Size the marker lane in digits, including enlarged call text.
+              className:
+                block.start + block.items.length > 100
+                  ? "grid list-decimal gap-1 pl-[6ch] text-foreground"
+                  : "grid list-decimal gap-1 pl-[4ch] text-foreground",
               start: block.start,
             }
           : "grid list-disc gap-1 pl-5 text-foreground",

@@ -16,11 +16,13 @@ const NONE: readonly LiveComingAnswer[] = [];
 /** Stopped or failed, and the same was asked again since. A picture without words is replaced by the next one, a file only by itself. */
 const isReplaced = (
   { status, question, files = [] }: LiveTurn,
-  later: readonly LiveTurn[],
+  at: number,
+  turns: readonly LiveTurn[],
 ) =>
   /cancelled|failed/.test(status) &&
-  later.some(
-    (turn) =>
+  turns.some(
+    (turn, index) =>
+      index > at &&
       (question ? turn.question.includes(question) : !turn.question) &&
       files.every(({ name }) => turn.files?.some((file) => file.name === name)),
   );
@@ -99,9 +101,7 @@ export function useShownTurns() {
     );
     const all = [...turns, ...visible.map(({ turn }) => turn)];
     const cards = new Set(coming.map(({ card }) => card));
-    const replaced = new Set(
-      all.filter((turn, at) => isReplaced(turn, all.slice(at + 1))),
-    );
+    const replaced = new Set(all.filter(isReplaced));
     return {
       turns: all.filter(
         (turn) => !smallTalk(turn) && !isElsewhere(turn, replaced.has(turn)),

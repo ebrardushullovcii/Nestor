@@ -19,6 +19,7 @@ import {
   SegmentedControl,
   type SegmentedControlOption,
 } from "@renderer/components/ui/segmented-control";
+import { cn } from "@renderer/lib/utils";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { providerRoute } from "../models/answer-route";
@@ -35,6 +36,7 @@ import { DeveloperSection } from "./developer-section";
 import { CaptureSettings } from "./capture-settings";
 import { HotkeySettings } from "./hotkey-settings";
 import { CLEAR_KEY } from "./pressed-keys";
+import { MacIconSettings } from "./mac-icons";
 import { PopupSettings } from "./popup-settings";
 import { ModelSettings } from "./model-settings";
 import { AutomationSettings, PictureSettings } from "./automation-settings";
@@ -109,6 +111,21 @@ function ProviderSettings({ status }: { status: LiveAssistantStatus }) {
   );
 }
 
+function MacIconsSection() {
+  if (desktopPlatform() !== "darwin") return null;
+  return (
+    <>
+      <div aria-hidden className="mx-5 my-2 border-t border-(--border)" />
+      <SettingsSection
+        title="Nestor icons"
+        detail="Shared with Job Finder. Stealth temporarily hides the Dock icon during calls."
+      >
+        <MacIconSettings />
+      </SettingsSection>
+    </>
+  );
+}
+
 interface SettingsProps {
   active: boolean;
   interview?: LiveInterview;
@@ -180,6 +197,7 @@ function SettingsGroup({
       return (
         <>
           <PopupSettings settings={settings} status={status} save={save} />
+          <MacIconsSection />
           {anchor}
           <SettingsSection
             title="Keyboard shortcuts"
@@ -236,7 +254,12 @@ export function SettingsScreen(props: SettingsProps) {
         <div
           // Job Finder's "more below" shadow over the footer while a section
           // runs past it, so a row under the footer reads as continuing.
-          className="screen-scroll-area min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]"
+          className={cn(
+            "screen-scroll-area min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px]",
+            (groupOf(props.section) === "popup" ||
+              groupOf(props.section) === "answers") &&
+              "pb-4 [--scroll-edge-inset:1rem]",
+          )}
           key={props.section}
         >
           {state === "error" ? (

@@ -158,7 +158,7 @@ export function StartCallForm(props: FormProps) {
       <PrepBar {...props} setup={setup} showSetup={showSetup} />
       <div
         data-scroll-gutter="none"
-        className="min-h-0 flex-1 overflow-y-auto scroll-edge-shadow [--scroll-edge-inset:0px] [container-type:scroll-state]"
+        className="min-h-0 flex-1 overflow-y-auto [container-type:scroll-state]"
       >
         {/* The scrollbar takes its lane from the space at the end, so what is below ends where the buttons above do. */}
         <div className="[@container_scroll-state(scrollable:y)]:[--lane:0.5rem] flex min-h-full min-w-0 flex-col min-[53rem]:h-full">

@@ -456,6 +456,7 @@ export const JobFinderSettingsSchema = z.object({
   writeResumesOnShortlist: z.boolean().optional(),
   /** Nestor's icon in the Mac's menu bar. Absent means on: `showsInMenuBar`. */
   showInMenuBar: z.boolean().optional(),
+  showInDock: z.boolean().optional(),
   /** Pages and applications at once; absent means Standard (speedLevelOf). */
   speedLevel: SpeedLevelSchema.optional(),
   /** Optional exact concurrency overrides; null fields use the active preset. */
@@ -550,6 +551,7 @@ export const UpdateWorkspaceBehaviorInputSchema = z.object({
   collapseSideMenuWithAssistant: z.boolean().optional(),
   writeResumesOnShortlist: z.boolean().optional(),
   showInMenuBar: z.boolean().optional(),
+  showInDock: z.boolean().optional(),
   speedLevel: SpeedLevelSchema.optional(),
   /** Optional exact concurrency overrides; null resets all custom counts to the preset. */
   speedLimits: SpeedCustomLimitsPatchSchema.nullable().optional(),

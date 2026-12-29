@@ -57,7 +57,8 @@ import { registerHomeRoutes } from "./routes/home";
 import { registerProfileWorkflowRoutes } from "./routes/profile-workflow";
 import { registerActivityRoutes } from "./routes/activity";
 import { LAUNCH_CONTEXT_CHANNEL } from "@nestor/contracts";
-import { readShowInMenuBar } from "@nestor/db/job-store";
+import { applyMacIcons } from "./setup/mac-icons";
+import { readMacIcons } from "@nestor/db/job-store";
 import { readLaunchContext } from "@nestor/db/launch-context";
 import { registerTrackerRoutes } from "./routes/tracker";
 import { stopRegisteredServices } from "./services/service-stoppers";
@@ -166,8 +167,13 @@ function placeTray(shown = true) {
 }
 
 /** Before the saved choice can be read, the icon is there. */
-function followMenuBarSetting() {
-  const follow = () => placeTray(readShowInMenuBar(getJobStore()));
+function followMacIcons() {
+  const follow = () => {
+    const saved = readMacIcons(getJobStore());
+    placeTray(saved.showInMenuBar);
+    const icons = applyMacIcons(saved, !!tray);
+    if (icons) liveAssistantHost?.macIconsChanged(icons);
+  };
   try {
     follow();
     getJobStore().onChange(({ cause }) => {
@@ -175,7 +181,7 @@ function followMenuBarSetting() {
     });
   } catch (error) {
     placeTray();
-    console.error("[Desktop] The menu bar setting can't be read.", error);
+    console.error("[Desktop] The Mac icon settings can't be read.", error);
   }
 }
 
@@ -480,7 +486,7 @@ void app
     } catch (error) {
       console.error("[Desktop] The Job Finder store failed to open.", error);
     }
-    if (process.platform === "darwin") followMenuBarSetting();
+    if (process.platform === "darwin") followMacIcons();
     // Background services share main's thread with the first screen, so
     // they start once it is usable (whichever window says so first).
     ipcMain.on("system:first-screen-shown", () =>

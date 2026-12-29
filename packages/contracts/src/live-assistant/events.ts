@@ -168,6 +168,12 @@ export interface LiveQuitAsked {
   readonly unsaved: boolean;
 }
 
+export interface LiveMacIcons {
+  readonly showInMenuBar: boolean;
+  readonly showInDock: boolean;
+  readonly shortcutUnavailable: boolean;
+}
+
 /** What a window reads once before it applies events. */
 export interface LiveAssistantState extends LiveHearing {
   readonly meetingOptions?: LiveMeetingOptions;
@@ -179,6 +185,7 @@ export interface LiveAssistantState extends LiveHearing {
   readonly quitAsked?: LiveQuitAsked | null;
   /** The popup, or its strip on its own, is on screen. */
   readonly popupShown?: boolean;
+  readonly macIcons?: LiveMacIcons;
   /** There are pinned notes on screen. */
   readonly pinned?: boolean;
   readonly toolbar?: {
@@ -246,6 +253,7 @@ export type LiveAssistantEvent =
   /** A screenshot for the chat box of the window that receives it. Not sent yet. */
   | { readonly type: "draft-image"; readonly image: LiveImageInput }
   | LiveChatEvent
+  | { readonly type: "mac-icons"; readonly icons: LiveMacIcons }
   | { readonly type: "layer"; readonly hidden: boolean }
   | {
       readonly type: "popup";

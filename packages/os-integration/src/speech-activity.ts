@@ -70,6 +70,12 @@ export function createSpeechActivity(load: Load) {
     return before < readMs && pause >= readMs ? "paused" : undefined;
   }
   return {
+    // The native model keeps a reference to each session until disposal.
+    dispose() {
+      session?.dispose();
+      session = undefined;
+      lead = [];
+    },
     endAfter(ms: number) {
       endMs = ms;
     },

@@ -82,6 +82,7 @@ export function createPopupLayer(settings: Settings) {
         | { pinId: number }
         | { toolbar: string }
         | { settings: string }
+        | { workspace: true }
         | { cv: true }
         | { fit: object }
         | { drag: string }

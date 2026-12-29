@@ -5,9 +5,9 @@ import {
 import { showWindow } from "../../setup/background-window";
 import { getRegisteredMainWindow } from "../../setup/finished-work-notifier-instance";
 
-export function openWorkspace(target: LiveOpenTarget) {
+export function openWorkspace(target?: LiveOpenTarget) {
   const window = getRegisteredMainWindow();
   if (!window || window.isDestroyed()) return;
   showWindow(window);
-  window.webContents.send(CHANNEL.openRound, target);
+  if (target) window.webContents.send(CHANNEL.openRound, target);
 }

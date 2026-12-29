@@ -72,7 +72,7 @@ interface PopupDeps {
   /** The popup or a pinned note kept crashing and is closed now. */
   readonly gaveUp: () => void;
   /** Live Assistant's settings, or where the CV is added, in the main window. */
-  readonly openWorkspace: (target: LiveOpenTarget) => void;
+  readonly openWorkspace: (target?: LiveOpenTarget) => void;
 }
 
 function popupCommands(
@@ -92,6 +92,8 @@ function popupCommands(
       if (command === "read") toolbar.read(sender);
       return layer.command(sender, command);
     }
+    if ("workspace" in command)
+      return toolbar.owns(sender) ? openWorkspace() : undefined;
     if ("settings" in command || "cv" in command)
       return toolbar.owns(sender) ? openWorkspace(command) : undefined;
     if ("toolbar" in command) return toolbar.command(sender, command.toolbar);

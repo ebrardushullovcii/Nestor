@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   BriefcaseBusiness,
   EyeOff,
   Ghost,
@@ -11,7 +12,7 @@ import type { LiveHotkeyAction } from "@nestor/contracts";
 import { shortcutKeys } from "../shared/shortcut-labels";
 import { useLiveValue } from "../state/live-store";
 import { arrangement, type Arranged, type PopupAction } from "./arrangement";
-import { popupCommand } from "./popup-view";
+import { popupCommand, popupSend } from "./popup-view";
 import { useSolidPopup } from "./use-popup-view";
 
 interface Item extends PopupAction {
@@ -22,6 +23,16 @@ interface Item extends PopupAction {
 function items(props: MenuProps, bar: boolean): Item[] {
   const { run, shortcut } = props;
   return [
+    {
+      label: "Quick settings",
+      Icon: SlidersHorizontal,
+      run: () => popupCommand("settings"),
+    },
+    {
+      label: "Open Nestor",
+      Icon: AppWindow,
+      run: () => popupSend({ workspace: true }),
+    },
     {
       label: "Job notes",
       Icon: BriefcaseBusiness,
@@ -45,11 +56,6 @@ function items(props: MenuProps, bar: boolean): Item[] {
       Icon: EyeOff,
       run: () => run("toggle_layer"),
       shortcut: shortcut("toggle_layer"),
-    },
-    {
-      label: "Quick settings",
-      Icon: SlidersHorizontal,
-      run: () => popupCommand("settings"),
     },
     {
       label: "Quit Nestor",

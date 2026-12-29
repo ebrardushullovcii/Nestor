@@ -3,42 +3,45 @@ import {
   type JobFinderSettings,
   type UpdateWorkspaceBehaviorInput,
 } from "@nestor/contracts";
-import { useEffect, useState } from "react";
-
+import { useState } from "react";
 import { ToggleField } from "../../components/toggle-field";
 
-/** Mac only. Saves when flipped, and goes back if the save fails. */
+/** Mac only. Both choices are shared with Live Assistant. */
 export function SettingsMenuBarIcon(props: {
   settings: JobFinderSettings;
   onUpdateWorkspaceBehavior: (
     input: UpdateWorkspaceBehaviorInput,
   ) => Promise<boolean | void> | void;
 }) {
-  const saved = showsInMenuBar(props.settings);
-  const [checked, setChecked] = useState(saved);
   const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setChecked(saved);
-  }, [saved]);
-  const update = async (next: boolean) => {
-    setChecked(next);
+  const update = async (patch: UpdateWorkspaceBehaviorInput) => {
     setFailed(false);
     const result = await Promise.resolve(
-      props.onUpdateWorkspaceBehavior({ showInMenuBar: next }),
+      props.onUpdateWorkspaceBehavior(patch),
     ).catch(() => false);
-    if (result !== false) return;
-    setChecked(!next);
-    setFailed(true);
+    if (result === false) setFailed(true);
   };
   return (
-    <ToggleField
-      checked={checked}
-      description="When this is off and the window is closed, open Nestor again from Spotlight or Raycast."
-      {...(failed
-        ? { hint: "That change was not saved. Try the switch again." }
-        : {})}
-      label="Show Nestor in the menu bar"
-      onCheckedChange={(next) => void update(next)}
-    />
+    <>
+      <ToggleField
+        checked={showsInMenuBar(props.settings)}
+        description="Open Nestor and manage calls from the menu bar."
+        label="Show Nestor in the menu bar"
+        onCheckedChange={(showInMenuBar) => void update({ showInMenuBar })}
+      />
+      <ToggleField
+        checked={props.settings.showInDock !== false}
+        description={
+          props.settings.showInDock === false && !showsInMenuBar(props.settings)
+            ? "Press ⌥⇧⌘N to reopen Nestor. If the shortcut is taken, the Dock icon stays."
+            : "Also controls Command-Tab. With both icons off, ⌥⇧⌘N reopens Nestor."
+        }
+        {...(failed
+          ? { hint: "That change was not saved. Try the switch again." }
+          : {})}
+        label="Show Nestor in the Dock"
+        onCheckedChange={(showInDock) => void update({ showInDock })}
+      />
+    </>
   );
 }

@@ -9,6 +9,7 @@ import type { SessionHotkeys } from "./hotkeys/session-hotkeys";
 import type { MeetingWindow } from "./meeting/call-meeting";
 import type { PopupWindow } from "./popup/popup-window";
 import { finishApplication } from "./transcription/application-audio";
+import { keepOutOfDock } from "../setup/dock-presence";
 import { hideChanges, hideWorkspace } from "./windows/window-protection";
 
 export interface HostParts {
@@ -96,13 +97,12 @@ export function followCore(
     ) {
       inCall = event.session !== null;
       parts.armHotkeys();
-      if (inCall) callBegan(parts.popup, settings.popup);
-      if (!inCall) {
-        parts.popup.endCall(ending?.closePins);
-        parts.broadcast.send({ type: "layer", hidden: false });
-        // In stealth the main window stays where it is until they open it.
-        if (!settings.popup.stealth) parts.broadcast.hideMain(false, false);
-      }
+      if (inCall) return callBegan(parts.popup, settings.popup);
+      parts.popup.endCall(ending?.closePins);
+      parts.broadcast.send({ type: "layer", hidden: false });
+      // In stealth the main window stays where it is until they open it.
+      if (!settings.popup.stealth) parts.broadcast.hideMain(false, false);
+      else keepOutOfDock("hide everything", false);
     }
   };
   const comeBack = backForNews(parts.popup);

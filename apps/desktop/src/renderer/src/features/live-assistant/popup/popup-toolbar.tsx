@@ -137,7 +137,7 @@ function More({ strip, names, ...props }: Props & Shown) {
       label={stealth ? "More popup actions · Stealth on" : "More popup actions"}
       aria-haspopup="menu"
       aria-expanded={floating ? !!layout?.menu : open}
-      tip={stealth ? "Stealth on" : "Notes, hiding and settings"}
+      tip={stealth ? "Stealth on" : "Quick settings, Open Nestor and more"}
       names={names}
       {...(floating ? { onClick: () => popupCommand("menu") } : {})}
     />

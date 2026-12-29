@@ -33,7 +33,7 @@ function resultNote({
   if (busy) return "Loading jobs…";
   return text
     ? "No job matches that."
-    : "No applications yet. Search all jobs by role or company.";
+    : "No recent applications. Search Job Finder by role or company, or skip this step.";
 }
 
 function JobRow(props: {

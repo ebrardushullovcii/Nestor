@@ -133,7 +133,8 @@ export function shortcutHint(label: string, combo: string | null | undefined) {
 }
 
 /** What the bar, the strip and the shortcut send: also words no card shows yet. */
-export const ANSWER_NOW = "Answer what they said so far";
+export const ANSWER_NOW =
+  "Answer what they’ve said so far. Transcription continues.";
 
 type Labels = Partial<Record<LiveHotkeyAction, string>>;
 
@@ -158,7 +159,7 @@ const CHAT = {
 
 const POPUP = {
   toggle_stealth: "Stealth on or off",
-  toggle_popup: "Hide the popup until the next question, or show it",
+  toggle_popup: "Hide until the next question or answer, or show the popup",
   toggle_layer: "Hide everything until you bring it back",
   toggle_shortcuts: "Show or hide the shortcut bar",
 } satisfies Labels;

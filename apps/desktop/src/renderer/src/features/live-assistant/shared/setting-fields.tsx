@@ -202,9 +202,7 @@ export function SettingsSection(props: {
           <CardDescription>{props.detail}</CardDescription>
         ) : null}
       </CardHeader>
-      <CardContent
-        className={props.fill ? "flex min-h-0 flex-1 flex-col" : undefined}
-      >
+      <CardContent className={props.fill ? "flex flex-1 flex-col" : undefined}>
         {props.fill ? (
           props.children
         ) : (

@@ -159,7 +159,9 @@ export function SetupTests(props: TestProps) {
               status.transcription.ready ? (
                 <SoundCheck key={JSON.stringify(capture)} settings={settings} />
               ) : (
-                <SpeechDownload />
+                <div className="py-3">
+                  <SpeechDownload />
+                </div>
               )
             ) : (
               <p className="py-2 text-sm text-foreground-soft">
