@@ -1,3 +1,4 @@
+import { InputPreference } from "../session/question-input";
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import {
   AI_REQUESTS,
@@ -39,6 +40,7 @@ export function AnswerSettings(props: {
       >
         <QuestionMode bare mode={questions.mode} />
       </SettingRow>
+      <InputPreference settings={props.settings} save={props.save} />
       <AutomaticScreenshots
         questions={questions}
         save={props.save}

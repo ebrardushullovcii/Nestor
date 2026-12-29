@@ -348,7 +348,7 @@ function PrivacySettings({
       </SettingsSection>
       <SettingsSection
         title="Call history"
-        detail="Audio is transcribed on this computer and discarded. Transcripts stay here until you delete the call from its review."
+        detail="Nestor transcribes locally and saves no recording. Only clips you choose to share go to your AI. Delete a call from its review to remove the transcript."
       >
         <PictureSettings keep={settings.keepPictures} save={save} />
       </SettingsSection>

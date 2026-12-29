@@ -158,6 +158,8 @@ const HANDLERS: Handlers = {
     inView(state, { popupShown: shown, pinned }, shown),
   toolbar: (state, event) => ({ ...state, toolbar: event.layout }),
   "current-question": (state, { question }) => asking(state, question),
+  voice: (state, { sessionId, voice }) =>
+    inCall(state, sessionId) ? { ...state, voice } : state,
   draft: (state, event) =>
     inCall(state, event.draft.sessionId)
       ? { ...state, draft: event.draft }
@@ -215,6 +217,7 @@ const HANDLERS: Handlers = {
           problem: null,
           meeting: null,
           answerContext: null,
+          voice: null,
           draft: null,
           draftAttachments: null,
           ...emptyChat,

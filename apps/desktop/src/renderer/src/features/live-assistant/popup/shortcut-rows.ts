@@ -39,6 +39,7 @@ const listed = (view: View): readonly (readonly Listed[])[] => [
       actions: ["toggle_popup"],
       ...eitherWay("Hide popup", "Show popup", view.popupShown === false),
     },
+    { actions: ["move_popup"], label: "Move › 1–9 / ↔↕" },
     { actions: ["toggle_layer"], label: "Hide all" },
     { actions: ["toggle_stealth"], label: "Stealth" },
     {

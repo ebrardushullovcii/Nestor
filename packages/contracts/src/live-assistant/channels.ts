@@ -43,6 +43,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   pauseForSwitch: "live-assistant:pause-for-switch",
   pin: "live-assistant:pin",
   readPins: "live-assistant:read-pins",
+  voice: "live-assistant:voice",
   updateDraft: "live-assistant:update-draft",
   shareAttachments: "live-assistant:share-attachments",
   prepare: "live-assistant:prepare",

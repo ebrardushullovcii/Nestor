@@ -32,6 +32,7 @@ import { useOpenSettings } from "../shared/open-settings";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { canAnswer } from "../models/answer-route";
 import { useChatCommand, useLiveValue } from "../state/live-store";
+import { VoiceAttachment, VoiceButton } from "./voice-controls";
 import { SendButton } from "./send-button";
 import { SkippedQuestion } from "../questions/unanswered-questions";
 import { isAnswering, stopsAbove } from "../chat/shown-turns";
@@ -43,16 +44,30 @@ import { useChatKey } from "./chat-keys";
 const isText = ({ types }: DataTransfer) =>
   types.includes("text/html") && types.includes("text/plain");
 
-/** Type a question, attach, paste or drop pictures and files, or answer from a screenshot. */
-function useQuestion() {
-  const { question, setQuestion, failed } = useAnswerDraft();
-  const {
-    attached,
-    setAttached,
-    attach: readFiles,
-    add,
-    reading,
-  } = useAttachments();
+function useDraftState(
+  question: string,
+  attached: readonly Attached[],
+  reading: boolean,
+) {
+  const voice = useLiveValue((v) => v.voice?.draft);
+  const recording = voice?.recordingSince !== undefined;
+  const empty =
+    recording ||
+    reading ||
+    (!voice && !question.trim() && attached.length === 0);
+  return {
+    voice,
+    recording,
+    empty,
+    nothing: empty && !reading && !recording,
+    typed: !!voice || reading || !!question.trim() || attached.length > 0,
+  };
+}
+
+function useQuestionField(
+  question: string,
+  add: ReturnType<typeof useAttachments>["add"],
+) {
   const field = useRef<HTMLTextAreaElement>(null);
   // Not the textarea's `value`: React then writes to it after each letter, and
   // undo takes back letters one by one.
@@ -65,8 +80,26 @@ function useQuestion() {
     add(image);
     if (!hidden && document.hasFocus()) field.current?.focus();
   });
+  return field;
+}
+
+/** Type a question, attach, paste or drop pictures and files, or answer from a screenshot. */
+function useQuestion() {
+  const { question, setQuestion, failed } = useAnswerDraft();
+  const {
+    attached,
+    setAttached,
+    attach: readFiles,
+    add,
+    reading,
+  } = useAttachments();
+  const field = useQuestionField(question, add);
   const { failure, setFailure } = useFailure();
-  const empty = reading || (!question.trim() && attached.length === 0);
+  const { voice, recording, empty, nothing, typed } = useDraftState(
+    question,
+    attached,
+    reading,
+  );
   // What is missing stands above the answers; the words stay until it is there.
   const ready = useLiveValue((view) => canAnswer(view, attached.some(isImage)));
 
@@ -78,12 +111,13 @@ function useQuestion() {
   const submit = (event?: FormEvent, added = "") => {
     event?.preventDefault();
     const asked = withAdded(question, added);
-    if (!asked.trim() && attached.length === 0) return;
+    if (recording || (!voice && !asked.trim() && attached.length === 0)) return;
     // What can't go yet stays, as typed words do.
     if (reading || !ready || asked.length > LIVE_QUESTION_LIMIT)
       return setQuestion(asked);
     const input = {
       question: asked,
+      ...(voice ? { voiceId: voice.id } : {}),
       images: attached.filter(isImage).map((one) => one.input),
       files: attached.filter(isFile).map((one) => one.read),
     };
@@ -101,7 +135,7 @@ function useQuestion() {
       }
     });
   };
-  useSendKey(submit, run, { ready, nothing: empty && !reading });
+  useSendKey(submit, run, { ready, nothing });
   const typing = useTyping(field);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) submit(event);
@@ -124,7 +158,7 @@ function useQuestion() {
     typing,
     error: failure || (failed ? "Draft could not sync. Edit to retry." : null),
     reading,
-    typed: reading || !!question.trim() || attached.length > 0,
+    typed,
     blocked: empty || !ready,
     run,
     submit,
@@ -263,6 +297,7 @@ export function AskBox({ card }: Pick<DraftProps, "card">) {
       aria-label="Ask"
     >
       <MeetingMessages draft={draft.question} edit={draft.setQuestion} />
+      <VoiceAttachment />
       <DraftAttachments card={card} draft={draft} />
       <DraftError message={error} />
       {blocked && attached.some(isImage) ? <PictureModelNotice /> : null}
@@ -279,6 +314,7 @@ export function AskBox({ card }: Pick<DraftProps, "card">) {
         ) : null}
         <InputGroupAddon className={ONE_LINE}>
           <AttachButton onFiles={draft.attach} />
+          <VoiceButton />
         </InputGroupAddon>
         <InputGroupTextarea
           ref={draft.field}

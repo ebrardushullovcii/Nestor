@@ -76,6 +76,11 @@ const ACTIONS: Record<
     if (popup.visible()) typing?.end();
     popup.toggle();
   },
+  move_popup: ({ core, popup, typing }) => {
+    if (!core.getState().session || popup.hidden() || !popup.visible()) return;
+    typing?.end();
+    popup.move.toggle();
+  },
   toggle_layer: ({ popup, broadcast, core, typing }) => {
     if (!core.getState().session) return;
     const hidden = !popup.hidden();
@@ -203,6 +208,7 @@ export async function runAction(
 ): Promise<void> {
   if (parts.ending() && !WHILE_ENDING.has(action))
     throw new Error("The call is ending.");
+  if (action !== "move_popup") parts.popup.move.cancel();
   await ACTIONS[action](parts);
 }
 

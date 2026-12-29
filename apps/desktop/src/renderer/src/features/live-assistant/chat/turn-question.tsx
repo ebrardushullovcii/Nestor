@@ -129,11 +129,29 @@ function HeardTurn(
   );
 }
 
+const VOICE_LABEL = {
+  audio: "Original audio",
+  both: "Audio + transcript",
+  microphone: "Microphone audio",
+  edited: "Edited text only",
+  expired: "Transcript used · full clip unavailable",
+  unsupported: "Transcript used · audio unavailable for this connection",
+};
+
 /** The question above an answer: the person's bubble, or what was heard. */
 export function TurnQuestion(props: QuestionProps) {
   const { turn } = props;
   const text = turn.question || turn.heard || "";
-  const pictures = <Pictures {...props} />;
+  const pictures = (
+    <>
+      {turn.voice ? (
+        <p className="text-xs text-foreground-soft">
+          {VOICE_LABEL[turn.voice]}
+        </p>
+      ) : null}
+      <Pictures {...props} />
+    </>
+  );
   if (askedBy(turn) === "you")
     return (
       <div className="grid gap-1.5">

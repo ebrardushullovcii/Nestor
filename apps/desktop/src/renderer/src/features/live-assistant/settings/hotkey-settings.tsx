@@ -18,6 +18,7 @@ import { SettingRow, TextSetting } from "../shared/setting-fields";
 import { useLiveValue } from "../state/live-store";
 import { OpenPrivacy } from "../readiness/privacy-access";
 import { pressedKeys } from "./pressed-keys";
+import { PopupMoveHint } from "../shared/popup-move-hint";
 
 interface Props {
   hotkeys: LiveAssistantSettings["hotkeys"];
@@ -35,7 +36,11 @@ function ShortcutField(
   return (
     <TextSetting
       label={ACTION_LABEL[action]}
-      hint={conflict ? shortcutConflict(conflict.reason) : undefined}
+      hint={
+        conflict
+          ? shortcutConflict(conflict.reason)
+          : action === "move_popup" && <PopupMoveHint />
+      }
       invalid={Boolean(conflict && blocks(conflict))}
       footer={
         conflict?.alternative ? (

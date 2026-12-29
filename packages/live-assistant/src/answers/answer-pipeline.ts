@@ -1,3 +1,4 @@
+import type { Delivery, QuestionVoice } from "../transcription/question-voice";
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import {
   LIVE_TECHNICAL_INTERVIEWS,
@@ -20,6 +21,7 @@ import {
 } from "./answers-on-screen";
 
 export interface AnswerPipeline {
+  readonly sendsAudio: () => boolean;
   readonly retry: ReturnType<typeof failedRequests>;
   /** What failed without internet waits for the person again. */
   readonly stayOffline: () => void;
@@ -66,8 +68,12 @@ interface Sent {
 }
 
 interface PipelineDeps extends ScreenDeps {
+  readonly voice: QuestionVoice;
   readonly session: SessionController;
-  readonly model: (task: LiveModelTask) => LiveAnswerModel | null;
+  readonly model: (
+    task: LiveModelTask,
+    audioFor?: LiveModelTask,
+  ) => LiveAnswerModel | null;
   readonly unavailable: (task: LiveModelTask) => string;
   /** The question with the rest of its sentence, once that is over. */
   readonly inFull: (question: string) => string;
@@ -112,6 +118,15 @@ function newTurn(
   };
 }
 
+/** A bare call clip is their question. Only personal requests should hold
+ * the chat at that answer while newer automatic replies arrive. */
+function withVoice(ask: AnswerAsk, { clip, label }: Delivery): AnswerAsk {
+  if (!label || ask.question) return ask;
+  if (clip?.source === "them" && !ask.images.length && !ask.files?.length)
+    return { ...ask, trigger: "answer_now", question: label, heard: label };
+  return { ...ask, question: label };
+}
+
 export function createAnswerPipeline(
   services: LiveServices,
   deps: PipelineDeps,
@@ -125,14 +140,19 @@ export function createAnswerPipeline(
     const open = session.current();
     if (!open) throw new Error("Start a call first.");
     const task = answerTask(ask, open);
-    const model = deps.model(task);
+    const model = deps.model(task, answerTask({ images: [] }, open));
     if (!model) throw new Error(deps.unavailable(task));
-    const turn = newTurn(services, open, { ask, model });
+    const delivery = deps.voice.delivery(ask, model);
+    ask = withVoice(ask, delivery);
+    const turn = {
+      ...newTurn(services, open, { ask, model }),
+      ...(delivery.kind ? { voice: delivery.kind } : {}),
+    };
     // Switching pictures off later also counts for one asked before it.
     const version = retry.generation();
     const run = answerRun(
       services,
-      { turn, ask, model, session: open, since },
+      { turn, ask, model, session: open, since, delivery },
       {
         session,
         history,
@@ -140,7 +160,7 @@ export function createAnswerPipeline(
         earlier: shown.earlier,
         inFull: deps.inFull,
         began: deps.changed,
-        again: () => retry.kept(ask, version),
+        again: () => delivery.valid() && retry.kept(ask, version),
         ...shown.hooks(
           { askedAt: turn.createdAt, ask, version, model },
           () => run,
@@ -163,6 +183,7 @@ export function createAnswerPipeline(
 
   return {
     retry,
+    sendsAudio: deps.voice.sendsAudio,
     stayOffline: shown.stayOffline,
     images: shown.images,
     textProblem: () => textProblem(deps),

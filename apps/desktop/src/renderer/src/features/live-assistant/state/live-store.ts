@@ -13,6 +13,7 @@ type Snapshot =
 
 const AT_ONCE: ReadonlySet<LiveAssistantEvent["type"]> = new Set([
   "chat-key",
+  "voice",
   "draft",
   "draft-image",
   "draft-attachments",

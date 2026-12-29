@@ -105,6 +105,14 @@ export const LIVE_NO_MODEL = "Choose a model to get answers.";
 
 /** One question and its answer. */
 export interface LiveTurn {
+  /** Live delivery status only. Audio is never part of a stored turn. */
+  readonly voice?:
+    | "audio"
+    | "both"
+    | "microphone"
+    | "expired"
+    | "unsupported"
+    | "edited";
   /** Identifies the same stretch of call audio across chunks, edits and replies. */
   readonly utteranceId?: string;
   readonly id: string;

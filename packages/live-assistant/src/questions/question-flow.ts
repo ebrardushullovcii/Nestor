@@ -15,6 +15,7 @@ import {
 } from "../language/speech";
 import type { LiveRoutes, LiveServices } from "../ports";
 import { isLate } from "../timing";
+import { joinedSpans } from "../transcription/question-sound";
 import type { OwnPhrase, OwnSpeech } from "../transcription/own-speech";
 import { currentQuestion } from "./current-question";
 import { openPhrase, type OpenPhrase } from "./open-phrase";
@@ -103,19 +104,40 @@ export function createQuestionFlow(services: LiveServices, deps: FlowDeps) {
     ...automation(services, { cards, thread, current }, deps),
     ...sender,
     currentQuestion: current.snapshot,
+    latestSpeech: () =>
+      latestPhrase(current.read()?.speech ?? phrase.last(), phrase.asked()),
+    inputChanged: () => cards.auto.dropEarly(),
     coming,
     stop: () => stopAnswer(parts),
     dismiss: dismissing(parts),
-    reset: () => {
-      cards.auto.stop();
-      thread.reset();
-      cards.interrupt();
-      suggestions.clear();
-      cards.pictures.clear();
-      phrase.clear();
-      coming.clear();
-    },
+    reset: () => resetFlow(parts),
   };
+}
+
+function resetFlow({
+  cards,
+  thread,
+  suggestions,
+  phrase,
+  coming,
+}: Parts & { phrase: OpenPhrase }) {
+  cards.auto.stop();
+  thread.reset();
+  cards.interrupt();
+  suggestions.clear();
+  cards.pictures.clear();
+  phrase.clear();
+  coming.clear();
+}
+
+/** After an answer a previous card can still be on screen. Attach the newer question. */
+function latestPhrase(
+  waiting: Utterance | undefined,
+  asked: Utterance | undefined,
+) {
+  return asked?.text && (!waiting || asked.heardAt > waiting.heardAt)
+    ? asked
+    : waiting;
 }
 
 /** What they said last, with the question it is part of. */
@@ -168,7 +190,15 @@ function listening(
     const end = phrase.byNow(speech);
     const topic = end?.other ? thread.sentAs(end.asked) : undefined;
     if (!end || !topic) return;
-    grow({ ...topic.speech, text: end.text }, topic, [end.within]);
+    grow(
+      {
+        ...topic.speech,
+        spans: joinedSpans([topic.speech, speech]),
+        text: end.text,
+      },
+      topic,
+      [end.within],
+    );
   }
   function finished(speech: Utterance) {
     again(speech);

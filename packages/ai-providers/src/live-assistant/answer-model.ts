@@ -48,6 +48,7 @@ interface LiveAnswerImage {
 export interface LiveAnswerMessage {
   readonly role: "user" | "assistant";
   readonly text: string;
+  readonly audio?: Uint8Array | undefined;
   readonly images?: readonly LiveAnswerImage[] | undefined;
 }
 
@@ -64,6 +65,7 @@ interface LiveAnswerRequest {
 
 /** One streamed answer per call; the caller owns cancellation. */
 export interface LiveAnswerModel {
+  readonly audioInput?: boolean;
   readonly model: string;
   readonly reasoningEffort: string;
   /** Tokens the model accepts; unknown models get the conservative default. */
@@ -77,12 +79,21 @@ export interface LiveAnswerModel {
 
 function toSdkMessage(message: LiveAnswerMessage): ModelMessage {
   const images = message.images ?? [];
-  if (message.role === "assistant" || images.length === 0)
+  if (message.role === "assistant" || (!message.audio && images.length === 0))
     return { role: message.role, content: message.text };
   return {
     role: "user",
     content: [
       { type: "text", text: message.text },
+      ...(message.audio
+        ? [
+            {
+              type: "file" as const,
+              data: message.audio,
+              mediaType: "audio/wav",
+            },
+          ]
+        : []),
       ...images.map((image) => ({
         type: "image" as const,
         image: image.bytes,
@@ -116,6 +127,19 @@ export function liveContextWindow(
   return catalogContextWindow(catalog, providerId, model) ?? 128_000;
 }
 
+function answerTransport(
+  connection: LiveSdkConnection,
+  request: LiveAnswerRequest,
+  audioInput: boolean,
+): LiveSdkConnection {
+  const voice = request.messages.some((message) => message.audio);
+  if (voice && !audioInput)
+    throw new Error("Choose GPT-6.3 Astra to send audio.");
+  return voice
+    ? { ...connection, apiMode: "responses", reasoning: true }
+    : connection;
+}
+
 /**
  * Answers through the Vercel AI SDK, the library OpenCode uses: one provider
  * package per request format, so each provider's quirks (headers, caching,
@@ -123,8 +147,14 @@ export function liveContextWindow(
  * other model call.
  */
 export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
+  // Astra accepts inline sound on Responses, including through CLIProxy.
+  // Keep existing text and picture requests on their configured transport.
+  const audioInput =
+    /^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/u.test(bareModel(route.model)) &&
+    route.apiMode !== "messages";
   const connection: LiveSdkConnection = route;
   async function answer(request: LiveAnswerRequest): Promise<string> {
+    const transport = answerTransport(connection, request, audioInput);
     const { streamText } = await import("ai");
     const startedAt = new Date();
     let text = "";
@@ -133,16 +163,14 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
     try {
       const result = streamText({
         model: await askedAgain(
-          await sdkLanguageModel(connection, request.conversationKey),
+          await sdkLanguageModel(transport, request.conversationKey),
           request.again,
+          transport !== connection,
         ),
         system: request.system,
         messages: request.messages.map(toSdkMessage),
         reasoning: route.reasoningEffort,
-        providerOptions: sdkProviderOptions(
-          connection,
-          request.conversationKey,
-        ),
+        providerOptions: sdkProviderOptions(transport, request.conversationKey),
         abortSignal: request.signal,
         // Its own log would write out the whole request: the call and the pictures.
         onError: () => undefined,
@@ -181,6 +209,7 @@ export function createLiveAnswerModel(route: LiveAnswerRoute): LiveAnswerModel {
     startedAt,
   });
   return {
+    audioInput,
     model: route.model,
     reasoningEffort: route.reasoningEffort,
     textOnly: route.textOnly,

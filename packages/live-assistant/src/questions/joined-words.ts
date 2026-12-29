@@ -1,3 +1,4 @@
+import { joinedSpans } from "../transcription/question-sound";
 import {
   asksBefore,
   leftOpen,
@@ -72,6 +73,7 @@ export function combine(
     ...next,
     ...(sent ? {} : doubts(before)),
     ...previous,
+    spans: joinedSpans([before, next]),
     ...joined(previous.text, next.text, topic.incomplete),
     plain: next.plain || before.plain,
     update: sent || before.update,

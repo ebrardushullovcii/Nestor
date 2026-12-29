@@ -34,6 +34,7 @@ interface CallAudioDeps {
   readonly session: SessionController;
   readonly routes: LiveRoutes;
   /** They started, or stopped, making a sound. */
+  readonly onPacket: (chunk: LiveAudioChunkInput) => void;
   readonly onSpeaking: (active: boolean) => void;
   /** Their words so far, or null when nothing came of them. */
   readonly onHearing: (utterance: Utterance | null) => void;
@@ -126,6 +127,7 @@ export function createCallAudio(
   return {
     receive(chunk) {
       if (!wanted(chunk, services, deps)) return;
+      if (!ending && chunk.mimeType === "audio/pcm") deps.onPacket(chunk);
       engine = deps.routes.engine() ?? engine;
       if (!engine || chunk.mimeType !== "audio/pcm") return;
       captions.push(engine, chunk);

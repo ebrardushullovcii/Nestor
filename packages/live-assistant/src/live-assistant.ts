@@ -135,7 +135,7 @@ export function createLiveAssistant(deps: LiveAssistantDeps): LiveAssistant {
       // Mode, audio source and appearance changes reuse the current routes.
       const rebuild =
         !!patch.answer || !!patch.developer || !Object.keys(patch).length;
-      if (rebuild) routes.rebuild(settings);
+      if (rebuild && routes.rebuild(settings)) pipelines.voice.reset();
       if (affectsContext(patch))
         session.context.configure(session.current()?.turnCount ?? 0);
       services.emit({ type: "settings", settings });
@@ -197,6 +197,7 @@ function endCall(
     if (!id) return;
     session.context.compaction?.pause(true);
     try {
+      pipelines.voice.reset();
       await pipelines.audio.finish(finishCapture);
     } catch (error) {
       // The call goes on.

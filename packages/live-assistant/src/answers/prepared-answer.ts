@@ -1,3 +1,4 @@
+import { spansOf } from "../transcription/question-sound";
 import type { Question } from "../language/speech";
 import type { QuestionPictures } from "../pictures/question-pictures";
 import type { LiveServices } from "../ports";
@@ -23,7 +24,9 @@ export interface Prepared {
   readonly run: Promise<AnswerRun | null>;
   /** What the AI makes of it, or that it has not begun yet. */
   readonly verdict: Promise<Verdict | "late" | undefined>;
-  /** The AI has it. Until then it waits for its picture. */
+  /** Audio waits for their pause before leaving this computer. */
+  readonly pause: ReturnType<typeof audioPause>;
+  /** The AI has it. */
   readonly asked: () => boolean;
   /** From now on they see that it is on its way. */
   readonly appear: (pressed?: boolean) => void;
@@ -46,6 +49,23 @@ function declining({ plain, seen }: Question): MayDecline | undefined {
   return plain ? "courtesy" : "remark";
 }
 
+function audioPause(enabled: boolean) {
+  let resume: (() => void) | undefined;
+  const waiting = enabled
+    ? new Promise<void>((resolve) => {
+        resume = resolve;
+      })
+    : undefined;
+  return {
+    waiting,
+    pending: () => !!resume,
+    send() {
+      resume?.();
+      resume = undefined;
+    },
+  };
+}
+
 export function preparing(deps: PrepareDeps) {
   const { answers, pictures, awake, coming } = deps;
   const { clock, newId } = deps.services;
@@ -59,10 +79,14 @@ export function preparing(deps: PrepareDeps) {
     const controller = new AbortController();
     const { signal } = controller;
     const askedAt = clock();
+    const pause = audioPause(
+      answers.sendsAudio() && trigger === "detected_question",
+    );
     const ask = {
       id,
       trigger,
       question: question.text,
+      spans: spansOf(question),
       heard: question.text,
       utteranceId: question.utteranceId,
       images: [],
@@ -76,12 +100,13 @@ export function preparing(deps: PrepareDeps) {
       const found = visual
         ? await pictures.take(question, signal, "itself")
         : null;
+      if (pause.waiting) await pause.waiting;
       // They can pause while the picture is taken.
       if (signal.aborted || !awake()) return null;
       const mayDecline = declining(question);
       const may = { mayLook, mayDecline };
       started = answers.draft(withPictures({ ...ask, ...may }, found));
-      if (visual) coming.changed();
+      if (visual || pause.waiting) coming.changed();
       return started;
     }
     const run = start().catch(() => null);
@@ -89,6 +114,7 @@ export function preparing(deps: PrepareDeps) {
       id,
       question,
       askedAt,
+      pause,
       run,
       verdict: run.then((asked) =>
         asked
@@ -109,6 +135,7 @@ export function preparing(deps: PrepareDeps) {
       drop() {
         hide();
         controller.abort();
+        pause.send();
         started?.stop();
       },
     };

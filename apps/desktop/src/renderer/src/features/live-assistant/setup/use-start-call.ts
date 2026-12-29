@@ -3,6 +3,7 @@ import {
   type LiveAssistantSettingsPatch,
   type LiveInterviewBrief,
   type LiveStartSessionInput,
+  type LiveQuestionInput,
 } from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import type { SaveSettings } from "../shared/setting-fields";
@@ -59,13 +60,27 @@ export function useStart(props: FormProps) {
   const [error, setError] = useState("");
   const bridge = window.nestor.liveAssistant;
   /** `agreed`: what they just answered, saved before anything can be sent. */
-  const run = async (agreed?: LiveAssistantSettingsPatch) => {
+  const [confirm, setConfirm] = useState<{
+    agreed: LiveAssistantSettingsPatch | undefined;
+  }>();
+  const run = async (
+    agreed?: LiveAssistantSettingsPatch,
+    questionInput?: LiveQuestionInput,
+  ) => {
     ask(false);
+    if (!questionInput && props.settings.questions.input !== "transcript") {
+      setConfirm({ agreed });
+      return;
+    }
+    setConfirm(undefined);
     setError("");
     setPending(true);
     try {
       if (agreed) await bridge.updateSettings(agreed);
-      await bridge.startSession(callInput(props.workspace));
+      await bridge.startSession({
+        ...callInput(props.workspace),
+        questionInput: questionInput ?? "transcript",
+      });
     } catch (reason) {
       setPending(false);
       setError(failureText(reason));
@@ -87,6 +102,10 @@ export function useStart(props: FormProps) {
     save,
     pending,
     asking,
+    askingVoice: !!confirm,
+    confirmVoice: (input: LiveQuestionInput) =>
+      void run(confirm?.agreed, input),
+    cancelVoice: () => setConfirm(undefined),
     ask,
     error,
     run: (agreed?: LiveAssistantSettingsPatch) => void run(agreed),

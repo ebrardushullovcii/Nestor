@@ -18,6 +18,7 @@ import {
   LiveStartSessionInputSchema,
   type LiveSuggestionPictureInput,
   LiveSuggestionPictureInputSchema,
+  type LiveVoiceCommand,
   type LiveTurn,
 } from "@nestor/contracts";
 import type { LiveAssistantStore } from "@nestor/db";
@@ -47,6 +48,7 @@ export interface CallCommands
   readonly answerAction: (input: LiveAnswerAction) => Promise<LiveTurn | null>;
   readonly suggestionPicture: (input: LiveSuggestionPictureInput) => void;
   readonly meetingChanged: () => void;
+  readonly voice: (command: LiveVoiceCommand) => void;
   readonly togglePause: () => void;
   readonly receiveAudio: (chunk: LiveAudioChunkInput) => void;
   readonly reportSound: (input: LiveSoundReport) => void;
@@ -99,7 +101,9 @@ export function sessionCommands({
   return {
     startSession(input) {
       coach.cancel();
-      const open = session.start(LiveStartSessionInputSchema.parse(input));
+      const parsed = LiveStartSessionInputSchema.parse(input);
+      const open = session.start(parsed);
+      pipelines.voice.reset(parsed.questionInput);
       pipelines.sound.restart();
       return open;
     },
@@ -166,12 +170,14 @@ export function callCommands(
     audio,
     connect,
     sound,
+    voice,
     suggestions,
   }: ReturnType<typeof callPipelines>,
   { services, session }: { services: LiveServices; session: SessionController },
   deps: LiveAssistantDeps,
 ) {
   return {
+    voice: voice.command,
     suggestionPicture: (input) =>
       flow.changePicture(LiveSuggestionPictureInputSchema.parse(input)),
     meetingChanged: meetingUpdates(services, { answers, flow }),
@@ -188,6 +194,7 @@ export function callCommands(
     },
     togglePause() {
       session.setPaused(session.current()?.status === "active");
+      voice.rest();
       audio.rest();
       answers.stayOffline();
       answers.retry.clear();

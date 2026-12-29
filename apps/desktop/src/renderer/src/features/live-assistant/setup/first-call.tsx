@@ -117,13 +117,14 @@ export function FirstCall(
           the popup.
         </Part>
         <Part title="Stays on this computer">
-          Audio becomes text here. Nestor saves transcripts until you delete
-          them and discards the audio. {PICTURES[props.settings.keepPictures]}
+          Nestor transcribes on this computer and keeps the transcript until you
+          delete it. It saves no recording.{" "}
+          {PICTURES[props.settings.keepPictures]}
         </Part>
         <Part title="Goes to your AI provider">
           Your AI gets their words, your notes, selected Prep material and
           screenshots you send. In Ask first and Automatic, it can check unclear
-          speech before you press Answer.
+          speech as text before you press Answer. Audio clips are optional.
         </Part>
         <Choices {...choices} />
         <p className="text-xs text-foreground-soft">

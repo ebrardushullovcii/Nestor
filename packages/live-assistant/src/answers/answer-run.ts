@@ -84,8 +84,7 @@ export function answerRun(
       update({ ...next, quiet: false });
       if (begins) deps.began();
       quiet.listen(current.answer);
-      const known = readVerdict(current.answer);
-      if (known) decide(known);
+      decideIfKnown(current.answer, decide);
     },
   });
   function finish(turn: LiveTurn) {
@@ -93,6 +92,7 @@ export function answerRun(
     over = true;
     quiet.over();
     update({ ...turn, quiet: false, totalMs: services.clock() - started });
+    delete run.delivery.clip;
     decide(verdictOf(current));
     if (visible) deps.finished(current, offline);
   }
@@ -104,7 +104,7 @@ export function answerRun(
       const answer = await requestAnswer(services, run, how);
       if (!signal.aborted) finish(answered(current, answer));
     } catch (error) {
-      offline = isOffline(error);
+      offline = !run.ask.voiceId && isOffline(error);
       finish(settled(current, error, signal.aborted));
     }
     return current;
@@ -136,6 +136,11 @@ export function answerRun(
       return update(current).question !== before && visible ? current : null;
     },
   };
+}
+
+function decideIfKnown(answer: string, decide: (known: Verdict) => void) {
+  const known = readVerdict(answer);
+  if (known) decide(known);
 }
 
 const verdictOf = ({ answer, status }: LiveTurn): Verdict =>

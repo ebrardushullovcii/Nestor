@@ -116,7 +116,14 @@ const AnswerSettingsSchema = LiveModelSettingsSchema.extend({
   instructions: z.string().max(4_000).default(""),
 });
 
+export const LiveQuestionInputSchema = z.enum(["transcript", "audio", "both"]);
+export type LiveQuestionInput = z.infer<typeof LiveQuestionInputSchema>;
+
 const QuestionSettingsSchema = z.object({
+  /** Preference only. Sending call sound requires a new choice for each call. */
+  input: LiveQuestionInputSchema.default("transcript"),
+  /** Allow attaching the last minute even when answers use only text. */
+  keepRecentAudio: z.boolean().default(false),
   /** One choice for spoken and on-screen questions. suggest: offer it to send, edit or dismiss; automatic: answer at once; manual: only when asked. */
   mode: z.enum(["suggest", "automatic", "manual"]).default("suggest"),
   /** A picture of the connected meeting goes with questions about the screen. */

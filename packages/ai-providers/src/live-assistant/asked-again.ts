@@ -9,6 +9,7 @@ export type SdkModel = Parameters<typeof wrapLanguageModel>[0]["model"];
 export async function askedAgain(
   model: SdkModel,
   again: (() => boolean) | undefined,
+  checkFirst = false,
 ): Promise<SdkModel> {
   if (!again) return model;
   const { wrapLanguageModel } = await import("ai");
@@ -17,7 +18,8 @@ export async function askedAgain(
     model,
     middleware: {
       async wrapStream({ doStream }) {
-        if (failed && !again())
+        // Audio consent can change while the provider SDK loads.
+        if ((checkFirst || failed) && !again())
           throw new Error("Not sent again.", { cause: failed });
         try {
           return await doStream();

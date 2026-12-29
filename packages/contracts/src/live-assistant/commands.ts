@@ -1,3 +1,4 @@
+import { LiveQuestionInputSchema, type LiveQuestionInput } from "./settings";
 import type { LiveDeveloperBridge } from "./developer";
 import type { LivePictureBridge } from "./pictures";
 import type { LivePreparationBridge } from "./plans";
@@ -125,6 +126,7 @@ export const LiveJobSearchSchema = z.object({
 export type LiveJobSearch = z.infer<typeof LiveJobSearchSchema>;
 
 export const LiveStartSessionInputSchema = z.object({
+  questionInput: LiveQuestionInputSchema.optional(),
   roundKey: z.string().max(100).optional(),
   interview: LiveInterviewSchema.default("general"),
   jobId: z.number().int().positive().optional(),
@@ -168,15 +170,61 @@ export const LiveScreenshotQuestionSchema = z
   .trim()
   .max(LIVE_QUESTION_LIMIT);
 
+/** Commands only. No audio bytes ever travel back to a window. */
+export const LiveVoiceCommandSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    sessionId: NonEmptyStringSchema,
+    action: z.literal("input"),
+    input: LiveQuestionInputSchema,
+  }),
+  z.strictObject({
+    sessionId: NonEmptyStringSchema,
+    action: z.literal("next"),
+    enabled: z.boolean(),
+  }),
+  z.strictObject({
+    sessionId: NonEmptyStringSchema,
+    action: z.literal("latest"),
+  }),
+  z.strictObject({
+    sessionId: NonEmptyStringSchema,
+    action: z.literal("record"),
+  }),
+  z.strictObject({
+    sessionId: NonEmptyStringSchema,
+    action: z.literal("stop"),
+    id: NonEmptyStringSchema,
+  }),
+  z.strictObject({
+    sessionId: NonEmptyStringSchema,
+    action: z.literal("remove"),
+    id: NonEmptyStringSchema,
+  }),
+]);
+export type LiveVoiceCommand = z.infer<typeof LiveVoiceCommandSchema>;
+export interface LiveVoiceState {
+  readonly input: LiveQuestionInput;
+  readonly next?: boolean;
+  readonly draft?: {
+    readonly id: string;
+    readonly source: "me" | "them";
+    readonly label: string;
+    readonly recordingSince?: number;
+    readonly seconds?: number;
+  };
+  readonly problem?: string;
+}
+
 export const LiveAskInputSchema = z
   .object({
     question: z.string().trim().max(LIVE_QUESTION_LIMIT).default(""),
+    voiceId: NonEmptyStringSchema.optional(),
     images: z.array(LiveImageInputSchema).default([]),
     files: z.array(LiveFileSchema).default([]),
   })
   .refine(
-    ({ question, images, files }) =>
-      question.length > 0 || images.length > 0 || files.length > 0,
+    ({ question, images, files, voiceId }) =>
+      !!voiceId || question.length > 0 || images.length > 0 || files.length > 0,
     { message: "Type a question or attach something." },
   );
 export type LiveAskInput = z.input<typeof LiveAskInputSchema>;
@@ -273,6 +321,7 @@ export interface DesktopLiveAssistantBridge
   onFinishCapture(listener: (sessionId: string) => Promise<void>): () => void;
   endSession(input: z.infer<typeof LiveEndSessionSchema>): Promise<void>;
   runAction(action: LiveHotkeyAction): Promise<void>;
+  voice(input: LiveVoiceCommand): Promise<void>;
   updateDraft(input: LiveAnswerDraft): Promise<void>;
   shareAttachments(input: LiveDraftAttachments): Promise<void>;
   ask(input: LiveAskInput): Promise<void>;

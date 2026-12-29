@@ -18,6 +18,13 @@ import { isoAt } from "./timing";
 function describe<T>(route: LiveRoute<T>) {
   return {
     ready: route.ok,
+    ...(route.ok &&
+    route.value &&
+    typeof route.value === "object" &&
+    "audioInput" in route.value &&
+    route.value.audioInput === true
+      ? { audioInput: true }
+      : {}),
     label: route.label,
     detail: route.ok ? null : route.detail,
     ...(route.ok && route.refused ? { refused: true } : {}),
@@ -95,9 +102,18 @@ export function createLiveRoutes(
   let changedAt: string | undefined;
   return {
     engine: () => (engine.ok ? engine.value : null),
-    model: (task = "chat") => {
+    model: (task = "chat", audioFor) => {
       const model = answers.models[task];
-      return model.ok ? untilPause(model.value, call) : null;
+      if (!model.ok) return null;
+      const selected = untilPause(model.value, call);
+      // A separate screenshot connection has no permission to receive voice.
+      if (!audioFor || audioFor === task) return selected;
+      const consent = answers.models[audioFor];
+      return consent.ok &&
+        consent.value.audioInput &&
+        consent.access === model.access
+        ? selected
+        : { ...selected, audioInput: false };
     },
     status: (task = "chat") => ({
       transcription: describe(engine),
@@ -108,9 +124,21 @@ export function createLiveRoutes(
     }),
     rebuild(next) {
       engine = factories.transcription(next);
+      const prior = answers.models;
       const before = accessOf(answers);
       answers = answerRoutes(factories, next);
       if (accessOf(answers) !== before) changedAt = isoAt(clock());
+      // Routine catalog refreshes during a call must preserve consent.
+      return (["chat", "technical", "vision"] as const).some((task) => {
+        const was = prior[task],
+          now = answers.models[task];
+        if (!was.ok || !now.ok) return was.ok !== now.ok;
+        return (
+          was.access !== now.access ||
+          was.value.model !== now.value.model ||
+          was.value.audioInput !== now.value.audioInput
+        );
+      });
     },
   };
 }

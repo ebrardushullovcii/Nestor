@@ -11,6 +11,7 @@ import type { BrowserWindow, Rectangle, WebContents } from "electron";
 import { createRegistry } from "./popup-registry";
 import { createPinWindows } from "./pin-windows";
 import { clearOfBar, liveBounds, pinBounds } from "./popup-place";
+import { popupMove } from "./popup-move";
 import { PopupToolbar } from "./popup-toolbar";
 import { rememberBounds } from "./popup-native";
 import { createShortcutBar } from "./shortcut-bar";
@@ -39,6 +40,7 @@ export interface PopupWindow {
    */
   readonly tellChat: (event: LiveAssistantEvent, reveal?: boolean) => void;
   readonly toggle: () => void;
+  readonly move: ReturnType<typeof popupMove>;
   /** The bar with the call's shortcuts, whether or not the popup shows. */
   readonly showShortcuts: () => void;
   /** Whether it is there now. */
@@ -220,6 +222,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
   const changed = tellChanges(deps.onChanged, visible, pinned);
   const registry = createRegistry({ ...deps, changed });
   const toolbar = new PopupToolbar(registry, () => live);
+  const move = popupMove(() => toolbar.window());
   let flushBounds: (() => void) | undefined;
   const bar = barBeside(registry, deps, () => ({ live, settings, toolbar }));
   const pins = pinsBeside(registry, () => ({ live, settings, bar }));
@@ -261,6 +264,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     tellChat: tellChat({ show, open, stealth, toolbar, live: () => live }),
     stealth,
     toggle: () => togglePopup(registry, toolbar, show),
+    move,
     ...bar.commands,
     command: popupCommands(registry, { ...deps, toolbar, bar }, pins),
     hidden: registry.hidden,
@@ -276,6 +280,7 @@ export function createPopupWindow(deps: PopupDeps): PopupWindow {
     },
     beginCall: () => registry.layer.during(true),
     endCall(closePins = true) {
+      move.cancel();
       registry.want(false);
       flushBounds?.();
       bar.close();
