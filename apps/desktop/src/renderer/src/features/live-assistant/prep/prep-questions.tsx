@@ -7,6 +7,7 @@ import {
 } from "@nestor/contracts";
 import {
   useEffect,
+  useLayoutEffect,
   useState,
   type ReactNode,
   memo,
@@ -14,6 +15,9 @@ import {
   useRef,
   type RefObject,
 } from "react";
+import { DropdownMenu } from "radix-ui";
+import { ChevronDown } from "lucide-react";
+import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { useLiveValue } from "../state/live-store";
 import { useOpenSettings } from "../shared/open-settings";
@@ -59,7 +63,7 @@ function received(
 ) {
   if (sources && held)
     return "your notes and what this call was allowed to use";
-  if (sources) return "your notes and what’s switched on above";
+  if (sources) return "your notes, recent prep messages and selected sources";
   return (jobId ? "the posting and " : "") + "your call details";
 }
 
@@ -73,8 +77,24 @@ const USES_AND_CLEAR = cn(
   "@max-[60rem]:[&>button]:-order-1 @max-[60rem]:[&_[role=group]]:basis-full",
 );
 
+function availablePrompts({
+  brief,
+  ready,
+  context,
+  hasNotes,
+}: PrepQuestionsProps) {
+  const asked = new Set(brief.chat?.map(({ question }) => question));
+  if (brief.pendingChat) asked.add(brief.pendingChat.question);
+  const suggestions = ready
+    ? prepSuggestions(brief, context, hasNotes).filter(
+        ({ question }) => !asked.has(question),
+      )
+    : [];
+  return { hasChat: asked.size > 0, suggestions };
+}
+
 export function PrepQuestions(props: PrepQuestionsProps) {
-  const { brief, ready, run, context, hasNotes, tools, sources } = props;
+  const { brief, ready, run, context, tools, sources } = props;
   const openSettings = useOpenSettings();
   const { interview } = brief;
   const local = useLiveValue(({ status }) => status.answer.local?.tool);
@@ -84,10 +104,9 @@ export function PrepQuestions(props: PrepQuestionsProps) {
   const stop = brief.pendingChat
     ? () => run({ jobId, interview, action: "stop" })
     : undefined;
-  const asked = new Set(brief.chat?.map(({ question }) => question));
-  if (brief.pendingChat) asked.add(brief.pendingChat.question);
+  const { hasChat, suggestions } = availablePrompts(props);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
+    <div className="flex min-w-0 flex-1 flex-col gap-2 text-(length:--text-small) leading-5">
       {brief.chat?.length ? (
         <div className="@container shrink-0">
           <div className={USES_AND_CLEAR}>
@@ -98,27 +117,31 @@ export function PrepQuestions(props: PrepQuestionsProps) {
       ) : (
         props.uses
       )}
-      {asked.size ? <PrepChat brief={brief} ask={ask} /> : null}
+      {hasChat ? <PrepChat brief={brief} ask={ask} /> : null}
       {/* Beside the box they fill, also once there is a conversation. */}
       <div className="mt-auto flex flex-wrap items-center gap-2 pb-1">
-        {ready
-          ? prepSuggestions(brief, context, hasNotes)
-              .filter(({ question }) => !asked.has(question))
-              .map(({ label, question }) => (
-                <HintTip key={label} content={label}>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="soft"
-                    disabled={!!brief.generating}
-                    className="max-w-full [&>span]:min-w-0"
-                    onClick={() => ask(question)}
-                  >
-                    <span className="truncate">{label}</span>
-                  </Button>
-                </HintTip>
-              ))
-          : null}
+        {hasChat ? (
+          <MorePrompts
+            suggestions={suggestions}
+            ask={ask}
+            busy={!!brief.generating}
+          />
+        ) : (
+          suggestions.map(({ label, question }) => (
+            <HintTip key={label} content={label}>
+              <Button
+                type="button"
+                size="sm"
+                variant="soft"
+                disabled={!!brief.generating}
+                className="max-w-full [&>span]:min-w-0"
+                onClick={() => ask(question)}
+              >
+                <span className="truncate">{label}</span>
+              </Button>
+            </HintTip>
+          ))
+        )}
         {tools}
       </div>
       {ready ? null : (
@@ -212,15 +235,27 @@ function PrepChat({
   const again = useRef(ask);
   again.current = ask;
   const log = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [chat?.length, pendingChat]);
+  // Follow a new question, then respect someone scrolling up while the
+  // answer arrives, including the last update when it moves into history.
+  const following = useRef(true);
+  useLayoutEffect(() => {
+    if (next) following.current = true;
+  }, [next]);
+  useLayoutEffect(() => {
+    const pane = log.current;
+    if (pane && following.current) pane.scrollTop = pane.scrollHeight;
+  }, [chat?.length, pendingChat?.answer, next]);
   return (
     <div
       ref={log}
       role="log"
       aria-label="Prep chat"
-      className="-mr-2 grid min-h-0 min-w-0 content-start gap-6 overflow-y-auto overscroll-contain pt-1"
+      onScroll={({ currentTarget: pane }) => {
+        following.current =
+          pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 2;
+      }}
+      // The text scrolls within this pane instead of sizing the whole card.
+      className="-mr-2 grid min-h-40 min-w-0 flex-1 content-start gap-6 overflow-y-auto pt-1 [contain:size]"
     >
       {chat?.length ? <CompletedPrep chat={chat} ask={again} /> : null}
       {pendingChat ? (
@@ -277,6 +312,51 @@ const CompletedPrep = memo(function CompletedPrep({
 interface PrepSuggestion {
   label: string;
   question: string;
+}
+
+/** Once the chat starts, keep the composer and the conversation in view. */
+function MorePrompts({
+  suggestions,
+  ask,
+  busy,
+}: {
+  suggestions: PrepSuggestion[];
+  ask: (question: string) => void;
+  busy: boolean;
+}) {
+  if (!suggestions.length) return null;
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <Button type="button" size="sm" variant="soft" disabled={busy}>
+          Prep ideas <ChevronDown />
+        </Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          aria-label="Prep ideas"
+          align="start"
+          side="top"
+          sideOffset={6}
+          collisionPadding={8}
+          className={cn(
+            POPOVER_SURFACE_CLASS,
+            "static max-h-(--radix-dropdown-menu-content-available-height) p-1",
+          )}
+        >
+          {suggestions.map(({ label, question }) => (
+            <DropdownMenu.Item
+              key={label}
+              onSelect={() => ask(question)}
+              className="flex min-h-8 cursor-pointer items-center rounded-(--radius-small) px-2 text-(length:--text-small) outline-none data-highlighted:bg-accent"
+            >
+              {label}
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
 }
 
 /** First questions for what is known about the call. Nothing is asked until one is pressed. */

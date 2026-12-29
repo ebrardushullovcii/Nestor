@@ -59,7 +59,9 @@ function createLiveStore() {
   }
   function update(event: LiveAssistantEvent) {
     if (snapshot.status !== "ready") return;
-    snapshot = { status: "ready", view: applyLiveEvent(snapshot.view, event) };
+    const view = applyLiveEvent(snapshot.view, event);
+    if (view === snapshot.view) return;
+    snapshot = { status: "ready", view };
     dirty = true;
     if (AT_ONCE.has(event.type)) return paint();
     if (event.type === "window-visibility") return visibilityChanged();

@@ -18,7 +18,7 @@ const choices = {
   },
   manual: {
     label: "On demand",
-    hint: "Only answers when you ask.",
+    hint: "Press Answer now to use what they’ve said so far. Nestor keeps listening.",
   },
 } satisfies Record<Mode, { label: string; hint: string }>;
 
@@ -68,8 +68,7 @@ export function QuestionMode(props: {
 type Questions = LiveAssistantSettings["questions"];
 
 export function pictureHint({ mode, screenQuestions }: Questions) {
-  if (!screenQuestions)
-    return "Off. You can still add a screenshot with the camera button.";
+  if (!screenQuestions) return "Off. Use the camera button instead.";
   if (mode === "automatic")
     return "Sends a meeting screenshot to your AI when they ask about the screen.";
   if (mode === "suggest")

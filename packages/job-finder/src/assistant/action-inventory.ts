@@ -464,7 +464,7 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
     id: "settings.workspace",
     screen: "Settings",
     action:
-      "Keep sessions, search only, collapse the side menu with the assistant, menu bar icon",
+      "Keep sessions, search only, collapse the side menu with the assistant, menu bar and Dock icons",
     channels: ["jobs:run"],
     coverage: tools("update_workspace_behavior"),
   },

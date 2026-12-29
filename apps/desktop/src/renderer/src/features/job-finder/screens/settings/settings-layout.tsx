@@ -87,7 +87,7 @@ export function SettingsLayout(props: {
           // The shared rows draw their hairlines in the panel's colour and
           // cap a switch row's text; here every hairline is the one --border
           // and every switch ends at the pane's right edge.
-          className="screen-scroll-area min-h-0 flex-1 overflow-y-auto px-6 py-5 pb-8 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)] [&_[data-settings-row]]:border-(--border) [&_[data-settings-row]:has(>[role=switch])]:grid-cols-[minmax(0,1fr)_auto]"
+          className="screen-scroll-area min-h-0 flex-1 overflow-y-auto px-6 py-5 pb-8 scroll-edge-shadow [--scroll-edge-inset:2rem] [&_[data-settings-row]]:border-(--border) [&_[data-settings-row]:has(>[role=switch])]:grid-cols-[minmax(0,1fr)_auto]"
           data-scroll-gutter="none"
           data-settings-modal-scroll
           ref={props.scrollerRef}

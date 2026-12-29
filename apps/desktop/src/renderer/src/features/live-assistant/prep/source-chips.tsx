@@ -62,7 +62,8 @@ function NoCv() {
 }
 
 function cvTip(cv: LiveCvKind | undefined, linked: boolean) {
-  if (cv !== "base") return CV_TIPS.sent;
+  if (!cv) return "Use your saved CV if available.";
+  if (cv === "sent") return CV_TIPS.sent;
   return linked
     ? "Your base CV. The text of a CV sent for this job isn’t saved here."
     : CV_TIPS.base;
@@ -142,7 +143,7 @@ export function SourceChips(
       ) : null}
       <SourceChip
         label="This prep chat"
-        tip="The last six questions and answers from the prep chat."
+        tip="Include up to six recent prep exchanges in live answers. Prep chat itself keeps its history."
         on={value.prep}
         set={(prep) => change({ prep })}
       />

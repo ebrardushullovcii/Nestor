@@ -110,7 +110,7 @@ const LINK = /^https?:\/\/\S+$/i;
 function CallNotes(props: {
   value: string;
   change: (value: string) => void;
-  /** Without a job this is all the AI has to go on, so it gets the room. */
+  /** Leave room to paste a posting when no job is linked. */
   main: boolean;
 }) {
   const { value, change, main } = props;
@@ -143,7 +143,7 @@ function CallNotes(props: {
         }}
         placeholder={
           main
-            ? "Paste a job description, a link, or notes about the meeting"
+            ? "Paste a job description or link, or describe the role and your experience."
             : "Who are you meeting, and what will you talk about?"
         }
       />
@@ -187,7 +187,11 @@ export function DraftJob(props: DetailProps) {
             history={history}
             historyVersion={historyVersion}
           />
-        ) : null
+        ) : (
+          <span className="text-foreground-soft">
+            Optional · From Job Finder
+          </span>
+        )
       }
       select={(next) =>
         change({

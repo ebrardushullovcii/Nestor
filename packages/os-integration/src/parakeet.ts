@@ -45,7 +45,11 @@ export function createParakeetDecoder(options: SpeechOptions) {
       const session = await acquire();
       const silence = new Float32Array(8000);
       const vad = (await detector.load()).createVadSession();
-      await vad.streamFeed(silence.subarray(0, 512));
+      try {
+        await vad.streamFeed(silence.subarray(0, 512));
+      } finally {
+        vad.dispose();
+      }
       await session.run(silence, { timestamps: "none" });
       idle.push(session);
       const { deviceType, kind } = (await model.load()).device;
@@ -110,7 +114,8 @@ function phraseAudio() {
     whole: (tail = TAIL) =>
       length <= LONGEST_READ ? audio.subarray(0, length + tail) : undefined,
     fits: () => length <= UNDRAFTED,
-    tail: () => audio.slice(Math.max(0, length - LEAD), length),
+    // Frames append after this view, and feed finishes before any reset.
+    tail: () => audio.subarray(Math.max(0, length - LEAD), length),
     long: (stable: boolean) =>
       length > LONG_ENOUGH || (stable && length >= STABLE_PREFIX),
     durationMs: () => total / RATE,
@@ -145,15 +150,31 @@ function speaker(
   let kept = "";
   let settled: (Read & { streamed?: string }) | undefined;
   let sharedPause = false;
-  /** Frames the stream gets once the early reads are done. */
-  let opening: Float32Array[] = [];
+  /** Frames waiting for the stream during early reads or a possible mic pause. */
+  let pendingFrames: Float32Array[] = [];
   /** Heard too late for a draft: this phrase is only read at its pauses. */
   let undrafted = false;
 
+  async function replay(current: Session) {
+    stream = await openStream(current, callAudio);
+    await stream.feed(audio.whole(0)!);
+    before = kept;
+  }
+
   async function read(current: Session): Promise<Read & { streamed?: string }> {
-    const whole = audio.whole();
-    opening = [];
+    let whole = audio.whole();
+    pendingFrames = [];
     undrafted = false;
+    // The mic doesn't need a last preview just before the full read.
+    // Only replay the stream if the full read couldn't produce a transcript.
+    if (!callAudio && whole && stream) {
+      stream.reset();
+      stream = undefined;
+      const result = await reader.read(current, whole, behind);
+      if (result) return { ...result, text: joined(kept, result.text) };
+      await replay(current);
+      whole = undefined;
+    }
     if (stream) await stream.finalize();
     const drafted = stream ? stream.text.full.trim() : "";
     stream?.reset();
@@ -196,7 +217,7 @@ function speaker(
     stream?.reset();
     if (session) release(session);
     session = stream = settled = undefined;
-    opening = [];
+    pendingFrames = [];
     undrafted = false;
     audio.clear();
     previous = before = kept = "";
@@ -218,9 +239,9 @@ function speaker(
   }
   /** The stream needs a second of speech for its first words; short reads don't. */
   async function begin(current: Session, frames: readonly Float32Array[]) {
-    const had = opening.length;
-    opening.push(...frames);
-    const reached = (at: number) => had < at && opening.length >= at;
+    const had = pendingFrames.length;
+    pendingFrames.push(...frames);
+    const reached = (at: number) => had < at && pendingFrames.length >= at;
     const due =
       EARLY_READS.some(reached) || (!previous && reached(EMPTY_RETRY));
     const whole = due && audio.whole();
@@ -235,21 +256,19 @@ function speaker(
     const openingCall =
       callAudio &&
       !previous &&
-      (stream || opening.length) &&
+      (stream || pendingFrames.length) &&
       audio.durationMs() < 2000;
     if (late && !undrafted && !openingCall && audio.fits()) {
       // Drop even a running preview. The full phrase is still in audio.
       stream?.reset();
       stream = undefined;
-      opening = [];
+      pendingFrames = [];
       undrafted = true;
     }
     if (!undrafted) return false;
     if (audio.fits() && (late || audio.durationMs() >= 2000)) return true;
-    opening = [];
-    stream = await openStream(current);
-    await stream.feed(audio.whole(0)!);
-    before = kept;
+    pendingFrames = [];
+    await replay(current);
     undrafted = false;
     return false;
   }
@@ -257,22 +276,38 @@ function speaker(
     current: Session,
     frames: readonly Float32Array[],
     late: boolean,
+    pausing: boolean,
   ): Promise<Heard | undefined> {
     if (await skipsDraft(current, late)) {
       for (const frame of frames) audio.add(frame);
       return undefined;
     }
     // Empty when a long phrase was just put away and the voice comes right back.
-    const lead = before ? audio.tail() : undefined;
+    const lead = !stream && before ? audio.tail() : undefined;
     for (const frame of frames) audio.add(frame);
-    if (!stream && !before && opening.length < EARLY_READS.at(-1)!)
+    // Between a possible mic pause (128 ms) and confirmation (224 ms),
+    // hold preview work only. A full read already has these samples. If
+    // speech resumes first, feed them in order with the next voiced frame.
+    if (!callAudio && stream && pausing && audio.whole()) {
+      pendingFrames.push(...frames);
+      return;
+    }
+    if (
+      callAudio &&
+      !stream &&
+      !before &&
+      pendingFrames.length < EARLY_READS.at(-1)!
+    )
       return begin(current, frames);
     let changed = false;
     if (!stream) {
-      stream = await openStream(current);
-      for (const frame of lead ? [lead] : opening)
+      stream = await openStream(current, callAudio);
+      for (const frame of lead ? [lead] : pendingFrames)
         if (frame.length) await stream.feed(frame);
-      opening = [];
+      pendingFrames = [];
+    } else if (pendingFrames.length) {
+      frames = [...pendingFrames, ...frames];
+      pendingFrames = [];
     }
     for (const frame of frames)
       changed = (await stream.feed(frame)).resultChanged || changed;
@@ -303,11 +338,16 @@ function speaker(
         };
       }
       settled = undefined;
-      const result = await draft(session, frames, late);
+      const result = await draft(
+        session,
+        frames,
+        late,
+        still || phase === "ended",
+      );
       if (phase === "ended") return finish();
-      // When behind, skip the speculative read at a 128 ms gap between
-      // words. A sustained pause still gets the full read at 224 ms.
-      if (phase === "settled" || (!late && phase === "paused")) {
+      // Only call audio can trigger an answer at a 128 ms gap. Both
+      // sources still get a full read at a sustained pause (224 ms).
+      if (phase === "settled" || (callAudio && !late && phase === "paused")) {
         const early = await readPause(session, phase === "settled");
         if (!early) return;
         return {
@@ -319,18 +359,23 @@ function speaker(
       }
       return phase === "started" ? { text: "", final: false, phase } : result;
     },
-    finish,
+    // A source is ending, unlike finish() at an ordinary phrase boundary.
+    finish() {
+      activity.dispose();
+      return finish();
+    },
   };
 }
 
-const openStream = (session: Session) =>
+const openStream = (session: Session, callAudio: boolean) =>
   session.stream({
     commitPolicy: "stable_prefix",
     timestamps: "none",
     family: {
       kind: "parakeet_buffered",
       leftMs: 5600,
-      chunkMs: 560,
+      // Keep the shared recognizer available for their next question.
+      chunkMs: callAudio ? 560 : 4000,
       rightMs: 160,
     },
   });

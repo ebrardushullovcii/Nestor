@@ -369,7 +369,7 @@ export function SettingsSpeedControl({
 
   return (
     <div
-      className="grid min-w-0 gap-2.5 border-t border-(--border) py-3 outline-none"
+      className="grid min-w-0 gap-2.5 border-t border-(--border) pt-3 pb-6 outline-none"
       id={SETTINGS_SPEED_ANCHOR}
       tabIndex={-1}
     >

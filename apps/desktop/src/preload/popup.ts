@@ -20,6 +20,7 @@ const channel = {
   openPrivacy: "live-assistant:open-privacy",
   readTurnImages: "live-assistant:read-turn-images",
   readFile: "live-assistant:read-file",
+  setMacIcon: "live-assistant:set-mac-icon",
   popupView: "live-assistant:popup-view",
   subscribe: "live-assistant:subscribe",
   event: "live-assistant:event",
@@ -129,6 +130,7 @@ const liveAssistant: PopupBridge = {
   endSession: (input) => invoke(channel.endSession, input),
   retrySound: (speaker) => invoke(channel.retrySound, speaker),
   installSpeechModel: () => invoke(channel.installSpeechModel),
+  setMacIcon: (input) => invoke(channel.setMacIcon, input),
   setPopupView: (command) => invoke(channel.popupView, command),
   onPopupView(listener) {
     const receive = (_event: unknown, look: LivePopupLook) => listener(look);

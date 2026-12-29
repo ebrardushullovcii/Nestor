@@ -21,18 +21,18 @@ const CLEAR_SPEECH = 0.9;
 
 function readCaption(
   chunk: LiveAudioChunkInput,
-  { text, confidence = 1, revision, alternateTerm, timing }: Heard,
-  engine: { label: string; now: number },
+  { confidence = 1, revision, alternateTerm, timing }: Heard,
+  { text, label, now }: { text: string | null; label: string; now: number },
 ) {
   return {
     ...(confidence < CLEAR_SPEECH ? { unclear: true } : {}),
     chunk,
-    text: cleanTranscript(text),
+    text,
     alternateTerm,
     ...(timing ? { timing } : {}),
     ...(revision ? { revision } : {}),
-    engine: engine.label,
-    engineMs: Math.max(0, engine.now - Date.parse(chunk.endedAt)),
+    engine: label,
+    engineMs: Math.max(0, now - Date.parse(chunk.endedAt)),
   };
 }
 
@@ -58,19 +58,14 @@ export function createLiveCaptions(
   { append, settled, hearing, speaking, stopped, ...events }: CaptionEvents,
 ) {
   const spell = vocabulary();
+  const written = (text: string | null) =>
+    spell(services.settings().interviewTools.vocabulary, text ?? "");
   function clear() {
     stopped();
     speaking(false);
     for (const speaker of ["me", "them"] as const)
       services.emit({ type: "caption", speaker, text: "" });
   }
-  const written = (chunk: LiveAudioChunkInput, text: string) =>
-    chunk.endOfUtterance
-      ? ""
-      : spell(
-          services.settings().interviewTools.vocabulary,
-          cleanTranscript(text) ?? "",
-        );
   const connection = captionConnection(services, {
     clear,
     events,
@@ -78,12 +73,14 @@ export function createLiveCaptions(
       const { speaker, endOfUtterance: final } = chunk;
       const them = speaker === "them";
       if (heard.phase === "started") return them && speaking(true);
-      const draft = written(chunk, heard.text);
+      const text = cleanTranscript(heard.text);
+      const draft = final ? "" : written(text);
       services.emit({ type: "caption", speaker, text: draft });
       if (them && !final && draft) hearing(chunk, draft);
       const pause = them && heard.phase === "settled";
       if (!final && !pause) return;
       const result = readCaption(chunk, heard, {
+        text,
         label: engine.label,
         now: services.clock(),
       });

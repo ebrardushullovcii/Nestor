@@ -15,12 +15,17 @@ function choiceStatus(
 ) {
   if (options?.connecting) return "Connecting to the meeting…";
   if (meeting)
-    return meeting.blocked?.message ?? meetingStatus(meeting, pictures);
+    return (
+      meeting.blocked?.message ??
+      (pictures || meeting.checking
+        ? meetingStatus(meeting, pictures)
+        : meeting.title)
+    );
   return (
     options?.problem?.message ??
     (pictures
       ? "Choose the window for automatic screenshots."
-      : "The camera works without a connected meeting.")
+      : "Optional for manual screenshots.")
   );
 }
 
@@ -43,22 +48,11 @@ export function MeetingChoice() {
   const { attempt, problem } = useAttempt();
   if (choosing) return <WindowList close={() => choose(false)} />;
   return (
-    <div className="grid gap-2">
+    <div className="grid min-w-0 gap-2 [overflow-wrap:anywhere]">
       <p role="status" className="text-(length:--text-small) leading-5">
         {status}
       </p>
       <div className="flex flex-wrap gap-1.5">
-        {another || (meeting && !meeting.blocked?.fix) ? null : (
-          <Button
-            size="sm"
-            variant="soft"
-            pending={connecting}
-            disabled={paused}
-            onClick={() => void attempt(() => bridge().meetingTab("connect"))}
-          >
-            {meeting ? "Reconnect" : "Find my meeting"}
-          </Button>
-        )}
         <Button
           size="sm"
           variant="soft"
@@ -67,6 +61,17 @@ export function MeetingChoice() {
         >
           {meeting ? "Choose another" : "Choose a window"}
         </Button>
+        {another || (meeting && !meeting.blocked?.fix) ? null : (
+          <Button
+            size="sm"
+            variant="ghost"
+            pending={connecting}
+            disabled={paused}
+            onClick={() => void attempt(() => bridge().meetingTab("connect"))}
+          >
+            {meeting ? "Reconnect" : "Find my meeting"}
+          </Button>
+        )}
         {meeting ? (
           <Button
             size="sm"

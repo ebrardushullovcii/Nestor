@@ -8,6 +8,7 @@ import {
   showQuietly,
   showWindow,
 } from "../../setup/background-window";
+import { keepOutOfDock } from "../../setup/dock-presence";
 import { getRegisteredMainWindow } from "../../setup/finished-work-notifier-instance";
 import { isWorkspace } from "./window-protection";
 
@@ -119,13 +120,18 @@ function mainWindowAway() {
       away.delete(window);
       if (process.platform === "darwin" && window.isFullScreen()) return;
       if (!window.isMinimized()) {
-        if (!window.isVisible()) return;
+        if (!window.isVisible()) {
+          // The Dock icon can stay after an ordinary close.
+          keepOutOfDock("hide everything", true);
+          return;
+        }
         forgetOnceOpened(window);
         away.add(window);
       }
       putAway(window);
     },
     bringBack(window: BrowserWindow, stealth: boolean) {
+      keepOutOfDock("hide everything", false);
       // Not made active: Windows doesn't let it in front of another app, but
       // Nestor takes it for active then, and a click in the popup puts it there.
       if (away.delete(window)) showQuietly(window, stealth);

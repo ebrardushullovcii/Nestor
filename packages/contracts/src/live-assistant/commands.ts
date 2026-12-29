@@ -54,7 +54,14 @@ export type LivePinChange = LivePinnedNote | { id: number; pin: null };
 
 const resizeEdge = z.enum(["n", "s", "e", "w", "nw", "ne", "sw", "se"]);
 export type LiveResizeEdge = z.infer<typeof resizeEdge>;
+/** One desktop preference per press. The popup never receives profile settings. */
+export const LiveMacIconPatchSchema = z.union([
+  z.strictObject({ showInMenuBar: z.boolean() }),
+  z.strictObject({ showInDock: z.boolean() }),
+]);
+type LiveMacIconPatch = z.infer<typeof LiveMacIconPatchSchema>;
 export const LivePopupCommandSchema = z.union([
+  z.strictObject({ workspace: z.literal(true) }),
   z.strictObject({
     pinId: z.number().int().positive(),
     action: z.enum(["detach", "close"]),
@@ -239,6 +246,7 @@ export interface DesktopLiveAssistantBridge
   meetingTab(action: LiveMeetingTabAction): Promise<void>;
   listMeetingWindows(): Promise<readonly LiveMeetingWindow[]>;
   selectMeetingWindow(token: string | null): Promise<void>;
+  setMacIcon(input: LiveMacIconPatch): Promise<void>;
   setPopupView(command: LivePopupCommand): Promise<void>;
   onPopupView(listener: (look: LivePopupLook) => void): () => void;
   pauseForSwitch(sessionId: string): Promise<void>;

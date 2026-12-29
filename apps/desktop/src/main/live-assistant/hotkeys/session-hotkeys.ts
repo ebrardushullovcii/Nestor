@@ -1,4 +1,8 @@
-import type { LiveHotkeyAction, LiveHotkeyConflict } from "@nestor/contracts";
+import type {
+  LiveHotkeyAction,
+  LiveHotkeyConflict,
+  LiveMacIcons,
+} from "@nestor/contracts";
 import {
   type HotkeyBinding,
   otherShortcuts,
@@ -7,6 +11,7 @@ import {
 } from "@nestor/live-assistant";
 import { helperKey } from "@nestor/os-integration";
 import { globalShortcut } from "electron";
+import { REOPEN, reserveReopenForCall } from "../../setup/mac-icons";
 import { createCallKeys, guarding, type CallKeys } from "./call-keys";
 import { takenOnMac, keyboardWatchers } from "./system-shortcuts";
 
@@ -67,9 +72,23 @@ function onePress(to: (action: LiveHotkeyAction) => void) {
   };
 }
 
+function followReopen(
+  bindings: readonly HotkeyBinding[],
+  changed: (icons: LiveMacIcons) => void,
+) {
+  if (process.platform !== "darwin") return;
+  const key = helperKey(REOPEN);
+  const reserved = bindings.some(
+    ({ accelerator }) => helperKey(accelerator) === key,
+  );
+  const icons = reserveReopenForCall(reserved);
+  if (icons) changed(icons);
+}
+
 export function createSessionHotkeys(
   run: (action: LiveHotkeyAction) => void,
   tell: (message: string) => void,
+  iconsChanged: (icons: LiveMacIcons) => void,
 ): SessionHotkeys {
   let registered: HotkeyBinding[] = [];
   // All of the call's shortcuts, also those another app took: the helper catches them first.
@@ -95,10 +114,12 @@ export function createSessionHotkeys(
   const done = () => {
     clear();
     keys.end();
+    followReopen(wanted, iconsChanged);
   };
   function bind(bindings: readonly HotkeyBinding[]) {
     clear();
     wanted = bindings;
+    followReopen(wanted, iconsChanged);
     for (const binding of bindings)
       if (take(binding.accelerator, () => pressed(binding.action, "system")))
         registered.push(binding);

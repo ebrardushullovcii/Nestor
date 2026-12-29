@@ -38,6 +38,7 @@ export const LIVE_ASSISTANT_CHANNELS = {
   openPrivacy: "live-assistant:open-privacy",
   captureApplication: "live-assistant:capture-application",
   stopApplication: "live-assistant:stop-application",
+  setMacIcon: "live-assistant:set-mac-icon",
   popupView: "live-assistant:popup-view",
   pauseForSwitch: "live-assistant:pause-for-switch",
   pin: "live-assistant:pin",

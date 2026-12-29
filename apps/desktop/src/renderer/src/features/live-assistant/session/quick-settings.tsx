@@ -7,6 +7,8 @@ import { useState, type ComponentProps, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Button } from "@renderer/components/ui/button";
+import { desktopPlatform } from "@renderer/components/workspace/platform";
+import { MacIconSettings } from "../settings/mac-icons";
 import { MeetingChoice } from "../meeting/meeting-choice";
 import { UsedInCall } from "../prep/used-in-call";
 import { PercentSlider } from "../shared/setting-fields";
@@ -63,11 +65,11 @@ export function QuickSettings({
       <Group title="Answer mode">
         <CallAnswerSettings questions={settings.questions} />
       </Group>
-      <div className="grid gap-1 border-t border-(--surface-panel-border) pt-2">
-        <Disclosure summary="Meeting window">
-          <MeetingChoice />
-        </Disclosure>
-        <Disclosure summary="Choose what Nestor uses">
+      <Group title="Meeting window">
+        <MeetingChoice />
+      </Group>
+      <div className="grid min-w-0 gap-1 border-t border-(--surface-panel-border) pt-2">
+        <Disclosure summary="Answer context">
           <UsedInCall />
           <p className="pt-2 text-(length:--text-small) leading-5 text-foreground-soft">
             Applies to the next answer.
@@ -88,6 +90,11 @@ export function QuickSettings({
           />
           {layout ? <Group title="Popup layout">{layout}</Group> : null}
         </Disclosure>
+        {desktopPlatform() === "darwin" ? (
+          <Disclosure summary="Menu bar & Dock">
+            <MacIconSettings />
+          </Disclosure>
+        ) : null}
       </div>
       <Button
         type="button"

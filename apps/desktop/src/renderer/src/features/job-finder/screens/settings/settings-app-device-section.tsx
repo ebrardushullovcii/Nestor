@@ -349,7 +349,7 @@ export function SettingsAppDeviceSection({
         {onUpdateWorkspaceBehavior ? (
           <ToggleField
             checked={draftCollapseSideMenu}
-            description="Fold the side menu to icons when the assistant opens beside the page, and open it again when it closes."
+            description="Show only icons while the assistant is open. Restore the menu when it closes."
             {...(sideMenuSaveFailed
               ? { hint: "That change was not saved. Try the switch again." }
               : {})}

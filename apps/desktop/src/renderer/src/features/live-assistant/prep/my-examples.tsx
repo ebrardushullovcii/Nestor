@@ -89,6 +89,12 @@ function StoryEditor({
   };
   return (
     <div className="grid gap-3">
+      {!stories.length ? (
+        <p className="text-sm text-foreground-soft">
+          Save a story from your work on this device. Saving turns on “My
+          examples” for this call and its prep chat.
+        </p>
+      ) : null}
       <ExampleFields example={editing} edit={write} autoFocus={returned} />
       <div className="flex flex-wrap items-center justify-end gap-2">
         {editing.id ? (
@@ -136,8 +142,8 @@ export function MyExamples(props: {
   return (
     <div className="grid gap-3 text-sm">
       <p className="text-muted-foreground">
-        Stories from your work, saved on this device. Your AI gets them only in
-        calls where “My examples” is on.
+        Saved on this device. Your AI receives these stories for prep and live
+        answers when “My examples” is on.
       </p>
       <Button
         size="sm"

@@ -49,6 +49,7 @@ export function createLiveAssistantBridge(
     ...pictureBridge(call),
     ...developerBridge(call),
     ...soundBridge(ipc, call),
+    setMacIcon: (input) => call(CHANNEL.setMacIcon, input),
     setPopupView: (command) => call(CHANNEL.popupView, command),
     onPopupView: (listener) => listen(ipc, CHANNEL.popupView, listener),
     pauseForSwitch: (id) => call(CHANNEL.pauseForSwitch, id),

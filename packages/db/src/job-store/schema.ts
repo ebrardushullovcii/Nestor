@@ -598,6 +598,11 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "show_in_menu_bar",
     definition: "INTEGER",
   },
+  {
+    table: "profile_settings",
+    column: "show_in_dock",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS_TABLE = `

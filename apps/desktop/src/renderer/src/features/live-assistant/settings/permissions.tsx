@@ -53,7 +53,7 @@ export function Permissions() {
       ) : null}
       <Permission
         page="accessibility"
-        hint="Optional. Type to Nestor while your meeting keeps focus, or show speaker names in supported meetings."
+        hint="Optional. Type without switching apps or show supported speaker names."
       />
       <Recheck />
     </SettingsSection>
@@ -69,7 +69,7 @@ function Recheck() {
     void window.nestor.liveAssistant.refreshPrivacy().catch(() => {});
   }, []);
   return (
-    <div className="grid justify-items-start gap-2 pt-3">
+    <div className="grid justify-items-start gap-2 py-3">
       <Button
         type="button"
         variant="soft"

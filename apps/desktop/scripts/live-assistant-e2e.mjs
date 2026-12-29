@@ -551,7 +551,7 @@ async function pictureSuggestion(
     state,
     (s) => !s.settings.questions.screenQuestions,
   );
-  await win.getByText("Meeting window", { exact: true }).click();
+  await win.getByRole("heading", { name: "Meeting window" }).waitFor();
   await win.getByRole("button", { name: "Choose a window" }).click();
   await win.getByRole("button", { name: /Shared slides/ }).click();
   await until(
@@ -559,7 +559,12 @@ async function pictureSuggestion(
     state,
     (s) => s.meeting && !s.settings.questions.screenQuestions,
   );
+  // Escape belongs to the window list until the renderer shows the selection.
+  await win.getByRole("button", { name: "Choose another" }).waitFor();
   await win.keyboard.press("Escape");
+  await win
+    .getByRole("dialog", { name: "Quick settings" })
+    .waitFor({ state: "hidden" });
   const before = (await state()).turns.length;
   const heard = await suggested("suggest:screen", Date.now(), () =>
     send("them", "screen"),

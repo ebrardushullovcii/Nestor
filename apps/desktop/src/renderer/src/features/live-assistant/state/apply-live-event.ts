@@ -135,6 +135,7 @@ const HANDLERS: Handlers = {
   }),
   problem: (state, event) => ({ ...state, problem: toProblem(event) }),
   ...chatHandlers,
+  "mac-icons": (state, { icons }) => ({ ...state, macIcons: icons }),
   layer: (state, { hidden }) => inView(state, { layerHidden: hidden }, !hidden),
   ending: (state, event) => ({ ...state, ending: event.ending }),
   "quit-asked": (state, { asked }) => ({ ...state, quitAsked: asked }),
@@ -175,16 +176,21 @@ const HANDLERS: Handlers = {
   },
   browsing: (state, event) => ({ ...state, browsing: event.brief }),
   brief: (state, event) => ({ ...state, brief: event.brief }),
-  caption: (state, event) => ({
-    ...state,
-    captionSpeaker:
-      event.speaker === "me"
+  caption: (state, { speaker, text }) => {
+    const name =
+      speaker === "me"
         ? state.captionSpeaker
-        : event.text
+        : text
           ? draftSpeaker(state, state.meeting)
-          : undefined,
-    captions: { ...state.captions, [event.speaker]: event.text },
-  }),
+          : undefined;
+    if (state.captions[speaker] === text && state.captionSpeaker === name)
+      return state;
+    return {
+      ...state,
+      captionSpeaker: name,
+      captions: { ...state.captions, [speaker]: text },
+    };
+  },
   settings: (state, { settings }) => ({
     ...state,
     settings,

@@ -23,6 +23,7 @@ import {
   LivePrepareSchema,
   LivePinSchema,
   LivePopupCommandSchema,
+  LiveMacIconPatchSchema,
   LiveSendSuggestionInputSchema,
   LiveSourcesPatchSchema,
   LiveStartSessionInputSchema,
@@ -35,6 +36,9 @@ import {
   type LiveAssistantHost,
 } from "./live-assistant-host";
 
+import { createPreferencesStore } from "@nestor/db/job-store";
+import { getJobStore } from "../services/job-store";
+import { macIcons } from "../setup/mac-icons";
 import { togglePause } from "./call-commands";
 import { soundRoutes } from "./transcription/sound-routes";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
@@ -88,6 +92,11 @@ const HANDLERS: Record<Routed, Handler> = {
   cancelHotkeyTest: (host) => host.hotkeys.cancelTest(),
   checkHotkeys: (host) => host.armHotkeys(),
   ...soundRoutes,
+  setMacIcon: (_host, input) => {
+    if (process.platform !== "darwin") throw new Error("Mac only.");
+    const fields = LiveMacIconPatchSchema.parse(input);
+    createPreferencesStore(getJobStore()).settings.patch({ fields });
+  },
   popupView: (host, input, event) =>
     explainInChat(host.popup, event.sender, () => {
       const command = LivePopupCommandSchema.parse(input);
@@ -151,6 +160,7 @@ const HANDLERS: Record<Routed, Handler> = {
   },
   getState: (host) => ({
     ...host.core.getState(),
+    macIcons: macIcons(),
     meeting: host.meeting.state(),
     meetingOptions: host.meeting.choices(),
     layerHidden: host.popup.hidden(),

@@ -1,6 +1,6 @@
 import type { LiveTurn } from "@nestor/contracts";
 import { titleOf } from "./asked-by";
-import { useEffect, useState, type RefObject } from "react";
+import { memo, useEffect, useState, type RefObject } from "react";
 import {
   Tooltip,
   TooltipContent,
@@ -50,9 +50,12 @@ function jump(list: Pane, id: string) {
   if (!pane || !item) return;
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const from = pane.getBoundingClientRect().top + 8;
+  const top = item.getBoundingClientRect().top - from;
+  // Animate nearby moves, but don't scroll through minutes of unrelated answers.
+  const nearby = Math.abs(top) <= pane.clientHeight;
   pane.scrollBy({
-    top: item.getBoundingClientRect().top - from,
-    behavior: reduce ? "auto" : "smooth",
+    top,
+    behavior: nearby && !reduce ? "smooth" : "instant",
   });
 }
 
@@ -76,28 +79,51 @@ export function QuestionRail({
       className="group/rail absolute inset-y-2 -right-3 flex w-3 flex-col justify-center popup-small:hidden"
     >
       {asked.map((turn, index) => (
-        <Tooltip key={turn.id} delayDuration={150}>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={`Question ${index + 1}: ${titleOf(turn)}`}
-              aria-current={active === turn.id ? "location" : undefined}
-              onClick={() => jump(list, turn.id)}
-              className="group/line flex max-h-6 min-h-1 w-3 flex-1 items-center justify-end rounded-sm focus-ring"
-            >
-              <span // Beside the words it would read as a dash, so it shows once the mouse is over the answers.
-                className="mr-1 h-0.5 w-1.5 rounded-full bg-transparent transition-[width,background-color] duration-150 group-hover/chat:bg-muted-foreground/60 group-focus-within/rail:bg-muted-foreground/60 group-aria-[current]/line:w-2 group-hover/chat:group-aria-[current]/line:bg-muted-foreground group-hover/line:w-2 group-hover/line:bg-foreground-soft"
-              />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent
-            side="left"
-            className="max-w-64 [overflow-wrap:anywhere]"
-          >
-            <span className="line-clamp-3">{titleOf(turn)}</span>
-          </TooltipContent>
-        </Tooltip>
+        <QuestionLink
+          key={turn.id}
+          list={list}
+          id={turn.id}
+          title={titleOf(turn)}
+          index={index}
+          active={active === turn.id}
+        />
       ))}
     </nav>
   );
 }
+
+// Streaming changes the answer, but almost never the question or its shortcut.
+const QuestionLink = memo(function QuestionLink({
+  list,
+  id,
+  title,
+  index,
+  active,
+}: {
+  list: Pane;
+  id: string;
+  title: string;
+  index: number;
+  active: boolean;
+}) {
+  return (
+    <Tooltip delayDuration={150}>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Question ${index + 1}: ${title}`}
+          aria-current={active ? "location" : undefined}
+          onClick={() => jump(list, id)}
+          className="group/line flex max-h-6 min-h-1 w-3 flex-1 items-center justify-end rounded-sm focus-ring"
+        >
+          <span // Beside the words it would read as a dash, so it shows once the mouse is over the answers.
+            className="mr-1 h-0.5 w-1.5 rounded-full bg-transparent transition-[width,background-color] duration-150 group-hover/chat:bg-muted-foreground/60 group-focus-within/rail:bg-muted-foreground/60 group-aria-[current]/line:w-2 group-hover/chat:group-aria-[current]/line:bg-muted-foreground group-hover/line:w-2 group-hover/line:bg-foreground-soft"
+          />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="left" className="max-w-64 [overflow-wrap:anywhere]">
+        <span className="line-clamp-3">{title}</span>
+      </TooltipContent>
+    </Tooltip>
+  );
+});

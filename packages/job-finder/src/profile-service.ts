@@ -764,6 +764,8 @@ export function createProfileService(options: ProfileServiceOptions) {
         if (parsed.showInMenuBar !== undefined) {
           next.showInMenuBar = parsed.showInMenuBar;
         }
+        if (parsed.showInDock !== undefined)
+          next.showInDock = parsed.showInDock;
         if (parsed.speedLevel !== undefined) {
           next.speedLevel = parsed.speedLevel;
           // Choosing a preset clears any prior custom overrides unless custom

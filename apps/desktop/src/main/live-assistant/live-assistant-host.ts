@@ -1,4 +1,4 @@
-import type { LiveHotkeyAction } from "@nestor/contracts";
+import type { LiveHotkeyAction, LiveMacIcons } from "@nestor/contracts";
 import { createLiveAssistantStore } from "@nestor/db";
 import {
   createLiveAssistant,
@@ -175,7 +175,8 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     openWorkspace,
   });
   const quit = createQuitPresses({ core, broadcast }, () => quitting);
-  const hotkeys = createSessionHotkeys((action) => void run(action), tell);
+  const press = (action: LiveHotkeyAction) => void run(action);
+  const hotkeys = createSessionHotkeys(press, tell, macIconsChanged);
   const typing = createTypingMode(popup, tell, hotkeys.keys);
   const parts: HostParts = {
     broadcast,
@@ -225,6 +226,10 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
       ),
   };
   return host;
+}
+
+export function macIconsChanged(icons: LiveMacIcons) {
+  host?.broadcast.send({ type: "mac-icons", icons });
 }
 
 /** Runs whenever a call starts, pauses, resumes, ends, or stops being heard. */
