@@ -80,7 +80,7 @@ export function BoardDetailSheet(props: {
   return (
     <div
       aria-label="Application details"
-      className="absolute inset-y-0 right-0 z-20 flex w-[28rem] max-w-full flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-card shadow-xl"
+      className="absolute inset-y-0 right-0 z-20 flex w-[28rem] max-w-full flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-card shadow-(--modal-shadow)"
       role="dialog"
     >
       <div className="flex shrink-0 justify-end px-2 pt-2">

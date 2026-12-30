@@ -50,7 +50,7 @@ export function renderApplicationListNotices({
             onClick={() => setFilter((f) => ({ ...f, company: null }))}
             size="xs"
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             <X aria-hidden="true" />
             All employers
@@ -89,7 +89,7 @@ export function renderApplicationListNotices({
             }}
             size="toolbar"
             title="Archive every Not sent application shown (receipts and history are kept)"
-            variant="outline"
+            variant="ghost"
           >
             <Archive aria-hidden />
             {list.totalCapped
@@ -130,7 +130,7 @@ export function renderApplicationListNotices({
             }}
             size="toolbar"
             title="Close every quiet application shown as No reply (receipts kept, Undo available)"
-            variant="outline"
+            variant="ghost"
           >
             {list.totalCapped
               ? "Mark all as No reply"

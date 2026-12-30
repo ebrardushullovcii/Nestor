@@ -40,17 +40,9 @@ export function ApplicationTitle({
       <h2 className="min-w-0 wrap-anywhere font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
         {job.title}
       </h2>
-      <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-(length:--text-description) text-foreground-soft">
-        {metaItems.map((item, index) => (
-          <span
-            className="min-w-0 whitespace-normal wrap-anywhere"
-            key={`${index}:${item.key}`}
-          >
-            {index > 0 ? (
-              <span aria-hidden="true" className="mr-1.5">
-                ·
-              </span>
-            ) : null}
+      <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-(length:--text-description) text-foreground-soft">
+        {metaItems.map((item) => (
+          <span className="min-w-0 wrap-anywhere" key={item.key}>
             {item.node}
           </span>
         ))}

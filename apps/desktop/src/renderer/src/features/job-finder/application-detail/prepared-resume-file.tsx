@@ -116,7 +116,7 @@ export function PreparedResumeFile({
             disabled={busy !== null}
             pending={busy === "open"}
             size="toolbar"
-            variant="outline"
+            variant="soft"
           >
             <ExternalLink aria-hidden />
             {isWordFile ? "Open Word file" : "Open PDF"}

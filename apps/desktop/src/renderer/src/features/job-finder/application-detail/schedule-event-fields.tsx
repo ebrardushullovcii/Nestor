@@ -206,7 +206,7 @@ export function ApplicationPicker(props: {
         // Exact 2 × 48px viewport (max-h-24 = 96px) inside an outer bordered
         // well so every row clears D2 (>= 48px) and row 3 never peeks or
         // clips above the next field.
-        <div className="overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-well)/40">
+        <div className="overflow-hidden rounded-(--radius-field) bg-(--surface-well)">
           <ul
             aria-label="Matching applications"
             className="max-h-24 min-w-0 overflow-y-auto overscroll-contain"

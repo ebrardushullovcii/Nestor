@@ -32,9 +32,8 @@ export function ReplyTrackingTrigger({
         aria-haspopup="dialog"
         aria-label={name}
         size={props.review ? "xs" : props.adjacent ? "icon-sm" : "toolbar"}
-        variant="outline"
+        variant="ghost"
         onClick={() => setOpen(true)}
-        className={props.adjacent ? "-ml-px rounded-l-none" : undefined}
       >
         {props.review ? (
           name

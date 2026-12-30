@@ -43,7 +43,7 @@ export function renderTimelineEditForm({
 }) {
   return (
     <li
-      className="rounded-(--radius-field) border border-(--surface-panel-border) px-2 py-2 text-sm"
+      className="rounded-(--radius-field) bg-(--surface-well) px-3 py-3 text-sm"
       ref={keepItem}
     >
       <form

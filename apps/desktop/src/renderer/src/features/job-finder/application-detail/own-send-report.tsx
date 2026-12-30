@@ -117,7 +117,7 @@ export function OwnSendUndo(props: {
           onClick={props.onUndo}
           pending={props.pending}
           size="toolbar"
-          variant="outline"
+          variant="soft"
         >
           <Undo2 aria-hidden />
           Undo my report

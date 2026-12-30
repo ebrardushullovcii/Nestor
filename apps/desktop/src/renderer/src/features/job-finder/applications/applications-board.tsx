@@ -232,7 +232,7 @@ export function ApplicationsBoard(props: {
                 void setStatus({ ids: [closing.id] }, status);
               }}
               type="button"
-              variant="outline"
+              variant="soft"
             >
               {TRACKER_STATUS_LABEL[status]}
             </Button>
@@ -312,7 +312,7 @@ function BoardColumn(props: {
       className={cn(
         // As tall as its cards (up to the board's height, then it scrolls):
         // a stage with one card is not a full-height empty well.
-        "flex max-h-full min-h-0 max-w-sm min-w-55 flex-[1_1_15rem] flex-col self-start rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-well) transition-[box-shadow,background-color] duration-(--duration-fast)",
+        "flex max-h-full min-h-0 max-w-sm min-w-55 flex-[1_1_15rem] flex-col self-start rounded-(--radius-panel) border border-(--surface-panel-border) bg-card transition-[box-shadow,background-color] duration-(--duration-fast)",
         drop.over && DROP_TARGET_CLASS,
       )}
       data-board-stage={group.id}
@@ -327,7 +327,7 @@ function BoardColumn(props: {
           {list.total.toLocaleString()}
         </span>
       </header>
-      <ul className="grid min-h-0 flex-1 list-none content-start gap-2 overflow-y-auto px-2 pb-2">
+      <ul className="grid min-h-0 flex-1 list-none content-start divide-y divide-(--surface-panel-border) overflow-y-auto px-2 pb-3">
         {list.error ? (
           // What failed and the way on, in the column that failed; the
           // other columns and their cards stay usable.
@@ -341,7 +341,7 @@ function BoardColumn(props: {
               onClick={() => void list.refresh()}
               size="toolbar"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               Try again
             </Button>
@@ -383,9 +383,9 @@ function BoardCard(props: {
     <button
       aria-pressed={props.active}
       className={cn(
-        "grid w-full gap-1 rounded-(--radius-field) border border-(--control-border) bg-card px-3 pt-2 pb-3 text-left text-sm outline-none transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) focus-ring",
+        "grid w-full gap-1 rounded-(--radius-small) px-3 py-3 text-left text-sm outline-none transition-colors duration-(--duration-fast) hover:bg-accent focus-ring",
         props.active &&
-          "border-(--row-selected-bar) ring-1 ring-(--row-selected-bar)",
+          "bg-accent shadow-[inset_2px_0_var(--row-selected-bar)]",
       )}
       data-board-card-id={row.id}
       draggable={movable}
@@ -417,11 +417,13 @@ function BoardCard(props: {
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">
         {(!movable || CLOSED_TRACKER_STATUSES.includes(row.status)) &&
         status.label !== props.columnLabel ? (
-          <TrackerBadge className="whitespace-nowrap" status={status} />
+          <TrackerBadge status={status} />
         ) : null}
         {row.nextAt ? (
           <span>
-            {describeDue(row.nextAt)}: {row.nextTitle}
+            {row.nextTitle
+              ? `${describeDue(row.nextAt)}: ${row.nextTitle}`
+              : describeDue(row.nextAt)}
           </span>
         ) : (
           <span className="whitespace-nowrap">{describeSince(row)}</span>

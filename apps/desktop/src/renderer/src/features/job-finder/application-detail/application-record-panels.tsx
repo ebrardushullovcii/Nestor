@@ -112,7 +112,7 @@ function ApplicationStatusSummary({
       {row.nextAt ? (
         <p className="min-w-0 wrap-anywhere text-sm tabular-nums">
           <span className="font-semibold">{nextLabel}:</span> {row.nextTitle}
-          {nextTime ? ` · ${nextTime}` : null}
+          {nextTime ? ` (${nextTime})` : null}
         </p>
       ) : null}
     </>

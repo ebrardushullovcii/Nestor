@@ -111,7 +111,7 @@ export function ApplicationDetailHeader({
                 size="toolbar"
                 title="Archive out of the active queue (receipts and history are preserved)"
                 type="button"
-                variant="outline"
+                variant="ghost"
               >
                 <Archive aria-hidden />
                 Archive

@@ -120,7 +120,7 @@ export function CoverLetterEditor({
               className="justify-self-start"
               onClick={() => setDraft(current)}
               size="compact"
-              variant="outline"
+              variant="soft"
             >
               Edit letter
             </Button>

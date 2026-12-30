@@ -57,7 +57,7 @@ export function ApplicationStartButtons({
         <Button
           onClick={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
           size="toolbar"
-          variant={paused.account ? "outline" : "primary"}
+          variant={paused.account ? "soft" : "primary"}
         >
           Open AI settings
         </Button>
@@ -89,7 +89,7 @@ export function ApplicationStartButtons({
           onClick={() => void retry()}
           pending={busy === "retry"}
           size="toolbar"
-          variant={needsAggressiveResumeReview ? "outline" : "primary"}
+          variant={needsAggressiveResumeReview ? "soft" : "primary"}
         >
           <RotateCcw aria-hidden />
           Apply again
@@ -101,7 +101,7 @@ export function ApplicationStartButtons({
           onClick={() => openUrlInJobFinderBrowser(byHand)}
           size="toolbar"
           title="Open the application page and apply yourself"
-          variant="outline"
+          variant="soft"
         >
           <ExternalLink aria-hidden />
           Apply by hand
@@ -154,7 +154,7 @@ export function UnconfirmedSendButtons({
                 onClick={() => void act("open")}
                 pending={busy === "open"}
                 size="toolbar"
-                variant={!canCheck || aiAlreadyChecked ? "primary" : "outline"}
+                variant={!canCheck || aiAlreadyChecked ? "primary" : "soft"}
               >
                 <ExternalLink aria-hidden />
                 Check site
@@ -169,7 +169,7 @@ export function UnconfirmedSendButtons({
                   onClick={() => void settle(true)}
                   pending={busy === "sent"}
                   size="toolbar"
-                  variant="outline"
+                  variant="soft"
                 >
                   <Check aria-hidden />
                   It went through
@@ -179,7 +179,7 @@ export function UnconfirmedSendButtons({
                   onClick={() => void settle(false)}
                   pending={busy === "not_sent"}
                   size="toolbar"
-                  variant="outline"
+                  variant="soft"
                 >
                   <X aria-hidden />
                   It didn’t go through
@@ -239,7 +239,7 @@ export function ApplicationHandoffButtons({
           onClick={() => void act("open")}
           pending={busy === "open"}
           size="toolbar"
-          variant={waiting || canSend || retryLeads ? "outline" : "primary"}
+          variant={waiting || canSend || retryLeads ? "soft" : "primary"}
         >
           <ExternalLink aria-hidden />
           Open application
@@ -252,7 +252,7 @@ export function ApplicationHandoffButtons({
           pending={busy === "own_send"}
           size="toolbar"
           title="Record that you sent this application yourself on the employer’s site. Nestor won’t send anything."
-          variant="outline"
+          variant="soft"
         >
           <Check aria-hidden />I sent it myself
         </Button>
@@ -263,7 +263,7 @@ export function ApplicationHandoffButtons({
           onClick={() => void window.nestor.browser.command({ type: "open" })}
           size="toolbar"
           type="button"
-          variant="outline"
+          variant="soft"
         >
           <ExternalLink aria-hidden />
           Open browser
@@ -274,7 +274,7 @@ export function ApplicationHandoffButtons({
           onClick={() => void act("stop")}
           pending={busy === "stop"}
           size="toolbar"
-          variant="outline"
+          variant="soft"
         >
           <CircleStop aria-hidden />
           {application.receiptCheckPending ? "Stop check" : "Stop"}

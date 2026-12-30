@@ -32,7 +32,11 @@ export function ApplicationTimelineHistory({
   job: JobDetail;
 }) {
   return events.length > 0 ? (
-    <ol aria-label="History" className="grid gap-2" ref={historyRef}>
+    <ol
+      aria-label="History"
+      className="grid divide-y divide-(--surface-panel-border)"
+      ref={historyRef}
+    >
       {events.map((event, index) => (
         <TimelineItem
           editing={editingEventId === event.id}

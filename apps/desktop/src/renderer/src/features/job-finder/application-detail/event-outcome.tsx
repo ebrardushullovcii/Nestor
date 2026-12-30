@@ -156,7 +156,7 @@ function EventOutcomeForm(props: EventOutcomeFormProps) {
             onClick={props.onClose}
             size="sm"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Cancel
           </Button>

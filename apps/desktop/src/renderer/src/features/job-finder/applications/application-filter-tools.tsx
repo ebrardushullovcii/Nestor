@@ -1,14 +1,10 @@
 import { type TrackerStatusCounts, type TrackerView } from "@nestor/contracts";
-import { Save } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { Input } from "@renderer/components/ui/input";
 import { type FilterState, QUIET_DAYS } from "./application-list-filter";
-import type {
-  Prefs,
-  useApplicationsView,
-} from "./application-view-preferences";
+import type { useApplicationsView } from "./application-view-preferences";
 import { ApplicationFiltersMenu } from "./application-filters-menu";
 import { FilterChip } from "./application-filter-chip";
+import { ApplicationViewMenu } from "./application-view-menu";
 
 function applicationFilterCount({
   filter,
@@ -75,10 +71,8 @@ export function applicationFilterTools(
     rejectedOnly,
     unconfirmedInMenu,
   });
-  // The Filters menu and Save view sit in the list's own tool row beside
-  // search, sort and columns, so the stage chips above keep a single row at
-  // 1280×720 instead of spilling these two onto a mostly-empty second row.
-  // The board has no list bar: there they end its one filter row.
+  // Filters and View options sit beside search and sort in List, and at the
+  // end of the stage filters in Board.
   const filterTools = (
     <>
       <ApplicationFiltersMenu activeCount={secondaryActiveCount} toolbar>
@@ -177,10 +171,10 @@ export function applicationFilterTools(
           />
         </div>
       </ApplicationFiltersMenu>
-      <SaveApplicationView
+      <ApplicationViewMenu
+        view={view}
         naming={naming}
         setNaming={setNaming}
-        prefs={prefs}
         saveView={saveView}
       />
     </>
@@ -194,69 +188,9 @@ function SavedApplicationViews({
   applyView,
   views,
 }: {
-  singleView: {
-    id: number;
-    name: string;
-    sort: "applied" | "recent" | "next";
-    filter: {
-      statuses: (
-        | "applying"
-        | "ready"
-        | "needs_you"
-        | "unconfirmed"
-        | "awaiting_approval"
-        | "parked"
-        | "not_sent"
-        | "applied"
-        | "replied"
-        | "assessment"
-        | "interview"
-        | "offer"
-        | "rejected"
-        | "withdrawn"
-        | "no_reply"
-      )[];
-      tag: string | null;
-      text: string;
-      due: boolean;
-      quietForDays: number | null;
-      archived: boolean;
-      company?: string | null | undefined;
-      activity?: "unconfirmed" | "recent_replies" | null | undefined;
-    };
-  } | null;
+  singleView: TrackerView | null;
   applyView: (view: TrackerView) => void;
-  views: {
-    id: number;
-    name: string;
-    sort: "applied" | "recent" | "next";
-    filter: {
-      statuses: (
-        | "applying"
-        | "ready"
-        | "needs_you"
-        | "unconfirmed"
-        | "awaiting_approval"
-        | "parked"
-        | "not_sent"
-        | "applied"
-        | "replied"
-        | "assessment"
-        | "interview"
-        | "offer"
-        | "rejected"
-        | "withdrawn"
-        | "no_reply"
-      )[];
-      tag: string | null;
-      text: string;
-      due: boolean;
-      quietForDays: number | null;
-      archived: boolean;
-      company?: string | null | undefined;
-      activity?: "unconfirmed" | "recent_replies" | null | undefined;
-    };
-  }[];
+  views: readonly TrackerView[];
 }) {
   return singleView ? (
     <Button
@@ -265,7 +199,7 @@ function SavedApplicationViews({
       onClick={() => applyView(singleView)}
       size="toolbar"
       title={singleView.name}
-      variant="outline"
+      variant="soft"
     >
       <span className="truncate">{singleView.name}</span>
     </Button>
@@ -287,72 +221,4 @@ function SavedApplicationViews({
       ))}
     </select>
   ) : null;
-}
-
-function SaveApplicationView({
-  naming,
-  setNaming,
-  prefs,
-  saveView,
-}: {
-  naming: string | null;
-  setNaming: (name: string | null) => void;
-  prefs: Prefs;
-  saveView: (name: string) => Promise<void>;
-}) {
-  return naming === null ? (
-    <Button
-      aria-label="Save view"
-      className="ml-auto shrink-0"
-      data-save-view
-      onClick={() => setNaming("")}
-      size="toolbar"
-      title="Save these filters as a view"
-      variant="ghost"
-    >
-      <Save aria-hidden />
-      {/* A narrow list bar keeps the icon (named by its label). */}
-      <span
-        className={
-          prefs.layout === "board"
-            ? undefined
-            : "hidden @[34rem]/apptools:inline"
-        }
-      >
-        Save view
-      </span>
-    </Button>
-  ) : (
-    <form
-      className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (naming.trim()) void saveView(naming.trim());
-      }}
-    >
-      <Input
-        aria-label="Name this view"
-        autoFocus
-        className="w-40"
-        onChange={(event) => setNaming(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") setNaming(null);
-        }}
-        placeholder="Name this view"
-        size="toolbar"
-        value={naming}
-      />
-      <Button disabled={!naming.trim()} size="toolbar" type="submit">
-        Save
-      </Button>
-      <Button
-        onClick={() => setNaming(null)}
-        size="toolbar"
-        type="button"
-        variant="ghost"
-      >
-        Cancel
-      </Button>
-    </form>
-  );
 }
