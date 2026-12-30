@@ -38,7 +38,7 @@ const JobDetailActions = memo(function JobDetailActions(props: {
           {action.label}
           <kbd
             aria-hidden="true"
-            className="ml-1 px-1 font-sans text-(length:--text-tiny) text-current/85"
+            className="ml-1 rounded-(--radius-small) border border-current/45 px-1 font-sans text-(length:--text-tiny)"
           >
             {action.key.toUpperCase()}
           </kbd>
