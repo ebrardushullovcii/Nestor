@@ -1,6 +1,10 @@
 import { type TrackerEvent, type TrackerRow } from "@nestor/contracts";
 import { isScheduleKind } from "./schedule-model";
-import { describeDue, describeDueDateOnly } from "./tracker-format";
+import {
+  describeDue,
+  describeDueDateOnly,
+  describeDueTime,
+} from "./tracker-format";
 
 export function applicationNextStep({
   row,
@@ -25,18 +29,14 @@ export function applicationNextStep({
     nextMatches[0];
   const nextKind =
     nextEvent && isScheduleKind(nextEvent.kind) ? nextEvent.kind : undefined;
+  const now = Date.now();
+  const dueOptions = { kind: nextKind };
   const nextDay =
     row.nextAt && nextEvent?.dueAtPrecision === "day"
-      ? describeDueDateOnly(row.nextAt, Date.now(), { kind: nextKind })
+      ? describeDueDateOnly(row.nextAt, now, dueOptions)
       : null;
-  // The full date and time follow a timed label, so it never repeats the day.
-  const nextLabel = row.nextAt
-    ? (nextDay?.label ??
-      describeDue(row.nextAt, Date.now(), {
-        kind: nextKind,
-        passedDay: false,
-      }))
-    : "";
-
-  return { nextLabel, nextDay };
+  return {
+    nextLabel: nextDay?.label ?? describeDue(row.nextAt, now, dueOptions),
+    nextTime: nextDay ? "" : describeDueTime(row.nextAt, now, dueOptions),
+  };
 }

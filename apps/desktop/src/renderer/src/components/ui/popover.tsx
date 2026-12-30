@@ -28,6 +28,8 @@ export const POPOVER_SURFACE_CLASS =
 
 export interface PopoverPlacement {
   readonly top: number;
+  /** Anchors the surface by its bottom edge instead, when it opens upward. */
+  readonly bottom?: number;
   readonly left: number;
   readonly width?: number;
   readonly minWidth?: number;
@@ -60,7 +62,9 @@ function Popover({
       data-slot="popover"
       role={role}
       style={{
-        top: placement.top,
+        ...(placement.bottom === undefined
+          ? { top: placement.top }
+          : { bottom: placement.bottom }),
         left: placement.left,
         ...(placement.width === undefined ? {} : { width: placement.width }),
         ...(placement.minWidth === undefined
