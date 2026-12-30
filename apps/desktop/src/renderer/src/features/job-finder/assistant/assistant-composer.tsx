@@ -151,7 +151,7 @@ function ComposerMentionOptions({ mentions }: { mentions: Mentions }) {
     mentions;
   return mentionQuery !== null && mentionCandidates.length > 0 ? (
     <ul
-      className="absolute bottom-full left-2 right-2 mb-1 grid max-h-64 overflow-y-auto rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel) p-1 shadow-xl"
+      className="absolute bottom-full left-2 right-2 mb-1 grid max-h-64 overflow-y-auto rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel) p-1"
       data-assistant-mentions
       role="listbox"
     >
@@ -194,7 +194,7 @@ function ComposerSuggestion({
   return (
     draft.suggestion && (
       <div
-        className="grid gap-1.5 rounded-(--radius-field) bg-(--surface-panel-raised) p-2 text-xs"
+        className="grid gap-1.5 rounded-(--radius-field) bg-(--surface-well) p-2 text-xs"
         data-assistant-suggestion
       >
         <div className="flex items-center gap-2">
@@ -252,7 +252,7 @@ function ComposerFiles({ composer }: { composer: DraftState }) {
       />
       {attachments.map((attachment) => (
         <span
-          className="inline-flex max-w-full items-center gap-1 rounded-full bg-(--surface-panel-raised) px-2 py-0.5 text-xs"
+          className="inline-flex max-w-full items-center gap-1 rounded-full bg-(--surface-well) px-2 py-0.5 text-xs"
           key={attachment.documentId}
         >
           <Paperclip aria-hidden="true" className="size-3" />

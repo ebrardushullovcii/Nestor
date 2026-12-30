@@ -1,3 +1,4 @@
+import { dayName } from "@renderer/lib/day-names";
 import type { HomeSummary } from "@nestor/contracts";
 import { PANEL } from "./home-panel";
 
@@ -80,6 +81,11 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
     item.dueAtPrecision === "day"
       ? describeDueDateOnly(item.at, now, due)
       : null;
+  const calendarDay = dayName(at, new Date(now));
+  const when =
+    day?.overdue || (!day && at.getTime() <= now)
+      ? (day?.label ?? describeDue(item.at, now, due))
+      : calendarDay;
   const passed = day?.overdue ?? isDuePassed(item.at, now, due);
   // An interview that already happened awaits its outcome, calmly, as
   // Schedule shows it; only a passed deadline or reminder carries the dot.
@@ -124,7 +130,7 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
             )}
           >
             {overdue ? <WarningDot /> : null}
-            {day?.label ?? describeDue(item.at, now, due)}
+            {when}
           </span>
           {!day ? (
             <span className="text-foreground-soft">

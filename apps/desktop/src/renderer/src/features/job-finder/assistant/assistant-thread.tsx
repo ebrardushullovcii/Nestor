@@ -106,7 +106,7 @@ export function AssistantThread({
           data-assistant-jump-slot
         >
           <button
-            className="flex items-center gap-1 rounded-full border border-(--control-border) bg-(--surface-panel) px-3 py-1 text-xs shadow-sm outline-none hover:bg-secondary focus-ring"
+            className="flex items-center gap-1 rounded-(--radius-button) bg-foreground/8 px-3 py-1 text-xs outline-none hover:bg-secondary focus-ring"
             onClick={() => {
               setAtBottom(true);
               scrollToBottom("smooth");
@@ -143,7 +143,7 @@ function AssistantEmptyThread({
           <button
             // A field-radius chip: a starter that wraps to two lines
             // stays a calm box, never a stretched capsule.
-            className="w-full rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel) px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) hover:bg-accent focus-ring disabled:cursor-not-allowed disabled:text-foreground-soft disabled:hover:border-(--control-border) disabled:hover:bg-(--surface-panel)"
+            className="w-full rounded-(--radius-field) bg-foreground/8 px-3 py-1.5 text-left text-(length:--text-small) outline-none transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) hover:bg-accent focus-ring disabled:cursor-not-allowed disabled:text-foreground-soft disabled:hover:border-(--control-border) disabled:hover:bg-(--surface-panel)"
             // While the AI service is unreachable (the banner above
             // says so) a starter could only fail; it comes back
             // when the service does.

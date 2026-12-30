@@ -15,7 +15,7 @@ export function DraftMentions({
     return (
       <span
         className={cn(
-          "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-(--surface-panel-raised) px-2 py-0.5 text-xs",
+          "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-(--surface-well) px-2 py-0.5 text-xs",
           grouped && "w-full justify-between",
         )}
         key={`${mention.kind}_${mention.id}`}

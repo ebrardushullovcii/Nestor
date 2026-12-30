@@ -90,7 +90,7 @@ export function ReviewStorageWarning({
     <p className="text-sm text-danger" role="alert">
       Couldn’t save this review on this device. Keep Nestor open to retain your
       changes.{" "}
-      <Button variant="outline" size="sm" onClick={storage.retry}>
+      <Button variant="soft" size="sm" onClick={storage.retry}>
         Retry saving review
       </Button>
     </p>

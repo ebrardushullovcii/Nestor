@@ -21,7 +21,7 @@ export function ScheduleDayOne() {
         onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.discovery)}
         size="toolbar"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         Find jobs
       </Button>
@@ -59,7 +59,7 @@ export function ScheduleAgendaEmpty(props: {
           onClick={props.onClearFilters}
           size="toolbar"
           type="button"
-          variant="outline"
+          variant="soft"
         >
           Clear filters
         </Button>
@@ -90,7 +90,7 @@ export function ScheduleAgendaEmpty(props: {
         onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.applications)}
         size="toolbar"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         Open Applications
       </Button>

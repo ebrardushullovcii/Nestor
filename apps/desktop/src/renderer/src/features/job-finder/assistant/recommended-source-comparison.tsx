@@ -47,7 +47,7 @@ export function RecommendedSourceComparison({
     <section
       aria-label="Suggested job sites"
       data-assistant-recommended-sources
-      className="grid min-w-0 gap-1 rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel-raised) p-3 text-sm"
+      className="grid min-w-0 gap-1 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) p-3 text-sm"
     >
       <p className="line-clamp-1 font-medium" title={summary}>
         {summary}
@@ -73,13 +73,13 @@ export function RecommendedSourceComparison({
               <ArrowLeft aria-hidden /> Back to sites
             </Button>
             {previews.waiting ? (
-              <Button size="xs" variant="outline" onClick={previews.stop}>
+              <Button size="xs" variant="ghost" onClick={previews.stop}>
                 Stop checking
               </Button>
             ) : (
               <Button
                 size="xs"
-                variant="outline"
+                variant="ghost"
                 disabled={busy}
                 onClick={() =>
                   void previews.check(unchecked.length ? unchecked : comparing)

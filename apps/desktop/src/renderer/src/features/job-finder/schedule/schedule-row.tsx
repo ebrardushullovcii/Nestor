@@ -1,4 +1,8 @@
-import type { ScheduleEventItem } from "@nestor/contracts";
+import {
+  CLOSED_TRACKER_STATUSES,
+  type ScheduleEventItem,
+} from "@nestor/contracts";
+import { ScheduleRowFrame } from "@renderer/components/schedule-row";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { ArrowUpRight } from "lucide-react";
@@ -14,6 +18,7 @@ import {
   timeCell,
 } from "../application-detail/schedule-model";
 import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { PrepareInterviewButton } from "./prepare-interview-button";
 import { ScheduleRowMenu } from "./schedule-row-menu";
 
 import type { ScheduleRowActions } from "./schedule-row-actions";
@@ -54,6 +59,7 @@ export const ScheduleRow = memo(function ScheduleRow(
   const line1 = scheduleRowTitle(item);
   const line2 = cue ? `${item.title} · ${cue.text}` : item.title;
   const link = isWebUrl(event.place) ? event.place : null;
+  const prepare = schedulePrepareAction(item, line1);
 
   const action = scheduleRowAction(props, {
     done,
@@ -76,85 +82,112 @@ export const ScheduleRow = memo(function ScheduleRow(
   return (
     // The row's own button carries keyboard access; the wider click target
     // only repeats it for the pointer.
-    <li
+    <ScheduleRowFrame
       className={cn(
-        "flex min-h-14 min-w-0 cursor-pointer items-center gap-3 px-3.5 py-2.5 transition-colors duration-(--duration-fast) hover:bg-accent/70",
+        "flex-nowrap cursor-pointer hover:bg-accent/70",
         props.selected && "bg-(--accent-tint) hover:bg-(--accent-tint)",
       )}
-      data-schedule-event-id={event.id}
-      data-schedule-kind={kind}
-      data-schedule-row
-      data-schedule-row-done={done || undefined}
-      data-selected={props.selected || undefined}
-      onClick={onRowClick}
     >
-      <span className="grid w-24 shrink-0 tabular-nums" data-schedule-time>
-        <span
-          className={cn(
-            "truncate text-(length:--text-small) leading-5",
-            kind === "interview"
-              ? "font-medium text-foreground"
-              : "text-foreground-soft",
-          )}
-          title={
-            time.secondary ? `${time.primary} ${time.secondary}` : time.primary
-          }
-        >
-          {time.primary}
-        </span>
-        {time.secondary ? (
-          <span className="truncate text-xs leading-4 text-foreground-soft">
-            {time.secondary}
-          </span>
-        ) : null}
-      </span>
-      <span
-        aria-hidden="true"
-        className={cn("size-1.5 shrink-0 rounded-full", KIND_DOT_CLASS[kind])}
-      />
-      <div className="grid min-w-0 flex-1">
-        <button
-          aria-label={`${KIND_LABEL[kind]}: ${line1}. ${line2}. Open the application`}
-          className="flex min-h-6 min-w-0 w-full items-center rounded-(--radius-small) text-left outline-none focus-ring"
-          data-schedule-row-open
-          onClick={() => props.onOpen(item)}
-          type="button"
-        >
+      <li
+        data-schedule-event-id={event.id}
+        data-schedule-kind={kind}
+        data-schedule-row
+        data-schedule-row-done={done || undefined}
+        data-selected={props.selected || undefined}
+        onClick={onRowClick}
+      >
+        <span className="grid w-24 shrink-0 tabular-nums" data-schedule-time>
           <span
             className={cn(
-              "line-clamp-2 text-sm leading-5 font-medium break-words",
-              done ? "text-foreground-soft" : "text-foreground",
+              "truncate text-(length:--text-small) leading-5",
+              kind === "interview"
+                ? "font-medium text-foreground"
+                : "text-foreground-soft",
             )}
-            title={line1}
+            title={
+              time.secondary
+                ? `${time.primary} ${time.secondary}`
+                : time.primary
+            }
           >
-            {line1}
+            {time.primary}
           </span>
-        </button>
-        <span
-          className="truncate text-(length:--text-small) leading-5 text-foreground-soft"
-          title={line2}
-        >
-          {item.title}
-          {cue ? (
-            <>
-              {" · "}
-              <span
-                className={cn(
-                  cue.kind === "imminent" && "font-medium text-primary",
-                )}
-                data-schedule-cue={cue.kind}
-              >
-                {cue.text}
-              </span>
-            </>
+          {time.secondary ? (
+            <span className="truncate text-xs leading-4 text-foreground-soft">
+              {time.secondary}
+            </span>
           ) : null}
         </span>
-      </div>
-      {action ? <span className="shrink-0">{action}</span> : null}
-      <ScheduleRowMenu {...props} done={done} label={line1} />
-    </li>
+        <span
+          aria-hidden="true"
+          className={cn("size-1.5 shrink-0 rounded-full", KIND_DOT_CLASS[kind])}
+        />
+        <div className="grid min-w-0 flex-1">
+          <button
+            aria-label={`${KIND_LABEL[kind]}: ${line1}. ${line2}. Open the application`}
+            className="flex min-h-6 min-w-0 w-full items-center rounded-(--radius-small) text-left outline-none focus-ring"
+            data-schedule-row-open
+            onClick={() => props.onOpen(item)}
+            type="button"
+          >
+            <span
+              className={cn(
+                "line-clamp-2 text-sm leading-5 font-medium break-words",
+                done ? "text-foreground-soft" : "text-foreground",
+              )}
+              title={line1}
+            >
+              {line1}
+            </span>
+          </button>
+          <span
+            className="truncate text-(length:--text-small) leading-5 text-foreground-soft"
+            title={line2}
+          >
+            {item.title}
+            {cue ? (
+              <>
+                {" · "}
+                <span
+                  className={cn(
+                    cue.kind === "imminent" && "font-medium text-primary",
+                  )}
+                  data-schedule-cue={cue.kind}
+                >
+                  {cue.text}
+                </span>
+              </>
+            ) : null}
+          </span>
+        </div>
+
+        {prepare || action ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {prepare}
+            {action}
+          </div>
+        ) : null}
+        <ScheduleRowMenu {...props} done={done} label={line1} />
+      </li>
+    </ScheduleRowFrame>
   );
 });
+
+function schedulePrepareAction(item: ScheduleEventItem, label: string) {
+  const { company, event, jobId, status, title } = item;
+  if (
+    event.kind !== "interview" ||
+    event.doneAt !== null ||
+    CLOSED_TRACKER_STATUSES.includes(status)
+  )
+    return null;
+  return (
+    <PrepareInterviewButton
+      entry={{ job: { id: jobId, company, title }, eventId: event.id }}
+      label={label}
+    />
+  );
+}
 
 function scheduleRowAction(
   props: Parameters<typeof ScheduleRow>[0],

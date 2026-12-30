@@ -120,6 +120,7 @@ function ActionRow(props: {
 export function ActionMenu(props: {
   /** Names the menu, and the button when it is only `⋯`. */
   label: string;
+  menuLabel?: string;
   actions: readonly MenuAction[];
   /** The button's own words; without them it is a `⋯` square. */
   children?: ReactNode;
@@ -187,7 +188,7 @@ export function ActionMenu(props: {
         <Popover
           className="grid gap-0.5 p-1"
           id={menuId}
-          label={label}
+          label={props.menuLabel ?? label}
           onKeyDown={(event) => {
             if (isImeComposingEvent(event)) return;
             if (event.key === "Tab") close(false);

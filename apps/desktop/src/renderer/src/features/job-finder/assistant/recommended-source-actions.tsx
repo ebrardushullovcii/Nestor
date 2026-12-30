@@ -48,7 +48,7 @@ export function RecommendedSourceActions({
           </Button>
           {boards.some(({ current }) => !current) && (
             <Button
-              variant="outline"
+              variant="ghost"
               disabled={busy || !selected.length}
               size="sm"
               onClick={() => void add()}
@@ -133,7 +133,7 @@ export function RecommendedSourceBatch({
       )}
       {live.length > 0 && actions.onReadSites && (
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
           disabled={busy || loadError}
           onClick={() =>

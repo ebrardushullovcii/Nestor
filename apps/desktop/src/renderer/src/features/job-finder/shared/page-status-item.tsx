@@ -64,7 +64,7 @@ export function StatusAction(props: {
         pending={action.pending ?? false}
         size="xs"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         {action.label}
       </Button>

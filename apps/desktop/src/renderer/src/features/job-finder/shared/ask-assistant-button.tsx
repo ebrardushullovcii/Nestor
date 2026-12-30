@@ -22,7 +22,7 @@ export function AskAssistantButton(props: {
     <Button
       className={props.className}
       size="sm"
-      variant="outline"
+      variant="soft"
       data-ask-assistant
       onClick={() => {
         assistant.openWith({

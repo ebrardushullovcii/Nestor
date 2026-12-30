@@ -1,3 +1,4 @@
+import { PrepareUndatedInterviewButton } from "./prepare-interview-button";
 import type { ScheduleUndatedItem } from "@nestor/contracts";
 import {
   CalendarDays,
@@ -231,7 +232,7 @@ export function UndatedDisclosure(props: {
                 data-schedule-undated-row
                 key={item.jobId}
               >
-                <div className="flex min-w-0 items-start gap-2">
+                <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
                   <span
                     aria-hidden="true"
                     className="flex h-lh shrink-0 items-center text-sm leading-5"
@@ -250,14 +251,22 @@ export function UndatedDisclosure(props: {
                   >
                     {item.company}
                   </span>
-                  <button
-                    aria-label={`Set a date for ${item.company}, ${item.title} (${UNDATED_LABEL[item.status]})`}
-                    className="min-h-6 shrink-0 rounded-(--radius-small) px-1.5 text-(length:--text-small) leading-5 font-medium text-primary outline-none focus-ring hover:bg-accent"
-                    onClick={() => props.onSetDate(item)}
-                    type="button"
-                  >
-                    Set date
-                  </button>
+                  <div className="ml-auto flex shrink-0 items-center gap-1">
+                    {item.status === "interview" ? (
+                      <PrepareUndatedInterviewButton
+                        jobId={item.jobId}
+                        label={item.company}
+                      />
+                    ) : null}
+                    <button
+                      aria-label={`Set a date for ${item.company}, ${item.title} (${UNDATED_LABEL[item.status]})`}
+                      className="min-h-6 shrink-0 rounded-(--radius-small) px-1.5 text-(length:--text-small) leading-5 font-medium text-primary outline-none focus-ring hover:bg-accent"
+                      onClick={() => props.onSetDate(item)}
+                      type="button"
+                    >
+                      Set date
+                    </button>
+                  </div>
                 </div>
                 <span
                   className="line-clamp-2 break-words pl-3.5 text-(length:--text-small) leading-5 text-foreground-soft"
@@ -364,7 +373,7 @@ export function CalendarPopoverButton(
         ref={triggerRef}
         size="toolbar"
         type="button"
-        variant="outline"
+        variant="ghost"
       >
         <CalendarDays aria-hidden />
         Calendar

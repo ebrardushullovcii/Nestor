@@ -444,8 +444,3 @@ export {
   weekdayShortName,
   shortDayTime,
 } from "./schedule-labels";
-
-export {
-  dayName as relativeDayLabel,
-  dayHeading,
-} from "@renderer/lib/day-names";

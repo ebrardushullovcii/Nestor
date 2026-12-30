@@ -119,7 +119,7 @@ export function HistoryMenu(props: {
   );
   return (
     <div
-      className="absolute right-2 top-[calc(100%+4px)] z-30 grid max-h-[60vh] w-80 min-w-0 max-w-[calc(100%_-_1rem)] gap-2 overflow-x-hidden overflow-y-auto rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel) p-2 shadow-xl"
+      className="absolute right-2 top-[calc(100%+4px)] z-30 grid max-h-[60vh] w-80 min-w-0 max-w-[calc(100%_-_1rem)] gap-2 overflow-x-hidden overflow-y-auto rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel) p-2"
       data-assistant-history
       role="dialog"
       aria-label="Chat history"

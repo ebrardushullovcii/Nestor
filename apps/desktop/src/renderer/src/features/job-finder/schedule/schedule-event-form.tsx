@@ -55,7 +55,7 @@ export function EventFormDialog(props: {
             onClick={props.onClose}
             size="sm"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Cancel
           </Button>
