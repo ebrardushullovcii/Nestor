@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import { CountFigure, ListRowFrame } from "../lists";
-import type { ListRowState } from "../lists/list-pane";
+import type { ListRowState } from "../lists";
 import { handoffText } from "../shared/handoff-text";
 import type { Item, SiteRow } from "./needs-list-items";
 import { KIND, siteName, waitingLabel } from "./needs-list-items";
