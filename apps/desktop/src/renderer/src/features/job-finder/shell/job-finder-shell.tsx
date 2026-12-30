@@ -96,7 +96,7 @@ import {
 // The reset notice reads its state after the first screen, so its code (and
 // the schema it checks that state with) loads then too.
 const AiServicePausedLine = lazy(async () => ({
-  default: (await import("../shared/ai-service-paused-line"))
+  default: (await import("./ai-service-paused-line"))
     .AiServicePausedLine,
 }));
 const StartupResetRecoveryBanner = lazy(async () => ({

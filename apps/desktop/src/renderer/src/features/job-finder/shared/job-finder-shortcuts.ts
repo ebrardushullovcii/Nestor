@@ -2,14 +2,14 @@ import { findJobsShortcutHelp } from "./find-jobs-shortcuts";
 
 export type JobFinderPlatform = "darwin" | "linux" | "win32";
 
-export type JobFinderShortcutId =
+type JobFinderShortcutId =
   | "focus-list-search"
   | "open-global-search"
   | "open-shortcuts"
   | "toggle-assistant"
   | "toggle-sidebar";
 
-export type JobFinderShortcutCombo =
+type JobFinderShortcutCombo =
   | "/"
   | "?"
   | "mod+b"
@@ -30,14 +30,14 @@ function modifierComboKeycap(combo: JobFinderShortcutCombo): string {
   return key === "enter" ? "Enter" : key.toUpperCase();
 }
 
-export interface JobFinderShortcutDefinition {
+interface JobFinderShortcutDefinition {
   combo: JobFinderShortcutCombo;
   id: JobFinderShortcutId;
   label: string;
   scope: string;
 }
 
-export const JOB_FINDER_SHORTCUTS: readonly JobFinderShortcutDefinition[] = [
+const JOB_FINDER_SHORTCUTS: readonly JobFinderShortcutDefinition[] = [
   {
     combo: "mod+k",
     id: "open-global-search",
@@ -73,22 +73,12 @@ export const JOB_FINDER_SHORTCUTS: readonly JobFinderShortcutDefinition[] = [
   },
 ];
 
-/**
- * Resume Studio's own combo while resumes wait for review: approve the open
- * one, start Apply for it and open the next. The button that does it names it,
- * and the shortcut list says that it starts Apply.
- */
-export const RESUME_REVIEW_APPROVE_AND_NEXT_COMBO = "mod+enter" as const;
-
-/** Profile's own combo: save the page's unsaved changes, named on Save. */
-export const PROFILE_SAVE_COMBO = "mod+s" as const;
-
 export {
-  type ShortcutKeyEvent as JobFinderKeyEventLike,
   matchesShortcut as eventMatchesJobFinderShortcut,
   isEditableShortcutTarget,
-  isInteractiveShortcutTarget,
   isImeComposingEvent,
+  isInteractiveShortcutTarget,
+  type ShortcutKeyEvent as JobFinderKeyEventLike,
 } from "@renderer/lib/shortcut-events";
 
 /**
@@ -130,23 +120,19 @@ export function getJobFinderAriaKeyshortcuts(
 }
 
 /** One combo, as the individual keycaps it is pressed with. */
-export type JobFinderShortcutKeycaps = readonly string[];
+type JobFinderShortcutKeycaps = readonly string[];
 
 /** Where a shortcut works, as the reference groups it. */
-export type JobFinderShortcutGroup =
-  | "Everywhere"
-  | "Lists"
-  | "Resume"
-  | "Browser";
+type JobFinderShortcutGroup = "Everywhere" | "Lists" | "Resume" | "Browser";
 
-export const JOB_FINDER_SHORTCUT_GROUPS: readonly JobFinderShortcutGroup[] = [
+const JOB_FINDER_SHORTCUT_GROUPS: readonly JobFinderShortcutGroup[] = [
   "Everywhere",
   "Lists",
   "Resume",
   "Browser",
 ];
 
-export interface JobFinderShortcutHelpEntry {
+interface JobFinderShortcutHelpEntry {
   combos: readonly JobFinderShortcutKeycaps[];
   group: JobFinderShortcutGroup;
   id:

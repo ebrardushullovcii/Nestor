@@ -12,7 +12,7 @@ import {
 import {
   RESUME_APPROACH_OPTIONS,
   STRONG_REWRITE_WARNING,
-} from "../shared/profile-tailoring-copy";
+} from "./profile-tailoring-copy";
 import { createReadCache } from "./settings-read-cache";
 import { resolveCurrentResumeApproach } from "./workflow-presets";
 

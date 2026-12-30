@@ -7,21 +7,17 @@ import { cn } from "@renderer/lib/cn";
 export const profileInputClassName =
   "h-10 rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 py-0 text-(length:--text-field) leading-none tracking-normal text-foreground placeholder:text-muted-foreground focus-visible:border-(--field-focus-border) focus-visible:bg-(--field-strong) focus-visible:shadow-(--field-focus-shadow)";
 
-export const profileTextareaClassName =
+const profileTextareaClassName =
   "rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 py-2.5 text-(length:--text-field) leading-normal tracking-normal text-foreground placeholder:text-muted-foreground focus-visible:border-(--field-focus-border) focus-visible:bg-(--field-strong) focus-visible:shadow-(--field-focus-shadow)";
 
-export const profileTextareaCompactClassName = `${profileTextareaClassName} min-h-(--textarea-compact) max-h-(--textarea-compact)`;
-
-export const profileTextareaDefaultClassName = `${profileTextareaClassName} min-h-(--textarea-default) max-h-(--textarea-default)`;
-
-export const profileTextareaTallClassName = `${profileTextareaClassName} min-h-(--textarea-tall) max-h-(--textarea-tall)`;
+const profileTextareaDefaultClassName = `${profileTextareaClassName} min-h-(--textarea-default) max-h-(--textarea-default)`;
 
 /**
  * Starts at the control's own `rows` and grows with its content instead of
  * reserving a fixed block. Long optional prose fields otherwise render as a
  * wall of identical empty boxes before the user has typed anything.
  */
-export const profileTextareaAutoGrowClassName = `${profileTextareaClassName} [field-sizing:content]`;
+const profileTextareaAutoGrowClassName = `${profileTextareaClassName} [field-sizing:content]`;
 
 export const profileSelectTriggerClassName =
   "h-10! rounded-(--radius-field) border border-(--field-border) bg-(--field) px-3 py-0 text-(length:--text-field) normal-case leading-none tracking-normal text-foreground data-[placeholder]:text-muted-foreground focus-visible:border-(--field-focus-border) focus-visible:bg-(--field-strong) focus-visible:shadow-(--field-focus-shadow)";
@@ -58,7 +54,7 @@ const monthName = new Intl.DateTimeFormat(undefined, {
  * "March 2024", "2024". Empty stays empty; anything else is `null` and is
  * left exactly as typed.
  */
-export function parseMonthText(text: string): string | null {
+function parseMonthText(text: string): string | null {
   const value = text.trim();
   if (!value) return "";
   // An end date of "Present" is a value of its own, kept as written.
@@ -93,7 +89,7 @@ export function parseMonthText(text: string): string | null {
 }
 
 /** "2024-03" as "March 2024"; a year alone as itself. */
-export function describeMonthText(stored: string): string {
+function describeMonthText(stored: string): string {
   if (/^[a-z]+$/iu.test(stored)) return `“${stored}”`;
   const match = /^(\d{4})-(\d{2})$/u.exec(stored);
   if (!match) return stored;

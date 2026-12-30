@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useRef,
-  useSyncExternalStore,
   type DependencyList,
 } from "react";
 
@@ -16,7 +15,7 @@ import {
  * show re-rendered the whole kept screen, list included, on each navigation
  * away from it and back, even while it could not be seen.
  */
-export interface KeptRouteVisibility {
+interface KeptRouteVisibility {
   isHidden: () => boolean;
   subscribe: (listener: () => void) => () => void;
 }
@@ -49,16 +48,6 @@ export function createKeptRouteVisibility(
 
 export const KeptRouteVisibilityContext =
   createContext<KeptRouteVisibility>(ALWAYS_SHOWN);
-
-/**
- * True inside a hidden kept screen. Re-renders the caller on every hide and
- * show, so keep it to small components; effects that only need to stop while
- * hidden use {@link useEffectWhileKeptRouteShown}.
- */
-export function useKeptRouteHidden(): boolean {
-  const visibility = useContext(KeptRouteVisibilityContext);
-  return useSyncExternalStore(visibility.subscribe, visibility.isHidden);
-}
 
 /**
  * Runs `effect` while the screen is shown and cleans it up while it is hidden

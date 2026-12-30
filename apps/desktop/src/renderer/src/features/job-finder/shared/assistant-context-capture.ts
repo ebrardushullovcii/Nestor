@@ -41,7 +41,7 @@ export function describeScreen(screen: AssistantScreen): string {
 }
 
 /** The record the URL points at (the same query keys the app's links use). */
-export function focusFromLocation(
+function focusFromLocation(
   pathname: string,
   search: string,
 ): AssistantEntityRef | null {
@@ -55,7 +55,8 @@ export function focusFromLocation(
   );
   if (jobId)
     return {
-      kind: screenForPathname(pathname) === "applications" ? "application" : "job",
+      kind:
+        screenForPathname(pathname) === "applications" ? "application" : "job",
       id: jobId,
       label: null,
     };
@@ -209,34 +210,5 @@ function withinMessageLimits(
           title: browser.title?.slice(0, 300) ?? null,
         }
       : null,
-  };
-}
-
-/**
- * A list as the person sees it. `checkedIds` are the rows they ticked (the
- * bulk selection); the row open in a detail pane is focus, never selection,
- * so "the ones I ticked" can only mean ticked rows.
- */
-export function buildListContext(input: {
-  listKind: NonNullable<AssistantContextReference["list"]>["listKind"];
-  checkedIds: Iterable<string>;
-  displayedIds: readonly string[];
-  filteredIds: readonly string[];
-  filterSummary?: string | null;
-}): NonNullable<AssistantContextReference["list"]> {
-  const filtered = new Set(input.filteredIds);
-  const checked = [...input.checkedIds];
-  return {
-    listKind: input.listKind,
-    // A ticked row hidden by a later filter is still ticked.
-    selectedIds: [
-      ...checked.filter((id) => filtered.has(id)),
-      ...checked.filter((id) => !filtered.has(id)),
-    ].slice(0, 500),
-    displayedIds: input.displayedIds.slice(0, 300),
-    filteredIds: input.filteredIds.slice(0, 3000),
-    totalFilteredCount: input.filteredIds.length,
-    filterSummary: input.filterSummary ?? null,
-    campaignId: null,
   };
 }

@@ -1,4 +1,3 @@
-import { describeApplicationStatus } from "@nestor/contracts";
 import type {
   ResumeFailure,
   ResumeLevel,
@@ -9,6 +8,7 @@ import type {
   ShortlistedEndedApplication,
   ShortlistedRow,
 } from "@nestor/contracts";
+import { describeApplicationStatus } from "@nestor/contracts";
 
 import { plainBrowserFailureText } from "./describe-failure";
 import type { BadgeTone } from "./job-finder-types";
@@ -40,7 +40,8 @@ export const LEVEL_HINT: Record<ResumeLevel, string> = {
 export const LEVEL_CHOICE_HINT: Record<ResumeLevel, string> = {
   original: "Original: sends your imported resume file exactly as it is.",
   light: "Light: keeps your resume and adjusts wording and order for this job.",
-  tailored: "Tailored: rewrites the resume for this job from your real experience.",
+  tailored:
+    "Tailored: rewrites the resume for this job from your real experience.",
   aggressive:
     "Aggressive: bold job-specific proposals marked as assumptions. Never written back to your Profile; needs your individual approval before applying.",
 };
@@ -85,11 +86,12 @@ export const POSTING_LABEL: Record<ResumePostingResult["category"], string> = {
   mismatch: "Different role",
 };
 
-export const EXCLUSION_KIND_LABEL: Record<ResumePostingExclusionKind, string> = {
-  duplicate: "Already applied",
-  cooldown: "Employer cooldown",
-  language: "Language requirement",
-};
+export const EXCLUSION_KIND_LABEL: Record<ResumePostingExclusionKind, string> =
+  {
+    duplicate: "Already applied",
+    cooldown: "Employer cooldown",
+    language: "Language requirement",
+  };
 
 export function describeResumeFailure(failure: ResumeFailure): {
   heading: string;
@@ -166,25 +168,7 @@ export function describeResume(
             : `Writing the ${LEVEL_LABEL[resume.level]} resume. You can keep browsing while it finishes.`,
       };
     case "failed":
-      if (resume.recoverableRead)
-        return {
-          label: "Posting unverified",
-          tone: "muted",
-          detail: resume.error,
-        };
-      if (resume.postingResult)
-        return {
-          label: POSTING_LABEL[resume.postingResult.category],
-          tone: "neutral",
-          detail: resume.postingResult.reason,
-        };
-      if (resume.failure?.kind === "ai_access")
-        return {
-          label: "AI access paused",
-          tone: "warning",
-          detail: resume.error,
-        };
-      return { label: "Not written", tone: "warning", detail: resume.error };
+      return describeUnwrittenResume(resume);
     case "ready":
       if (resume.level === "aggressive") {
         return {
@@ -202,7 +186,7 @@ export function describeResume(
  * The badge in the shortlist and its detail pane: the application's status in
  * the words every screen uses, so it reads here as it does in Applications.
  */
-export function applicationBadge(
+function applicationBadge(
   application: Pick<ShortlistedApplication, "reason">,
 ): { label: string; tone: BadgeTone } {
   const { label, tone } = describeApplicationStatus(application);
@@ -214,7 +198,8 @@ export function applyFailed(
   application: ShortlistedApplication | null | undefined,
 ): application is ShortlistedApplication {
   return (
-    application?.reason === "failed" || application?.reason === "checked_not_sent"
+    application?.reason === "failed" ||
+    application?.reason === "checked_not_sent"
   );
 }
 
@@ -222,9 +207,7 @@ export function applyFailed(
  * How a job's earlier application ended: "Skipped", or "Previously skipped"
  * once the job was approved or shortlisted again.
  */
-export function endedApplicationLabel(
-  ended: ShortlistedEndedApplication,
-): string {
+function endedApplicationLabel(ended: ShortlistedEndedApplication): string {
   const { label } = describeApplicationStatus(ended);
   return ended.superseded ? `Previously ${label.toLowerCase()}` : label;
 }
@@ -253,7 +236,10 @@ export function endedLabelOf(
  */
 export function shortlistedBadge(
   job: {
-    application: Pick<ShortlistedApplication, "lane" | "reason"> | null | undefined;
+    application:
+      | Pick<ShortlistedApplication, "lane" | "reason">
+      | null
+      | undefined;
     resume: (ResumeStatus & { level: ResumeLevel }) | null;
     endedLabel?: string | undefined;
   },
@@ -265,4 +251,28 @@ export function shortlistedBadge(
   if (job.endedLabel)
     return { label: job.endedLabel, tone: "neutral", detail: null };
   return describeResume(job.resume, canApply, onDemand);
+}
+
+function describeUnwrittenResume(
+  resume: ResumeStatus,
+): ReturnType<typeof describeResume> {
+  if (resume.recoverableRead)
+    return {
+      label: "Posting unverified",
+      tone: "muted",
+      detail: resume.error,
+    };
+  if (resume.postingResult)
+    return {
+      label: POSTING_LABEL[resume.postingResult.category],
+      tone: "neutral",
+      detail: resume.postingResult.reason,
+    };
+  if (resume.failure?.kind === "ai_access")
+    return {
+      label: "AI access paused",
+      tone: "warning",
+      detail: resume.error,
+    };
+  return { label: "Not written", tone: "warning", detail: resume.error };
 }

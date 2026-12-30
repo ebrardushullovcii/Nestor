@@ -1,11 +1,12 @@
 import type { ApplicationDetails } from "@nestor/contracts";
-import {
-  classifyFailure,
-  plainBrowserFailureText,
-} from "./describe-failure";
+import { classifyFailure, plainBrowserFailureText } from "./describe-failure";
 
-export interface StructuredOutcomeCopy {
-  kind: "employer_refusal" | "software_error" | "person_not_sent" | "checked_not_sent";
+interface StructuredOutcomeCopy {
+  kind:
+    | "employer_refusal"
+    | "software_error"
+    | "person_not_sent"
+    | "checked_not_sent";
   /** Short badge label when distinct from the default work-state label. */
   badgeLabel?: string;
   cause: string;
@@ -21,42 +22,15 @@ export interface StructuredOutcomeCopy {
 export function describeStructuredFailure(
   details: ApplicationDetails,
 ): StructuredOutcomeCopy | null {
-  const { receipt, blockerCode, requestRejected, siteQuotaReached } = details;
+  const { receipt, requestRejected, siteQuotaReached } = details;
   // A retry paused by per-employer pacing or a site limit owns its current
   // stop reason; never let an earlier attempt's `browser_blocked` or refusal
   // metadata contradict it.
   const { reason } = details.application.status;
   if (reason === "paused_by_pacing" || reason === "paused_by_site_limit")
     return null;
-  if (
-    receipt?.outcome === "not_submitted" &&
-    receipt.evidence.some((entry) => entry.kind === "operator_confirmation")
-  ) {
-    const previouslyUnconfirmed = details.sendHistory?.some(
-      (entry) =>
-        entry.idempotencyKey === receipt.idempotencyKey &&
-        entry.outcome === "outcome_uncertain",
-    );
-    return {
-      kind: "person_not_sent",
-      badgeLabel: "Not sent",
-      cause: "You marked this application as not sent.",
-      recovery: previouslyUnconfirmed
-        ? "The employer may still have received it. Check the site before sending another copy."
-        : "Use Apply again or Apply by hand to start a new attempt, or Archive if you’re done with it.",
-    };
-  }
-  // A later investigation settles the original attempt. Its conclusion is
-  // more current than the transport error still recorded on the first click.
-  const finding = receipt?.evidence.find((entry) => entry.receiptCheck);
-  if (receipt?.outcome === "not_submitted" && finding) {
-    return {
-      kind: "checked_not_sent",
-      badgeLabel: "Not sent",
-      cause: finding.summary,
-      recovery: "Use Apply again or Apply by hand to start a new attempt.",
-    };
-  }
+  const resolution = describeReceiptResolution(details);
+  if (resolution) return resolution;
   if (siteQuotaReached) {
     return {
       kind: "employer_refusal",
@@ -88,42 +62,8 @@ export function describeStructuredFailure(
         "Try Apply by hand in your browser, or use Apply again if the issue clears.",
     };
   }
-  if (blockerCode === "browser_blocked") {
-    return {
-      kind: "employer_refusal",
-      badgeLabel: "Site blocked browser",
-      cause: "The employer’s site blocked Nestor’s browser.",
-      recovery: "Apply by hand in your own browser.",
-    };
-  }
-  if (blockerCode === "application_closed") {
-    return {
-      kind: "employer_refusal",
-      cause: "The employer closed this posting.",
-      recovery: null,
-    };
-  }
-  if (receipt?.browserAction?.reason === "runtime_exception") {
-    return {
-      kind: "software_error",
-      cause: "Nestor hit a software error while submitting.",
-      recovery: "Use Apply again, or Apply by hand.",
-    };
-  }
-  if (blockerCode === "application_page_unreachable") {
-    return {
-      kind: "software_error",
-      cause: "Apply couldn’t open this job’s page.",
-      recovery: "Use Apply again, or open the listing to apply by hand.",
-    };
-  }
-  if (blockerCode === "missing_resume") {
-    return {
-      kind: "software_error",
-      cause: "Apply couldn’t find the resume file.",
-      recovery: "Check the resume in Shortlisted, then use Apply again.",
-    };
-  }
+  const stopped = describeApplyStop(details);
+  if (stopped) return stopped;
   const serverError = finalRequests.find(
     (request) => request.status !== null && request.status >= 500,
   );
@@ -156,7 +96,7 @@ export function describeStructuredFailure(
  * screen whole: known causes get their own sentence, and an unknown reason
  * keeps its first recorded sentence.
  */
-export function applyFailureCause(reason: string | null | undefined): string {
+function applyFailureCause(reason: string | null | undefined): string {
   const text = reason?.trim() ?? "";
   if (!text) return GENERIC;
   const coded = machineReason(text, "failed");
@@ -167,7 +107,8 @@ export function applyFailureCause(reason: string | null | undefined): string {
   // A domain or URL in a recorded stop is part of the sentence.
   const first = text.split(/(?<=[.!?])\s+|\n/u, 1)[0]!.trim();
   if (unreadable(first)) return GENERIC;
-  if (PAGE_NOT_OPENED.test(first)) return "Apply couldn’t open this job’s page.";
+  if (PAGE_NOT_OPENED.test(first))
+    return "Apply couldn’t open this job’s page.";
   // A timeout can be the model or a form control. A missing file needn't
   // be a resume, and a missing record needn't be the employer's page.
   const known = KIND_CAUSE[classifyFailure(first)];
@@ -206,7 +147,7 @@ function browserReason(text: string): string | null {
   return plain.message.split(/(?<=[.!?])\s+/u, 1)[0]!.trim() || GENERIC;
 }
 
-export interface ApplyReasonCopy {
+interface ApplyReasonCopy {
   cause: string;
   /** What the person can do next, in the words of the buttons beside it. */
   recovery: string | null;
@@ -338,7 +279,9 @@ export function plainApplyReason(reason: string): string {
   if (!MACHINE_CODE.test(text)) {
     const browser = browserReason(text);
     if (browser) return browser;
-    return text && unreadable(text) ? "Nestor recorded no readable reason." : text;
+    return text && unreadable(text)
+      ? "Nestor recorded no readable reason."
+      : text;
   }
   return (
     CODE_COPY[text.replace(/\.$/u, "")]?.cause ??
@@ -356,3 +299,83 @@ const KIND_CAUSE: Partial<Record<ReturnType<typeof classifyFailure>, string>> =
     paused: "Work was paused before Apply finished.",
     file_missing: "Apply couldn’t open a file.",
   };
+
+function describeReceiptResolution(
+  details: ApplicationDetails,
+): StructuredOutcomeCopy | null {
+  const { receipt } = details;
+  if (
+    receipt?.outcome === "not_submitted" &&
+    receipt.evidence.some((entry) => entry.kind === "operator_confirmation")
+  ) {
+    const previouslyUnconfirmed = details.sendHistory?.some(
+      (entry) =>
+        entry.idempotencyKey === receipt.idempotencyKey &&
+        entry.outcome === "outcome_uncertain",
+    );
+    return {
+      kind: "person_not_sent",
+      badgeLabel: "Not sent",
+      cause: "You marked this application as not sent.",
+      recovery: previouslyUnconfirmed
+        ? "The employer may still have received it. Check the site before sending another copy."
+        : "Use Apply again or Apply by hand to start a new attempt, or Archive if you’re done with it.",
+    };
+  }
+  // A later investigation settles the original attempt. Its conclusion is
+  // more current than the transport error still recorded on the first click.
+  const finding = receipt?.evidence.find((entry) => entry.receiptCheck);
+  if (receipt?.outcome === "not_submitted" && finding) {
+    return {
+      kind: "checked_not_sent",
+      badgeLabel: "Not sent",
+      cause: finding.summary,
+      recovery: "Use Apply again or Apply by hand to start a new attempt.",
+    };
+  }
+
+  return null;
+}
+
+function describeApplyStop({
+  blockerCode,
+  receipt,
+}: ApplicationDetails): StructuredOutcomeCopy | null {
+  if (blockerCode === "browser_blocked") {
+    return {
+      kind: "employer_refusal",
+      badgeLabel: "Site blocked browser",
+      cause: "The employer’s site blocked Nestor’s browser.",
+      recovery: "Apply by hand in your own browser.",
+    };
+  }
+  if (blockerCode === "application_closed") {
+    return {
+      kind: "employer_refusal",
+      cause: "The employer closed this posting.",
+      recovery: null,
+    };
+  }
+  if (receipt?.browserAction?.reason === "runtime_exception") {
+    return {
+      kind: "software_error",
+      cause: "Nestor hit a software error while submitting.",
+      recovery: "Use Apply again, or Apply by hand.",
+    };
+  }
+  if (blockerCode === "application_page_unreachable") {
+    return {
+      kind: "software_error",
+      cause: "Apply couldn’t open this job’s page.",
+      recovery: "Use Apply again, or open the listing to apply by hand.",
+    };
+  }
+  if (blockerCode === "missing_resume") {
+    return {
+      kind: "software_error",
+      cause: "Apply couldn’t find the resume file.",
+      recovery: "Check the resume in Shortlisted, then use Apply again.",
+    };
+  }
+  return null;
+}

@@ -23,7 +23,7 @@ import { getVisibleYearsExperience } from "./profile-resume-panel-utils";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import type { UseFormReturn } from "react-hook-form";
 import type { ProfileEditorValues } from "./profile-editor";
-import { PreferenceList } from "../shared/preference-list";
+import { PreferenceList } from "./preference-list";
 import { StatusBadge } from "../shared/status-badge";
 import { ProfileImportSuggestionList } from "./profile-import-suggestion-list";
 import { formatProfileSetupReviewValue } from "./profile-setup-screen-helpers";

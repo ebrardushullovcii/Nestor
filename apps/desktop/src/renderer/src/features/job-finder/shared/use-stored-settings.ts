@@ -1,8 +1,8 @@
 import type {
   JobFinderSettings,
   PatchSettingsInput,
-  SettingsFields,
   ResumeApproach,
+  SettingsFields,
   UpdateAiBehaviorInput,
   UpdateApplicationDefaultsInput,
   UpdateWorkspaceBehaviorInput,
@@ -24,7 +24,7 @@ function leaf(value: unknown, path: string): unknown {
   return value;
 }
 /** Only supplied setting leaves cross IPC; untouched siblings never become a save payload. */
-export function settingPatch(
+function settingPatch(
   input: unknown,
   previous?: JobFinderSettings | null,
 ): PatchSettingsInput {
@@ -66,8 +66,8 @@ function readCachedSettings(): JobFinderSettings | null {
 
 export function useStoredSettings() {
   const [settings, setSettings] = useState<JobFinderSettings | null>(() =>
-    readCachedSettings(),
-  ),
+      readCachedSettings(),
+    ),
     [error, setError] = useState<string | null>(null),
     // Only the last read's failure: a refused save says so in `error`.
     [readError, setReadError] = useState<string | null>(null);

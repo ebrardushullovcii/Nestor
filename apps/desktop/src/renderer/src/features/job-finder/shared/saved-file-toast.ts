@@ -2,7 +2,7 @@ import type { ToastInput } from "@renderer/components/ui/toast";
 import { isMacPlatform } from "@renderer/components/workspace/platform";
 
 /** "Resume – Senior Engineer.pdf" from a full path. */
-export function savedFileName(path: string): string {
+function savedFileName(path: string): string {
   return path.split(/[\\/]/u).pop() || path;
 }
 

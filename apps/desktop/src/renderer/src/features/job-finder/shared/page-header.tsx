@@ -1,10 +1,9 @@
-import { type ComponentProps, type ReactNode } from "react";
+import { type ReactNode } from "react";
 
 import {
   PageHeader,
   type PageHeaderProps,
 } from "@renderer/components/page-header";
-import { cn } from "@renderer/lib/cn";
 
 import { PageStatusLine, type PageStatusItem } from "./page-status-line";
 
@@ -42,16 +41,6 @@ export function PageHeaderStack(
         data-page-header-divider
       />
     </div>
-  );
-}
-
-export function PageSubnav({ className, ...props }: ComponentProps<"div">) {
-  return (
-    <div
-      className={cn("flex min-w-0 flex-wrap items-center gap-2", className)}
-      data-page-subnav
-      {...props}
-    />
   );
 }
 
