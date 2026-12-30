@@ -14,7 +14,7 @@ function formatSubmitRate(rate: number | null): string {
   return `${Math.round(Math.min(1, Math.max(0, rate)) * 100)}%`;
 }
 
-export function hasSiteYieldActivity(
+function hasSiteYieldActivity(
   metrics: JobSiteYieldMetrics | undefined,
 ): boolean {
   if (!metrics) return false;
@@ -73,17 +73,12 @@ export function formatSiteYieldRowCandidates(
     [fitCompact],
     spend ? [spend] : [],
   ]
-    .map((parts) => parts.filter((part): part is string => Boolean(part)).join(" · "))
+    .map((parts) =>
+      parts.filter((part): part is string => Boolean(part)).join(" · "),
+    )
     .filter(Boolean);
 
   return [...new Set(variants)];
-}
-
-/** Compact one-line summary for Job sites list rows when 30-day data exists. */
-export function formatSiteYieldRowLine(
-  metrics: JobSiteYieldMetrics | undefined,
-): string | null {
-  return formatSiteYieldRowCandidates(metrics)[0] ?? null;
 }
 
 export function ProfileSiteYieldCard(props: {

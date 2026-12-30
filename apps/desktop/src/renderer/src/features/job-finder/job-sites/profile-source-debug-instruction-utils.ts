@@ -22,7 +22,7 @@ export interface LearnedInstructionSection {
   }>;
 }
 
-export function normalizeLearnedInstructionLine(value: string): string {
+function normalizeLearnedInstructionLine(value: string): string {
   return value
     .replace(
       /^(Reliable control|Filter note|Navigation note|Apply note|Validated behavior|Validated navigation|Verification):\s*/i,
@@ -122,7 +122,7 @@ function matchesAnyPattern(
   return patterns.some((pattern) => pattern.test(value));
 }
 
-export function isRenderableLearnedInstructionLine(line: string): boolean {
+function isRenderableLearnedInstructionLine(line: string): boolean {
   const normalized = line.toLowerCase().replace(/\s+/g, " ").trim();
   const isUrlLiteral =
     normalized.includes("http://") || normalized.includes("https://");
@@ -272,15 +272,6 @@ export function normalizeEditableInstructionInput(
   }
 
   return trimmed;
-}
-
-export function hasValidAbsoluteStartingUrl(value: string): boolean {
-  try {
-    const parsedUrl = new URL(value.trim());
-    return parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:";
-  } catch {
-    return false;
-  }
 }
 
 export function updateArtifactInstructionSection(
