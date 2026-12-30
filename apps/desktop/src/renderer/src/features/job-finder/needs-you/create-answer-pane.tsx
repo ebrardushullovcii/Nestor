@@ -1,11 +1,11 @@
-import { useState } from "react";
 import type { SavedFormAnswer } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { useState } from "react";
 import { useListDetailRegionId } from "../lists";
-import { describeError } from "./task-pane";
 import { fallbackProblem, OptionFallbackField } from "./option-fallback-field";
+import { describeError } from "./task-answer-copy";
 
 export function CreateAnswerPane(props: {
   onCreated: (value: SavedFormAnswer) => void;

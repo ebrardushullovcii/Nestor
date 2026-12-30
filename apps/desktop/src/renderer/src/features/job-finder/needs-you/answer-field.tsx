@@ -1,18 +1,21 @@
-import { useEffect, useId, useRef, useState } from "react";
 import {
   formatMultiChoiceAnswer,
   parseMultiChoiceAnswer,
   type NeedsYouTask,
 } from "@nestor/contracts";
-import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { ChoiceCards } from "../shared/choice-cards";
 import { Input } from "@renderer/components/ui/input";
+import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { Textarea } from "@renderer/components/ui/textarea";
+import { useEffect, useId, useRef, useState } from "react";
+import { ChoiceCards } from "../shared/choice-cards";
 import { plainText } from "../shared/handoff-text";
 import { eligibilityOption } from "../shared/triage-format";
 
 export function AnswerField(given: {
-  question: Pick<NeedsYouTask, "prompt" | "input" | "options" | "eligibilityContinuation">;
+  question: Pick<
+    NeedsYouTask,
+    "prompt" | "input" | "options" | "eligibilityContinuation"
+  >;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
@@ -82,7 +85,7 @@ export function AnswerField(given: {
  * label (about 8 px a character at 14 px, a little over the average glyph),
  * its 28 px of padding and edge, and the track's own padding.
  */
-export function segmentedWidth(options: readonly string[]): number {
+function segmentedWidth(options: readonly string[]): number {
   return options.reduce((sum, option) => sum + option.length * 8 + 30, 6);
 }
 
@@ -140,7 +143,10 @@ function SingleChoice(
           aria-label={question.prompt}
           columns={2}
           onChange={onChange}
-          options={options.map((option) => ({ id: option, label: eligibilityOption(question, option) }))}
+          options={options.map((option) => ({
+            id: option,
+            label: eligibilityOption(question, option),
+          }))}
           value={value}
         />
       )}

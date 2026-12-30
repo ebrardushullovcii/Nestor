@@ -31,18 +31,7 @@ export function QuestionVersions({
       options,
     }))
     .filter(({ ids }) => ids.length > 0);
-  const differences = new Map<string, number>();
-  if (task.input === "choice") {
-    for (const option of task.options) {
-      const missing = new Set<number>();
-      for (const field of fields) {
-        if (field.options.length && !field.options.includes(option)) {
-          for (const id of field.ids) missing.add(id);
-        }
-      }
-      if (missing.size) differences.set(option, missing.size);
-    }
-  }
+  const differences = missingChoices(task, fields);
   const choice =
     answer || (differences.size === 1 ? [...differences.keys()][0] : undefined);
   const count = choice ? differences.get(choice) : 0;
@@ -115,4 +104,21 @@ function VersionRoles({
   ) : (
     roles
   );
+}
+
+function missingChoices(
+  task: NeedsYouTask,
+  fields: readonly { ids: number[]; options: string[] }[],
+) {
+  const differences = new Map<string, number>();
+  if (task.input !== "choice") return differences;
+  for (const option of task.options) {
+    const missing = new Set<number>();
+    for (const field of fields) {
+      if (!field.options.length || field.options.includes(option)) continue;
+      for (const id of field.ids) missing.add(id);
+    }
+    if (missing.size) differences.set(option, missing.size);
+  }
+  return differences;
 }
